@@ -809,6 +809,149 @@ void main() {
     },
   );
 
+  test(
+    'a reconciliation whose decision was replaced sends no command',
+    () async {
+      final (fixture, factory) = await factoryWith(
+        item: blockedItem(
+          decision: decisionOf(
+            id: 'decision-recovery',
+            kind: 'recovery',
+            reason: 'the seed may or may not have run',
+          ),
+        ),
+        status: statusOf(actions: const ['reconcile']),
+      );
+      final blocked = itemOf();
+      final review = buildMarshalBlocker(
+        work: workOf([blocked]),
+        item: blocked,
+        pulls: [failingView()],
+        factory: factory,
+        host: 'local',
+        now: now,
+      ).reconcile!;
+      expect(review.decisionId, 'decision-recovery');
+
+      fixture.serve('local', '/api/factory/items/item-1', {
+        'item': blockedItem(
+          decision: decisionOf(id: 'decision-2', kind: 'recovery'),
+        ).toJson(),
+      });
+      final replaced = await reconcileMarshalBlockerOutcome(
+        factory: factory,
+        review: review,
+      );
+      expect(replaced.outcome, MarshalBlockerOutcome.stale);
+      expect(replaced.words, contains('decision changed'));
+
+      fixture.serve('local', '/api/factory/items/item-1', {
+        'item': blockedItem(
+          decision: decisionOf(
+            id: 'decision-recovery',
+            kind: 'recovery',
+            effectID: 'effect-2',
+          ),
+        ).toJson(),
+      });
+      final effect = await reconcileMarshalBlockerOutcome(
+        factory: factory,
+        review: review,
+      );
+      expect(effect.outcome, MarshalBlockerOutcome.stale);
+      expect(effect.words, contains('decision changed'));
+      expect(
+        fixture.requests('local').where((request) => request.method == 'POST'),
+        isEmpty,
+        reason: 'no command on a stale target',
+      );
+    },
+  );
+
+  test('a reconciliation on a moved version sends nothing', () async {
+    final (fixture, factory) = await factoryWith(
+      item: blockedItem(
+        decision: decisionOf(
+          id: 'decision-recovery',
+          kind: 'recovery',
+          reason: 'the seed may or may not have run',
+        ),
+      ),
+      status: statusOf(actions: const ['reconcile']),
+    );
+    final blocked = itemOf();
+    final review = buildMarshalBlocker(
+      work: workOf([blocked]),
+      item: blocked,
+      pulls: [failingView()],
+      factory: factory,
+      host: 'local',
+      now: now,
+    ).reconcile!;
+
+    fixture.serve('local', '/api/factory/items/item-1', {
+      'item': blockedItem(
+        version: 4,
+        decision: decisionOf(
+          id: 'decision-recovery',
+          kind: 'recovery',
+          reason: 'the seed may or may not have run',
+        ),
+      ).toJson(),
+    });
+    final result = await reconcileMarshalBlockerOutcome(
+      factory: factory,
+      review: review,
+    );
+    expect(result.outcome, MarshalBlockerOutcome.stale);
+    expect(result.words, contains('item changed'));
+    expect(
+      fixture.requests('local').where((request) => request.method == 'POST'),
+      isEmpty,
+      reason: 'no command on a moved version',
+    );
+  });
+
+  test('a reconciliation the daemon no longer offers sends nothing', () async {
+    final (fixture, factory) = await factoryWith(
+      item: blockedItem(
+        decision: decisionOf(
+          id: 'decision-recovery',
+          kind: 'recovery',
+          reason: 'the seed may or may not have run',
+        ),
+      ),
+      status: statusOf(actions: const ['reconcile']),
+    );
+    final blocked = itemOf();
+    final review = buildMarshalBlocker(
+      work: workOf([blocked]),
+      item: blocked,
+      pulls: [failingView()],
+      factory: factory,
+      host: 'local',
+      now: now,
+    ).reconcile!;
+
+    fixture.serve('local', '/api/factory/statuses', {
+      'statuses': {
+        'item-1': statusOf(actions: const ['stop']).toJson(),
+      },
+    });
+    await factory.refresh('local');
+    final result = await reconcileMarshalBlockerOutcome(
+      factory: factory,
+      review: review,
+    );
+    expect(result.outcome, MarshalBlockerOutcome.stale);
+    expect(result.words, contains('no longer offers'));
+    expect(
+      fixture.requests('local').where((request) => request.method == 'POST'),
+      isEmpty,
+      reason: 'no command when the daemon no longer offers it',
+    );
+  });
+
   test('a command on an unauthorized read is denied', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),

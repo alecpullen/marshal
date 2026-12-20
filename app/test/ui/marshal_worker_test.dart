@@ -7,6 +7,7 @@ import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/worker_detail.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
@@ -456,6 +457,163 @@ void main() {
     );
     expect(find.textContaining('Line for ag-b'), findsOneWidget);
     expect(find.textContaining('Line for ag-a'), findsNothing);
+  });
+
+  testWidgets('a late session id rebuilds the live transcript for it', (
+    tester,
+  ) async {
+    final selected = ValueNotifier<MarshalWorkerRef>(
+      workerOf(sessionId: '', availability: MarshalWorkerAvailability.live),
+    );
+    addTearDown(selected.dispose);
+    var liveBuilds = 0;
+
+    await pumpKit(
+      tester,
+      ValueListenableBuilder<MarshalWorkerRef>(
+        valueListenable: selected,
+        builder: (context, worker, _) => WorkerDetail(
+          worker: worker,
+          now: now,
+          liveStoreFor: (ref) {
+            liveBuilds++;
+            final session = ref.sessionId.trim();
+            return StackStore.seeded(
+              snapshotOf(
+                session: session.isEmpty ? 'pending' : session,
+                line: session.isEmpty
+                    ? 'Line before the session arrived'
+                    : 'Line for $session',
+              ),
+            );
+          },
+        ),
+      ),
+      width: 900,
+      height: 1200,
+    );
+    await settle(tester);
+    expect(liveBuilds, 1);
+    expect(
+      find.textContaining('Line before the session arrived'),
+      findsOneWidget,
+    );
+    final first = tester.widget<Transcript>(find.byType(Transcript));
+
+    // The worker keeps the same host, item and agent, so it is the same worker:
+    // only its session id arrives late.
+    selected.value = workerOf(
+      agentId: 'ag-a',
+      sessionId: 'sess-a',
+      availability: MarshalWorkerAvailability.live,
+    );
+    await tester.pump();
+    await settle(tester);
+
+    expect(liveBuilds, 2);
+    final second = tester.widget<Transcript>(find.byType(Transcript));
+    expect(second.key, isNot(first.key));
+    expect(second.store, isNot(same(first.store)));
+    expect(find.textContaining('Line for sess-a'), findsOneWidget);
+    expect(
+      find.textContaining('Line before the session arrived'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a density change redraws the live view without new stores', (
+    tester,
+  ) async {
+    final density = ValueNotifier<Density>(Density.comfortable);
+    addTearDown(density.dispose);
+    var liveBuilds = 0;
+
+    await pumpKit(
+      tester,
+      ValueListenableBuilder<Density>(
+        valueListenable: density,
+        builder: (context, value, _) => WorkerDetail(
+          worker: workerOf(availability: MarshalWorkerAvailability.live),
+          now: now,
+          density: value,
+          liveStoreFor: (ref) {
+            liveBuilds++;
+            return StackStore.seeded(
+              snapshotOf(session: ref.sessionId, line: 'Live worker line'),
+            );
+          },
+        ),
+      ),
+      width: 900,
+      height: 1200,
+    );
+    await settle(tester);
+    expect(liveBuilds, 1);
+    final first = tester.widget<Transcript>(find.byType(Transcript));
+    expect(first.view.density, Density.comfortable);
+
+    // The builder closure is fresh on every parent rebuild. Only its presence
+    // counts, so the built store and its cursor stay while the rows change.
+    density.value = Density.full;
+    await tester.pump();
+    await settle(tester);
+
+    final second = tester.widget<Transcript>(find.byType(Transcript));
+    expect(liveBuilds, 1, reason: 'the store and its cursor are kept');
+    expect(second.view, same(first.view));
+    expect(second.view.density, Density.full);
+  });
+
+  testWidgets('a builder that appears builds the stored transcript', (
+    tester,
+  ) async {
+    final ready = ValueNotifier<bool>(false);
+    addTearDown(ready.dispose);
+    var parkedBuilds = 0;
+    final worker = workerOf(
+      availability: MarshalWorkerAvailability.parked,
+      recordedReport: 'Recorded worker evidence.',
+    );
+
+    await pumpKit(
+      tester,
+      ValueListenableBuilder<bool>(
+        valueListenable: ready,
+        builder: (context, value, _) => WorkerDetail(
+          worker: worker,
+          now: now,
+          parkedStoreFor: value
+              ? (ref) {
+                  parkedBuilds++;
+                  return ParkedTranscriptStore.preset(
+                    status: ParkedTranscriptStatus.ready,
+                    snapshot: snapshotOf(
+                      session: 'sess-a',
+                      line: 'Stored worker line',
+                    ),
+                    readAt: now,
+                  );
+                }
+              : null,
+        ),
+      ),
+      width: 900,
+      height: 1200,
+    );
+    await settle(tester);
+    expect(parkedBuilds, 0);
+    expect(find.textContaining('Stored worker line'), findsNothing);
+    // With no store and no builder there is nothing to read again: the control
+    // is left out rather than drawn inert.
+    expect(find.text('Read again'), findsNothing);
+    expect(find.text('Recorded worker evidence.'), findsOneWidget);
+
+    ready.value = true;
+    await tester.pump();
+    await settle(tester);
+
+    expect(parkedBuilds, 1);
+    expect(find.textContaining('Stored worker line'), findsOneWidget);
   });
 
   testWidgets('inspecting a worker leaves the parent draft’s recipient', (

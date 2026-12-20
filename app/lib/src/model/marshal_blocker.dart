@@ -667,6 +667,30 @@ Future<MarshalBlockerResult> reconcileMarshalBlockerOutcome({
       words: 'The reviewed item is no longer in that project.',
     );
   }
+  if (current.version != review.expectedVersion) {
+    return const MarshalBlockerResult(
+      outcome: MarshalBlockerOutcome.stale,
+      words: 'The item changed before you confirmed. Check it again.',
+    );
+  }
+  final decision = current.decision;
+  if (decision == null ||
+      decision.id != review.decisionId ||
+      decision.effectID != review.effectId) {
+    return const MarshalBlockerResult(
+      outcome: MarshalBlockerOutcome.stale,
+      words: 'The decision changed before you confirmed. Check it again.',
+    );
+  }
+  final status = factory.statusOf(review.host, review.itemId);
+  if (status != null &&
+      status.actions != null &&
+      !status.actions!.contains('reconcile')) {
+    return const MarshalBlockerResult(
+      outcome: MarshalBlockerOutcome.stale,
+      words: 'The daemon no longer offers a check again for this item.',
+    );
+  }
   try {
     await factory.reconcile(
       review.host,

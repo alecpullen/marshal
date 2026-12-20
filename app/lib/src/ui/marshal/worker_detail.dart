@@ -80,9 +80,16 @@ class _WorkerDetailState extends State<WorkerDetail> {
   /// The worker selection this state's stores were built for.
   bool _built = false;
 
+  /// What the built stores belong to: the worker's identity, the session and
+  /// availability it was read at, and whether a builder exists at all. The
+  /// builders are named by presence rather than by closure identity, so a fresh
+  /// closure on each parent rebuild does not rebuild the stores, while a builder
+  /// that appears or disappears does.
   String get _buildKey =>
-      '${widget.worker.key}|${widget.worker.availability.name}|'
-      '${widget.worker.unreachableHost}';
+      '${widget.worker.key}|${widget.worker.sessionId}|'
+      '${widget.worker.availability.name}|'
+      '${widget.worker.unreachableHost}|'
+      '${widget.liveStoreFor != null}|${widget.parkedStoreFor != null}';
 
   String? _shownFor;
 
@@ -96,15 +103,17 @@ class _WorkerDetailState extends State<WorkerDetail> {
   void didUpdateWidget(WorkerDetail old) {
     super.didUpdateWidget(old);
     if (old.worker.key != widget.worker.key ||
+        old.worker.sessionId != widget.worker.sessionId ||
         old.worker.availability != widget.worker.availability ||
         old.worker.unreachableHost != widget.worker.unreachableHost ||
-        old.worker.sessionId != widget.worker.sessionId ||
-        old.liveStoreFor != widget.liveStoreFor ||
-        old.parkedStoreFor != widget.parkedStoreFor ||
-        old.density != widget.density) {
+        (old.liveStoreFor == null) != (widget.liveStoreFor == null) ||
+        (old.parkedStoreFor == null) != (widget.parkedStoreFor == null)) {
       _sync();
       return;
     }
+    // The density is the open view's own, not the stores': a density change
+    // keeps the built transcript and its cursor and just redraws the rows.
+    if (old.density != widget.density) _view?.density = widget.density;
     if (old.factory != widget.factory) _syncHold();
   }
 
@@ -178,6 +187,14 @@ class _WorkerDetailState extends State<WorkerDetail> {
     _view = null;
   }
 
+  /// Whether a store exists that this detail can read again. A worker with no
+  /// live and no parked store has nothing to re-read, so no control is drawn.
+  bool get _canReread =>
+      _parked != null ||
+      _live != null ||
+      widget.liveStoreFor != null ||
+      widget.parkedStoreFor != null;
+
   /// Reads the selected worker's transcript again after a failed read.
   void _reread() {
     final parked = _parked;
@@ -185,7 +202,18 @@ class _WorkerDetailState extends State<WorkerDetail> {
       unawaited(parked.load());
       return;
     }
-    if (_live != null) _sync();
+    if (_live != null) {
+      _sync();
+      return;
+    }
+    // No store is held yet: rebuild from the builders when there is one, so
+    // the read again is never inert.
+    if (widget.liveStoreFor == null && widget.parkedStoreFor == null) return;
+    setState(() {
+      _built = false;
+      _shownFor = null;
+      _sync();
+    });
   }
 
   @override
@@ -355,7 +383,9 @@ class _WorkerDetailState extends State<WorkerDetail> {
           padding: const EdgeInsets.all(Space.s16),
           child: StateMessage.unavailable(
             host: worker.unreachableHost,
-            action: StateAction('Read again', onTap: _reread),
+            action: _canReread
+                ? StateAction('Read again', onTap: _reread)
+                : null,
           ),
         ),
       );
@@ -368,7 +398,7 @@ class _WorkerDetailState extends State<WorkerDetail> {
           reason: worker.drillable
               ? 'This Studio cannot read this worker’s transcript.'
               : 'Only the recorded evidence is available for this worker.',
-          action: StateAction('Read again', onTap: _reread),
+          action: _canReread ? StateAction('Read again', onTap: _reread) : null,
         ),
       ),
     );

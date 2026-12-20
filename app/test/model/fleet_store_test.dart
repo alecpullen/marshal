@@ -1693,6 +1693,24 @@ void main() {
 
     expect(notices, 0);
   });
+
+  test('a schedules delta bumps the schedules version', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+    await settle();
+
+    final before = fixture.store.schedulesVersion('local');
+    fixture.delta('local', {'kind': 'schedules', 'scheduleId': 's-1'});
+    await settle();
+
+    expect(
+      fixture.store.schedulesVersion('local'),
+      before + 1,
+      reason: 'a schedules delta is what a schedule surface refreshes on',
+    );
+  });
 }
 
 /// The sentence both decode failures become: what a reader can act on, since

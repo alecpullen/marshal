@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,9 +67,10 @@ func TestServiceDepsServesTheRuntime(t *testing.T) {
 	// The default autoload injects a skill body into a fresh session; opt out
 	// so the fixture stays about the service's deps.
 	cfg.Skills.Autoload = nil
+	work := t.TempDir()
 
 	rt, err := StartRuntime(ctx,
-		WithWorkingDir(t.TempDir()),
+		WithWorkingDir(work),
 		WithHomeDir(t.TempDir()),
 		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
 		WithConfigLoader(func(config.LoadOptions) (config.Config, error) { return cfg, nil }),
@@ -105,6 +109,26 @@ func TestServiceDepsServesTheRuntime(t *testing.T) {
 	host, sess := service.New(deps)
 	if host == nil || sess == nil || sess.State() != rt.State {
 		t.Fatal("the service over the runtime's deps does not serve its state")
+	}
+
+	// The bounded read-only repository view /learn inspects is wired over the
+	// runtime's workspace root, through the native tools' own path resolution.
+	if deps.LearnLearner == nil {
+		t.Fatal("the deps serve no /learn repository view")
+	}
+	if err := os.WriteFile(filepath.Join(work, "learn-note.md"), []byte("a learned line\n"), 0o644); err != nil {
+		t.Fatalf("write workspace file: %v", err)
+	}
+	learner := deps.LearnLearner()
+	if learner == nil {
+		t.Fatal("LearnLearner returned nil for a configured workspace root")
+	}
+	excerpt, err := learner.ReadFile("learn-note.md", 1, 1)
+	if err != nil {
+		t.Fatalf("ReadFile over the learned workspace: %v", err)
+	}
+	if !strings.Contains(excerpt.Text, "a learned line") {
+		t.Fatalf("excerpt = %q, want the workspace file's line", excerpt.Text)
 	}
 
 	// A runtime whose provider build failed serves no work, as providerReady

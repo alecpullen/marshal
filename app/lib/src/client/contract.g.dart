@@ -21497,12 +21497,18 @@ class SkillEntry {
     required this.description,
     required this.risk,
     required this.scope,
+    this.source,
+    this.type,
+    this.typeLabel,
   });
 
   final String name;
   final String description;
   final String risk;
   final String scope;
+  final String? source;
+  final String? type;
+  final String? typeLabel;
 
   factory SkillEntry.fromJson(Map<String, dynamic> json) {
     return SkillEntry(
@@ -21510,6 +21516,9 @@ class SkillEntry {
       description: json['description'] as String,
       risk: json['risk'] as String,
       scope: json['scope'] as String,
+      source: json['source'] as String?,
+      type: json['type'] as String?,
+      typeLabel: json['typeLabel'] as String?,
     );
   }
 
@@ -21519,6 +21528,15 @@ class SkillEntry {
     json['description'] = description;
     json['risk'] = risk;
     json['scope'] = scope;
+    if (source != null) {
+      json['source'] = source;
+    }
+    if (type != null) {
+      json['type'] = type;
+    }
+    if (typeLabel != null) {
+      json['typeLabel'] = typeLabel;
+    }
     return json;
   }
 }

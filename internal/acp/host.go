@@ -1207,6 +1207,14 @@ func commandRuntimeFor(rt *app.Runtime) *CommandRuntime {
 	if auth := rt.AuthResolver; auth != nil {
 		crt.OpenStore = func() (credentials.Store, error) { return auth.OpenStore("marshal") }
 	}
+	// The headless /learn command runs on the session's service seam, so it
+	// sees the same tool-free drafting call and repository view the TUI and
+	// Studio do.
+	crt.Learn = func(ctx context.Context, params acpwire.LearnParams) (acpwire.LearnResult, error) {
+		deps := rt.ServiceDeps(ctx)
+		_, sess := service.New(deps)
+		return sess.Learn(ctx, params)
+	}
 	return crt
 }
 

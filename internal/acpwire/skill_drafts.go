@@ -85,6 +85,12 @@ type SkillDraft struct {
 	CanRevert         bool                 `json:"canRevert,omitempty"`
 }
 
+// SkillDraftList is session/learn_drafts' result: the session's drafts,
+// pending and resolved, oldest first.
+type SkillDraftList struct {
+	Drafts []SkillDraft `json:"drafts"`
+}
+
 // SkillDraftEditParams replaces a pending draft's content or type when its
 // revision still matches; the original proposal, rationale and citations are
 // immutable.

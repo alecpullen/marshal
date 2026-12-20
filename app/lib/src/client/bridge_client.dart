@@ -2456,6 +2456,9 @@ class BridgeClient {
     final nextKnown = next is List;
     final normalized = Map<String, dynamic>.from(body);
     if (!nextKnown) normalized['next'] = const <Object?>[];
+    // A pause is newer than the queue itself: an older daemon omits it and has
+    // no pause to report.
+    if (body['paused'] is! bool) normalized['paused'] = false;
     if (body['free'] is! num) {
       final lanes = (body['lanes'] as num?)?.toInt() ?? 0;
       final held = (body['held'] as num?)?.toInt() ?? 0;

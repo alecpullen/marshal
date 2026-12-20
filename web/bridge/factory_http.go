@@ -755,11 +755,29 @@ func (a *factoryAPI) CommandAuthorized(ctx context.Context, id string, cmd Facto
 			return FactoryItem{}, err
 		}
 		conf := item.Draft.Config
+		if cmd.Kind == "approve" {
+			// The OCR selection the draft froze must still be the profile
+			// the host offers, exactly as the Studio approval checks it.
+			if err := a.factoryVerifyOCRConfig(ctx, item.Draft.Config); err != nil {
+				return FactoryItem{}, err
+			}
+		}
 		if cmd.Kind == "retry" {
-			if err := factoryNormalize(cmd.Replacement); err != nil {
+			// A replacement resolves an unresolved {mode, profile} selection
+			// and verifies a carried descriptor, exactly as the Studio path
+			// does before freezing the pre-publish profile.
+			replacement := *cmd.Replacement
+			replacement.RequestID = cmd.RequestID
+			var err error
+			replacement.Config, err = a.factoryApproveOCRConfig(ctx, replacement.Config)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			if err := factoryNormalize(&replacement); err != nil {
 				return FactoryItem{}, factoryInputError(err)
 			}
-			conf = cmd.Replacement.Config
+			cmd.Replacement = &replacement
+			conf = replacement.Config
 		}
 		if err := a.factoryValidatePrePublish(ctx, conf); err != nil {
 			return FactoryItem{}, err
@@ -1028,7 +1046,27 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if cmd.Revision == nil || cmd.Revision.FollowUp == nil {
 			return FactoryItem{}, fmt.Errorf("%w: revision.followUp required", errFactoryInput)
 		}
-		candidate, err := factoryFollowUpCandidate(*cmd.Revision.FollowUp)
+		revision := *cmd.Revision
+		followUp := *revision.FollowUp
+		// Resolve a selection that carries only {mode, profile} and verify
+		// one that already carries a descriptor, so an unresolved follow-up
+		// succeeds while a stale or forged descriptor is refused before the
+		// follow-up's config is stored in the journal.
+		var ocrErr error
+		if ocr := followUp.Config.OCR; ocr != nil && ocr.Digest == "" && ocr.Origin == "" && ocr.Model == "" && ocr.Version == "" {
+			followUp.Config, ocrErr = a.factoryResolveOCRConfig(ctx, followUp.Config)
+		} else {
+			ocrErr = a.factoryVerifyOCRConfig(ctx, followUp.Config)
+		}
+		if ocrErr != nil {
+			return FactoryItem{}, ocrErr
+		}
+		if err := factoryNormalize(&followUp); err != nil {
+			return FactoryItem{}, factoryInputError(err)
+		}
+		revision.FollowUp = &followUp
+		cmd.Revision = &revision
+		candidate, err := factoryFollowUpCandidate(followUp)
 		if err != nil {
 			return FactoryItem{}, err
 		}

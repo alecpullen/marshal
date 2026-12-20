@@ -1460,8 +1460,37 @@ func factoryOCRMarkInterrupted(i *FactoryItem) bool {
 // spawn binds: the canonical trusted project root the OCR grant names, and the
 // worker identity the session serves. It is never read from a review request.
 type factoryOCRWorkerBinding struct {
-	Project string
-	Worker  string
+	Project string `json:"project"`
+	Worker  string `json:"worker"`
+}
+
+// factoryOCRWorkerBindingForAgent answers the trusted OCR worker binding a
+// restored or recovered reviewer agent was spawned with (factory OCR D2), or nil
+// for every other agent. The binding is persisted on the agent record; a record
+// written before it was persisted is derived from the item's latest approval and
+// the worker's spawn effect, the same project and worker its spawn bound.
+func (f *Fleet) factoryOCRWorkerBindingForAgent(a Agent) *factoryOCRWorkerBinding {
+	if a.FactoryRole != "reviewer" || a.FactoryItemID == "" || a.FactorySpawnEffectID == "" {
+		return nil
+	}
+	if worker := cloneOCRWorker(a.OCRWorker); worker != nil {
+		return worker
+	}
+	if f == nil || f.factory == nil || f.factory.store == nil {
+		return nil
+	}
+	item, err := f.factory.store.Get(a.FactoryItemID)
+	if err != nil || len(item.Approvals) == 0 {
+		return nil
+	}
+	conf := item.Approvals[len(item.Approvals)-1].Config
+	if conf.OCR == nil || !factoryOCRModeActive(conf.OCR.Mode) {
+		return nil
+	}
+	return &factoryOCRWorkerBinding{
+		Project: conf.ProjectRoot,
+		Worker:  "reviewer:" + a.FactorySpawnEffectID,
+	}
 }
 
 // factoryOCRShadowDeadline bounds one bridge-side shadow pass. It sits just

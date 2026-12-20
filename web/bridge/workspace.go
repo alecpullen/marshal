@@ -75,6 +75,11 @@ type Agent struct {
 	// It is empty for the local factory's own workers.
 	FactoryOrigin string `json:"factoryOrigin,omitempty"`
 	FactoryParked bool   `json:"factoryParked,omitempty"`
+	// OCRWorker is the trusted OCR worker binding a factory reviewer
+	// session was spawned with (factory OCR D2), persisted so a restored,
+	// resumed or freshly recovered reviewer re-establishes the same binding
+	// on its agent host. Empty for every other agent.
+	OCRWorker *factoryOCRWorkerBinding `json:"ocrWorker,omitempty"`
 	Project       string `json:"project"`
 	Name          string `json:"name,omitempty"`
 	// Mode and Auto are the starting interaction defaults this agent was

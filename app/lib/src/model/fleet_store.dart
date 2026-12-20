@@ -304,6 +304,11 @@ class FleetStore extends ChangeNotifier {
   /// (agent-first Studio, task 7).
   CoordinatorDelta? coordinator(String host) => _state(host).coordinator;
 
+  /// Bumped by each schedules delta [host] sent: a schedule was saved or
+  /// deleted, or a scheduled run's result changed. A surface that shows the
+  /// schedules watches this to tell a newer delta from one already handled.
+  int schedulesVersion(String host) => _state(host).schedulesSeq;
+
   /// Reads one host's snapshot: its agents, projects, inbox and budgets,
   /// and, beside the budgets, the session index.
   ///
@@ -695,6 +700,12 @@ class FleetStore extends ChangeNotifier {
               root: SessionsDelta.fromJson(decoded).project,
             ),
           );
+        case 'schedules':
+          // A schedule was saved or deleted, or a scheduled run's result
+          // changed. The delta carries no rows, so the schedules are read
+          // again; the version says a newer delta arrived while a surface
+          // was deciding what to refresh.
+          state.schedulesSeq += 1;
         default:
           _applyFleetDelta(host, state, FleetDelta.fromJson(decoded));
       }
@@ -810,6 +821,7 @@ class FleetStore extends ChangeNotifier {
       case DeltaKind.deltaProjectAdded:
       case DeltaKind.deltaInbox:
       case DeltaKind.deltaSessions:
+      case DeltaKind.deltaSchedules:
       case DeltaKind.deltaCoordinator:
       case DeltaKind.deltaFactoryItem:
         // Handled elsewhere, or a kind this build does not know. A project's
@@ -1141,6 +1153,10 @@ class _HostState {
   /// Bumped by each coordinator delta, so a surface can tell a newer one from
   /// the same one seen again.
   int coordinatorSeq = 0;
+
+  /// Bumped by each schedules delta, so a surface showing the schedules can
+  /// tell a newer one from the same one seen again.
+  int schedulesSeq = 0;
 
   /// Bumped by each read, so a slow answer cannot overwrite a newer one.
   int generation = 0;

@@ -172,6 +172,11 @@ class _ConnectRepositoryFormState extends State<ConnectRepositoryForm>
   var _forge = 'github';
   String? _credential;
 
+  /// Whether a credential is being made here, for the repository this sheet
+  /// connects: the repository does not exist yet, so the credential names it
+  /// and is chosen for it.
+  var _addingCredential = false;
+
   /// The id follows the URL until someone edits it themselves.
   var _idEdited = false;
 
@@ -323,16 +328,41 @@ class _ConnectRepositoryFormState extends State<ConnectRepositoryForm>
             MenuChoice(
               'None yet',
               'It can be read for issues; add one to let Marshal push',
-              onSelect: () => setState(() => _credential = null),
+              onSelect: () => setState(() {
+                _credential = null;
+                _addingCredential = false;
+              }),
             ),
             for (final choice in choices)
               MenuChoice(
                 choice.id,
                 '${choice.kind}${choice.isSet ? '' : ' · its secret is missing'}',
-                onSelect: () => setState(() => _credential = choice.id),
+                onSelect: () => setState(() {
+                  _credential = choice.id;
+                  _addingCredential = false;
+                }),
               ),
+            MenuChoice(
+              'A new credential',
+              'Paste a token, or name an environment variable or an SSH key',
+              onSelect: () => setState(() => _addingCredential = true),
+            ),
           ],
         ),
+        if (_addingCredential) ...[
+          const SizedBox(height: Space.s16),
+          CredentialForm(
+            model: widget.model,
+            suggestedID: credentialIDFor(
+              _id.text.trim().isEmpty ? 'repository' : _id.text.trim(),
+            ),
+            onDone: (id) => setState(() {
+              _addingCredential = false;
+              _credential = id;
+            }),
+            onCancel: () => setState(() => _addingCredential = false),
+          ),
+        ],
         const SizedBox(height: Space.s16),
         Field(
           label: 'Branch',
@@ -371,14 +401,18 @@ class _ConnectRepositoryFormState extends State<ConnectRepositoryForm>
   };
 }
 
-/// A credential for one repository, made in place in its detail: a token
-/// pasted here, an environment variable the daemon reads, or an SSH key file
-/// on the daemon's machine.
+/// A credential: a token pasted here, an environment variable the daemon
+/// reads, or an SSH key file on the daemon's machine.
+///
+/// It is made in place in a repository's detail, which points that
+/// repository at it once it is stored, or in the sheet that connects one,
+/// which has no repository to point at it yet and uses it for the one it adds.
 class CredentialForm extends StatefulWidget {
   const CredentialForm({
     super.key,
     required this.model,
-    required this.repoID,
+    this.repoID,
+    this.suggestedID,
     required this.onDone,
     required this.onCancel,
   });
@@ -386,10 +420,16 @@ class CredentialForm extends StatefulWidget {
   final ConnectionsModel model;
 
   /// The repository the credential is for, which is pointed at it once it is
-  /// stored.
-  final String repoID;
+  /// stored. Null when the credential is made before the repository that uses
+  /// it exists.
+  final String? repoID;
 
-  final VoidCallback onDone;
+  /// The id the form starts with, when [repoID] names no repository: the
+  /// repository a sheet is connecting names the credential it suggests.
+  final String? suggestedID;
+
+  /// Told the id the credential was stored under.
+  final void Function(String id) onDone;
   final VoidCallback onCancel;
 
   @override
@@ -397,7 +437,9 @@ class CredentialForm extends StatefulWidget {
 }
 
 class _CredentialFormState extends State<CredentialForm> with _Submitting {
-  late final _id = TextEditingController(text: credentialIDFor(widget.repoID));
+  late final _id = TextEditingController(
+    text: widget.suggestedID ?? credentialIDFor(widget.repoID ?? 'repository'),
+  );
   final _value = TextEditingController();
   var _source = CredentialSource.pastedToken;
 
@@ -409,15 +451,16 @@ class _CredentialFormState extends State<CredentialForm> with _Submitting {
   }
 
   Future<void> _save() async {
+    final id = _id.text.trim();
     final done = await submit(
       () => widget.model.addCredential(
-        id: _id.text.trim(),
+        id: id,
         source: _source,
         value: _value.text.trim(),
         repoID: widget.repoID,
       ),
     );
-    if (done) widget.onDone();
+    if (done) widget.onDone(id);
   }
 
   void _pick(CredentialSource source) {

@@ -371,6 +371,42 @@ class _ItemAsksState extends State<ItemAsks> {
     final body = ask.body.trim();
     final convergence = _convergenceOf(ask);
     final order = _mergeOrderOf(ask);
+    final orderDetail = order == null ? null : _mergeOrderDetail(order);
+    // The answer field is the card's own, inside its border and ahead of the
+    // action it enables (§5): a field drawn under the card asks for an answer
+    // outside the room the question was given.
+    final answerField = ask.kind == model.AskKind.decision
+        ? Field(
+            label: 'Your answer',
+            controller: _draft.answer,
+            hint: 'In your own words',
+            // The answer action is drawn disabled until there are words, so
+            // the card is rebuilt as the person types.
+            onChanged: (_) => setState(() {}),
+          )
+        : null;
+    // The findings sit between the reason and the answers, and the answer
+    // field follows them: a person deciding readiness sees what they are
+    // accepting before they accept (design C5). The merges a finish waits for
+    // sit there for the same reason: they are what the answer is read
+    // against, and each one opens its own item (factory reliability 10).
+    final detailParts = <Widget>[
+      if (convergence != null) ConvergenceFindings(view: convergence),
+      ?orderDetail,
+      ?answerField,
+    ];
+    final detail = detailParts.isEmpty
+        ? null
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < detailParts.length; i++) ...[
+                if (i > 0) const SizedBox(height: Space.s12),
+                detailParts[i],
+              ],
+            ],
+          );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -383,16 +419,7 @@ class _ItemAsksState extends State<ItemAsks> {
               ? ask.title
               : convergenceHeadline(widget.item.decisionKind),
           body: body.isEmpty ? null : body,
-          // The findings sit between the reason and the answers: a person
-          // deciding readiness sees what they are accepting before they accept
-          // (design C5). The merges a finish waits for sit there for the same
-          // reason: they are what the answer is read against, and each one
-          // opens its own item (factory reliability 10).
-          detail: convergence != null
-              ? ConvergenceFindings(view: convergence)
-              : order == null
-              ? null
-              : _mergeOrderDetail(order),
+          detail: detail,
           waiting: waiting,
           actions: [
             for (final action in _actions(ask))
@@ -449,20 +476,6 @@ class _ItemAsksState extends State<ItemAsks> {
               'Try again',
               onTap: _deliveryAgain ?? () => _finishHere(ask),
             ),
-          ),
-        ],
-        if (ask.kind == model.AskKind.decision) ...[
-          const SizedBox(height: Space.s8),
-          // At most one decision ask is built from asksOf (it is gated on the
-          // item's single pending decision), so one answer controller is
-          // enough; a second decision would need its own.
-          Field(
-            label: 'Your answer',
-            controller: _draft.answer,
-            hint: 'In your own words',
-            // The answer action is drawn disabled until there are words, so
-            // the card is rebuilt as the person types.
-            onChanged: (_) => setState(() {}),
           ),
         ],
         // The retry's fields belong to the one ask that retries; a failure

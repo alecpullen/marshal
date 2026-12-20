@@ -2725,15 +2725,22 @@ func TestFactoryNotAlongsideFromEitherSide(t *testing.T) {
 	if live := liveWorkerItems(t, s); !sameNames(live, runner.Title, gamma.Title) {
 		t.Fatalf("items with a live worker = %v, want the runner and gamma", live)
 	}
-	// The partner gives its lane back and the prepared spawns start: the
-	// effects were left prepared, exactly as a full lane leaves them.
+	// The partner gives its not-alongside lane back and the prepared spawns
+	// start: its uncertain effect settles and the runner's state leaves the
+	// active work that holds a not-alongside lane (spec D1).
 	current, err := s.Get(runner.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Update(runner.ID, "park-runner", current.Version, json.RawMessage(`{"park":true}`), func(dst *FactoryItem) error {
+		dst.State = "stopped"
 		for n := range dst.Workers {
 			dst.Workers[n].Parked = true
+		}
+		for n := range dst.Effects {
+			if dst.Effects[n].Status == "uncertain" {
+				dst.Effects[n].Status = "completed"
+			}
 		}
 		return nil
 	}, now); err != nil {

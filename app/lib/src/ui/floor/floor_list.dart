@@ -716,6 +716,13 @@ class FloorHealthBar extends StatelessWidget {
           'Lanes ${health.lanesBusy} of ${health.lanes}',
           style: e.monoSmall.tint(e.muted),
         ),
+      // Capacity with nothing eligible to run on it: the person can see a slot
+      // is sitting idle rather than guessing why the floor has not moved (D3).
+      if (health.idleSlots > 0)
+        Text(
+          'Idle slots: ${health.idleSlots}',
+          style: e.monoSmall.tint(e.muted),
+        ),
       Text(
         'Lost now ${health.lostNow}',
         style: e.monoSmall.tint(health.lostNow > 0 ? e.warn : e.muted),

@@ -5292,7 +5292,31 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			EffectivePriority: eff[claim.item.ID].Effective,
 		})
 	}
+	// Idle slots: the host's free agent slots while no queued item is
+	// eligible to start on them (idle-slot backfill spec D3). A host whose
+	// highest-priority chain is blocked, with nothing approved and independent
+	// left in the queue, has slot capacity nobody can use, and the Floor's
+	// health line says so rather than leaving a person to guess why a lane
+	// sits empty.
+	if len(queue.backfillCandidates()) == 0 {
+		status.IdleSlots = c.factoryIdleSlots()
+	}
 	return status
+}
+
+// factoryIdleSlots answers how many of the host's agent slots are free now, or
+// 0 when the host reports no finite pool: a pool with no limit always has
+// room, so it has no idle slot to name.
+func (c *FactoryController) factoryIdleSlots() int {
+	pool, ok := c.effects.(factorySlotPool)
+	if !ok {
+		return 0
+	}
+	free, limit := pool.slotCapacity()
+	if limit <= 0 {
+		return 0
+	}
+	return free
 }
 
 // factoryQueueWaiting names the first reason an owned item waits, and the items

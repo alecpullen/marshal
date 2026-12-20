@@ -448,3 +448,51 @@ func TestBackfillUnboundedSlotPoolKeepsLanes(t *testing.T) {
 		t.Fatalf("backfill started %d items, want 2 on an unbounded slot pool with a reserve", started)
 	}
 }
+
+// TestBackfillQueueReportsIdleSlots pins spec D3's queue summary: a host whose
+// capacity is free and whose queued items have none eligible to start on it
+// reports how many agent slots sit idle, and reports none once an approved
+// independent item can take them or no slot is free.
+func TestBackfillQueueReportsIdleSlots(t *testing.T) {
+	r, pool := newSlotRig(t, 2, 4)
+	r.c.effects = &backfillSlotEffects{slotEffects: r.c.effects.(*slotEffects)}
+	blockedPriorityChain(t, r, "blocked")
+	// One slot is taken by an agent the factory did not start, leaving three
+	// free with nothing in the queue eligible for them.
+	if !pool.tryAcquire() {
+		t.Fatal("the first slot of 4 was not free")
+	}
+
+	r.tick()
+
+	if got := r.c.Queue().IdleSlots; got != 3 {
+		t.Fatalf("idle slots = %d, want the 3 free agent slots with nothing eligible", got)
+	}
+
+	// An approved item with no need can take the idle slots: the capacity is
+	// usable rather than idle.
+	indep := queueItem(t, r.c, r.s, "indep", r.clock.advance(time.Minute))
+	if got := r.c.Queue().IdleSlots; got != 0 {
+		t.Fatalf("idle slots = %d, want none while %s can start on them", got, indep.ID)
+	}
+
+	// The independent item starts on the idle capacity and takes a slot: with
+	// nothing queued behind it, the slots left free are idle again.
+	r.tick()
+	if !r.holdsLive(indep.ID) {
+		t.Fatalf("the independent item did not start on the idle capacity: %+v", r.get(indep.ID))
+	}
+	if got := r.c.Queue().IdleSlots; got != 2 {
+		t.Fatalf("idle slots = %d, want the 2 slots left free once %s started", got, indep.ID)
+	}
+
+	// Every slot taken: no capacity sits idle either.
+	for n := 0; n < 2; n++ {
+		if !pool.tryAcquire() {
+			t.Fatalf("slot %d of the 2 left free was not free", n)
+		}
+	}
+	if got := r.c.Queue().IdleSlots; got != 0 {
+		t.Fatalf("idle slots = %d, want none with every slot taken", got)
+	}
+}

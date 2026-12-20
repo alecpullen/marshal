@@ -4147,6 +4147,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           statuses: statuses,
           lanes: queue?.lanes ?? 0,
           held: queue?.held ?? 0,
+          idleSlots: queue?.idleSlots ?? 0,
           lostRecent: lostRecent ?? Duration.zero,
           lostRecentKnown: lostRecent != null,
         ),

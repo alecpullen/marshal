@@ -16335,6 +16335,11 @@ class FactoryHostSettingsState {
 ///
 /// Free is the lanes less the lanes an item holds now, never below zero.
 ///
+/// IdleSlots is how many of the host's agent slots sit idle while nothing in
+/// the queue can take them: capacity is free and no queued item is eligible for
+/// the backfill lane (idle-slot backfill spec D3). It is omitted when zero, so
+/// a queue with no idle capacity keeps the bytes it had.
+///
 /// Next is the claim order: the items that would take the next freed lanes, in
 /// the order the scheduler hands them out, each with the step it would run
 /// there. It is computed with the scheduler's own comparator over the items the
@@ -16345,6 +16350,7 @@ class FactoryQueueStatus {
     required this.lanes,
     required this.held,
     required this.free,
+    this.idleSlots,
     required this.next,
     required this.items,
   });
@@ -16354,6 +16360,10 @@ class FactoryQueueStatus {
   /// Free is how many lanes are free right now: Lanes less Held, never
   /// below zero.
   final int free;
+  /// IdleSlots is how many agent slots are free while no queued item is
+  /// eligible to start on them: capacity a person reading the Floor's
+  /// health line can see is unused (idle-slot backfill spec D3).
+  final int? idleSlots;
   final List<FactoryQueueNext> next;
   final List<FactoryQueueEntry> items;
 
@@ -16362,6 +16372,7 @@ class FactoryQueueStatus {
       lanes: (json['lanes'] as num).toInt(),
       held: (json['held'] as num).toInt(),
       free: (json['free'] as num).toInt(),
+      idleSlots: (json['idleSlots'] as num?)?.toInt(),
       next: _list(
         json['next'],
         (value) => _object(value, FactoryQueueNext.fromJson),
@@ -16378,6 +16389,9 @@ class FactoryQueueStatus {
     json['lanes'] = lanes;
     json['held'] = held;
     json['free'] = free;
+    if (idleSlots != null) {
+      json['idleSlots'] = idleSlots;
+    }
     json['next'] = [
       for (final value in next) value.toJson(),
     ];

@@ -198,6 +198,12 @@ class QueueModel extends ChangeNotifier {
   /// How many lanes are free right now, as the bridge counted them.
   int get free => _queue?.free ?? 0;
 
+  /// How many agent slots sit idle while no queued item can start on them, as
+  /// the bridge counted them (idle-slot backfill D3). Zero when the capacity
+  /// has an eligible item, and when an older bridge omits the field: the health
+  /// line then names no idle slot rather than guessing one.
+  int get idleSlots => _queue?.idleSlots ?? 0;
+
   /// The bridge's claim order: the items that would take the next freed lanes,
   /// in the order the scheduler hands them out (factory queue page D1). Empty
   /// when [nextKnown] is false.

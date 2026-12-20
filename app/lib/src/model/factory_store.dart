@@ -2575,6 +2575,14 @@ class FactoryStore extends ChangeNotifier {
         }),
       );
 
+  /// Starts a blocked queued item on its blocking need's current published
+  /// pull request head without dropping the need edge (blast radius design
+  /// D3). The bridge refuses it unless the item is queued and its blocking
+  /// need has a published pull request head, and it keeps the ready gate on the
+  /// need edge, so the item still cannot go ready before the need is met.
+  Future<FactoryItem> softStart(String host, String id) =>
+      command(host, id, _command({'kind': 'soft_start'}));
+
   /// Merges the reviewed pull request and completes the item.
   ///
   /// The reviewed identity is the item's own record of the pull request the

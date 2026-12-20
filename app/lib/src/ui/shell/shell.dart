@@ -6795,6 +6795,10 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       // pull request, so its words belong beside the reason the person kept.
       onAdoptHead: (reason) =>
           store.adoptHead(host, item.id, view.decisionID, reason),
+      // The deliberate soft-start override (blast radius design D3): the item
+      // starts on the blocking need's current published head, and its ready
+      // gate still waits for the need.
+      onSoftStart: () => store.softStart(host, item.id),
       // A stop's refusal is the bridge's own answer too — the worker is in the
       // middle of a turn — so it is thrown to the card that sent it.
       onStopWorker: () => store.stopWorker(host, item.id, view.decisionID),
@@ -7746,6 +7750,9 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       onAdoptHead: store == null
           ? null
           : (reason) => store.adoptHead(host, item.id, view.decisionID, reason),
+      onSoftStart: store == null
+          ? null
+          : () => _command(() => store.softStart(host, item.id)),
       onStopWorker: store == null
           ? null
           : () => store.stopWorker(host, item.id, view.decisionID),

@@ -838,6 +838,15 @@ func factoryDecision(i *FactoryItem, kind, reason string, now time.Time) {
 	i.History = append(i.History, FactoryEvent{At: now, Kind: kind, Message: reason})
 }
 
+// factoryCIBlockedDecision reports whether the decision is the one the factory
+// raised when EvaluateFactoryCI found the round's required checks blocked: a
+// check that was cancelled, skipped or timed out, or one that needs approval
+// on the forge. It is the one ci_unavailable reason about the checks rather
+// than about reading them, so a later healthy read clears it.
+func factoryCIBlockedDecision(d *FactoryDecision) bool {
+	return d != nil && d.Kind == "ci_unavailable" && d.Reason == factoryChecksBlockedReason
+}
+
 // factoryApplyAnswer applies a person's answer to the item's open question.
 func factoryApplyAnswer(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
 	return factoryAnswerQuestion(i, c.DecisionID, c.Answer, factoryAnswerKind, p, now)
@@ -6411,6 +6420,30 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 				return updateErr
 			}
 			i = cleared
+		}
+		if factoryCIBlockedDecision(i.Decision) && len(i.Rounds) > 0 && len(i.Approvals) > 0 &&
+			obs.CI != nil && obs.CI.HeadSHA == i.Rounds[len(i.Rounds)-1].HeadSHA {
+			// The checks the factory raised the stop for are being read for the
+			// round's head: if they are now running, passed or definitely
+			// failed, the block is over and the item continues without a Retry.
+			conf := i.Approvals[len(i.Approvals)-1].Config
+			switch state, _ := EvaluateFactoryCI(*obs.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged); state {
+			case "waiting", "passed", "failed":
+				cleared, updateErr := c.internalUpdate(i, "observe_recovered", func(dst *FactoryItem) error {
+					if !factoryCIBlockedDecision(dst.Decision) {
+						return ErrFactoryConflict
+					}
+					dst.Decision = nil
+					dst.State = "checking"
+					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "ci_unavailable_cleared", Message: "CI evidence is available again; the checks are no longer blocked, so the item continues"})
+					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryEventChecksStarted, Message: "the item resumed waiting on the checks of the head it pushed"})
+					return nil
+				})
+				if updateErr != nil {
+					return updateErr
+				}
+				i = cleared
+			}
 		}
 		if i.Decision != nil && i.Decision.Kind == "ci_wait" {
 			// A journal written before a slow wait stopped being a question

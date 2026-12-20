@@ -1439,16 +1439,67 @@ func (g *factoryGit) restackHave(ctx context.Context, dir string, item FactoryIt
 		return nil
 	}
 	branch := factoryPRBase(item)
+	// The branch a need's head used to live on may have moved or vanished:
+	// a force-pushed parent or a merged one whose branch was deleted leaves
+	// oldBase on no head at all. Each fallback is tried from there.
+	if branch != "" {
+		if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "origin", "refs/heads/"+branch); err == nil {
+			if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
+				return nil
+			}
+		}
+	}
+	// A full commit name is the only thing handed to git as a revision, so
+	// nothing a forge reports can be read as an option or a ref expression.
+	if factoryCommitPattern.MatchString(sha) {
+		if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "origin", sha); err == nil {
+			if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
+				return nil
+			}
+		}
+	}
+	if err := g.restackFetchFromMirror(ctx, dir, item, sha); err == nil {
+		return nil
+	}
 	if branch == "" {
 		return fmt.Errorf("factory: base %s is not in the checkout", factorySeedShortSHA(sha))
 	}
-	if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "origin", "refs/heads/"+branch); err != nil {
-		return fmt.Errorf("factory: fetch base branch %s: %v", branch, err)
+	return fmt.Errorf("factory: base %s is not on %s", factorySeedShortSHA(sha), branch)
+}
+
+// restackFetchFromMirror fetches one commit from the local bridge mirror
+// through a short-lived ref: the mirror is a bare clone the bridge already
+// holds, and a standard upload-pack transfers a commit only when a ref names
+// it, so the ref makes the transfer work without requiring
+// uploadpack.allowAnySHA1InWant on the mirror.
+func (g *factoryGit) restackFetchFromMirror(ctx context.Context, dir string, item FactoryItem, sha string) error {
+	if !factorySafeID.MatchString(item.ID) {
+		return fmt.Errorf("factory: unsafe item ID for a mirror fetch")
 	}
-	if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err != nil {
-		return fmt.Errorf("factory: base %s is not on %s", factorySeedShortSHA(sha), branch)
+	mirror := g.fleet.mirrorDirForSource(item.RepoID)
+	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
+		return fmt.Errorf("factory: the home has no mirror of %s", item.RepoID)
 	}
-	return nil
+	mu := g.fleet.git.mirrorMutex(mirror)
+	mu.Lock()
+	defer mu.Unlock()
+	if _, err := g.git(ctx, mirror, "cat-file", "-e", sha+"^{commit}"); err != nil {
+		return fmt.Errorf("factory: the mirror does not hold %s", factorySeedShortSHA(sha))
+	}
+	ref := "refs/marshal-fetch/" + item.ID + "-" + factorySeedShortSHA(sha)
+	if _, err := g.git(ctx, mirror, "update-ref", ref, sha); err != nil {
+		return err
+	}
+	cleanCtx, cancel := factoryGitAbortCtx(ctx)
+	defer cancel()
+	defer func() {
+		_, _ = g.git(cleanCtx, mirror, "update-ref", "-d", ref)
+	}()
+	if _, err := g.git(ctx, dir, "fetch", "--no-tags", mirror, ref); err != nil {
+		return err
+	}
+	_, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}")
+	return err
 }
 
 // ReviewCarried reports whether a restack replayed the same patches: the stable
@@ -1579,8 +1630,13 @@ func (g *factoryGit) MakeIntegrationBase(ctx context.Context, item FactoryItem, 
 	merged := heads[0]
 	for _, head := range heads[1:] {
 		if _, err := g.git(ctx, dir, factoryGitArgs("merge", "--no-ff", "-m", "Integrate factory needs for "+item.ID, head)...); err != nil {
-			unmerged, _ := g.raw(ctx, dir, "diff", "--name-only", "-z", "--diff-filter=U")
-			_, _ = g.git(ctx, dir, "merge", "--abort")
+			abortCtx, cancel := factoryGitAbortCtx(ctx)
+			unmerged, _ := g.raw(abortCtx, dir, "diff", "--name-only", "-z", "--diff-filter=U")
+			_, _ = g.git(abortCtx, dir, "merge", "--abort")
+			cancel()
+			if ctx.Err() != nil {
+				return "", nil, err
+			}
 			if len(factoryPathList(unmerged)) == 0 {
 				return "", nil, err
 			}

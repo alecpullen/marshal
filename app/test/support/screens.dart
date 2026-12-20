@@ -719,22 +719,41 @@ SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
 
 /// The recipes the Automations fixture lists: one of the bridge's, one of the
 /// user's.
-RecipesModel _recipesFixture() => RecipesModel.fixture(const [
-  Recipe(
-    name: 'gate',
-    title: 'The gate',
-    kind: 'prompt',
-    prompt: 'Run the gate on {{ branch }}',
-    builtin: true,
-  ),
-  Recipe(
-    name: 'nightly-gate',
-    title: 'Nightly gate',
-    kind: 'prompt',
-    prompt: 'Run the gate',
-    builtin: false,
-  ),
-]);
+RecipesModel _recipesFixture() => RecipesModel.fixture(
+  const [
+    Recipe(
+      name: 'gate',
+      title: 'The gate',
+      description: 'Run the gate on a pull request',
+      kind: 'prompt',
+      mode: 'ask',
+      prompt: 'Run the gate on {{ branch }}',
+      inputs: [RecipeInput(name: 'branch', label: 'Branch', required: true)],
+      limits: RecipeLimits(maxMinutes: 30),
+      output: 'none',
+      builtin: true,
+    ),
+    Recipe(
+      name: 'nightly-gate',
+      title: 'Nightly gate',
+      kind: 'prompt',
+      mode: 'act',
+      auto: false,
+      prompt: 'Run the gate',
+      limits: RecipeLimits(maxUSD: 2.5),
+      builtin: false,
+    ),
+  ],
+  projects: const ['/home/u/marshal'],
+  repos: const [
+    Repo(
+      id: 'acme/widgets',
+      url: 'https://example.com/acme/widgets.git',
+      ownerID: 'owner-1',
+      forge: 'github',
+    ),
+  ],
+);
 
 /// The watches the Automations fixture lists: one that tripped with a
 /// reroute, and one watching quietly from the bridge's own session.

@@ -366,12 +366,12 @@ const (
 	factoryOCRMaxWireBytes       = 8 << 20
 
 	factoryOCRMaxIDBytes       = 64
-	factoryOCRMaxRunIDBytes    = 128
-	factoryOCRMaxVersionBytes  = 64
+	factoryOCRMaxRunIDBytes    = 256
+	factoryOCRMaxVersionBytes  = 128
 	factoryOCRMaxProviderBytes = 64
-	factoryOCRMaxModelBytes    = 128
+	factoryOCRMaxModelBytes    = 256
 	factoryOCRMaxProfileBytes  = 64
-	factoryOCRMaxCategoryBytes = 64
+	factoryOCRMaxCategoryBytes = 128
 	factoryOCRMaxSessionBytes  = 256
 	factoryOCRMaxKeyBytes      = 256
 
@@ -405,26 +405,42 @@ func factoryOCRClipBytes(s string, max int) string {
 	return s[:cut]
 }
 
-// factoryOCRClipString makes s valid UTF-8, strips terminal control characters
-// (newlines and tabs are kept for explanations) and clips it to at most max
-// bytes without splitting a rune. The second answer is true when anything was
-// changed, so the caller can mark the evidence truncated.
-func factoryOCRClipString(s string, max int) (string, bool) {
+// factoryOCRClipString makes s valid UTF-8, strips terminal control characters,
+// collapses line breaks and tabs to spaces unless allowNewlines (explanations and
+// background keep them), and clips it to at most max bytes without splitting a
+// rune. The second answer is true when anything was changed, so the caller can
+// mark the evidence truncated.
+func factoryOCRClipString(s string, max int, allowNewlines bool) (string, bool) {
+	changed := false
 	if !utf8.ValidString(s) {
 		s = strings.ToValidUTF8(s, "")
+		changed = true
 	}
 	var b strings.Builder
-	changed := false
 	for _, r := range s {
-		if r == '\n' || r == '\t' {
-			b.WriteRune(r)
-			continue
-		}
-		if r < 0x20 || r == 0x7f {
+		switch {
+		case r == '\n' || r == '\t':
+			if allowNewlines {
+				b.WriteRune(r)
+			} else {
+				// A single-line field replaces a line break or tab with a
+				// space, as the host sanitizer collapses them, instead of
+				// keeping a value the run validation would reject.
+				b.WriteRune(' ')
+				changed = true
+			}
+		case r == '\r':
+			if allowNewlines {
+				changed = true
+			} else {
+				b.WriteRune(' ')
+				changed = true
+			}
+		case r < 0x20 || r == 0x7f:
 			changed = true
-			continue
+		default:
+			b.WriteRune(r)
 		}
-		b.WriteRune(r)
 	}
 	out := b.String()
 	if len(out) <= max {
@@ -438,6 +454,21 @@ func factoryOCRClipString(s string, max int) (string, bool) {
 		return "", true
 	}
 	return strings.TrimRight(out[:cut], " \t\r\n"), true
+}
+
+// factoryOCRPathValid trims and validates one repository-relative path without
+// clipping it: a path over the bound names no real file, so it is dropped and
+// the caller marks the evidence truncated rather than fabricating a shorter path.
+// The second answer is true when the path exceeded the bound.
+func factoryOCRPathValid(raw string) (string, bool, bool) {
+	p := strings.TrimSpace(raw)
+	if len(p) > factoryOCRMaxPathBytes {
+		return "", true, false
+	}
+	if factoryOCRTextProblem(p, factoryOCRMaxPathBytes, false) != "" || factorySnapshotPathProblem(p) != "" {
+		return "", false, false
+	}
+	return p, false, true
 }
 
 // factoryOCRTextProblem reports why a persisted string is outside the bound,
@@ -496,10 +527,9 @@ func factoryOCRCoverageSanitize(in FactoryOCRCoverage) (FactoryOCRCoverage, bool
 	}
 	truncated := false
 	addPath := func(dst *[]string, raw string) {
-		p, cut := factoryOCRClipString(raw, factoryOCRMaxPathBytes)
-		truncated = truncated || cut
-		p = strings.TrimSpace(p)
-		if p == "" || factorySnapshotPathProblem(p) != "" {
+		p, over, ok := factoryOCRPathValid(raw)
+		truncated = truncated || over
+		if !ok {
 			return
 		}
 		if len(*dst) >= factoryOCRMaxCoverageSamples {
@@ -519,18 +549,18 @@ func factoryOCRCoverageSanitize(in FactoryOCRCoverage) (FactoryOCRCoverage, bool
 			truncated = true
 			break
 		}
-		item.Path, _ = factoryOCRClipString(item.Path, factoryOCRMaxPathBytes)
 		item.Path = strings.TrimSpace(item.Path)
-		if item.Path != "" && factorySnapshotPathProblem(item.Path) != "" {
-			// A failed sample whose path is malformed is dropped; the counts
-			// still record that it failed.
+		if item.Path != "" && (len(item.Path) > factoryOCRMaxPathBytes || factoryOCRTextProblem(item.Path, factoryOCRMaxPathBytes, false) != "" || factorySnapshotPathProblem(item.Path) != "") {
+			// A failed sample whose path is overlong or malformed is dropped
+			// rather than clipped into a fabricated path; the counts still
+			// record that it failed.
 			truncated = true
 			continue
 		}
 		var cut bool
-		item.Classification, cut = factoryOCRClipString(item.Classification, factoryOCRMaxCategoryBytes)
+		item.Classification, cut = factoryOCRClipString(item.Classification, factoryOCRMaxCategoryBytes, false)
 		truncated = truncated || cut
-		item.Reason, cut = factoryOCRClipString(item.Reason, factoryOCRMaxReasonBytes)
+		item.Reason, cut = factoryOCRClipString(item.Reason, factoryOCRMaxReasonBytes, false)
 		truncated = truncated || cut
 		out.FailedItems = append(out.FailedItems, item)
 	}
@@ -696,20 +726,19 @@ func factoryOCREvidenceFindings(run *FactoryOCRRun) ([]FactoryOCRFinding, bool) 
 			truncated = true
 			break
 		}
-		path, cut := factoryOCRClipString(strings.TrimSpace(f.Path), factoryOCRMaxPathBytes)
-		truncated = truncated || cut
-		path = strings.TrimSpace(path)
-		if path == "" || factorySnapshotPathProblem(path) != "" {
+		path, over, ok := factoryOCRPathValid(f.Path)
+		truncated = truncated || over
+		if !ok {
 			continue
 		}
 		if budget <= 0 {
 			truncated = true
 			break
 		}
-		explanation, cut := factoryOCRClipString(f.Explanation, budget)
+		explanation, cut := factoryOCRClipString(f.Explanation, budget, true)
 		truncated = truncated || cut
 		budget -= len(explanation)
-		id, cut := factoryOCRClipString(strings.TrimSpace(f.ID), factoryOCRMaxIDBytes)
+		id, cut := factoryOCRClipString(strings.TrimSpace(f.ID), factoryOCRMaxIDBytes, false)
 		truncated = truncated || cut
 		if id == "" {
 			// An omitted id still gets a stable local id the reviewer cites.
@@ -721,7 +750,7 @@ func factoryOCREvidenceFindings(run *FactoryOCRRun) ([]FactoryOCRFinding, bool) 
 			unique = factoryOCRClipBytes(id, factoryOCRMaxIDBytes-len(suffixStr)) + suffixStr
 		}
 		usedIDs[unique] = true
-		category, cut := factoryOCRClipString(strings.TrimSpace(f.Category), factoryOCRMaxCategoryBytes)
+		category, cut := factoryOCRClipString(strings.TrimSpace(f.Category), factoryOCRMaxCategoryBytes, false)
 		truncated = truncated || cut
 		start, end := f.StartLine, f.EndLine
 		if start < 0 {
@@ -801,13 +830,13 @@ func factoryOCRReviewDecode(base FactoryOCRRun, raw []byte) (FactoryOCRRun, erro
 		return run, fmt.Errorf("decode ocr review: %w", err)
 	}
 	truncated := wire.Truncated
-	clip := func(s string, max int) string {
-		out, cut := factoryOCRClipString(s, max)
+	clip := func(s string, max int, allowNewlines bool) string {
+		out, cut := factoryOCRClipString(s, max, allowNewlines)
 		truncated = truncated || cut
 		return out
 	}
 	state := strings.ToLower(strings.TrimSpace(wire.State))
-	reason := clip(strings.TrimSpace(wire.ReasonCode), factoryOCRMaxRunIDBytes)
+	reason := clip(strings.TrimSpace(wire.ReasonCode), factoryOCRMaxRunIDBytes, false)
 	invalid := false
 	switch state {
 	case factoryOCRStateComplete, factoryOCRStatePartial, factoryOCRStateSkipped, factoryOCRStateFailed, factoryOCRStateUnavailable:
@@ -820,11 +849,11 @@ func factoryOCRReviewDecode(base FactoryOCRRun, raw []byte) (FactoryOCRRun, erro
 	}
 	run.State = state
 	run.ReasonCode = reason
-	run.RunID = clip(strings.TrimSpace(wire.RunID), factoryOCRMaxRunIDBytes)
-	run.EngineVersion = clip(strings.TrimSpace(wire.EngineVersion), factoryOCRMaxVersionBytes)
-	run.Provider = clip(strings.TrimSpace(wire.Provider), factoryOCRMaxProviderBytes)
-	run.Model = clip(strings.TrimSpace(wire.Model), factoryOCRMaxModelBytes)
-	run.SessionID = clip(strings.TrimSpace(wire.OCRSessionID), factoryOCRMaxSessionBytes)
+	run.RunID = clip(strings.TrimSpace(wire.RunID), factoryOCRMaxRunIDBytes, false)
+	run.EngineVersion = clip(strings.TrimSpace(wire.EngineVersion), factoryOCRMaxVersionBytes, false)
+	run.Provider = clip(strings.TrimSpace(wire.Provider), factoryOCRMaxProviderBytes, false)
+	run.Model = clip(strings.TrimSpace(wire.Model), factoryOCRMaxModelBytes, false)
+	run.SessionID = clip(strings.TrimSpace(wire.OCRSessionID), factoryOCRMaxSessionBytes, false)
 	if wire.ElapsedMS > 0 {
 		run.ElapsedMS = wire.ElapsedMS
 	}
@@ -889,8 +918,9 @@ func factoryOCRReviewDecode(base FactoryOCRRun, raw []byte) (FactoryOCRRun, erro
 				truncated = true
 				break
 			}
-			path := strings.TrimSpace(clip(strings.TrimSpace(f.Path), factoryOCRMaxPathBytes))
-			if path == "" || factorySnapshotPathProblem(path) != "" {
+			path, over, ok := factoryOCRPathValid(f.Path)
+			truncated = truncated || over
+			if !ok {
 				continue
 			}
 			if checkMembership && !allowed[path] {
@@ -900,12 +930,12 @@ func factoryOCRReviewDecode(base FactoryOCRRun, raw []byte) (FactoryOCRRun, erro
 				truncated = true
 				break
 			}
-			explanation := clip(f.Explanation, budget)
+			explanation := clip(f.Explanation, budget, true)
 			budget -= len(explanation)
 			if budget < 0 {
 				budget = 0
 			}
-			id := clip(strings.TrimSpace(f.ID), factoryOCRMaxIDBytes)
+			id := clip(strings.TrimSpace(f.ID), factoryOCRMaxIDBytes, false)
 			if id == "" {
 				id = fmt.Sprintf("f%d", n+1)
 			}
@@ -928,7 +958,7 @@ func factoryOCRReviewDecode(base FactoryOCRRun, raw []byte) (FactoryOCRRun, erro
 			run.Findings = append(run.Findings, FactoryOCRFinding{
 				ID:          id,
 				Severity:    factoryOCRSeverity(f.Severity),
-				Category:    clip(strings.TrimSpace(f.Category), factoryOCRMaxCategoryBytes),
+				Category:    clip(strings.TrimSpace(f.Category), factoryOCRMaxCategoryBytes, false),
 				Path:        path,
 				StartLine:   start,
 				EndLine:     end,
@@ -1029,8 +1059,13 @@ func factoryOCRComparisonSanitize(in *FactoryOCRComparison, reviewed bool) (*Fac
 		return nil, false
 	}
 	truncated := false
-	clip := func(s string, max int) string {
-		out, cut := factoryOCRClipString(s, max)
+	clipLine := func(s string, max int) string {
+		out, cut := factoryOCRClipString(s, max, false)
+		truncated = truncated || cut
+		return out
+	}
+	clipText := func(s string, max int) string {
+		out, cut := factoryOCRClipString(s, max, true)
 		truncated = truncated || cut
 		return out
 	}
@@ -1040,9 +1075,14 @@ func factoryOCRComparisonSanitize(in *FactoryOCRComparison, reviewed bool) (*Fac
 	}
 	out := &FactoryOCRComparison{
 		State:           state,
-		ReasonCode:      clip(strings.TrimSpace(in.ReasonCode), factoryOCRMaxRunIDBytes),
-		BeforeSessionID: clip(strings.TrimSpace(in.BeforeSessionID), factoryOCRMaxSessionBytes),
-		AfterSessionID:  clip(strings.TrimSpace(in.AfterSessionID), factoryOCRMaxSessionBytes),
+		ReasonCode:      clipLine(strings.TrimSpace(in.ReasonCode), factoryOCRMaxRunIDBytes),
+		BeforeSessionID: clipLine(strings.TrimSpace(in.BeforeSessionID), factoryOCRMaxSessionBytes),
+		AfterSessionID:  clipLine(strings.TrimSpace(in.AfterSessionID), factoryOCRMaxSessionBytes),
+	}
+	if out.State != factoryOCRComparisonAvailable {
+		// An unavailable comparison carries no evidence buckets, so a malformed
+		// bucket cannot mark it truncated or surface findings.
+		return out, truncated
 	}
 	budget := factoryOCRMaxEvidenceBytes
 	decode := func(items []FactoryOCRComparisonFinding) []FactoryOCRComparisonFinding {
@@ -1052,15 +1092,16 @@ func factoryOCRComparisonSanitize(in *FactoryOCRComparison, reviewed bool) (*Fac
 				truncated = true
 				break
 			}
-			path := strings.TrimSpace(clip(strings.TrimSpace(f.Path), factoryOCRMaxPathBytes))
-			if path == "" || factorySnapshotPathProblem(path) != "" {
+			path, over, ok := factoryOCRPathValid(f.Path)
+			truncated = truncated || over
+			if !ok {
 				continue
 			}
 			if budget <= 0 {
 				truncated = true
 				break
 			}
-			explanation := clip(f.Explanation, budget)
+			explanation := clipText(f.Explanation, budget)
 			budget -= len(explanation)
 			if budget < 0 {
 				budget = 0
@@ -1083,7 +1124,7 @@ func factoryOCRComparisonSanitize(in *FactoryOCRComparison, reviewed bool) (*Fac
 			}
 			out = append(out, FactoryOCRComparisonFinding{
 				Path:        path,
-				Category:    clip(strings.TrimSpace(f.Category), factoryOCRMaxCategoryBytes),
+				Category:    clipLine(strings.TrimSpace(f.Category), factoryOCRMaxCategoryBytes),
 				Severity:    factoryOCRSeverity(f.Severity),
 				StartLine:   start,
 				EndLine:     end,
@@ -1125,7 +1166,8 @@ func factoryOCRComparisonIdentity(c *FactoryOCRComparison, session string) *Fact
 		}
 		return c
 	}
-	if session == "" || c.BeforeSessionID == "" || c.AfterSessionID == "" || c.AfterSessionID != session {
+	if session == "" || c.BeforeSessionID == "" || c.AfterSessionID == "" ||
+		c.AfterSessionID != session || c.BeforeSessionID == c.AfterSessionID {
 		return &FactoryOCRComparison{
 			State:          factoryOCRStateUnavailable,
 			ReasonCode:     "identity_mismatch",
@@ -1371,6 +1413,10 @@ func (c *FactoryController) factoryOCRRunMutate(itemID, effectID, tag string, mu
 			return saved, nil
 		}
 		lastErr = err
+		if errors.Is(err, ErrFactoryOCRAlreadyRecorded) {
+			// Not a stale version: the same running run is already recorded.
+			return FactoryItem{}, err
+		}
 		var stale *factoryStaleError
 		if errors.As(err, &stale) {
 			continue
@@ -1380,7 +1426,9 @@ func (c *FactoryController) factoryOCRRunMutate(itemID, effectID, tag string, mu
 	return FactoryItem{}, lastErr
 }
 
-// factoryOCRRunStart journals the transient running state before launch.
+// factoryOCRRunStart journals the transient running state before launch. A
+// repeated start for the exact same key answers ErrFactoryOCRAlreadyRecorded so
+// the caller never launches a duplicate paid RPC.
 func (c *FactoryController) factoryOCRRunStart(itemID, effectID string, run FactoryOCRRun) (FactoryItem, error) {
 	run.State = factoryOCRStateRunning
 	run.Coverage = nil
@@ -1394,7 +1442,7 @@ func (c *FactoryController) factoryOCRRunStart(itemID, effectID string, run Fact
 		return factoryOCRStartGuard(dst, effectID, run)
 	})
 	if errors.Is(err, ErrFactoryOCRAlreadyRecorded) {
-		return c.store.Get(itemID)
+		return FactoryItem{}, err
 	}
 	return saved, err
 }
@@ -1410,17 +1458,75 @@ func (c *FactoryController) factoryOCRRunFinish(itemID, effectID string, run Fac
 	})
 }
 
+// factoryOCRSetAsideGuard validates a run whose outcome was decided before
+// launch against the latest item under the store's lock: the round carries no
+// running entry to finish, so the terminal state is installed directly.
+func factoryOCRSetAsideGuard(i *FactoryItem, effectID string, run FactoryOCRRun) error {
+	ei, ri, err := factoryOCRPendingReviewRound(i, effectID)
+	if err != nil {
+		return err
+	}
+	e := i.Effects[ei]
+	r := &i.Rounds[ri]
+	if !factoryOCRTerminalState(run.State) || run.State == factoryOCRStateComplete {
+		return fmt.Errorf("%w: a set-aside must record a non-complete terminal state", ErrFactoryConflict)
+	}
+	if run.EffectID != effectID {
+		return fmt.Errorf("%w: ocr set-aside effect does not match", ErrFactoryConflict)
+	}
+	if len(i.Approvals) > 0 && i.Approvals[len(i.Approvals)-1].Revision != run.ApprovalRevision {
+		return fmt.Errorf("%w: the approval revision moved before the ocr set-aside", ErrFactoryConflict)
+	}
+	if e.ApprovalRevision != 0 && run.ApprovalRevision != e.ApprovalRevision {
+		return fmt.Errorf("%w: ocr set-aside approval revision does not match the review effect", ErrFactoryConflict)
+	}
+	if r.ApprovalRevision != 0 && run.ApprovalRevision != r.ApprovalRevision {
+		return fmt.Errorf("%w: ocr set-aside approval revision does not match the round", ErrFactoryConflict)
+	}
+	if e.ExpectedBase != "" && run.BaseSHA != e.ExpectedBase {
+		return fmt.Errorf("%w: ocr set-aside base does not match the review effect", ErrFactoryConflict)
+	}
+	if e.ExpectedHead != "" && run.HeadSHA != e.ExpectedHead {
+		return fmt.Errorf("%w: ocr set-aside head does not match the review effect", ErrFactoryConflict)
+	}
+	if r.HeadSHA != "" && run.HeadSHA != r.HeadSHA {
+		return fmt.Errorf("%w: the round head moved before the ocr set-aside", ErrFactoryConflict)
+	}
+	if r.OCRRun != nil {
+		if !factoryOCRRunSameKey(*r.OCRRun, run) || r.OCRRun.State != factoryOCRStateRunning {
+			return fmt.Errorf("%w: the round already carries ocr evidence for another range or state", ErrFactoryConflict)
+		}
+		// A pre-launch running entry is superseded by its terminal outcome;
+		// a run that never launched is never left looking cancelled.
+	}
+	copied := run
+	r.OCRRun = &copied
+	return nil
+}
+
 // factoryOCRSetAside journals a run whose outcome was decided before launch
 // (factory OCR D6): an empty repair delta is skipped, and a repair base that
-// is not an ancestor of the head is unavailable. It records the start and the
-// terminal result like every run, and never invokes OCR.
-func (c *FactoryController) factoryOCRSetAside(itemID, effectID string, run FactoryOCRRun, state, reason string) {
+// is not an ancestor of the head is unavailable. The terminal state lands in
+// one guarded journal mutation, so no round is ever stranded in a transient
+// running state and no paid RPC is ever launched.
+func (c *FactoryController) factoryOCRSetAside(itemID, effectID string, run FactoryOCRRun, state, reason string) error {
 	run.State = state
 	run.ReasonCode = reason
-	if _, err := c.factoryOCRRunStart(itemID, effectID, run); err != nil {
-		return
+	run.Coverage = nil
+	run.Findings = nil
+	run.Usage = nil
+	run.Truncated = false
+	run.Comparison = nil
+	if err := factoryOCRRunValidate(&run); err != nil {
+		return fmt.Errorf("%w: %v", ErrFactoryConflict, err)
 	}
-	_, _ = c.factoryOCRRunFinish(itemID, effectID, run)
+	_, err := c.factoryOCRRunMutate(itemID, effectID, "set_aside", func(dst *FactoryItem) error {
+		return factoryOCRSetAsideGuard(dst, effectID, run)
+	})
+	if errors.Is(err, ErrFactoryOCRAlreadyRecorded) {
+		return nil
+	}
+	return err
 }
 
 // factoryOCRHasRunning reports whether any round carries a running run.
@@ -1585,7 +1691,7 @@ func factoryOCRBackground(item FactoryItem, effect FactoryEffect, approval Facto
 			}
 		}
 	}
-	out, _ := factoryOCRClipString(b.String(), factoryOCRMaxBackgroundBytes)
+	out, _ := factoryOCRClipString(b.String(), factoryOCRMaxBackgroundBytes, true)
 	return out
 }
 
@@ -1728,19 +1834,35 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 	if repair == head {
 		// Identical heads leave an empty delta: the incremental run is skipped
 		// and explained, never read as a clean run (factory OCR D6).
-		controller.factoryOCRSetAside(item.ID, effect.ID, want, factoryOCRStateSkipped, "empty_delta")
+		if err := controller.factoryOCRSetAside(item.ID, effect.ID, want, factoryOCRStateSkipped, "empty_delta"); err != nil {
+			return fmt.Errorf("factory: ocr set-aside: %w", err)
+		}
 		return nil
 	}
 	if repair != "" {
 		if ok, reason := w.factoryOCRAncestor(ctx, project, repair, head); !ok {
-			controller.factoryOCRSetAside(item.ID, effect.ID, want, factoryOCRStateUnavailable, reason)
+			if ctx.Err() != nil {
+				// A shutdown or stop during the ancestry check is not
+				// permanent evidence of a missing base: leave the run to
+				// recovery rather than journaling base_unavailable forever.
+				return ctx.Err()
+			}
+			if err := controller.factoryOCRSetAside(item.ID, effect.ID, want, factoryOCRStateUnavailable, reason); err != nil {
+				return fmt.Errorf("factory: ocr set-aside: %w", err)
+			}
 			return nil
 		}
 	}
 	if _, err := controller.factoryOCRRunStart(item.ID, effect.ID, want); err != nil {
-		// A guard refusal (the item moved, stopped, or was re-approved under the
-		// pass) discards the shadow attempt without touching the review.
-		return nil
+		if errors.Is(err, ErrFactoryOCRAlreadyRecorded) {
+			// The exact run is already recorded: never launch a duplicate paid
+			// RPC for it.
+			return nil
+		}
+		// Any other refusal (the item moved, stopped, or was re-approved under
+		// the pass, or the store failed) is surfaced rather than continuing
+		// into the reviewer prompt on stale evidence.
+		return fmt.Errorf("factory: ocr start: %w", err)
 	}
 	background := factoryOCRBackground(item, effect, approval)
 	runCtx, cancel := context.WithTimeout(ctx, factoryOCRShadowDeadline)

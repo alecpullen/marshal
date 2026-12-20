@@ -1041,7 +1041,7 @@ func factoryResolveOCRDispositions(dispositions []FactoryOCRDisposition, ocr *fa
 			// The synthesis may adjudicate only a supplied evidence id.
 			continue
 		}
-		d.Reason, _ = factoryOCRClipString(d.Reason, factoryOCRMaxReasonBytes)
+		d.Reason, _ = factoryOCRClipString(d.Reason, factoryOCRMaxReasonBytes, false)
 		if d.RunID == "" {
 			d.RunID = runID
 		}
@@ -1106,7 +1106,7 @@ func factoryResolveOCRDispositions(dispositions []FactoryOCRDisposition, ocr *fa
 // never persist an unbounded or multi-line string as the run a disposition
 // attributes its evidence to.
 func factorySynthRunID(raw string) string {
-	clipped, _ := factoryOCRClipString(strings.TrimSpace(raw), factoryOCRMaxRunIDBytes)
+	clipped, _ := factoryOCRClipString(strings.TrimSpace(raw), factoryOCRMaxRunIDBytes, false)
 	return strings.Map(func(r rune) rune {
 		switch r {
 		case '\n', '\t', '\r':

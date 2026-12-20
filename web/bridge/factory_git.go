@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 type factoryGit struct {
@@ -1142,6 +1143,18 @@ func (g *factoryGit) TreeOf(ctx context.Context, item FactoryItem, sha string) (
 	return g.git(ctx, mirror, "rev-parse", "--verify", sha+"^{tree}")
 }
 
+// factoryGitAbortTimeout bounds the cleanup git commands a cancelled rebase or
+// merge still has to run: the caller's context may already be cancelled, and an
+// abort that inherits it fails immediately with context.Canceled, leaving
+// .git/rebase-merge or MERGE_HEAD on disk and wedging every later step.
+const factoryGitAbortTimeout = 15 * time.Second
+
+// factoryGitAbortCtx detaches cleanup from the caller's cancellation so
+// --abort always runs, with a bound so a stuck git cannot outlive the turn.
+func factoryGitAbortCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), factoryGitAbortTimeout)
+}
+
 // isGitExit reports whether err is git exiting with the given status, as
 // opposed to failing to run, being cancelled or timing out.
 func isGitExit(err error, code int) bool {
@@ -1211,10 +1224,17 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
 	}
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("rebase", "--onto", newBase, oldBase)...); err != nil {
+		// Cleanup runs on a detached context: a cancelled restack must still
+		// abort, or .git/rebase-merge stays behind and wedges the checkout.
 		// NUL-separated, so a path that holds a space or a non-ASCII byte is
 		// reported whole and the implementer is told the file it must resolve.
-		unmerged, _ := g.raw(ctx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
-		_, _ = g.git(ctx, a.Project, "rebase", "--abort")
+		abortCtx, cancel := factoryGitAbortCtx(ctx)
+		unmerged, _ := g.raw(abortCtx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
+		_, _ = g.git(abortCtx, a.Project, "rebase", "--abort")
+		cancel()
+		if ctx.Err() != nil {
+			return "", "", nil, err
+		}
 		paths := factoryPathList(unmerged)
 		if len(paths) == 0 {
 			return "", "", nil, err
@@ -1324,8 +1344,13 @@ func (g *factoryGit) MergeTarget(ctx context.Context, item FactoryItem, worker F
 	}
 	message := fmt.Sprintf("Merge %s %s into %s", factoryTargetBranch(item), factorySeedShortSHA(target), item.Branch)
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("merge", "--no-ff", "--no-edit", "-m", message, target)...); err != nil {
-		unmerged, _ := g.raw(ctx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
-		_, _ = g.git(ctx, a.Project, "merge", "--abort")
+		abortCtx, cancel := factoryGitAbortCtx(ctx)
+		unmerged, _ := g.raw(abortCtx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
+		_, _ = g.git(abortCtx, a.Project, "merge", "--abort")
+		cancel()
+		if ctx.Err() != nil {
+			return "", "", nil, err
+		}
 		paths := factoryPathList(unmerged)
 		if len(paths) == 0 {
 			return "", "", nil, err

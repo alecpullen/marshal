@@ -355,3 +355,114 @@ func TestPublishIntegrationBaseRefusesAForeignMove(t *testing.T) {
 		t.Fatalf("the leased publish left the integration branch at %s, want %s", got, pushed)
 	}
 }
+
+// factoryCancelAfterCommand swaps the runner's exec seam so the first git
+// command whose args hold token cancels ctx right after the command returns.
+// It cancels at an exact command instead of racing a timeout, and the cleanup
+// Restack and MergeTarget run afterwards still reaches real git: the seam runs
+// git itself and never checks ctx.
+func factoryCancelAfterCommand(t *testing.T, fleet *Fleet, cancel context.CancelFunc, token string) {
+	t.Helper()
+	runner := fleet.git
+	prev := runner.exec
+	runner.exec = func(dir string, env []string, args ...string) ([]byte, error) {
+		cmd := exec.Command(runner.bin, args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		for _, a := range args {
+			if a == token {
+				cancel()
+				break
+			}
+		}
+		return out, err
+	}
+	t.Cleanup(func() { runner.exec = prev })
+}
+
+// TestRestackAbortsCleanlyWhenContextCancelled proves a cancelled restack
+// still aborts its conflicting rebase: the abort runs on a detached context,
+// so no .git/rebase-merge is left behind and the checkout stays clean on the
+// item's branch.
+func TestRestackAbortsCleanlyWhenContextCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := newRestackFixture(t)
+	g := newFactoryGit(f.fleet)
+	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+
+	// The dependent adds a file the need also adds, so the rebase conflicts.
+	if err := os.WriteFile(filepath.Join(f.depWork, "conflict.txt"), []byte("dependent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, f.depWork, "add", "conflict.txt")
+	gitText(t, f.depWork, "commit", "-m", "the dependent's file")
+	newBase := f.onNeedBranch(func() {
+		if err := os.WriteFile(filepath.Join(f.work, "conflict.txt"), []byte("need\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	factoryCancelAfterCommand(t, f.fleet, cancel, "rebase")
+	head, tree, conflicts, err := g.Restack(ctx, f.dep, worker, f.needAt, newBase)
+	if err == nil {
+		t.Fatal("a cancelled restack reported success")
+	}
+	if head != "" || tree != "" || len(conflicts) != 0 {
+		t.Fatalf("a cancelled restack reported head=%q tree=%q conflicts=%q", head, tree, conflicts)
+	}
+	if _, statErr := os.Stat(filepath.Join(f.depWork, ".git", "rebase-merge")); !os.IsNotExist(statErr) {
+		t.Fatalf("a cancelled restack left .git/rebase-merge: %v", statErr)
+	}
+	if status := gitText(t, f.depWork, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("a cancelled restack left the checkout dirty: %q", status)
+	}
+	if got := gitText(t, f.depWork, "symbolic-ref", "--quiet", "--short", "HEAD"); got != f.dep.Branch {
+		t.Fatalf("a cancelled restack left the checkout on %q, want %q", got, f.dep.Branch)
+	}
+}
+
+// TestMergeTargetAbortsCleanlyWhenContextCancelled proves a cancelled target
+// merge still aborts: no MERGE_HEAD is left behind and the checkout stays
+// clean on the item's branch.
+func TestMergeTargetAbortsCleanlyWhenContextCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := newRestackFixture(t)
+	g := newFactoryGit(f.fleet)
+	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+
+	// The dependent commits a file the target also adds, so the merge conflicts.
+	if err := os.WriteFile(filepath.Join(f.depWork, "conflict.txt"), []byte("dependent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, f.depWork, "add", "conflict.txt")
+	gitText(t, f.depWork, "commit", "-m", "the dependent's file")
+	head := gitText(t, f.depWork, "rev-parse", "HEAD")
+	// The target commit lives on the need's branch, so restackHave finds it
+	// with the branch fetch before the merge is tried.
+	target := f.onNeedBranch(func() {
+		if err := os.WriteFile(filepath.Join(f.work, "conflict.txt"), []byte("target\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	factoryCancelAfterCommand(t, f.fleet, cancel, "merge")
+	newHead, tree, conflicts, err := g.MergeTarget(ctx, f.dep, worker, head, target)
+	if err == nil {
+		t.Fatal("a cancelled merge reported success")
+	}
+	if newHead != "" || tree != "" || len(conflicts) != 0 {
+		t.Fatalf("a cancelled merge reported head=%q tree=%q conflicts=%q", newHead, tree, conflicts)
+	}
+	if _, statErr := os.Stat(filepath.Join(f.depWork, ".git", "MERGE_HEAD")); !os.IsNotExist(statErr) {
+		t.Fatalf("a cancelled merge left MERGE_HEAD: %v", statErr)
+	}
+	if status := gitText(t, f.depWork, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("a cancelled merge left the checkout dirty: %q", status)
+	}
+	if got := gitText(t, f.depWork, "symbolic-ref", "--quiet", "--short", "HEAD"); got != f.dep.Branch {
+		t.Fatalf("a cancelled merge left the checkout on %q, want %q", got, f.dep.Branch)
+	}
+}

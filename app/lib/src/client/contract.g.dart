@@ -10465,6 +10465,7 @@ class FactoryConfig {
     this.prePublishProfile,
     this.ocr,
     this.implementerPool,
+    this.earlyStart,
   });
 
   final String repoID;
@@ -10523,6 +10524,12 @@ class FactoryConfig {
   /// pinned implementer routing is refused as ambiguous. It is omitted when
   /// empty, so a configuration written before pools existed keeps its bytes.
   final String? implementerPool;
+  /// EarlyStart allows a queued item to start on a need once that need has
+  /// published Round 1 cleanly onto an open pull request, before it merges
+  /// (stacked early start D1, D3). Nil means enabled; an explicit false opts
+  /// the item out. It is omitted when nil, so a configuration written
+  /// before early start existed keeps its bytes.
+  final bool? earlyStart;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -10564,6 +10571,7 @@ class FactoryConfig {
         FactoryOCRConfig.fromJson,
       ),
       implementerPool: json['implementerPool'] as String?,
+      earlyStart: json['earlyStart'] as bool?,
     );
   }
 
@@ -10609,6 +10617,9 @@ class FactoryConfig {
     }
     if (implementerPool != null) {
       json['implementerPool'] = implementerPool;
+    }
+    if (earlyStart != null) {
+      json['earlyStart'] = earlyStart;
     }
     return json;
   }

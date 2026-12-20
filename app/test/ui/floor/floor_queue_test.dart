@@ -72,6 +72,8 @@ void main() {
     List<FactoryQueueNext>? queueNext,
     int? queueFree,
     Map<(String, String), FactoryItemStatus> statuses = const {},
+    Map<String, int> hostLanes = const {},
+    List<FactoryHostCapacity> hostCapacities = const [],
   }) => buildFloorModel(
     items: [
       for (final entry in rows)
@@ -96,6 +98,8 @@ void main() {
     queueNext: queueNext,
     queueFree: queueFree,
     statuses: statuses,
+    hostLanes: hostLanes,
+    hostCapacities: hostCapacities,
     now: now,
   );
 
@@ -978,5 +982,74 @@ void main() {
     await tester.tap(find.text('Standalone order').first);
     await tester.pump();
     expect(opened, [('studio-box', lonely.id)]);
+  });
+
+  testWidgets('the lanes view groups the rack by host, with one unreachable', (
+    tester,
+  ) async {
+    FactoryItem placed(String id, String host, String title) =>
+        FactoryItem.fromJson({
+          ...order(id, title: title).toJson(),
+          'placement': {
+            'instanceId': 'inst-$host',
+            'name': host,
+            'at': '2026-11-17T09:00:00Z',
+          },
+        });
+    final strix = placed('wo-1', 'strix', 'Strix order');
+    final mac = placed('wo-2', 'mac', 'Mac order');
+    final model = floor(
+      lanes: 3,
+      held: 1,
+      rows: [
+        row(strix, rank: 'a0', lane: true),
+        row(mac, rank: 'a1', waiting: 'unreachable'),
+      ],
+      hostLanes: const {'strix': 1, 'mac': 2},
+      hostCapacities: [
+        FactoryHostCapacity.fromJson({
+          'host': 'strix',
+          'instanceId': 'inst-strix',
+          'slotLimit': 4,
+          'freeSlots': 2,
+          'freeDisk': 12 * 1024 * 1024 * 1024,
+          'diskKnown': true,
+          'memoryAvailable': 8 * 1024 * 1024 * 1024,
+          'observedAt': '2026-11-17T10:00:00Z',
+        }),
+      ],
+      statuses: {
+        ('studio-box', 'wo-2'): FactoryItemStatus.fromJson({
+          'itemId': 'wo-2',
+          'waitingOn': 'unreachable',
+          'waitingSince': '2026-11-17T11:00:00Z',
+          'retryNeedsRounds': false,
+          'unpushed': 0,
+          'unpushedKnown': false,
+          'observedAt': '2026-11-17T11:00:00Z',
+          'hostReach': {'host': 'mac', 'since': '2026-11-17T11:00:00Z'},
+        }),
+      },
+    );
+
+    await pumpKit(
+      tester,
+      screen(model, view: FloorQueueView.lanes),
+      width: 1440,
+      height: 900,
+    );
+
+    // Each group is headed by its host's name, reachability and capacity.
+    expect(find.text('strix'), findsOneWidget);
+    expect(find.text('mac'), findsOneWidget);
+    expect(find.text('Reachable'), findsOneWidget);
+    expect(find.textContaining('Unreachable since'), findsOneWidget);
+    expect(find.textContaining('2 free slots'), findsOneWidget);
+    // Each host's lanes are in its own numbering, and a lane a host's order
+    // holds names that order: the mac's order waits rather than holding one.
+    expect(find.text('L1'), findsWidgets);
+    expect(find.text('Strix order'), findsOneWidget);
+    expect(find.text('Mac order'), findsNothing);
+    expect(find.text('2 lanes · none held'), findsOneWidget);
   });
 }

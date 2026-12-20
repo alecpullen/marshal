@@ -77,6 +77,9 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/coordinator/tasks/X/assignments/X/retry` | retryCoordinatorAssignment |  |
 | GET | `/api/coordinator/sources/X/X` | coordinatorSourceView |  |
 | POST | `/api/coordinator/tasks/X/stop` | stopCoordinatorTask |  |
+| GET | `/api/coordinator/peers/grants` | coordinatorPeerGrants | the grants this daemon's owner issued, for Settings › Factory |
+| POST | `/api/coordinator/peers/grants` | issueCoordinatorPeerGrant | grants factory work to one origin for one project |
+| DELETE | `/api/coordinator/peers/grants/X` | revokeCoordinatorPeerGrant | revocation stops the origin's running factory workers on this host |
 | GET | `/api/daemon` | daemon |  |
 | GET | `/api/disk` | disk |  |
 | GET | `/api/events` | fleetEvents | sessionEvents streams it too |
@@ -109,6 +112,7 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/factory/backlog/X/start` | startBacklogEntry | answers the entry and the working draft it became |
 | GET | `/api/factory/host-settings` | factoryHostSettings | the lanes and the host's slot limit, with the ETag |
 | PUT | `/api/factory/host-settings` | putFactoryHostSettings | `If-Match` carries the ETag |
+| GET | `/api/factory/hosts/capacity` | factoryHostCapacities | each host's last capacity report, for the Floor's group by host |
 | GET | `/api/factory/queue` | factoryQueue | the lanes, and why each order waits |
 | GET | `/api/factory/defaults` | factoryDefaults | what a draft inherits, including the host-advertised verification profiles |
 | GET | `/api/factory/settings-version` | factorySettingsVersion |  |

@@ -139,6 +139,12 @@ class _QueueMemoryTransport implements Transport {
           status: 404,
           body: '{"error":"factory health is not available"}',
         );
+      // The Floor's per-host lanes and each host's capacity report: this
+      // bridge answers neither, as an older daemon does, so they are reads
+      // that failed rather than commands the test counts.
+      case '/api/factory/host-settings':
+      case '/api/factory/hosts/capacity':
+        return const Response(status: 404, body: '{"error":"no such route"}');
       case '/api/factory/queue':
         return _queueReply();
       default:

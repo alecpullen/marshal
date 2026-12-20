@@ -363,7 +363,7 @@ class _ForgeDetailState extends State<_ForgeDetail> {
               CredentialForm(
                 model: widget.model,
                 repoID: connection.id,
-                onDone: () => setState(() => _addingCredential = false),
+                onDone: (_) => setState(() => _addingCredential = false),
                 onCancel: () => setState(() => _addingCredential = false),
               ),
             ],

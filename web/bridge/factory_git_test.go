@@ -355,3 +355,301 @@ func TestPublishIntegrationBaseRefusesAForeignMove(t *testing.T) {
 		t.Fatalf("the leased publish left the integration branch at %s, want %s", got, pushed)
 	}
 }
+
+// factoryCancelAfterCommand swaps the runner's exec seam so the first git
+// command whose args hold token cancels ctx right after the command returns.
+// It cancels at an exact command instead of racing a timeout, and the cleanup
+// Restack and MergeTarget run afterwards still reaches real git: the seam runs
+// git itself and never checks ctx.
+func factoryCancelAfterCommand(t *testing.T, fleet *Fleet, cancel context.CancelFunc, token string) {
+	t.Helper()
+	runner := fleet.git
+	prev := runner.exec
+	runner.exec = func(dir string, env []string, args ...string) ([]byte, error) {
+		cmd := exec.Command(runner.bin, args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		for _, a := range args {
+			if a == token {
+				cancel()
+				break
+			}
+		}
+		return out, err
+	}
+	t.Cleanup(func() { runner.exec = prev })
+}
+
+// TestRestackAbortsCleanlyWhenContextCancelled proves a cancelled restack
+// still aborts its conflicting rebase: the abort runs on a detached context,
+// so no .git/rebase-merge is left behind and the checkout stays clean on the
+// item's branch.
+func TestRestackAbortsCleanlyWhenContextCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := newRestackFixture(t)
+	g := newFactoryGit(f.fleet)
+	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+
+	// The dependent adds a file the need also adds, so the rebase conflicts.
+	if err := os.WriteFile(filepath.Join(f.depWork, "conflict.txt"), []byte("dependent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, f.depWork, "add", "conflict.txt")
+	gitText(t, f.depWork, "commit", "-m", "the dependent's file")
+	newBase := f.onNeedBranch(func() {
+		if err := os.WriteFile(filepath.Join(f.work, "conflict.txt"), []byte("need\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	factoryCancelAfterCommand(t, f.fleet, cancel, "rebase")
+	head, tree, conflicts, err := g.Restack(ctx, f.dep, worker, f.needAt, newBase)
+	if err == nil {
+		t.Fatal("a cancelled restack reported success")
+	}
+	if head != "" || tree != "" || len(conflicts) != 0 {
+		t.Fatalf("a cancelled restack reported head=%q tree=%q conflicts=%q", head, tree, conflicts)
+	}
+	if _, statErr := os.Stat(filepath.Join(f.depWork, ".git", "rebase-merge")); !os.IsNotExist(statErr) {
+		t.Fatalf("a cancelled restack left .git/rebase-merge: %v", statErr)
+	}
+	if status := gitText(t, f.depWork, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("a cancelled restack left the checkout dirty: %q", status)
+	}
+	if got := gitText(t, f.depWork, "symbolic-ref", "--quiet", "--short", "HEAD"); got != f.dep.Branch {
+		t.Fatalf("a cancelled restack left the checkout on %q, want %q", got, f.dep.Branch)
+	}
+}
+
+// TestMergeTargetAbortsCleanlyWhenContextCancelled proves a cancelled target
+// merge still aborts: no MERGE_HEAD is left behind and the checkout stays
+// clean on the item's branch.
+func TestMergeTargetAbortsCleanlyWhenContextCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := newRestackFixture(t)
+	g := newFactoryGit(f.fleet)
+	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+
+	// The dependent commits a file the target also adds, so the merge conflicts.
+	if err := os.WriteFile(filepath.Join(f.depWork, "conflict.txt"), []byte("dependent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, f.depWork, "add", "conflict.txt")
+	gitText(t, f.depWork, "commit", "-m", "the dependent's file")
+	head := gitText(t, f.depWork, "rev-parse", "HEAD")
+	// The target commit lives on the need's branch, so restackHave finds it
+	// with the branch fetch before the merge is tried.
+	target := f.onNeedBranch(func() {
+		if err := os.WriteFile(filepath.Join(f.work, "conflict.txt"), []byte("target\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	factoryCancelAfterCommand(t, f.fleet, cancel, "merge")
+	newHead, tree, conflicts, err := g.MergeTarget(ctx, f.dep, worker, head, target)
+	if err == nil {
+		t.Fatal("a cancelled merge reported success")
+	}
+	if newHead != "" || tree != "" || len(conflicts) != 0 {
+		t.Fatalf("a cancelled merge reported head=%q tree=%q conflicts=%q", newHead, tree, conflicts)
+	}
+	if _, statErr := os.Stat(filepath.Join(f.depWork, ".git", "MERGE_HEAD")); !os.IsNotExist(statErr) {
+		t.Fatalf("a cancelled merge left MERGE_HEAD: %v", statErr)
+	}
+	if status := gitText(t, f.depWork, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("a cancelled merge left the checkout dirty: %q", status)
+	}
+	if got := gitText(t, f.depWork, "symbolic-ref", "--quiet", "--short", "HEAD"); got != f.dep.Branch {
+		t.Fatalf("a cancelled merge left the checkout on %q, want %q", got, f.dep.Branch)
+	}
+}
+
+// newRestackHaveFixture builds a bare origin with a commit oldBase published
+// only under a non-head ref, and a checkout cloned without it: the shape a
+// restack sees when the parent branch was force-pushed or deleted.
+func newRestackHaveFixture(t *testing.T) (g *factoryGit, fleet *Fleet, item FactoryItem, work, oldBase, bare string) {
+	t.Helper()
+	bare = newBareRepoFixture(t)
+	author := filepath.Join(t.TempDir(), "author")
+	gitText(t, "", "clone", bare, author)
+	gitText(t, author, "config", "user.email", "test@example.com")
+	gitText(t, author, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(author, "old.txt"), []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, author, "add", "old.txt")
+	gitText(t, author, "commit", "-m", "old base")
+	oldBase = gitText(t, author, "rev-parse", "HEAD")
+	gitText(t, author, "push", "origin", "HEAD:refs/keep/old")
+
+	work = filepath.Join(t.TempDir(), "checkout")
+	// init and a ref-scoped fetch rather than clone: a local clone hardlinks
+	// the bare object store, which would hand the checkout oldBase too.
+	gitText(t, "", "init", "--initial-branch=main", work)
+	gitText(t, work, "remote", "add", "origin", bare)
+	gitText(t, work, "config", "user.email", "test@example.com")
+	gitText(t, work, "config", "user.name", "Test")
+	gitText(t, work, "fetch", "origin", "refs/heads/main:refs/remotes/origin/main")
+	gitText(t, work, "checkout", "-B", "main", "origin/main")
+
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if err := ws.PutRepo(Repo{ID: "repo", URL: bare, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	fleet = NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+	t.Cleanup(func() { fleet.Close() })
+	item = FactoryItem{
+		ID:     "item-1",
+		RepoID: "repo",
+		Branch: "marshal/factory/item-1",
+		Approvals: []FactoryApproval{{
+			Revision: 1,
+			Config:   FactoryConfig{TargetBranch: "main"},
+		}},
+	}
+	return newFactoryGit(fleet), fleet, item, work, oldBase, bare
+}
+
+// TestRestackHaveFallsBackToDirectSHAFetch proves a base missing from its
+// branch is still fetched when origin accepts a commit by its full SHA.
+func TestRestackHaveFallsBackToDirectSHAFetch(t *testing.T) {
+	ctx := context.Background()
+	g, _, item, work, oldBase, bare := newRestackHaveFixture(t)
+	if _, err := exec.Command("git", "-C", work, "cat-file", "-e", oldBase+"^{commit}").CombinedOutput(); err == nil {
+		t.Fatal("the fixture's checkout already holds oldBase")
+	}
+	gitText(t, bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+	if err := g.restackHave(ctx, work, item, Credential{}, oldBase); err != nil {
+		t.Fatalf("restackHave with a direct SHA fetch: %v", err)
+	}
+	if _, err := exec.Command("git", "-C", work, "cat-file", "-e", oldBase+"^{commit}").CombinedOutput(); err != nil {
+		t.Fatalf("the direct SHA fetch did not bring oldBase into the checkout: %v", err)
+	}
+}
+
+// TestRestackHaveFallsBackToLocalMirror proves a base origin no longer
+// advertises and refuses by SHA is still fetched from the local bridge
+// mirror, whose temp ref makes a plain upload-pack transfer it.
+func TestRestackHaveFallsBackToLocalMirror(t *testing.T) {
+	ctx := context.Background()
+	g, fleet, item, work, oldBase, bare := newRestackHaveFixture(t)
+	// The mirror caches oldBase while a branch on origin names it, and then
+	// every advertised ref on origin that reached oldBase is removed, so no
+	// ref origin advertises resolves to oldBase and a want-by-SHA is refused.
+	// The mirror still holds the commit, so only the mirror fallback can
+	// bring oldBase into the checkout.
+	gitText(t, bare, "update-ref", "refs/heads/need", oldBase)
+	if _, err := fleet.git.EnsureMirrorCapped(ctx, fleet.stateDir, bare, Credential{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, bare, "update-ref", "-d", "refs/heads/need")
+	gitText(t, bare, "update-ref", "-d", "refs/keep/old")
+	gitText(t, bare, "config", "uploadpack.allowAnySHA1InWant", "false")
+	gitText(t, bare, "config", "uploadpack.allowReachableSHA1InWant", "false")
+	advertised := gitText(t, bare, "for-each-ref", "--format=%(objectname)")
+	if strings.Contains(advertised, oldBase) {
+		t.Fatalf("origin still advertises oldBase: %q", advertised)
+	}
+	if _, err := exec.Command("git", "-C", work, "cat-file", "-e", oldBase+"^{commit}").CombinedOutput(); err == nil {
+		t.Fatal("the fixture's checkout already holds oldBase")
+	}
+	// A current git client speaking protocol v2 still asks for an object no
+	// advertised ref names; pin this checkout to v0 so origin refuses oldBase
+	// by SHA the way the reported server does.
+	gitText(t, work, "config", "protocol.version", "0")
+	// Origin refuses oldBase by SHA, so the direct-SHA fallback cannot pass
+	// and only the mirror fallback remains.
+	if out, err := exec.Command("git", "-C", work, "fetch", "origin", oldBase).CombinedOutput(); err == nil {
+		t.Fatalf("origin still serves oldBase by SHA: %s", out)
+	}
+	item.Stack = &FactoryStack{BaseBranch: "need"}
+
+	var calls [][]string
+	runner := fleet.git
+	prev := runner.exec
+	runner.exec = func(dir string, env []string, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string(nil), args...))
+		cmd := exec.Command(runner.bin, args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		return cmd.CombinedOutput()
+	}
+	t.Cleanup(func() { runner.exec = prev })
+
+	if err := g.restackHave(ctx, work, item, Credential{}, oldBase); err != nil {
+		t.Fatalf("restackHave with the local mirror fallback: %v", err)
+	}
+	if _, err := exec.Command("git", "-C", work, "cat-file", "-e", oldBase+"^{commit}").CombinedOutput(); err != nil {
+		t.Fatalf("the mirror fetch did not bring oldBase into the checkout: %v", err)
+	}
+	// The fetch that brought oldBase in came from the mirror through the
+	// short-lived ref, not from origin.
+	mirror := fleet.mirrorDirForSource(item.RepoID)
+	fetchedFromMirror := false
+	for _, args := range calls {
+		line := strings.Join(args, " ")
+		if strings.Contains(line, " fetch ") && strings.Contains(line, mirror) &&
+			strings.Contains(line, "refs/marshal-fetch/") {
+			fetchedFromMirror = true
+		}
+	}
+	if !fetchedFromMirror {
+		t.Fatalf("restackHave did not fetch oldBase from the local mirror: %q", calls)
+	}
+	// The temp ref is cleaned up, so the mirror is left as it was.
+	refs := gitText(t, mirror, "for-each-ref", "--format=%(refname)", "refs/marshal-fetch/")
+	if refs != "" {
+		t.Fatalf("the mirror fallback left temp refs: %q", refs)
+	}
+}
+
+// TestRestackHaveRejectsInvalidSHA proves a value that is not a full commit
+// name is never passed to a fetch and fails cleanly.
+func TestRestackHaveRejectsInvalidSHA(t *testing.T) {
+	ctx := context.Background()
+	g, fleet, item, work, _, bare := newRestackHaveFixture(t)
+	item.Approvals = nil
+	// A mirror the fallback could read makes its guard observable: no git
+	// command runs in the mirror with a value that is not a full commit name.
+	if _, err := fleet.git.EnsureMirrorCapped(ctx, fleet.stateDir, bare, Credential{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	mirror := fleet.mirrorDirForSource(item.RepoID)
+	invalid := "not-a-commit"
+	type call struct {
+		dir  string
+		args []string
+	}
+	var calls []call
+	runner := fleet.git
+	prev := runner.exec
+	runner.exec = func(dir string, env []string, args ...string) ([]byte, error) {
+		calls = append(calls, call{dir: dir, args: append([]string(nil), args...)})
+		cmd := exec.Command(runner.bin, args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		return cmd.CombinedOutput()
+	}
+	t.Cleanup(func() { runner.exec = prev })
+
+	if err := g.restackHave(ctx, work, item, Credential{}, invalid); err == nil {
+		t.Fatal("restackHave accepted a value that is not a commit")
+	}
+	for _, c := range calls {
+		if c.dir == mirror {
+			for _, a := range c.args {
+				if strings.Contains(a, invalid) {
+					t.Fatalf("the mirror ran git with the invalid revision: %q", c.args)
+				}
+			}
+		}
+		for _, a := range c.args {
+			if a == "fetch" && strings.Contains(strings.Join(c.args, " "), invalid) {
+				t.Fatalf("a fetch ran with the invalid revision: %q", c.args)
+			}
+		}
+	}
+}

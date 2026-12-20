@@ -3,7 +3,7 @@ import 'dart:async';
 import '../../model/factory_priority.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
-import '../../model/inbox_model.dart' as model show Ask;
+import '../../model/inbox_model.dart' as model show Ask, AskKind;
 import '../../model/model_choices.dart';
 import '../../model/work_item_model.dart';
 import '../factory/activity_block.dart';
@@ -385,6 +385,17 @@ class _FloorItemViewState extends State<FloorItemView> {
       else if (unreachable != null && placed.isNotEmpty)
         'Unreachable since ${exactTimeLabel(unreachable)}: its items wait',
     ].join(' · ');
+    // The ask card above already asks the pending decision's question, so an
+    // item whose ask card is drawn names the wait here rather than printing
+    // the question twice. A host that read no ask card for it keeps the
+    // question here, so it is never left unsaid.
+    final decisionQuestion = widget.order.item.decision?.question.trim() ?? '';
+    final decisionAsked =
+        widget.itemView?.asks.any(
+          (ask) => ask.kind == model.AskKind.decision,
+        ) ??
+        false;
+    final decisionLine = decisionAsked ? '' : decisionQuestion;
     return [
       // D5's header: the status word in its colour, the title, and the
       // programme line under it. In a sheet the title is the sheet's own, so
@@ -405,6 +416,15 @@ class _FloorItemViewState extends State<FloorItemView> {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: e.strong,
+                  ),
+                ],
+                if (decisionLine.isNotEmpty) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(
+                    decisionLine,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.body,
                   ),
                 ],
                 if (programme.isNotEmpty) ...[

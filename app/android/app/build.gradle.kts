@@ -28,10 +28,13 @@ val keystore: Properties? = rootProject.file("key.properties")
 
 android {
     namespace = "dev.marshal.app"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications / androidx.core:core:1.19.0 require API 37.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        // flutter_local_notifications requires core library desugaring.
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -86,4 +89,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

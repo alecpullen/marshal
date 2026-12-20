@@ -359,3 +359,92 @@ func TestBackfillLeavesReservedSlotsFreeForPriority(t *testing.T) {
 		}
 	})
 }
+
+// TestBackfillRespectsReserveWithPreparedLane pins the reserve against the
+// candidate that already holds the only lane through a prepared step: it counts
+// itself as a lane holder, so no lane is free behind it, and the reserve is the
+// only thing that withholds it — backfill leaves it prepared and unjournalled
+// rather than dispatching it past the reserve, and starts it once the reserve
+// leaves a slot.
+func TestBackfillRespectsReserveWithPreparedLane(t *testing.T) {
+	r, pool := newSlotRig(t, 1, 4)
+	r.c.effects = &backfillSlotEffects{slotEffects: r.c.effects.(*slotEffects)}
+	// Two slots are reserved for higher-priority work and three are taken by
+	// agents the factory did not start: one slot is free, and the reserve
+	// withholds it.
+	if _, _, err := r.s.PutHostSettings(FactoryHostSettings{Lanes: 1, ReserveSlotsForPriority: 2}, ""); err != nil {
+		t.Fatalf("host settings: %v", err)
+	}
+	for n := 0; n < 3; n++ {
+		if !pool.tryAcquire() {
+			t.Fatalf("slot %d of 4 was not free", n)
+		}
+	}
+	item := queueItem(t, r.c, r.s, "prepared", r.clock.advance(time.Minute))
+	cur := r.get(item.ID)
+	if _, err := r.s.Update(item.ID, "prepare", cur.Version, json.RawMessage(`{"prepare":true}`), func(dst *FactoryItem) error {
+		dst.Effects = []FactoryEffect{{ID: "spawn-" + dst.ID, Kind: "spawn", Status: "prepared", WorkerRole: "implementer", CreatedAt: r.clock.at}}
+		return nil
+	}, r.clock.advance(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	r.tick()
+
+	got := r.get(item.ID)
+	if r.holdsLive(item.ID) {
+		t.Fatalf("backfill dispatched a prepared step past the reserve: workers=%v effects=%v", got.Workers, got.Effects)
+	}
+	if historyHas(got, "backfill_started") {
+		t.Fatal("a prepared step started past the reserve was journalled backfill_started")
+	}
+	if len(got.Effects) != 1 || got.Effects[0].Status != "prepared" {
+		t.Fatalf("the candidate's step left preparation: %+v", got.Effects)
+	}
+
+	// The reserve gives the slot back: the prepared step starts on it, and the
+	// journal says why.
+	if _, _, err := r.s.PutHostSettings(FactoryHostSettings{Lanes: 1, ReserveSlotsForPriority: 0}, ""); err != nil {
+		t.Fatalf("host settings: %v", err)
+	}
+	r.tick()
+
+	if !r.holdsLive(item.ID) {
+		t.Fatalf("backfill did not start the prepared step once the reserve freed a slot: %+v", r.get(item.ID))
+	}
+	if !historyHas(r.get(item.ID), "backfill_started") {
+		t.Fatal("the prepared step started on idle capacity without backfill_started")
+	}
+}
+
+// TestBackfillUnboundedSlotPoolKeepsLanes pins the reserve against a pool with
+// no finite limit: an unbounded pool always has room, so there is no slot cap to
+// reserve against and the lanes bound backfill alone.
+func TestBackfillUnboundedSlotPoolKeepsLanes(t *testing.T) {
+	// Two lanes: the unbounded pool has a slot limit of zero, which the
+	// controller reads as its default, so the lanes are what the rig runs.
+	r, _ := newSlotRig(t, 2, 0)
+	r.c.effects = &backfillSlotEffects{slotEffects: r.c.effects.(*slotEffects)}
+	if _, _, err := r.s.PutHostSettings(FactoryHostSettings{Lanes: 2, ReserveSlotsForPriority: 2}, ""); err != nil {
+		t.Fatalf("host settings: %v", err)
+	}
+	items := make([]FactoryItem, 2)
+	for n := range items {
+		items[n] = queueItem(t, r.c, r.s, fmt.Sprintf("queued-%d", n), r.clock.advance(time.Minute))
+	}
+
+	awaitTick(t, r.c)
+
+	started := 0
+	for _, item := range items {
+		if r.holdsLive(item.ID) {
+			started++
+		}
+		if !historyHas(r.get(item.ID), "backfill_started") {
+			t.Fatalf("the item started on the unbounded pool without backfill_started: %+v", r.get(item.ID).History)
+		}
+	}
+	if started != 2 {
+		t.Fatalf("backfill started %d items, want 2 on an unbounded slot pool with a reserve", started)
+	}
+}

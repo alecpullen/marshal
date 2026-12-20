@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"reflect"
 	"runtime/debug"
 	"sort"
@@ -5711,21 +5712,28 @@ func (c *FactoryController) backfillPass(ctx context.Context) error {
 	for _, candidate := range candidates {
 		queue := c.queueContextFor(c.store.List())
 		if c.backfillCapacity(queue) <= 0 {
-			if queue.freeLanes() > 0 {
+			if queue.freeLanes() > 0 || (c.backfillSlotsUsable() <= 0 && queue.laneFree(candidate.ID)) {
 				// The host's agent slots — or the slots its reserve keeps
 				// free for higher-priority work — withhold the item: backfill
 				// leaves it untouched, so no prepared step holds a lane it
 				// may not run on. The queue says the item waits for a slot.
+				//
+				// A candidate that already holds the only lane through a
+				// prepared step counts itself as a lane holder, so no lane is
+				// free behind it either: the reserve alone withholds it, and
+				// scheduleItem would dispatch it past the reserve, because
+				// the slot gate it asks is only whether a slot is free and
+				// knows nothing of the reserve. It is left as it is, holding
+				// its lane, until the reserve lets it run.
 				continue
 			}
-			// With no lane free there is nothing to start here. scheduleItem
-			// still runs the scheduler's lane gate on the candidate, which
-			// records its lane wait and dispatches nothing, exactly as the
-			// normal pass does for a queued item.
-			if err := c.scheduleItem(ctx, candidate); err != nil && !errors.Is(err, ErrFactoryConflict) && ctx.Err() == nil {
-				c.logItemError(candidate.ID, err)
-			}
-			continue
+			// With no lane free behind the other items there is nothing to
+			// start here, and scheduleItem still runs the scheduler's lane
+			// gate on the candidate, which records its lane wait and
+			// dispatches nothing, exactly as the normal pass does for a
+			// queued item. A candidate whose own prepared step holds the only
+			// lane is dispatched there when the host's slots allow, and the
+			// journal below says why it started.
 		}
 		c.notePassWork("item " + candidate.ID)
 		before := candidate.Version
@@ -5790,12 +5798,7 @@ func (c *FactoryController) backfillCapacity(q *factoryQueueContext) int {
 	if free <= 0 {
 		return 0
 	}
-	pool, ok := c.effects.(factorySlotPool)
-	if !ok {
-		return free
-	}
-	slotsFree, _ := pool.slotCapacity()
-	usable := slotsFree - c.factoryReserveSlotsForPriority()
+	usable := c.backfillSlotsUsable()
 	if usable <= 0 {
 		return 0
 	}
@@ -5803,6 +5806,27 @@ func (c *FactoryController) backfillCapacity(q *factoryQueueContext) int {
 		return usable
 	}
 	return free
+}
+
+// backfillUnboundedSlots is the answer of a slot pool with no finite limit:
+// more slots than any host holds, so the lanes are what bounds backfill.
+const backfillUnboundedSlots = math.MaxInt
+
+// backfillSlotsUsable answers how many agent slots backfill may take now past
+// the host's reserve: its free slots less reserveSlotsForPriority. An effects
+// adapter with no slot count, and a pool that reports no limit — an unbounded
+// pool, which always has room — answer backfillUnboundedSlots: there is no
+// finite cap to keep slots free against, so the lanes bound backfill alone.
+func (c *FactoryController) backfillSlotsUsable() int {
+	pool, ok := c.effects.(factorySlotPool)
+	if !ok {
+		return backfillUnboundedSlots
+	}
+	slotsFree, limit := pool.slotCapacity()
+	if limit <= 0 {
+		return backfillUnboundedSlots
+	}
+	return slotsFree - c.factoryReserveSlotsForPriority()
 }
 
 // factoryReserveSlotsForPriority is the host setting that keeps N agent slots

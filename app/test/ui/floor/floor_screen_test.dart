@@ -1080,7 +1080,7 @@ void main() {
     final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
     expect(
       rack.hint,
-      'Click a worker to inspect transcript or copy TUI command',
+      'Select a worker to inspect its transcript or copy the TUI command',
     );
     final implSlot = rack.slots.firstWhere((s) => s.role == 'Implementer');
     expect(

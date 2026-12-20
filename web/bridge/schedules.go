@@ -137,6 +137,11 @@ type schedulerState struct {
 	// instead of starting work behind its back. Nil (a fleet whose
 	// scheduler was never started) means context.Background().
 	ctx context.Context
+	// drainOverflow records a drain that has already outlasted
+	// scheduleDrainCatchUpMax. From there the window is moved up on every
+	// tick, so a long drain leaves a window of one tick behind the current
+	// minute rather than a cap plus a tick.
+	drainOverflow bool
 }
 
 // scheduleLocation resolves a schedule's Timezone. Empty and "UTC" are UTC;
@@ -203,6 +208,7 @@ func (f *Fleet) StartScheduler(clock func() time.Time) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.sched.mu.Lock()
 	f.sched.lastTick = clock().UTC().Truncate(time.Minute)
+	f.sched.drainOverflow = false
 	f.sched.ctx = ctx
 	f.sched.mu.Unlock()
 	go func() {
@@ -251,16 +257,19 @@ func (f *Fleet) reconcileSchedulesOnStart() {
 }
 
 // scheduleRunLive reports whether a schedule's recorded run is still live in
-// this image: the schedule has an in-flight entry, the agent id is one the
-// in-flight table names, or the fleet still holds a runtime for it.
+// this image: the schedule has an in-flight entry, or the recorded agent is one
+// the in-flight table names or the fleet still holds a runtime for. An empty
+// agent id is nothing to be live — a run recorded before the spawn returned an
+// id, which a restart lost with the rest of the in-flight table — so it falls
+// through rather than counting as live.
 func (f *Fleet) scheduleRunLive(scheduleID, agentID string) bool {
 	f.sched.mu.Lock()
 	if _, live := f.sched.inflight[scheduleID]; live {
 		f.sched.mu.Unlock()
 		return true
 	}
-	named := agentID == ""
-	if !named {
+	named := false
+	if agentID != "" {
 		for _, id := range f.sched.inflight {
 			if id == agentID {
 				named = true
@@ -271,6 +280,9 @@ func (f *Fleet) scheduleRunLive(scheduleID, agentID string) bool {
 	f.sched.mu.Unlock()
 	if named {
 		return true
+	}
+	if agentID == "" {
+		return false
 	}
 	f.mu.Lock()
 	_, live := f.runtimes[agentID]
@@ -293,7 +305,8 @@ func (f *Fleet) schedulerTick(now time.Time) {
 	// during the outage at once.
 	if f.intakeGateClosed() {
 		f.sched.mu.Lock()
-		if now.Sub(f.sched.lastTick) > scheduleDrainCatchUpMax {
+		if f.sched.drainOverflow || now.Sub(f.sched.lastTick) > scheduleDrainCatchUpMax {
+			f.sched.drainOverflow = true
 			f.sched.lastTick = now.Truncate(time.Minute)
 		}
 		f.sched.mu.Unlock()
@@ -302,6 +315,7 @@ func (f *Fleet) schedulerTick(now time.Time) {
 	f.sched.mu.Lock()
 	last := f.sched.lastTick
 	f.sched.lastTick = now.Truncate(time.Minute)
+	f.sched.drainOverflow = false
 	ctx := f.sched.ctx
 	f.sched.mu.Unlock()
 	if last.IsZero() {

@@ -361,8 +361,20 @@ func TestSchedulerDrainCatchUpBounded(t *testing.T) {
 	if !last.Equal(utc("2026-03-02 12:40")) {
 		t.Fatalf("lastTick = %s after a prolonged drain, want 2026-03-02 12:40", last)
 	}
+	// Once a drain is past the cap the window keeps moving with the clock:
+	// two more ticks of the same drain do not leave it up to a cap plus a
+	// tick behind.
+	for _, tick := range []string{"2026-03-02 12:42", "2026-03-02 12:43"} {
+		f.schedulerTick(utc(tick))
+		f.sched.mu.Lock()
+		last = f.sched.lastTick
+		f.sched.mu.Unlock()
+		if !last.Equal(utc(tick)) {
+			t.Fatalf("lastTick = %s inside a prolonged drain, want %s", last, tick)
+		}
+	}
 	x.withdraw(t, opID)
-	f.schedulerTick(utc("2026-03-02 12:41"))
+	f.schedulerTick(utc("2026-03-02 12:44"))
 	if n := len(scheduleAgents(f)); n != 0 {
 		t.Fatalf("%d stale fires replayed after the drain", n)
 	}
@@ -387,6 +399,14 @@ func TestSchedulerReconcilesStaleRunningOnStart(t *testing.T) {
 		LastRun: utc("2026-03-02 03:00"), LastRunAgent: "a-live", LastResult: "running"})
 	putSchedule(t, f, Schedule{ID: "s-ok", Project: root, Cron: "0 0 30 2 *", Enabled: false,
 		LastRun: utc("2026-03-02 03:00"), LastRunAgent: "a-ok", LastResult: "ok"})
+	// A run recorded before its spawn returned an agent id — the window in
+	// which a second tick is skipped behind it — has nothing live behind it
+	// either: an empty id is tracked by neither the in-flight table nor the
+	// runtimes, so it is reconciled too.
+	putSchedule(t, f, Schedule{ID: "s-unnamed", Project: root, Cron: "0 0 30 2 *", Enabled: false,
+		LastRun: utc("2026-03-02 03:00"), LastResult: "running"})
+	putSchedule(t, f, Schedule{ID: "s-unnamed-skipped", Project: root, Cron: "0 0 30 2 *", Enabled: false,
+		LastRun: utc("2026-03-02 03:00"), LastResult: skippedResultPrefix + "previous run active"})
 	// The fleet still holds a runtime for one recorded agent: that run is
 	// this image's own, and is left alone.
 	f.mu.Lock()
@@ -408,6 +428,15 @@ func TestSchedulerReconcilesStaleRunningOnStart(t *testing.T) {
 	}
 	if s, _ := f.ws.Schedule("s-ok"); s.LastResult != "ok" {
 		t.Errorf("s-ok = %q, want ok", s.LastResult)
+	}
+	for _, id := range []string{"s-unnamed", "s-unnamed-skipped"} {
+		s, _ := f.ws.Schedule(id)
+		if s.LastResult != "interrupted: daemon restarted" {
+			t.Errorf("%s = %q, want interrupted: an empty agent id has nothing live behind it", id, s.LastResult)
+		}
+		if !s.LastRun.Equal(utc("2026-03-02 03:00")) {
+			t.Errorf("%s LastRun = %s, want its history kept", id, s.LastRun)
+		}
 	}
 }
 

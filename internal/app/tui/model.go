@@ -817,10 +817,11 @@ func (m *Model) applyNewConfig(cfg config.Config) {
 	// rebase's, which this path has never surfaced.
 	_ = m.sess.ApplyConfig(m.ctx, cfg)
 	m.configViewsChanged(cfg)
-	// A config that moved the active provider is a provider change: the next
-	// ask clears the old provider's reading and numbers the new one.
+	// A config that moved the active provider is a provider change: the ask
+	// clears the old provider's reading and numbers the new one. It is only
+	// queued here; Update's epilogue serves it.
 	if m.sess.Status().ActiveRoute.Provider != m.usageProvider {
-		m.askUsage()
+		m.enqueueUsage()
 	}
 }
 
@@ -8220,6 +8221,17 @@ func browserGlyphStyle() lipgloss.Style {
 // dropped. The queue is served by Update's epilogue, so a caller inside a
 // handler needs nothing back from here.
 func (m *Model) askUsage() tea.Cmd {
+	if !m.enqueueUsage() {
+		return nil
+	}
+	return m.serveCalls()
+}
+
+// enqueueUsage clears or numbers the provider and enqueues the ask for it,
+// returning whether an ask was queued. It does not serve the queue: a caller
+// inside a handler leaves that to Update's epilogue, so an ask queued there
+// is never started with its command dropped.
+func (m *Model) enqueueUsage() bool {
 	provider := m.sess.Status().ActiveRoute.Provider
 	if provider != m.usageProvider {
 		m.usageProvider = provider
@@ -8227,7 +8239,7 @@ func (m *Model) askUsage() tea.Cmd {
 		m.usageGen++
 	}
 	if provider == "" {
-		return nil
+		return false
 	}
 	gen := m.usageGen
 	m.enqueueCall(func(mm *Model) callRun {
@@ -8241,7 +8253,7 @@ func (m *Model) askUsage() tea.Cmd {
 			}
 		}
 	})
-	return m.serveCalls()
+	return true
 }
 
 // usageReadingOf picks the asked provider's entry out of the answer. A failed

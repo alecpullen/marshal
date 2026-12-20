@@ -1457,6 +1457,11 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if err := factoryValidateProviderBudgets(v.ProviderBudgets); err != nil {
 		return err
 	}
+	// Absent (0) keeps every slot available for backfill. A negative reserve
+	// is not a count of slots any host could keep free.
+	if v.ReserveSlotsForPriority < 0 {
+		return fmt.Errorf("host settings reserve slots for priority %d", v.ReserveSlotsForPriority)
+	}
 	return nil
 }
 

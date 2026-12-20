@@ -3,11 +3,26 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"marshal/web/bridge/contract"
 )
+
+// backfillSlotEffects is the factory's effects double with an agent-slot pool
+// behind it, offering the backfill pass the slot count seam the production
+// adapter offers (factorySlotPool), so a test can watch the host's reserve for
+// higher-priority work hold slots back.
+type backfillSlotEffects struct {
+	*slotEffects
+}
+
+// slotCapacity answers the host's slot limit and how many slots are free now.
+func (f *backfillSlotEffects) slotCapacity() (free, limit int) {
+	limit, free = f.pool.capacity()
+	return free, limit
+}
 
 // drainHeldEffects is a factory's effects double whose drain holds admission:
 // it answers the seam the backfill pass reads before journalling anything.
@@ -254,6 +269,7 @@ func TestBackfillRespectsConcurrencyLimit(t *testing.T) {
 	})
 	t.Run("every agent slot taken", func(t *testing.T) {
 		r, pool := newSlotRig(t, 2, 4)
+		r.c.effects = &backfillSlotEffects{slotEffects: r.c.effects.(*slotEffects)}
 		for n := 0; n < 4; n++ {
 			if !pool.tryAcquire() {
 				t.Fatalf("slot %d of 4 was not free", n)
@@ -267,6 +283,9 @@ func TestBackfillRespectsConcurrencyLimit(t *testing.T) {
 		if r.holdsLive(item.ID) {
 			t.Fatalf("backfill started with every agent slot taken: workers=%v effects=%v", got.Workers, got.Effects)
 		}
+		if len(got.Effects) != 0 {
+			t.Fatalf("backfill left a prepared step holding a lane with no slot free: %+v", got.Effects)
+		}
 		if historyHas(got, "backfill_started") {
 			t.Fatalf("an item started with no free slot was journalled backfill_started: state=%s workers=%v effects=%v hist=%v", got.State, got.Workers, got.Effects, got.History)
 		}
@@ -276,6 +295,67 @@ func TestBackfillRespectsConcurrencyLimit(t *testing.T) {
 
 		if !r.holdsLive(item.ID) {
 			t.Fatalf("backfill did not start on the freed slot: %+v", r.get(item.ID))
+		}
+		if !historyHas(r.get(item.ID), "backfill_started") {
+			t.Fatal("the backfilled item's history carries no backfill_started")
+		}
+	})
+}
+
+// TestBackfillLeavesReservedSlotsFreeForPriority pins D2's host setting:
+// reserveSlotsForPriority keeps that many agent slots free when backfill starts
+// work, and its absence (0) keeps every slot available.
+func TestBackfillLeavesReservedSlotsFreeForPriority(t *testing.T) {
+	queueFour := func(t *testing.T, reserve int) (started, freeSlots int) {
+		t.Helper()
+		r, pool := newSlotRig(t, 4, 8)
+		r.c.effects = &backfillSlotEffects{slotEffects: r.c.effects.(*slotEffects)}
+		if _, _, err := r.s.PutHostSettings(FactoryHostSettings{Lanes: 4, ReserveSlotsForPriority: reserve}, ""); err != nil {
+			t.Fatalf("host settings: %v", err)
+		}
+		for n := 0; n < 4; n++ {
+			if !pool.tryAcquire() {
+				t.Fatalf("slot %d of 8 was not free", n)
+			}
+		}
+		items := make([]FactoryItem, 4)
+		for n := range items {
+			items[n] = queueItem(t, r.c, r.s, fmt.Sprintf("queued-%d", n), r.clock.advance(time.Minute))
+		}
+		awaitTick(t, r.c)
+		for _, item := range items {
+			if r.holdsLive(item.ID) {
+				started++
+			}
+		}
+		return started, pool.available()
+	}
+	t.Run("the reserve is left free", func(t *testing.T) {
+		started, free := queueFour(t, 2)
+		if started != 2 {
+			t.Fatalf("backfill started %d items, want 2 with 2 slots reserved for priority", started)
+		}
+		if free != 2 {
+			t.Fatalf("free slots = %d, want the 2 reserved slots left free", free)
+		}
+	})
+	t.Run("default keeps every slot available", func(t *testing.T) {
+		started, free := queueFour(t, 0)
+		if started != 4 {
+			t.Fatalf("backfill started %d items, want 4 with no reserve", started)
+		}
+		if free != 0 {
+			t.Fatalf("free slots = %d, want all 4 slots taken by backfill", free)
+		}
+	})
+	t.Run("a negative reserve is refused", func(t *testing.T) {
+		s, err := OpenFactoryStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 1, ReserveSlotsForPriority: -1}, ""); err == nil {
+			t.Fatal("a negative reserveSlotsForPriority was accepted")
 		}
 	})
 }

@@ -2247,6 +2247,12 @@ type FactoryHostSettings struct {
 	// processes, and omitted when empty, so a host without budgets keeps the
 	// bytes it had.
 	ProviderBudgets map[string]FactoryProviderBudget `json:"providerBudgets,omitempty"`
+	// ReserveSlotsForPriority is how many agent slots the backfill pass leaves
+	// free for higher-priority work: an approved item with no dependencies
+	// starts on idle capacity only while more than this many slots are free.
+	// Absent (0) keeps every slot available for backfill. It is omitted when
+	// zero, so a host that never wrote it keeps the bytes it had.
+	ReserveSlotsForPriority int `json:"reserveSlotsForPriority,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical

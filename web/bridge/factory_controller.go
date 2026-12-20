@@ -5709,7 +5709,15 @@ func (c *FactoryController) backfillPass(ctx context.Context) error {
 	}
 	var itemErrs []error
 	for _, candidate := range candidates {
-		if c.backfillCapacity(c.queueContextFor(c.store.List())) <= 0 {
+		queue := c.queueContextFor(c.store.List())
+		if c.backfillCapacity(queue) <= 0 {
+			if queue.freeLanes() > 0 {
+				// The host's agent slots — or the slots its reserve keeps
+				// free for higher-priority work — withhold the item: backfill
+				// leaves it untouched, so no prepared step holds a lane it
+				// may not run on. The queue says the item waits for a slot.
+				continue
+			}
 			// With no lane free there is nothing to start here. scheduleItem
 			// still runs the scheduler's lane gate on the candidate, which
 			// records its lane wait and dispatches nothing, exactly as the
@@ -5774,10 +5782,38 @@ func factoryBackfillStarted(saved FactoryItem) bool {
 }
 
 // backfillCapacity answers how many more backfill items the host may start now:
-// its free lanes. The scheduler's own lane and slot gates are still applied to
-// each candidate, so this only says whether there is idle capacity to start on.
+// its free lanes, and its free agent slots less the slots kept for
+// higher-priority work (reserveSlotsForPriority). An effects adapter with no
+// slot count to offer is bounded by its lanes alone.
 func (c *FactoryController) backfillCapacity(q *factoryQueueContext) int {
-	return q.freeLanes()
+	free := q.freeLanes()
+	if free <= 0 {
+		return 0
+	}
+	pool, ok := c.effects.(factorySlotPool)
+	if !ok {
+		return free
+	}
+	slotsFree, _ := pool.slotCapacity()
+	usable := slotsFree - c.factoryReserveSlotsForPriority()
+	if usable <= 0 {
+		return 0
+	}
+	if usable < free {
+		return usable
+	}
+	return free
+}
+
+// factoryReserveSlotsForPriority is the host setting that keeps N agent slots
+// free for higher-priority work: backfill starts an item only while more than N
+// slots are free. Absent (0) keeps every slot available to backfill.
+func (c *FactoryController) factoryReserveSlotsForPriority() int {
+	reserve := c.factoryHostSettingsNow().ReserveSlotsForPriority
+	if reserve < 0 {
+		return 0
+	}
+	return reserve
 }
 
 // factoryLockedRead reads what the controller keeps under mu, and releases mu
@@ -6799,6 +6835,14 @@ func (c *FactoryController) factoryAdmissionOpen() bool {
 		return true
 	}
 	return gate.drainAdmissionOpen()
+}
+
+// factorySlotPool is the optional part of the effects seam that counts the host's
+// agent slots. The backfill pass reads it to leave reserveSlotsForPriority slots
+// free for higher-priority work. An adapter that offers none is bounded by its
+// lanes alone.
+type factorySlotPool interface {
+	slotCapacity() (free, limit int)
 }
 
 // factorySlots is the seam a factory's effects offer the controller when their

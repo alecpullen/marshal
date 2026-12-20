@@ -15998,6 +15998,7 @@ class FactoryHostSettings {
     this.bundleLimit,
     this.providerPools,
     this.providerBudgets,
+    this.reserveSlotsForPriority,
   });
 
   final int lanes;
@@ -16056,6 +16057,12 @@ class FactoryHostSettings {
   /// processes, and omitted when empty, so a host without budgets keeps the
   /// bytes it had.
   final Map<String, FactoryProviderBudget>? providerBudgets;
+  /// ReserveSlotsForPriority is how many agent slots the backfill pass leaves
+  /// free for higher-priority work: an approved item with no dependencies
+  /// starts on idle capacity only while more than this many slots are free.
+  /// Absent (0) keeps every slot available for backfill. It is omitted when
+  /// zero, so a host that never wrote it keeps the bytes it had.
+  final int? reserveSlotsForPriority;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -16078,6 +16085,7 @@ class FactoryHostSettings {
         json['providerBudgets'],
         (value) => _object(value, FactoryProviderBudget.fromJson),
       ),
+      reserveSlotsForPriority: (json['reserveSlotsForPriority'] as num?)?.toInt(),
     );
   }
 
@@ -16112,6 +16120,9 @@ class FactoryHostSettings {
     }
     if (providerBudgets != null) {
       json['providerBudgets'] = {for (final entry in providerBudgets!.entries) entry.key: entry.value.toJson()};
+    }
+    if (reserveSlotsForPriority != null) {
+      json['reserveSlotsForPriority'] = reserveSlotsForPriority;
     }
     return json;
   }

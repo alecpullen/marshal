@@ -185,8 +185,11 @@ func TestSynthesizeFactoryReportTier1Implementer(t *testing.T) {
 	if !req.Stream {
 		t.Error("Stream = false, want true: every Marshal provider streams")
 	}
-	if req.Thinking != "off" {
-		t.Errorf("Thinking = %q, want %q", req.Thinking, "off")
+	// With no resolved thinking controls the request leaves Thinking unset —
+	// the provider default — rather than asking for "off", which a
+	// reasoning-only model rejects.
+	if req.Thinking != "" {
+		t.Errorf("Thinking = %q, want unset without resolved controls", req.Thinking)
 	}
 	if req.Temperature == nil || *req.Temperature != 0 {
 		t.Errorf("Temperature = %v, want 0", req.Temperature)
@@ -503,8 +506,15 @@ func TestSynthesizeFactoryReportDowngradesOnSchemaRejection(t *testing.T) {
 	if len(p.reqs) != 2 {
 		t.Fatalf("requests = %d, want 2", len(p.reqs))
 	}
-	if rf := p.reqs[1].ResponseFormat; rf == nil || rf.Type != "json_object" || rf.JSONSchema != nil {
-		t.Fatalf("retry ResponseFormat = %+v, want json_object", rf)
+	// The provider reports tool calling, so the retry keeps the strict schema
+	// through the synthetic emit_factory_report tool rather than falling back
+	// to json_object mode, which an endpoint that ignores ResponseFormat also
+	// refuses.
+	if rf := p.reqs[1].ResponseFormat; rf != nil {
+		t.Fatalf("retry ResponseFormat = %+v, want none: the retry answers through the synthetic tool", rf)
+	}
+	if len(p.reqs[1].Tools) != 1 || p.reqs[1].Tools[0].Name != synthesizeToolName || p.reqs[1].ToolChoice != "required" {
+		t.Fatalf("retry tools = %+v / tool choice %q, want %s required", p.reqs[1].Tools, p.reqs[1].ToolChoice, synthesizeToolName)
 	}
 	// The downgrade must not lose the conversation, only change the mechanism.
 	if got, want := len(p.reqs[1].Messages), len(p.reqs[0].Messages); got != want {
@@ -1419,5 +1429,70 @@ func TestSynthesizeRepairNeverSendsAnEmptyAssistantMessage(t *testing.T) {
 	}
 	if got := empty.reqs[1].Messages[2].Content; got != "(empty response)" {
 		t.Fatalf("empty-answer repair assistant message = %q", got)
+	}
+}
+
+// A provider that reports tool calling but not JSON mode is downgraded to the
+// synthetic emit_factory_report tool, never to json_object mode it does not
+// support — openai_codex being the case that broke.
+func TestSynthesizeDowngradePrefersToolCalling(t *testing.T) {
+	codex := schema.ProviderCapabilities{StructuredOutput: true, JSONMode: false, ToolCalling: true, Reasoning: true}
+	if got := synthesizeDowngrade(codex); got != synthesizeTierTool {
+		t.Fatalf("synthesizeDowngrade(openai_codex) = %v, want the tool tier", got)
+	}
+	if got := synthesizeDowngrade(schema.ProviderCapabilities{JSONMode: true}); got != synthesizeTierObject {
+		t.Fatalf("synthesizeDowngrade(JSONMode) = %v, want object", got)
+	}
+	if got := synthesizeDowngrade(schema.ProviderCapabilities{}); got != synthesizeTierText {
+		t.Fatalf("synthesizeDowngrade(no guarantees) = %v, want text", got)
+	}
+}
+
+// A generic HTTP 400 that names no schema or format problem must not spend
+// the single retry downgrading the structured-output mechanism.
+func TestSynthesizeSchemaRejectedNeedsAFormatKeyword(t *testing.T) {
+	if synthesizeSchemaRejected(errors.New("400 bad request: invalid reasoning effort")) {
+		t.Fatal("a generic 400 was read as a rejected json_schema")
+	}
+	if !synthesizeSchemaRejected(errors.New("400 bad request: text.format is not supported")) {
+		t.Fatal("a text.format refusal was not read as a rejected json_schema")
+	}
+}
+
+// Synthesis on a reasoning-only model must never ask for "off"/"none", and with
+// unknown controls it leaves Thinking unset rather than guessing.
+func TestSynthesizeThinkingFollowsModelControls(t *testing.T) {
+	params := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+
+	reasoningOnly := &schema.ThinkingOptions{Levels: []string{"low", "medium", "high"}, Mode: "effort"}
+	p := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerComplete})
+	if _, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, SynthesizeOptions{ThinkingOptions: reasoningOnly}); err != nil {
+		t.Fatalf("SynthesizeFactoryReport: %v", err)
+	}
+	if got := p.reqs[0].Thinking; got == "off" || got == "none" {
+		t.Fatalf("Thinking = %q, want the model's lowest supported effort", got)
+	}
+	if got := p.reqs[0].Thinking; got != "low" {
+		t.Fatalf("Thinking = %q, want low", got)
+	}
+	if p.reqs[0].ThinkingOptions != reasoningOnly {
+		t.Fatal("the request does not carry the model's thinking options")
+	}
+
+	unknown := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerComplete})
+	if _, err := SynthesizeFactoryReport(context.Background(), unknown, "test-model", params); err != nil {
+		t.Fatalf("SynthesizeFactoryReport(unknown): %v", err)
+	}
+	if got := unknown.reqs[0].Thinking; got != "" {
+		t.Fatalf("Thinking = %q with unknown controls, want unset rather than off", got)
+	}
+
+	canOff := &schema.ThinkingOptions{Levels: []string{"off", "low"}, Mode: "effort"}
+	withOff := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerComplete})
+	if _, err := SynthesizeFactoryReport(context.Background(), withOff, "test-model", params, SynthesizeOptions{ThinkingOptions: canOff}); err != nil {
+		t.Fatalf("SynthesizeFactoryReport(canOff): %v", err)
+	}
+	if got := withOff.reqs[0].Thinking; got != "off" {
+		t.Fatalf("Thinking = %q, want off when the model supports it", got)
 	}
 }

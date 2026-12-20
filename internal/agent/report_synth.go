@@ -212,7 +212,7 @@ const synthesizeReviewerSchema = `{
 // and semantically validates the result. A failure to parse or validate gets
 // exactly one repair turn that names the error; if that fails too, the error
 // is returned and the caller decides what the turn is worth.
-func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model string, params acpwire.SynthesizeReportParams) (acpwire.SynthesizeReportResult, error) {
+func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model string, params acpwire.SynthesizeReportParams, opts ...SynthesizeOptions) (acpwire.SynthesizeReportResult, error) {
 	if p == nil {
 		return acpwire.SynthesizeReportResult{}, errors.New("report synthesis: no provider")
 	}
@@ -225,6 +225,10 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 	}
 	if !synthesizeHasTurnOutput(params) {
 		return acpwire.SynthesizeReportResult{}, errors.New("report synthesis: the turn has no output to synthesize")
+	}
+	var options SynthesizeOptions
+	if len(opts) > 0 {
+		options = opts[0]
 	}
 
 	roleSchema := synthesizeRoleSchema(role)
@@ -239,7 +243,7 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 	var lastErr error
 	var meter synthesizeMeter
 	for attempt := 1; attempt <= synthesizeMaxAttempts; attempt++ {
-		out, err := synthesizeCall(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier), &meter)
+		out, err := synthesizeCall(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier, options.ThinkingOptions), &meter)
 		if err != nil {
 			// A provider that rejects json_schema outright is downgraded once,
 			// on the same conversation: nothing the model said is being
@@ -351,31 +355,68 @@ func synthesizeTierFor(caps schema.ProviderCapabilities) synthesizeTier {
 
 // synthesizeDowngrade is the tier a provider is retried with after it rejected
 // json_schema outright.
+//
+// A provider that honours tool calling keeps its strict schema through the
+// emit_factory_report tool, which is stronger than json_object mode and is the
+// only mechanism an endpoint that ignores ResponseFormat honours. Object mode
+// is used only when the provider reports JSON mode and cannot call tools.
 func synthesizeDowngrade(caps schema.ProviderCapabilities) synthesizeTier {
 	switch {
-	case caps.StructuredOutput:
-		return synthesizeTierObject
 	case caps.ToolCalling:
 		return synthesizeTierTool
+	case caps.JSONMode:
+		return synthesizeTierObject
 	default:
 		return synthesizeTierText
 	}
 }
 
+// SynthesizeOptions carries what the caller already resolved about the
+// synthesis model, so the engine does not re-read the model cache itself.
+type SynthesizeOptions struct {
+	// ThinkingOptions is the model's resolved thinking controls. It decides
+	// the lowest effort the request may ask for: a reasoning-only model that
+	// rejects "off"/"none" is never sent one. Nil means unknown, and the
+	// request then leaves Thinking unset rather than guessing.
+	ThinkingOptions *schema.ThinkingOptions
+}
+
+// synthesizeThinkingLevel picks the reasoning effort a synthesis request may
+// ask for. Synthesis is transcription, not reasoning, so it wants the least
+// reasoning the model offers: "off" when the model can turn thinking off,
+// otherwise its lowest supported effort, and "" when the controls are unknown
+// or name no level (the provider default is then left alone).
+func synthesizeThinkingLevel(opts *schema.ThinkingOptions) string {
+	if opts == nil || len(opts.Levels) == 0 {
+		return ""
+	}
+	for _, level := range opts.Levels {
+		switch level {
+		case "off", "none":
+			return "off"
+		}
+	}
+	// The levels are the model's own wire values, lowest first; the first is
+	// the least reasoning it supports ("low" on the Codex effort control).
+	return opts.Levels[0]
+}
+
 // synthesizeRequest builds one synthesis request for the given tier.
 //
 // Streaming is unconditional: every Marshal provider implements Chat as a
-// stream, and the Codex backend refuses a non-streaming one. Thinking is off
-// (synthesis is transcription, not reasoning) and temperature is zero so the
-// same turn always yields the same report — unless the backend locks its own
-// sampling temperature, in which case the field is omitted rather than fought.
-func synthesizeRequest(model string, conv []schema.ChatMessage, roleSchema json.RawMessage, caps schema.ProviderCapabilities, tier synthesizeTier) schema.ChatRequest {
+// stream, and the Codex backend refuses a non-streaming one. Thinking is the
+// model's lowest supported level (synthesis is transcription, not reasoning)
+// and temperature is zero so the same turn always yields the same report —
+// unless the backend locks its own sampling temperature, in which case the field
+// is omitted rather than fought.
+func synthesizeRequest(model string, conv []schema.ChatMessage, roleSchema json.RawMessage, caps schema.ProviderCapabilities, tier synthesizeTier, thinkingOpts *schema.ThinkingOptions) schema.ChatRequest {
 	zero := 0.0
 	req := schema.ChatRequest{
-		Model:    model,
-		Messages: conv,
-		Stream:   true,
-		Thinking: "off",
+		Model:           model,
+		Messages:        conv,
+		Stream:          true,
+		Thinking:        synthesizeThinkingLevel(thinkingOpts),
+		ThinkingOptions: thinkingOpts,
 	}
 	if !caps.TemperatureLocked {
 		req.Temperature = &zero
@@ -541,11 +582,11 @@ func synthesizeSchemaRejected(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	for _, needle := range []string{
-		"400",
 		"json_schema",
 		"json schema",
 		"response_format",
 		"response format",
+		"text.format",
 		"structured output",
 		"invalid schema",
 	} {

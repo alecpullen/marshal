@@ -20,6 +20,7 @@ import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
+import '../../support/fake_services.dart';
 
 /// The project entry (agent-first Studio, task 2): a sidebar project selection
 /// opens that project's *conversation* — the thread read there last when the
@@ -140,18 +141,20 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          memory: memory,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            memory: memory,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            projectFor: (host, root) => board(root),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project(root),
+              fixture.clientFor(host),
+              host: host,
+            ),
+          ),
           startPage: startPage,
           initialPlace: initialPlace ?? const Place.overview(),
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          projectFor: (host, root) => board(root),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project(root),
-            fixture.clientFor(host),
-            host: host,
-          ),
         ),
       ),
     );

@@ -9,6 +9,9 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
+import '../../support/fake_services.dart';
+
+import 'package:marshal_app/src/model/place.dart';
 
 /// The Floor's popup transcript modal is a route, outside the Studio's
 /// subtree. It reads the worker again when the fleet or the factory changes:
@@ -57,20 +60,23 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          factory: factoryStore,
-          readPreference: (key) => key == floorFoldedPreference
-              ? floorFoldedValue(const {'rack': false, 'rack:parked': false})
-              : null,
-          threadStore: (thread) => StackStore.seeded(
-            StackSnapshot(
-              sessionID: thread.id,
-              rev: 0,
-              roots: const [],
-              nodes: const [],
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            factory: factoryStore,
+            readPreference: (key) => key == floorFoldedPreference
+                ? floorFoldedValue(const {'rack': false, 'rack:parked': false})
+                : null,
+            threadStore: (thread) => StackStore.seeded(
+              StackSnapshot(
+                sessionID: thread.id,
+                rev: 0,
+                roots: const [],
+                nodes: const [],
+              ),
             ),
           ),
+          initialPlace: const Place.floor(),
         ),
       ),
     );

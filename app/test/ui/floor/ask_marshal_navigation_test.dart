@@ -20,6 +20,7 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
 import '../../support/pulls.dart';
+import '../../support/fake_services.dart';
 
 /// *Ask Marshal* opens the conversation on the **item's** host
 /// (factory-manager design D10), not on whichever host the sidebar's scope
@@ -164,38 +165,41 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inbox,
-          pulls: pulls,
-          factory: factory,
-          queueFor: (_) => queue,
-          readPreference: (key) => switch (key) {
-            floorFoldedPreference => floorFoldedValue(const {
-              'rack': false,
-              'rack:parked': false,
-            }),
-            // Pinned, so the item is the panel this test reads
-            // (floor-attention D6).
-            floorPinnedPreference => 'true',
-            _ => null,
-          },
-          threadStore: (thread) => StackStore.seeded(
-            StackSnapshot(
-              sessionID: thread.id,
-              rev: 0,
-              roots: const [],
-              nodes: const [],
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inbox,
+            pulls: pulls,
+            factory: factory,
+            queueFor: (_) => queue,
+            readPreference: (key) => switch (key) {
+              floorFoldedPreference => floorFoldedValue(const {
+                'rack': false,
+                'rack:parked': false,
+              }),
+              // Pinned, so the item is the panel this test reads
+              // (floor-attention D6).
+              floorPinnedPreference => 'true',
+              _ => null,
+            },
+            threadStore: (thread) => StackStore.seeded(
+              StackSnapshot(
+                sessionID: thread.id,
+                rev: 0,
+                roots: const [],
+                nodes: const [],
+              ),
             ),
+            // The destination exists, which is what offers the action; the
+            // conversation itself is never read by this test.
+            marshalFor: (host) {
+              final made = conversation(host);
+              models?.add(made);
+              return made;
+            },
+            // The session may read the item's project, so the action is offered.
+            canAskMarshal: (host, root) async => true,
           ),
-          // The destination exists, which is what offers the action; the
-          // conversation itself is never read by this test.
-          marshalFor: (host) {
-            final made = conversation(host);
-            models?.add(made);
-            return made;
-          },
-          // The session may read the item's project, so the action is offered.
-          canAskMarshal: (host, root) async => true,
+          initialPlace: const Place.floor(),
           // An address, so the navigation writes the place it opens.
           startPage: const StartPlace(Place.floor()),
         ),

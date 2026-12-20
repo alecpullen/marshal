@@ -57,8 +57,7 @@ class FleetServices {
   final StackStore Function(model.ThreadRef thread, int subagentId)?
   subagentStore;
   final ChildThreadBuilder? childThreadFor;
-  final Future<void> Function(String host, String sessionID)?
-  deleteSessionFor;
+  final Future<void> Function(String host, String sessionID)? deleteSessionFor;
   final ParkedTranscriptStore Function(String host, String agentId)?
   parkedTranscriptFor;
   final ShareModel Function(String host, String agentId)? shareFor;
@@ -149,8 +148,7 @@ class MarshalServices {
   final Future<bool> Function(String host, String projectRoot)? canAskMarshal;
   final Future<bool> Function(String host, String projectRoot)?
   canApproveMarshal;
-  final MarshalAccessModel Function(String host, String root)?
-  marshalAccessFor;
+  final MarshalAccessModel Function(String host, String root)? marshalAccessFor;
   final Future<Roster> Function(String host, String agentID)? rosterFor;
   final Future<OwnerRead> Function(String host, Place place)? ownerFor;
 }
@@ -182,8 +180,7 @@ class PlaceServices {
   final Future<FleetAudit> Function(Set<String> hosts)? readAudit;
   final Future<List<MarshalAuditSource>> Function(Set<String> hosts)?
   readAuditRecords;
-  final Future<FleetUsage> Function(Set<String> hosts, {String by})?
-  readUsage;
+  final Future<FleetUsage> Function(Set<String> hosts, {String by})? readUsage;
   final void Function(void Function(Place place) go)? onNavigation;
   final void Function(String host, String itemID)? onOpenAuditFor;
 }

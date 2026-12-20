@@ -36,6 +36,7 @@ import '../../model/support.dart'
         factoryRound,
         project;
 import '../../support/fake_bridge.dart' show FakeReply;
+import '../../support/fake_services.dart';
 
 /// The moment the page's fixtures are measured against.
 final _now = DateTime.utc(2026, 11, 17, 4, 12);
@@ -348,9 +349,11 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inbox,
-          projectFor: (host, root) => _model(),
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inbox,
+            projectFor: (host, root) => _model(),
+          ),
           initialPlace: const Place(PlaceKind.project, id: '/home/u/alpha'),
         ),
       ),
@@ -435,34 +438,36 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inbox,
-          projectFor: (host, root) => _model(),
-          draftsFor: (host, root) => reading(),
-          handoffFor:
-              (
-                host,
-                project,
-                title,
-                plan,
-                spec, {
-                agentID,
-                snapshot,
-                draft,
-              }) async {
-                recorded.add((host, project, title, plan, spec));
-                seenDraft = draft;
-                return HandoffModel(
-                  defaults: const ProjectDefaults(),
-                  projectRoot: project,
-                  title: title,
-                  plan: plan,
-                  spec: spec,
-                  choices: const HandoffChoices(),
-                  create: (draft) async =>
-                      throw StateError('the review is not approved here'),
-                );
-              },
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inbox,
+            projectFor: (host, root) => _model(),
+            draftsFor: (host, root) => reading(),
+            handoffFor:
+                (
+                  host,
+                  project,
+                  title,
+                  plan,
+                  spec, {
+                  agentID,
+                  snapshot,
+                  draft,
+                }) async {
+                  recorded.add((host, project, title, plan, spec));
+                  seenDraft = draft;
+                  return HandoffModel(
+                    defaults: const ProjectDefaults(),
+                    projectRoot: project,
+                    title: title,
+                    plan: plan,
+                    spec: spec,
+                    choices: const HandoffChoices(),
+                    create: (draft) async =>
+                        throw StateError('the review is not approved here'),
+                  );
+                },
+          ),
           initialPlace: const Place(
             PlaceKind.project,
             host: 'local',
@@ -558,12 +563,14 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: InboxModel(fixture.store, client: fixture.clientFor),
-          factory: factory,
-          // The project's intake names repo-1; item-2 was recorded in
-          // repo-2, so its check is not evidence for this project.
-          projectFor: (host, root) => _model(),
+          services: fakeServices(
+            store: fixture.store,
+            inbox: InboxModel(fixture.store, client: fixture.clientFor),
+            factory: factory,
+            // The project's intake names repo-1; item-2 was recorded in
+            // repo-2, so its check is not evidence for this project.
+            projectFor: (host, root) => _model(),
+          ),
           initialPlace: const Place(PlaceKind.project, id: '/home/u/alpha'),
         ),
       ),
@@ -1490,9 +1497,11 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inbox,
-          projectFor: (host, root) => _model(),
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inbox,
+            projectFor: (host, root) => _model(),
+          ),
           initialPlace: const Place(PlaceKind.project, id: '/home/u/alpha'),
         ),
       ),

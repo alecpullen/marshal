@@ -10,6 +10,9 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
+import '../../support/fake_services.dart';
+
+import 'package:marshal_app/src/model/place.dart';
 
 /// A worker's children, D5: a row opens the child's transcript in the same
 /// popup the worker's transcript uses, and opening one is a read.
@@ -136,19 +139,22 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: box,
-          factory: factory,
-          readPreference: (key) => key == floorFoldedPreference
-              ? floorFoldedValue(const {'rack': false, 'rack:parked': false})
-              : null,
-          threadStore: (thread) =>
-              StackStore.seeded(parent?.call(thread.id) ?? empty(thread.id)),
-          subagentStore: (thread, subagentId) {
-            asked.add((thread.id, subagentId));
-            asks.add((thread.host, thread.id, subagentId));
-            return build(thread, subagentId);
-          },
+          services: fakeServices(
+            store: fixture.store,
+            inbox: box,
+            factory: factory,
+            readPreference: (key) => key == floorFoldedPreference
+                ? floorFoldedValue(const {'rack': false, 'rack:parked': false})
+                : null,
+            threadStore: (thread) =>
+                StackStore.seeded(parent?.call(thread.id) ?? empty(thread.id)),
+            subagentStore: (thread, subagentId) {
+              asked.add((thread.id, subagentId));
+              asks.add((thread.host, thread.id, subagentId));
+              return build(thread, subagentId);
+            },
+          ),
+          initialPlace: const Place.floor(),
         ),
       ),
     );

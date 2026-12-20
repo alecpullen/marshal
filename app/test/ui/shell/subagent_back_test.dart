@@ -11,6 +11,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
+import '../../support/fake_services.dart';
 
 /// A subagent's Back goes to the conversation that started it (agent control,
 /// decision 1 as amended): the parent thread's place, with the child's id
@@ -145,11 +146,14 @@ void main() {
         EmberApp(
           brightness: Brightness.light,
           home: Studio(
-            store: f.store,
-            inbox: inboxModel,
-            threadStore: (_) => StackStore.seeded(parentSnapshot()),
-            subagentStore: (_, _) => StackStore.seeded(childSnapshot()),
-            childThreadFor: buildChild,
+            services: fakeServices(
+              store: f.store,
+              inbox: inboxModel,
+              threadStore: (_) => StackStore.seeded(parentSnapshot()),
+              subagentStore: (_, _) => StackStore.seeded(childSnapshot()),
+              childThreadFor: buildChild,
+            ),
+            initialPlace: const Place.floor(),
             startPage: StartPlace(
               Place.withSubagent(host: 'local', id: 'a-1', subagent: 7),
             ),

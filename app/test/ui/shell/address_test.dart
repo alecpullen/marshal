@@ -11,6 +11,7 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
 import '../../model/support.dart';
+import '../../support/fake_services.dart';
 
 /// The page's address (F8 decision 2): the place a person opens is the page's
 /// address, so reload, Back, Forward and a copied link all land on it — and a
@@ -94,17 +95,20 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          startPage: startPage,
-          threadStore: (thread) => StackStore.seeded(
-            StackSnapshot(
-              sessionID: thread.id,
-              rev: 0,
-              roots: const [],
-              nodes: const [],
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(
+              StackSnapshot(
+                sessionID: thread.id,
+                rev: 0,
+                roots: const [],
+                nodes: const [],
+              ),
             ),
           ),
+          initialPlace: const Place.floor(),
+          startPage: startPage,
         ),
       ),
     );

@@ -26,7 +26,6 @@ import '../../model/marshal_reference.dart';
 import '../../model/marshal_supervisor.dart';
 import '../../model/marshal_work.dart' show MarshalWorkItem;
 import '../../model/model_choices.dart';
-import '../../model/new_project_model.dart';
 import '../../model/new_work_model.dart';
 import '../../model/fleet_store.dart';
 import '../../model/inbox_model.dart';
@@ -40,7 +39,6 @@ import '../../model/place_host.dart'
     show OwnerRead, OwnerResolution, OwnerState, placeHost, resolveOwner;
 import '../../model/per_host.dart';
 import '../../model/plan_handoff_model.dart';
-import '../../model/plan_usage_model.dart';
 import '../../model/plan_progress.dart';
 import '../../model/plan_snapshot.dart';
 import '../../model/project_model.dart';
@@ -98,6 +96,7 @@ import '../pulls/fix_control.dart';
 import '../pulls/merge_control.dart';
 import '../pulls/send_back_control.dart';
 import '../pulls/pulls_place.dart';
+import '../scope/studio_scope.dart';
 import '../sections/unsaved_guard.dart';
 import '../new_work/project_composer.dart';
 import '../thread/child_panel.dart';
@@ -1000,340 +999,16 @@ StateKind queueFailureState({
 class Studio extends StatefulWidget {
   const Studio({
     super.key,
-    required this.store,
-    required this.inbox,
-    this.pulls,
-    this.factory,
-    this.drainFor,
-    this.observeDrain,
-    this.pauseRunningWork,
-    this.drainUpdates,
-    this.queueFor,
-    this.read,
-    this.readAudit,
-    this.readAuditRecords,
-    this.readUsage,
-    this.threadStore,
-    this.subagentStore,
-    this.childThreadFor,
-    this.deleteSessionFor,
-    this.parkedTranscriptFor,
-    this.composerFor,
-    this.newWorkFor,
-    this.marshalFor,
-    this.canAskMarshal,
-    this.canApproveMarshal,
-    this.memory,
-    this.shareFor,
-    this.inspectorFor,
-    this.newProjectFor,
-    this.handoffFor,
-    this.draftsFor,
-    this.planHandoffFor,
-    this.sourceHandoffFor,
-    this.runFor,
-    this.answerRunFor,
-    this.rosterFor,
-    this.ownerFor,
-    this.projectFor,
-    this.marshalAccessFor,
-    this.backlogFor,
-    this.automationsFor,
-    this.libraryFor,
-    this.settingsFor,
-    this.onNavigation,
-    this.onOpenAuditFor,
-    this.signals,
-    this.plans,
-    this.density = Density.comfortable,
-    this.initialPlace = const Place.floor(),
+    required this.services,
+    required this.initialPlace,
     this.startPage,
-    this.onResumed,
-    this.readPreference,
-    this.writePreference,
   });
 
-  final FleetStore store;
-  final InboxModel inbox;
+  /// Everything a place needs from outside the UI (architecture.md §1).
+  final StudioServices services;
 
-  /// The pull requests: their place, their ready count in the sidebar, and
-  /// the one click a failing card offers. Null leaves the place planned, so a
-  /// host that wires no bridge never draws one as working.
-  final PullsModel? pulls;
-
-  /// The work items, when the app holds them: a work item is a thread of its
-  /// own kind, with its stage, its activity and its five tabs (F6 decisions
-  /// 13 and 14). Null leaves a work item's place unbuilt rather than drawing
-  /// an empty thread.
-  final FactoryStore? factory;
-
-  /// Each host's daemon update as the Studio last read it (fast restart, R8):
-  /// the Floor's restart row says what the host's drain is moving to, how it
-  /// ends and what it waits on. Null leaves the Floor drawing today's rows.
-  final HostDrain Function(String host)? drainFor;
-
-  /// Reads [host]'s daemon update, so the restart row is what the host says
-  /// now rather than what it said last. Null reads nothing.
-  final Future<void> Function(String host)? observeDrain;
-
-  /// Asks [host]'s drain to pause the running Factory worker turns it waits
-  /// for (fast restart, R5). Null leaves the restart row without the offer.
-  final Future<void> Function(String host)? pauseRunningWork;
-
-  /// What tells the Studio each host's daemon update was read again (fast
-  /// restart, R8): the model that holds them announces every answer, and the
-  /// Floor draws the row from what it last answered. Null leaves the Floor
-  /// showing the snapshot it was built with until something else rebuilds it.
-  final Listenable? drainUpdates;
-
-  /// Builds one host's queue: the lanes, the ranked waiting list and the edges
-  /// the Floor's Queue view draws and its ranking and approval actions write
-  /// (queue spec §8). It is built per host and kept for the screen's lifetime,
-  /// as the other host-scoped models are. Null leaves the queue view a promise
-  /// rather than a read this build could not make.
-  final QueueModel Function(String host)? queueFor;
-
-  /// Reads the fleet: discovery when the app starts, and again when a person
-  /// asks.
-  final Future<void> Function()? read;
-
-  /// Reconnects what the platform dropped while the app was in the background,
-  /// when the app comes back to the foreground (native apps 3, task 2): the
-  /// composition root has the hosts, so restarting their event streams is its
-  /// to do. The fleet's own read follows here, once. Null leaves the return
-  /// from the background a plain re-read.
-  final Future<void> Function()? onResumed;
-
-  /// Reads the audit tail of every host in [hosts], each event with its source
-  /// and read time, for the Overview's activity feed (remote-studio F06). A
-  /// host that cannot answer is recorded rather than dropped, so the feed says
-  /// what it is missing. Null leaves the feed empty rather than promising one.
-  final Future<FleetAudit> Function(Set<String> hosts)? readAudit;
-
-  /// Reads the who-did-what audit log of every host in [hosts], one bounded
-  /// page per host, each record with the daemon the fleet proved for it: the
-  /// supervisor's Activity view draws it beside its own rows (supervisor
-  /// design D2). A host that cannot answer is kept as a source that could
-  /// not be read, so the view marks its history incomplete. Null leaves the
-  /// Activity view with the assignment, item and pull rows alone.
-  final Future<List<MarshalAuditSource>> Function(Set<String> hosts)?
-  readAuditRecords;
-
-  /// Reads the usage report the Overview's spend rail draws over [hosts],
-  /// grouped by [by]: the day series for its spark and the role series for its
-  /// split, each summing every source once and naming the ones that failed.
-  /// Null leaves the rail with today's spend alone.
-  final Future<FleetUsage> Function(Set<String> hosts, {String by})? readUsage;
-
-  /// Builds the store a thread place reads its session into. Null draws a
-  /// thread place as planned: a test or an embedded host that supplies none
-  /// gets the promise, never a socket.
-  final StackStore Function(model.ThreadRef thread)? threadStore;
-
-  /// Builds the store a worker's child transcript is read into, by the child's
-  /// own id. It reads the child's stack and opens no session: opening a child
-  /// is a read, and never resumes the worker behind it.
-  final StackStore Function(model.ThreadRef thread, int subagentId)?
-  subagentStore;
-
-  /// Builds the model a subagent's own screen reads (agent control, decision
-  /// 1). Null leaves a child place drawn as its parent's thread.
-  final ChildThreadBuilder? childThreadFor;
-
-  /// Deletes one conversation on its host (agent control, decision 5). Null
-  /// leaves every thread without the action rather than offering one that
-  /// goes nowhere.
-  final Future<void> Function(String host, String sessionID)? deleteSessionFor;
-
-  /// Builds the read of a factory worker's stored transcript, for a worker
-  /// with no running agent. The bridge answers it without starting anything,
-  /// so a parked worker's transcript opens where its session read is refused.
-  /// Null leaves such a worker with the unavailable state.
-  final ParkedTranscriptStore Function(String host, String agentId)?
-  parkedTranscriptFor;
-
-  /// Builds a thread place's composer. Null leaves the thread without one.
-  final ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
-  composerFor;
-
-  /// Builds the new-work composer's model for one host and project root. Null
-  /// leaves `⌘N`, every "New" and every project selection without a
-  /// conversation.
-  ///
-  /// It is keyed by the project, not by a thread: the Overview and a project
-  /// page start work too, and neither has a thread to start it from. Those
-  /// entry points are the design's (design.md, "Starting work", and the mock's
-  /// `Btn('New', primary: true, icon: plus)` in both page headers).
-  final NewWorkModel Function(String host, String project)? newWorkFor;
-
-  /// Builds Marshal's model for one host (agent-first Studio, task 5): its
-  /// tasks, the drafts New opened, and the read-only attention result. Null
-  /// leaves the destination planned, so a build with no bridge never draws a
-  /// read that could only fail.
-  ///
-  /// It is keyed by the host because a task is host-local: the same task id on
-  /// another daemon names a different task.
-  final MarshalModel Function(String host)? marshalFor;
-
-  /// Whether the session reading the Floor may read one project's factory work,
-  /// which is what offers *Ask Marshal* on an item (factory-manager design D10).
-  ///
-  /// It is the project's Marshal access `read`, which `GET /api/marshal/access`
-  /// answers. Null — an app that wires no access read — leaves the action out:
-  /// a conversation that could not read the work could not answer, and a
-  /// control that opens one would be a promise it cannot keep.
-  final Future<bool> Function(String host, String projectRoot)? canAskMarshal;
-
-  /// Whether this session may approve work in one project's factory, read
-  /// again for every proposal review and every recheck of a reviewed set
-  /// (supervisor design D4, plan 06-proposals task 1 step 9 and task 2 step
-  /// 3): the project's Marshal access `approveAndQueue`, which GET
-  /// /api/marshal/access answers. Null leaves the bridge the authority.
-  final Future<bool> Function(String host, String projectRoot)?
-  canApproveMarshal;
-
-  /// Where this window remembers the project it selected last and the thread
-  /// it read there (agent-first Studio, task 2). Null keeps a memory this
-  /// window holds alone, which is what a test and a build with no preference
-  /// store want.
-  final ProjectMemory? memory;
-
-  /// Builds the Add a project sheet's model, starting on one host
-  /// (new-project.md). Null leaves the sidebar's plus out: a Studio that wires
-  /// no bridge cannot make a project.
-  final NewProjectModel Function(String host)? newProjectFor;
-
-  /// Builds a thread's Share model, from the host's client (F7 decision 7).
-  /// Null leaves the header's Share disabled: a control that cannot work is
-  /// shown as unavailable, never as working.
-  final ShareModel Function(String host, String agentId)? shareFor;
-
-  /// Builds a thread's inspector, from the host's client (F9 decision 4).
-  /// Null leaves a thread without the panel, which is what every thread had
-  /// before F9.
-  final InspectorBuilder? inspectorFor;
-
-  /// Builds the handoff review for a plan (F6 decision 8). Null leaves the one
-  /// action that hands a plan off out, rather than offering a sheet that
-  /// cannot create an item.
-  ///
-  /// It is asynchronous because what the review inherits is the project's own
-  /// settings, read when the person hands the plan off (F6 decision 12).
-  final HandoffBuilder? handoffFor;
-
-  /// Builds one project's working drafts (F6 decision 10): the store a review
-  /// started from the composer autosaves into, and the list its Drafts menu
-  /// reopens. Null leaves the review unsaved and the menu out, which is what a
-  /// host that keeps no drafts looks like.
-  final DraftsBuilder? draftsFor;
-
-  /// Builds the plan a planning thread hands off (external agents plan 5,
-  /// task 7): the text it begins as, the files it may carry and the route that
-  /// freezes them. Null leaves the header's control faint with "This host has
-  /// no factory", so a host that wired no capture offers no handoff that could
-  /// only fail.
-  final PlanHandoffBuilder? planHandoffFor;
-
-  /// Builds the handoff one project thread is the source of (agent-first Studio,
-  /// tasks 7-8), for the band its transcript draws above the conversation. Null
-  /// leaves the band off: a host this build wired no route for draws no handoff
-  /// rather than one that could only fail.
-  final SourceHandoffModel? Function(String host, model.ThreadRef thread)?
-  sourceHandoffFor;
-
-  /// Builds a plan run's model for one agent (F6 decision 11). Null leaves a
-  /// plan run's place unbuilt rather than drawing an empty run.
-  final RunModel Function(String host, String agentID)? runFor;
-
-  /// Answers the question a run stopped on (F6 decision 11). Null leaves a
-  /// run's question as a fact: no action is offered that could not be taken.
-  final Future<void> Function(String host, String agentID, String answer)?
-  answerRunFor;
-
-  /// Reads a session's roster, so a plan run's lanes name the roles they drew
-  /// and the models behind them (GET /api/sessions/{id}/roster). Null leaves
-  /// the lanes without a roles strip rather than drawing bindings nobody read.
-  final Future<Roster> Function(String host, String agentID)? rosterFor;
-
-  /// Reads whether one host holds the planner or plan run a typed link names
-  /// (plan 3.1). It is what lets a fresh window open work its fleet lists do
-  /// not carry: a planner is not an agent and a run outlives its agent's row,
-  /// so the only way to find either is to ask the hosts for the id.
-  ///
-  /// Null leaves a typed destination planned rather than guessed at: a link
-  /// this build cannot read is never drawn as a screen that would be empty.
-  final Future<OwnerRead> Function(String host, Place place)? ownerFor;
-
-  /// Builds a project's page model for one host and root (F6 decision 12).
-  /// Null leaves the project place planned, so a host that wires no settings
-  /// never draws an editor that cannot save.
-  final ProjectModel Function(String host, String root)? projectFor;
-
-  /// Builds what Marshal's own session may do in one project's factory, for
-  /// the Defaults tab's section of that name. Null leaves the section out, so
-  /// a host that wires no access never draws controls whose read could only
-  /// fail.
-  final MarshalAccessModel Function(String host, String root)? marshalAccessFor;
-
-  /// Builds a project's backlog for one host and root (queue spec §8). Null
-  /// leaves the Backlog tab saying the bridge holds none, so a host that wires
-  /// no backlog never draws a list whose read could only fail.
-  final BacklogModel Function(String host, String root)? backlogFor;
-
-  /// Builds the Automations place for one host at one of its sections (F7
-  /// decision 4, D1). Null leaves the place planned, so a host that wires no
-  /// bridge never draws a section whose read could only fail; the builder
-  /// itself answers null while no host has answered yet.
-  final HostPlaceBuilder? automationsFor;
-
-  /// Builds the Library place for one host at one of its sections (F7
-  /// decision 5).
-  final HostPlaceBuilder? libraryFor;
-
-  /// Builds the Settings place for one host at one of its sections (F7
-  /// decision 7).
-  final HostPlaceBuilder? settingsFor;
-
-  /// Where this screen opens a place, offered to content the composition root
-  /// builds itself: Settings' sections are built by `main.dart`, not by the
-  /// shell, so a blocker there can only reach this screen's `_go` through the
-  /// shell that invokes the builder (durable restart, plan 6 task 2). Null
-  /// leaves every such link drawn as a fact rather than as one that goes
-  /// nowhere.
-  final void Function(void Function(Place place) go)? onNavigation;
-
-  /// Opens Settings' Audit section filtered to one work item: an item's page
-  /// asks what changed about it (who-did-what D5, plan 3 task 3). It sets the
-  /// filter before it navigates, so the section opens on the item's records
-  /// rather than on the whole log. Null leaves the item page's action off a
-  /// build whose root wires no audit section.
-  final void Function(String host, String itemID)? onOpenAuditFor;
-
-  /// Every host's tripped watches, blocked requests and held drafts (spec D4).
-  /// Null leaves the Overview's Automations card with nothing to list, so a
-  /// test or an embedded host that supplies none still builds.
-  final SignalsStore? signals;
-
-  /// The subscription-plan readings, when this build reads them (subscription
-  /// usage design U5). The Overview warns from it, and opening the Overview
-  /// keeps its hosts reading. Null draws no warning and reads nothing.
-  final PlanUsageModel? plans;
-
-  /// The density a thread opens at, as Settings' General section set it: what
-  /// General picks is what a transcript starts as. A thread's own switch still
-  /// overrides it for that thread, which is the only place it can be changed.
-  final Density density;
-
-  /// The place a deep link names.
+  /// The place the screen opens at.
   final Place initialPlace;
-
-  /// Reads this device's own preferences, or null where the build keeps none
-  /// (a test, and a desktop without its config dir). The Floor keeps its
-  /// grouping and its folded groups here (floor-attention D4, D10).
-  final String? Function(String key)? readPreference;
-
-  /// Keeps one of this device's preferences.
-  final void Function(String key, String value)? writePreference;
 
   /// The place the page's own address names, when the app was started by
   /// opening a link (F8 decision 2). Null leaves [initialPlace] in charge: a
@@ -1351,7 +1026,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// the thread read there last (agent-first Studio, task 2). A screen handed
   /// no store keeps its memory for this visit alone, which is what a test
   /// wants.
-  late final ProjectMemory _memory = widget.memory ?? ProjectMemory();
+  late final ProjectMemory _memory =
+      widget.services.compose.memory ?? ProjectMemory();
 
   /// The place the page's own address names, once this screen has written it
   /// (F8 decision 2). Null until then: a screen the page handed no place never
@@ -1374,7 +1050,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// which groups a person has folded (D10). Both are this device's, read from
   /// and kept in the preference store, so a reload opens on the same list.
   late FloorGrouping _floorGrouping = floorGroupingOf(
-    widget.readPreference?.call(floorGroupingPreference),
+    widget.services.preferences.readPreference?.call(floorGroupingPreference),
   );
 
   /// The folding choices this device kept, by group key. Empty when it kept
@@ -1382,15 +1058,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// it — only the screen knows the width, so it resolves them.
   late Map<String, bool> _floorFoldOverrides = _readFloorFolded();
 
-  Map<String, bool> _readFloorFolded() =>
-      floorFoldedOf(widget.readPreference?.call(floorFoldedPreference));
+  Map<String, bool> _readFloorFolded() => floorFoldedOf(
+    widget.services.preferences.readPreference?.call(floorFoldedPreference),
+  );
 
   /// Whether a work item is pinned to the side (floor-attention D6), as this
   /// device last chose. It is not offered below `Layout.medium`, where the
   /// Floor has no side to pin to, so a pinned preference opens as a modal
   /// there and becomes a panel again when the window widens.
   late bool _floorPinned =
-      widget.readPreference?.call(floorPinnedPreference) == 'true';
+      widget.services.preferences.readPreference?.call(floorPinnedPreference) ==
+      'true';
 
   /// The text *Ask Marshal* put in a draft's composer, by draft or task id
   /// (factory-manager design D10). It is kept here rather than in the place
@@ -1465,7 +1143,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// The window the Floor's Timeline view draws (floor-attention D8), read
   /// from and kept in the preference store so a reload opens on the same one.
   late FloorRange _floorRange = floorRangeOf(
-    widget.readPreference?.call(floorRangePreference),
+    widget.services.preferences.readPreference?.call(floorRangePreference),
   );
 
   /// The view the Floor is showing, as the screen last reported it. Only the
@@ -1551,7 +1229,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// this screen's lifetime, as the sections' host-scoped models are. A
   /// disposed cache is never used again: the screen is gone with it.
   late final PerHost<QueueModel> _queues = PerHost<QueueModel>(
-    (host) => widget.queueFor!(host),
+    (host) => widget.services.factory.queueFor!(host),
     dispose: (queue) => queue.dispose(),
   );
 
@@ -1601,7 +1279,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// [host]'s queue, or null when this build wires none. The first read is
   /// kicked once per host.
   QueueModel? _queueFor(String host) {
-    if (widget.queueFor == null) return null;
+    if (widget.services.factory.queueFor == null) return null;
     final queue = _queues.of(host);
     if (_queueReads.add(host)) {
       scheduleMicrotask(() => unawaited(queue.refresh()));
@@ -1628,10 +1306,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// nothing has been read for it or the last answer is a refresh old. Null in
   /// a build that cannot reach a host's drain.
   HostDrain? _drainOf(String host) {
-    final observe = widget.observeDrain;
-    final drain = widget.drainFor?.call(host);
+    final observe = widget.services.factory.observeDrain;
+    final drain = widget.services.factory.drainFor?.call(host);
     if (observe == null) return drain;
-    final now = widget.store.now;
+    final now = widget.services.fleet.store.now;
     final kicked = _drainKickedAt[host];
     if ((kicked == null || now.difference(kicked) >= _drainRefreshEvery) &&
         drain?.reading != true) {
@@ -1709,7 +1387,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     FactoryStore factory,
   ) async {
     var canApprove = true;
-    final read = widget.canApproveMarshal;
+    final read = widget.services.marshal.canApproveMarshal;
     final root = reviewed.projectRoot.trim();
     if (read != null && root.isNotEmpty) {
       try {
@@ -1735,7 +1413,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     MarshalReviewedSet? reviewed,
     Future<List<String>> Function()? recheck,
   }) async {
-    final factory = widget.factory;
+    final factory = widget.services.factory.factory;
     final queue = _queueFor(host);
     if (factory == null || queue == null) return;
     // A reviewed set belongs to one host: a set naming another host is not
@@ -1892,11 +1570,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     required String id,
     String? ownPriority,
   }) {
-    final status = widget.factory?.statusOf(host, id);
+    final status = widget.services.factory.factory?.statusOf(host, id);
     final donor = (status?.inheritedFrom ?? '').trim();
     String? donorTitle;
     if (donor.isNotEmpty) {
-      final other = widget.factory?.byId(host, donor);
+      final other = widget.services.factory.factory?.byId(host, donor);
       final name = other?.title.trim() ?? '';
       donorTitle = name.isEmpty ? donor : name;
     }
@@ -1913,7 +1591,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// are the other orders of the same repository, because an edge never
   /// crosses repositories.
   Future<Edges?> _editEdges(String host, String itemID) async {
-    final factory = widget.factory;
+    final factory = widget.services.factory.factory;
     final queue = _queueFor(host);
     if (factory == null || queue == null) return null;
     final items = factory.items(host: host);
@@ -1998,7 +1676,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // A host the fleet stops listing keeps no queue here: the store notifies
     // precisely when the registry adds or drops a host, so this is where the
     // cache is pruned rather than only on a screen-wide re-read.
-    widget.store.addListener(_pruneQueues);
+    widget.services.fleet.store.addListener(_pruneQueues);
     _followPage();
     _reread();
   }
@@ -2032,7 +1710,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    widget.store.removeListener(_pruneQueues);
+    widget.services.fleet.store.removeListener(_pruneQueues);
     _tuiNoticeTimer?.cancel();
     _drainReread?.cancel();
     _unsaved.dispose();
@@ -2095,7 +1773,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// Reconnects what the background dropped, and reads the fleet once.
   Future<void> _resumed() async {
     try {
-      await widget.onResumed?.call();
+      await widget.services.places.onResumed?.call();
     } catch (_) {
       // A host that will not answer is the fleet's own state to report; a
       // failed reconnect is not an error to draw over the place the person
@@ -2125,7 +1803,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final generation = ++_readGeneration;
     String? failure;
     try {
-      await widget.read?.call();
+      await widget.services.places.read?.call();
     } catch (error) {
       failure = describeFailure(error);
     }
@@ -2147,13 +1825,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// nothing.
   void _pruneQueues() {
     if (_drainKickedAt.isNotEmpty) {
-      final live = {for (final host in widget.store.hosts) host.name};
+      final live = {
+        for (final host in widget.services.fleet.store.hosts) host.name,
+      };
       for (final name in _drainKickedAt.keys.toList(growable: false)) {
         if (!live.contains(name)) _drainKickedAt.remove(name);
       }
     }
     if (_queueReads.isEmpty) return;
-    final live = {for (final host in widget.store.hosts) host.name};
+    final live = {
+      for (final host in widget.services.fleet.store.hosts) host.name,
+    };
     for (final name in _queueReads.toList(growable: false)) {
       if (live.contains(name)) continue;
       _queueReads.remove(name);
@@ -2166,7 +1848,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// remembered name discovery no longer finds is not an error, and reads as
   /// "All hosts" exactly as [placeHost] answers it.
   Set<String> _reportScope() {
-    final hosts = widget.store.hosts;
+    final hosts = widget.services.fleet.store.hosts;
     final scope = _scope;
     if (scope != null && hosts.any((host) => host.name == scope)) {
       return {scope};
@@ -2197,7 +1879,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       });
     }
 
-    final readAudit = widget.readAudit;
+    final readAudit = widget.services.places.readAudit;
     if (readAudit != null) {
       unawaited(
         _readReport<FleetAudit>(
@@ -2208,7 +1890,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         ),
       );
     }
-    final readAuditRecords = widget.readAuditRecords;
+    final readAuditRecords = widget.services.places.readAuditRecords;
     if (readAuditRecords != null) {
       unawaited(
         _readReport<List<MarshalAuditSource>>(
@@ -2219,7 +1901,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         ),
       );
     }
-    final readUsage = widget.readUsage;
+    final readUsage = widget.services.places.readUsage;
     if (readUsage == null) return;
     void usage(String by, void Function(FleetUsage?) apply) {
       unawaited(
@@ -2255,144 +1937,154 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: Listenable.merge([
-        widget.store,
-        widget.inbox,
-        if (widget.factory != null) widget.factory!,
-        if (widget.pulls != null) widget.pulls!,
-        // Each host's daemon update is read and answered on the model, so the
-        // Floor's restart row is drawn from what the host said last rather
-        // than from what it said when the screen was built (fast restart, R8).
-        if (widget.drainUpdates != null) widget.drainUpdates!,
-        if (_place.kind == PlaceKind.overview && widget.signals != null)
-          widget.signals!,
-        // The Overview's warnings are read out of the plan readings, and the
-        // readings arrive after the first build: without this the place would
-        // draw the list it was built with and never see a warning appear or
-        // clear (subscription usage design decision 4).
-        if (_place.kind == PlaceKind.overview && widget.plans != null)
-          widget.plans!,
-      ]),
-      builder: (context, _) {
-        final store = widget.store;
-        final place = _place;
-        final nav = buildNavModel(
-          place,
-          store,
-          pullsReady: widget.pulls?.readyCount ?? 0,
-          factory: widget.factory,
-        );
-        final activeNotice = _tuiNotice ?? _notice;
-        final shell = Shell(
-          nav: nav,
-          hosts: store.hosts,
-          place: place,
-          state: place.kind == PlaceKind.floor ? null : _state(store),
-          content: (navigation) => _content(place, nav, navigation),
-          onSelect: _go,
-          onRetry: _reread,
-          now: store.now,
-          unsaved: _unsaved,
-          notice: activeNotice,
-          onDismissNotice: activeNotice == null ? null : _dismissNotice,
-          onAttachTui: _copyTuiCommand,
-          automationsFor: widget.automationsFor,
-          libraryFor: widget.libraryFor,
-          settingsFor: widget.settingsFor,
-          // The way out this screen offers the sections it hands the shell to
-          // build (durable restart, plan 6 task 2).
-          onNavigation: widget.onNavigation,
-          signals: widget.signals,
-          subagentStore: widget.subagentStore,
-          childThreadFor: widget.childThreadFor,
-          onAddProject: widget.newProjectFor == null
-              ? null
-              : () => unawaited(_openNewProject(context)),
-          // The place-level New (F9 B3): the narrow app bar and the sidebar
-          // start work the way the page headers do, through the same
-          // resolution `⌘N` uses — but unguarded, because a tap does not take
-          // the keyboard from a composer and a button that asked the key path
-          // would do nothing while one held it.
-          onNew: widget.newWorkFor == null ? null : _newWork,
-          // A project row is a project *selection*, so it opens the project's
-          // conversation (agent-first Studio, task 2); a board link — the
-          // Overview's row, `/project/<id>` — keeps opening the board.
-          onOpenProject: widget.newWorkFor == null ? null : _openProject,
-          onLeaveSettings: _leaveSettings,
-          searchFocus: _searchFocus,
-          // A narrowed scope re-reads the fleet's figures for the hosts it now
-          // names, so a total never adds up a host it stopped showing
-          // (remote-studio F06).
-          onHostScope: (host) {
-            if (host == _scope) return;
-            _scope = host;
-            _rereadReports();
-          },
-        );
-        // Android's back gesture goes back inside the Studio before it leaves
-        // the app (native apps 3, task 2): an open Floor item, then Settings,
-        // then any place that is not the Floor, and — with nothing behind —
-        // the gesture is the platform's, so it closes the app. A browser's
-        // Back already walks the places its address wrote, so this answers on
-        // Android alone and elsewhere `canPop` is always true.
-        final back = _backAction();
-        return PopScope(
-          canPop: back == null,
-          onPopInvokedWithResult: (didPop, _) {
-            if (didPop) return;
-            unawaited(_back());
-          },
-          child: Shortcuts(
-            shortcuts: shellShortcuts,
-            child: Actions(
-              actions: {
-                NewWorkIntent: CallbackAction<NewWorkIntent>(
-                  onInvoke: (_) {
-                    _newWorkFromKeys();
-                    return null;
-                  },
-                ),
-                // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
-                // composer are text rather than navigation, exactly as `⌘N` is
-                // (f9-parity decision 6). One guard, one spelling.
-                GoFloorIntent: CallbackAction<GoFloorIntent>(
-                  onInvoke: (_) {
-                    if (_editingText()) return null;
-                    _go(const Place.floor());
-                    return null;
-                  },
-                ),
-                GoOverviewIntent: CallbackAction<GoOverviewIntent>(
-                  onInvoke: (_) {
-                    if (_editingText()) return null;
-                    _go(const Place.overview());
-                    return null;
-                  },
-                ),
-                GoInboxIntent: CallbackAction<GoInboxIntent>(
-                  onInvoke: (_) {
-                    if (_editingText()) return null;
-                    _go(const Place(PlaceKind.inbox));
-                    return null;
-                  },
-                ),
-                GoPullsIntent: CallbackAction<GoPullsIntent>(
-                  onInvoke: (_) {
-                    if (_editingText()) return null;
-                    _go(const Place(PlaceKind.pulls));
-                    return null;
-                  },
-                ),
-                // `⌘K` and the shell's autofocus moved into `Shell` itself,
-                // beside the sidebar search field they move the keyboard to,
-                // so this map carries the place keys alone.
-              },
-              child: shell,
+    return StudioScope(
+      services: widget.services,
+      child: AnimatedBuilder(
+        animation: Listenable.merge([
+          widget.services.fleet.store,
+          widget.services.attention.inbox,
+          if (widget.services.factory.factory != null)
+            widget.services.factory.factory!,
+          if (widget.services.attention.pulls != null)
+            widget.services.attention.pulls!,
+          // Each host's daemon update is read and answered on the model, so the
+          // Floor's restart row is drawn from what the host said last rather
+          // than from what it said when the screen was built (fast restart, R8).
+          if (widget.services.factory.drainUpdates != null)
+            widget.services.factory.drainUpdates!,
+          if (_place.kind == PlaceKind.overview &&
+              widget.services.attention.signals != null)
+            widget.services.attention.signals!,
+          // The Overview's warnings are read out of the plan readings, and the
+          // readings arrive after the first build: without this the place would
+          // draw the list it was built with and never see a warning appear or
+          // clear (subscription usage design decision 4).
+          if (_place.kind == PlaceKind.overview &&
+              widget.services.attention.plans != null)
+            widget.services.attention.plans!,
+        ]),
+        builder: (context, _) {
+          final store = widget.services.fleet.store;
+          final place = _place;
+          final nav = buildNavModel(
+            place,
+            store,
+            pullsReady: widget.services.attention.pulls?.readyCount ?? 0,
+            factory: widget.services.factory.factory,
+          );
+          final activeNotice = _tuiNotice ?? _notice;
+          final shell = Shell(
+            nav: nav,
+            hosts: store.hosts,
+            place: place,
+            state: place.kind == PlaceKind.floor ? null : _state(store),
+            content: (navigation) => _content(place, nav, navigation),
+            onSelect: _go,
+            onRetry: _reread,
+            now: store.now,
+            unsaved: _unsaved,
+            notice: activeNotice,
+            onDismissNotice: activeNotice == null ? null : _dismissNotice,
+            onAttachTui: _copyTuiCommand,
+            automationsFor: widget.services.places.automationsFor,
+            libraryFor: widget.services.places.libraryFor,
+            settingsFor: widget.services.places.settingsFor,
+            // The way out this screen offers the sections it hands the shell to
+            // build (durable restart, plan 6 task 2).
+            onNavigation: widget.services.places.onNavigation,
+            signals: widget.services.attention.signals,
+            subagentStore: widget.services.fleet.subagentStore,
+            childThreadFor: widget.services.fleet.childThreadFor,
+            onAddProject: widget.services.compose.newProjectFor == null
+                ? null
+                : () => unawaited(_openNewProject(context)),
+            // The place-level New (F9 B3): the narrow app bar and the sidebar
+            // start work the way the page headers do, through the same
+            // resolution `⌘N` uses — but unguarded, because a tap does not take
+            // the keyboard from a composer and a button that asked the key path
+            // would do nothing while one held it.
+            onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
+            // A project row is a project *selection*, so it opens the project's
+            // conversation (agent-first Studio, task 2); a board link — the
+            // Overview's row, `/project/<id>` — keeps opening the board.
+            onOpenProject: widget.services.compose.newWorkFor == null
+                ? null
+                : _openProject,
+            onLeaveSettings: _leaveSettings,
+            searchFocus: _searchFocus,
+            // A narrowed scope re-reads the fleet's figures for the hosts it now
+            // names, so a total never adds up a host it stopped showing
+            // (remote-studio F06).
+            onHostScope: (host) {
+              if (host == _scope) return;
+              _scope = host;
+              _rereadReports();
+            },
+          );
+          // Android's back gesture goes back inside the Studio before it leaves
+          // the app (native apps 3, task 2): an open Floor item, then Settings,
+          // then any place that is not the Floor, and — with nothing behind —
+          // the gesture is the platform's, so it closes the app. A browser's
+          // Back already walks the places its address wrote, so this answers on
+          // Android alone and elsewhere `canPop` is always true.
+          final back = _backAction();
+          return PopScope(
+            canPop: back == null,
+            onPopInvokedWithResult: (didPop, _) {
+              if (didPop) return;
+              unawaited(_back());
+            },
+            child: Shortcuts(
+              shortcuts: shellShortcuts,
+              child: Actions(
+                actions: {
+                  NewWorkIntent: CallbackAction<NewWorkIntent>(
+                    onInvoke: (_) {
+                      _newWorkFromKeys();
+                      return null;
+                    },
+                  ),
+                  // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
+                  // composer are text rather than navigation, exactly as `⌘N` is
+                  // (f9-parity decision 6). One guard, one spelling.
+                  GoFloorIntent: CallbackAction<GoFloorIntent>(
+                    onInvoke: (_) {
+                      if (_editingText()) return null;
+                      _go(const Place.floor());
+                      return null;
+                    },
+                  ),
+                  GoOverviewIntent: CallbackAction<GoOverviewIntent>(
+                    onInvoke: (_) {
+                      if (_editingText()) return null;
+                      _go(const Place.overview());
+                      return null;
+                    },
+                  ),
+                  GoInboxIntent: CallbackAction<GoInboxIntent>(
+                    onInvoke: (_) {
+                      if (_editingText()) return null;
+                      _go(const Place(PlaceKind.inbox));
+                      return null;
+                    },
+                  ),
+                  GoPullsIntent: CallbackAction<GoPullsIntent>(
+                    onInvoke: (_) {
+                      if (_editingText()) return null;
+                      _go(const Place(PlaceKind.pulls));
+                      return null;
+                    },
+                  ),
+                  // `⌘K` and the shell's autofocus moved into `Shell` itself,
+                  // beside the sidebar search field they move the keyboard to,
+                  // so this map carries the place keys alone.
+                },
+                child: shell,
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
@@ -2513,7 +2205,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// is never a canonical project id, and a reference without one is refused
   /// rather than made up.
   String _canonicalProjectId(String host, String root) {
-    for (final project in widget.store.projects(host: host)) {
+    for (final project in widget.services.fleet.store.projects(host: host)) {
       if (project.root != root) continue;
       final id = SessionAccessModel.factoryId(project);
       if (id != null && id.trim().isNotEmpty) return id.trim();
@@ -2528,7 +2220,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String _canonicalProjectIdForRepo(String host, String repoID) {
     final repo = repoID.trim();
     if (repo.isEmpty) return '';
-    for (final project in widget.store.projects(host: host)) {
+    for (final project in widget.services.fleet.store.projects(host: host)) {
       if ((project.repoID ?? '').trim() != repo) continue;
       final id = SessionAccessModel.factoryId(project);
       if (id != null && id.trim().isNotEmpty) return id.trim();
@@ -2570,10 +2262,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// Opens Marshal about one pull request: *Discuss with Marshal* offers it
   /// only for a source the session may read, and it sends nothing by itself.
   Future<void> _discussPull(PullView pull) async {
-    if (widget.marshalFor == null) return;
+    if (widget.services.marshal.marshalFor == null) return;
     final host = pull.thread?.host ?? _soleHostOf(pull.projectRoot);
     if (host == null) return;
-    final canAsk = widget.canAskMarshal;
+    final canAsk = widget.services.marshal.canAskMarshal;
     if (canAsk != null && !await canAsk(host, pull.projectRoot)) return;
     final title = '#${pull.number} ${pull.title}';
     // There is no per-pull-request place to link to, so the title names the
@@ -2597,7 +2289,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// never ask for every item's timeline, and a store poll then refreshes only
   /// what is still shown.
   Future<void> _readFloorTimelines(FloorModel model, DateTime now) async {
-    final factory = widget.factory;
+    final factory = widget.services.factory.factory;
     if (factory == null || _floorView != FloorView.timeline) return;
     final since = floorRangeSince(_floorRange, now);
     // Every row the axis can draw, whatever the model's own set reaches back
@@ -2629,7 +2321,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// hold a selection the current range no longer draws, and leaving the view
   /// is the moment nothing shows it any more.
   void _hideFloorTimelines() {
-    widget.factory?.hideAllTimelines();
+    widget.services.factory.factory?.hideAllTimelines();
   }
 
   /// What the Timeline view says about its own read (D8, §7): loading before
@@ -2637,7 +2329,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// refresh failed over an older answer, unavailable when the host serves no
   /// timeline route at all, and error when the first read failed.
   StateKind? _floorTimelineState(FloorModel model, DateTime now) {
-    final factory = widget.factory;
+    final factory = widget.services.factory.factory;
     final orders = floorTimelineOrders(model.timelineOrders, _floorRange, now);
     if (factory == null || orders.isEmpty) return null;
     var read = 0;
@@ -2669,7 +2361,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// The Timeline view's words: the first read that failed, in the bridge's
   /// own words, or null when nothing failed.
   String? _floorTimelineDetail(FloorModel model, DateTime now) {
-    final factory = widget.factory;
+    final factory = widget.services.factory.factory;
     if (factory == null) return null;
     for (final order in floorTimelineOrders(
       model.timelineOrders,
@@ -2895,63 +2587,68 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return _marshal(place, nav, navigation);
     }
     if (place.kind == PlaceKind.overview) {
-      final plans = widget.plans;
+      final plans = widget.services.attention.plans;
       final overview = Overview(
         overview: buildOverview(
-          widget.store,
-          widget.inbox,
+          widget.services.fleet.store,
+          widget.services.attention.inbox,
           audit: _audit,
-          pulls: widget.pulls?.views ?? const [],
+          pulls: widget.services.attention.pulls?.views ?? const [],
           usageByProject: _spendByProject,
           usageByDay: _spendByDay,
           usageByRole: _spendByRole,
         ),
-        now: widget.store.now,
-        hosts: widget.store.hosts,
-        automations: widget.signals?.tripped ?? const [],
-        manyHosts: widget.signals?.manyHosts ?? false,
-        pulls: widget.pulls?.views ?? const [],
+        now: widget.services.fleet.store.now,
+        hosts: widget.services.fleet.store.hosts,
+        automations: widget.services.attention.signals?.tripped ?? const [],
+        manyHosts: widget.services.attention.signals?.manyHosts ?? false,
+        pulls: widget.services.attention.pulls?.views ?? const [],
         // The windows near a limit come from the plan readings, not from the
         // bridge's attention feed (subscription usage design decision 4).
         planWarnings: plans?.warnings ?? const [],
-        state: _state(widget.store),
+        state: _state(widget.services.fleet.store),
         onSelect: navigation.go,
-        onAnswer: widget.inbox.answer,
+        onAnswer: widget.services.attention.inbox.answer,
         onRetry: _reread,
         // The Overview's "New" (design.md, "Starting work") opens the
         // conversation entry, which resolves the project: the last one
         // selected, a selector when several could be meant, or Connect
         // repository when none is (agent-first Studio, task 2).
-        onNewWork: widget.newWorkFor == null ? null : _newWork,
+        onNewWork: widget.services.compose.newWorkFor == null ? null : _newWork,
       );
       // Opening the Overview is what keeps the readings live: it is the one
       // place that warns about every host, so it watches all of them.
       return PlanUsageScope(
         model: plans,
-        hosts: {for (final host in widget.store.hosts) host.name},
+        hosts: {
+          for (final host in widget.services.fleet.store.hosts) host.name,
+        },
         child: overview,
       );
     }
     if (place.kind == PlaceKind.inbox) {
       return Inbox(
-        asks: widget.inbox.asks,
-        pulls: widget.pulls?.views ?? const [],
-        now: widget.store.now,
-        state: _state(widget.store),
-        sources: sourceStates(widget.store, factory: widget.factory),
+        asks: widget.services.attention.inbox.asks,
+        pulls: widget.services.attention.pulls?.views ?? const [],
+        now: widget.services.fleet.store.now,
+        state: _state(widget.services.fleet.store),
+        sources: sourceStates(
+          widget.services.fleet.store,
+          factory: widget.services.factory.factory,
+        ),
         onSelect: navigation.go,
-        onAnswer: widget.inbox.answer,
+        onAnswer: widget.services.attention.inbox.answer,
         onRetry: _reread,
       );
     }
     if (place.kind == PlaceKind.pulls) {
-      final pulls = widget.pulls;
+      final pulls = widget.services.attention.pulls;
       // A host with no pull model has no index to draw: the place says which
       // phase wires it rather than drawing an empty list (§7).
       if (pulls == null) return plannedPlace(place, nav);
       return PullsPlace(
         groups: pulls.groups,
-        now: widget.store.now,
+        now: widget.services.fleet.store.now,
         onRetry: _reread,
         actionsFor: (context, pull) => pullCardActions(
           context,
@@ -2965,14 +2662,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // Discuss with Marshal is offered only once the session's read on the
         // pull request's project is known, so a source that cannot be read
         // offers no action.
-        canDiscuss: widget.marshalFor == null || widget.canAskMarshal == null
+        canDiscuss:
+            widget.services.marshal.marshalFor == null ||
+                widget.services.marshal.canAskMarshal == null
             ? null
             : (pull) async {
                 final host = pull.thread?.host ?? _soleHostOf(pull.projectRoot);
                 if (host == null) return false;
-                return widget.canAskMarshal!(host, pull.projectRoot);
+                return widget.services.marshal.canAskMarshal!(
+                  host,
+                  pull.projectRoot,
+                );
               },
-        onDiscuss: widget.marshalFor == null
+        onDiscuss: widget.services.marshal.marshalFor == null
             ? null
             : (context, pull) => unawaited(_discussPull(pull)),
       );
@@ -2982,7 +2684,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     if (place.kind == PlaceKind.project) {
       final root = place.id;
-      final build = widget.projectFor;
+      final build = widget.services.places.projectFor;
       // A host that wires no settings leaves the place planned rather than
       // drawing an editor whose Save could only fail.
       if (root == null || build == null) return plannedPlace(place, nav);
@@ -3008,12 +2710,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         root: root,
         host: host,
         build: build,
-        marshalAccess: widget.marshalAccessFor,
-        backlog: widget.backlogFor,
-        factory: widget.factory,
-        store: widget.store,
+        marshalAccess: widget.services.marshal.marshalAccessFor,
+        backlog: widget.services.factory.backlogFor,
+        factory: widget.services.factory.factory,
+        store: widget.services.fleet.store,
         guard: navigation.unsaved,
-        now: widget.store.now,
+        now: widget.services.fleet.store.now,
         onOpenItem: (item) =>
             navigation.go(Place(PlaceKind.thread, host: host, id: item.id)),
         onOpenAgent: (agent) =>
@@ -3030,7 +2732,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         ),
         // The page's New opens that project's conversation, which is the same
         // entry the sidebar's New and `⌘N` reach (agent-first Studio, task 2).
-        onNewWork: widget.newWorkFor == null
+        onNewWork: widget.services.compose.newWorkFor == null
             ? null
             : () => navigation.go(Place.conversation(host: host, id: root)),
         // A backlog entry's Start creates a working draft, and opening that
@@ -3040,7 +2742,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // review would start a second draft beside the entry it was opened
         // from, which is the duplicate this path exists to remove. The entry
         // is not offered rather than offered and then refused.
-        onOpenDraft: widget.handoffFor == null || widget.draftsFor == null
+        onOpenDraft:
+            widget.services.factory.handoffFor == null ||
+                widget.services.factory.draftsFor == null
             ? null
             : (draft) =>
                   unawaited(_openDraftReview(navigation, host, root, draft)),
@@ -3050,14 +2754,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return _typedPlace(place, nav, navigation);
     }
     if (place.kind == PlaceKind.thread) {
-      final build = widget.threadStore;
+      final build = widget.services.fleet.threadStore;
       final thread = _threadRef(place);
-      final factory = widget.factory;
+      final factory = widget.services.factory.factory;
       if (thread != null && thread.kind == model.ThreadKind.planRun) {
         final digest = _runDigests[thread.id];
-        final build = widget.runFor;
+        final build = widget.services.attention.runFor;
         if (build != null || digest != null) {
-          final answerRun = widget.answerRunFor;
+          final answerRun = widget.services.attention.answerRunFor;
           return _RunPlace(
             key: ValueKey('run/${thread.host}/${thread.id}'),
             thread: thread,
@@ -3066,10 +2770,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             answer: answerRun == null
                 ? null
                 : (words) => answerRun(thread.host, thread.id, words),
-            roster: widget.rosterFor == null
+            roster: widget.services.marshal.rosterFor == null
                 ? null
-                : () => widget.rosterFor!(thread.host, thread.id),
-            now: widget.store.now,
+                : () => widget.services.marshal.rosterFor!(
+                    thread.host,
+                    thread.id,
+                  ),
+            now: widget.services.fleet.store.now,
           );
         }
       }
@@ -3080,16 +2787,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           key: ValueKey('work-item/${thread.host}/${thread.id}'),
           thread: thread,
           factory: factory,
-          pulls: widget.pulls,
+          pulls: widget.services.attention.pulls,
           threadStore: build,
-          composerFor: widget.composerFor,
-          now: widget.store.now,
-          density: widget.density,
+          composerFor: widget.services.compose.composerFor,
+          now: widget.services.fleet.store.now,
+          density: widget.services.preferences.density,
           onRetry: () => unawaited(factory.refresh(thread.host)),
           // A worker's request is answered here as it is in Needs you: the
           // inbox owns the ask, and the item's status is asked for again once
           // an answer lands, so the card leaves when the bridge says so.
-          inbox: widget.inbox,
+          inbox: widget.services.attention.inbox,
           onWorkerAsked: () => unawaited(factory.refresh(thread.host)),
           // A priority change moves the order in the host's queue too, so the
           // Floor's queue view is read again when one is present (factory queue
@@ -3104,19 +2811,24 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               navigation.go(Place(PlaceKind.thread, host: thread.host, id: id)),
           // The models a retry may route to are the host's, read once when
           // the item's screen opens (factory decision 7).
-          readModels: () => retryModelChoices(widget.inbox.client(thread.host)),
+          readModels: () => retryModelChoices(
+            widget.services.attention.inbox.client(thread.host),
+          ),
           // What the order needs, and what it may not run alongside (queue
           // spec §5.1): the edges are set in their own sheet.
-          onSetEdges: widget.queueFor == null
+          onSetEdges: widget.services.factory.queueFor == null
               ? null
               : () => unawaited(_editEdges(thread.host, thread.id)),
           // What changed about this item, read from the audit log rather than
           // guessed (who-did-what D5, plan 3 task 3). Null leaves the action
           // off a build whose root wires no audit section.
-          onOpenAudit: widget.onOpenAuditFor == null
+          onOpenAudit: widget.services.places.onOpenAuditFor == null
               ? null
-              : () => widget.onOpenAuditFor!(thread.host, thread.id),
-          backlog: widget.backlogFor,
+              : () => widget.services.places.onOpenAuditFor!(
+                  thread.host,
+                  thread.id,
+                ),
+          backlog: widget.services.factory.backlogFor,
           // The item is in no list once it is discarded, so the page gives way
           // to the Floor and says how many drafts went with it.
           onDiscarded: (count) {
@@ -3145,7 +2857,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             thread.host,
             thread.id,
             place.subagent ?? 0,
-            widget.density,
+            widget.services.preferences.density,
           ),
           // The child the parent kept open beside it, restored when Back
           // returns to the parent's place (supervision D3).
@@ -3154,57 +2866,63 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               : null,
           onSideChild: (subagent) =>
               _rememberSideChild(thread.host, thread.id, subagent),
-          childStoreFor: widget.subagentStore,
-          childThreadFor: widget.childThreadFor,
+          childStoreFor: widget.services.fleet.subagentStore,
+          childThreadFor: widget.services.fleet.childThreadFor,
           // Deleting the conversation, and leaving for its project once it is
           // gone (agent control, decision 5).
-          deleteSessionFor: widget.deleteSessionFor,
+          deleteSessionFor: widget.services.fleet.deleteSessionFor,
           onSessionDeleted: (deletedHost, deletedID) =>
-              widget.store.forgetSession(deletedHost, deletedID),
+              widget.services.fleet.store.forgetSession(deletedHost, deletedID),
           onNotice: (words) => setState(() => _notice = words),
-          held: widget.store.holdOf(thread.host, thread.id).held,
-          holdBy: widget.store.holdOf(thread.host, thread.id).by,
+          held: widget.services.fleet.store.holdOf(thread.host, thread.id).held,
+          holdBy: widget.services.fleet.store.holdOf(thread.host, thread.id).by,
           // The screen decides whether that is Hold or Resume, and hands the
           // value back: a terminal's hold shows Hold, and pressing it takes the
           // person's own hold rather than releasing one nobody made (agent
           // control, decision 6).
-          onHold: (on) => widget.store.setHold(thread.host, thread.id, on: on),
-          composerFor: widget.composerFor,
-          density: widget.density,
+          onHold: (on) => widget.services.fleet.store.setHold(
+            thread.host,
+            thread.id,
+            on: on,
+          ),
+          composerFor: widget.services.compose.composerFor,
+          density: widget.services.preferences.density,
           // The thread's own ⌘N opens the Studio's one dialog, naming the
           // thread's host and project; the dialog may then move to another
           // host (spec D10, P8 plan 2 decision 6).
-          shareFor: widget.shareFor,
-          inspectorFor: widget.inspectorFor,
+          shareFor: widget.services.fleet.shareFor,
+          inspectorFor: widget.services.fleet.inspectorFor,
           // The handoff this thread is the source of (agent-first Studio,
           // tasks 7-8): what its work was handed to, and the result reported
           // back here. Null leaves the band off rather than drawing one that
           // could not be read.
-          sourceHandoffFor: widget.sourceHandoffFor,
+          sourceHandoffFor: widget.services.factory.sourceHandoffFor,
           // The plan a planning thread hands off (external agents plan 5,
           // task 7), and the review it ends in. Null leaves the header's
           // control faint with the reason, rather than offering a handoff
           // that could not be carried out.
-          handoffFor: widget.handoffFor,
-          planHandoffFor: widget.planHandoffFor,
+          handoffFor: widget.services.factory.handoffFor,
+          planHandoffFor: widget.services.factory.planHandoffFor,
           onOpen: navigation.go,
           // The thread's New buttons open the Studio's one dialog; its own ⌘N
           // does too, but behind the shell's guard against a composer that has
           // the keyboard (F9 decision 6). The dialog opens on this thread's
           // host and may move to another (spec D10, P8 plan 2 decision 6).
-          onNewWork: widget.newWorkFor == null ? null : _newWork,
-          onNewWorkFromKeys: widget.newWorkFor == null
+          onNewWork: widget.services.compose.newWorkFor == null
+              ? null
+              : _newWork,
+          onNewWorkFromKeys: widget.services.compose.newWorkFor == null
               ? null
               : _newWorkFromKeys,
           asks: [
-            for (final ask in widget.inbox.asks)
+            for (final ask in widget.services.attention.inbox.asks)
               if (ask.thread?.host == thread.host &&
                   ask.thread?.id == thread.id)
                 ask,
           ],
-          onAnswer: widget.inbox.answer,
-          now: widget.store.now,
-          pulls: widget.pulls,
+          onAnswer: widget.services.attention.inbox.answer,
+          now: widget.services.fleet.store.now,
+          pulls: widget.services.attention.pulls,
         );
       }
       // A link that named a thread and no host — a legacy `/thread/<id>`, or
@@ -3212,7 +2930,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // no fleet list carries any more. It is opened as what exactly one host
       // says it is, and nothing is opened when several or none say anything: a
       // legacy link is resolved, never guessed at (plan 3.1).
-      if (widget.ownerFor != null && place.id != null) {
+      if (widget.services.marshal.ownerFor != null && place.id != null) {
         return _typedPlace(place, nav, navigation);
       }
       return plannedPlace(place, nav);
@@ -3229,7 +2947,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// it, that a host refused the read, or that no host answered — because a
   /// person acts differently on each.
   Widget _typedPlace(Place place, NavModel nav, PlaceNavigation navigation) {
-    final read = widget.ownerFor;
+    final read = widget.services.marshal.ownerFor;
     final id = place.id;
     if (read == null || id == null) return plannedPlace(place, nav);
     final named = place.host;
@@ -3238,9 +2956,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       place: place,
       hosts: named != null
           ? [named]
-          : [for (final host in widget.store.hosts) host.name],
+          : [for (final host in widget.services.fleet.store.hosts) host.name],
       read: read,
-      now: widget.store.now,
+      now: widget.services.fleet.store.now,
       build: (host, found) =>
           _typedContent(place, host, found, nav, navigation),
     );
@@ -3266,9 +2984,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final kind = found.kind ?? place.kind;
     if (kind != PlaceKind.run) return plannedPlace(place, nav);
     final digest = found.digest;
-    final build = widget.runFor;
+    final build = widget.services.attention.runFor;
     if (digest == null && build == null) return plannedPlace(place, nav);
-    final answerRun = widget.answerRunFor;
+    final answerRun = widget.services.attention.answerRunFor;
     return _RunPlace(
       key: ValueKey('run/$host/$id'),
       thread: model.ThreadRef(
@@ -3281,15 +2999,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? model.ThreadStatus.running
             : model.ThreadStatus.idle,
         headline: '',
-        lastActive: widget.store.now,
+        lastActive: widget.services.fleet.store.now,
       ),
       run: build?.call(host, id),
       digest: digest,
       answer: answerRun == null ? null : (words) => answerRun(host, id, words),
-      roster: widget.rosterFor == null
+      roster: widget.services.marshal.rosterFor == null
           ? null
-          : () => widget.rosterFor!(host, id),
-      now: widget.store.now,
+          : () => widget.services.marshal.rosterFor!(host, id),
+      now: widget.services.fleet.store.now,
     );
   }
 
@@ -3314,31 +3032,31 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   /// Every host the fleet reports, in discovery order.
   Iterable<String> _namesEveryHost() => [
-    for (final host in widget.store.hosts) host.name,
+    for (final host in widget.services.fleet.store.hosts) host.name,
   ];
 
   /// The thread [id] on [host], when that host lists it.
   model.ThreadRef? _threadOn(String host, String id) {
     final run = _runs[id];
     if (run != null && run.host == host) return run;
-    final item = widget.factory?.byId(host, id);
+    final item = widget.services.factory.factory?.byId(host, id);
     if (item != null) {
       return threadOfItem(
         host,
         item,
-        held: widget.factory?.isHeld(host, id) ?? false,
-        hold: widget.factory?.holdOf(host, id),
+        held: widget.services.factory.factory?.isHeld(host, id) ?? false,
+        hold: widget.services.factory.factory?.holdOf(host, id),
       );
     }
     // A session the bridge's index lists is a thread of its own (P7). The two
     // cannot collide: the index leaves out the sessions agents run in, so an
     // agent's id and a session's name the same thread only by impossible
     // accident.
-    final session = widget.store.session(host, id);
+    final session = widget.services.fleet.store.session(host, id);
     if (session != null) {
       return model.threadOfSession(host, session.root, session.row);
     }
-    for (final agent in widget.store.agents(host: host)) {
+    for (final agent in widget.services.fleet.store.agents(host: host)) {
       // A planning thread is one of the fleet's agents (external agents plan
       // 5): it is listed, resumed and steered as every other, and its thread is
       // this one.
@@ -3360,8 +3078,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// Every host that lists the project at [root], in the fleet's order
   /// (remote-studio F06).
   List<String> _hostsOf(String root) => [
-    for (final host in widget.store.hosts)
-      if (widget.store
+    for (final host in widget.services.fleet.store.hosts)
+      if (widget.services.fleet.store
           .projects(host: host.name)
           .any((project) => project.root == root))
         host.name,
@@ -3379,12 +3097,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// own, and its page's model needs one client; a project no host lists yet
   /// is read from the first host there is.
   String _hostOfProject(String root) {
-    for (final host in widget.store.hosts) {
-      for (final project in widget.store.projects(host: host.name)) {
+    for (final host in widget.services.fleet.store.hosts) {
+      for (final project in widget.services.fleet.store.projects(
+        host: host.name,
+      )) {
         if (project.root == root) return host.name;
       }
     }
-    final hosts = widget.store.hosts;
+    final hosts = widget.services.fleet.store.hosts;
     return hosts.isEmpty ? 'local' : hosts.first.name;
   }
 
@@ -3396,8 +3116,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// makes this a starting point rather than a restriction. Null means no host
   /// reports a project, and a spawn would have nowhere to run.
   (String, String)? _firstProject() {
-    for (final host in widget.store.hosts) {
-      final projects = widget.store.projects(host: host.name);
+    for (final host in widget.services.fleet.store.hosts) {
+      final projects = widget.services.fleet.store.projects(host: host.name);
       if (projects.isEmpty) continue;
       return (host.name, projects.first.root);
     }
@@ -3419,7 +3139,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     final first = _firstProject();
     if (first != null) return first.$1;
-    final hosts = widget.store.hosts;
+    final hosts = widget.services.fleet.store.hosts;
     return hosts.isEmpty ? null : hosts.first.name;
   }
 
@@ -3428,7 +3148,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// registered the project, its snapshot is read and the project's
   /// conversation opens — the new project is where the next work goes.
   Future<void> _openNewProject(BuildContext context) async {
-    final build = widget.newProjectFor;
+    final build = widget.services.compose.newProjectFor;
     if (build == null) return;
     final host = _hostForNewProject();
     if (host == null) return;
@@ -3442,7 +3162,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     model.dispose();
     final project = made;
     if (project == null) return;
-    await widget.store.refresh(project.host);
+    await widget.services.fleet.store.refresh(project.host);
     if (!mounted) return;
     _memory.rememberProject(project.host, project.root);
     _go(Place.conversation(host: project.host, id: project.root));
@@ -3512,9 +3232,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// scope otherwise. Neither is invented: a fleet that lists no host leaves
   /// the place planned rather than reading a daemon nobody named.
   Widget _marshal(Place place, NavModel nav, PlaceNavigation navigation) {
-    final build = widget.marshalFor;
+    final build = widget.services.marshal.marshalFor;
     if (build == null) return plannedPlace(place, nav);
-    final host = place.host ?? placeHost(widget.store.hosts, navigation.host);
+    final host =
+        place.host ??
+        placeHost(widget.services.fleet.store.hosts, navigation.host);
     if (host == null) return plannedPlace(place, nav);
     return _MarshalRegion(
       key: ValueKey('marshal/$host'),
@@ -3524,17 +3246,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       about: _marshalAbout[place.draft ?? place.id],
       reference: _marshalReferences[place.draft ?? place.id],
       build: build,
-      canApprove: widget.canApproveMarshal,
+      canApprove: widget.services.marshal.canApproveMarshal,
       supervisorFor: _supervisorFor(navigation),
       panelMemory: _marshalPanelMemory(place, host),
-      threadStore: widget.threadStore,
-      composerFor: widget.composerFor,
+      threadStore: widget.services.fleet.threadStore,
+      composerFor: widget.services.compose.composerFor,
       navigation: navigation,
-      now: widget.store.now,
+      now: widget.services.fleet.store.now,
       more: _marshalMoreReferences,
-      inbox: widget.inbox,
-      factory: widget.factory,
-      pulls: widget.pulls,
+      inbox: widget.services.attention.inbox,
+      factory: widget.services.factory.factory,
+      pulls: widget.services.attention.pulls,
       audit: _auditRecords,
       identityOf: _marshalIdentityOf,
       onDiscuss: (item) {
@@ -3574,10 +3296,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     PlaceNavigation navigation,
   ) {
     _sidebarHost = navigation.host;
-    final factory = widget.factory;
-    final pulls = widget.pulls;
+    final factory = widget.services.factory.factory;
+    final pulls = widget.services.attention.pulls;
     if (factory == null || pulls == null) return null;
-    final key = (factory, pulls, widget.inbox, navigation.host);
+    final key = (
+      factory,
+      pulls,
+      widget.services.attention.inbox,
+      navigation.host,
+    );
     if (_supervisorFactoryKey == key && _supervisorFactory != null) {
       return _supervisorFactory;
     }
@@ -3585,8 +3312,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return _supervisorFactory = (model) => MarshalSupervisor(
       model: model,
       factory: factory,
-      fleet: widget.store,
-      inbox: widget.inbox,
+      fleet: widget.services.fleet.store,
+      inbox: widget.services.attention.inbox,
       pulls: pulls,
       queues: const [],
       queuesFor: _supervisorQueues,
@@ -3595,10 +3322,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       selectedHosts: () {
         final host = _sidebarHost;
         return host == null
-            ? [for (final host in widget.store.hosts) host.name]
+            ? [for (final host in widget.services.fleet.store.hosts) host.name]
             : [host];
       },
-      now: () => widget.store.now,
+      now: () => widget.services.fleet.store.now,
     );
   }
 
@@ -3606,9 +3333,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// queue model, read through its own route. Empty when this build wires no
   /// queue.
   List<SupervisorQueue> _supervisorQueues() {
-    if (widget.queueFor == null) return const [];
+    if (widget.services.factory.queueFor == null) return const [];
     final queues = <SupervisorQueue>[];
-    for (final host in widget.store.hosts) {
+    for (final host in widget.services.fleet.store.hosts) {
       final queue = _queueFor(host.name);
       if (queue == null) continue;
       queues.add(SupervisorQueue(host: host.name, queue: queue));
@@ -3621,8 +3348,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// daemon did not mint an id for is left out rather than guessed.
   List<MarshalBinding> _marshalBindings() {
     final bindings = <MarshalBinding>[];
-    for (final host in widget.store.hosts) {
-      for (final project in widget.store.projects(host: host.name)) {
+    for (final host in widget.services.fleet.store.hosts) {
+      for (final project in widget.services.fleet.store.projects(
+        host: host.name,
+      )) {
         final id = SessionAccessModel.factoryId(project);
         if (id == null || id.trim().isEmpty) continue;
         bindings.add(
@@ -3644,7 +3373,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// than widening to every host.
   Future<MarshalDaemonIdentity> _marshalIdentityOf(String host) async {
     try {
-      final info = await widget.inbox.client(host).daemon();
+      final info = await widget.services.attention.inbox.client(host).daemon();
       final instance = (info.instanceID ?? '').trim();
       if (instance.isEmpty) {
         return MarshalDaemonIdentity.unproven('$host did not name its daemon');
@@ -3664,8 +3393,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// widens a scope.
   List<MarshalReference> _marshalMoreReferences() {
     final references = <MarshalReference>[];
-    for (final host in widget.store.hosts) {
-      for (final item in widget.store.inbox(host: host.name)) {
+    for (final host in widget.services.fleet.store.hosts) {
+      for (final item in widget.services.fleet.store.inbox(host: host.name)) {
         final submission = item.submission;
         if (submission == null) continue;
         final id = submission.id.trim();
@@ -3689,7 +3418,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // A check is named by its pull request's record id and the check's own
     // name: two pull requests in one project can carry the same check name,
     // so the record id keeps their typed identities apart.
-    for (final pull in widget.pulls?.views ?? const <PullView>[]) {
+    for (final pull
+        in widget.services.attention.pulls?.views ?? const <PullView>[]) {
       final host = pull.thread?.host ?? _soleHostOf(pull.projectRoot);
       if (host == null) continue;
       final projectId = _canonicalProjectId(host, pull.projectRoot);
@@ -3724,7 +3454,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// offers the two host-qualified choices first (remote-studio F06): the
   /// composer writes, and where it writes is not a guess.
   Widget _conversation(Place place, NavModel nav, PlaceNavigation navigation) {
-    final build = widget.newWorkFor;
+    final build = widget.services.compose.newWorkFor;
     if (build == null) return plannedPlace(place, nav);
     final root = place.id;
     if (root != null) {
@@ -3747,8 +3477,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // still serves it, a selector when several could be meant, and Connect
     // repository when none is.
     final candidates = [
-      for (final host in widget.store.hosts)
-        for (final project in widget.store.projects(host: host.name))
+      for (final host in widget.services.fleet.store.hosts)
+        for (final project in widget.services.fleet.store.projects(
+          host: host.name,
+        ))
           (host: host.name, root: project.root),
     ];
     final last = _memory.lastProject;
@@ -3772,7 +3504,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onContinue: () => _openContinue(resume),
         onOpen: (host, root) =>
             navigation.go(Place.conversation(host: host, id: root)),
-        onAddProject: widget.newProjectFor == null
+        onAddProject: widget.services.compose.newProjectFor == null
             ? null
             : () => unawaited(_openNewProject(context)),
         onRetry: _reread,
@@ -3790,7 +3522,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       candidates: candidates,
       onOpen: (host, root) =>
           navigation.go(Place.conversation(host: host, id: root)),
-      onAddProject: widget.newProjectFor == null
+      onAddProject: widget.services.compose.newProjectFor == null
           ? null
           : () => unawaited(_openNewProject(context)),
       onRetry: _reread,
@@ -3829,8 +3561,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     host: host,
     project: root,
     build: build,
-    draftsFor: widget.draftsFor,
-    now: widget.store.now,
+    draftsFor: widget.services.factory.draftsFor,
+    now: widget.services.fleet.store.now,
     onStarted: (host, root, agentId) {
       _memory
         ..rememberProject(host, root)
@@ -3906,7 +3638,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // The full version, not the menu's summary: its title, plan and spec are
     // what the review shows, and handing it to the builder is what makes the
     // review's edits go back to this draft.
-    final read = widget.draftsFor;
+    final read = widget.services.factory.draftsFor;
     if (read == null) {
       // Without a drafts builder the review could not adopt the version the
       // entry named, so opening one would edit a second draft beside it. The
@@ -3954,7 +3686,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     String spec, {
     WorkingDraft? draft,
   }) async {
-    final build = widget.handoffFor;
+    final build = widget.services.factory.handoffFor;
     if (build == null) return;
     final model = await build(host, project, title, plan, spec, draft: draft);
     // The project's settings are read before the sheet opens, so the place may
@@ -4037,28 +3769,30 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return floorStateKind(
       fleet: fleet,
       fleetFailure: _failure,
-      factory: _read ? widget.factory : null,
+      factory: _read ? widget.services.factory.factory : null,
       hosts: hosts,
       hasOrders: hasOrders,
     );
   }
 
   Widget _buildFloor(PlaceNavigation navigation) {
-    final store = widget.store;
+    final store = widget.services.fleet.store;
     final overview = buildOverview(
       store,
-      widget.inbox,
+      widget.services.attention.inbox,
       audit: _audit,
-      pulls: widget.pulls?.views ?? const [],
+      pulls: widget.services.attention.pulls?.views ?? const [],
       usageByProject: _spendByProject,
       usageByDay: _spendByDay,
       usageByRole: _spendByRole,
     );
     final hostFilter = _floorHostFilter;
     final allItems = [
-      if (widget.factory != null)
+      if (widget.services.factory.factory != null)
         for (final host in store.hosts)
-          for (final item in widget.factory!.items(host: host.name))
+          for (final item in widget.services.factory.factory!.items(
+            host: host.name,
+          ))
             (host: host.name, item: item),
     ];
     // What the Floor draws, which the host filter narrows and the project filter
@@ -4072,10 +3806,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // The items the Studio could not decode, one row each beside the readable
     // orders (self-resolving stops 8).
     final unreadable = [
-      if (widget.factory != null)
+      if (widget.services.factory.factory != null)
         for (final host in store.hosts)
           if (hostFilter == null || host.name == hostFilter)
-            for (final item in widget.factory!.unreadable(host.name))
+            for (final item in widget.services.factory.factory!.unreadable(
+              host.name,
+            ))
               FloorUnreadableRow(
                 host: host.name,
                 id: item.id,
@@ -4090,7 +3826,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       for (final entry in allItems) (entry.host, entry.item.id),
       for (final entry in unreadable) (entry.host, entry.id),
     ]);
-    final workerIds = widget.factory?.workerAgentIds ?? const <String>{};
+    final workerIds =
+        widget.services.factory.factory?.workerAgentIds ?? const <String>{};
     final independentAgents = [
       for (final host in store.hosts)
         if (hostFilter == null || host.name == hostFilter)
@@ -4111,7 +3848,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       for (final entry in items)
         (entry.host, entry.item.id): ?planTaskProgressOf(
           entry.item,
-          widget.factory?.progressOf(entry.host, entry.item.id),
+          widget.services.factory.factory?.progressOf(
+            entry.host,
+            entry.item.id,
+          ),
         ),
     };
     final queueHost = _floorQueueHost(store);
@@ -4128,12 +3868,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       for (final name in healthHosts)
         for (final row in factoryHealthRows(
           name,
-          widget.factory?.healthOf(name),
+          widget.services.factory.factory?.healthOf(name),
           store.now,
           drain: _drainOf(name),
           // The Factory's own workers, so the restart row offers to pause only
           // the turns a yield stops (fast restart, R5).
-          workerAgents: widget.factory?.workerAgentIds ?? const {},
+          workerAgents:
+              widget.services.factory.factory?.workerAgentIds ?? const {},
         ))
           healthHosts.length > 1
               ? HealthRow(
@@ -4156,10 +3897,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // queue priority D2), so the model reads it before the list is built.
       final statuses = {
         for (final entry in items)
-          (entry.host, entry.item.id): ?widget.factory?.statusOf(
-            entry.host,
-            entry.item.id,
-          ),
+          (entry.host, entry.item.id): ?widget.services.factory.factory
+              ?.statusOf(entry.host, entry.item.id),
       };
       final floorModel = buildFloorModel(
         items: items,
@@ -4167,8 +3906,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         workerAgents: workerAgents,
         planProgress: planProgress,
         hosts: overview.capacity,
-        needsYouCount: widget.inbox.asks.length,
-        readyPullCount: widget.pulls?.readyCount ?? 0,
+        needsYouCount: widget.services.attention.inbox.asks.length,
+        readyPullCount: widget.services.attention.pulls?.readyCount ?? 0,
         spend: overview.spend,
         projectFilter: _floorProjectFilter,
         selectedItemId: _floorSelection?.id,
@@ -4181,25 +3920,27 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         queueFree: queue?.free ?? 0,
         health: health,
         now: store.now,
-        heldItems: widget.factory?.heldItems ?? const {},
+        heldItems: widget.services.factory.factory?.heldItems ?? const {},
         // The hosts whose restart is a hand-over: the items they hold say the
         // restart will not interrupt their worker (fast restart, R3/R8).
         handoverHosts: {
           for (final name in healthHosts)
             if (_drainOf(name)?.status?.kind == 'handover') name,
         },
-        holds: widget.factory?.holds ?? const {},
+        holds: widget.services.factory.factory?.holds ?? const {},
         unreadable: unreadable,
         statuses: statuses,
         // The lanes the home stores per host and each host's last capacity
         // report: the Floor's rack groups by host when the factory runs
         // more than one (multi-host factory design H9, decision 1).
-        hostCapacities: widget.factory?.hostCapacities ?? const [],
-        hostLanes: widget.factory?.hostLanes ?? const {},
+        hostCapacities:
+            widget.services.factory.factory?.hostCapacities ?? const [],
+        hostLanes: widget.services.factory.factory?.hostLanes ?? const {},
         // Each host the home last reported unreachable, with when it last
         // knew it so: the rack says why the host's items wait (multi-host
         // factory design H7, H9).
-        hostUnreachable: widget.factory?.hostUnreachable ?? const {},
+        hostUnreachable:
+            widget.services.factory.factory?.hostUnreachable ?? const {},
       );
       final (state, detail) = _floorState(
         store,
@@ -4212,7 +3953,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // fetched here: the view's own opening is what asks for them.
       final timelineGroups = floorTimelineRows(
         floorModel.timelineOrders,
-        (host, id) => widget.factory?.timelineOf(host, id),
+        (host, id) => widget.services.factory.factory?.timelineOf(host, id),
         _floorRange,
         store.now,
         _showFloorItem,
@@ -4222,7 +3963,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       );
       final lostRecent = floorLostInTwelveHours(
         floorModel.allOrders,
-        (host, id) => widget.factory?.timelineOf(host, id),
+        (host, id) => widget.services.factory.factory?.timelineOf(host, id),
       );
       return FloorScreen(
         model: floorModel,
@@ -4250,7 +3991,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         health: floorHealthLine(
           scheduler: queueHost == null
               ? null
-              : widget.factory?.healthOf(queueHost)?.scheduler,
+              : widget.services.factory.factory?.healthOf(queueHost)?.scheduler,
           orders: floorModel.allOrders,
           statuses: statuses,
           lanes: queue?.lanes ?? 0,
@@ -4260,11 +4001,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         ),
         onGrouping: (grouping) {
           setState(() => _floorGrouping = grouping);
-          widget.writePreference?.call(floorGroupingPreference, grouping.name);
+          widget.services.preferences.writePreference?.call(
+            floorGroupingPreference,
+            grouping.name,
+          );
         },
         onFolded: (overrides) {
           setState(() => _floorFoldOverrides = overrides);
-          widget.writePreference?.call(
+          widget.services.preferences.writePreference?.call(
             floorFoldedPreference,
             floorFoldedValue(overrides),
           );
@@ -4275,7 +4019,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         timelineRange: _floorRange,
         onTimelineRange: (range) {
           setState(() => _floorRange = range);
-          widget.writePreference?.call(floorRangePreference, range.name);
+          widget.services.preferences.writePreference?.call(
+            floorRangePreference,
+            range.name,
+          );
           unawaited(_readFloorTimelines(floorModel, store.now));
         },
         timelineState: _floorTimelineState(floorModel, store.now),
@@ -4293,15 +4040,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         },
         onRetry: () {
           unawaited(_reread());
-          if (detail != null) unawaited(widget.factory?.refresh(hostFilter));
+          if (detail != null) {
+            unawaited(widget.services.factory.factory?.refresh(hostFilter));
+          }
         },
         // The restart row is a link to the host's Daemon update, and the
         // pause it offers is the host's own route (fast restart, R5/R8).
         onOpenHostUpdate: (host) =>
             _go(Place(PlaceKind.settings, section: 'hosts', host: host)),
-        onPauseRunningWork: widget.pauseRunningWork == null
+        onPauseRunningWork: widget.services.factory.pauseRunningWork == null
             ? null
-            : (pause) => widget.pauseRunningWork!(pause.host),
+            : (pause) => widget.services.factory.pauseRunningWork!(pause.host),
         queueState: _queueStateOf(queue, store, queueHost),
         queueDetail: _queueDetailOf(queue),
         onMoveQueueRow: queue == null
@@ -4320,11 +4069,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             : (itemID) => unawaited(queue.moveToBottom(itemID)),
         queueMoveFailure: queue?.moveFailure,
         onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
-        onApproveTogether: queue == null || widget.factory == null
+        onApproveTogether:
+            queue == null || widget.services.factory.factory == null
             ? null
             : (submissionID) =>
                   unawaited(_openApproveTogether(queue.host, submissionID)),
-        onNewWorkOrder: (widget.newWorkFor != null || widget.handoffFor != null)
+        onNewWorkOrder:
+            (widget.services.compose.newWorkFor != null ||
+                widget.services.factory.handoffFor != null)
             ? () => unawaited(_openFloorNewWorkOrder(navigation, floorModel))
             : null,
         onSelectOrder: (host, id) => _showFloorItem(host, id),
@@ -4386,8 +4138,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               onOpenItem: onOpenItem,
               onTogglePin: onTogglePin,
               onClose: onClose,
-              factory: widget.factory,
-              inbox: widget.inbox,
+              factory: widget.services.factory.factory,
+              inbox: widget.services.attention.inbox,
               // The queue is read again once a worker's request is answered: its
               // `ask` is the bridge's answer about the fleet, which no stream
               // carries to it.
@@ -4395,10 +4147,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   unawaited(queue?.refresh() ?? Future.value()),
               onPriorityChanged: () =>
                   unawaited(queue?.refresh() ?? Future.value()),
-              readModels: () =>
-                  retryModelChoices(widget.inbox.client(order.host)),
-              steerWorker: (sessionId, text) =>
-                  steerWorker(widget.inbox.client(order.host), sessionId, text),
+              readModels: () => retryModelChoices(
+                widget.services.attention.inbox.client(order.host),
+              ),
+              steerWorker: (sessionId, text) => steerWorker(
+                widget.services.attention.inbox.client(order.host),
+                sessionId,
+                text,
+              ),
               onAttachTui: _copyTuiCommand,
               onOpenTranscript: () {
                 final worker = order.item.workers.isEmpty
@@ -4439,12 +4195,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               // opened on this item, sending nothing. It is offered only when
               // the host serves Marshal's destination and the session may read
               // the item's project.
-              onAskMarshal: widget.marshalFor == null
+              onAskMarshal: widget.services.marshal.marshalFor == null
                   ? null
                   : () => _askMarshalAbout(order),
-              canAskMarshal: widget.canAskMarshal == null
+              canAskMarshal: widget.services.marshal.canAskMarshal == null
                   ? null
-                  : () => widget.canAskMarshal!(
+                  : () => widget.services.marshal.canAskMarshal!(
                       order.host,
                       order.item.projectRoot,
                     ),
@@ -4452,7 +4208,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         pinned: _floorPinned,
         onPinned: (pinned) {
           setState(() => _floorPinned = pinned);
-          widget.writePreference?.call(
+          widget.services.preferences.writePreference?.call(
             floorPinnedPreference,
             pinned ? 'true' : 'false',
           );
@@ -4496,7 +4252,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       );
     }
 
-    final factory = widget.factory;
+    final factory = widget.services.factory.factory;
     if (factory != null) {
       for (final item in factory.items(host: host)) {
         for (final worker in item.workers) {
@@ -4527,7 +4283,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             kind: model.ThreadKind.agent,
             status: status ?? workerStatus,
             headline: subtitle ?? itemTitle,
-            lastActive: widget.store.now,
+            lastActive: widget.services.fleet.store.now,
           );
         }
       }
@@ -4541,7 +4297,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       kind: model.ThreadKind.agent,
       status: status ?? model.ThreadStatus.idle,
       headline: subtitle ?? '',
-      lastActive: widget.store.now,
+      lastActive: widget.services.fleet.store.now,
     );
   }
 
@@ -4587,22 +4343,24 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       host: host,
       hostIsProfile: _hostIsProfile(host),
     );
-    final childStore = widget.subagentStore;
+    final childStore = widget.services.fleet.subagentStore;
     Widget liveBody(model.ThreadRef thread) => _TranscriptModalBody(
       thread: thread,
-      now: widget.store.now,
-      density: widget.density,
+      now: widget.services.fleet.store.now,
+      density: widget.services.preferences.density,
       // A child's transcript is read with its own id, through a store that
       // opens no session: opening a child is a read, and never resumes the
       // worker behind it.
       threadStore: subagentId == null
-          ? widget.threadStore
+          ? widget.services.fleet.threadStore
           : childStore == null
           ? null
           : (thread) => childStore(thread, subagentId),
       // A child has no conversation of its own: the popup reads its transcript,
       // and the worker's own composer is not borrowed for it.
-      composerFor: subagentId == null ? widget.composerFor : null,
+      composerFor: subagentId == null
+          ? widget.services.compose.composerFor
+          : null,
       // A child row in the worker's popup opens the child's own popup, by the
       // same id the rack uses: both name the numeric subagent id the roster
       // and the card's row carry (D3). A child's own popup opens none.
@@ -4622,7 +4380,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // read, so its stored transcript is read another way (and starts nothing).
     // A worker the bridge finds running after all falls back to [liveBody]. A
     // child's transcript is always the live read of its own stack.
-    final parkedFor = widget.parkedTranscriptFor;
+    final parkedFor = widget.services.fleet.parkedTranscriptFor;
     final worker = _factoryWorkerOn(host, id);
     // A worker the item's record cannot place — no effect read yet — keeps the
     // session read, as one that is working does.
@@ -4637,10 +4395,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             (worker.state == WorkerState.parked ||
                 worker.state == WorkerState.finished ||
                 worker.state == WorkerState.failed));
-    final factory = widget.factory;
+    final factory = widget.services.factory.factory;
     await Sheet.showLive<void>(
       context,
-      listenable: Listenable.merge([widget.store, ?factory]),
+      listenable: Listenable.merge([widget.services.fleet.store, ?factory]),
       build: (sheetContext) {
         final thread = resolve();
         return buildTranscriptModalSheet(
@@ -4669,8 +4427,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 )
               : _ParkedModalTranscript(
                   build: () => parkedFor(host, worker?.agentID ?? id),
-                  density: widget.density,
-                  now: widget.store.now,
+                  density: widget.services.preferences.density,
+                  now: widget.services.fleet.store.now,
                   host: host,
                   unreachableHost: unreachableHost,
                   live: () => liveBody(resolve()),
@@ -4705,7 +4463,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// What a session called one of its children, or "Subagent {id}" when it
   /// named none. The popup is titled by the same words the card's row shows.
   String _subagentLabelOf(String host, String agentId, int subagentId) {
-    for (final agent in widget.store.agents(host: host)) {
+    for (final agent in widget.services.fleet.store.agents(host: host)) {
       if (agent.id != agentId) continue;
       final children = agent.subagents;
       if (children == null) continue;
@@ -4732,7 +4490,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     String host,
     String id,
   ) {
-    final factory = widget.factory;
+    final factory = widget.services.factory.factory;
     if (factory == null) return null;
     for (final item in factory.items(host: host)) {
       for (final worker in item.workers) {
@@ -4778,7 +4536,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   bool _hostIsProfile(String host) {
     final label = host.trim();
     if (label.isEmpty || label == 'local') return false;
-    for (final view in widget.store.hosts) {
+    for (final view in widget.services.fleet.store.hosts) {
       if (view.name != label) continue;
       return (view.destination ?? '').trim().isNotEmpty;
     }
@@ -4809,7 +4567,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return;
     }
 
-    final buildNewWork = widget.newWorkFor;
+    final buildNewWork = widget.services.compose.newWorkFor;
     if (buildNewWork != null) {
       final composerModel = buildNewWork(host, project)
         ..selectKind(NewWorkKind.workItem);

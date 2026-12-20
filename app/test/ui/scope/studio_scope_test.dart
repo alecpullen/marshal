@@ -51,27 +51,66 @@ void main() {
     final shell = File('lib/src/ui/shell/shell.dart').readAsStringSync();
     final services = File('lib/src/ui/scope/services.dart').readAsStringSync();
 
-    final ctor = RegExp(
-      r'class Studio extends StatefulWidget \{\s*const Studio\(\{(.*?)\n  \}\);',
-      dotAll: true,
-    ).firstMatch(shell)!;
-    final parameters = RegExp(
-      r'this\.(\w+)',
-    ).allMatches(ctor.group(1)!).map((m) => m.group(1)!).toList();
+    // The parameters Studio took before R1 moved them onto the seven service
+    // classes; every one must still be a field of exactly one of them.
+    const expected = {
+      'store',
+      'inbox',
+      'pulls',
+      'factory',
+      'drainFor',
+      'observeDrain',
+      'pauseRunningWork',
+      'drainUpdates',
+      'queueFor',
+      'read',
+      'readAudit',
+      'readAuditRecords',
+      'readUsage',
+      'threadStore',
+      'subagentStore',
+      'childThreadFor',
+      'deleteSessionFor',
+      'parkedTranscriptFor',
+      'composerFor',
+      'newWorkFor',
+      'marshalFor',
+      'canAskMarshal',
+      'canApproveMarshal',
+      'memory',
+      'shareFor',
+      'inspectorFor',
+      'newProjectFor',
+      'handoffFor',
+      'draftsFor',
+      'planHandoffFor',
+      'sourceHandoffFor',
+      'runFor',
+      'answerRunFor',
+      'rosterFor',
+      'ownerFor',
+      'projectFor',
+      'marshalAccessFor',
+      'backlogFor',
+      'automationsFor',
+      'libraryFor',
+      'settingsFor',
+      'onNavigation',
+      'onOpenAuditFor',
+      'signals',
+      'plans',
+      'density',
+      'onResumed',
+      'readPreference',
+      'writePreference',
+    };
 
     final fields = RegExp(
       r'^\s*final\s+[^;]+?\s(\w+);',
       multiLine: true,
     ).allMatches(services).map((m) => m.group(1)!).toList();
 
-    // initialPlace and startPage stay on Studio itself: they are the root's
-    // opening position, not a service.
-    const rootOnly = {'initialPlace', 'startPage'};
-    final serviceParameters = parameters
-        .where((name) => !rootOnly.contains(name))
-        .toList();
-
-    for (final name in serviceParameters) {
+    for (final name in expected) {
       expect(
         fields.where((field) => field == name).length,
         1,
@@ -80,10 +119,21 @@ void main() {
     }
     for (final field in fields) {
       expect(
-        serviceParameters,
+        expected,
         contains(field),
-        reason: '$field is not a Studio parameter any more',
+        reason: '$field is not one of Studio\'s parameters',
       );
     }
+
+    final ctor = RegExp(
+      r'class Studio extends StatefulWidget \{\s*const Studio\(\{(.*?)\n  \}\);',
+      dotAll: true,
+    ).firstMatch(shell)!;
+    final parameters = RegExp(r'this\.(\w+)')
+        .allMatches(ctor.group(1)!)
+        .map((m) => m.group(1)!)
+        .toList()
+      ..sort();
+    expect(parameters, equals(['initialPlace', 'services', 'startPage']));
   });
 }

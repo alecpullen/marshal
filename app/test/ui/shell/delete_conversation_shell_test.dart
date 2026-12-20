@@ -12,6 +12,7 @@ import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
+import '../../support/fake_services.dart';
 
 /// The shell's half of deleting a conversation (agent control, decision 5):
 /// the thread is dropped from the fleet, the person lands on the project, and
@@ -123,11 +124,14 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          deleteSessionFor: (host, id) =>
-              fixture.clientFor(host).deleteSession(id),
+          services: fakeServices(
+            store: store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            deleteSessionFor: (host, id) =>
+                fixture.clientFor(host).deleteSession(id),
+          ),
+          initialPlace: const Place.floor(),
           startPage: const StartPlace(
             Place(PlaceKind.thread, host: 'local', id: 'a-1'),
           ),

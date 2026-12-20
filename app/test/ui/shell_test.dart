@@ -56,6 +56,7 @@ import '../model/support.dart';
 import '../support/fake_bridge.dart';
 import '../support/kit.dart';
 import '../support/screens.dart';
+import '../support/fake_services.dart';
 
 /// The shell's rules (F2 decision 1 and §4): a row opens its place, the
 /// narrow layout reaches the same navigation through the app bar, a place a
@@ -221,20 +222,23 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
   final asks = inbox.InboxModel(fixture.store, client: fixture.clientFor);
   addTearDown(asks.dispose);
   final studio = Studio(
-    store: fixture.store,
-    inbox: asks,
-    factory: factory,
+    services: fakeServices(
+      store: fixture.store,
+      inbox: asks,
+      factory: factory,
+      // Pinned, so the item is the docked panel these tests follow
+      // (floor-attention D6).
+      readPreference: (key) => switch (key) {
+        floorPinnedPreference => 'true',
+        floorFoldedPreference => floorFoldedValue(const {
+          'rack': false,
+          'rack:parked': false,
+        }),
+        _ => null,
+      },
+    ),
+    initialPlace: const Place.floor(),
     startPage: startPage,
-    // Pinned, so the item is the docked panel these tests follow
-    // (floor-attention D6).
-    readPreference: (key) => switch (key) {
-      floorPinnedPreference => 'true',
-      floorFoldedPreference => floorFoldedValue(const {
-        'rack': false,
-        'rack:parked': false,
-      }),
-      _ => null,
-    },
   );
 
   await tester.pumpWidget(EmberApp(brightness: Brightness.light, home: studio));
@@ -264,10 +268,12 @@ Future<void> _pumpSessionPlace(
     EmberApp(
       brightness: Brightness.light,
       home: Studio(
-        store: fixture.store,
-        inbox: inbox,
-        density: density,
-        threadStore: (thread) => storeFor(thread.id),
+        services: fakeServices(
+          store: fixture.store,
+          inbox: inbox,
+          density: density,
+          threadStore: (thread) => storeFor(thread.id),
+        ),
         initialPlace: const Place(
           PlaceKind.thread,
           host: 'local',
@@ -335,16 +341,18 @@ Future<inbox.InboxModel> _pumpFreshWindow(
     EmberApp(
       brightness: Brightness.light,
       home: Studio(
-        store: fixture.store,
-        inbox: box,
+        services: fakeServices(
+          store: fixture.store,
+          inbox: box,
+          // The app's own read: one host's answer for the id a link named, with
+          // a refusal and a silence kept apart from absence.
+          ownerFor: (host, place) async =>
+              await ownerFor?.call(host) ??
+              readOwner(fixture.clientFor(host), place),
+          answerRunFor: answerRunFor,
+          threadStore: threadStore,
+        ),
         initialPlace: place,
-        // The app's own read: one host's answer for the id a link named, with
-        // a refusal and a silence kept apart from absence.
-        ownerFor: (host, place) async =>
-            await ownerFor?.call(host) ??
-            readOwner(fixture.clientFor(host), place),
-        answerRunFor: answerRunFor,
-        threadStore: threadStore,
       ),
     ),
   );
@@ -773,7 +781,10 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: Studio(store: store, inbox: asks),
+        home: Studio(
+          services: fakeServices(store: store, inbox: asks),
+          initialPlace: const Place.floor(),
+        ),
       ),
     );
     await tester.pump();
@@ -1430,9 +1441,11 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: asks,
-          plans: plans,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: asks,
+            plans: plans,
+          ),
           initialPlace: const Place.overview(),
         ),
       ),
@@ -1493,7 +1506,10 @@ void main() {
       await tester.pumpWidget(
         EmberApp(
           brightness: Brightness.light,
-          home: Studio(store: store, inbox: asks),
+          home: Studio(
+            services: fakeServices(store: store, inbox: asks),
+            initialPlace: const Place.floor(),
+          ),
         ),
       );
       await tester.pump();
@@ -1549,13 +1565,16 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
+          initialPlace: const Place.floor(),
         ),
       ),
     );
@@ -1624,12 +1643,14 @@ void main() {
         EmberApp(
           brightness: Brightness.light,
           home: Studio(
-            store: fixture.store,
-            inbox: inboxModel,
-            newWorkFor: (host, root) => NewWorkModel.forProject(
-              project(root),
-              fixture.clientFor(host),
-              host: host,
+            services: fakeServices(
+              store: fixture.store,
+              inbox: inboxModel,
+              newWorkFor: (host, root) => NewWorkModel.forProject(
+                project(root),
+                fixture.clientFor(host),
+                host: host,
+              ),
             ),
             initialPlace: const Place.conversation(id: '/srv/alpha'),
           ),
@@ -1904,9 +1925,11 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => _emptyStore(thread.id),
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => _emptyStore(thread.id),
+          ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-7'),
         ),
       ),
@@ -2199,7 +2222,10 @@ void main() {
       await tester.pumpWidget(
         EmberApp(
           brightness: Brightness.light,
-          home: Studio(store: store, inbox: asks),
+          home: Studio(
+            services: fakeServices(store: store, inbox: asks),
+            initialPlace: const Place.floor(),
+          ),
         ),
       );
       await tester.pump();
@@ -2245,25 +2271,28 @@ void main() {
         EmberApp(
           brightness: Brightness.light,
           home: Studio(
-            store: fixture.store,
-            factory: factory,
-            inbox: asks,
-            read: () => discovery.future,
-            memory: ProjectMemory(
-              shared: SharedPlaces(
-                read: () {
-                  readRecent = true;
-                  return recent.future;
-                },
-                remember: (_) async {},
+            services: fakeServices(
+              store: fixture.store,
+              factory: factory,
+              inbox: asks,
+              read: () => discovery.future,
+              memory: ProjectMemory(
+                shared: SharedPlaces(
+                  read: () {
+                    readRecent = true;
+                    return recent.future;
+                  },
+                  remember: (_) async {},
+                ),
               ),
+              readAudit: (_) {
+                readAudit = true;
+                return audit.future;
+              },
+              readUsage: (_, {by = 'project'}) =>
+                  (usage[by] = Completer<FleetUsage>()).future,
             ),
-            readAudit: (_) {
-              readAudit = true;
-              return audit.future;
-            },
-            readUsage: (_, {by = 'project'}) =>
-                (usage[by] = Completer<FleetUsage>()).future,
+            initialPlace: const Place.floor(),
           ),
         ),
       );
@@ -2335,13 +2364,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: asks,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: asks,
+            readAudit: (hosts) =>
+                (audit[scope(hosts)] = Completer<FleetAudit>()).future,
+            readUsage: (hosts, {by = 'project'}) =>
+                (usage[(scope(hosts), by)] = Completer<FleetUsage>()).future,
+          ),
           initialPlace: const Place(PlaceKind.overview),
-          readAudit: (hosts) =>
-              (audit[scope(hosts)] = Completer<FleetAudit>()).future,
-          readUsage: (hosts, {by = 'project'}) =>
-              (usage[(scope(hosts), by)] = Completer<FleetUsage>()).future,
         ),
       ),
     );
@@ -2415,13 +2446,16 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project(root),
-            fixture.clientFor(host),
-            host: host,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project(root),
+              fixture.clientFor(host),
+              host: host,
+            ),
           ),
+          initialPlace: const Place.floor(),
         ),
       ),
     );
@@ -2527,24 +2561,27 @@ void main() {
         EmberApp(
           brightness: Brightness.light,
           home: Studio(
-            store: fixture.store,
-            inbox: inboxModel,
-            factory: factoryStore,
-            readPreference: (key) => switch (key) {
-              floorFoldedPreference => floorFoldedValue(const {
-                'rack': false,
-                'rack:parked': false,
-              }),
-              // Pinned, so the item is the docked panel these tests are about
-              // (floor-attention D6).
-              floorPinnedPreference => 'true',
-              _ => null,
-            },
-            threadStore: (thread) {
-              sessionReads?.add(thread.id);
-              return _emptyStore(thread.id);
-            },
-            parkedTranscriptFor: parkedTranscriptFor,
+            services: fakeServices(
+              store: fixture.store,
+              inbox: inboxModel,
+              factory: factoryStore,
+              readPreference: (key) => switch (key) {
+                floorFoldedPreference => floorFoldedValue(const {
+                  'rack': false,
+                  'rack:parked': false,
+                }),
+                // Pinned, so the item is the docked panel these tests are about
+                // (floor-attention D6).
+                floorPinnedPreference => 'true',
+                _ => null,
+              },
+              threadStore: (thread) {
+                sessionReads?.add(thread.id);
+                return _emptyStore(thread.id);
+              },
+              parkedTranscriptFor: parkedTranscriptFor,
+            ),
+            initialPlace: const Place.floor(),
           ),
         ),
       );

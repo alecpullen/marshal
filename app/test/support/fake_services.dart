@@ -114,14 +114,10 @@ StudioServices fakeServices({
   void Function(String key, String value)? writePreference,
 }) {
   final fleetStore =
-      store ??
-      FleetStore(HostRegistry(discovery: () async => const []));
+      store ?? FleetStore(HostRegistry(discovery: () async => const []));
   final inboxModel =
       inbox ??
-      InboxModel(
-        fleetStore,
-        client: (_) => BridgeClient(_InertTransport()),
-      );
+      InboxModel(fleetStore, client: (_) => BridgeClient(_InertTransport()));
   return StudioServices(
     fleet: FleetServices(
       store: fleetStore,

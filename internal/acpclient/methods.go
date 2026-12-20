@@ -26,6 +26,7 @@ var Methods = []Method{
 	{Iface: "Host", Name: "ListSessions", ACP: "session/list", Exists: true},
 	{Iface: "Host", Name: "ProviderTemplates", ACP: "config/provider_templates", Exists: true},
 	{Iface: "Host", Name: "ProbeProvider", ACP: "config/probe_provider", Exists: true},
+	{Iface: "Host", Name: "ProviderUsage", ACP: "config/provider_usage", Exists: true},
 	{Iface: "Host", Name: "CanProbeModel", ACP: "config/probe_model", Exists: true},
 	{Iface: "Host", Name: "ProbeModel", ACP: "config/probe_model", Exists: true},
 	{Iface: "Host", Name: "ListModels", ACP: "config/models_list", Exists: true},

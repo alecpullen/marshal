@@ -367,7 +367,7 @@ void main() {
 
         await tester.tap(find.text('Close'));
         await tester.pumpAndSettle();
-        expect(find.text('MODEL PROVIDERS'), findsOneWidget);
+        expect(find.text('Model providers'), findsOneWidget);
         expect(find.text('ollama'), findsOneWidget);
       },
     );
@@ -794,7 +794,7 @@ void main() {
         find.text('1 connection needs you. Open it to fix it.'),
         findsOneWidget,
       );
-      expect(find.text('REPOSITORIES'), findsOneWidget);
+      expect(find.text('Repositories'), findsOneWidget);
     });
 
     testWidgets('connecting a repository registers it and lists it', (
@@ -1263,7 +1263,7 @@ void main() {
 
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
-      expect(find.text('MODEL PROVIDERS'), findsOneWidget);
+      expect(find.text('Model providers'), findsOneWidget);
       expect(find.text('lmstudio'), findsOneWidget);
       expect(find.textContaining('sk-1'), findsNothing);
     });

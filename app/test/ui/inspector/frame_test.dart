@@ -90,7 +90,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Sheet), findsOneWidget);
     expect(find.byType(Inspector), findsOneWidget);
-    expect(find.text('SUBAGENTS'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
   });
 
   testWidgets('selection switches to the node', (tester) async {
@@ -98,7 +98,7 @@ void main() {
     await pumpInspector(tester, state: state);
     // A new agent conversation opens on Overview, projected from its stack.
     expect(state.tab, InspectorTab.overview);
-    expect(find.text('SUBAGENTS'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
 
     state.select('step:2');
     await tester.pumpAndSettle();

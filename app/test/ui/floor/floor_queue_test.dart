@@ -406,10 +406,10 @@ void main() {
 
     await pumpKit(tester, screen(model), width: 1440, height: 900);
 
-    expect(find.text('URGENT'), findsNothing);
-    expect(find.text('HIGH'), findsNothing);
-    expect(find.text('NORMAL'), findsNothing);
-    expect(find.text('LOW'), findsNothing);
+    expect(find.text('Urgent'), findsNothing);
+    expect(find.text('High'), findsNothing);
+    expect(find.text('Normal'), findsNothing);
+    expect(find.text('Low'), findsNothing);
   });
 
   testWidgets('mixed priorities show tier headers, omitting empty tiers', (
@@ -443,10 +443,10 @@ void main() {
 
     await pumpKit(tester, screen(model), width: 1440, height: 900);
 
-    expect(find.text('URGENT'), findsOneWidget);
-    expect(find.text('HIGH'), findsNothing);
-    expect(find.text('NORMAL'), findsOneWidget);
-    expect(find.text('LOW'), findsOneWidget);
+    expect(find.widgetWithText(Label, 'Urgent'), findsOneWidget);
+    expect(find.widgetWithText(Label, 'High'), findsNothing);
+    expect(find.widgetWithText(Label, 'Normal'), findsOneWidget);
+    expect(find.widgetWithText(Label, 'Low'), findsOneWidget);
   });
 
   testWidgets('choosing a tier in the row menu calls onSetPriority', (
@@ -824,7 +824,7 @@ void main() {
 
     // The order with no needs and no dependents is not a node: it is a chip
     // under "Not linked to anything", and the chip opens its item.
-    expect(find.text('NOT LINKED TO ANYTHING'), findsOneWidget);
+    expect(find.text('Not linked to anything'), findsOneWidget);
     final canvas = tester.widget<DagCanvas>(find.byType(DagCanvas));
     expect(canvas.nodes.map((node) => node.id), [needed.id, dependent.id]);
     expect(canvas.nodes.map((node) => node.statusWord), ['Running', 'Blocked']);
@@ -837,7 +837,7 @@ void main() {
     await tester.pump();
     expect(
       tester.getTopLeft(find.byType(DagCanvas)).dy,
-      lessThan(tester.getTopLeft(find.text('NOT LINKED TO ANYTHING')).dy),
+      lessThan(tester.getTopLeft(find.text('Not linked to anything')).dy),
     );
   });
 

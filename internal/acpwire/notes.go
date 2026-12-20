@@ -19,6 +19,7 @@ const (
 	ContentTypeSkillBody      = "skill_body"
 	ContentTypeNarration      = "narration"
 	ContentTypeCompaction     = "compaction"
+	ContentTypeReflection     = "reflection"
 	ContentTypeSubagentReport = "subagent_report"
 	ContentTypeSubagentNotice = "subagent_notice"
 	ContentTypeWatchReport    = "watch_report"

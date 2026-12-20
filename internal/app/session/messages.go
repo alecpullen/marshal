@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -54,6 +55,12 @@ const (
 	// "Previous generation summary: ...". This is the same separation
 	// ContentTypeNarration achieves by storing non-final.
 	ContentTypeCompaction ContentType = "compaction"
+	// ContentTypeReflection marks ML-01's advisory Reflection entry. It is
+	// stored under RoleSystem, which is what keeps it out of history replay
+	// (buildHistoryMessages, internal/agent/history.go:47-95, switches on
+	// RoleUser and RoleAssistant only) and out of turn boundaries (a turn is a
+	// RoleUser prompt).
+	ContentTypeReflection ContentType = "reflection"
 	// ContentTypeSubagentReport marks a background subagent's completion
 	// report, persisted under RoleUser so buildHistoryMessages replays it
 	// and it survives restart. It renders nothing: the user already gets a
@@ -143,6 +150,38 @@ type Message struct {
 	StepID StepID
 	// Images are the images this message carried, replayed like its text.
 	Images []schema.ImageRef
+	// ReflectionJSON is the message's validated ReflectionCandidate, when
+	// ContentType is ContentTypeReflection. Empty for every other message.
+	ReflectionJSON string
+}
+
+// ReflectionLesson is one cited advisory lesson from an explicit reflection.
+// Turns are stable turn references supplied in the evidence snapshot.
+type ReflectionLesson struct {
+	Lesson    string   `json:"lesson"`
+	Rationale string   `json:"rationale"`
+	Turns     []string `json:"turns"`
+}
+
+// ReflectionPreference is the ML-03 tentative preference candidate: the same
+// citation rules with a preference instead of a lesson.
+type ReflectionPreference struct {
+	Preference string   `json:"preference"`
+	Rationale  string   `json:"rationale"`
+	Turns      []string `json:"turns"`
+}
+
+// ReflectionCandidate is the validated structured data persisted beside the
+// display entry so ML-02 and ML-03 can consume it after reconnect without
+// another model call.
+type ReflectionCandidate struct {
+	Generation  string                 `json:"generation"`
+	FirstTurn   string                 `json:"firstTurn"`
+	LastTurn    string                 `json:"lastTurn"`
+	Clipped     bool                   `json:"clipped"`
+	Omitted     bool                   `json:"omitted"`
+	Lessons     []ReflectionLesson     `json:"lessons"`
+	Preferences []ReflectionPreference `json:"preferences,omitempty"`
 }
 
 // loadFromDB reconstructs the in-memory message tree for the current
@@ -212,6 +251,7 @@ func (s *State) loadFromDB() {
 					CreatedAt:     dm.CreatedAt,
 					Final:         dm.Final,
 					StepID:        dm.StepSeq,
+					ReflectionJSON: dm.ReflectionJSON,
 				}
 				if dm.ImagesJSON != "" {
 					var images []schema.ImageRef
@@ -443,6 +483,59 @@ func (s *State) appendMessageStepped(role Role, content string, contentType Cont
 	s.mu.Unlock()
 
 	s.publishEvent(EventMessageAdded, Event{Message: &published})
+}
+
+// AddReflection commits the Reflection entry and the session's branch tip
+// together and then inserts the message into the in-memory transcript. Any
+// persistence failure returns the error and leaves no durable row, no visible
+// entry and no changed branch tip — unlike appendMessage it does not
+// log-and-continue. It dispatches EventMessageAdded on success.
+func (s *State) AddReflection(content string, candidate ReflectionCandidate) (Message, error) {
+	raw, err := json.Marshal(candidate)
+	if err != nil {
+		return Message{}, fmt.Errorf("marshal reflection candidate: %w", err)
+	}
+	s.mu.Lock()
+	if !s.persistenceEnabled() {
+		s.mu.Unlock()
+		return Message{}, fmt.Errorf("reflection needs persistent session transcripts")
+	}
+	parent := s.leafID
+	createdAt := s.clockNow()
+	dbID, err := s.db.SaveReflectionMessage(s.sessionID, content, createdAt, s.leafDBID, string(raw))
+	if err != nil {
+		s.mu.Unlock()
+		return Message{}, err
+	}
+	s.leafDBID = dbID
+	id := dbID
+	if id < s.nextMsgID {
+		id = s.nextMsgID
+	}
+	s.nextMsgID = id + 1
+	msg := Message{
+		ID:             id,
+		ParentID:       parent,
+		DBID:           dbID,
+		Role:           RoleSystem,
+		Content:        content,
+		ContentType:    ContentTypeReflection,
+		CreatedAt:      createdAt,
+		Final:          false,
+		ReflectionJSON: string(raw),
+	}
+	s.messages = append(s.messages, msg)
+	s.parentOf[id] = parent
+	if parent != 0 {
+		s.childrenOf[parent] = append(s.childrenOf[parent], id)
+	}
+	s.msgByID[id] = msg
+	s.leafID = id
+	published := msg
+	s.mu.Unlock()
+
+	s.publishEvent(EventMessageAdded, Event{Message: &published})
+	return msg, nil
 }
 
 func (s *State) AddMessage(role Role, content string, contentType ContentType) {

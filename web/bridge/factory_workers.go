@@ -800,7 +800,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	// the rejection will read. Nothing is read on a first round, which has no
 	// earlier work to account for (design D2).
 	unintegrated := []FactoryRepairChild(nil)
-	if effect.Kind == "implement" && effect.Round > 1 && factoryEffectSubagentSnapshot(item, worker).Enabled {
+	if effect.Kind == "implement" && factoryEffectSubagentSnapshot(item, worker).Enabled {
 		checkout := ""
 		if a, ok := w.fleet.ws.Agent(worker.AgentID); ok {
 			checkout = a.Project

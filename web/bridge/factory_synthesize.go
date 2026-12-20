@@ -598,7 +598,7 @@ func factorySynthReviewContextOf(item FactoryItem, effect FactoryEffect) *factor
 		line += " [id " + earlier.ID + "]"
 		out.EarlierFindings = append(out.EarlierFindings, line)
 	}
-	for _, earlier := range factoryRepairRequiredAnswers(evidence) {
+	for _, earlier := range factoryRepairRequiredAnswers(item, effect, evidence) {
 		out.RequiredAnswers = append(out.RequiredAnswers, earlier.ID)
 	}
 	return out
@@ -720,8 +720,8 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 		// not, and there is no half of one to resume. Its range is the bridge's
 		// own fact too — the caller stamps the round's base and the head the
 		// turn ended on, and the model never supplies either.
-		if role != "implementer" {
-			return FactoryReport{}, fmt.Errorf("factory: a review is never partial")
+		if role != "implementer" || (effect.Kind != "" && effect.Kind != "implement") {
+			return FactoryReport{}, fmt.Errorf("factory: a review or describe is never partial")
 		}
 		report.Outcome = "partial"
 		report.BaseSHA, report.HeadSHA = effect.ExpectedBase, effect.ExpectedHead
@@ -1128,7 +1128,7 @@ func (w *factoryWorkers) resolveTurnReport(ctx context.Context, item FactoryItem
 	if !errors.As(err, &unsupported) {
 		return factoryResolvedReport{}, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
 	}
-	parsed, perr := parseFactoryReport(turn.FinalMessage, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead, factoryReviewRequiredAnswerIDs(item, effect))
+	parsed, perr := parseFactoryReport(turn.FinalMessage, effect.ID, worker.Role, effect.Kind, effect.ExpectedBase, effect.ExpectedHead, factoryReviewRequiredAnswerIDs(item, effect))
 	if perr != nil {
 		return factoryResolvedReport{}, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, perr)
 	}

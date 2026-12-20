@@ -615,7 +615,7 @@ func (c *FactoryController) recoveryContinuationOutcome(ctx context.Context, ite
 	// plain markdown is synthesized through the same seam a live turn uses, and
 	// a synthesis that fails or is unavailable leaves the effect uncertain
 	// rather than guessing: recovery never fabricates a result.
-	report, err := parseFactoryReport(proof.Report, e.ID, worker.Role, e.ExpectedBase, e.ExpectedHead, factoryReviewRequiredAnswerIDs(item, e))
+	report, err := parseFactoryReport(proof.Report, e.ID, worker.Role, e.Kind, e.ExpectedBase, e.ExpectedHead, factoryReviewRequiredAnswerIDs(item, e))
 	if err != nil {
 		synthesizer, ok := c.effects.(factoryReportSynthesizer)
 		if !ok {

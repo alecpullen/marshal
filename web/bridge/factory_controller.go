@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"marshal/web/bridge/contract"
@@ -4217,7 +4218,12 @@ type FactoryController struct {
 	queueContextHook func()
 	wake             chan struct{}
 	readyWake        chan struct{}
-	after            func(time.Duration) <-chan time.Time
+	// completionProgress records that a pass moved a reviewed merge batch. A
+	// batch sends one reviewed merge per pass, so the pass that follows one is
+	// due at once rather than after the poll delay: Run reads and clears this
+	// after each pass.
+	completionProgress atomic.Bool
+	after              func(time.Duration) <-chan time.Time
 	// passWatchAfter is how the stuck-pass watchdog waits between looks
 	// (factory_health.go). It is a seam of its own rather than the loop's
 	// after: a test drives the five-minute threshold without sleeping and
@@ -4912,6 +4918,7 @@ func (c *FactoryController) Run(ctx context.Context) error {
 				return runCtx.Err()
 			}
 		}
+		progress := c.completionProgress.Swap(false)
 		delay := c.pollDelay()
 		if failed {
 			failures++
@@ -4923,6 +4930,17 @@ func (c *FactoryController) Run(ctx context.Context) error {
 			failures = 0
 			if readyPass {
 				c.recordGoodPass()
+			}
+			if progress {
+				// A reviewed merge batch moved in this pass. A batch sends one
+				// reviewed merge per pass, so its next entry is one pass away,
+				// not one poll delay away: the loop takes it at once instead
+				// of pacing a reviewed batch at one merge per poll interval.
+				// A forge rate-limit pause still holds it back, because that
+				// pause holds the forge and not the scheduler.
+				if until := c.forgePauseDelay(); until < delay {
+					delay = until
+				}
 			}
 		}
 		select {
@@ -5094,6 +5112,24 @@ func (c *FactoryController) pollDelay() time.Duration {
 		}
 	}
 	return delay
+}
+
+// forgePauseDelay is how long a forge rate limit still holds the loop back:
+// nothing reaches the forge before the pause lifts, capped at the one minute
+// the loop keeps for what does not need the forge. A pause that has lifted is
+// no wait at all.
+func (c *FactoryController) forgePauseDelay() time.Duration {
+	c.obsMu.Lock()
+	pause := c.obs.pauseUntil
+	c.obsMu.Unlock()
+	until := pause.Sub(c.now())
+	if until <= 0 {
+		return 0
+	}
+	if until > time.Minute {
+		return time.Minute
+	}
+	return until
 }
 func (c *FactoryController) internalUpdate(i FactoryItem, tag string, mutate func(*FactoryItem) error) (FactoryItem, error) {
 	raw, _ := json.Marshal(map[string]any{"internal": tag, "version": i.Version})

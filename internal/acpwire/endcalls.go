@@ -14,6 +14,7 @@ const (
 	MethodEndWait      = "session/end_wait"
 	MethodExitAnalysis = "session/exit_analysis"
 	MethodPostmortem   = "session/postmortem"
+	MethodReflect      = "session/reflect"
 	MethodSessionNew   = "session/new"
 	MethodSessionClose = "session/close"
 	MethodSessionList  = "session/list"

@@ -3,6 +3,7 @@ import '../../model/parked_transcript_store.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
 import '../thread/transcript.dart' show Transcript;
+import 'transcript_modal.dart' show TranscriptBody;
 
 /// The body of the transcript modal for a factory worker with no running
 /// agent: the transcript the bridge stored, under a marker that says the
@@ -11,6 +12,14 @@ import '../thread/transcript.dart' show Transcript;
 /// The read starts, resumes and attaches nothing, so opening it never runs a
 /// worker behind its work item. A worker the bridge finds running after all is
 /// drawn by [live], the way any live session is.
+///
+/// It draws the same overview, plan and transcript components a live worker,
+/// a selected child and a session use, projected from the retained stack in
+/// historical mode (design D5): the recorded plan and the children with their
+/// retained reports and timings, and nothing that claims work runs now. There
+/// is no composer, no steer, no stop and no child link a person could
+/// follow: opening a step moves this transcript's cursor over recorded beats,
+/// and opening a child is not offered at all.
 class ParkedTranscriptBody extends StatefulWidget {
   const ParkedTranscriptBody({
     super.key,
@@ -183,9 +192,66 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
           ),
         const Hairline(),
         Expanded(
-          child: Transcript(store: store.stack!, view: _view, now: widget.now),
+          // A held snapshot always answers an overview: the shared panel
+          // draws the recorded plan and children in historical mode, and the
+          // transcript keeps its own rows. Nothing here is live.
+          child: Builder(
+            builder: (context) {
+              final overview = store.overview;
+              if (overview == null) {
+                return Transcript(
+                  store: store.stack!,
+                  view: _view,
+                  now: widget.now,
+                );
+              }
+              return TranscriptBody(
+                overview: overview,
+                session: (store.stack!.sessionId, store.stack!.subagentId),
+                now: widget.now,
+                onOpenTask: _openTask,
+                transcript: Transcript(
+                  store: store.stack!,
+                  view: _view,
+                  now: widget.now,
+                ),
+              );
+            },
+          ),
         ),
       ],
     );
+  }
+
+  /// Moves this transcript's browse cursor to a plan step's first recorded
+  /// beat and unfolds what the person folded away: the transcript's own cursor
+  /// and folds over the retained stack, and never a reopened or resumed
+  /// worker. A step whose beat the snapshot does not hold is plain text and
+  /// never reaches here (D2).
+  void _openTask(String ref) {
+    final stack = widget.store.stack;
+    if (stack == null || stack.node(ref) == null) return;
+    bool unfoldTo(String parentId) {
+      final node = stack.node(parentId);
+      if (node == null) return false;
+      final children = node.children ?? const <String>[];
+      if (children.contains(ref)) {
+        if (_view.folded(parentId)) _view.toggleFold(parentId);
+        return true;
+      }
+      for (final child in children) {
+        if (unfoldTo(child)) {
+          if (_view.folded(parentId)) _view.toggleFold(parentId);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    for (final root in stack.roots) {
+      if (root == ref) break;
+      if (unfoldTo(root)) break;
+    }
+    _view.cursor = ref;
   }
 }

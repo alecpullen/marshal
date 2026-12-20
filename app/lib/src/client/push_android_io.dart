@@ -62,8 +62,11 @@ class _PluginConnector implements UnifiedPushConnector {
     required void Function() onUnregistered,
     required void Function(Uint8List content, bool decrypted) onMessage,
   }) => up.UnifiedPush.initialize(
-    onNewEndpoint: (endpoint, _) =>
-        onEndpoint(endpoint.url, endpoint.pubKeySet?.pubKey, endpoint.pubKeySet?.auth),
+    onNewEndpoint: (endpoint, _) => onEndpoint(
+      endpoint.url,
+      endpoint.pubKeySet?.pubKey,
+      endpoint.pubKeySet?.auth,
+    ),
     onRegistrationFailed: (reason, _) => onRegistrationFailed(reason.name),
     onUnregistered: (_) => onUnregistered(),
     onMessage: (message, _) => onMessage(message.content, message.decrypted),
@@ -120,7 +123,9 @@ class _LocalNotifications implements PushNotifications {
   Future<void>? _initialized;
 
   AndroidFlutterLocalNotificationsPlugin? get _android => _plugin
-      .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      .resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin
+      >();
 
   @override
   Future<void> initialize(void Function(String payload) onTap) =>
@@ -145,7 +150,8 @@ class _LocalNotifications implements PushNotifications {
   }
 
   @override
-  Future<bool> enabled() async => await _android?.areNotificationsEnabled() ?? false;
+  Future<bool> enabled() async =>
+      await _android?.areNotificationsEnabled() ?? false;
 
   @override
   Future<bool> requestPermission() async =>

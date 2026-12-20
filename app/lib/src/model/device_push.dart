@@ -54,10 +54,7 @@ String? originOf(Uri url) {
 /// read: the connector could not decrypt it, the payload is not JSON, or a
 /// field is missing. The daemon writes `{title, body, url, tag}`
 /// (`web/bridge/webpush.go`, `pushPayload`).
-PushDelivery? parsePushDelivery(
-  List<int> content, {
-  required bool decrypted,
-}) {
+PushDelivery? parsePushDelivery(List<int> content, {required bool decrypted}) {
   if (!decrypted) return null;
   final Object? decoded;
   try {
@@ -70,10 +67,7 @@ PushDelivery? parsePushDelivery(
   final body = decoded['body'];
   final url = decoded['url'];
   final tag = decoded['tag'];
-  if (title is! String ||
-      body is! String ||
-      url is! String ||
-      tag is! String) {
+  if (title is! String || body is! String || url is! String || tag is! String) {
     return null;
   }
   return PushDelivery(title: title, body: body, url: url, tag: tag);

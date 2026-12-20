@@ -461,7 +461,10 @@ void main() {
       await model.load();
 
       await pump(tester, NotificationsSection(model: model));
-      expect(find.textContaining('This phone is subscribed as phone'), findsOneWidget);
+      expect(
+        find.textContaining('This phone is subscribed as phone'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('a refused permission says so and offers another try', (

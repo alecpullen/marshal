@@ -43,8 +43,7 @@ class FakeConnector implements UnifiedPushConnector {
 
   @override
   Future<bool> initialize({
-    required void Function(String url, String? pubKey, String? auth)
-    onEndpoint,
+    required void Function(String url, String? pubKey, String? auth) onEndpoint,
     required void Function(String reason) onRegistrationFailed,
     required void Function() onUnregistered,
     required void Function(Uint8List content, bool decrypted) onMessage,
@@ -231,20 +230,23 @@ void main() {
     expect(failure, isNotNull);
   });
 
-  test('a phone asks for notification permission and records the answer', () async {
-    final connector = FakeConnector();
-    final notifications = FakeNotifications(allowed: false);
-    final adapter = AndroidPushAdapter(
-      connector: connector,
-      notifications: notifications,
-    );
-    await adapter.check();
-    expect(adapter.permission, PushPermission.prompt);
+  test(
+    'a phone asks for notification permission and records the answer',
+    () async {
+      final connector = FakeConnector();
+      final notifications = FakeNotifications(allowed: false);
+      final adapter = AndroidPushAdapter(
+        connector: connector,
+        notifications: notifications,
+      );
+      await adapter.check();
+      expect(adapter.permission, PushPermission.prompt);
 
-    expect(await adapter.requestPermission(), PushPermission.denied);
-    notifications.allowed = true;
-    expect(await adapter.requestPermission(), PushPermission.granted);
-  });
+      expect(await adapter.requestPermission(), PushPermission.denied);
+      notifications.allowed = true;
+      expect(await adapter.requestPermission(), PushPermission.granted);
+    },
+  );
 
   test('one device ID is remembered per host', () async {
     final adapter = AndroidPushAdapter(

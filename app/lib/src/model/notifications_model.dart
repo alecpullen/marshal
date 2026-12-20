@@ -16,8 +16,7 @@ import 'section_model.dart';
 // (test/boundary_test.dart).
 export '../client/contract.g.dart'
     show NotifyEvent, NotifyTestState, NotifyTestTarget, PushConfig, PushDevice;
-export '../client/push.dart'
-    show PushPermission, PushPlatform, PushSupport;
+export '../client/push.dart' show PushPermission, PushPlatform, PushSupport;
 
 /// One event filter a destination can subscribe to, and the words the screen
 /// uses for it. The list comes from the contract's `NotifyEvent`, so the

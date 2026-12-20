@@ -345,17 +345,19 @@ class _ThisDeviceState extends State<_ThisDevice> {
         'No UnifiedPush distributor is installed on this phone, so notifications '
             'cannot be turned on. Install one, such as ntfy, and come back '
             'here.',
-      DeviceNotificationsState.permissionDenied => phone
-          ? 'Notifications are off for this app. Allow them in the system '
-                'settings, then try again.'
-          : 'The browser refused notifications for this site. Allow them in its '
-                'site settings, then try again.',
-      DeviceNotificationsState.ready => phone
-          ? 'Notifications are off on this device. Enabling asks for '
-                'notification permission and registers this phone with the '
-                'daemon.'
-          : 'Notifications are off on this device. Enabling asks the browser '
-                'for permission and registers this browser with the daemon.',
+      DeviceNotificationsState.permissionDenied =>
+        phone
+            ? 'Notifications are off for this app. Allow them in the system '
+                  'settings, then try again.'
+            : 'The browser refused notifications for this site. Allow them in its '
+                  'site settings, then try again.',
+      DeviceNotificationsState.ready =>
+        phone
+            ? 'Notifications are off on this device. Enabling asks for '
+                  'notification permission and registers this phone with the '
+                  'daemon.'
+            : 'Notifications are off on this device. Enabling asks the browser '
+                  'for permission and registers this browser with the daemon.',
       DeviceNotificationsState.enabled =>
         model.thisDeviceNeedsRenewal
             ? 'The application key changed, so this device has to enable '

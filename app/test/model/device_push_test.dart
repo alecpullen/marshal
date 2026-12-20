@@ -63,15 +63,12 @@ List<int> payload({
   jsonEncode({'title': title, 'body': body, 'url': url, 'tag': tag}),
 );
 
-DevicePushHost hostAt(
-  String name,
-  String url, [
-  Scripted? transport,
-]) => DevicePushHost(
-  name: name,
-  url: Uri.parse(url),
-  client: BridgeClient(transport ?? Scripted({})),
-);
+DevicePushHost hostAt(String name, String url, [Scripted? transport]) =>
+    DevicePushHost(
+      name: name,
+      url: Uri.parse(url),
+      client: BridgeClient(transport ?? Scripted({})),
+    );
 
 void main() {
   group('payload', () {
@@ -90,7 +87,10 @@ void main() {
     });
 
     test('malformed or incomplete JSON is dropped', () {
-      expect(parsePushDelivery(utf8.encode('not json'), decrypted: true), isNull);
+      expect(
+        parsePushDelivery(utf8.encode('not json'), decrypted: true),
+        isNull,
+      );
       expect(
         parsePushDelivery(utf8.encode('{"title":"x"}'), decrypted: true),
         isNull,
@@ -143,19 +143,22 @@ void main() {
       );
     });
 
-    test('a Floor link on the daemon\'s own host names the host it came from', () {
-      const delivery = PushDelivery(
-        title: 'Ship the fix',
-        body: 'box: Ship the fix',
-        url: 'https://box.tailnet.ts.net/floor?item=42&ask=o-1',
-        tag: 'box:approval:o-1',
-      );
+    test(
+      'a Floor link on the daemon\'s own host names the host it came from',
+      () {
+        const delivery = PushDelivery(
+          title: 'Ship the fix',
+          body: 'box: Ship the fix',
+          url: 'https://box.tailnet.ts.net/floor?item=42&ask=o-1',
+          tag: 'box:approval:o-1',
+        );
 
-      final link = linkOf(delivery, hosts)!;
+        final link = linkOf(delivery, hosts)!;
 
-      expect(link.host, 'box');
-      expect(link.place, Place.floorWithItem('box', '42'));
-    });
+        expect(link.host, 'box');
+        expect(link.place, Place.floorWithItem('box', '42'));
+      },
+    );
 
     test('a Floor link that names its host keeps it', () {
       const delivery = PushDelivery(
@@ -236,10 +239,7 @@ void main() {
         open: (_) {},
       );
 
-      devicePush.receive(
-        payload(url: 'https://gone.example/#chat/a-1'),
-        true,
-      );
+      devicePush.receive(payload(url: 'https://gone.example/#chat/a-1'), true);
 
       expect(push.shown, isEmpty);
     });
@@ -391,9 +391,7 @@ void main() {
 
       devicePush.openTap('https://box.tailnet.ts.net/thread/box/t-9?ask=o-1');
 
-      expect(opened, [
-        const Place(PlaceKind.thread, host: 'box', id: 't-9'),
-      ]);
+      expect(opened, [const Place(PlaceKind.thread, host: 'box', id: 't-9')]);
     });
 
     test('a tap for a host the app no longer knows opens nothing', () {
@@ -412,8 +410,7 @@ void main() {
 
   group('install', () {
     test('installing listens, checks and opens the launching tap', () async {
-      final push = FakePush()
-        ..launch = 'https://box.tailnet.ts.net/#chat/a-1';
+      final push = FakePush()..launch = 'https://box.tailnet.ts.net/#chat/a-1';
       final opened = <Place>[];
       final devicePush = DevicePush(
         push: push,
@@ -427,20 +424,15 @@ void main() {
       expect(push.onEndpoint, isNotNull);
       expect(push.onMessage, isNotNull);
       expect(push.onTap, isNotNull);
-      expect(opened, [
-        const Place(PlaceKind.thread, host: 'box', id: 'a-1'),
-      ]);
+      expect(opened, [const Place(PlaceKind.thread, host: 'box', id: 'a-1')]);
       // A tap while the app runs opens its place too.
       opened.clear();
       push.onTap!('https://box.tailnet.ts.net/thread/box/t-2');
-      expect(opened, [
-        const Place(PlaceKind.thread, host: 'box', id: 't-2'),
-      ]);
+      expect(opened, [const Place(PlaceKind.thread, host: 'box', id: 't-2')]);
     });
 
     test('the background engine does not open a launching tap', () async {
-      final push = FakePush()
-        ..launch = 'https://box.tailnet.ts.net/#chat/a-1';
+      final push = FakePush()..launch = 'https://box.tailnet.ts.net/#chat/a-1';
       final opened = <Place>[];
       final devicePush = DevicePush(
         push: push,

@@ -4782,6 +4782,66 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // Session supervision (supervision plan 09): the real stack fixture in the
+  // laptop layout, the plan opened for review, a child split beside its
+  // parent, a parked transcript's report, missing evidence, an Inspect failure
+  // and the attention variants. They share one filter for scripts/ui-shots.sh.
+  _supervisionCase(
+    'session supervision · overview',
+    (state) => _supervisionScreen(state),
+  ),
+  _supervisionCase(
+    'session supervision · expanded plan',
+    (state) => _supervisionScreen(
+      state,
+      inspector: InspectorState(
+        width: InspectorWidth.expanded,
+        tab: InspectorTab.overview,
+      ),
+    ),
+  ),
+  _supervisionCase(
+    'session supervision · split #10',
+    (state) => _supervisionScreen(
+      state,
+      overview: false,
+      side: _supervisionSidePanel(),
+    ),
+  ),
+  _supervisionCase(
+    'session supervision · historical report',
+    (state) => _supervisionScreen(
+      state,
+      snapshot: supervisionSnapshot(historical: true),
+      thread: supervisionThreadRef(closed: true),
+    ),
+  ),
+  _supervisionCase(
+    'session supervision · missing data',
+    (state) =>
+        _supervisionScreen(state, snapshot: supervisionSnapshot(missing: true)),
+  ),
+  _supervisionCase(
+    'session supervision · Inspect failure',
+    (state) => _supervisionScreen(
+      state,
+      snapshot: supervisionSnapshot(attention: true),
+      thread: supervisionThreadRef(
+        kind: model.ThreadKind.session,
+        headline: 'A terminal is attached',
+      ),
+      inspector: _inspectorState(tab: InspectorTab.inspect),
+      inspectorBody: (_) => InspectTab(model: _StaleInspectModel()),
+    ),
+  ),
+  _supervisionCase(
+    'session supervision · attention',
+    (state) => _supervisionScreen(
+      state,
+      snapshot: supervisionSnapshot(attention: true),
+      asks: [_supervisionAsk()],
+    ),
+  ),
   ScreenCase(
     name: 'thread with a review head',
     ready: () => _threadScreen(pull: _threadPull()),
@@ -5505,26 +5565,535 @@ model.ThreadRef get _sessionThreadRef => model.ThreadRef(
 Widget _threadScreen({
   StateKind? state,
   InspectorState? inspector,
+  Widget Function(InspectorTab tab)? inspectorBody,
   PullView? pull,
   model.ThreadRef? thread,
   StackStore? store,
+  ThreadViewState? view,
   Widget? composer,
   List<model.Ask> asks = const [],
   bool held = false,
   String holdBy = '',
+  Widget? side,
+  void Function(int subagentId)? onOpenSubagent,
+  DateTime? now,
 }) => ThreadScreen(
   thread: thread ?? _threadRef,
   store: store ?? StackStore.seeded(_threadSnapshot()),
-  view: ThreadViewState(),
+  view: view ?? ThreadViewState(),
   inspector: inspector,
+  inspectorBody: inspectorBody,
   pull: pull,
   state: state,
   composer: composer,
   asks: asks,
   held: held,
   holdBy: holdBy,
-  now: _threadNow,
+  side: side,
+  onOpenSubagent: onOpenSubagent,
+  now: now ?? _threadNow,
 );
+
+/// The clock the session supervision fixtures are read against.
+final supervisionNow = DateTime.utc(2026, 12, 18, 10);
+
+/// The thread the session supervision screens draw: an agent conversation
+/// with five subagents, or — for the terminal-attached fixture — an ordinary
+/// session whose headline is what is attached to it.
+model.ThreadRef supervisionThreadRef({
+  bool closed = false,
+  model.ThreadKind kind = model.ThreadKind.agent,
+  String headline = 'Wiring the supervision overview',
+}) => model.ThreadRef(
+  host: 'local',
+  id: 'a-1',
+  project: '/home/u/marshal',
+  title: kind == model.ThreadKind.session
+      ? 'Fix the login bug'
+      : 'Ship session supervision',
+  kind: kind,
+  status: closed ? model.ThreadStatus.idle : model.ThreadStatus.running,
+  headline: headline,
+  lastActive: DateTime.utc(2026, 12, 18, 9, 58),
+  closed: closed,
+);
+
+/// The five running subagents the supervision fixture reports, by their
+/// assignment, in the roster's order.
+const _supervisionLabels = [
+  'HTTP',
+  'Controller',
+  'Lifecycle',
+  'Recovery',
+  'Studio UI',
+];
+
+/// What each of the five subagents is doing now.
+const _supervisionHeadlines = [
+  'Checking the session routes',
+  'Wiring the supervision panel',
+  'Reading the lifecycle state',
+  'Retrying the failed read',
+  'Building the supervision sheet',
+];
+
+/// The snapshot warning the supervision fixture reports twice: the rollback
+/// loss stays on the notice's first line when both occurrences collapse.
+const _supervisionSnapshotWarning =
+    'snapshot not recorded for workspace /home/u/marshal (post-edit): '
+    'no snapshot store was configured\n'
+    'Rollback protection failed: the worktree cannot be undone\n'
+    'recover: check the snapshot store';
+
+/// The real stack fixture the session supervision screens draw: one of nine
+/// steps complete, the second in progress, a stale plan 32m old, five running
+/// subagents #6–10 (HTTP, controller, lifecycle, recovery and Studio UI), one
+/// concurrent job, 38k of 1M context, a steering message and two snapshot
+/// warnings.
+///
+/// [attention] adds a failed child and one waiting on a person, [historical]
+/// retains a completion report, and [missing] drops the plan, the roster, the
+/// route and the context, so missing evidence stays unknown.
+StackSnapshot supervisionSnapshot({
+  bool attention = false,
+  bool historical = false,
+  bool missing = false,
+}) => StackSnapshot(
+  sessionID: 'a-1',
+  rev: 9,
+  roots: const ['turn:1'],
+  nodes: [
+    WireNode(
+      id: 'turn:1',
+      kind: 'turn',
+      children: [
+        'msg:1',
+        'step:1',
+        'step:2',
+        if (!missing)
+          for (var i = 6; i <= 10; i++) 'tool:launch:$i',
+        'msg:steer',
+        'msg:warn:1',
+        'msg:warn:2',
+        if (historical) 'completion:8',
+        if (attention) 'completion:11',
+      ],
+    ),
+    const WireNode(
+      id: 'msg:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        content: 'Clean up the test fixtures and wire session supervision.',
+      ),
+    ),
+    const WireNode(
+      id: 'step:1',
+      kind: 'step',
+      parent: 'turn:1',
+      children: ['tool:r1', 'tool:r2'],
+      step: WireStep(
+        headline: 'Mapped the fixtures and who reads them',
+        startedAt: 1000,
+        endedAt: 42000,
+      ),
+    ),
+    const WireNode(
+      id: 'step:2',
+      kind: 'step',
+      parent: 'turn:1',
+      live: true,
+      step: WireStep(
+        headline: 'Removed the fixtures nobody reads',
+        startedAt: 42000,
+      ),
+    ),
+    const WireNode(
+      id: 'tool:r1',
+      kind: 'tool',
+      parent: 'step:1',
+      tool: WireTool(
+        name: 'file.read',
+        display: 'Read file',
+        verb: 'read',
+        calls: [
+          WireCall(
+            callID: 'r1',
+            target: 'internal/acp/stack.go',
+            summaryLine: '148 lines',
+          ),
+        ],
+      ),
+    ),
+    const WireNode(
+      id: 'tool:r2',
+      kind: 'tool',
+      parent: 'step:1',
+      tool: WireTool(
+        name: 'file.read',
+        display: 'Read file',
+        verb: 'read',
+        calls: [
+          WireCall(
+            callID: 'r2',
+            target: 'internal/viewmodel/band.go',
+            summaryLine: '96 lines',
+          ),
+        ],
+      ),
+    ),
+    if (!missing)
+      for (var i = 6; i <= 10; i++)
+        WireNode(
+          id: 'tool:launch:$i',
+          kind: 'tool',
+          parent: 'turn:1',
+          tool: WireTool(
+            name: 'agent.run',
+            display: 'Subagent',
+            verb: 'ran',
+            subagentID: i,
+            calls: [
+              WireCall(
+                callID: 'c$i',
+                target: _supervisionLabels[i - 6],
+                summaryLine: 'started as subagent $i',
+              ),
+            ],
+          ),
+        ),
+    const WireNode(
+      id: 'msg:steer',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        contentType: 'steering',
+        content: 'Keep the five agents listed while the plan stays open.',
+      ),
+    ),
+    const WireNode(
+      id: 'msg:warn:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'system',
+        content: _supervisionSnapshotWarning,
+      ),
+    ),
+    const WireNode(
+      id: 'msg:warn:2',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'system',
+        content: _supervisionSnapshotWarning,
+      ),
+    ),
+    if (historical)
+      const WireNode(
+        id: 'completion:8',
+        kind: 'completion',
+        parent: 'turn:1',
+        completion: WireCompletion(
+          source: 'subagent',
+          id: 'sub-8',
+          subagentID: 8,
+          label: 'Lifecycle',
+          outcome: 'done',
+          durationMs: 42000,
+          report: 'Reviewed the lifecycle transitions.',
+        ),
+      ),
+    if (attention)
+      const WireNode(
+        id: 'completion:11',
+        kind: 'completion',
+        parent: 'turn:1',
+        completion: WireCompletion(
+          source: 'subagent',
+          id: 'sub-11',
+          subagentID: 11,
+          label: 'Review',
+          outcome: 'failed',
+          failed: true,
+          error: 'The gate failed: go test ./app/...',
+        ),
+      ),
+    if (!missing)
+      WireNode(
+        id: 'band',
+        kind: 'band',
+        band: WireBand(
+          done: 1,
+          total: 9,
+          stale: true,
+          staleAgeMs: 32 * 60 * 1000,
+          staleSince: DateTime.utc(2026, 12, 18, 9, 28).millisecondsSinceEpoch,
+          estimatedTokens: 38000,
+          maxTokens: 1000000,
+          model: 'glm-5.3',
+          provider: 'ollama-cloud',
+          tasks: [
+            const WireTask(
+              id: 't1',
+              content: 'Map the fixtures and their readers',
+              status: 'completed',
+              ref: 'tool:r1',
+              startedAt: 1000,
+              completedAt: 42000,
+              workMs: 41000,
+            ),
+            const WireTask(
+              id: 't2',
+              content: 'Remove the fixtures nobody reads',
+              status: 'in_progress',
+              ref: 'step:2',
+              startedAt: 42000,
+              workMs: 48000,
+            ),
+            for (var i = 3; i <= 9; i++)
+              WireTask(
+                id: 't$i',
+                content: i == 7
+                    ? 'Update the fixtures the gate named and write down '
+                          'what changed'
+                    : 'Follow-up step $i',
+                status: 'pending',
+              ),
+          ],
+          entities: [
+            const WireBandEntity(
+              ref: 'job-9',
+              label: 'Build',
+              detail: 'make check',
+            ),
+            for (var i = 6; i <= 10; i++)
+              WireBandEntity(
+                ref: 'sub:$i',
+                label: '#$i ${_supervisionLabels[i - 6]}',
+                detail: _supervisionHeadlines[i - 6],
+              ),
+          ],
+          children: [
+            for (var i = 6; i <= 10; i++)
+              WireChildSummary(
+                id: i,
+                status: 'running',
+                label: _supervisionLabels[i - 6],
+                headline: _supervisionHeadlines[i - 6],
+                model: 'glm-5.3',
+                provider: 'ollama-cloud',
+                drillable: true,
+              ),
+            if (attention) ...[
+              const WireChildSummary(
+                id: 11,
+                status: 'failed',
+                label: 'Review',
+                headline: 'The gate failed',
+                drillable: true,
+              ),
+              const WireChildSummary(
+                id: 12,
+                status: 'needs_you',
+                label: 'Docs',
+                headline: 'Waiting for an answer',
+                drillable: true,
+              ),
+            ],
+          ],
+        ),
+      ),
+  ],
+);
+
+/// The child's own transcript for #10 (Studio UI) beside its parent: its own
+/// work plan, its own narration and a live step.
+StackSnapshot supervisionChildSnapshot({int id = 10}) => StackSnapshot(
+  sessionID: 'a-1',
+  subagentID: id,
+  rev: 3,
+  roots: const ['turn:10'],
+  nodes: [
+    const WireNode(
+      id: 'turn:10',
+      kind: 'turn',
+      children: ['msg:10', 'step:10'],
+    ),
+    const WireNode(
+      id: 'msg:10',
+      kind: 'message',
+      parent: 'turn:10',
+      message: WireMessage(
+        role: 'user',
+        content: 'Build the supervision sheet for narrow windows.',
+      ),
+    ),
+    const WireNode(
+      id: 'step:10',
+      kind: 'step',
+      parent: 'turn:10',
+      live: true,
+      step: WireStep(
+        headline: 'Building the supervision sheet',
+        startedAt: 1000,
+      ),
+    ),
+    const WireNode(
+      id: 'band',
+      kind: 'band',
+      band: WireBand(
+        done: 1,
+        total: 3,
+        tasks: [
+          WireTask(
+            id: 's1',
+            content: 'Read the design tokens',
+            status: 'completed',
+          ),
+          WireTask(
+            id: 's2',
+            content: 'Draw the Overview panel',
+            status: 'in_progress',
+          ),
+          WireTask(
+            id: 's3',
+            content: 'Check the narrow sheet',
+            status: 'pending',
+          ),
+        ],
+      ),
+    ),
+  ],
+);
+
+/// One registration under the “session supervision” filter: the ready variant
+/// and the §7 states every registered screen handles.
+ScreenCase _supervisionCase(
+  String name,
+  Widget Function(StateKind? state) build,
+) => ScreenCase(
+  name: name,
+  ready: () => build(null),
+  states: {for (final kind in requiredStates) kind: () => build(kind)},
+);
+
+/// One session supervision screen: the real stack fixture under its thread
+/// screen, with the running agent's composer and the inspector on Overview
+/// unless [overview] is false.
+Widget _supervisionScreen(
+  StateKind? state, {
+  StackSnapshot? snapshot,
+  model.ThreadRef? thread,
+  InspectorState? inspector,
+  bool overview = true,
+  Widget Function(InspectorTab tab)? inspectorBody,
+  Widget? side,
+  List<model.Ask> asks = const [],
+}) {
+  final view = ThreadViewState();
+  return _threadScreen(
+    state: state,
+    thread: thread ?? supervisionThreadRef(),
+    store: StackStore.seeded(snapshot ?? supervisionSnapshot()),
+    view: view,
+    inspector:
+        inspector ??
+        (overview ? _inspectorState(tab: InspectorTab.overview) : null),
+    inspectorBody: inspectorBody,
+    composer: ThreadComposer(
+      model: ComposerModel.fixture(view: view, running: true),
+      view: view,
+    ),
+    side: side,
+    asks: asks,
+    now: supervisionNow,
+  );
+}
+
+/// The child #10 read beside its parent: its own plan, messages and the two
+/// controls that name `#10 · Studio UI`.
+Widget _supervisionSidePanel() {
+  final parent = StackStore.seeded(supervisionSnapshot());
+  final store = StackStore.seeded(supervisionChildSnapshot());
+  final child = ChildThreadModel(
+    sessionId: 'a-1',
+    subagentId: 10,
+    parent: parent,
+    store: store,
+    steer: (message, requestId) async =>
+        SubagentSteerResult(requestID: requestId, status: 'accepted'),
+    cancel: () async => const SubagentCancelResult(cancelled: true),
+  );
+  return ChildPanel(
+    child: child,
+    thread: supervisionThreadRef(),
+    view: ThreadViewState(),
+    now: supervisionNow,
+  );
+}
+
+/// One approval waiting on the person, pinned to the second step: the compact
+/// strip says it needs action before the current work.
+model.Ask _supervisionAsk() => model.Ask(
+  host: 'local',
+  id: 'call-10',
+  kind: model.AskKind.approval,
+  thread: supervisionThreadRef(),
+  title: 'Approve shell.run?',
+  body: 'go test ./app/...',
+  actions: const [
+    model.AskAction('Approve once', primary: true),
+    model.AskAction('Deny'),
+  ],
+  since: DateTime.utc(2026, 12, 18, 9, 57),
+  source: AskSource.fleet,
+  scope: AskScope.everyone,
+  step: 'step:2',
+);
+
+/// An Inspect model whose last good detail stays on screen while the later
+/// read failed: the failure stays inside Inspect, with the retry and the failed
+/// read's technical details (supervision D1, plan 02).
+class _StaleInspectModel extends InspectModel {
+  _StaleInspectModel()
+    : super.seeded(
+        facts: const InspectFacts(
+          title: 'Read internal/acp/stack.go',
+          kind: 'tool',
+          actor: 'agent',
+          why: 'Check the supervision projection',
+          took: '120 ms',
+          sandbox: 'restricted · network isolated',
+          approval: 'auto · read-only',
+          callId: 'call_6c11d0',
+          output: 'Read 148 lines.',
+          arguments: '{\n  "path": "internal/acp/stack.go"\n}',
+        ),
+      );
+
+  @override
+  String? get nodeId => 'tool:r1';
+
+  @override
+  bool get loading => false;
+
+  @override
+  String? get error => 'the bridge faulted while reading the step';
+
+  @override
+  bool get stale => true;
+
+  @override
+  String? get staleAge => '4m';
+
+  @override
+  String? get technical =>
+      'HTTP 502\ncode: bridge_faulted\n'
+      'the bridge faulted while reading the step';
+}
 
 /// The clock the thread's asks are read against, so a registered ask is
 /// waiting rather than future-dated.

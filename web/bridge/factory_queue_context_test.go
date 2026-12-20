@@ -129,6 +129,31 @@ func TestFactoryQueueBuildsTheQueueContextOnce(t *testing.T) {
 	}
 }
 
+// TestFactoryQueueContextReadsHostSettingsOnce proves the early-start gate's host
+// settings come from the read's snapshot: one context answers from the value it
+// read first even after the store changes, so a read over many queued items pays
+// one store read and one JSON decode, and a later read sees the change.
+func TestFactoryQueueContextReadsHostSettingsOnce(t *testing.T) {
+	_, ctl, store := newQueueContextFixture(t)
+	if _, _, err := store.PutHostSettings(FactoryHostSettings{Lanes: 1}, ""); err != nil {
+		t.Fatalf("host settings on: %v", err)
+	}
+	q := ctl.newQueueContext()
+	if !factoryEarlyStartEnabled(q.hostSettings(), FactoryItem{}) {
+		t.Fatal("the read's host settings had early start off before the store changed")
+	}
+	off := false
+	if _, _, err := store.PutHostSettings(FactoryHostSettings{Lanes: 1, StackedEarlyStart: &off}, ""); err != nil {
+		t.Fatalf("host settings off: %v", err)
+	}
+	if !factoryEarlyStartEnabled(q.hostSettings(), FactoryItem{}) {
+		t.Fatal("one read re-read the host settings mid-read")
+	}
+	if factoryEarlyStartEnabled(ctl.newQueueContext().hostSettings(), FactoryItem{}) {
+		t.Fatal("a new read did not read the host settings again")
+	}
+}
+
 // apiServerFor serves one factory API over a fresh server, so a test can read a
 // route beside the API it built.
 func apiServerFor(t *testing.T, api FactoryAPI) *Server {

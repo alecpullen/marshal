@@ -986,6 +986,50 @@ void main() {
       expect(find.textContaining('needs you'), findsNothing);
     });
 
+    testWidgets('a new credential can be made while a repository is being '
+        'connected', (tester) async {
+      // A credential was once made only in a repository's detail, so a token
+      // for a repository that was not connected yet became a secret with no
+      // credential naming it: the connect sheet's list never showed it.
+      final (bridge, _) = await open(tester);
+      await tester.tap(find.text('Connect a repository').first);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byType(EditableText).first,
+        'https://git.example.com/acme/widgets.git',
+      );
+      await tester.pump();
+      await tester.tap(find.text('None yet'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('A new credential'));
+      await tester.pumpAndSettle();
+
+      // The credential is stored before the repository exists, so no repo was
+      // registered with it yet, and the name follows the repository's id.
+      await tester.enterText(find.widgetWithText(Field, 'Token'), 'tok_1');
+      await tester.pump();
+      await tester.tap(find.text('Save credential'));
+      await tester.pumpAndSettle();
+
+      expect(bridge.order, [
+        'PUT /api/secrets/git/acme-widgets-token',
+        'POST /api/credentials',
+      ]);
+      expect(
+        bridge.sent('POST', '/api/credentials').single['id'],
+        'acme-widgets-token',
+      );
+      expect(find.text('acme-widgets-token'), findsOneWidget);
+
+      await tester.tap(find.text('Connect the repository'));
+      await tester.pumpAndSettle();
+
+      final repo = bridge.sent('POST', '/api/repos').single;
+      expect(repo['id'], 'acme-widgets');
+      expect(repo['credRef'], 'acme-widgets-token');
+    });
+
     testWidgets('a token just attached asks the forge again', (tester) async {
       // A repository with no credential could not be asked at all. Attaching
       // one must not leave its row and detail saying so: the report on file

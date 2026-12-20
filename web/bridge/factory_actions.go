@@ -202,6 +202,12 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		if len(prs) == 0 {
 			return FactoryCommand{}, false
 		}
+		// A closed item, and one whose reviewed pull requests all confirmed
+		// their merge, offer no merge: the outcome landed, and offering it
+		// again puts a merge on the card of work that is over.
+		if factoryMergeSettled(i) {
+			return FactoryCommand{}, false
+		}
 		cmd.Completion = &FactoryCompletionCommand{
 			PRs:      prs,
 			Strategy: "squash",
@@ -249,6 +255,45 @@ func factoryMergeProbePRs(i FactoryItem) []FactoryCompletionPR {
 		})
 	}
 	return out
+}
+
+// factoryMergeSettled reports whether the item's own record says its merge
+// already landed, so no merge is offered for it again: it is closed, or its
+// merge batch names a confirmed step for every pull request the item links.
+//
+// The journal is the evidence and nothing here rewrites it: a batch step
+// confirmed stays confirmed, its outcome included, and only the offered list
+// stops naming the merge. An item that is closed is past the merge whatever
+// its journal records, which is the stale case this exists for: the merge
+// landed, the item closed, and an offer that read only the batch kept
+// offering to merge it.
+func factoryMergeSettled(i FactoryItem) bool {
+	if i.State == "closed" {
+		return true
+	}
+	completion := factoryCompletionOf(i)
+	if completion.Batch == nil {
+		return false
+	}
+	confirmed := make(map[string]bool, len(completion.Batch.Steps))
+	for _, step := range completion.Batch.Steps {
+		if step.State == "confirmed" {
+			confirmed[fmt.Sprintf("%s#%d", step.RepoID, step.Number)] = true
+		}
+	}
+	if len(confirmed) == 0 {
+		return false
+	}
+	// The pull requests a merge would carry are the ones the item links, so
+	// every one of them confirmed is the merge having landed for the whole
+	// reviewed set. An item that links none is offered no merge anyway.
+	prs := factoryMergeProbePRs(i)
+	for _, pr := range prs {
+		if !confirmed[fmt.Sprintf("%s#%d", pr.RepoID, pr.Number)] {
+			return false
+		}
+	}
+	return len(prs) > 0
 }
 
 // factoryActionOutsideApply admits the kinds the controller settles before the

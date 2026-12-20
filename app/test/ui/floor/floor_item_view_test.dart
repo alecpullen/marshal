@@ -215,6 +215,49 @@ void main() {
     expect(askTop, lessThan(tester.getTopLeft(activity).dy));
   });
 
+  testWidgets(
+    'the pending decision\u2019s question is asked once on the item',
+    (tester) async {
+      await pumpKit(
+        tester,
+        view([item(decision: question())]),
+        width: 1000,
+        height: 2000,
+      );
+
+      // The ask card above asks the pending decision's question, so the item's
+      // own header names the wait rather than printing the question twice.
+      expect(
+        find.text('Should the capture branch keep the old shim?'),
+        findsOneWidget,
+      );
+      expect(find.text('Waiting on you'), findsOneWidget);
+    },
+  );
+
+  testWidgets('a pending decision whose ask card is not drawn keeps its '
+      'question', (tester) async {
+    // The host read no asks on the view: no ask card is drawn, so the item's
+    // header keeps the decision's question rather than leaving it unsaid.
+    await pumpKit(
+      tester,
+      FloorItemView(
+        order: orderOf([item(decision: question())], 'wo-answer'),
+        status: FloorWaitGroup.you,
+        now: now,
+        pinned: false,
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    expect(find.byType(AskCard), findsNothing);
+    expect(
+      find.text('Should the capture branch keep the old shim?'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('scrollToAsk brings the ask into view', (tester) async {
     // A long body above the ask stands in for the sheet's scroll: the row's
     // action button opens the item at its ask, however far down it is.

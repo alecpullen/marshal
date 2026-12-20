@@ -104,9 +104,12 @@ value is never shown after it is written.
      plainly that it can push but cannot open pull requests or read checks.
      The section is also where a connection is made, not only read: a
      repository is connected from the foot of the list; a repository's
-     credential is chosen or created in its detail (a pasted token is stored
-     in the bridge's secrets as `vault:git/<id>`, before the credential that
-     names it); a provider's key is set in its detail; and removing either
+     credential is chosen or created in its detail, and chosen or created in
+     the sheet that connects it — a credential for a repository not connected
+     yet is made there, named after the repository's id (a pasted
+     token is stored in the bridge's secrets as `vault:git/<id>`, before the
+     credential that names it); a provider's key is set in its detail; and
+     removing either
      confirms, naming what is lost. A row leads with what is wrong — "No
      credential — cannot push" — and a note above the rows counts them.
      Tokens and keys go one way: nothing reads them back. **Add provider**

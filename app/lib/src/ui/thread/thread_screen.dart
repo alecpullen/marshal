@@ -617,7 +617,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
         ? SessionOverview.fromStack(
             store,
             thread: widget.thread,
-            historical: widget.thread.closed,
+            historical: widget.thread.closed && store.opener == null,
           ).runningCount
         : null;
     return Column(
@@ -772,6 +772,17 @@ class _ThreadScreenState extends State<ThreadScreen> {
     return focused != null &&
         focused.findAncestorWidgetOfExactType<EditableText>() != null;
   }
+
+  /// Whether this thread is a stored or parked transcript: a closed session
+  /// this screen cannot reopen.
+  ///
+  /// A session closed while idle is not historical: a store with an opener
+  /// reopens it before it follows it (P7 decision 5), so its own stack is
+  /// read live and its plan and children are not claims about old work. A
+  /// thread with no opener has nothing to reopen, so its closed row is the
+  /// stored evidence D5 keeps read-only — historical mode, never standing
+  /// in for work running now.
+  bool get _historical => widget.thread.closed && widget.store.opener == null;
 
   /// Whether the focused control takes Enter itself — a button or a plan
   /// step pressed with the keyboard — so the screen's density key leaves it
@@ -1357,7 +1368,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     overview: SessionOverview.fromStack(
       widget.store,
       thread: widget.thread,
-      historical: widget.thread.closed,
+      historical: _historical,
     ),
     session: (widget.store.sessionId, widget.store.subagentId),
     status: child == null ? widget.thread.status : null,
@@ -1410,7 +1421,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     final overview = SessionOverview.fromStack(
       store,
       thread: widget.thread,
-      historical: widget.thread.closed,
+      historical: widget.thread.closed && store.opener == null,
     );
     final hasList = _inspectorTabs.contains(InspectorTab.overview);
     // The step ordinal and the running count open the Overview through the

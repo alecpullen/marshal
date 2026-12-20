@@ -47,6 +47,7 @@ import '../../model/queue_model.dart';
 import '../../model/route_translation.dart';
 import '../../model/selection.dart' show ProjectMemory, SharedPlace;
 import '../../model/session_access_model.dart';
+import '../../model/session_overview.dart';
 import '../../model/signals_store.dart';
 import '../../model/source_state.dart';
 import '../../model/pulls_model.dart';
@@ -4494,6 +4495,20 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // A child has no conversation of its own: the popup reads its transcript,
       // and the worker's own composer is not borrowed for it.
       composerFor: subagentId == null ? widget.composerFor : null,
+      // A child row in the worker's popup opens the child's own popup, by the
+      // same id the rack uses: both name the numeric subagent id the roster
+      // and the card's row carry (D3). A child's own popup opens none.
+      onOpenSubagent: subagentId != null
+          ? null
+          : (childId) => unawaited(
+              _openSubagentTranscript(
+                context,
+                navigation,
+                host: host,
+                agentId: id,
+                subagentId: childId,
+              ),
+            ),
     );
     // A factory worker with no running agent has no session the bridge will
     // read, so its stored transcript is read another way (and starts nothing).
@@ -7771,6 +7786,7 @@ class _TranscriptModalBody extends StatefulWidget {
     required this.density,
     this.threadStore,
     this.composerFor,
+    this.onOpenSubagent,
   });
 
   final model.ThreadRef thread;
@@ -7779,6 +7795,11 @@ class _TranscriptModalBody extends StatefulWidget {
   final StackStore Function(model.ThreadRef thread)? threadStore;
   final ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
   composerFor;
+
+  /// Opens one of the worker's children in the transcript popup, by its own
+  /// id. Null leaves a child row a fact. A child's own transcript never
+  /// opens a child of its own here.
+  final void Function(int subagentId)? onOpenSubagent;
 
   @override
   State<_TranscriptModalBody> createState() => _TranscriptModalBodyState();
@@ -7826,6 +7847,36 @@ class _TranscriptModalBodyState extends State<_TranscriptModalBody> {
     super.dispose();
   }
 
+  /// Moves the transcript's browse cursor to a plan step's first recorded
+  /// beat and unfolds what the person folded away: the transcript's own cursor
+  /// and folds, never an opened detail or another tab (D2).
+  void _openTask(String ref) {
+    final store = _store;
+    if (store == null || store.node(ref) == null) return;
+    bool unfoldTo(String parentId) {
+      final node = store.node(parentId);
+      if (node == null) return false;
+      final children = node.children ?? const <String>[];
+      if (children.contains(ref)) {
+        if (_view.folded(parentId)) _view.toggleFold(parentId);
+        return true;
+      }
+      for (final child in children) {
+        if (unfoldTo(child)) {
+          if (_view.folded(parentId)) _view.toggleFold(parentId);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    for (final root in store.roots) {
+      if (root == ref) break;
+      if (unfoldTo(root)) break;
+    }
+    _view.cursor = ref;
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = _store;
@@ -7838,20 +7889,28 @@ class _TranscriptModalBodyState extends State<_TranscriptModalBody> {
       );
     }
     final composer = _composer;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: Transcript(store: store, view: _view, now: widget.now),
+    // The same overview, plan and transcript components a session's screen
+    // draws: the projection is rebuilt whenever the store moves, so a worker
+    // finishing with the popup open stops saying it runs, and its plan and
+    // children are read from its own stack.
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => TranscriptBody(
+        overview: SessionOverview.fromStack(
+          store,
+          thread: widget.thread,
+          historical: widget.thread.closed,
         ),
-        if (composer != null) ...[
-          const Hairline(),
-          Padding(
-            padding: const EdgeInsets.all(Space.s12),
-            child: ThreadComposer(model: composer, view: _view),
-          ),
-        ],
-      ],
+        session: (store.sessionId, store.subagentId),
+        status: widget.thread.closed ? null : widget.thread.status,
+        now: widget.now,
+        onOpenTask: _openTask,
+        onOpenSubagent: widget.onOpenSubagent,
+        transcript: Transcript(store: store, view: _view, now: widget.now),
+        composer: composer == null
+            ? null
+            : ThreadComposer(model: composer, view: _view),
+      ),
     );
   }
 }

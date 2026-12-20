@@ -1,8 +1,100 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import '../../model/session_overview.dart';
+import '../../model/thread_ref.dart' as model;
 import '../../model/tui_command.dart';
+import '../inspector/session_overview.dart';
 import '../kit/kit.dart';
+import '../thread/transcript.dart' show Transcript;
+
+/// The shared body of a worker's or a child's transcript modal: the
+/// supervision the Overview draws, above the transcript and the composer the
+/// caller hands in.
+///
+/// It is the one composition a live worker, a selected child and a parked
+/// transcript share (design D5): the same [SessionOverviewPanel], the same
+/// [Transcript] and the same rules for the space they share. A parked or
+/// historical projection offers no live control and no composer — nothing in
+/// the panel offers one for [SessionOverview.historical], and a caller with no
+/// composer leaves the transcript the whole body. A child is opened from the
+/// roster the same way from the worker's own roster and from the rack: both
+/// hand its own id to `onOpenSubagent`.
+class TranscriptBody extends StatelessWidget {
+  const TranscriptBody({
+    super.key,
+    required this.overview,
+    required this.transcript,
+    this.session,
+    this.status,
+    this.now,
+    this.composer,
+    this.onOpenTask,
+    this.onOpenSubagent,
+  });
+
+  /// The read-only projection from the conversation's own stack.
+  final SessionOverview overview;
+
+  /// The transcript the caller built, from its own store and view.
+  final Widget transcript;
+
+  /// The session this body belongs to: a different one resets the person's
+  /// collapse of the subagent list.
+  final Object? session;
+
+  /// The thread's own reported status, when there is one.
+  final model.ThreadStatus? status;
+
+  /// What a relative age is measured against; null leaves one clock, and a
+  /// historical projection never ticks.
+  final DateTime? now;
+
+  /// The composer under the transcript, when the caller has one. A parked
+  /// transcript has none.
+  final Widget? composer;
+
+  /// Opens the first recorded beat for a work plan step's ref. Null leaves a
+  /// step with no recorded beat plain text.
+  final void Function(String ref)? onOpenTask;
+
+  /// Opens a readable child beside its parent or in the transcript popup.
+  /// Null leaves a child row a fact rather than a control that cannot work.
+  final void Function(int subagentId)? onOpenSubagent;
+
+  @override
+  Widget build(BuildContext context) {
+    // The overview takes the smaller share and the transcript the larger: the
+    // panel scrolls its own sections and the transcript keeps its reading
+    // place, so neither pushes the other out of the body.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Flexible(
+          flex: 2,
+          child: SessionOverviewPanel(
+            overview: overview,
+            session: session,
+            status: status,
+            now: now,
+            onOpenTask: onOpenTask,
+            onOpenSubagent: onOpenSubagent,
+            // The popup's plan is its compact four-row window, so the
+            // transcript keeps its reading place; the way to every step and
+            // its recorded timings stay in the window's footer.
+            compact: true,
+          ),
+        ),
+        const Hairline(),
+        Expanded(flex: 3, child: transcript),
+        if (composer != null) ...[
+          const Hairline(),
+          Padding(padding: const EdgeInsets.all(Space.s12), child: composer!),
+        ],
+      ],
+    );
+  }
+}
 
 /// Builds the popup transcript modal [Sheet] for inspecting an active worker
 /// or work order transcript without leaving the Factory Floor.

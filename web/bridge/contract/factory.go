@@ -335,6 +335,12 @@ type FactoryConfig struct {
 	// pinned implementer routing is refused as ambiguous. It is omitted when
 	// empty, so a configuration written before pools existed keeps its bytes.
 	ImplementerPool string `json:"implementerPool,omitempty"`
+	// EarlyStart allows a queued item to start on a need once that need has
+	// published Round 1 cleanly onto an open pull request, before it merges
+	// (stacked early start D1, D3). Nil means enabled; an explicit false opts
+	// the item out. It is omitted when nil, so a configuration written
+	// before early start existed keeps its bytes.
+	EarlyStart *bool `json:"earlyStart,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -2254,6 +2260,14 @@ type FactoryHostSettings struct {
 	// processes, and omitted when empty, so a host without budgets keeps the
 	// bytes it had.
 	ProviderBudgets map[string]FactoryProviderBudget `json:"providerBudgets,omitempty"`
+	// StackedEarlyStart is whether a queued item may start on a need's
+	// published Round 1 before that need merges (stacked early start D3).
+	// Absent and true leave early start enabled; false turns it off for every
+	// item the host runs. A dependent whose own configuration sets
+	// earlyStart: false stays opted out either way. It is a pointer and omitted
+	// when absent, so a host settings file written before the field keeps its
+	// bytes.
+	StackedEarlyStart *bool `json:"stackedEarlyStart,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical
@@ -2360,7 +2374,12 @@ type FactoryQueueNext struct {
 //
 // Waiting is one of lane, disk, need, not_alongside, target, provider, slot, ci
 // or person, and empty when the item is not waiting. On names the items a need
-// or a not_alongside wait refers to; every other reason names none.
+// or a not_alongside wait refers to; every other reason names none. A client
+// reads the state of each item On names from that item's own record (factory
+// list or get), or from the same queue read where the read carries items with
+// their own state; a not_alongside wait names a wait-only item as holding the
+// lane only while one of its mutating effects is in flight (prepared,
+// dispatched or uncertain).
 //
 // A slot wait is a step that needs an agent slot and found none: its lane is
 // free behind the question, and a slot comes back when a worker elsewhere

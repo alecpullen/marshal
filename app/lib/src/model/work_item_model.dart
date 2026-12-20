@@ -67,28 +67,77 @@ Stage stageOf(FactoryItem item) => switch (item.state) {
 bool waitsOnDeliveryChoice(FactoryItem item) =>
     item.decision?.kind == 'delivery_decision';
 
-/// The stage an interrupting state kept: the one the bridge recorded, or the
-/// one an item with a round was necessarily at.
-Stage _interruptedStage(FactoryItem item) => switch (item.stage) {
+/// The stage a step the bridge recorded on the item names, or null when it
+/// names none this build knows.
+///
+/// The bridge records the step the item was last at, and for an effect that is
+/// the effect's own kind (`web/bridge/factory_controller.go` sets the stage
+/// from the effect it dispatched): `set_ready` is the step that readied the
+/// pull request, `park` and `spawn` are a worker's rounds, `restack`,
+/// `resume` and `create_pr` are implementing. Reading only the four stage
+/// names left every other kind falling through to the stage an ending item
+/// falls back to, which drew finished work at the first stage.
+///
+/// A `park` or a `spawn` with a round behind it is a review's step: the
+/// reviewer parks when its checks have run, and the implementer's own park
+/// comes with no round yet. A recorded `review` needs no round behind it: the
+/// bridge named the stage itself.
+Stage? _stageOfStep(FactoryItem item, String step) => switch (step) {
   'plan' => Stage.plan,
+  'implement' || 'resume' || 'restack' || 'create_pr' => Stage.implement,
   'checks' => Stage.checks,
   'review' => Stage.review,
-  'ready' => Stage.ready,
-  'implement' => Stage.implement,
+  'spawn' || 'park' => item.rounds.isNotEmpty ? Stage.review : Stage.implement,
+  'ready' || 'set_ready' => Stage.ready,
+  _ => null,
+};
+
+/// The stage an interrupting state kept: the one the bridge recorded, or the
+/// one an item with a round was necessarily at.
+Stage _interruptedStage(FactoryItem item) {
+  final step = _stageOfStep(item, item.stage);
+  if (step != null) return step;
   // An interrupting state is past planning by definition: the item was
   // approved and a worker was running when it was interrupted.
-  _ => Stage.implement,
-};
+  return Stage.implement;
+}
+
+/// Whether [item] is over as a list of work goes without a question left to
+/// ask: a closed item and a discarded draft keep the stage they reached, and
+/// neither is the person's to answer, however stale the decision or the queue
+/// reason the journal still holds is.
+///
+/// A closed item whose delivery pull request merged is the case this exists
+/// for: the merge clears the question it raised, and a journal written before
+/// it did kept the decision, which put merged work back in Waiting for me.
+bool _isClosedOrDiscarded(FactoryItem item) =>
+    item.state == 'closed' || item.state == 'discarded';
 
 /// The stage an ending item is drawn at: the one the bridge recorded, or the
 /// first one when it recorded none.
-Stage _endStage(FactoryItem item) => switch (item.stage) {
-  'implement' => Stage.implement,
-  'checks' => Stage.checks,
-  'review' => Stage.review,
-  'ready' => Stage.ready,
-  _ => Stage.plan,
-};
+///
+/// Work that merged, or that the person declared complete, is at the end of
+/// the strip whatever step the bridge last recorded: the merge landed, and the
+/// step it merged from is not where the work is any more (factory reliability,
+/// finding 3).
+Stage _endStage(FactoryItem item) {
+  final receipt = completionReceiptOf(item);
+  if ((receipt?.merged ?? false) || item.completion?.status == 'complete') {
+    return Stage.ready;
+  }
+  final step = _stageOfStep(item, item.stage);
+  if (step != null) return step;
+  // An ending item with a step this build cannot read is past planning when
+  // its record shows it: a completion, a pull request or a round is work
+  // that was approved and run. Plan is kept for an item that has none, so a
+  // stopped draft is still shown where it stopped.
+  if (item.completion != null ||
+      item.pRs.isNotEmpty ||
+      item.rounds.isNotEmpty) {
+    return Stage.implement;
+  }
+  return Stage.plan;
+}
 
 /// The word shown beside the strip for an item that is ending, and null for an
 /// item that is working: stopping, stopped and closed are words, never a fifth
@@ -181,8 +230,10 @@ bool checksWaitIsLong(FactoryItem item) {
 
 /// What the thread's dot says (F6 decision 3): needs you while a decision is
 /// pending or the item is a draft or waiting on a person; ready when ready;
-/// failed when it stopped with an error; idle when it is queued, stopped or closed;
-/// running otherwise.
+/// failed when it stopped with an error; idle when it is queued, stopped,
+/// closed or discarded; running otherwise. A closed item and a discarded draft
+/// are idle whatever its journal still holds: a question a merge already
+/// answered is not one the person is asked any more.
 ///
 /// An item the bridge reports as [held] by a daemon update has nothing running:
 /// it is idle, never running, however its state reads. So is one the queue says
@@ -200,6 +251,9 @@ ThreadStatus statusOfItem(
 }) {
   final stopped = item.state == 'stopped';
   final paused = held || waitsOnScheduler(waiting);
+  // Closed work and a discarded draft ask the person nothing more, whatever
+  // question or queue reason the journal still holds: the merge answered it.
+  if (_isClosedOrDiscarded(item)) return ThreadStatus.idle;
   if (waitsForChecksItself(item)) {
     return paused ? ThreadStatus.idle : ThreadStatus.running;
   }
@@ -264,7 +318,8 @@ bool matches(
   FactoryItemStatus? status,
 }) => switch (filter) {
   ItemFilter.needsYou =>
-    !waitsForChecksItself(item) &&
+    !_isClosedOrDiscarded(item) &&
+        !waitsForChecksItself(item) &&
         (item.decision != null ||
             item.state == 'draft' ||
             item.state == 'needs_input' ||

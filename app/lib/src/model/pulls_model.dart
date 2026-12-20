@@ -18,10 +18,11 @@ enum PullGroup { ready, failing, beingFixed, inProgress, unavailable }
 /// because `ui/` reads `model/` and never imports `client/` (F1's boundary).
 enum PullCheckState { passed, failed, running, pending }
 
-/// One check as a screen draws it: the forge's name for it and its state.
+/// One check as a screen draws it: the forge's name for it, its state, its
+/// verified source and the tail of its failed log.
 @immutable
 class PullCheckView {
-  const PullCheckView(this.name, this.state, {this.logTail});
+  const PullCheckView(this.name, this.state, {this.logTail, this.url});
 
   final String name;
   final PullCheckState state;
@@ -29,6 +30,11 @@ class PullCheckView {
   /// The tail of a failed check's log, when the detail route filled it. Only
   /// the detail route does.
   final String? logTail;
+
+  /// The check's own source on the forge, when the record carries a verified
+  /// http or https address for it. It is where *Open check* goes and never a
+  /// guessed or unsupported destination.
+  final String? url;
 
   @override
   String toString() => 'PullCheckView($name, ${state.name})';
@@ -46,6 +52,7 @@ class PullView {
     required this.thread,
     required this.group,
     required this.checkSummary,
+    this.host = '',
     this.checks = const [],
     this.failureTail,
     this.sending = false,
@@ -55,6 +62,11 @@ class PullView {
   final PullRecord record;
   final ThreadRef? thread;
   final PullGroup group;
+
+  /// The host alias whose bridge holds the record. It is the transport alias,
+  /// display and joining only: a pull request's stable identity is its host's
+  /// daemon, its repo and its number.
+  final String host;
 
   /// The checks in one line, in the card's own words.
   final String checkSummary;
@@ -135,6 +147,7 @@ class PullView {
         thread: thread,
         group: group,
         checkSummary: checkSummary,
+        host: host,
         checks: checks,
         failureTail: failureTail,
         sending: sending ?? this.sending,
@@ -389,7 +402,21 @@ class PullsModel extends ChangeNotifier {
     check.name,
     checkStateOf(check.state),
     logTail: check.logTail,
+    url: verifiedCheckSource(check.url),
   );
+
+  /// The check's own source, when it is an absolute http or https URL with a
+  /// host: the only address an *Open check* control opens. Anything else is
+  /// no link rather than a guessed destination.
+  static String? verifiedCheckSource(String? raw) {
+    final text = raw?.trim() ?? '';
+    if (text.isEmpty) return null;
+    final uri = Uri.tryParse(text);
+    if (uri == null || !uri.isAbsolute) return null;
+    if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+    if (uri.host.trim().isEmpty) return null;
+    return uri.toString();
+  }
 
   static PullCheckState checkStateOf(CheckState state) => switch (state) {
     CheckState.checkPassed => PullCheckState.passed,
@@ -445,6 +472,7 @@ class PullsModel extends ChangeNotifier {
             thread: _pulls.threadOf(host, record),
             group: groupOf(record),
             checkSummary: summaryOf(record),
+            host: host,
             checks: [for (final check in record.checks) checkOf(check)],
             failureTail: tailOf(record),
             sending: overlay?.sending ?? false,

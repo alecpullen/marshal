@@ -1635,7 +1635,7 @@ func TestFactoryQueueReportsNeedsAndNotAlongside(t *testing.T) {
 	// that wants a lane waits for it too, so each entry proves which reason
 	// comes first.
 	clock := &scheduleClock{at: time.Date(2026, 12, 4, 19, 0, 0, 0, time.UTC)}
-	runner := scheduleFixture(t, c, f.store, "runner", clock.at, scheduleLiveImplementer)
+	runner := scheduleFixture(t, c, f.store, "runner", clock.at, scheduleUncertain)
 	// A need that has not reached ready keeps its dependent queued, and the
 	// need's own id is what the entry names.
 	need := queueDraft(t, f.store, "need", clock.advance(time.Minute))

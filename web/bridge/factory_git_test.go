@@ -530,47 +530,43 @@ func TestRestackHaveFallsBackToDirectSHAFetch(t *testing.T) {
 	}
 }
 
-// TestRestackHaveFallsBackToLocalMirror proves a base origin refuses by SHA
-// is still fetched from the local bridge mirror, whose temp ref makes a plain
-// upload-pack transfer it.
+// TestRestackHaveFallsBackToLocalMirror proves a base origin no longer
+// advertises and refuses by SHA is still fetched from the local bridge
+// mirror, whose temp ref makes a plain upload-pack transfer it.
 func TestRestackHaveFallsBackToLocalMirror(t *testing.T) {
 	ctx := context.Background()
 	g, fleet, item, work, oldBase, bare := newRestackHaveFixture(t)
-	// oldBase lives on a branch origin advertises; the mirror caches it before
-	// the branch is deleted, so only the mirror still holds it. The branch is
-	// made directly on the bare repository so the checkout never sees oldBase.
+	// The mirror caches oldBase while a branch on origin names it, and then
+	// every advertised ref on origin that reached oldBase is removed, so no
+	// ref origin advertises resolves to oldBase and a want-by-SHA is refused.
+	// The mirror still holds the commit, so only the mirror fallback can
+	// bring oldBase into the checkout.
 	gitText(t, bare, "update-ref", "refs/heads/need", oldBase)
 	if _, err := fleet.git.EnsureMirrorCapped(ctx, fleet.stateDir, bare, Credential{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	gitText(t, bare, "update-ref", "-d", "refs/heads/need")
+	gitText(t, bare, "update-ref", "-d", "refs/keep/old")
 	gitText(t, bare, "config", "uploadpack.allowAnySHA1InWant", "false")
 	gitText(t, bare, "config", "uploadpack.allowReachableSHA1InWant", "false")
+	advertised := gitText(t, bare, "for-each-ref", "--format=%(objectname)")
+	if strings.Contains(advertised, oldBase) {
+		t.Fatalf("origin still advertises oldBase: %q", advertised)
+	}
 	if _, err := exec.Command("git", "-C", work, "cat-file", "-e", oldBase+"^{commit}").CombinedOutput(); err == nil {
 		t.Fatal("the fixture's checkout already holds oldBase")
 	}
+	// A current git client speaking protocol v2 still asks for an object no
+	// advertised ref names; pin this checkout to v0 so origin refuses oldBase
+	// by SHA the way the reported server does.
+	gitText(t, work, "config", "protocol.version", "0")
+	// Origin refuses oldBase by SHA, so the direct-SHA fallback cannot pass
+	// and only the mirror fallback remains.
+	if out, err := exec.Command("git", "-C", work, "fetch", "origin", oldBase).CombinedOutput(); err == nil {
+		t.Fatalf("origin still serves oldBase by SHA: %s", out)
+	}
 	item.Stack = &FactoryStack{BaseBranch: "need"}
 
-	if err := g.restackHave(ctx, work, item, Credential{}, oldBase); err != nil {
-		t.Fatalf("restackHave with the local mirror fallback: %v", err)
-	}
-	if _, err := exec.Command("git", "-C", work, "cat-file", "-e", oldBase+"^{commit}").CombinedOutput(); err != nil {
-		t.Fatalf("the mirror fetch did not bring oldBase into the checkout: %v", err)
-	}
-	// The temp ref is cleaned up, so the mirror is left as it was.
-	refs := gitText(t, fleet.mirrorDirForSource(item.RepoID), "for-each-ref", "--format=%(refname)", "refs/marshal-fetch/")
-	if refs != "" {
-		t.Fatalf("the mirror fallback left temp refs: %q", refs)
-	}
-}
-
-// TestRestackHaveRejectsInvalidSHA proves a value that is not a full commit
-// name is never passed to a fetch and fails cleanly.
-func TestRestackHaveRejectsInvalidSHA(t *testing.T) {
-	ctx := context.Background()
-	g, fleet, item, work, _, _ := newRestackHaveFixture(t)
-	item.Approvals = nil
-	invalid := "not-a-commit"
 	var calls [][]string
 	runner := fleet.git
 	prev := runner.exec
@@ -583,13 +579,76 @@ func TestRestackHaveRejectsInvalidSHA(t *testing.T) {
 	}
 	t.Cleanup(func() { runner.exec = prev })
 
+	if err := g.restackHave(ctx, work, item, Credential{}, oldBase); err != nil {
+		t.Fatalf("restackHave with the local mirror fallback: %v", err)
+	}
+	if _, err := exec.Command("git", "-C", work, "cat-file", "-e", oldBase+"^{commit}").CombinedOutput(); err != nil {
+		t.Fatalf("the mirror fetch did not bring oldBase into the checkout: %v", err)
+	}
+	// The fetch that brought oldBase in came from the mirror through the
+	// short-lived ref, not from origin.
+	mirror := fleet.mirrorDirForSource(item.RepoID)
+	fetchedFromMirror := false
+	for _, args := range calls {
+		line := strings.Join(args, " ")
+		if strings.Contains(line, " fetch ") && strings.Contains(line, mirror) &&
+			strings.Contains(line, "refs/marshal-fetch/") {
+			fetchedFromMirror = true
+		}
+	}
+	if !fetchedFromMirror {
+		t.Fatalf("restackHave did not fetch oldBase from the local mirror: %q", calls)
+	}
+	// The temp ref is cleaned up, so the mirror is left as it was.
+	refs := gitText(t, mirror, "for-each-ref", "--format=%(refname)", "refs/marshal-fetch/")
+	if refs != "" {
+		t.Fatalf("the mirror fallback left temp refs: %q", refs)
+	}
+}
+
+// TestRestackHaveRejectsInvalidSHA proves a value that is not a full commit
+// name is never passed to a fetch and fails cleanly.
+func TestRestackHaveRejectsInvalidSHA(t *testing.T) {
+	ctx := context.Background()
+	g, fleet, item, work, _, bare := newRestackHaveFixture(t)
+	item.Approvals = nil
+	// A mirror the fallback could read makes its guard observable: no git
+	// command runs in the mirror with a value that is not a full commit name.
+	if _, err := fleet.git.EnsureMirrorCapped(ctx, fleet.stateDir, bare, Credential{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	mirror := fleet.mirrorDirForSource(item.RepoID)
+	invalid := "not-a-commit"
+	type call struct {
+		dir  string
+		args []string
+	}
+	var calls []call
+	runner := fleet.git
+	prev := runner.exec
+	runner.exec = func(dir string, env []string, args ...string) ([]byte, error) {
+		calls = append(calls, call{dir: dir, args: append([]string(nil), args...)})
+		cmd := exec.Command(runner.bin, args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		return cmd.CombinedOutput()
+	}
+	t.Cleanup(func() { runner.exec = prev })
+
 	if err := g.restackHave(ctx, work, item, Credential{}, invalid); err == nil {
 		t.Fatal("restackHave accepted a value that is not a commit")
 	}
-	for _, args := range calls {
-		for _, a := range args {
-			if a == "fetch" && strings.Contains(strings.Join(args, " "), invalid) {
-				t.Fatalf("a fetch ran with the invalid revision: %q", args)
+	for _, c := range calls {
+		if c.dir == mirror {
+			for _, a := range c.args {
+				if strings.Contains(a, invalid) {
+					t.Fatalf("the mirror ran git with the invalid revision: %q", c.args)
+				}
+			}
+		}
+		for _, a := range c.args {
+			if a == "fetch" && strings.Contains(strings.Join(c.args, " "), invalid) {
+				t.Fatalf("a fetch ran with the invalid revision: %q", c.args)
 			}
 		}
 	}

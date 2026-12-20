@@ -1442,27 +1442,44 @@ func (g *factoryGit) restackHave(ctx context.Context, dir string, item FactoryIt
 	// The branch a need's head used to live on may have moved or vanished:
 	// a force-pushed parent or a merged one whose branch was deleted leaves
 	// oldBase on no head at all. Each fallback is tried from there.
+	var cause error
 	if branch != "" {
-		if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "origin", "refs/heads/"+branch); err == nil {
-			if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
-				return nil
-			}
+		if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "origin", "refs/heads/"+branch); err != nil {
+			cause = err
+		} else if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
+			return nil
 		}
 	}
 	// A full commit name is the only thing handed to git as a revision, so
 	// nothing a forge reports can be read as an option or a ref expression.
 	if factoryCommitPattern.MatchString(sha) {
-		if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "origin", sha); err == nil {
-			if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
-				return nil
-			}
+		if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "origin", sha); err != nil {
+			cause = err
+		} else if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
+			return nil
 		}
 	}
-	if err := g.restackFetchFromMirror(ctx, dir, item, sha); err == nil {
+	if err := g.restackFetchFromMirror(ctx, dir, item, sha); err != nil {
+		if cause == nil {
+			cause = err
+		}
+	} else {
 		return nil
 	}
+	// A cancelled fetch is why nothing arrived: answer the cancellation
+	// rather than reporting the base missing from a branch git never got to
+	// ask about, so a timeout stays diagnosable.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if branch == "" {
+		if cause != nil {
+			return fmt.Errorf("factory: base %s is not in the checkout: %v", factorySeedShortSHA(sha), cause)
+		}
 		return fmt.Errorf("factory: base %s is not in the checkout", factorySeedShortSHA(sha))
+	}
+	if cause != nil {
+		return fmt.Errorf("factory: base %s is not on %s: %v", factorySeedShortSHA(sha), branch, cause)
 	}
 	return fmt.Errorf("factory: base %s is not on %s", factorySeedShortSHA(sha), branch)
 }
@@ -1473,6 +1490,12 @@ func (g *factoryGit) restackHave(ctx context.Context, dir string, item FactoryIt
 // it, so the ref makes the transfer work without requiring
 // uploadpack.allowAnySHA1InWant on the mirror.
 func (g *factoryGit) restackFetchFromMirror(ctx context.Context, dir string, item FactoryItem, sha string) error {
+	// A full commit name is the only revision this path hands to git too: a
+	// branch or ref expression could resolve to a different commit in the
+	// checkout and report success for one that was never transferred.
+	if !factoryCommitPattern.MatchString(sha) {
+		return fmt.Errorf("factory: %s is not a full commit name", factorySeedShortSHA(sha))
+	}
 	if !factorySafeID.MatchString(item.ID) {
 		return fmt.Errorf("factory: unsafe item ID for a mirror fetch")
 	}
@@ -1487,14 +1510,18 @@ func (g *factoryGit) restackFetchFromMirror(ctx context.Context, dir string, ite
 		return fmt.Errorf("factory: the mirror does not hold %s", factorySeedShortSHA(sha))
 	}
 	ref := "refs/marshal-fetch/" + item.ID + "-" + factorySeedShortSHA(sha)
-	if _, err := g.git(ctx, mirror, "update-ref", ref, sha); err != nil {
-		return err
-	}
+	// The cleanup is armed before the ref is written and runs on a detached
+	// context: a cancelled update-ref may still have written the ref before
+	// the command was killed, and deleting unconditionally drops it either
+	// way rather than leaving a temp ref behind in the shared mirror.
 	cleanCtx, cancel := factoryGitAbortCtx(ctx)
 	defer cancel()
 	defer func() {
 		_, _ = g.git(cleanCtx, mirror, "update-ref", "-d", ref)
 	}()
+	if _, err := g.git(ctx, mirror, "update-ref", ref, sha); err != nil {
+		return err
+	}
 	if _, err := g.git(ctx, dir, "fetch", "--no-tags", mirror, ref); err != nil {
 		return err
 	}

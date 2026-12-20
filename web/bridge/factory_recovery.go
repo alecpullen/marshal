@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -91,7 +92,11 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 	if c.store == nil || c.effects == nil {
 		return ErrFactoryUnavailable
 	}
+	var errs []error
 	for _, item := range c.store.List() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// An OCR run still marked running at recovery has no process left to
 		// finish it. It becomes unavailable once and is never repeated, so the
 		// journal cannot present an interrupted run as clean (factory OCR D4).
@@ -103,7 +108,9 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 				return nil
 			})
 			if err != nil && !errors.Is(err, ErrFactoryConflict) {
-				return err
+				slog.Default().Warn("webbridge: factory recovery", "item", item.ID, "err", err)
+				errs = append(errs, err)
+				continue
 			}
 			if err == nil {
 				item = saved
@@ -121,11 +128,19 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 			}
 		}
 		if _, err := c.reconcile(ctx, item, false, ""); err != nil {
-			return err
+			if errors.Is(err, ErrFactoryConflict) {
+				// Another writer won: the journal's state is the one that reads.
+				continue
+			}
+			slog.Default().Warn("webbridge: factory recovery", "item", item.ID, "err", err)
+			errs = append(errs, err)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.admitAfterRecovery()
-	return nil
+	return errors.Join(errs...)
 }
 
 // factorySeedDidNotRun reports a clean checkout still at the approved base,
@@ -1016,21 +1031,29 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 		// did before a turn could be named. The failed attempt is journalled so
 		// a later pass does not collect the same turn again; a step that is
 		// already uncertain is left exactly as it stands.
-		_, _ = c.internalUpdate(latest, "collected_uncertain", func(dst *FactoryItem) error {
+		_, uerr := c.internalUpdate(latest, "collected_uncertain", func(dst *FactoryItem) error {
 			last := &dst.Effects[len(dst.Effects)-1]
 			if last.ID != e.ID || last.Status != "dispatched" {
 				return ErrFactoryConflict
 			}
 			last.Status = "uncertain"
+			if d := last.Delegated; d != nil && d.State != factoryDelegatedUncertain {
+				next := *d
+				next.State = factoryDelegatedUncertain
+				last.Delegated = &next
+			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "turn_collecting_failed", EffectID: e.ID, Message: err.Error()})
 			factoryDecision(dst, "recovery", err.Error(), c.now())
 			return nil
 		})
+		if uerr == nil {
+			c.Wake()
+		}
 		return
 	}
 	if out.Delegated != nil {
 		delegated := *out.Delegated
-		_, _ = c.internalUpdate(latest, "collected_delegated", func(dst *FactoryItem) error {
+		_, uerr := c.internalUpdate(latest, "collected_delegated", func(dst *FactoryItem) error {
 			last := &dst.Effects[len(dst.Effects)-1]
 			if last.ID != e.ID || (last.Status != "dispatched" && last.Status != "uncertain") {
 				return ErrFactoryConflict
@@ -1049,6 +1072,9 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "delegated_waiting", EffectID: e.ID, Message: fmt.Sprintf("waiting on %d child(ren) the collected turn launched", len(delegated.ChildIDs))})
 			return nil
 		})
+		if uerr == nil {
+			c.Wake()
+		}
 		return
 	}
 	if out.EffectID == "" {
@@ -1058,6 +1084,27 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 	copy.Effects[len(copy.Effects)-1].Status = "dispatched"
 	next, cerr := CompleteFactoryEffect(copy, e.ID, out, c.now())
 	if cerr != nil {
+		// The outcome was rejected, so what the step did is not proved: the
+		// effect becomes uncertain with the recovery decision every unreadable
+		// step raises, rather than staying dispatched with no collector.
+		_, uerr := c.internalUpdate(latest, "collected_uncertain", func(dst *FactoryItem) error {
+			last := &dst.Effects[len(dst.Effects)-1]
+			if last.ID != e.ID || (last.Status != "dispatched" && last.Status != "uncertain") {
+				return ErrFactoryConflict
+			}
+			last.Status = "uncertain"
+			if d := last.Delegated; d != nil && d.State != factoryDelegatedUncertain {
+				next := *d
+				next.State = factoryDelegatedUncertain
+				last.Delegated = &next
+			}
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "turn_collecting_failed", EffectID: e.ID, Message: cerr.Error()})
+			factoryDecision(dst, "recovery", cerr.Error(), c.now())
+			return nil
+		})
+		if uerr == nil {
+			c.Wake()
+		}
 		return
 	}
 	if latest.State == "recovering" && next.State == "recovering" {
@@ -1076,11 +1123,14 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 		next.History = append(next.History, FactoryEvent{At: c.now(), Kind: "collected", EffectID: e.ID,
 			Message: "the turn the journal named was collected after the step was left uncertain; its outcome completes the " + e.Kind + " step"})
 	}
-	_, _ = c.internalUpdate(latest, "collected", func(dst *FactoryItem) error {
+	_, uerr := c.internalUpdate(latest, "collected", func(dst *FactoryItem) error {
 		*dst = next
 		dst.Version = latest.Version
 		return nil
 	})
+	if uerr == nil {
+		c.Wake()
+	}
 }
 
 func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, attest bool, reason string) (FactoryItem, error) {

@@ -98,6 +98,7 @@ import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/library_model.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/marshal_activity.dart';
+import 'package:marshal_app/src/model/marshal_blocker.dart';
 import 'package:marshal_app/src/model/marshal_supervisor.dart';
 import 'package:marshal_app/src/model/marshal_work.dart';
 import 'package:marshal_app/src/model/models_model.dart';
@@ -173,10 +174,12 @@ import 'package:marshal_app/src/ui/settings/agent_registry_sheet.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/inbox/inbox.dart';
 import 'package:marshal_app/src/ui/marshal/activity_panel.dart';
+import 'package:marshal_app/src/ui/marshal/blocker_detail.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
 import 'package:marshal_app/src/ui/marshal/supervisor_overview.dart';
 import 'package:marshal_app/src/ui/marshal/supervisor_panel.dart';
 import 'package:marshal_app/src/ui/marshal/work_panel.dart';
+import 'package:marshal_app/src/ui/marshal/worker_detail.dart';
 import 'package:marshal_app/src/ui/inspector/changes_tab.dart';
 import 'package:marshal_app/src/ui/inspector/files_tab.dart';
 import 'package:marshal_app/src/ui/inspector/inspect_tab.dart';
@@ -2911,6 +2914,16 @@ final screens = <ScreenCase>[
   ScreenCase(
     name: 'marshal · supervisor activity',
     ready: () => _supervisorScreen(SupervisorView.activity),
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · blocker detail',
+    ready: _blockerDetail,
+    states: _supervisorStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · worker detail',
+    ready: _workerDetail,
     states: _supervisorStates(),
   ),
   ScreenCase(
@@ -6250,6 +6263,115 @@ Widget _supervisorScreen(
 Map<StateKind, Widget Function()> _supervisorStates() => {
   for (final kind in requiredStates) kind: () => _marshalPlace(state: kind),
 };
+
+/// One blocked work item's detail fixture: the failing check with a verified
+/// source, its failure tail, age and two dependents, and the reviewable retry
+/// the daemon offers.
+Widget _blockerDetail() => BlockerDetail(
+  blocker: MarshalBlocker(
+    itemId: '05',
+    instance: 'd-a',
+    host: 'alpha',
+    projectId: 'p-a',
+    projectRoot: '/home/u/alpha',
+    title: 'Ship the panel',
+    state: MarshalBlockerState.failingCheck,
+    head: MarshalBlockerHead.current,
+    repo: 'acme/widgets',
+    number: 559,
+    recordedHeadSha: 'head-1',
+    observedHeadSha: 'head-1',
+    failingCheck: MarshalBlockerCheck(
+      name: 'unit',
+      state: PullCheckState.failed,
+      logTail: '--- FAIL: TestUnit (0.12s)',
+      source: Uri.parse('https://forge.example/acme/widgets/runs/2'),
+    ),
+    failureTail: '--- FAIL: TestUnit (0.12s)',
+    at: shellNow.subtract(const Duration(minutes: 10)),
+    ageWords: '10m',
+    dependents: const [
+      MarshalBlockerDependent(
+        id: '06',
+        instance: 'd-a',
+        projectId: 'p-a',
+        title: 'Run the acceptance',
+        reason: 'Needs this item to finish',
+        readiness: MarshalReadiness.queued,
+        waiting: 'need',
+      ),
+      MarshalBlockerDependent(
+        id: '07',
+        instance: 'd-a',
+        projectId: 'p-a',
+        title: 'Update the docs',
+        reason: 'Needs this item to finish',
+        readiness: MarshalReadiness.queued,
+        waiting: 'need',
+      ),
+    ],
+    retry: const MarshalBlockerRetry(
+      host: 'alpha',
+      projectId: 'p-a',
+      projectRoot: '/home/u/alpha',
+      itemId: '05',
+      itemTitle: 'Ship the panel',
+      decisionId: 'decision-1',
+      decisionKind: 'exhausted',
+      decisionReason: 'The repair rounds are used up',
+      effectId: 'effect-1',
+      effectWords: 'Starts implementation round 2',
+      expectedVersion: 3,
+      rounds: 1,
+      merges: 0,
+      reason: 'Retry from the Studio',
+    ),
+    pullHost: 'alpha',
+  ),
+  onOpenCheck: (_) {},
+  onDiscuss: () {},
+  onOpenDependent: (_) {},
+  onRetry: (_) async => const MarshalBlockerResult(
+    outcome: MarshalBlockerOutcome.retried,
+    words: 'Retry sent to the factory.',
+  ),
+  onReconcile: (_) async => const MarshalBlockerResult(
+    outcome: MarshalBlockerOutcome.reconciled,
+    words: 'The factory read the item again.',
+  ),
+);
+
+/// One read-only worker beside Marshal: a parked worker's stored transcript,
+/// with its route, owner, availability, recorded report and the host's actions.
+Widget _workerDetail() => SingleChildScrollView(
+  child: SizedBox(
+    height: 900,
+    child: WorkerDetail(
+      worker: const MarshalWorkerRef(
+        host: 'alpha',
+        agentId: 'ag-impl',
+        sessionId: 'sess-impl',
+        role: 'implementer',
+        itemId: '05',
+        itemTitle: 'Ship the panel',
+        projectRoot: '/home/u/alpha',
+        availability: MarshalWorkerAvailability.parked,
+        route: 'ollama-cloud/deepseek-v4.1-flash',
+        recordedReport:
+            'The worker changed the fixture and left the panel ready for '
+            'review.',
+      ),
+      now: shellNow,
+      parkedStoreFor: (_) => ParkedTranscriptStore.preset(
+        status: ParkedTranscriptStatus.ready,
+        snapshot: _threadSnapshot(),
+        readAt: shellNow.subtract(const Duration(minutes: 4)),
+      ),
+      onOpenConversation: (_) {},
+      onDiscuss: (_) {},
+    ),
+  ),
+);
 
 /// One work item as the enforcement tests pump it: a decision pending, one
 /// worker, a round with a passing check and a review finding, and its history.

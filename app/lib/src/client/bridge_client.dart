@@ -9,6 +9,14 @@ import 'transport.dart';
 /// preview listener in (contract.PreviewOriginHeader).
 const previewOriginHeader = 'X-Marshal-Preview-Origin';
 
+/// A client that reaches a daemon published at [url], the address its proxy
+/// publishes (native apps D1), over HTTPS.
+///
+/// It is built here so that no file above `client/` names a transport: the
+/// phone's push reads the addresses the person added, which are kept in the
+/// Studio's preferences (test/boundary_test.dart).
+BridgeClient urlBridgeClient(Uri url) => BridgeClient(httpsTransport(url));
+
 /// The bridge's typed routes: one method per route F2 needs, each returning a
 /// generated type and failing with a [BridgeFailure] when the bridge refuses.
 ///

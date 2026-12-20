@@ -228,6 +228,65 @@ func TestActionsForARunningItem(t *testing.T) {
 	}
 }
 
+// TestActionsForAClosedMergedItemOfferOnlyReopen proves a closed item whose
+// reviewed pull request merged offers no merge of its own: the outcome landed,
+// and the list that still named it put a merge control on the card of work that
+// already has its result (factory reliability, finding 3).
+//
+// The journal's bytes are the evidence: the batch stays confirmed with its
+// outcome, and only the offered list stops naming the merge.
+func TestActionsForAClosedMergedItemOfferOnlyReopen(t *testing.T) {
+	store := actionStore(t)
+	mergedItem := func(t *testing.T, request, state string) FactoryItem {
+		t.Helper()
+		now := time.Now().UTC()
+		return statusItem(t, store, request, func(dst *FactoryItem) error {
+			dst.State = state
+			dst.Decision = nil
+			pr := FactoryPR{
+				Number: 617, NodeID: "node-617", HeadRef: dst.Branch, BaseRef: "main",
+				HeadSHA: "head-617", BaseSHA: "base-1", State: "merged",
+			}
+			dst.PRs = []FactoryPR{pr}
+			dst.Completion = &FactoryCompletion{
+				Status: "complete",
+				Links: []FactoryPRLink{{
+					RepoID: dst.RepoID, PR: pr, Origin: "factory", ObservedAt: now, Fresh: true,
+				}},
+				Batch: &FactoryMergeBatch{
+					ID: "batch-" + request, RequestID: "merge-" + request, State: "complete",
+					CompleteAfter: true,
+					Steps: []FactoryMergeStep{{
+						RepoID: dst.RepoID, Number: 617, NodeID: "node-617",
+						HeadSHA: "head-617", BaseRef: "main", Strategy: "squash",
+						State: "confirmed", Result: "merged",
+					}},
+				},
+			}
+			return nil
+		})
+	}
+	for _, state := range []string{"closed", "ready"} {
+		item := mergedItem(t, "merged-"+state, state)
+		got := actionsOf(t, store, item.ID)
+		if !factoryActionOffered(got, "reopen") {
+			t.Fatalf("a %s item whose merge landed offers %v, without reopen", state, got)
+		}
+		for _, kind := range []string{"merge_pr", "merge_and_complete"} {
+			if factoryActionOffered(got, kind) {
+				t.Fatalf("a %s item whose merge landed offers %s: %v", state, kind, got)
+			}
+		}
+		saved := currentItem(t, store, item.ID)
+		if saved.Completion == nil || saved.Completion.Batch == nil || len(saved.Completion.Batch.Steps) != 1 {
+			t.Fatalf("the %s item's batch was rewritten: %+v", state, saved.Completion)
+		}
+		if step := saved.Completion.Batch.Steps[0]; step.State != "confirmed" || step.Result != "merged" {
+			t.Fatalf("the %s item's confirmed merge was rewritten: %+v", state, step)
+		}
+	}
+}
+
 // TestActionsProbeDoesNotTouchTheStore proves deriving the list writes nothing:
 // a status read is a read, and the journal's bytes after it are the bytes
 // before it.

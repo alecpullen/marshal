@@ -432,4 +432,81 @@ void main() {
       reason: 'nothing is posted for a merge this build cannot make',
     );
   });
+
+  test('a view carries its host and a check its verified source', () async {
+    final (_, _, model) = await modelFor([
+      record(
+        checks: const [
+          PullCheck(name: 'build', state: CheckState.checkPassed),
+          PullCheck(
+            name: 'unit',
+            state: CheckState.checkFailed,
+            url: 'https://forge.example/acme/widgets/runs/2',
+          ),
+          PullCheck(
+            name: 'lint',
+            state: CheckState.checkFailed,
+            url: 'javascript:alert(1)',
+          ),
+        ],
+      ),
+    ]);
+
+    final view = model.views.single;
+    expect(view.host, 'local', reason: 'the host whose index holds it');
+    expect(view.checks[0].url, isNull);
+    expect(
+      view.checks[1].url,
+      'https://forge.example/acme/widgets/runs/2',
+      reason: 'the check source Open check opens is a verified http(s) URL',
+    );
+    expect(
+      view.checks[2].url,
+      isNull,
+      reason: 'an unsupported scheme is no link rather than a guessed one',
+    );
+    expect(PullsModel.verifiedCheckSource(' /jobs/2 '), isNull);
+    expect(PullsModel.verifiedCheckSource('https://'), isNull);
+    expect(
+      PullsModel.verifiedCheckSource('http://forge.example/check/2'),
+      'http://forge.example/check/2',
+    );
+  });
+
+  test('a fix stays a fix dispatch, never a CI rerun', () async {
+    // No rerun route exists on this base: the one click a failing check
+    // offers is a fix dispatch with its own mode, and its check is named by
+    // the record as before.
+    final (fixture, _, model) = await modelFor([
+      record(
+        checks: const [
+          PullCheck(
+            name: 'unit',
+            state: CheckState.checkFailed,
+            url: 'https://forge.example/acme/widgets/runs/2',
+          ),
+        ],
+      ),
+    ]);
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/pulls/${Uri.encodeComponent('acme/widgets#1')}/fix',
+      const FakeReply(202, body: '{}'),
+    );
+
+    await model.fix(model.groups[PullGroup.failing]!.single);
+
+    final posts = fixture
+        .requests('local')
+        .where((r) => r.method == 'POST')
+        .toList();
+    expect(posts, hasLength(1));
+    expect(posts.single.uri, endsWith('/fix'));
+    expect(
+      fixture.requests('local').where((r) => r.uri.contains('rerun')),
+      isEmpty,
+      reason: 'a fix dispatch is never relabelled or posted as a rerun',
+    );
+    expect(jsonDecode(posts.single.body), {'check': 'unit', 'mode': 'fix'});
+  });
 }

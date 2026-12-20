@@ -184,6 +184,16 @@ void main() {
     });
   }
 
+  testWidgets('a read-only modal draws no input control', (tester) async {
+    await openModal(tester);
+
+    expect(find.byType(Sheet), findsOneWidget);
+    expect(find.text('Transcript line 0'), findsOneWidget);
+    expect(find.byType(EditableText), findsNothing);
+    expect(find.text('Composer stub'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('the shared plan draws its compact window above the transcript', (
     tester,
   ) async {

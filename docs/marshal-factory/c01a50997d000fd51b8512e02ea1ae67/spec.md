@@ -21,7 +21,8 @@ An item holds its `notAlongside` lane only while it is actively mutating or
 executing a worker turn:
 - **Holds lane:** `preparing`, `implementing`, `repairing`, `reviewing`, or any
   item with an effect in `prepared` / `dispatched` / `uncertain` status for
-  `spawn`, `seed`, `implement`, `restack`, `publish`, `review`, `describe`.
+  `spawn`, `resume`, `seed`, `implement`, `restack`, `publish`, `review`,
+  `describe`.
 - **Does NOT hold lane (released):** `queued`, `checking`, `ready`,
   `needs_input`, `stopped`, `closed` (when no mutating effect is in flight).
 
@@ -36,8 +37,11 @@ current active holder to finish its turn (or enter `checking`/`ready`).
 ### D3 — Explain released vs. held lanes in queue diagnostics
 
 Update queue status/blocking reasons so an item waiting on `notAlongside` names
-the active holder and its state (e.g. `waiting for <id> (repairing)`), never
-reporting a `checking` or `ready` item as holding the lane.
+the active holder — the queue entry's `waiting` is `not_alongside` and `on`
+names the holder's id — and its state is read from the holder's own item
+record (a list or get of the items, or a queue read that carries items with
+their own state). A `checking` or `ready` item is never named as holding the
+lane.
 
 ## Constraints
 

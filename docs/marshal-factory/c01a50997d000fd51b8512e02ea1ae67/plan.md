@@ -2,7 +2,7 @@
 
 **Factory key** `factory-queue-parallelism-2-not-alongside-wait`
 **Needs** None.
-**Spec** [02-not-alongside-wait-release-spec.md](02-not-alongside-wait-release-spec.md).
+**Spec** [spec.md](spec.md).
 **Authored against** `origin/main` at `29ded43f3`.
 **Executed as** one commit per task, `factory-qp-2: task N — <title>`.
 

@@ -622,10 +622,11 @@ var factoryNotAlongsideStates = map[string]bool{
 
 // factoryNotAlongsideEffectKinds are the effect kinds that mutate or execute a
 // worker turn: in flight, they keep the not-alongside lane held even from a
-// wait-only state (spec D1).
+// wait-only state (spec D1). resume starts or continues a worker turn, so it is
+// here with the lane and turn effects that start one.
 var factoryNotAlongsideEffectKinds = map[string]bool{
-	"spawn": true, "seed": true, "implement": true, "restack": true,
-	"publish": true, "review": true, "describe": true,
+	"spawn": true, "resume": true, "seed": true, "implement": true,
+	"restack": true, "publish": true, "review": true, "describe": true,
 }
 
 // factoryNotAlongsideEffectStatuses are the statuses that mean an effect is

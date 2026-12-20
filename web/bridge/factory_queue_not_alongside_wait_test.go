@@ -149,7 +149,7 @@ func TestNotAlongsideHeldWhileImplementingOrRepairing(t *testing.T) {
 // prepared, dispatched or uncertain status holds the not-alongside lane even in a
 // wait-only state.
 func TestNotAlongsideHeldWhileMutatingEffectInFlight(t *testing.T) {
-	for _, kind := range []string{"spawn", "seed", "implement", "restack", "publish", "review", "describe"} {
+	for _, kind := range []string{"spawn", "resume", "seed", "implement", "restack", "publish", "review", "describe"} {
 		for _, status := range []string{"prepared", "dispatched", "uncertain"} {
 			t.Run(kind+"/"+status, func(t *testing.T) {
 				r, peer := notAlongsideWaitRig(t)

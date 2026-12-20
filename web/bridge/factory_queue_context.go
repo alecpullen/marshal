@@ -57,6 +57,10 @@ type factoryQueueContext struct {
 
 	claimTaken bool
 	claimants  []factoryLaneClaimant
+
+	blockedTaken bool
+	blockedCount map[string]int
+	blockedIDs   map[string][]string
 }
 
 // newQueueContext builds the context for a read of the journal as it stands now.
@@ -101,6 +105,79 @@ func (q *factoryQueueContext) item(id string) (FactoryItem, bool) {
 	}
 	i, ok := q.byID[id]
 	return i, ok
+}
+
+// factoryBlockedQueuedIDCap bounds the ids a status names beside the count:
+// the count is always the whole number, and a client that wants the whole list of
+// a very wide subtree reads the queue itself.
+const factoryBlockedQueuedIDCap = 200
+
+// blockedQueued answers how many distinct queued items transitively need id and
+// the ids themselves, sorted and bounded (blast radius design D1). The count is
+// derived once per read from the journal snapshot, and it walks only queued
+// dependents: a closed or non-queued item is never counted and never carries
+// the walk past itself.
+func (q *factoryQueueContext) blockedQueued(id string) (int, []string) {
+	if q == nil {
+		return 0, nil
+	}
+	if !q.blockedTaken {
+		q.blockedTaken = true
+		q.blockedCount, q.blockedIDs = factoryBlockedQueuedCounts(q.items)
+	}
+	return q.blockedCount[id], q.blockedIDs[id]
+}
+
+// factoryBlockedQueuedCounts derives each item's queued dependents from the
+// needs graph: the items whose transitive needs include it, counted and named
+// over queued items alone. The walk is cycle-safe and never counts closed or
+// stopped items.
+func factoryBlockedQueuedCounts(items []FactoryItem) (map[string]int, map[string][]string) {
+	byID := make(map[string]FactoryItem, len(items))
+	dependents := make(map[string][]string, len(items))
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	for _, item := range items {
+		for _, need := range item.Needs {
+			dependents[need] = append(dependents[need], item.ID)
+		}
+	}
+	counts := make(map[string]int, len(items))
+	ids := make(map[string][]string, len(items))
+	for _, root := range items {
+		seen := map[string]bool{root.ID: true}
+		queue := []string{root.ID}
+		var blocked []string
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for _, depID := range dependents[cur] {
+				if seen[depID] {
+					continue
+				}
+				seen[depID] = true
+				dep, ok := byID[depID]
+				if !ok || dep.State != "queued" {
+					// A closed, stopped or otherwise non-queued dependent is
+					// never counted and never carries the walk past itself.
+					continue
+				}
+				blocked = append(blocked, depID)
+				queue = append(queue, depID)
+			}
+		}
+		if len(blocked) == 0 {
+			continue
+		}
+		sort.Strings(blocked)
+		counts[root.ID] = len(blocked)
+		if len(blocked) > factoryBlockedQueuedIDCap {
+			blocked = blocked[:factoryBlockedQueuedIDCap]
+		}
+		ids[root.ID] = blocked
+	}
+	return counts, ids
 }
 
 // itemsFunc is the journal view the admitted actions are probed against: the

@@ -126,6 +126,14 @@ type FactoryItemStatus struct {
 	// (multi-host factory design H7, decision 1): the item keeps its
 	// placement and waits, and no effect is sent to it.
 	HostReach *FactoryHostReach `json:"hostReach,omitempty"`
+	// BlockedQueuedCount is how many distinct queued items transitively
+	// need this item: one stop here is freezing an entire subtree (blast
+	// radius design D1). Closed and stopped items are never counted.
+	BlockedQueuedCount int `json:"blockedQueuedCount,omitempty"`
+	// BlockedQueuedIDs names the queued items BlockedQueuedCount counts,
+	// sorted and bounded, so a client can say which items one stop holds
+	// without deriving the needs graph itself.
+	BlockedQueuedIDs []string `json:"blockedQueuedIds,omitempty"`
 }
 
 // Who has a factory item's next move (floor attention spec D2). The vocabulary

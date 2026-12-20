@@ -152,4 +152,29 @@ void main() {
     await pumpKit(tester, SizedBox(width: 340, child: ask()), width: 390);
     expect(tester.takeException(), isNull);
   });
+
+  // The wait is the card's own duration, not part of the source beside it
+  // (§5): the meta row takes the card's width, so the wait sits at its end.
+  testWidgets('the wait sits at the right end of the meta row', (tester) async {
+    await pumpKit(tester, SizedBox(width: 480, child: ask()));
+
+    final contentRight =
+        tester.getTopRight(find.byType(Box)).dx - Space.s16 - Sizes.border;
+    expect(
+      tester.getTopRight(find.text('waiting 12m')).dx,
+      moreOrLessEquals(contentRight, epsilon: 0.5),
+    );
+  });
+
+  // At 240 wide the wait drops to its own line at the right rather than
+  // overflowing the card: the row is a wrap, so nothing leaves the border.
+  testWidgets('a narrow card drops the wait to its own line', (tester) async {
+    await pumpKit(tester, SizedBox(width: 240, child: ask()));
+
+    expect(tester.takeException(), isNull);
+    final content = tester.getRect(find.byType(Box));
+    final wait = tester.getRect(find.text('waiting 12m'));
+    expect(wait.right, lessThanOrEqualTo(content.right - Sizes.border));
+    expect(wait.left, greaterThanOrEqualTo(content.left + Sizes.border));
+  });
 }

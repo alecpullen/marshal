@@ -135,8 +135,10 @@ class AskCard extends StatelessWidget {
 
     return Box(
       tone: kind.blocking ? BoxTone.attention : BoxTone.plain,
+      // Stretched so the meta row below takes the card's width: its wait sits
+      // at the right end rather than reading as part of the source (§5).
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // The wait sits at the right end of the line, and drops to its
           // own line when the kind and the source leave it no room.

@@ -6192,7 +6192,9 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 					return err
 				}
 			}
-			return nil
+			if len(failed) > 0 || !factorySoftStarted(i) {
+				return nil
+			}
 		}
 		if i.Stack == nil && factoryStackNeverMade(i) {
 			// The base is fixed once, before anything runs on the item
@@ -8136,6 +8138,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return factoryApplySetEdges(i, c, view)
 	case "drop_need":
 		return factoryApplyDropNeed(i, c, now)
+	case "soft_start":
+		return factoryApplySoftStart(i, p, view, items, now)
 	case "accept":
 		return factoryApplyAcceptance(i, c, p, now)
 	case "retry":

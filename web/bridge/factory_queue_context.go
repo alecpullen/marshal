@@ -35,6 +35,9 @@ type factoryQueueContext struct {
 	lanesTaken bool
 	lanes      int
 
+	hostSettingsTaken bool
+	hostSettingsValue FactoryHostSettings
+
 	hostLanesTaken bool
 	lanesByHost    map[string]int
 	heldByHost     map[string]int
@@ -130,12 +133,21 @@ func (q *factoryQueueContext) lanesNow() int {
 }
 
 // hostSettings is the host settings the read's early-start gate uses, read
-// once per read and defaulting when the read has no controller.
+// once per read and defaulting when the read has no controller. It is a store
+// read and a JSON decode, so a read with many queued items asks it once, the
+// way lanesNow asks the host's lanes once.
 func (q *factoryQueueContext) hostSettings() FactoryHostSettings {
-	if q != nil && q.c != nil {
-		return q.c.factoryHostSettingsNow()
+	if q == nil {
+		return factoryDefaultHostSettings
 	}
-	return factoryDefaultHostSettings
+	if !q.hostSettingsTaken {
+		q.hostSettingsTaken = true
+		q.hostSettingsValue = factoryDefaultHostSettings
+		if q.c != nil {
+			q.hostSettingsValue = q.c.factoryHostSettingsNow()
+		}
+	}
+	return q.hostSettingsValue
 }
 
 // diskAllowsSpawn is the host's disk gate, measured once per read: it is a

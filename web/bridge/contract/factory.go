@@ -2356,8 +2356,9 @@ type FactoryQueueNext struct {
 // or a not_alongside wait refers to; every other reason names none. A client
 // reads the state of each item On names from that item's own record (factory
 // list or get), or from the same queue read where the read carries items with
-// their own state; a not_alongside wait never names an item in a wait-only
-// state as holding the lane.
+// their own state; a not_alongside wait names a wait-only item as holding the
+// lane only while one of its mutating effects is in flight (prepared,
+// dispatched or uncertain).
 //
 // A slot wait is a step that needs an agent slot and found none: its lane is
 // free behind the question, and a slot comes back when a worker elsewhere

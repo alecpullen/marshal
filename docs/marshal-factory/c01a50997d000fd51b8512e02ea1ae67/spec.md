@@ -40,8 +40,9 @@ Update queue status/blocking reasons so an item waiting on `notAlongside` names
 the active holder — the queue entry's `waiting` is `not_alongside` and `on`
 names the holder's id — and its state is read from the holder's own item
 record (a list or get of the items, or a queue read that carries items with
-their own state). A `checking` or `ready` item is never named as holding the
-lane.
+their own state). A `checking` or `ready` item is named as holding the lane
+only while one of its mutating effects is in flight (`prepared`, `dispatched`
+or `uncertain`).
 
 ## Constraints
 

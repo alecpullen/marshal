@@ -481,6 +481,11 @@ func (c *Child) Request(ctx context.Context, method string, params any) (json.Ra
 		c.pendMu.Lock()
 		delete(c.pending, id)
 		c.pendMu.Unlock()
+		// Tell the child to end the request it can no longer answer, so a
+		// cancelled or stopped turn does not keep an agent (or its OCR
+		// subprocess) running. The waiter is gone, so this is best-effort:
+		// a stopped child's write error is ignored.
+		_ = c.Notify(cancelRequestMethod, map[string]any{"id": id})
 		return nil, ctx.Err()
 	}
 }

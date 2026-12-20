@@ -1354,6 +1354,17 @@ func (f *factoryEffects) slotFree() bool {
 	return f.fleet == nil || f.fleet.slots.available() > 0
 }
 
+// drainAdmissionOpen answers whether a drain holds admission for a new step now:
+// it is the phase the bridge's own drain gate refuses on, asked without naming
+// an effect. The backfill pass reads it before journalling anything, so a drain
+// leaves no prepared backfill step holding a lane.
+func (f *factoryEffects) drainAdmissionOpen() bool {
+	if f == nil || f.fleet == nil {
+		return true
+	}
+	return f.fleet.drainOwners().admissionClosed(intakeSurfaceFactory) == nil
+}
+
 // setError records a failed read on the observation, keeping the error beside
 // its text. A rate limit is not overwritten by a later failure: it is the one
 // the scheduler has to act on.

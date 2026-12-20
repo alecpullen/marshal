@@ -99,6 +99,19 @@ void main() {
     await tester.pump();
   }
 
+  /// The text the field labelled [label] shows now.
+  String fieldText(WidgetTester tester, String label) {
+    final field = find.ancestor(
+      of: find.text(label),
+      matching: find.byType(Field),
+    );
+    final editable = find.descendant(
+      of: field.first,
+      matching: find.byType(EditableText),
+    );
+    return tester.widget<EditableText>(editable).controller.text;
+  }
+
   testWidgets('create posts a schedule', (tester) async {
     final transport = _Scripted({
       'GET /api/schedules': const Response(status: 200, body: '[]'),
@@ -414,6 +427,86 @@ void main() {
     await tester.tap(find.text('Open last run'));
     await tester.pumpAndSettle();
     expect(opened, 'a-9');
+  });
+
+  testWidgets('an unedited open schedule follows a live refresh', (
+    tester,
+  ) async {
+    final replies = <String, Response>{
+      'GET /api/schedules': Response(
+        status: 200,
+        body: jsonEncode([
+          {
+            ...scheduleJson(),
+            'project': '/home/u/marshal',
+            'cron': '0 3 * * *',
+          },
+        ]),
+      ),
+    };
+    final transport = _Scripted(replies);
+    final model = SchedulesModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(tester, SchedulesTab(model: model));
+    await tester.tap(find.text('nightly gate'));
+    await tester.pumpAndSettle();
+    expect(fieldText(tester, 'Cron'), '0 3 * * *');
+
+    // Another surface changed the schedule; a live refresh follows the row,
+    // its fields included, so the next edit does not save the stale values.
+    replies['GET /api/schedules'] = Response(
+      status: 200,
+      body: jsonEncode([
+        {
+          ...scheduleJson(name: 'nightly updated'),
+          'project': '/home/u/marshal',
+          'cron': '0 5 * * *',
+        },
+      ]),
+    );
+    await model.refreshIfLoaded();
+    await tester.pumpAndSettle();
+
+    expect(fieldText(tester, 'Name'), 'nightly updated');
+    expect(fieldText(tester, 'Cron'), '0 5 * * *');
+  });
+
+  testWidgets('a live refresh never clobbers an unsaved edit', (tester) async {
+    final replies = <String, Response>{
+      'GET /api/schedules': Response(
+        status: 200,
+        body: jsonEncode([
+          {...scheduleJson(), 'project': '/home/u/marshal'},
+        ]),
+      ),
+    };
+    final transport = _Scripted(replies);
+    final model = SchedulesModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(tester, SchedulesTab(model: model));
+    await tester.tap(find.text('nightly gate'));
+    await tester.pumpAndSettle();
+    await enter(tester, 'Name', 'my edit');
+
+    replies['GET /api/schedules'] = Response(
+      status: 200,
+      body: jsonEncode([
+        {
+          ...scheduleJson(name: 'changed elsewhere'),
+          'project': '/home/u/marshal',
+          'cron': '0 5 * * *',
+        },
+      ]),
+    );
+    await model.refreshIfLoaded();
+    await tester.pumpAndSettle();
+
+    expect(fieldText(tester, 'Name'), 'my edit');
+    expect(fieldText(tester, 'Cron'), '0 3 * * *');
   });
 
   testWidgets('run now posts', (tester) async {

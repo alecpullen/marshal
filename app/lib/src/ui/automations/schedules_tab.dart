@@ -201,6 +201,11 @@ class _ScheduleFormState extends State<_ScheduleForm> {
   String? _note;
   String? _error;
 
+  /// Whether a person has changed anything in this form since it opened. An
+  /// untouched form follows a refreshed row; a touched one keeps what was
+  /// typed even through a stale save's reload, which is briefly clean.
+  var _touched = false;
+
   @override
   void initState() {
     super.initState();
@@ -213,11 +218,60 @@ class _ScheduleFormState extends State<_ScheduleForm> {
   @override
   void didUpdateWidget(_ScheduleForm oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.recipes == widget.recipes) return;
-    oldWidget.recipes?.removeListener(_recipesChanged);
-    _askRecipes();
-    widget.recipes?.addListener(_recipesChanged);
-    _syncInputs();
+    var recipesChanged = false;
+    if (oldWidget.recipes != widget.recipes) {
+      oldWidget.recipes?.removeListener(_recipesChanged);
+      _askRecipes();
+      widget.recipes?.addListener(_recipesChanged);
+      recipesChanged = true;
+    }
+    // A live refresh follows the row while nothing is being edited
+    // ([SchedulesModel.followsRows]), so the item handed to the form changes
+    // but its State — and so its controllers — is reused. Re-seed them from
+    // the refreshed row, or the next edit would save the stale values over
+    // what another surface changed. An untouched form is the only one that
+    // follows: a stale save's reload is briefly clean, and must keep what was
+    // typed.
+    if (!_touched &&
+        !widget.model.hasUnsavedEdits &&
+        !identical(widget.schedule, oldWidget.schedule)) {
+      _reseed(widget.schedule);
+    } else if (recipesChanged) {
+      _syncInputs();
+    }
+  }
+
+  /// Re-seeds the controllers and picker state from [schedule], so a form
+  /// that followed a refreshed row shows (and saves) what that row holds now.
+  void _reseed(Schedule schedule) {
+    void set(TextEditingController controller, String value) {
+      if (controller.text != value) controller.text = value;
+    }
+
+    set(_name, schedule.name);
+    set(_cron, schedule.cron);
+    set(_timezone, schedule.timezone ?? '');
+    set(_project, schedule.project ?? '');
+    set(_ref, schedule.ref ?? '');
+    set(_recipeField, schedule.recipe);
+    _recipeName = schedule.recipe;
+    _registered = (schedule.repoID ?? '').isNotEmpty;
+    _repoID = schedule.repoID ?? '';
+    final held = schedule.inputs ?? const <String, String>{};
+    final declared = _declaredInputs;
+    final names = {for (final input in declared) input.name};
+    for (final input in declared) {
+      final controller = _inputs.putIfAbsent(
+        input.name,
+        () => TextEditingController(),
+      );
+      set(controller, held[input.name] ?? '');
+    }
+    for (final key in _inputs.keys.toList(growable: false)) {
+      if (names.contains(key)) continue;
+      _inputs.remove(key)?.dispose();
+    }
+    if (_registered) unawaited(_loadRepos());
   }
 
   @override
@@ -317,6 +371,7 @@ class _ScheduleFormState extends State<_ScheduleForm> {
   }
 
   void _changed({bool? enabled}) {
+    _touched = true;
     setState(() {
       _note = null;
       _error = null;
@@ -328,6 +383,7 @@ class _ScheduleFormState extends State<_ScheduleForm> {
   /// the other target holds.
   void _chooseTarget({required bool registered}) {
     if (_registered == registered) return;
+    _touched = true;
     setState(() {
       _registered = registered;
       if (registered) {
@@ -349,6 +405,7 @@ class _ScheduleFormState extends State<_ScheduleForm> {
   }
 
   void _selectRepo(String id) {
+    _touched = true;
     setState(() {
       _repoID = id;
       _note = null;
@@ -359,6 +416,7 @@ class _ScheduleFormState extends State<_ScheduleForm> {
 
   /// Picks [name] as the recipe and drops the keys it does not declare.
   void _selectRecipe(String name) {
+    _touched = true;
     setState(() {
       _recipeName = name;
       _recipeField.text = name;

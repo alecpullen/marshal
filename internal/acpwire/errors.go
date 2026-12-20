@@ -36,6 +36,10 @@ const (
 	// CodeVisionUnsupported is the refusal for a prompt that carries images on a
 	// route that cannot take them.
 	CodeVisionUnsupported ErrorCode = "vision_unsupported"
+	// CodeSkillUnavailable is the refusal for prompt or steering text whose
+	// :<skill> token cannot be activated: the session's index lacks the skill,
+	// or the session has no index. The message names the cause and the fix.
+	CodeSkillUnavailable ErrorCode = "skill_unavailable"
 	// CodeProviderExists is the refusal of a create-only provider write when
 	// the name already exists. The existing endpoint and credentials stay.
 	CodeProviderExists ErrorCode = "provider_exists"

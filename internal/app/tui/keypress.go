@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
 )
 
@@ -459,7 +460,13 @@ func (m *Model) submitLine(line string, images []acpwire.PromptImage) tea.Cmd {
 		if len(images) > 0 {
 			m.note("Images cannot be steered; the running turn got the text only.")
 		}
-		m.sess.Steer(m.ctx, line)
+		if err := m.sess.Steer(m.ctx, line); acpclient.IsCode(err, acpwire.CodeSkillUnavailable) {
+			// Nothing was steered: the agent side refuses before the push,
+			// so the draft comes back and the note names the refusal.
+			m.restoreSkillDraft(err)
+			m.refreshViewport()
+			return nil
+		}
 		m.refreshViewport()
 		return nil
 	}

@@ -2597,7 +2597,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			kind = "park"
 			role = "reviewer"
 		case "describe":
-			if last.Outcome != nil && last.Outcome.Error != "" {
+			if last.Outcome != nil && (last.Outcome.Error != "" || (last.Outcome.Report != nil && last.Outcome.Report.Outcome != "complete")) {
+				// A describe turn that failed, returned an invalid report or
+				// asked needs_input did not finish describing: continue
+				// describe once the person answers instead of parking.
 				kind = "describe"
 				role = "implementer"
 			} else {
@@ -2824,6 +2827,12 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			return i, nil, fmt.Errorf("factory: unsupported completed effect %q", last.Kind)
 		}
 	}
+	if kind == "implement" && !prePushRepair && factoryPrePushRepairBefore(i, len(i.Effects)) != nil {
+		// A parked pre-push failure resumed into implement: this turn answers
+		// the check that failed before anything was pushed, so it continues the
+		// round it is already in rather than opening a new one.
+		prePushRepair = true
+	}
 	if kind == "implement" {
 		// continuesRound is set when this turn is the newest round's own work
 		// continued rather than a new round opened (design D2). The rules that
@@ -2902,7 +2911,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// already seen.
 			reviews := factoryApprovalReviews(i)
 			if factoryReviewsNotConverging(reviews) && !factoryGrantIsAfter(i, reviews[len(reviews)-1].Round.FinishedAt) {
-				factoryDecision(&i, "not_converging", factoryNotConvergingReason(reviews), now)
+				factoryDecision(&i, "not_converging", factoryNotConvergingReason(i, reviews), now)
 				return i, nil, nil
 			}
 		}
@@ -3257,12 +3266,17 @@ func factoryRoundReviewRepeat(i FactoryItem, r FactoryRound) bool {
 // fixed the earlier finding with this id. A missing or false answer leaves the
 // earlier finding unfixed, so the round is sent back.
 func factoryFindingAnswerFixed(answers []FindingAnswer, id string) bool {
+	found := false
 	for _, answer := range answers {
-		if answer.ID == id {
-			return answer.Fixed
+		if answer.ID != id {
+			continue
+		}
+		found = true
+		if !answer.Fixed {
+			return false
 		}
 	}
-	return false
+	return found
 }
 
 // factoryRoundReviewSendsBack reports whether the round's review sends the item
@@ -3289,9 +3303,44 @@ func factoryRoundReviewSendsBack(i FactoryItem, r FactoryRound) bool {
 	return false
 }
 
+// factoryUnfixedEarlierFindings is every earlier finding the round's review still
+// owes an answer for and did not answer fixed: a repeat review that returned
+// findings nil and answered an earlier finding with fixed false is still a review
+// that sends the item back. An earlier finding the review reported again directly
+// is already counted there, so it is left out of this list.
+func factoryUnfixedEarlierFindings(i FactoryItem, r FactoryRound) []factoryEarlierFinding {
+	if r.Review == nil {
+		return nil
+	}
+	required := factoryRoundRequiredAnswers(i, r)
+	if len(required) == 0 {
+		return nil
+	}
+	var out []factoryEarlierFinding
+	for _, earlier := range required {
+		if factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
+			continue
+		}
+		duplicated := false
+		for _, f := range r.Review.Findings {
+			if f.Path == earlier.Finding.Path && f.Line == earlier.Finding.Line &&
+				strings.EqualFold(strings.TrimSpace(f.Title), strings.TrimSpace(earlier.Finding.Title)) {
+				duplicated = true
+				break
+			}
+		}
+		if duplicated {
+			continue
+		}
+		out = append(out, earlier)
+	}
+	return out
+}
+
 // factoryRoundReviewSendBackCount counts the findings of the round's review that
 // send the item back (design D5): the count the not-converging rule reads, so a
 // should-fix finding outside the repair does not read as an unanswered finding.
+// An earlier finding the review answered fixed false counts as one too.
 func factoryRoundReviewSendBackCount(i FactoryItem, r FactoryRound) int {
 	if r.Review == nil {
 		return 0
@@ -3303,6 +3352,7 @@ func factoryRoundReviewSendBackCount(i FactoryItem, r FactoryRound) int {
 			n++
 		}
 	}
+	n += len(factoryUnfixedEarlierFindings(i, r))
 	return n
 }
 
@@ -3383,7 +3433,7 @@ func factoryGrantIsAfter(i FactoryItem, finished time.Time) bool {
 // factoryNotConvergingReason states the stop: the count of findings a repair has
 // to answer in every review the rule read, oldest first, and the findings the
 // newest of them left open, shortened to one line each.
-func factoryNotConvergingReason(reviews []factoryReviewed) string {
+func factoryNotConvergingReason(i FactoryItem, reviews []factoryReviewed) string {
 	counts := make([]string, 0, len(reviews))
 	for _, r := range reviews {
 		counts = append(counts, fmt.Sprint(r.Count))
@@ -3396,6 +3446,13 @@ func factoryNotConvergingReason(reviews []factoryReviewed) string {
 			continue
 		}
 		title := factoryReviewWords(f.Title)
+		if title == "" {
+			continue
+		}
+		open = append(open, truncateRunes(title, factoryConvergenceTitleLimit))
+	}
+	for _, earlier := range factoryUnfixedEarlierFindings(i, last.Round) {
+		title := factoryReviewWords(earlier.Finding.Title)
 		if title == "" {
 			continue
 		}
@@ -4649,6 +4706,13 @@ func (c *FactoryController) RequestRepair(itemID, requestID, reason string) (Fac
 				ID: requestID, Reason: reason, AdditionalRounds: 1, At: now,
 			})
 			granted = true
+		} else if strings.TrimSpace(reason) != "" {
+			// The allowance is not spent, so no round is bought: the grant
+			// carries the person's instruction to the next step without adding
+			// a round, and factoryRetryReasonSection delivers it.
+			dst.Grants = append(dst.Grants, FactoryGrant{
+				ID: requestID, Reason: reason, AdditionalRounds: 0, At: now,
+			})
 		}
 		dst.Decision = nil
 		dst.State = "repairing"

@@ -123,3 +123,32 @@ func TestCollectRetryIgnoresOtherDecisions(t *testing.T) {
 		t.Fatal("factoryCollectRetryable = true under a worker_failed decision")
 	}
 }
+
+// TestCollectFailedOnSynthesisTimeoutIsRetryable: the 9ee1a5ef shape. The
+// bridge's synthesis call timed out before the host answered, so the journal
+// carries a bare uncertain deadline; that is collected again too.
+func TestCollectFailedOnSynthesisTimeoutIsRetryable(t *testing.T) {
+	s, c, _, item, _ := noReportFixture(t)
+	got := failCollection(t, s, c, item.ID, fmt.Errorf("%w: context deadline exceeded", ErrFactoryUncertain))
+	if !factoryCollectRetryable(got, got.Effects[len(got.Effects)-1]) {
+		t.Fatal("factoryCollectRetryable = false for a synthesis call that timed out")
+	}
+}
+
+// TestCollectFailedOnLostTurnIsNotRetryable: a turn the session no longer names
+// is not an uncertain outcome, so the latch holds.
+func TestCollectFailedOnLostTurnIsNotRetryable(t *testing.T) {
+	s, c, _, item, _ := noReportFixture(t)
+	got := failCollection(t, s, c, item.ID, fmt.Errorf("factory: the recorded turn is no longer the session's"))
+	if factoryCollectRetryable(got, got.Effects[len(got.Effects)-1]) {
+		t.Fatal("factoryCollectRetryable = true for a turn the session no longer names")
+	}
+}
+
+// TestFactorySynthesizeTimeoutCoversTheHostCeiling: the bridge never cuts a
+// synthesis call the host is still allowed to be answering.
+func TestFactorySynthesizeTimeoutCoversTheHostCeiling(t *testing.T) {
+	if factorySynthesizeTimeout <= factoryHostSynthesizeCeiling {
+		t.Fatalf("factorySynthesizeTimeout = %v, want above the host's %v ceiling", factorySynthesizeTimeout, factoryHostSynthesizeCeiling)
+	}
+}

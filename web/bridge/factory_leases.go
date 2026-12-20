@@ -59,10 +59,13 @@ func factoryNormalizeTouch(raw string) (string, error) {
 	}
 	segments := strings.Split(cleaned, "/")
 	for n, segment := range segments {
-		if segment == "**" && n == len(segments)-1 {
-			// A trailing "/**" is a directory prefix, matched by prefix
-			// rather than path.Match.
-			continue
+		if segment == "**" {
+			if n == len(segments)-1 {
+				// A trailing "/**" is a directory prefix, matched by prefix
+				// rather than path.Match.
+				continue
+			}
+			return "", fmt.Errorf("touch %q has a \"**\" segment before the end; only a trailing \"/**\" is a directory prefix", raw)
 		}
 		if _, err := path.Match(segment, ""); err != nil {
 			return "", fmt.Errorf("touch %q is not a valid glob: %v", raw, err)
@@ -154,12 +157,23 @@ func factoryPathMatchesUnder(pattern, prefix string) bool {
 }
 
 // factoryPathPrefixesOverlap reports whether two directory prefixes name
-// nested or equal directories.
+// nested or equal directories. Prefix segments are compared with
+// factoryPathSegmentsOverlap, so a glob segment in one prefix ("web/*")
+// covers a literal directory under it ("web/bridge/sub").
 func factoryPathPrefixesOverlap(a, b string) bool {
 	if a == "" || b == "" {
 		return true
 	}
-	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+	as, bs := strings.Split(a, "/"), strings.Split(b, "/")
+	if len(as) > len(bs) {
+		as, bs = bs, as
+	}
+	for n := range as {
+		if !factoryPathSegmentsOverlap(as[n], bs[n]) {
+			return false
+		}
+	}
+	return true
 }
 
 // factoryPathSegmentsOverlap reports whether two path segments can match one

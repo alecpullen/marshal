@@ -35,6 +35,9 @@ func TestPathLeasesOverlapGlob(t *testing.T) {
 		{"two overlapping prefixes", []string{"web/**"}, []string{"web/bridge/**"}, true},
 		{"two disjoint prefixes", []string{"web/**"}, []string{"app/lib/**"}, false},
 		{"a prefix nested under another", []string{"app/lib/src/ui/floor/**"}, []string{"app/lib/src/ui/**"}, true},
+		{"a glob in a prefix covers a nested directory prefix", []string{"web/*/**"}, []string{"web/bridge/sub/**"}, true},
+		{"a glob in a prefix covers a nested file", []string{"web/*/**"}, []string{"web/bridge/sub/x.go"}, true},
+		{"a glob in a prefix misses another top directory", []string{"web/*/**"}, []string{"app/lib/sub/**"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := factoryPathsOverlap(tc.a, tc.b); got != tc.want {
@@ -89,6 +92,9 @@ func TestPathLeasesNormalizeAndRejectTraversal(t *testing.T) {
 		"web/bridge/../factory_http.go",
 		"",
 		"web/bridge/[",
+		"web/**/x.go",
+		"web/**/x/**",
+		"**/x.go",
 	} {
 		t.Run("reject "+bad, func(t *testing.T) {
 			if _, err := factoryNormalizeTouches([]string{bad}); err == nil {
@@ -211,8 +217,8 @@ func TestNotAlongsideOverlappingTouchesSerialize(t *testing.T) {
 // path set at all, the not-alongside edge serializes the pair as it always did.
 func TestNotAlongsideMissingTouchesFallsBackToItemLevel(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		holder, peer  func(*FactoryItem)
+		name         string
+		holder, peer func(*FactoryItem)
 	}{
 		{"neither item has paths", func(*FactoryItem) {}, func(*FactoryItem) {}},
 		{"only the holder has paths", touchesShape("web/bridge/factory_recovery.go"), func(*FactoryItem) {}},

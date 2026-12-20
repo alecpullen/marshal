@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'fleet_store.dart' show describeFailure;
+import 'session_overview.dart';
 import 'stack_store.dart';
 
 // The wire type a screen's fetch returns, re-exported so `ui/` need not reach
@@ -77,6 +78,7 @@ class ParkedTranscriptStore extends ChangeNotifier {
 
   ParkedTranscriptStatus _status = ParkedTranscriptStatus.loading;
   StackStore? _stack;
+  SessionOverview? _overview;
   String _reason = '';
   DateTime? _readAt;
   Future<void>? _inflight;
@@ -87,6 +89,21 @@ class ParkedTranscriptStore extends ChangeNotifier {
   /// The stored transcript as a tree the transcript widget draws, or null
   /// when none is held.
   StackStore? get stack => _stack;
+
+  /// The held transcript as the shared supervision projection draws it, or
+  /// null when none is held.
+  ///
+  /// It is projected from the retained stack in historical mode (D5): the
+  /// recorded plan, the children with their retained reports and timings, and
+  /// no live claim — nothing is derived from a clock, a recorded running row
+  /// is never running now, and nothing a person could steer, stop or drill
+  /// from it. It is read once per held snapshot: a parked transcript does
+  /// not move.
+  SessionOverview? get overview {
+    final stack = _stack;
+    if (stack == null) return null;
+    return _overview ??= SessionOverview.fromStack(stack, historical: true);
+  }
 
   /// The bridge's words for [ParkedTranscriptStatus.unavailable] and
   /// [ParkedTranscriptStatus.error]; empty otherwise.
@@ -154,6 +171,7 @@ class ParkedTranscriptStore extends ChangeNotifier {
   void _adopt(StackSnapshot snapshot, DateTime readAt) {
     final old = _stack;
     _stack = StackStore.seeded(snapshot);
+    _overview = null;
     _readAt = readAt;
     _reason = '';
     old?.dispose();
@@ -183,6 +201,7 @@ class ParkedTranscriptStore extends ChangeNotifier {
   void _drop() {
     _stack?.dispose();
     _stack = null;
+    _overview = null;
     _readAt = null;
   }
 

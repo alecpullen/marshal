@@ -27,6 +27,7 @@ class SessionOverviewPanel extends StatefulWidget {
     this.onOpenTask,
     this.onOpenSubagent,
     this.now,
+    this.compact = false,
   });
 
   /// The read-only projection from the conversation's stack and thread.
@@ -56,6 +57,14 @@ class SessionOverviewPanel extends StatefulWidget {
 
   /// What a relative age is measured against; null uses the one clock.
   final DateTime? now;
+
+  /// Whether the work plan opens in its compact four-row window: the
+  /// transcript popup and a parked transcript show the plan folded, so the
+  /// transcript keeps its room and its reading place, while the Overview tab
+  /// opens it expanded. A fully completed list still folds to its summary,
+  /// and the way to every step stays beside the window. The other sections
+  /// are unchanged.
+  final bool compact;
 
   @override
   State<SessionOverviewPanel> createState() => _SessionOverviewPanelState();
@@ -190,7 +199,7 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
           overview: overview,
           session: widget.session,
           onOpenTask: widget.onOpenTask,
-          expanded: true,
+          expanded: !widget.compact,
         ),
       );
       sections.add(const SizedBox(height: Space.s16));

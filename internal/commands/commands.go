@@ -873,6 +873,12 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 			},
 		},
 		{
+			Name:        "reflect",
+			Description: "Review recent completed turns for a durable lesson (advisory only; sends selected evidence to the configured model, which may be remote)",
+			Group:       groupWorkflow,
+			TUIOnly:     true,
+		},
+		{
 			Name:        "postmortem",
 			Description: "Write a session postmortem report (harness-usage issues) to the user config dir",
 			Args:        "[--agent]",

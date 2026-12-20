@@ -16,10 +16,18 @@ import (
 // field this forgets is absent from the request, never wrong.
 const factorySynthesizeMethod = "host/synthesize_report"
 
+// factoryHostSynthesizeCeiling mirrors the host's ceiling over one whole
+// host/synthesize_report call (internal/acp hostSynthesizeTimeout): the host
+// asks the provider again inside it, each attempt bounded at 90s.
+const factoryHostSynthesizeCeiling = 5 * time.Minute
+
 // factorySynthesizeTimeout bounds one host/synthesize_report call. It sits just
-// above the host's own 60s bound so a host-side timeout surfaces as the host's
-// error rather than as this caller's deadline hiding it.
-const factorySynthesizeTimeout = 65 * time.Second
+// above the host's own ceiling so a host-side timeout surfaces as the host's
+// error rather than as this caller's deadline hiding it. It was 65s, under the
+// host's old 60s bound; once the host's attempts grew to 90s inside a 5m
+// ceiling, a slow answer was cut here before the host's first attempt could
+// end, and every retry was cut the same way.
+const factorySynthesizeTimeout = factoryHostSynthesizeCeiling + 10*time.Second
 
 // The bounds a synthesis request carries. They are rune counts, so a message a
 // provider tokenized into multi-byte characters is still cut at a character
@@ -33,6 +41,11 @@ const (
 	// factorySynthTailMaxRunes caps the assistant messages a short final
 	// message is completed with (24 KiB).
 	factorySynthTailMaxRunes = 24_576
+	// factorySynthFinalMaxRunes caps the turn's final message a synthesis
+	// request carries. An overlong message keeps its head and tail with an
+	// explicit notice in the middle, so the JSON-RPC frame stays safely
+	// below acp.Server's 1 MiB line limit.
+	factorySynthFinalMaxRunes = 65_536
 	// factorySynthShortFinalRunes is the length below which a final message
 	// is treated as a stub ("Done.") and the turn's own assistant messages
 	// are added to the request.
@@ -40,6 +53,22 @@ const (
 	// factorySynthRecentMax is how many of those assistant messages are used.
 	factorySynthRecentMax = 2
 )
+
+// factorySynthCapFinal bounds the turn's final message to the synthesis
+// request. A message over the cap keeps its head and tail with a notice of
+// what was omitted: the turn's conclusion is usually at its end.
+func factorySynthCapFinal(text string) string {
+	runes := []rune(text)
+	if len(runes) <= factorySynthFinalMaxRunes {
+		return text
+	}
+	head := factorySynthFinalMaxRunes / 2
+	tail := factorySynthFinalMaxRunes - head
+	omitted := len(runes) - factorySynthFinalMaxRunes
+	return string(runes[:head]) +
+		fmt.Sprintf("\n\n[%d characters of the final message omitted here]\n\n", omitted) +
+		string(runes[len(runes)-tail:])
+}
 
 // factorySynthRequest is host/synthesize_report's params, as the bridge sends
 // them. The machine-owned identifiers a report carries (operationId,
@@ -263,6 +292,13 @@ func factoryTurnEvidence(afterStack json.RawMessage, oldFinalID string) factoryT
 				Content string `json:"content"`
 				Role    string `json:"role"`
 			} `json:"message"`
+			// Step carries a step node's narrations: what the worker
+			// said between tool calls. Both native and external ACP
+			// workers write intermediate assistant text here, never as
+			// message nodes.
+			Step *struct {
+				Narration []string `json:"narration"`
+			} `json:"step"`
 		} `json:"nodes"`
 	}
 	if json.Unmarshal(afterStack, &tree) != nil {
@@ -316,25 +352,51 @@ func factoryTurnEvidence(afterStack json.RawMessage, oldFinalID string) factoryT
 	}
 	// Walking backwards keeps the newest messages when the turn wrote more than
 	// the request carries; they are reversed afterwards so the request reads in
-	// the order the turn ran.
+	// the order the turn ran. Both shapes the stack projects assistant text in
+	// are read: a message node, and a step node's narrations, which is what
+	// every real turn writes between tool calls.
 	var tail []string
 	total := 0
-	for i := len(tree.Nodes) - 1; i >= 0 && len(tail) < factorySynthRecentMax; i-- {
-		node := tree.Nodes[i]
-		if node.Kind != "message" || node.Parent != out.TurnID || node.Message == nil || node.Message.Role != "assistant" {
-			continue
-		}
-		body := strings.TrimSpace(node.Message.Content)
+	newestFirst := func(body string) bool {
+		body = strings.TrimSpace(body)
 		if body == "" {
-			continue
+			return true
 		}
-		if room := factorySynthTailMaxRunes - total; room <= 0 {
-			break
-		} else if len([]rune(body)) > room {
+		if len(tail) >= factorySynthRecentMax {
+			return false
+		}
+		room := factorySynthTailMaxRunes - total
+		if room <= 0 {
+			return false
+		}
+		if len([]rune(body)) > room {
 			body = factoryCapRunes(body, room)
 		}
 		tail = append(tail, body)
 		total += len([]rune(body))
+		return len(tail) < factorySynthRecentMax && total < factorySynthTailMaxRunes
+	}
+	for i := len(tree.Nodes) - 1; i >= 0 && len(tail) < factorySynthRecentMax && total < factorySynthTailMaxRunes; i-- {
+		node := tree.Nodes[i]
+		if node.Parent != out.TurnID {
+			continue
+		}
+		switch node.Kind {
+		case "message":
+			if node.Message == nil || node.Message.Role != "assistant" {
+				continue
+			}
+			newestFirst(node.Message.Content)
+		case "step":
+			if node.Step == nil {
+				continue
+			}
+			// A step's narrations are chronological, so walking them in
+			// reverse keeps the newest first like the messages.
+			for n := len(node.Step.Narration) - 1; n >= 0 && len(tail) < factorySynthRecentMax && total < factorySynthTailMaxRunes; n-- {
+				newestFirst(node.Step.Narration[n])
+			}
+		}
 	}
 	for i, j := 0, len(tail)-1; i < j; i, j = i+1, j-1 {
 		tail[i], tail[j] = tail[j], tail[i]
@@ -387,14 +449,39 @@ func factorySynthInput(itemID, name string, revision uint64, text string, max in
 // the request from the item, the effect and the turn, asks the synthesizer, and
 // validates and stamps the answer.
 func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, turn factoryTurnOutput) (FactoryReport, error) {
+	report, _, err := w.synthesizeReportOn(ctx, item, effect, worker, turn, nil)
+	return report, err
+}
+
+// synthesizeReportOn is synthesizeReport on one route: the item's own route
+// when override is empty, and the given routing object otherwise. It also
+// answers with the route that answered, so a caller can tell which model
+// transcribed the turn.
+func (w *factoryWorkers) synthesizeReportOn(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, turn factoryTurnOutput, override json.RawMessage) (FactoryReport, string, error) {
 	call := w.synthesize
 	if call == nil {
 		call = w.fleet.synthesizeFactoryReport
 	}
 	req := w.factorySynthRequest(ctx, item, effect, worker, turn)
+	if len(override) > 0 {
+		// The same turn, on another route: nothing about the evidence
+		// changes, only the model asked to transcribe it.
+		req.Routing = override
+	}
 	res, err := call(ctx, req)
 	if err != nil {
-		return FactoryReport{}, err
+		// A control call that never answered — a timeout, a control-agent
+		// restart, a transport failure or a provider rate limit — says
+		// nothing about the turn's report: the outcome is uncertain, never a
+		// permanent invalid result the controller would confirm.
+		var unsupported ErrUnsupported
+		if errors.As(err, &unsupported) {
+			return FactoryReport{}, "", err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return FactoryReport{}, "", ctxErr
+		}
+		return FactoryReport{}, "", fmt.Errorf("%w: %w", ErrFactoryUncertain, err)
 	}
 	// Synthesis spend is charged to the item, effect and synthesis phase in
 	// the ledger once, keyed by the call's durable usage id; a bridge without a
@@ -402,7 +489,26 @@ func (w *factoryWorkers) synthesizeReport(ctx context.Context, item FactoryItem,
 	if w.fleet != nil {
 		w.fleet.recordSynthesisUsage(item, effect, worker, res)
 	}
-	return factoryReportFromSynthesisOCR(res, effect, worker.Role, req.TurnError, req.OCRContext, factoryReviewRequiredAnswerIDs(item, effect)...)
+	report, err := factoryReportFromSynthesisOCR(res, effect, worker.Role, req.TurnError, req.OCRContext, factoryReviewRequiredAnswerIDs(item, effect)...)
+	if err != nil {
+		// The synthesizer answered, and the answer itself is unusable: that
+		// is a semantic report failure, which another turn cannot repair.
+		return FactoryReport{}, "", fmt.Errorf("%w: %w", ErrFactoryInvalidResult, err)
+	}
+	return report, factorySynthAnsweredRoute(res, req), nil
+}
+
+// factorySynthAnsweredRoute names the route that transcribed the turn: what
+// the host reported as the model that answered, else the route the request
+// named, else "-" when neither says one.
+func factorySynthAnsweredRoute(res factorySynthResponse, req factorySynthRequest) string {
+	if model := strings.TrimSpace(res.Model); model != "" {
+		return model
+	}
+	if label := factoryRouteLabel(req.Routing); label != "-" {
+		return label
+	}
+	return "-"
 }
 
 // synthesizeFactoryReport is the production synthesizer: one stateless request
@@ -481,7 +587,7 @@ func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryIt
 		Role:                    worker.Role,
 		Driver:                  factoryUsageDriver(item, effect, UsagePhaseSynthesis),
 		TaskTitle:               item.Title,
-		FinalMessage:            turn.FinalMessage,
+		FinalMessage:            factorySynthCapFinal(turn.FinalMessage),
 		TurnError:               factoryTurnErrorFor(turn, effect),
 		RecentAssistantMessages: turn.Recent,
 	}
@@ -598,7 +704,7 @@ func factorySynthReviewContextOf(item FactoryItem, effect FactoryEffect) *factor
 		line += " [id " + earlier.ID + "]"
 		out.EarlierFindings = append(out.EarlierFindings, line)
 	}
-	for _, earlier := range factoryRepairRequiredAnswers(evidence) {
+	for _, earlier := range factoryRepairRequiredAnswers(item, effect, evidence) {
 		out.RequiredAnswers = append(out.RequiredAnswers, earlier.ID)
 	}
 	return out
@@ -720,8 +826,8 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 		// not, and there is no half of one to resume. Its range is the bridge's
 		// own fact too — the caller stamps the round's base and the head the
 		// turn ended on, and the model never supplies either.
-		if role != "implementer" {
-			return FactoryReport{}, fmt.Errorf("factory: a review is never partial")
+		if role != "implementer" || (effect.Kind != "" && effect.Kind != "implement") {
+			return FactoryReport{}, fmt.Errorf("factory: a review or describe is never partial")
 		}
 		report.Outcome = "partial"
 		report.BaseSHA, report.HeadSHA = effect.ExpectedBase, effect.ExpectedHead
@@ -781,10 +887,14 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 				return FactoryReport{}, err
 			}
 			report.Findings = kept
-			if !factoryFindingAnswersComplete(res.FindingAnswers, requiredAnswers) {
+			answers, err := factorySynthFindingAnswers(res.FindingAnswers)
+			if err != nil {
+				return FactoryReport{}, err
+			}
+			if !factoryFindingAnswersComplete(answers, requiredAnswers) {
 				return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
 			}
-			report.FindingAnswers = factorySynthFindingAnswers(res.FindingAnswers)
+			report.FindingAnswers = answers
 		}
 	case "implementer":
 		if report.Outcome == "complete" {
@@ -929,7 +1039,7 @@ func factoryResolveOCRDispositions(dispositions []FactoryOCRDisposition, ocr *fa
 	byID := map[string]*resolvedEntry{}
 	for _, raw := range dispositions {
 		d := FactoryOCRDisposition{
-			RunID:      strings.TrimSpace(raw.RunID),
+			RunID:      factorySynthRunID(raw.RunID),
 			EvidenceID: strings.TrimSpace(raw.EvidenceID),
 			Status:     strings.ToLower(strings.TrimSpace(raw.Status)),
 			Reason:     strings.TrimSpace(raw.Reason),
@@ -999,6 +1109,21 @@ func factoryResolveOCRDispositions(dispositions []FactoryOCRDisposition, ocr *fa
 	return out
 }
 
+// factorySynthRunID sanitizes a model-written run id for an OCR disposition:
+// it is clipped to the OCR run id bound and made single-line, so a model can
+// never persist an unbounded or multi-line string as the run a disposition
+// attributes its evidence to.
+func factorySynthRunID(raw string) string {
+	clipped, _ := factoryOCRClipString(strings.TrimSpace(raw), factoryOCRMaxRunIDBytes)
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\n', '\t', '\r':
+			return ' '
+		}
+		return r
+	}, clipped)
+}
+
 // factorySynthRemaining normalizes a hand-back's remaining list: each entry is
 // trimmed, and an entry that says nothing is dropped. An entry is one piece of
 // plan work in the turn's own words, so blank padding is not work.
@@ -1065,18 +1190,29 @@ func factorySynthFindings(findings []factorySynthFinding) ([]ReviewFinding, erro
 }
 
 // factorySynthFindingAnswers normalizes a synthesized repeat review's answers
-// about earlier findings: the id is trimmed and an answer with no id is
-// dropped, because it names nothing a check can match.
-func factorySynthFindingAnswers(answers []FindingAnswer) []FindingAnswer {
+// about earlier findings: the id is trimmed, an answer with no id is dropped
+// because it names nothing a check can match, and an id the answer lists twice
+// with conflicting fixed values is refused — the same finding cannot be both
+// fixed and not fixed, and guessing which answer was meant would report a
+// verdict the reviewer never gave.
+func factorySynthFindingAnswers(answers []FindingAnswer) ([]FindingAnswer, error) {
 	var kept []FindingAnswer
+	fixed := make(map[string]bool, len(answers))
 	for _, answer := range answers {
 		id := strings.TrimSpace(answer.ID)
 		if id == "" {
 			continue
 		}
+		if prev, ok := fixed[id]; ok {
+			if prev != answer.Fixed {
+				return nil, fmt.Errorf("factory: finding answers list %q with conflicting fixed values", id)
+			}
+			continue
+		}
+		fixed[id] = answer.Fixed
 		kept = append(kept, FindingAnswer{ID: id, Fixed: answer.Fixed})
 	}
-	return kept
+	return kept, nil
 }
 
 // factorySynthNarrationOf converts a synthesized narration to the narration the
@@ -1105,6 +1241,142 @@ type factoryResolvedReport struct {
 	Report      FactoryReport
 	Turn        factoryTurnOutput
 	Synthesized bool
+	// Route names the route that transcribed the turn, so a report from the
+	// fallback route can be told from one the item's own route answered.
+	Route string
+}
+
+// factoryResolveReportRetries bounds how many more times one finished turn's
+// report is synthesized after a transient failure on the same evidence. The
+// work is already done and committed; only the read of its report was lost,
+// so it is the factory's to ask again rather than a person's to re-run.
+const factoryResolveReportRetries = 2
+
+// factoryResolveReportBackoffMin and Max bound the wait before asking again,
+// in the same style as the factory's other backoffs: a dropped connection or
+// a control-agent restart needs a moment to come back, and retrying the same
+// failure immediately only spends another request.
+const (
+	factoryResolveReportBackoffMin = time.Second
+	factoryResolveReportBackoffMax = 3 * time.Second
+)
+
+// factoryResolveReportBackoff is the wait before the nth retry (1-based).
+func factoryResolveReportBackoff(n int) time.Duration {
+	d := factoryResolveReportBackoffMin
+	for k := 1; k < n && d < factoryResolveReportBackoffMax; k++ {
+		d *= 2
+	}
+	if d > factoryResolveReportBackoffMax {
+		d = factoryResolveReportBackoffMax
+	}
+	return d
+}
+
+// factoryResolveReportWait waits d, or returns early with the context's error.
+// A wait is the caller's to end: a cancelled or superseded turn is yielding
+// and never waits a retry's backoff out.
+func factoryResolveReportWait(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// synthesizeTurnReport is one finished turn's report, asked again after a
+// transient failure and then tried on the item's reviewer route.
+//
+// Synthesis runs on the item's implementer route, so one flaky provider used
+// to block every report for that item. A transient failure — a dropped or
+// cut stream, a provider that never answered — is asked again on the same
+// evidence; a semantic rejection is not, because another model would only
+// transcribe the same turn differently rather than honestly. When the
+// implementer route kept failing and the approval's reviewer route names a
+// different model, one last attempt asks that model: it is a second route,
+// not a new configuration.
+func (w *factoryWorkers) synthesizeTurnReport(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, turn factoryTurnOutput) (FactoryReport, string, error) {
+	report, route, err := w.synthesizeReportOn(ctx, item, effect, worker, turn, nil)
+	if err == nil {
+		return report, route, nil
+	}
+	var unsupported ErrUnsupported
+	if errors.As(err, &unsupported) {
+		// An older control agent, or a bridge with no control agent at all:
+		// the caller falls back to the legacy JSON report, which another
+		// attempt changes nothing about.
+		return FactoryReport{}, "", err
+	}
+	if ctx.Err() != nil || !errors.Is(err, ErrFactoryUncertain) {
+		// Cancellation, a semantic rejection and anything else Core 1
+		// classified are answered as they are.
+		return FactoryReport{}, "", err
+	}
+	for retry := 1; retry <= factoryResolveReportRetries; retry++ {
+		if werr := factoryResolveReportWait(ctx, w.resolveReportBackoff(retry)); werr != nil {
+			return FactoryReport{}, "", werr
+		}
+		report, route, err = w.synthesizeReportOn(ctx, item, effect, worker, turn, nil)
+		if err == nil {
+			return report, route, nil
+		}
+		if ctx.Err() != nil || !errors.Is(err, ErrFactoryUncertain) {
+			return FactoryReport{}, "", err
+		}
+	}
+	fallback, ok := factoryReviewerSynthesisRoute(item, effect)
+	if !ok {
+		return FactoryReport{}, "", err
+	}
+	report, route, ferr := w.synthesizeReportOn(ctx, item, effect, worker, turn, fallback)
+	if ferr == nil {
+		return report, route, nil
+	}
+	if ctx.Err() != nil {
+		return FactoryReport{}, "", ferr
+	}
+	return FactoryReport{}, "", err
+}
+
+// factoryReviewerSynthesisRoute is the routing a failed synthesis may be
+// asked for one last time: the approval's reviewer route when it names a model
+// other than the implementer route's. A route that is absent, names no model,
+// or names the same model is no second route to ask.
+func factoryReviewerSynthesisRoute(item FactoryItem, effect FactoryEffect) (json.RawMessage, bool) {
+	approval, ok := factorySynthApprovalOf(item, effect)
+	if !ok {
+		return nil, false
+	}
+	implementer := factoryServiceRouteModel(approval.Config.ImplementerRouting, "implementer")
+	routerRole := factoryServiceRouteModel(approval.Config.ReviewerRouting, "reviewer")
+	if implementer == "" || routerRole == "" || implementer == routerRole {
+		return nil, false
+	}
+	return factoryWorkerRoute(approval.Config.ReviewerRouting, "reviewer"), true
+}
+
+// factoryServiceRouteModel is the model a worker route names, read through the
+// same worker-route rules a dispatch uses so a preset-era route resolves the
+// way it would have run.
+func factoryServiceRouteModel(route json.RawMessage, role string) string {
+	resolved := factoryWorkerRoute(route, role)
+	if len(resolved) == 0 {
+		return ""
+	}
+	var read factoryRouteRead
+	if json.Unmarshal(resolved, &read) != nil {
+		return ""
+	}
+	return strings.TrimSpace(read.Model)
 }
 
 // resolveTurnReport turns the turn a worker just ran into its report. A turn
@@ -1113,6 +1385,11 @@ type factoryResolvedReport struct {
 // bridge with no control agent at all — falls back to the legacy JSON report the
 // worker used to write.
 func (w *factoryWorkers) resolveTurnReport(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, afterStack json.RawMessage, oldFinalID string) (factoryResolvedReport, error) {
+	if err := ctx.Err(); err != nil {
+		// A cancelled or expired turn context is the caller yielding, not a
+		// report failure: the turn stays re-synthesizable.
+		return factoryResolvedReport{}, err
+	}
 	turn := factoryTurnEvidence(afterStack, oldFinalID)
 	if turn.FinalID == "" || turn.FinalID == oldFinalID {
 		return factoryResolvedReport{}, fmt.Errorf("%w: no new final report in turn", ErrFactoryInvalidResult)
@@ -1120,15 +1397,24 @@ func (w *factoryWorkers) resolveTurnReport(ctx context.Context, item FactoryItem
 	if strings.TrimSpace(turn.FinalMessage) == "" && len(turn.Recent) == 0 {
 		return factoryResolvedReport{}, fmt.Errorf("%w: no new final report in turn", ErrFactoryInvalidResult)
 	}
-	report, err := w.synthesizeReport(ctx, item, effect, worker, turn)
+	report, route, err := w.synthesizeTurnReport(ctx, item, effect, worker, turn)
 	if err == nil {
-		return factoryResolvedReport{Report: report, Turn: turn, Synthesized: true}, nil
+		return factoryResolvedReport{Report: report, Turn: turn, Synthesized: true, Route: route}, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// A cancelled or expired turn context is the caller yielding, not a
+		// report failure: the turn stays re-synthesizable.
+		return factoryResolvedReport{}, ctxErr
 	}
 	var unsupported ErrUnsupported
 	if !errors.As(err, &unsupported) {
-		return factoryResolvedReport{}, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		// synthesizeReport already classified the failure: a semantic report
+		// error keeps ErrFactoryInvalidResult, and a transport, timeout or
+		// control-agent failure keeps ErrFactoryUncertain, so a transient
+		// interruption never permanently fails a completed turn.
+		return factoryResolvedReport{}, err
 	}
-	parsed, perr := parseFactoryReport(turn.FinalMessage, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead, factoryReviewRequiredAnswerIDs(item, effect))
+	parsed, perr := parseFactoryReport(turn.FinalMessage, effect.ID, worker.Role, effect.Kind, effect.ExpectedBase, effect.ExpectedHead, factoryReviewRequiredAnswerIDs(item, effect))
 	if perr != nil {
 		return factoryResolvedReport{}, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, perr)
 	}

@@ -681,6 +681,7 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	next := factoryResumeTo(item, now)
 	priority := queue.priorities()[item.ID]
+	blockedQueuedCount, blockedQueuedIDs := queue.blockedQueued(item.ID)
 	st := FactoryItemStatus{
 		ItemID:            item.ID,
 		Cause:             factoryStopCause(item),
@@ -694,8 +695,10 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		InheritedFrom:     priority.InheritedFrom,
 		// The route the implementer turn runs on, when its approved pool
 		// admitted it on one (factory provider pools design).
-		Route:     factoryItemPoolRoute(item),
-		HostReach: queue.hostReach(item),
+		Route:              factoryItemPoolRoute(item),
+		HostReach:          queue.hostReach(item),
+		BlockedQueuedCount: blockedQueuedCount,
+		BlockedQueuedIDs:   blockedQueuedIDs,
 	}
 	if continuing, ok := factoryContinuing(item); ok {
 		// The item is working through a hand-back: the status line says how

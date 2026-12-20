@@ -128,3 +128,38 @@ Two consequences of how the runtime works are worth knowing:
   after each action, and the running session keeps the value it started with.
 - An active skill keeps the body it was loaded with until it is unloaded and
   loaded again. Preferring the other copy is not a reload.
+
+## Using skills from the composer
+
+A message can name a skill with `:<skill>`, for example `use :tdd here`. The
+token counts only at a word start — at the start of the line or after
+whitespace — and a message may name several. `12:30`, `http://x` and `note: foo`
+never name a skill.
+
+Typing `:` at a word start opens a completion menu with one row per declared
+skill: its description, and a mark for its state — `active` when the session
+holds the skill now, `unavailable — <reason>` when it cannot load. `↵` inserts
+`:name ` and keeps you editing; the message sends with Enter as usual.
+
+The named skill loads into the session before the turn starts or the steering
+text is queued, and the token comes out of the text the model receives. A name
+whose skill is already active is a success: the token is stripped and the
+message sends.
+
+A name this session does not have refuses the message and puts the line back in
+the composer, tokens included, with a note saying why. A word that does not look
+like a skill reference — `:D`, `:100:`, `:)` — stays literal text, and `\:name`
+writes `:name` literally.
+
+A message that is only tokens still runs a turn: its text is the synthesized
+line `Follow the loaded skill: <name>.` (plural for several), so the model has
+something to answer.
+
+The skill load gate does not apply to a `:<skill>` token: naming the skill is
+your own request. The gate still guards the model's `skill.load` tool, and the
+`/skills` panel keeps its "already active" refusal.
+
+A token in a steering message activates the skill now and the stripped text is
+steered; a refusal steers nothing.
+
+Activation lasts the session, like any load. Nothing persists across sessions.

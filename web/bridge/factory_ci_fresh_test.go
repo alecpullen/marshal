@@ -428,7 +428,7 @@ func TestFactoryRepairPromptNamesTheBaseTheRunTested(t *testing.T) {
 			"older target",
 			"main-now",
 			"reproduce the failure on the merge before you change any code",
-			"git fetch origin main, then git merge main",
+			"git fetch origin main, then git merge main-now",
 		} {
 			if !strings.Contains(prompt, want) {
 				t.Errorf("the prompt lacks %q:\n%s", want, prompt)

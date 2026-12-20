@@ -463,7 +463,18 @@ class QueueModel extends ChangeNotifier {
   ///
   /// One step is emitted per item as it is decided; the rest are left waiting
   /// in [steps].
-  Stream<ProgrammeStep> approveTogether(List<String> ids) async* {
+  ///
+  /// [versions] is the version the person reviewed each id at, when a review
+  /// confined the programme to a set they read (plan 06-proposals task 2). A
+  /// command then carries the version that was reviewed rather than whatever
+  /// version is on hand, so an item that moved after the review is refused by
+  /// the bridge instead of being approved unseen. An id the queue no longer
+  /// holds is refused before anything is sent, because the approval would
+  /// carry no reviewed version at all.
+  Stream<ProgrammeStep> approveTogether(
+    List<String> ids, {
+    Map<String, int>? versions,
+  }) async* {
     final order = _programmeOrder(ids);
     final action = 'app-programme-${order.join('+')}';
     _action = action;
@@ -498,10 +509,24 @@ class QueueModel extends ChangeNotifier {
       final requestID = '$action:$id';
       // An approval this programme already made is sent again exactly as it
       // was, so the bridge replays it; anything else is decided afresh against
-      // the version on hand, because a refused or unsent command never moved
-      // the item.
+      // the reviewed version, or the one on hand for a programme that named
+      // none.
       final sent = _sent[requestID];
-      final command = sent ?? _approveCommand(requestID, id);
+      if (sent == null && versions != null && _itemOf(id) == null) {
+        // The queue no longer holds the item the review approved, so no
+        // reviewed version can be sent: it is refused rather than decided
+        // against a version nobody reviewed.
+        final step = ProgrammeStep(
+          itemID: id,
+          state: ProgrammeStepState.refused,
+          failure: 'The queue no longer holds $id.',
+        );
+        _steps[id] = step;
+        notifyListeners();
+        yield step;
+        return;
+      }
+      final command = sent ?? _approveCommand(requestID, id, versions?[id]);
       ProgrammeStep step;
       try {
         final answered = await owner.client.factoryCommand(id, command);
@@ -575,10 +600,18 @@ class QueueModel extends ChangeNotifier {
 
   /// The `approve` command for one item of a programme, decided against the
   /// version on hand so the bridge refuses an approval of an item that moved.
-  FactoryCommand _approveCommand(String requestID, String itemID) => _command(
+  ///
+  /// [reviewed] is the version a review read the item at, when the programme
+  /// is confined to that reviewed set: the command carries it instead, so an
+  /// item that moved after the review is refused rather than approved unseen.
+  FactoryCommand _approveCommand(
+    String requestID,
+    String itemID, [
+    int? reviewed,
+  ]) => _command(
     requestID: requestID,
     kind: 'approve',
-    expectedVersion: _itemOf(itemID)?.version ?? 0,
+    expectedVersion: reviewed ?? _itemOf(itemID)?.version ?? 0,
   );
 
   /// One command with every field the wire requires, so a caller names only

@@ -14357,6 +14357,8 @@ class FactoryItemSummary {
     required this.planHead,
     required this.planTasks,
     this.roundCauses,
+    this.blockedQueuedCount,
+    this.blockedQueuedIDs,
   });
 
   final String id;
@@ -14426,6 +14428,13 @@ class FactoryItemSummary {
   /// summary leaves out. It is omitted when the item's rounds record no
   /// causes, so a summary the Studio reads as an older bridge's is unchanged.
   final FactoryRoundCauseCounts? roundCauses;
+  /// BlockedQueuedCount is how many distinct queued items transitively need
+  /// this item (blast radius design D1). Closed and stopped items are never
+  /// counted.
+  final int? blockedQueuedCount;
+  /// BlockedQueuedIDs names the queued items BlockedQueuedCount counts,
+  /// sorted and bounded.
+  final List<String>? blockedQueuedIDs;
 
   factory FactoryItemSummary.fromJson(Map<String, dynamic> json) {
     return FactoryItemSummary(
@@ -14519,6 +14528,11 @@ class FactoryItemSummary {
         json['roundCauses'],
         FactoryRoundCauseCounts.fromJson,
       ),
+      blockedQueuedCount: (json['blockedQueuedCount'] as num?)?.toInt(),
+      blockedQueuedIDs: _listOrNull(
+        json['blockedQueuedIds'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -14595,6 +14609,12 @@ class FactoryItemSummary {
     json['planTasks'] = planTasks;
     if (roundCauses != null) {
       json['roundCauses'] = roundCauses!.toJson();
+    }
+    if (blockedQueuedCount != null) {
+      json['blockedQueuedCount'] = blockedQueuedCount;
+    }
+    if (blockedQueuedIDs != null) {
+      json['blockedQueuedIds'] = blockedQueuedIDs!;
     }
     return json;
   }
@@ -18208,6 +18228,8 @@ class FactoryItemStatus {
     this.effectivePriority,
     this.inheritedFrom,
     this.hostReach,
+    this.blockedQueuedCount,
+    this.blockedQueuedIDs,
   });
 
   /// ItemID is the item this status describes.
@@ -18316,6 +18338,14 @@ class FactoryItemStatus {
   /// (multi-host factory design H7, decision 1): the item keeps its
   /// placement and waits, and no effect is sent to it.
   final FactoryHostReach? hostReach;
+  /// BlockedQueuedCount is how many distinct queued items transitively
+  /// need this item: one stop here is freezing an entire subtree (blast
+  /// radius design D1). Closed and stopped items are never counted.
+  final int? blockedQueuedCount;
+  /// BlockedQueuedIDs names the queued items BlockedQueuedCount counts,
+  /// sorted and bounded, so a client can say which items one stop holds
+  /// without deriving the needs graph itself.
+  final List<String>? blockedQueuedIDs;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -18364,6 +18394,11 @@ class FactoryItemStatus {
       hostReach: _objectOrNull(
         json['hostReach'],
         FactoryHostReach.fromJson,
+      ),
+      blockedQueuedCount: (json['blockedQueuedCount'] as num?)?.toInt(),
+      blockedQueuedIDs: _listOrNull(
+        json['blockedQueuedIds'],
+        (value) => value as String,
       ),
     );
   }
@@ -18434,6 +18469,12 @@ class FactoryItemStatus {
     }
     if (hostReach != null) {
       json['hostReach'] = hostReach!.toJson();
+    }
+    if (blockedQueuedCount != null) {
+      json['blockedQueuedCount'] = blockedQueuedCount;
+    }
+    if (blockedQueuedIDs != null) {
+      json['blockedQueuedIds'] = blockedQueuedIDs!;
     }
     return json;
   }

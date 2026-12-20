@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // synthTurnStack is a session/stack snapshot naming one turn: its user prompt,
@@ -81,6 +82,9 @@ func newSynthFixture(t *testing.T, sessions ...string) *synthFixture {
 	t.Helper()
 	fx := &synthFixture{dw: newDelegatedWorkers(t, "i1", sessions...)}
 	fx.workers = newFactoryWorkers(fx.dw.fleet)
+	// A retry after a transient failure is proved without waiting its own
+	// backoff out: the wait is the factory's, not the retry's subject.
+	fx.workers.reportBackoff = func(int) time.Duration { return 0 }
 	fx.workers.synthesize = func(_ context.Context, req factorySynthRequest) (factorySynthResponse, error) {
 		fx.requests = append(fx.requests, req)
 		if fx.answer != nil {
@@ -1241,4 +1245,421 @@ func TestFactorySynthRequestCarriesTurnError(t *testing.T) {
 	if got := factoryTurnErrorFor(factoryTurnOutput{}, stale); got != stall {
 		t.Fatalf("factoryTurnErrorFor(no evidence) = %q, want the effect's settlement error", got)
 	}
+}
+
+// synthStepNarrationStack is synthTurnStack in the shape a real turn projects
+// its intermediate assistant text: step nodes carrying step.narration, never
+// assistant message nodes. withFinal adds the turn's final node (an empty final
+// message included).
+func synthStepNarrationStack(t *testing.T, turn string, steps [][]string, final string, withFinal bool) json.RawMessage {
+	t.Helper()
+	nodes := []any{map[string]any{"id": turn, "kind": "turn"}}
+	nodes = append(nodes, map[string]any{
+		"id": turn + ":user", "kind": "message", "parent": turn,
+		"message": map[string]any{"role": "user", "content": "do the work"},
+	})
+	for i, list := range steps {
+		nodes = append(nodes, map[string]any{
+			"id": fmt.Sprintf("%s:step:%d", turn, i), "kind": "step", "parent": turn,
+			"step": map[string]any{"narration": list},
+		})
+	}
+	if withFinal {
+		nodes = append(nodes, map[string]any{
+			"id": "final:" + turn, "kind": "final", "parent": turn,
+			"message": map[string]any{"content": final},
+		})
+	}
+	raw, err := json.Marshal(map[string]any{"roots": []string{turn}, "nodes": nodes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// TestFactoryTurnEvidenceReadsStepNarration pins that a real turn's
+// intermediate assistant text — projected as kind "step" with
+// step.narration, never as kind "message" — reaches the synthesis request in
+// chronological order, whether the final message is a short stub or empty.
+func TestFactoryTurnEvidenceReadsStepNarration(t *testing.T) {
+	before := synthTurnStack(t, "turn:1", "do the work", nil, "")
+	t.Run("a short final message keeps the step narrations in order", func(t *testing.T) {
+		after := synthTurnsStack(t, before,
+			synthStepNarrationStack(t, "turn:2", [][]string{{"added the guard", "ran the tests"}}, "Done.", true))
+		turn := factoryTurnEvidence(after, "final:turn:1")
+		want := []string{"added the guard", "ran the tests"}
+		if len(turn.Recent) != len(want) {
+			t.Fatalf("RecentAssistantMessages = %+v, want %+v", turn.Recent, want)
+		}
+		for n := range want {
+			if turn.Recent[n] != want[n] {
+				t.Fatalf("RecentAssistantMessages = %+v, want chronological %+v", turn.Recent, want)
+			}
+		}
+	})
+	t.Run("an empty final message keeps the step narrations", func(t *testing.T) {
+		after := synthTurnsStack(t, before,
+			synthStepNarrationStack(t, "turn:2", [][]string{{"checked the file and made the edit"}}, "", true))
+		turn := factoryTurnEvidence(after, "final:turn:1")
+		if len(turn.Recent) != 1 || turn.Recent[0] != "checked the file and made the edit" {
+			t.Fatalf("RecentAssistantMessages = %+v, want the step narration", turn.Recent)
+		}
+	})
+	t.Run("step narrations and assistant messages interleave chronologically", func(t *testing.T) {
+		raw, err := json.Marshal(map[string]any{
+			"roots": []string{"turn:2"},
+			"nodes": []any{
+				map[string]any{"id": "turn:2", "kind": "turn"},
+				map[string]any{
+					"id": "turn:2:step:0", "kind": "step", "parent": "turn:2",
+					"step": map[string]any{"narration": []string{"first"}},
+				},
+				map[string]any{
+					"id": "turn:2:assistant:0", "kind": "message", "parent": "turn:2",
+					"message": map[string]any{"role": "assistant", "content": "second"},
+				},
+				map[string]any{
+					"id": "turn:2:step:1", "kind": "step", "parent": "turn:2",
+					"step": map[string]any{"narration": []string{"third"}},
+				},
+				map[string]any{
+					"id": "final:turn:2", "kind": "final", "parent": "turn:2",
+					"message": map[string]any{"content": "Done."},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn := factoryTurnEvidence(synthTurnsStack(t, before, raw), "final:turn:1")
+		want := []string{"second", "third"}
+		if len(turn.Recent) != len(want) {
+			t.Fatalf("RecentAssistantMessages = %+v, want the newest two %+v", turn.Recent, want)
+		}
+		for n := range want {
+			if turn.Recent[n] != want[n] {
+				t.Fatalf("RecentAssistantMessages = %+v, want chronological %+v", turn.Recent, want)
+			}
+		}
+	})
+}
+
+// TestFactorySynthRequestBoundsAnOversizedFinalMessage pins that an
+// overlong final message is bounded with its head and tail kept and an
+// explicit omission notice, so the JSON-RPC frame stays below the host's line
+// limit and the turn's conclusion survives.
+func TestFactorySynthRequestBoundsAnOversizedFinalMessage(t *testing.T) {
+	w := &factoryWorkers{}
+	head := strings.Repeat("h", 40_000)
+	tail := strings.Repeat("t", 40_000)
+	final := head + strings.Repeat("m", 10_000) + tail
+	req := w.factorySynthRequest(context.Background(),
+		FactoryItem{Title: "ship"},
+		FactoryEffect{ID: "op1", Kind: "implement"},
+		FactoryWorker{Role: "implementer"},
+		factoryTurnOutput{FinalMessage: final, Recorded: true})
+	if got := len([]rune(req.FinalMessage)); got > factorySynthFinalMaxRunes+200 {
+		t.Fatalf("finalMessage is %d runes, want it bounded near %d", got, factorySynthFinalMaxRunes)
+	}
+	if !strings.HasPrefix(req.FinalMessage, strings.Repeat("h", 100)) {
+		t.Fatal("the bounded finalMessage lost its head")
+	}
+	if !strings.HasSuffix(req.FinalMessage, strings.Repeat("t", 100)) {
+		t.Fatal("the bounded finalMessage lost its tail")
+	}
+	if !strings.Contains(req.FinalMessage, "omitted here") {
+		t.Fatal("the bounded finalMessage carries no omission notice")
+	}
+}
+
+// TestFactoryReportFromSynthesisNormalizesFindingAnswers pins that padded
+// finding ids pass completeness, and that conflicting duplicate answers are
+// rejected rather than guessed.
+func TestFactoryReportFromSynthesisNormalizesFindingAnswers(t *testing.T) {
+	ok := true
+	effect := FactoryEffect{ID: "review-1", Kind: "review", ExpectedBase: "base", ExpectedHead: "head"}
+	report, err := factoryReportFromSynthesis(factorySynthResponse{
+		Outcome:          "complete",
+		Summary:          "Fixed.",
+		InputsAccessible: &ok,
+		FindingAnswers:   []FindingAnswer{{ID: " 1/0 ", Fixed: true}},
+	}, effect, "reviewer", "", "1/0")
+	if err != nil {
+		t.Fatalf("a padded finding id was refused: %v", err)
+	}
+	if len(report.FindingAnswers) != 1 || report.FindingAnswers[0].ID != "1/0" || !report.FindingAnswers[0].Fixed {
+		t.Fatalf("findingAnswers = %+v, want the trimmed answer", report.FindingAnswers)
+	}
+
+	_, err = factoryReportFromSynthesis(factorySynthResponse{
+		Outcome:          "complete",
+		Summary:          "Fixed.",
+		InputsAccessible: &ok,
+		FindingAnswers: []FindingAnswer{
+			{ID: "1/0", Fixed: true},
+			{ID: " 1/0 ", Fixed: false},
+		},
+	}, effect, "reviewer", "", "1/0")
+	if err == nil || !strings.Contains(err.Error(), "conflicting") {
+		t.Fatalf("err = %v, want conflicting duplicate answers rejected", err)
+	}
+}
+
+// TestResolveTurnReportPreservesCancellationAndUncertainty pins that a
+// cancelled turn context is never misclassified as an invalid result, and that
+// a transport or timeout failure of the control call is uncertain rather than
+// permanently failing a completed worker turn.
+func TestResolveTurnReportPreservesCancellationAndUncertainty(t *testing.T) {
+	newTurn := func(t *testing.T) (*synthFixture, json.RawMessage) {
+		t.Helper()
+		fx := newSynthFixture(t, "s1")
+		base, _, _ := delegatedRepo(t, fx.dw)
+		fx.dw.item.BaseSHA = base
+		stack := synthTurnsStack(t,
+			synthTurnStack(t, "turn:1", "do the work", nil, ""),
+			synthTurnStack(t, "turn:2", "do the work", nil, "Implemented the change."))
+		return fx, stack
+	}
+
+	t.Run("a cancelled context is returned as context.Canceled", func(t *testing.T) {
+		fx, stack := newTurn(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := fx.workers.resolveTurnReport(ctx, fx.dw.item, FactoryEffect{ID: "op1", Kind: "implement"}, fx.dw.workers[0], stack, "final:turn:1")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if errors.Is(err, ErrFactoryInvalidResult) {
+			t.Fatal("a cancelled turn was misclassified as an invalid result")
+		}
+	})
+
+	t.Run("a transport failure is uncertain, not an invalid result", func(t *testing.T) {
+		fx, stack := newTurn(t)
+		transport := errors.New("control call: connection reset by peer")
+		fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+			return factorySynthResponse{}, transport
+		}
+		_, err := fx.workers.resolveTurnReport(context.Background(), fx.dw.item, FactoryEffect{ID: "op1", Kind: "implement"}, fx.dw.workers[0], stack, "final:turn:1")
+		if !errors.Is(err, ErrFactoryUncertain) {
+			t.Fatalf("err = %v, want ErrFactoryUncertain", err)
+		}
+		if errors.Is(err, ErrFactoryInvalidResult) {
+			t.Fatal("a transport failure was misclassified as an invalid result")
+		}
+		if !errors.Is(err, transport) {
+			t.Fatalf("err = %v, want the transport error chain preserved", err)
+		}
+	})
+
+	t.Run("a timeout is uncertain, not an invalid result", func(t *testing.T) {
+		fx, stack := newTurn(t)
+		fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+			return factorySynthResponse{}, context.DeadlineExceeded
+		}
+		_, err := fx.workers.resolveTurnReport(context.Background(), fx.dw.item, FactoryEffect{ID: "op1", Kind: "implement"}, fx.dw.workers[0], stack, "final:turn:1")
+		if !errors.Is(err, ErrFactoryUncertain) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want an uncertain timeout with its cause preserved", err)
+		}
+		if errors.Is(err, ErrFactoryInvalidResult) {
+			t.Fatal("a timeout was misclassified as an invalid result")
+		}
+	})
+
+	t.Run("a semantic report failure stays an invalid result", func(t *testing.T) {
+		fx, stack := newTurn(t)
+		fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+			return factorySynthResponse{Outcome: "incomplete", Reason: "cut off"}, nil
+		}
+		_, err := fx.workers.resolveTurnReport(context.Background(), fx.dw.item, FactoryEffect{ID: "op1", Kind: "implement"}, fx.dw.workers[0], stack, "final:turn:1")
+		if !errors.Is(err, ErrFactoryInvalidResult) {
+			t.Fatalf("err = %v, want ErrFactoryInvalidResult", err)
+		}
+		if errors.Is(err, ErrFactoryUncertain) {
+			t.Fatal("a semantic report failure was misclassified as uncertain")
+		}
+	})
+}
+
+// TestFactoryResolveOCRDispositionsSanitizesRunID pins that a model-written
+// run id is clipped to the OCR bound and made single-line before it is stored
+// on a disposition.
+func TestFactoryResolveOCRDispositionsSanitizesRunID(t *testing.T) {
+	ocr := &factorySynthOCRContext{RunID: "run-1", EvidenceIDs: []string{"f1", "f2"}}
+	long := strings.Repeat("r", 300)
+	dispositions := []FactoryOCRDisposition{
+		{RunID: "run-1\n" + long, EvidenceID: "f1", Status: "dismissed", Reason: "not a defect"},
+		{RunID: "run\x01id", EvidenceID: "f2", Status: "dismissed", Reason: "not a defect"},
+	}
+	out := factoryResolveOCRDispositions(dispositions, ocr, nil, nil)
+	if len(out) != 2 {
+		t.Fatalf("dispositions = %+v, want both supplied ids", out)
+	}
+	byID := map[string]FactoryOCRDisposition{}
+	for _, d := range out {
+		byID[d.EvidenceID] = d
+	}
+	for _, id := range []string{"f1", "f2"} {
+		runID := byID[id].RunID
+		if len(runID) > factoryOCRMaxRunIDBytes {
+			t.Fatalf("%s runId is %d bytes, want at most %d", id, len(runID), factoryOCRMaxRunIDBytes)
+		}
+		if strings.ContainsAny(runID, "\n\t\r") || strings.ContainsRune(runID, 0x01) {
+			t.Fatalf("%s runId = %q, want it sanitized to one line", id, runID)
+		}
+	}
+}
+
+// TestResolveTurnReportRetriesTransientSynthesis pins Task 3: a finished
+// turn's report is asked for again after a transient synthesis failure on the
+// same evidence, and one last time on the item's reviewer route when that
+// route names a different model. The work is already done — only the read of
+// its report was lost — so another route's model, never another turn, is the
+// answer.
+func TestResolveTurnReportRetriesTransientSynthesis(t *testing.T) {
+	newTurn := func(t *testing.T, implementer, reviewer string) (*synthFixture, json.RawMessage) {
+		t.Helper()
+		fx := newSynthFixture(t, "s1")
+		base, _, _ := delegatedRepo(t, fx.dw)
+		fx.dw.item.BaseSHA = base
+		approval := fx.dw.item.Approvals[0]
+		approval.Config.ImplementerRouting = json.RawMessage(`{"model":"` + implementer + `"}`)
+		if reviewer != "" {
+			approval.Config.ReviewerRouting = json.RawMessage(`{"model":"` + reviewer + `"}`)
+		}
+		fx.dw.item.Approvals[0] = approval
+		stack := synthTurnsStack(t,
+			synthTurnStack(t, "turn:1", "do the work", nil, ""),
+			synthTurnStack(t, "turn:2", "do the work", nil, "Implemented the change."))
+		return fx, stack
+	}
+	resolve := func(t *testing.T, fx *synthFixture, stack json.RawMessage) (factoryResolvedReport, error) {
+		t.Helper()
+		return fx.workers.resolveTurnReport(context.Background(), fx.dw.item, FactoryEffect{ID: "op1", Kind: "implement"}, fx.dw.workers[0], stack, "final:turn:1")
+	}
+	transport := errors.New("control call: connection reset by peer")
+	routeModel := func(t *testing.T, req factorySynthRequest) string {
+		t.Helper()
+		var routing factoryRouteRead
+		if len(req.Routing) > 0 {
+			if err := json.Unmarshal(req.Routing, &routing); err != nil {
+				t.Fatalf("routing is not an object: %v", err)
+			}
+		}
+		return routing.Model
+	}
+
+	t.Run("a transport failure then success returns the report", func(t *testing.T) {
+		fx, stack := newTurn(t, "test/implementer", "")
+		calls := 0
+		fx.answer = func(req factorySynthRequest) (factorySynthResponse, error) {
+			calls++
+			if calls == 1 {
+				return factorySynthResponse{}, transport
+			}
+			return factorySynthResponse{
+				Outcome: "complete", Summary: "implemented", Model: routeModel(t, req),
+				Narration: &factorySynthNarration{Issue: "the issue", Approach: "the approach"},
+			}, nil
+		}
+		resolved, err := resolve(t, fx, stack)
+		if err != nil {
+			t.Fatalf("resolveTurnReport: %v", err)
+		}
+		if resolved.Report.Outcome != "complete" || !resolved.Synthesized {
+			t.Fatalf("the report was not the synthesized one: %+v", resolved)
+		}
+		if calls != 2 {
+			t.Fatalf("calls = %d, want the turn asked twice on the same route", calls)
+		}
+		if resolved.Route != "test/implementer" {
+			t.Fatalf("route = %q, want the implementer route that answered", resolved.Route)
+		}
+		for _, req := range fx.requests {
+			if got := routeModel(t, req); got != "test/implementer" {
+				t.Fatalf("retry routing = %q, want the same turn evidence on the same route", got)
+			}
+		}
+	})
+
+	t.Run("one failing route then the reviewer route answers", func(t *testing.T) {
+		fx, stack := newTurn(t, "test/implementer", "test/reviewer")
+		fx.answer = func(req factorySynthRequest) (factorySynthResponse, error) {
+			if routeModel(t, req) != "test/reviewer" {
+				return factorySynthResponse{}, transport
+			}
+			return factorySynthResponse{
+				Outcome: "complete", Summary: "implemented", Model: routeModel(t, req),
+				Narration: &factorySynthNarration{Issue: "the issue", Approach: "the approach"},
+			}, nil
+		}
+		resolved, err := resolve(t, fx, stack)
+		if err != nil {
+			t.Fatalf("resolveTurnReport: %v", err)
+		}
+		if resolved.Report.Outcome != "complete" {
+			t.Fatalf("the report was not accepted: %+v", resolved)
+		}
+		if resolved.Route != "test/reviewer" {
+			t.Fatalf("route = %q, want the reviewer route recorded as what answered", resolved.Route)
+		}
+		if len(fx.requests) != factoryResolveReportRetries+2 {
+			t.Fatalf("requests = %d, want %d on the implementer route and one on the reviewer route", len(fx.requests), factoryResolveReportRetries+1)
+		}
+		if got := routeModel(t, fx.lastRequest(t)); got != "test/reviewer" {
+			t.Fatalf("last routing = %q, want the reviewer route", got)
+		}
+		if role := fx.routing(t, fx.lastRequest(t))["role"]; role != "reviewer" {
+			t.Fatalf("last routing role = %v, want the route's own role named", role)
+		}
+	})
+
+	t.Run("the same model on both routes is asked three times", func(t *testing.T) {
+		fx, stack := newTurn(t, "test/same", "test/same")
+		fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+			return factorySynthResponse{}, transport
+		}
+		_, err := resolve(t, fx, stack)
+		if !errors.Is(err, ErrFactoryUncertain) {
+			t.Fatalf("err = %v, want ErrFactoryUncertain", err)
+		}
+		if len(fx.requests) != factoryResolveReportRetries+1 {
+			t.Fatalf("requests = %d, want %d: the same model on both routes is no second route", len(fx.requests), factoryResolveReportRetries+1)
+		}
+	})
+
+	t.Run("a semantic rejection is not retried", func(t *testing.T) {
+		fx, stack := newTurn(t, "test/implementer", "test/reviewer")
+		fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+			return factorySynthResponse{Outcome: "incomplete", Reason: "cut off"}, nil
+		}
+		_, err := resolve(t, fx, stack)
+		if !errors.Is(err, ErrFactoryInvalidResult) {
+			t.Fatalf("err = %v, want ErrFactoryInvalidResult", err)
+		}
+		if len(fx.requests) != 1 {
+			t.Fatalf("requests = %d, want a semantic rejection asked once", len(fx.requests))
+		}
+	})
+
+	t.Run("a cancelled wait stops the retry at once", func(t *testing.T) {
+		fx, stack := newTurn(t, "test/implementer", "test/reviewer")
+		fx.workers.reportBackoff = func(int) time.Duration { return 30 * time.Second }
+		ctx, cancel := context.WithCancel(context.Background())
+		fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+			cancel()
+			return factorySynthResponse{}, transport
+		}
+		started := time.Now()
+		_, err := fx.workers.resolveTurnReport(ctx, fx.dw.item, FactoryEffect{ID: "op1", Kind: "implement"}, fx.dw.workers[0], stack, "final:turn:1")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if len(fx.requests) != 1 {
+			t.Fatalf("requests = %d, want the cancelled turn asked once", len(fx.requests))
+		}
+		if waited := time.Since(started); waited > 5*time.Second {
+			t.Fatalf("resolveTurnReport waited %s, want the backoff ended by the cancelled context", waited)
+		}
+	})
 }

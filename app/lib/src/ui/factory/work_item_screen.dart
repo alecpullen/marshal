@@ -164,6 +164,7 @@ class WorkItemScreen extends StatefulWidget {
     this.pullActionsFor,
     this.onAccept,
     this.onAdoptHead,
+    this.onSoftStart,
     this.onStopWorker,
     this.onDeliveryChoice,
     this.workerAsks = const [],
@@ -304,6 +305,12 @@ class WorkItemScreen extends StatefulWidget {
   /// (`web/bridge/factory_adopt_head.go`). The decision it answers is the
   /// item's own, as the acceptance's is.
   final Future<void> Function(String reason)? onAdoptHead;
+
+  /// Starts a blocked queued item on its blocking need's current published
+  /// pull request head without dropping the need edge (blast radius design
+  /// D3). Null leaves the control off, and the bridge's served actions decide
+  /// whether the item is offered it at all.
+  final Future<void> Function()? onSoftStart;
 
   /// Stops the runtime of the item's worker and records it stopped: the answer
   /// to an unknown outcome the attestation cannot settle while a runtime is
@@ -452,6 +459,17 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       title: item.title,
       subtitle: item.stageWords,
       actions: [
+        // The deliberate soft-start override (blast radius design D3): a queued
+        // item starts on its blocking need's current published pull request
+        // head, and its ready gate still waits for the need.
+        if (widget.onSoftStart != null && item.canSoftStart)
+          Tip(
+            message: softStartTip,
+            child: Btn(
+              softStartLabel,
+              onTap: () => unawaited(widget.onSoftStart!()),
+            ),
+          ),
         // A draft that was never approved is the one item a discard ends
         // (factory-authoring 1 D1), so the action appears on no other state.
         if (widget.onDiscard != null && item.state == 'draft')
@@ -506,6 +524,22 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           status: _status(item),
           endWord: item.endWord,
         ),
+        // One stop is freezing this many queued items (blast radius design
+        // D2): the card says so concisely beside the stage.
+        if (item.blockingQueuedLabel.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text(
+            item.blockingQueuedLabel,
+            style: Ember.of(context).small.tint(Ember.of(context).warn),
+          ),
+        ],
+        if (widget.onSoftStart != null && item.canSoftStart) ...[
+          const SizedBox(height: Space.s8),
+          Text(
+            softStartNote,
+            style: Ember.of(context).small.tint(Ember.of(context).muted),
+          ),
+        ],
         if (widget.workerAsks.isNotEmpty) ...[
           const SizedBox(height: Space.s16),
           for (final (index, view) in widget.workerAsks.indexed) ...[

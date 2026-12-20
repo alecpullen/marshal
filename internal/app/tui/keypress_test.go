@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -28,5 +29,25 @@ func TestCtrlTIsUnbound(t *testing.T) {
 	}
 	if m.dock.IsOpen() {
 		t.Fatalf("Ctrl+T must not open a dock panel, got %T", m.dock.Panel())
+	}
+}
+
+// TestSkillSteerRefusalRestoresDraft pins that a steering text refused for an
+// unloadable :<skill> token steers nothing: the queue stays empty, the note
+// carries the refusal's own message, and the composer gets the line back.
+func TestSkillSteerRefusalRestoresDraft(t *testing.T) {
+	m := newViewTestModel(t, 80, 24)
+	m.busy = true
+	m.input.SetValue("use :tdd here")
+	m = sendKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if got := stateOf(m).SteeringQueue(); len(got) != 0 {
+		t.Fatalf("SteeringQueue() = %v, want empty after a refused steer", got)
+	}
+	if got := m.input.Value(); got != "use :tdd here" {
+		t.Fatalf("composer = %q, want the refused line back with its token", got)
+	}
+	if note := lastMessageContent(stateOf(m).Messages()); !strings.Contains(note, "no skill index") {
+		t.Fatalf("note = %q, want the refusal's own message", note)
 	}
 }

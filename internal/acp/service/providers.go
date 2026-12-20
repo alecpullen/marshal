@@ -206,15 +206,24 @@ func capsWire(caps provider.ModelCapabilities) acpwire.ModelCapabilities {
 //
 // A provider with no reader and no response reading is left out, never answered
 // with an empty meter. A poll that fails is an error sentence beside the last
-// good reading, if there is one. only names a single provider; empty asks about
-// all of them, in name order.
-//
-// poll false answers from the response readings alone and never asks a
-// provider's endpoint. It is how a project child answers its daemon: the
-// daemon's control agent is the one agent per host that polls, so a provider's
-// own limit is spent once rather than once per running child (subscription
-// usage plan 2, decision 2).
-func (h *Host) ProviderUsage(ctx context.Context, only string, poll bool) (acpwire.ProviderUsageResult, error) {
+// good reading, if there is one. provider names a single provider; empty asks
+// about all of them, in name order.
+func (h *Host) ProviderUsage(ctx context.Context, provider string) (acpwire.ProviderUsageResult, error) {
+	return h.providerUsage(ctx, provider, true)
+}
+
+// ProviderUsagePoll is ProviderUsage with poll controlling whether a
+// provider's endpoint is asked. poll false answers from the response readings
+// alone and never asks a provider's endpoint. It is how a project child
+// answers its daemon: the daemon's control agent is the one agent per host
+// that polls, so a provider's own limit is spent once rather than once per
+// running child (subscription usage plan 2, decision 2).
+func (h *Host) ProviderUsagePoll(ctx context.Context, only string, poll bool) (acpwire.ProviderUsageResult, error) {
+	return h.providerUsage(ctx, only, poll)
+}
+
+// providerUsage is ProviderUsagePoll's body.
+func (h *Host) providerUsage(ctx context.Context, only string, poll bool) (acpwire.ProviderUsageResult, error) {
 	st := h.currentState()
 	if st == nil {
 		return acpwire.ProviderUsageResult{}, errors.New("provider usage: the session has no state")
@@ -288,6 +297,10 @@ func usageWindowsWire(in []schema.UsageWindow) []acpwire.UsageWindow {
 		window := acpwire.UsageWindow{Label: w.Label, Used: w.Used}
 		if w.ResetsAt != nil {
 			window.ResetAt = w.ResetsAt.UTC().Format(time.RFC3339)
+		}
+		if w.Limited != nil {
+			limited := *w.Limited
+			window.Limited = &limited
 		}
 		out = append(out, window)
 	}

@@ -499,7 +499,9 @@ void main() {
     expect(find.byType(Field), findsOneWidget);
   });
 
-  testWidgets('the answer field follows its decision', (tester) async {
+  testWidgets('the answer field sits inside its ask card, above its actions', (
+    tester,
+  ) async {
     await pumpKit(
       tester,
       ItemAsks(
@@ -510,17 +512,17 @@ void main() {
       height: 1600,
     );
 
-    // The question is read first, and the field that answers it comes after
-    // (§5): a field drawn above the card asks for an answer to something the
-    // person has not been told yet.
-    final card = find.byType(AskCard);
-    final field = find.byType(Field);
-    expect(card, findsOneWidget);
-    expect(field, findsOneWidget);
+    // The field that answers the question sits inside the card's own border
+    // and ahead of the button it enables (§5): a field drawn under the card
+    // asks for an answer outside the room the question was given.
     expect(
-      tester.getTopLeft(field).dy,
-      greaterThan(tester.getTopLeft(card).dy),
-      reason: 'the answer follows the question it answers',
+      find.descendant(of: find.byType(AskCard), matching: find.byType(Field)),
+      findsOneWidget,
+    );
+    expect(
+      tester.getTopLeft(find.byType(Field)).dy,
+      lessThan(tester.getTopLeft(find.widgetWithText(Btn, 'Answer')).dy),
+      reason: 'the answer field comes before the action it enables',
     );
   });
 

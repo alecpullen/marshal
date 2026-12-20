@@ -453,8 +453,11 @@ func TestFactoryRequestRepairGrantsOnRepairsNotRounds(t *testing.T) {
 		if granted {
 			t.Fatalf("requesting a repair granted a round the item's repairs did not need: %+v", saved.Grants)
 		}
-		if n := len(saved.Grants); n != 1 {
-			t.Fatalf("grants = %d, want the initial one only", n)
+		if n := len(saved.Grants); n != 2 {
+			t.Fatalf("grants = %d, want the initial one and the 0-round reason grant", n)
+		}
+		if g := saved.Grants[1]; g.ID != "req-1" || g.AdditionalRounds != 0 || g.Reason != "the person asked for a repair" {
+			t.Fatalf("the reason grant = %+v, want a 0-round grant carrying the person's reason", g)
 		}
 	})
 

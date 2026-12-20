@@ -231,6 +231,62 @@ func TestCompletionPopupShowsSlashPrefix(t *testing.T) {
 	}
 }
 
+func TestCompletionSkillKindAcceptsToToken(t *testing.T) {
+	items := []completionItem{
+		{Text: "tdd", Description: "test-driven development", Kind: completionSkill},
+	}
+	p := newCompletionPopup(items)
+	p.update("td")
+	if !p.isVisible() {
+		t.Fatal("popup should be visible after filtering")
+	}
+	p.accept()
+	if p.acceptedText != ":tdd " {
+		t.Fatalf("acceptedText = %q, want %q", p.acceptedText, ":tdd ")
+	}
+	if p.isVisible() {
+		t.Fatal("popup should be hidden after accept")
+	}
+}
+
+func TestCompletionSkillDisabledRowInsertsNothing(t *testing.T) {
+	items := []completionItem{
+		{Text: "tdd", Kind: completionSkill, Disabled: true, Mark: "unavailable — blocked"},
+	}
+	p := newCompletionPopup(items)
+	p.update("td")
+	p.accept()
+	if p.acceptedText != "" {
+		t.Fatalf("acceptedText = %q, want no insert for a disabled row", p.acceptedText)
+	}
+	if p.isVisible() {
+		t.Fatal("popup should dismiss on a disabled row")
+	}
+}
+
+func TestCompletionSkillMarkRenders(t *testing.T) {
+	pop := newCompletionPopup([]completionItem{
+		{Text: "tdd", Description: "test-driven development", Kind: completionSkill, Mark: "active"},
+	})
+	pop.update("td")
+	m := newViewTestModel(t, 80, 24)
+	m.skillPopup = pop
+	section, ok := m.completionSection()
+	if !ok {
+		t.Fatal("expected a console section for the : popup")
+	}
+	lines := stripANSI(strings.Join(section.lines, "\n"))
+	if !strings.Contains(lines, ":tdd") {
+		t.Fatalf("expected :tdd in the popup rows, got %q", lines)
+	}
+	if !strings.Contains(lines, "active") {
+		t.Fatalf("expected the active mark in the popup rows, got %q", lines)
+	}
+	if !strings.Contains(lines, "test-driven development") {
+		t.Fatalf("expected the description after the mark, got %q", lines)
+	}
+}
+
 func TestCompletionPopupTitleFollowsPopupKind(t *testing.T) {
 	filePop := newCompletionPopup([]completionItem{{Text: "main.go", Kind: completionFile}})
 	filePop.update("ma")

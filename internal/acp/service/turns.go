@@ -80,6 +80,18 @@ func (s *Session) Prompt(ctx context.Context, params acpwire.PromptParams) (acpw
 	if s.closed.Load() {
 		return acpwire.PromptResult{}, errSessionClosed
 	}
+	// A :<skill> token is the person's own request to load a skill: it is
+	// resolved before the turn starts, so the first model call already sees
+	// the body. A refusal returns here, before any requeue: nothing is
+	// queued and no turn runs. A watch resume writes the turn's text itself
+	// and ignores params.Text, so it is not parsed.
+	if params.WatchResume == nil {
+		resolved, _, err := s.resolveSkillTokens(params.Text)
+		if err != nil {
+			return acpwire.PromptResult{}, err
+		}
+		params.Text = resolved
+	}
 	runner := s.currentRunner()
 	if runner == nil {
 		s.requeue(params)

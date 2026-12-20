@@ -2,6 +2,42 @@ import '../../model/marshal_activity.dart';
 import '../../model/place.dart';
 import '../kit/kit.dart';
 
+/// The Activity view's row focus that outlives its panel: a row's source opens
+/// another place and disposes the panel, so the shell owns one of these and
+/// the rebuilt Activity view returns focus to the row it was opened from
+/// (supervisor design D1).
+class ActivityFocus {
+  final _nodes = <String, FocusNode>{};
+  String? _pending;
+
+  FocusNode nodeFor(String id) =>
+      _nodes.putIfAbsent(id, () => FocusNode(debugLabel: 'activity $id'));
+
+  /// The row a source was opened from, when it is still waiting for focus.
+  String? get pending => _pending;
+
+  /// Remembers [id] as the row the next Activity view focuses.
+  void remember(String id) => _pending = id;
+
+  /// Takes the row waiting for focus, clearing it.
+  String? take() {
+    final id = _pending;
+    _pending = null;
+    return id;
+  }
+
+  /// The focus node already made for [id], if any.
+  FocusNode? nodeOf(String id) => _nodes[id];
+
+  void dispose() {
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
+    _nodes.clear();
+    _pending = null;
+  }
+}
+
 /// The supervisor's Activity view (supervisor design D2): timestamped
 /// assignment changes, authoritative Factory and PR events, approvals,
 /// questions and recovery outcomes for the scope.
@@ -21,6 +57,7 @@ class ActivityPanel extends StatefulWidget {
     this.failure,
     this.onOpen,
     this.onRetry,
+    this.focus,
   });
 
   /// The one scoped history, or null before it was built.
@@ -44,6 +81,10 @@ class ActivityPanel extends StatefulWidget {
   /// Reads again, for the one action a limit offers.
   final VoidCallback? onRetry;
 
+  /// The row focus that outlives this panel when a place change disposes it.
+  /// Null keeps the nodes local to this panel, as a lone view draws them.
+  final ActivityFocus? focus;
+
   @override
   State<ActivityPanel> createState() => _ActivityPanelState();
 }
@@ -56,7 +97,8 @@ class _ActivityPanelState extends State<ActivityPanel> {
   final _scroll = ScrollController();
 
   /// One focus node per row, so focus returns to the row a source was opened
-  /// from once the place is shown again.
+  /// from once the place is shown again. The shared focus owns them when the
+  /// shell passes one, so they outlive this panel.
   final _rowNodes = <String, FocusNode>{};
 
   String? _returnFocus;
@@ -64,27 +106,36 @@ class _ActivityPanelState extends State<ActivityPanel> {
   @override
   void dispose() {
     _scroll.dispose();
-    for (final node in _rowNodes.values) {
-      node.dispose();
+    if (widget.focus == null) {
+      for (final node in _rowNodes.values) {
+        node.dispose();
+      }
     }
     super.dispose();
   }
 
   /// Opens [row]'s source, then returns focus to the row it was opened from
-  /// once the place has been shown (supervisor design D1).
+  /// once the place has been shown (supervisor design D1). The shared focus
+  /// keeps the row when the navigation disposes this panel, so the rebuilt
+  /// Activity view focuses it.
   void _open(MarshalActivity row) {
     final place = row.place;
     if (place == null) return;
     _returnFocus = row.id;
+    widget.focus?.remember(row.id);
     widget.onOpen?.call(place);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final id = _returnFocus;
+      final id = widget.focus?.take() ?? _returnFocus;
       _returnFocus = null;
       if (id == null) return;
-      _rowNodes[id]?.requestFocus();
+      _rowNode(id).requestFocus();
     });
   }
+
+  FocusNode _rowNode(String id) =>
+      widget.focus?.nodeFor(id) ??
+      _rowNodes.putIfAbsent(id, () => FocusNode(debugLabel: 'activity $id'));
 
   @override
   Widget build(BuildContext context) {
@@ -109,6 +160,7 @@ class _ActivityPanelState extends State<ActivityPanel> {
       for (final row in history.rows)
         if (_origin == null || row.origin == _origin) row,
     ];
+    _restoreFocus(context, rows);
     return ListView(
       controller: _scroll,
       padding: const EdgeInsets.all(Space.s12),
@@ -150,13 +202,26 @@ class _ActivityPanelState extends State<ActivityPanel> {
     );
   }
 
+  /// The row focus that was waiting when this panel was built: scheduled for
+  /// the frame after its row exists, so a place change that disposed the old
+  /// panel still returns focus to the row it opened from (supervisor D1).
+  void _restoreFocus(BuildContext context, List<MarshalActivity> rows) {
+    final focus = widget.focus;
+    final pending = focus?.pending;
+    if (pending == null) return;
+    if (!rows.any((row) => row.id == pending)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final id = focus?.take();
+      if (id == null) return;
+      _rowNode(id).requestFocus();
+    });
+  }
+
   /// One event row: its words, the source it names, the age of its source
   /// time, and the link to its source when the daemon gave one.
   Widget _row(BuildContext context, MarshalActivity row) {
-    final node = _rowNodes.putIfAbsent(
-      row.id,
-      () => FocusNode(debugLabel: 'activity ${row.id}'),
-    );
+    final node = _rowNode(row.id);
     final linked = row.place != null && widget.onOpen != null;
     return Focus(
       focusNode: node,

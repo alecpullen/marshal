@@ -87,6 +87,8 @@ import '../factory/work_item_screen.dart';
 import '../kit/kit.dart';
 import '../marshal/marshal_place.dart';
 import '../marshal/reference_picker.dart';
+import '../marshal/supervisor_overview.dart' show SupervisorCurrentTask;
+import '../marshal/supervisor_panel.dart' show SupervisorPanelMemory;
 import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
 import '../shared/plan_usage.dart' show PlanUsageScope;
@@ -1391,6 +1393,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// nothing here is sent by opening a conversation.
   final _marshalReferences = <String, MarshalReference>{};
 
+  /// The host the sidebar's switcher has in scope, as the supervisor's
+  /// selected hosts read it when the scope is derived.
+  String? _sidebarHost;
+
+  /// The supervisor factory for the scope, kept while its stores and selected
+  /// host are the same so a rebuild does not recreate the supervisor.
+  MarshalSupervisor Function(MarshalModel model)? _supervisorFactory;
+  Object? _supervisorFactoryKey;
+
+  /// The supervisor panel's tab and Activity row focus for each conversation,
+  /// kept by this screen so returning after a place change reopens the tab and
+  /// returns focus to the initiating row (supervisor design D1).
+  final _marshalPanelMemories = <String, SupervisorPanelMemory>{};
+
+  SupervisorPanelMemory _marshalPanelMemory(Place place, String host) {
+    final key = '$host\u0000${place.id ?? ''}\u0000${place.draft ?? ''}';
+    return _marshalPanelMemories.putIfAbsent(key, SupervisorPanelMemory.new);
+  }
+
   /// How many drafts *Ask Marshal* has opened, so each has its own id: a reused
   /// draft id would replay whatever task it first created.
   int _askMarshalDrafts = 0;
@@ -1924,6 +1945,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       view.dispose();
     }
     _threadViews.clear();
+    for (final memory in _marshalPanelMemories.values) {
+      memory.dispose();
+    }
+    _marshalPanelMemories.clear();
     super.dispose();
   }
 
@@ -3402,6 +3427,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       reference: _marshalReferences[place.draft ?? place.id],
       build: build,
       supervisorFor: _supervisorFor(navigation),
+      panelMemory: _marshalPanelMemory(place, host),
       threadStore: widget.threadStore,
       composerFor: widget.composerFor,
       navigation: navigation,
@@ -3438,24 +3464,31 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   MarshalSupervisor Function(MarshalModel model)? _supervisorFor(
     PlaceNavigation navigation,
   ) {
+    _sidebarHost = navigation.host;
     final factory = widget.factory;
     final pulls = widget.pulls;
     if (factory == null || pulls == null) return null;
-    final queues = _supervisorQueues();
-    final bindings = _marshalBindings();
-    final selectedHosts = navigation.host == null
-        ? [for (final host in widget.store.hosts) host.name]
-        : [navigation.host!];
-    return (model) => MarshalSupervisor(
+    final key = (factory, pulls, widget.inbox, navigation.host);
+    if (_supervisorFactoryKey == key && _supervisorFactory != null) {
+      return _supervisorFactory;
+    }
+    _supervisorFactoryKey = key;
+    return _supervisorFactory = (model) => MarshalSupervisor(
       model: model,
       factory: factory,
       fleet: widget.store,
       inbox: widget.inbox,
       pulls: pulls,
-      queues: queues,
+      queues: const [],
+      queuesFor: _supervisorQueues,
       identityOf: _marshalIdentityOf,
-      bindings: () => bindings,
-      selectedHosts: () => selectedHosts,
+      bindings: _marshalBindings,
+      selectedHosts: () {
+        final host = _sidebarHost;
+        return host == null
+            ? [for (final host in widget.store.hosts) host.name]
+            : [host];
+      },
       now: () => widget.store.now,
     );
   }
@@ -5746,6 +5779,7 @@ class _MarshalRegion extends StatefulWidget {
     this.audit = const [],
     this.identityOf,
     this.onDiscuss,
+    this.panelMemory,
   });
 
   final String host;
@@ -5798,6 +5832,11 @@ class _MarshalRegion extends StatefulWidget {
   /// Opens Marshal about one work item (*Discuss with Marshal*).
   final void Function(MarshalWorkItem item)? onDiscuss;
 
+  /// The panel's tab and Activity row focus kept by the shell, so returning
+  /// after a place change reopens the tab and returns focus to the row it
+  /// opened from (supervisor design D1).
+  final SupervisorPanelMemory? panelMemory;
+
   final PlaceNavigation navigation;
 
   /// Builds the store a task's transcript reads, as a thread place does. Null
@@ -5819,12 +5858,12 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   /// switching places inside it keeps each view's draft.
   late final MarshalModel _model = widget.build(widget.host);
 
-  /// The scoped supervisor over [_model], built once and disposed with this
-  /// region: its listeners follow the stores the Studio already reads, and are
-  /// removed when the destination goes (supervisor design D1-D2).
-  late final MarshalSupervisor? _supervisor = widget.supervisorFor?.call(
-    _model,
-  );
+  /// The scoped supervisor over [_model], disposed with this region: its
+  /// listeners follow the stores the Studio already reads, and are removed
+  /// when the destination goes (supervisor design D1-D2). It is adopted again
+  /// only when the shell's supervisor factory changes — same stores and host
+  /// keep it, because its closures read the current lists at each derive.
+  MarshalSupervisor? _supervisor;
 
   /// The open task's session, rebuilt when the task changes.
   StackStore? _store;
@@ -5840,13 +5879,22 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   void initState() {
     super.initState();
     _follow();
-    _supervisor?.start();
+    _adoptSupervisor();
     _applyAbout();
+  }
+
+  void _adoptSupervisor() {
+    _supervisor = widget.supervisorFor?.call(_model);
+    _supervisor?.start();
   }
 
   @override
   void didUpdateWidget(_MarshalRegion old) {
     super.didUpdateWidget(old);
+    if (old.supervisorFor != widget.supervisorFor) {
+      _supervisor?.dispose();
+      _adoptSupervisor();
+    }
     if (old.taskId != widget.taskId || old.draft != widget.draft) _follow();
     if (old.about != widget.about ||
         old.reference != widget.reference ||
@@ -6122,11 +6170,18 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         stopping: _model.stopping,
         supervisor: _supervisor,
         inbox: widget.inbox,
+        // The reserved current-task slot: the open task's own plan and
+        // investigative agents from its already-authorized transcript, never
+        // an invented task.
+        current: store == null
+            ? null
+            : SupervisorCurrentTask(store: store, task: _model.task),
         factory: widget.factory,
         pulls: widget.pulls,
         audit: widget.audit,
         identityOf: widget.identityOf,
         onDiscuss: widget.onDiscuss,
+        panelMemory: widget.panelMemory,
       ),
     );
   }

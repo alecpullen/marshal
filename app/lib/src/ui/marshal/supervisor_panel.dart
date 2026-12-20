@@ -22,6 +22,17 @@ import 'work_panel.dart';
 /// activity.
 enum SupervisorView { overview, work, activity }
 
+/// What the panel keeps across a place change that disposes it (supervisor
+/// design D1): the selected tab and the Activity row focus, owned by the
+/// shell so returning to the conversation reopens the tab and returns focus
+/// to the initiating row.
+class SupervisorPanelMemory {
+  SupervisorView view = SupervisorView.overview;
+  final ActivityFocus activity = ActivityFocus();
+
+  void dispose() => activity.dispose();
+}
+
 /// The one scrollable operational panel beside Marshal's conversation
 /// (supervisor D1-D2).
 ///
@@ -58,6 +69,7 @@ class SupervisorPanel extends StatefulWidget {
     this.audit = const [],
     this.identityOf,
     this.onDiscuss,
+    this.memory,
   });
 
   /// The host-local tasks, drafts and attention result.
@@ -122,6 +134,10 @@ class SupervisorPanel extends StatefulWidget {
   /// Opens Marshal about one work item (*Discuss with Marshal*, D3).
   final void Function(MarshalWorkItem item)? onDiscuss;
 
+  /// The tab and row focus kept across a place change that disposes the
+  /// panel. Null starts on [initialView] with this panel's own row nodes.
+  final SupervisorPanelMemory? memory;
+
   @override
   State<SupervisorPanel> createState() => _SupervisorPanelState();
 }
@@ -164,7 +180,7 @@ class _ActivityEvent {
 }
 
 class _SupervisorPanelState extends State<SupervisorPanel> {
-  late int _tab = widget.initialView.index;
+  late int _tab = (widget.memory?.view ?? widget.initialView).index;
 
   /// Each tab's drill-in stack: opening a row pushes one detail, and Back
   /// pops the last. It is per tab, so changing tabs preserves what was open
@@ -442,7 +458,10 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
                   TabItem('Activity'),
                 ],
                 index: _tab,
-                onChanged: (index) => setState(() => _tab = index),
+                onChanged: (index) {
+                  setState(() => _tab = index);
+                  widget.memory?.view = SupervisorView.values[index];
+                },
               ),
             ),
             const Hairline(),
@@ -504,6 +523,7 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
         now: _now,
         onOpen: widget.onOpen,
         onRetry: widget.onRetry,
+        focus: widget.memory?.activity,
       );
     }
     final drills = _drills[tab];

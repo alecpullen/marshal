@@ -32,6 +32,7 @@ class WorkPanel extends StatefulWidget {
     this.onDiscuss,
     this.onRetryAssignment,
     this.onRetry,
+    this.initialItem,
   });
 
   /// The one Work projection for the scope.
@@ -58,6 +59,9 @@ class WorkPanel extends StatefulWidget {
   /// Reads the work again, for the one action a limit offers.
   final VoidCallback? onRetry;
 
+  /// The item whose detail opens first, or null for the list.
+  final MarshalWorkItem? initialItem;
+
   @override
   State<WorkPanel> createState() => _WorkPanelState();
 }
@@ -73,6 +77,11 @@ class _WorkPanelState extends State<WorkPanel> {
   /// The item whose detail is open, or null for the list.
   MarshalWorkItem? _selected;
 
+  /// Whether the selected item is no longer in the projection that was last
+  /// read: a fresh read that dropped it leaves the detail out of date, even
+  /// when the projection itself reports no limit.
+  bool _gone = false;
+
   /// The item the factory is holding open, as its host alias and id: one hold
   /// at a time, always released by a matching close.
   (String, String)? _held;
@@ -80,6 +89,20 @@ class _WorkPanelState extends State<WorkPanel> {
   final _scroll = ScrollController();
 
   DateTime get _now => widget.now ?? DateTime.now();
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialItem;
+    if (initial == null) return;
+    _selected = initial;
+    final alias = _aliasOf(initial);
+    final factory = widget.factory;
+    if (factory != null && alias.isNotEmpty && initial.id.isNotEmpty) {
+      factory.open(alias, initial.id);
+      _held = (alias, initial.id);
+    }
+  }
 
   @override
   void didUpdateWidget(WorkPanel old) {
@@ -93,8 +116,9 @@ class _WorkPanelState extends State<WorkPanel> {
       selected.projectId,
     );
     // The item is still in the projection: the detail follows the fresh
-    // record. One that is gone keeps what it showed, marked stale by its
-    // projection's limits.
+    // record. One that is gone keeps what it showed, marked stale from here
+    // on rather than by the projection's own limits alone.
+    _gone = current == null;
     if (current != null && !identical(current, selected)) {
       _selected = current;
     }
@@ -127,7 +151,10 @@ class _WorkPanelState extends State<WorkPanel> {
       factory.open(alias, item.id);
       _held = (alias, item.id);
     }
-    setState(() => _selected = item);
+    setState(() {
+      _selected = item;
+      _gone = false;
+    });
   }
 
   /// Releases the one held detail, with the matching close.
@@ -141,7 +168,10 @@ class _WorkPanelState extends State<WorkPanel> {
   /// Closes the detail and returns to the list, releasing its hold.
   void _back() {
     _release();
-    setState(() => _selected = null);
+    setState(() {
+      _selected = null;
+      _gone = false;
+    });
   }
 
   MarshalWorkItem? _itemOfKey(
@@ -513,7 +543,8 @@ class _WorkPanelState extends State<WorkPanel> {
     final prs = evidence.prs;
     final worker = item.worker;
     final completion = item.completion;
-    final stale = work.cachedOnly || work.limited || work.readFailure != null;
+    final stale =
+        work.cachedOnly || work.limited || work.readFailure != null || _gone;
     final needs = work.needsOf(item.instance, item.id);
     final unlocks = work.dependentsOf(item.instance, item.id);
     final submission = item.submissionId.isEmpty
@@ -540,8 +571,11 @@ class _WorkPanelState extends State<WorkPanel> {
         if (stale) ...[
           const SizedBox(height: Space.s8),
           Text(
-            'This detail may be out of date: the work was last read and could '
-            'not be refreshed.',
+            _gone
+                ? 'This detail may be out of date: the item is no longer in the '
+                      'work that was read.'
+                : 'This detail may be out of date: the work was last read and '
+                      'could not be refreshed.',
             style: e.small.tint(e.muted),
           ),
         ],

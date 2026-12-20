@@ -3,8 +3,131 @@ import '../../model/inbox_model.dart';
 import '../../model/marshal_model.dart';
 import '../../model/marshal_supervisor.dart';
 import '../../model/place.dart';
+import '../../model/stack_store.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
+
+/// The reserved current-task slot above the Overview's sections (supervisor
+/// design D2): the coordinator's own current plan and investigative agents
+/// from the open task's already-authorized transcript, only while active.
+/// Completed work can be reopened without opening a task nobody named.
+class SupervisorCurrentTask extends StatefulWidget {
+  const SupervisorCurrentTask({
+    super.key,
+    required this.store,
+    required this.task,
+  });
+
+  /// The open task's transcript, already authorized for this conversation.
+  final StackStore store;
+
+  /// The open task, or null before a task exists.
+  final MarshalTask? task;
+
+  @override
+  State<SupervisorCurrentTask> createState() => _SupervisorCurrentTaskState();
+}
+
+class _SupervisorCurrentTaskState extends State<SupervisorCurrentTask> {
+  bool _reopened = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(SupervisorCurrentTask old) {
+    super.didUpdateWidget(old);
+    if (old.store != widget.store) {
+      old.store.removeListener(_changed);
+      widget.store.addListener(_changed);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final task = widget.task;
+    if (task == null) return const SizedBox.shrink();
+    final e = Ember.of(context);
+    WirePlan? plan;
+    for (final node in widget.store.nodes) {
+      final candidate = node.plan;
+      if (candidate != null) plan = candidate;
+    }
+    final agents = [
+      for (final node in widget.store.nodes)
+        if ((node.tool?.subagentID ?? 0) > 0) node,
+    ];
+    final active = task.state == MarshalTaskState.open;
+    final completed =
+        plan != null &&
+        (plan.cleared == true || (plan.total > 0 && plan.done >= plan.total));
+    if (!active && !_reopened && (plan != null || agents.isNotEmpty)) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: Btn(
+          'Reopen completed work',
+          onTap: () => setState(() => _reopened = true),
+        ),
+      );
+    }
+    if (plan == null && agents.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!active && _reopened) ...[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Btn(
+              'Hide completed work',
+              onTap: () => setState(() => _reopened = false),
+            ),
+          ),
+          const SizedBox(height: Space.s8),
+        ],
+        if (plan != null) ...[
+          Label('Current plan', count: plan.total),
+          const SizedBox(height: Space.s8),
+          Text(
+            [
+              '${plan.done} of ${plan.total}',
+              if (plan.activeText != null && plan.activeText!.isNotEmpty)
+                plan.activeText!,
+              if (completed) 'completed',
+            ].join(' · '),
+            style: e.small.tint(e.muted),
+          ),
+          const SizedBox(height: Space.s12),
+        ],
+        if (agents.isNotEmpty) ...[
+          Label('Investigative agents', count: agents.length),
+          const SizedBox(height: Space.s8),
+          Rows([
+            for (final node in agents)
+              RowItem(
+                name: node.tool!.display.isEmpty
+                    ? node.tool!.name
+                    : node.tool!.display,
+                description: 'Subagent #${node.tool!.subagentID}',
+              ),
+          ]),
+        ],
+      ],
+    );
+  }
+}
 
 /// The supervisor's Overview (supervisor design D2): the reserved slot for the
 /// coordinator's own current plan above, what needs the person, the Factory

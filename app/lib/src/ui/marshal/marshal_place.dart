@@ -56,6 +56,7 @@ class MarshalPlace extends StatefulWidget {
     this.audit = const [],
     this.identityOf,
     this.onDiscuss,
+    this.panelMemory,
   });
 
   /// The host-local tasks, drafts and attention result.
@@ -136,6 +137,11 @@ class MarshalPlace extends StatefulWidget {
   /// Opens Marshal about one work item (*Discuss with Marshal*, D3).
   final void Function(MarshalWorkItem item)? onDiscuss;
 
+  /// The panel's tab and Activity row focus kept by the shell, so a place
+  /// change that disposes this destination returns to the same tab and row
+  /// (supervisor design D1). Null starts on the panel's default tab.
+  final SupervisorPanelMemory? panelMemory;
+
   @override
   State<MarshalPlace> createState() => _MarshalPlaceState();
 }
@@ -192,6 +198,7 @@ class _MarshalPlaceState extends State<MarshalPlace> {
             audit: widget.audit,
             identityOf: widget.identityOf,
             onDiscuss: widget.onDiscuss,
+            memory: widget.panelMemory,
           ),
         ),
       ).whenComplete(() {
@@ -311,6 +318,7 @@ class _MarshalPlaceState extends State<MarshalPlace> {
                     audit: widget.audit,
                     identityOf: widget.identityOf,
                     onDiscuss: widget.onDiscuss,
+                    memory: widget.panelMemory,
                   ),
                 ),
               ],

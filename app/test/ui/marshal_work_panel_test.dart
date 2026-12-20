@@ -863,7 +863,8 @@ void main() {
         await tester.pump();
         expect(find.text('Plan 05 revised'), findsOneWidget);
 
-        // The item is gone from the projection: the detail keeps what it showed.
+        // The item is gone from the projection: the detail keeps what it showed
+        // and says it may be out of date, even on a fresh read.
         await pumpKit(
           tester,
           WorkPanel(
@@ -877,6 +878,13 @@ void main() {
         );
         await tester.pump();
         expect(find.text('Plan 05 revised'), findsOneWidget);
+        expect(
+          find.text(
+            'This detail may be out of date: the item is no longer in the '
+            'work that was read.',
+          ),
+          findsOneWidget,
+        );
       },
     );
 
@@ -1158,6 +1166,94 @@ void main() {
         await tester.pump();
         await tester.pump();
         expect(FocusManager.instance.primaryFocus?.debugLabel, 'activity s-1');
+      },
+    );
+
+    testWidgets('a row focus outlives the panel a place change disposes', (
+      tester,
+    ) async {
+      final focus = ActivityFocus();
+      addTearDown(focus.dispose);
+      final opened = <Place>[];
+      final history = historyOf([
+        activityOf(
+          id: 's-1',
+          text: 'Assignment to Alpha is running',
+          place: const Place(PlaceKind.thread, host: 'alpha', id: 'th-1'),
+        ),
+      ]);
+      var showing = true;
+      late StateSetter setHost;
+      await pumpKit(
+        tester,
+        StatefulBuilder(
+          builder: (context, setState) {
+            setHost = setState;
+            if (!showing) return const SizedBox();
+            return ActivityPanel(
+              history: history,
+              host: 'alpha',
+              now: now,
+              focus: focus,
+              onOpen: (place) {
+                opened.add(place);
+                setState(() => showing = false);
+              },
+            );
+          },
+        ),
+        height: 1600,
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('Assignment to Alpha is running'));
+      await tester.pump();
+      expect(opened, [
+        const Place(PlaceKind.thread, host: 'alpha', id: 'th-1'),
+      ]);
+      // The place change disposed the panel while the row was still pending.
+      expect(focus.pending, 's-1');
+
+      // Returning to the list with the same focus returns focus to the row.
+      setHost(() => showing = true);
+      await tester.pump();
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'activity s-1');
+    });
+
+    testWidgets(
+      'the panel reopens on the Activity tab this conversation kept',
+      (tester) async {
+        final memory = SupervisorPanelMemory();
+        addTearDown(memory.dispose);
+        final model = MarshalModel.seeded(host: 'alpha', now: () => now);
+        addTearDown(model.dispose);
+        final history = historyOf([
+          activityOf(id: 's-1', text: 'Assignment to Alpha is running'),
+        ]);
+        Widget screen() => SupervisorPanel(
+          model: model,
+          host: 'alpha',
+          now: now,
+          memory: memory,
+          activity: ActivityPanel(
+            history: history,
+            host: 'alpha',
+            now: now,
+            focus: memory.activity,
+          ),
+        );
+        await pumpKit(tester, screen(), height: 1600);
+        await tester.pump();
+        await tester.tap(find.text('Activity'));
+        await tester.pump();
+        expect(find.text('Assignment to Alpha is running'), findsOneWidget);
+
+        // A place change disposes the panel; returning reopens the tab.
+        await tester.pumpWidget(const SizedBox());
+        await pumpKit(tester, screen(), height: 1600);
+        await tester.pump();
+        expect(find.text('Assignment to Alpha is running'), findsOneWidget);
       },
     );
 

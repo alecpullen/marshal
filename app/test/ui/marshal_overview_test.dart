@@ -7,7 +7,9 @@ import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/marshal_supervisor.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/pulls_store.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart' hide AskKind;
 import 'package:marshal_app/src/ui/marshal/supervisor_overview.dart';
@@ -799,6 +801,145 @@ void main() {
       expect(asked, isEmpty);
       await model.refresh();
       expect(asked, isEmpty, reason: 'no task id was invented for a read');
+    },
+  );
+
+  test('a supervisor reads bindings, hosts and queues added after its first '
+      'snapshot', () async {
+    var bindings = <MarshalBinding>[];
+    var hosts = <String>[];
+    var queues = <SupervisorQueue>[];
+    final registry = HostRegistry(discovery: () async => const []);
+    final fleet = FleetStore(registry, now: () => now);
+    addTearDown(fleet.dispose);
+    final factory = FactoryStore(registry, now: () => now);
+    addTearDown(factory.dispose);
+    final inbox = InboxModel(
+      fleet,
+      client: (_) => throw StateError('no host is read here'),
+    );
+    addTearDown(inbox.dispose);
+    final pullsStore = PullsStore(registry, fleet);
+    addTearDown(pullsStore.dispose);
+    final pulls = PullsModel(
+      pullsStore,
+      client: (_) => throw StateError('no host is read here'),
+    );
+    addTearDown(pulls.dispose);
+    final model = MarshalModel.seeded(host: 'local', now: () => now);
+    addTearDown(model.dispose);
+    final supervisor = MarshalSupervisor(
+      model: model,
+      factory: factory,
+      fleet: fleet,
+      inbox: inbox,
+      pulls: pulls,
+      queues: const [],
+      queuesFor: () => queues,
+      identityOf: (host) async => MarshalDaemonIdentity('d-$host'),
+      bindings: () => bindings,
+      selectedHosts: () => hosts,
+      now: () => now,
+    );
+    addTearDown(supervisor.dispose);
+    supervisor.start();
+    await eventually(() => supervisor.snapshot != null && !supervisor.loading);
+    expect(supervisor.snapshot!.scope.entries, isEmpty);
+    expect(supervisor.snapshot!.capacity.owners, isEmpty);
+
+    bindings = const [
+      MarshalBinding(
+        host: 'local',
+        projectId: 'p-alpha',
+        projectRoot: '/home/u/alpha',
+      ),
+    ];
+    hosts = const ['local'];
+    final queue = QueueModel(registry, factory, host: 'local', now: () => now);
+    addTearDown(queue.dispose);
+    queues = [SupervisorQueue(host: 'local', queue: queue)];
+    await supervisor.refresh();
+    await eventually(
+      () =>
+          supervisor.snapshot?.scope.entries.length == 1 &&
+          supervisor.snapshot?.capacity.owners.length == 1,
+    );
+    expect(supervisor.snapshot!.scope.kind, MarshalScopeKind.entry);
+    expect(supervisor.snapshot!.scope.entries.single.projectId, 'p-alpha');
+    expect(supervisor.snapshot!.capacity.owners.single.host, 'local');
+  });
+
+  testWidgets(
+    'the current-task slot reads the open task’s plan and investigative '
+    'agents',
+    (tester) async {
+      final store = StackStore.seeded(
+        const StackSnapshot(
+          sessionID: 's-1',
+          rev: 1,
+          roots: ['plan:1', 'tool:1'],
+          nodes: [
+            WireNode(
+              id: 'plan:1',
+              kind: 'plan',
+              plan: WirePlan(done: 1, total: 3, activeText: 'Wire the slot'),
+            ),
+            WireNode(
+              id: 'tool:1',
+              kind: 'tool',
+              tool: WireTool(
+                name: 'investigate',
+                display: 'Inspect the fixture',
+                subagentID: 4,
+              ),
+            ),
+          ],
+        ),
+      );
+      addTearDown(store.dispose);
+      final task = MarshalTask(
+        id: 't-1',
+        sessionId: 's-1',
+        title: 'Task t-1',
+        state: MarshalTaskState.open,
+        updatedAt: now,
+      );
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: SupervisorOverview(
+            snapshot: snapshotOf(),
+            host: 'local',
+            now: now,
+            current: SupervisorCurrentTask(store: store, task: task),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.textContaining('Wire the slot'), findsOneWidget);
+      expect(find.text('Inspect the fixture'), findsOneWidget);
+      expect(find.textContaining('Subagent #4'), findsOneWidget);
+
+      // Completed work is reopened from the slot rather than shown unasked.
+      final stopped = MarshalTask(
+        id: 't-1',
+        sessionId: 's-1',
+        title: 'Task t-1',
+        state: MarshalTaskState.stopped,
+        updatedAt: now,
+      );
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: SupervisorCurrentTask(store: store, task: stopped),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Reopen completed work'), findsOneWidget);
+      expect(find.textContaining('Wire the slot'), findsNothing);
+      await tester.tap(find.text('Reopen completed work'));
+      await tester.pump();
+      expect(find.textContaining('Wire the slot'), findsOneWidget);
     },
   );
 }

@@ -893,6 +893,7 @@ class MarshalSupervisor extends ChangeNotifier {
     required InboxModel inbox,
     required PullsModel pulls,
     required List<SupervisorQueue> queues,
+    List<SupervisorQueue> Function()? queuesFor,
     required MarshalIdentityOf identityOf,
     List<MarshalBinding> Function()? bindings,
     List<String> Function()? selectedHosts,
@@ -903,18 +904,12 @@ class MarshalSupervisor extends ChangeNotifier {
        _inbox = inbox,
        _pulls = pulls,
        _queues = List.unmodifiable(queues),
+       _queuesFor = queuesFor,
        _identityOf = identityOf,
        _bindings = bindings ?? (() => const <MarshalBinding>[]),
        _selectedHosts = selectedHosts ?? (() => const <String>[]),
        _now = now ?? DateTime.now {
-    _sources = <Listenable>[
-      _model,
-      _factory,
-      _fleet,
-      _inbox,
-      _pulls,
-      for (final entry in _queues) entry.queue,
-    ];
+    _sources = <Listenable>[_model, _factory, _fleet, _inbox, _pulls];
   }
 
   final MarshalModel _model;
@@ -923,12 +918,19 @@ class MarshalSupervisor extends ChangeNotifier {
   final InboxModel _inbox;
   final PullsModel _pulls;
   final List<SupervisorQueue> _queues;
+  final List<SupervisorQueue> Function()? _queuesFor;
   final MarshalIdentityOf _identityOf;
   final List<MarshalBinding> Function() _bindings;
   final List<String> Function() _selectedHosts;
   final DateTime Function() _now;
 
   late final List<Listenable> _sources;
+  final _queueSources = <Listenable>{};
+
+  /// The queues this derivation reads: a host added after the first
+  /// derivation reaches its queue through this, and a queue nobody read
+  /// stays out until its host is in scope.
+  List<SupervisorQueue> get _currentQueues => _queuesFor?.call() ?? _queues;
 
   SupervisorSnapshot? _snapshot;
   String? _failure;
@@ -954,6 +956,7 @@ class MarshalSupervisor extends ChangeNotifier {
     for (final source in _sources) {
       source.addListener(_changed);
     }
+    _syncQueues();
     unawaited(_derive());
   }
 
@@ -964,6 +967,25 @@ class MarshalSupervisor extends ChangeNotifier {
     _started = false;
     for (final source in _sources) {
       source.removeListener(_changed);
+    }
+    for (final source in _queueSources) {
+      source.removeListener(_changed);
+    }
+    _queueSources.clear();
+  }
+
+  /// Follows the queues the current hosts hold: a queue added by a later
+  /// host is listened to, and one whose host left is released.
+  void _syncQueues() {
+    if (!_started) return;
+    final next = {for (final entry in _currentQueues) entry.queue};
+    for (final source in _queueSources.toList()) {
+      if (next.contains(source)) continue;
+      source.removeListener(_changed);
+      _queueSources.remove(source);
+    }
+    for (final source in next) {
+      if (_queueSources.add(source)) source.addListener(_changed);
     }
   }
 
@@ -986,6 +1008,7 @@ class MarshalSupervisor extends ChangeNotifier {
 
   Future<void> _derive() async {
     if (_disposed) return;
+    _syncQueues();
     final seq = ++_deriveSeq;
     _deriving++;
     notifyListeners();
@@ -1024,6 +1047,7 @@ class MarshalSupervisor extends ChangeNotifier {
   /// discarded by [_derive], which checks its own generation after waiting.
   Future<SupervisorSnapshot> _project(MarshalScope scope) async {
     final now = _now();
+    final queues = _currentQueues;
     final identities = <String, Future<MarshalDaemonIdentity>>{};
     Future<MarshalDaemonIdentity> identityFor(String host) {
       final trimmed = host.trim();
@@ -1152,7 +1176,7 @@ class MarshalSupervisor extends ChangeNotifier {
     // owner, so the one read answers for both. A queue nobody read has no lane
     // count rather than zero lanes.
     final owners = <String, SupervisorLanes>{};
-    for (final entry in _queues) {
+    for (final entry in queues) {
       final identity = await identityFor(entry.host);
       if (!identity.proven) continue;
       if (!scope.coversInstance(identity.instance)) continue;
@@ -1199,7 +1223,7 @@ class MarshalSupervisor extends ChangeNotifier {
       final identity = await identityFor(host);
       if (!identity.proven) continue;
       if (!scope.coversInstance(identity.instance)) continue;
-      final queue = _queueOf(host);
+      final queue = _queueOf(host, queues);
       for (final item in _factory.items(host: host)) {
         if (!isActiveItem(item)) continue;
         if (!scope.hostLocal &&
@@ -1294,8 +1318,8 @@ class MarshalSupervisor extends ChangeNotifier {
   }
 
   /// The host's own queue, when the app wired one for the alias it names.
-  QueueModel? _queueOf(String host) {
-    for (final entry in _queues) {
+  QueueModel? _queueOf(String host, List<SupervisorQueue> queues) {
+    for (final entry in queues) {
       if (entry.host == host) return entry.queue;
     }
     return null;

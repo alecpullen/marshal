@@ -1450,6 +1450,18 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
+	// An approval the call asks for needs every plan's resolved CI
+	// configuration settled before anything is written (factory manager
+	// design D2): a call whose approval would be refused is refused whole,
+	// so nothing is appended and nothing is approved.
+	if authority != "" {
+		for at := range plans {
+			if !factoryChecksSettled(plans[at].Resolved.Config) {
+				writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(plans[at].Key, factoryChecksRefusal()))
+				return
+			}
+		}
+	}
 	submitter, ok := s.factory.(factorySubmitter)
 	if !ok {
 		writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
@@ -1800,6 +1812,15 @@ func (s *Server) factoryToolDryRunSubmit(w http.ResponseWriter, id json.RawMessa
 			result.Items = append(result.Items, item)
 			continue
 		}
+		// A dry run that asks to approve answers the same refusal the real
+		// call gives on the plan whose resolved configuration leaves the
+		// approval unsettled, without resolving anything further for it.
+		if authority != "" && !factoryChecksSettled(prepared.Plan.Resolved.Config) {
+			item := factoryDryRunItem(prepared.Plan.Key, prepared.Plan.Resolved, prepared.Sources)
+			item.Refusal = factoryRefusalViewOf(factoryChecksRefusal())
+			result.Items = append(result.Items, item)
+			continue
+		}
 		resolved = append(resolved, prepared.Plan)
 		// The plan's edges are answered as sent: a "key:" edge names a plan of
 		// this submission, and nothing has been written that could give it an
@@ -1887,7 +1908,7 @@ func factorySubmissionItemEdges(edges []string) []string {
 // every other tool's denial does.
 func factoryToolSubmitRefusal(key string, err error) factoryToolFailure {
 	failure := factoryFailureOf(err)
-	if key != "" && failure.Code == factoryCodeInvalidInput {
+	if key != "" && (failure.Code == factoryCodeInvalidInput || failure.Code == factoryCodeUnsupported) {
 		failure.Message = fmt.Sprintf("plan %q: %s", key, failure.Message)
 	}
 	return failure
@@ -2271,9 +2292,9 @@ func (s *Server) factoryToolApproveAndQueue(w http.ResponseWriter, r *http.Reque
 				Message: fmt.Sprintf("item %s is %s, and only a draft can be approved", item.ID, item.State)})
 			return
 		}
-		if len(item.Draft.Config.ExpectedChecks) == 0 && !item.Draft.Config.NoRequiredCIAcknowledged {
+		if !factoryChecksSettled(item.Draft.Config) {
 			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeUnsupported, Field: entries.field(at),
-				Message: "select expected CI checks or acknowledge none are required"})
+				Message: factoryChecksRefusalText})
 			return
 		}
 		// The inputs the draft read from the repository are checked here, with
@@ -6132,7 +6153,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolSubmitPlans,
-			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Call factory_defaults first to see which fields this project fills and which you must send. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Give the feature's spec once at the top level and every plan inherits it; a plan that states its own uses that one. A plan with no spec at all is allowed but gives its worker only the plan, with nothing to check the work against. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. State expectedPlans — the number of plans you mean to send — and a plan list that is not that length is refused before anything happens; a plan count is the cheapest guard against a truncated submission. Returns each plan with the plan and spec byte counts and digests. approve is only for a client allowed to approve. With dryRun, checks the whole submission and answers what it would store, each plan's refusal included, without writing anything.",
+			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Call factory_defaults first to see which fields this project fills and which you must send. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Give the feature's spec once at the top level and every plan inherits it; a plan that states its own uses that one. A plan with no spec at all is allowed but gives its worker only the plan, with nothing to check the work against. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. State expectedPlans — the number of plans you mean to send — and a plan list that is not that length is refused before anything happens; a plan count is the cheapest guard against a truncated submission. Returns each plan with the plan and spec byte counts and digests. approve is only for a client allowed to approve, and a draft is approved only when it states expectedChecks or sets noRequiredCIAcknowledged: a call asking to approve is refused whole when any plan's resolved configuration leaves both unstated. With dryRun, checks the whole submission and answers what it would store, each plan's refusal included and a plan whose resolved configuration leaves both unstated answering approvalRefusal, without writing anything.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

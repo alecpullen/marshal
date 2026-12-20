@@ -2295,11 +2295,20 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				role = factoryStepRole(kind)
 				break
 			}
-			if last.ResumeTo == "" && last.WorkerRole == "implementer" && factoryParkedWaiting(i, *last) {
+			if last.ResumeTo == "" && last.WorkerRole == "implementer" && factoryParkedWaiting(i, *last) && !factoryRoundAwaitsReview(i) {
 				// A legacy parked_waiting park whose ResumeTo was left empty
 				// (for example, parked on no_progress, not_converging, or
 				// exhausted before parkWaiting simulated a retry grant) is a
 				// wait park, never a post-publish park waiting for CI/review.
+				//
+				// A park whose newest round published a head no review has
+				// read is not one of those: parkWaiting records an empty
+				// ResumeTo there too, because the step after a publish waits
+				// on the round's checks and derives nothing from the empty
+				// observation factoryResumeTo passes. That park joins the
+				// ordinary post-publish rule below — read the checks, then the
+				// reviewer — rather than opening a round with nothing to
+				// repair.
 				if len(i.Rounds) > 0 {
 					r := i.Rounds[len(i.Rounds)-1]
 					if r.Review != nil && r.Review.Outcome == "complete" && factoryRevisionCurrent(i, r.ApprovalRevision) && factoryRoundReviewClears(i, r) && factoryRoundCIState(i, r) == "passed" {
@@ -3223,6 +3232,17 @@ func factoryRoundRepairsNothing(i FactoryItem, round int) bool {
 		return false
 	}
 	return !factoryRoundCausesOf(i, round, len(i.Effects)).any()
+}
+
+// factoryRoundAwaitsReview reports whether the item's newest round published a
+// head that no review has read yet: the post-publish join (its checks, then a
+// reviewer) is still owed for it.
+func factoryRoundAwaitsReview(i FactoryItem) bool {
+	if len(i.Rounds) == 0 {
+		return false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	return r.HeadSHA != "" && r.Review == nil && r.FinishedAt.IsZero()
 }
 
 // factoryNothingToRepairReason says, in words for the person, that the round has

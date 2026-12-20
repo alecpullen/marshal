@@ -882,6 +882,44 @@ func factoryCollectFailed(item FactoryItem, e FactoryEffect) bool {
 	return false
 }
 
+// factoryCollectRetries is how many times the recovery pass collects a turn
+// again after a collection whose report synthesis failed for a transient
+// reason. The journal's turn_collecting_failed events for the effect are the
+// count, so no field of its own is needed and the bound survives a restart.
+const factoryCollectRetries = 2
+
+// factoryCollectRetryable reports whether effect e's failed collection may be
+// tried again: the newest turn_collecting_failed event for it is an uncertain
+// outcome — nothing answered, as when a report's answer stream was cut off or
+// its synthesis call timed out — the retries are not spent, and the item's only
+// question is that recovery.
+//
+// Without it such a failure latches the item: the effect stays uncertain, so a
+// retry is refused, and a check again leaves it to the latch. A collection only
+// reads the turn and asks for its report, so reading it again re-sends nothing.
+// A report the controller rejected is never retried here: another call would
+// only transcribe the same turn differently; nor is a turn the session no longer
+// names, which is not an uncertain outcome.
+func factoryCollectRetryable(item FactoryItem, e FactoryEffect) bool {
+	if item.Decision != nil && item.Decision.Kind != "recovery" {
+		return false
+	}
+	failures, newest := 0, ""
+	for _, h := range item.History {
+		if h.Kind == "turn_collecting_failed" && h.EffectID == e.ID {
+			failures++
+			newest = h.Message
+		}
+	}
+	return failures > 0 && failures <= factoryCollectRetries && factoryCollectUncertainText(newest)
+}
+
+// factoryCollectUncertainText reports whether a journalled collection failure
+// is an uncertain outcome rather than a definite one.
+func factoryCollectUncertainText(text string) bool {
+	return strings.Contains(text, ErrFactoryUncertain.Error()) && !strings.Contains(text, ErrFactoryInvalidResult.Error())
+}
+
 // factoryCollector is one background collection of a dispatched worker effect.
 // It is identified by its pointer, so a collector's clean-up removes its own
 // cancel and never a newer collector's for the same effect.
@@ -1001,10 +1039,13 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 	}
 	c.mu.Unlock()
 	if factoryCollectingTurn(item) == "" {
-		if factoryCollectFailed(item, e) {
+		if factoryCollectFailed(item, e) && !factoryCollectRetryable(item, e) {
 			// A collection of this turn was tried and failed: the item holds
 			// the recovery decision it raised, and another pass does not
-			// collect the same turn again (fast restart, R2 decision 2).
+			// collect the same turn again (fast restart, R2 decision 2). A
+			// collection that failed with an uncertain outcome is the
+			// exception, up to factoryCollectRetries times: reading the turn
+			// again re-sends nothing, and asking for its report may answer.
 			return item, true
 		}
 		next, err := c.collectTurn(item, e)

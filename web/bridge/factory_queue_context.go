@@ -629,8 +629,13 @@ func (q *factoryQueueContext) laneClaimant(i FactoryItem) (factoryLaneClaimant, 
 	// A queued item starts only when every need may start it (stacked early
 	// start D1): merged, or published Round 1 cleanly unless the item opted out.
 	if i.State == "queued" && len(i.Needs) > 0 {
-		if met, _, _ := factoryNeedsStart(q.hostSettings(), q.needView(), i); !met {
-			return factoryLaneClaimant{}, false
+		if met, failed, _ := factoryNeedsStart(q.hostSettings(), q.needView(), i); !met {
+			// A soft-started item may start on its need's published head
+			// while the need is unmerged; a failed need still blocks it,
+			// exactly as the scheduler's queued gate reads it.
+			if len(failed) > 0 || !factorySoftStarted(i) {
+				return factoryLaneClaimant{}, false
+			}
 		}
 	}
 	// Not-alongside items never hold lanes together (spec §4.2): a partner
@@ -874,13 +879,18 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 	// one is a question for the person, which the decision above reports.
 	if i.State == "queued" && len(i.Needs) > 0 {
 		if met, failed, waiting := factoryNeedsStart(q.hostSettings(), q.needView(), i); !met {
-			if len(waiting) == 0 {
-				// Nothing is still on its way, so the needs the person answers
-				// are the failed ones, and they are named: the queue never
-				// reports `need` without saying which (spec §7.1).
-				return "need", failed
+			// A soft-started item may start on its need's published head
+			// while the need is unmerged; a failed need still blocks it,
+			// exactly as the scheduler's queued gate reads it.
+			if len(failed) > 0 || !factorySoftStarted(i) {
+				if len(waiting) == 0 {
+					// Nothing is still on its way, so the needs the person answers
+					// are the failed ones, and they are named: the queue never
+					// reports `need` without saying which (spec §7.1).
+					return "need", failed
+				}
+				return "need", waiting
 			}
-			return "need", waiting
 		}
 	}
 	if on := q.notAlongsideBlocked(i); len(on) > 0 {

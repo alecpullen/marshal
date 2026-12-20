@@ -65,21 +65,24 @@ void main() {
     expect(quiet.blockingQueuedLabel, isEmpty);
   });
 
-  test('a queued item carries the soft start only when the bridge offers it', () {
-    final offered = WorkItemView.of(
-      'local',
-      factoryItem(id: 'child', state: 'queued'),
-      status: statusOf('child', actions: const ['soft_start', 'stop']),
-    );
-    expect(offered.canSoftStart, isTrue);
-    expect(offered.blockingQueuedLabel, isEmpty);
-    final refused = WorkItemView.of(
-      'local',
-      factoryItem(id: 'child', state: 'queued'),
-      status: statusOf('child', actions: const ['stop']),
-    );
-    expect(refused.canSoftStart, isFalse);
-  });
+  test(
+    'a queued item carries the soft start only when the bridge offers it',
+    () {
+      final offered = WorkItemView.of(
+        'local',
+        factoryItem(id: 'child', state: 'queued'),
+        status: statusOf('child', actions: const ['soft_start', 'stop']),
+      );
+      expect(offered.canSoftStart, isTrue);
+      expect(offered.blockingQueuedLabel, isEmpty);
+      final refused = WorkItemView.of(
+        'local',
+        factoryItem(id: 'child', state: 'queued'),
+        status: statusOf('child', actions: const ['stop']),
+      );
+      expect(refused.canSoftStart, isFalse);
+    },
+  );
 
   test('Waiting on you orders by blast radius before the oldest wait', () {
     final orders = buildFloorModel(
@@ -116,10 +119,7 @@ void main() {
       now,
     );
     final you = groups.firstWhere((group) => group.key == floorYouGroupKey);
-    expect(
-      you.rows.map((row) => row.order.item.id),
-      ['high', 'low', 'none'],
-    );
+    expect(you.rows.map((row) => row.order.item.id), ['high', 'low', 'none']);
     expect(you.rows.first.blockedQueuedCount, 5);
     expect(you.rows.first.blockingQueuedLabel, 'Blocking 5 queued items');
     expect(you.rows[1].blockingQueuedLabel, 'Blocking 1 queued item');

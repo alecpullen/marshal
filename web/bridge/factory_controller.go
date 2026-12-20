@@ -8135,7 +8135,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 	case "set_priority":
 		return factoryApplySetPriority(i, c, p, items, now)
 	case "set_edges":
-		return factoryApplySetEdges(i, c, view)
+		return factoryApplySetEdges(i, c, view, now)
 	case "drop_need":
 		return factoryApplyDropNeed(i, c, now)
 	case "soft_start":

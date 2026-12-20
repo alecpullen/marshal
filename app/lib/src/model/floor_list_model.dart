@@ -63,8 +63,7 @@ class FloorListRow {
   /// "Blocking N queued items" while a stopped item holds queued work, or
   /// empty for every other item and when it blocks none.
   String get blockingQueuedLabel =>
-      (order.item.state == 'needs_input' ||
-          order.item.state == 'recovering')
+      (order.item.state == 'needs_input' || order.item.state == 'recovering')
       ? blockingQueuedWords(blockedQueuedCount)
       : '';
 

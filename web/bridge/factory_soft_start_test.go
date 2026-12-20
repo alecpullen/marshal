@@ -157,3 +157,105 @@ func TestSoftStartStillBlocksReadyUntilNeedMerges(t *testing.T) {
 		t.Fatal("the ready gate stayed closed after the need merged")
 	}
 }
+
+// TestSoftStartQueueContextAgreesWithScheduler proves the queue context
+// applies the same soft-start bypass as the scheduler's queued gate: after
+// soft_start the item is neither waiting on its unmerged need nor left out of
+// the lane claim order, and before it both read the need wait.
+func TestSoftStartQueueContextAgreesWithScheduler(t *testing.T) {
+	f := newStackFixture(t)
+	need := f.queue("need")
+	dependent := f.queue("dependent", need.ID)
+	needHead := f.branch(need, "docs/need.md", "the need\n")
+	need = softStartParent(t, f, need, needHead)
+
+	if reason, _ := f.ctrl.newQueueContext().waiting(dependent); reason != "need" {
+		t.Fatalf("before soft_start, waiting = %q, want need", reason)
+	}
+	if _, ok := f.ctrl.newQueueContext().laneClaimant(dependent); ok {
+		t.Fatal("before soft_start, a queued dependent blocked on its need was a lane claimant")
+	}
+
+	started, err := f.ctrl.Command(context.Background(), dependent.ID, FactoryCommand{
+		Kind: "soft_start", RequestID: "soft-start-" + dependent.ID, ExpectedVersion: dependent.Version,
+	})
+	if err != nil {
+		t.Fatalf("soft_start: %v", err)
+	}
+	q := f.ctrl.newQueueContext()
+	if reason, _ := q.waiting(started); reason == "need" {
+		t.Fatalf("after soft_start, waiting = %q, want no need wait", reason)
+	}
+	if _, ok := q.laneClaimant(started); !ok {
+		t.Fatal("after soft_start, the soft-started item is not a lane claimant")
+	}
+}
+
+// TestSoftStartClearedWhenNeedsChange proves a later set_edges or drop_need
+// clears the soft-start override: the bypass, the stack base it recorded and
+// the base sha go with the edge the person re-pointed or dropped, and the item
+// waits on its needs again.
+func TestSoftStartClearedWhenNeedsChange(t *testing.T) {
+	t.Run("set_edges", func(t *testing.T) {
+		f := newStackFixture(t)
+		need := f.queue("need")
+		other := f.queue("other")
+		dependent := f.queue("dependent", need.ID)
+		need = softStartParent(t, f, need, f.branch(need, "docs/need.md", "the need\n"))
+		started, err := f.ctrl.Command(context.Background(), dependent.ID, FactoryCommand{
+			Kind: "soft_start", RequestID: "soft-start-" + dependent.ID, ExpectedVersion: dependent.Version,
+		})
+		if err != nil {
+			t.Fatalf("soft_start: %v", err)
+		}
+		repointed, err := factoryEdgesOf(t, f.ctrl, f.store, started.ID, "repoint-need", []string{other.ID}, nil)
+		if err != nil {
+			t.Fatalf("set_edges: %v", err)
+		}
+		if factorySoftStarted(repointed) || !historyHas(repointed, "soft_start_cleared") {
+			t.Fatalf("set_edges did not clear the soft-start override: %+v", repointed.History)
+		}
+		if repointed.Stack != nil || repointed.BaseSHA != "" {
+			t.Fatalf("set_edges kept the soft-start base: stack=%+v base=%q", repointed.Stack, repointed.BaseSHA)
+		}
+		q := f.ctrl.newQueueContext()
+		if reason, _ := q.waiting(repointed); reason != "need" {
+			t.Fatalf("after set_edges, waiting = %q, want need", reason)
+		}
+		if _, ok := q.laneClaimant(repointed); ok {
+			t.Fatal("after set_edges, the item stayed a lane claimant despite its new unmerged need")
+		}
+	})
+	t.Run("drop_need", func(t *testing.T) {
+		f := newStackFixture(t)
+		need := f.queue("need")
+		dependent := f.queue("dependent", need.ID)
+		need = softStartParent(t, f, need, f.branch(need, "docs/need.md", "the need\n"))
+		started, err := f.ctrl.Command(context.Background(), dependent.ID, FactoryCommand{
+			Kind: "soft_start", RequestID: "soft-start-" + dependent.ID, ExpectedVersion: dependent.Version,
+		})
+		if err != nil {
+			t.Fatalf("soft_start: %v", err)
+		}
+		dropped, err := f.ctrl.Command(context.Background(), started.ID, FactoryCommand{
+			Kind: "drop_need", RequestID: "drop-need", ExpectedVersion: started.Version,
+			Queue: &FactoryQueueCommand{ItemID: need.ID},
+		})
+		if err != nil {
+			t.Fatalf("drop_need: %v", err)
+		}
+		if factorySoftStarted(dropped) || !historyHas(dropped, "soft_start_cleared") {
+			t.Fatalf("drop_need did not clear the soft-start override: %+v", dropped.History)
+		}
+		if dropped.Stack != nil || dropped.BaseSHA != "" {
+			t.Fatalf("drop_need kept the soft-start base: stack=%+v base=%q", dropped.Stack, dropped.BaseSHA)
+		}
+		q := f.ctrl.newQueueContext()
+		if reason, _ := q.waiting(dropped); reason != "" {
+			t.Fatalf("after drop_need, waiting = %q, want no wait", reason)
+		}
+		if _, ok := q.laneClaimant(dropped); !ok {
+			t.Fatal("after drop_need, the item with no needs is not a lane claimant")
+		}
+	})
+}

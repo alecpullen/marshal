@@ -17,12 +17,48 @@ void main() {
       .opacity
       .value;
 
+  testWidgets('Ready is a check and Failed a cross, never a bare dot', (
+    tester,
+  ) async {
+    for (final (status, colour, glyph) in [
+      (Status.ready, e.ok, Glyphs.checkmark),
+      (Status.failed, e.err, Glyphs.xmark),
+    ]) {
+      await pumpKit(tester, Dot(status));
+      final icons = find.descendant(
+        of: find.byType(Dot),
+        matching: find.byType(Icon),
+      );
+      expect(icons, findsOneWidget, reason: '$status draws one mark');
+      final icon = tester.widget<Icon>(icons);
+      expect(icon.icon, glyph, reason: '$status');
+      expect(icon.color, colour, reason: '$status');
+      expect(icon.size, Dot.size, reason: '$status');
+      expect(
+        find.descendant(of: find.byType(Dot), matching: find.byType(Container)),
+        findsNothing,
+        reason: '$status is a glyph, not a filled dot',
+      );
+      expect(tester.getSize(find.byType(Dot)), const Size(8, 8));
+      expect(hasTip(tester, find.byType(Icon), status.word), isTrue);
+    }
+  });
+
+  testWidgets('Needs you, Running and Idle stay dots', (tester) async {
+    for (final status in [Status.needsYou, Status.running, Status.idle]) {
+      await pumpKit(tester, Dot(status));
+      expect(
+        find.descendant(of: find.byType(Dot), matching: find.byType(Icon)),
+        findsNothing,
+        reason: '$status is still a dot',
+      );
+    }
+  });
+
   testWidgets('each status: its colour, its shape, its word', (tester) async {
     for (final (status, colour, hollow) in [
       (Status.needsYou, e.warn, false),
       (Status.running, e.active, false),
-      (Status.ready, e.ok, false),
-      (Status.failed, e.err, false),
       (Status.idle, e.faint, true),
     ]) {
       await pumpKit(tester, Dot(status));

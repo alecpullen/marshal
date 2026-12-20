@@ -984,3 +984,226 @@ func TestFactoryDirectCIRepairCheckoutGate(t *testing.T) {
 		}
 	})
 }
+
+// TestFactoryDirectCIRepairWithdrawResume pins that withdrawing a prepared
+// direct-CI repair resume effect returns the item to checking rather than
+// leaving it stranded in implementing.
+func TestFactoryDirectCIRepairWithdrawResume(t *testing.T) {
+	i, published := directCIRepairItem(t)
+	obs := directCIRepairObservation(t, i)
+	now := published.Add(time.Minute)
+	got, e, err := AdvanceFactory(i, obs, now)
+	if err != nil || e == nil || e.Kind != "resume" || e.DirectCIRepair == nil {
+		t.Fatalf("direct repair resume: e=%+v err=%v", e, err)
+	}
+	if got.State != "implementing" {
+		t.Fatalf("state after preparing the repair resume = %q, want implementing", got.State)
+	}
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	saved := seedDirectCIRepairItem(t, s, got, now)
+	c := NewFactoryController(s, &directCIEffects{loopEffects: loopEffects{store: s, observation: obs}}, func() time.Time { return now.Add(2 * time.Second) })
+	last := saved.Effects[len(saved.Effects)-1]
+	after, err := c.withdrawDirectCIRepairEffect(saved, last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != "checking" {
+		t.Fatalf("state after withdrawing the prepared resume = %q, want checking", after.State)
+	}
+	if len(after.Effects) != len(saved.Effects)-1 {
+		t.Fatalf("the withdrawn resume stayed journalled: %+v", after.Effects)
+	}
+	if !factoryHistoryHas(after, "direct_ci_repair_withdrawn") {
+		t.Fatalf("withdrawal was not journalled: %+v", after.History)
+	}
+}
+
+// TestFactoryDirectCIRepairRouteRevision pins that a route-only approval
+// revision after the direct-CI repair resume parks at the park boundary instead
+// of spawning an unvalidated round two, and that a failure shared with the
+// target branch or a stale failing run defers direct CI repair to the existing
+// target-wait and confirmation paths.
+func TestFactoryDirectCIRepairRouteRevision(t *testing.T) {
+	routeRevision := func(t *testing.T, i *FactoryItem, now time.Time) {
+		t.Helper()
+		appended, err := factoryAppendRouteOnlyApproval(i, FactoryCommand{
+			Kind:               "set_route",
+			ImplementerRouting: json.RawMessage(`{"model":"test/other-route"}`),
+		}, true, now)
+		if err != nil || !appended {
+			t.Fatalf("route-only revision: appended=%v err=%v", appended, err)
+		}
+		if !factoryImplementerRouteChanged(*i) {
+			t.Fatal("the route-only revision did not change the implementer route")
+		}
+	}
+
+	for _, tc := range []struct {
+		name       string
+		conclusion string
+		log        string
+	}{
+		{name: "CI still failing", conclusion: "failure", log: factoryCIFixture(t, "plain_failure.log")},
+		{name: "CI passed", conclusion: "success", log: ""},
+	} {
+		t.Run("route-only revision after direct-CI resume with "+tc.name, func(t *testing.T) {
+			i, published := directCIRepairItem(t)
+			obs := directCIRepairObservation(t, i)
+			now := published.Add(time.Minute)
+			got, e, err := AdvanceFactory(i, obs, now)
+			if err != nil || e == nil || e.Kind != "resume" || e.DirectCIRepair == nil {
+				t.Fatalf("resume: e=%+v err=%v", e, err)
+			}
+			n, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			routeRevision(t, &n, now)
+			nextObs := obs
+			check := directCIRepairCheck(t)
+			check.Conclusion = tc.conclusion
+			check.LogTail = tc.log
+			nextObs.CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{check}}
+			next, e2, err := AdvanceFactory(n, nextObs, now.Add(time.Second))
+			if err != nil || e2 == nil {
+				t.Fatalf("route-only revision: e=%+v err=%v", e2, err)
+			}
+			if e2.Kind != "park" || e2.WorkerRole != "implementer" || e2.DirectCIRepair != nil {
+				t.Fatalf("a route-only revision after the direct repair resume derived %+v, want the park boundary", e2)
+			}
+			if len(next.Rounds) != 1 {
+				t.Fatalf("a route-only revision opened a round: %+v", next.Rounds)
+			}
+			if next.Effects[len(next.Effects)-1].Kind != "park" {
+				t.Fatalf("a route-only revision derived %+v, want the park boundary", next.Effects[len(next.Effects)-1])
+			}
+			// Finish the park: the next derivation must either route to the
+			// reviewer on a passing head or open a repair validated by the
+			// compact payload, never an unvalidated round two.
+			parked, err := CompleteFactoryEffect(next, e2.ID, FactoryOutcome{EffectID: e2.ID, Confirmed: true}, now.Add(2*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			afterPark, e3, err := AdvanceFactory(parked, nextObs, now.Add(3*time.Second))
+			if err != nil || e3 == nil {
+				t.Fatalf("after the park: e=%+v err=%v", e3, err)
+			}
+			if tc.conclusion == "success" {
+				if e3.Kind != "spawn" || e3.WorkerRole != "reviewer" || e3.DirectCIRepair != nil {
+					t.Fatalf("a passing head after the route-only revision derived %+v, want the reviewer spawn", e3)
+				}
+				return
+			}
+			if e3.Kind != "spawn" || e3.WorkerRole != "implementer" || e3.DirectCIRepair == nil {
+				t.Fatalf("a failing head after the route-only revision derived %+v, want a fresh implementer on the new route carrying the compact evidence", e3)
+			}
+			if directCIRepairEffectHasPayload(afterPark, "implement") && !directCIRepairEffectHasPayload(afterPark, "spawn") {
+				t.Fatalf("the fresh implementer spawn carries no direct repair payload: %+v", afterPark.Effects)
+			}
+			// Completing the fresh spawn opens round two with the compact
+			// evidence: the raw failure log never reaches the prompt.
+			worker := FactoryWorker{AgentID: "agent2", SessionID: "session2", Role: "implementer", SpawnEffectID: e3.ID, ApprovalRevision: 2}
+			spawned, err := CompleteFactoryEffect(afterPark, e3.ID, FactoryOutcome{EffectID: e3.ID, Confirmed: true, Worker: &worker}, now.Add(4*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			repaired, e4, err := AdvanceFactory(spawned, nextObs, now.Add(5*time.Second))
+			if err != nil || e4 == nil {
+				t.Fatalf("after the fresh spawn: e=%+v err=%v", e4, err)
+			}
+			if e4.Kind != "implement" || e4.Round != 2 || e4.DirectCIRepair == nil {
+				t.Fatalf("after the fresh spawn derived %+v, want a validated round-two implement", e4)
+			}
+			prompt, perr := BuildFactoryPrompt(repaired, *e4)
+			if perr != nil {
+				t.Fatalf("build prompt: %v", perr)
+			}
+			if strings.Contains(prompt, "boom") {
+				t.Fatalf("the direct repair prompt leaked the raw CI log:\n%s", prompt)
+			}
+			if !strings.Contains(prompt, "github.com/acme/proj/pkg") || !strings.Contains(prompt, "TestSomething") {
+				t.Fatalf("the direct repair prompt lacks the compact evidence:\n%s", prompt)
+			}
+		})
+	}
+
+	t.Run("a shared target failure waits on the target", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		obs.TargetChecked = true
+		obs.TargetCheckHead = "main-tip"
+		obs.TargetFailed = []FactoryCheckKey{conflictCheck}
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e != nil {
+			t.Fatalf("a shared target failure derived %+v, want a wait on the target", e)
+		}
+		if got.State != "checking" {
+			t.Fatalf("state = %q, want checking", got.State)
+		}
+		if len(got.Rounds) != 1 || got.Rounds[0].TargetWait == nil {
+			t.Fatalf("rounds = %+v, want a target wait on the round", got.Rounds)
+		}
+		if w := got.Rounds[0].TargetWait; w.TargetHead != "main-tip" || len(w.Checks) != 1 || w.Checks[0] != conflictCheck {
+			t.Fatalf("target wait = %+v", *w)
+		}
+		if directCIRepairEffectHasPayload(got, "implement") || directCIRepairEffectHasPayload(got, "resume") || directCIRepairEffectHasPayload(got, "spawn") {
+			t.Fatalf("a shared target failure took direct CI repair: %+v", got.Effects)
+		}
+	})
+
+	t.Run("a stale failing run does not take direct CI repair", func(t *testing.T) {
+		i, published := directCIRepairItem(t)
+		obs := directCIRepairObservation(t, i)
+		now := published.Add(time.Minute)
+		check := directCIRepairCheck(t)
+		check.RunBase = "old-main"
+		obs.CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{check}}
+		obs.TargetChecked = true
+		obs.TargetCheckHead = "main-tip"
+		obs.CheckFreshRunnable = true
+		got, e, err := AdvanceFactory(i, obs, now)
+		if err != nil || e == nil {
+			t.Fatalf("stale failing run: e=%+v err=%v", e, err)
+		}
+		if e.Kind != "spawn" || e.WorkerRole != "reviewer" || e.DirectCIRepair != nil {
+			t.Fatalf("a stale failing run derived %+v, want the existing reviewer path", e)
+		}
+		if directCIRepairEffectHasPayload(got, "implement") || directCIRepairEffectHasPayload(got, "resume") || directCIRepairEffectHasPayload(got, "spawn") {
+			t.Fatalf("a stale failing run took direct CI repair: %+v", got.Effects)
+		}
+		// The existing confirmation path still asks for the fresh run once the
+		// reviewer has read the failed head.
+		reviewer := FactoryWorker{AgentID: "reviewer-1", SessionID: "rsession", Role: "reviewer", SpawnEffectID: e.ID}
+		step, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true, Worker: &reviewer}, now.Add(time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		step, review, err := AdvanceFactory(step, obs, now.Add(2*time.Second))
+		if err != nil || review == nil || review.Kind != "review" || review.WorkerRole != "reviewer" {
+			t.Fatalf("review after the stale failure: e=%+v err=%v", review, err)
+		}
+		step, err = CompleteFactoryEffect(step, review.ID, FactoryOutcome{EffectID: review.ID, Confirmed: true, Report: &FactoryReport{OperationID: review.ID, Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head", Findings: []ReviewFinding{}}}, now.Add(3*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		step, park, err := AdvanceFactory(step, obs, now.Add(4*time.Second))
+		if err != nil || park == nil || park.Kind != "park" || park.WorkerRole != "reviewer" {
+			t.Fatalf("reviewer park after the stale failure: e=%+v err=%v", park, err)
+		}
+		step, err = CompleteFactoryEffect(step, park.ID, FactoryOutcome{EffectID: park.ID, Confirmed: true}, now.Add(5*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, confirm, err := AdvanceFactory(step, obs, now.Add(6*time.Second)); err != nil || confirm == nil || confirm.Kind != "freshrun" {
+			t.Fatalf("stale-base confirmation = %+v err=%v, want a freshrun step", confirm, err)
+		}
+	})
+}

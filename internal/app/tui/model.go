@@ -176,6 +176,13 @@ type Model struct {
 	// the composer exists, so New seeds the textarea and m.pastes from it
 	// once they do, and drops it then (see draft.go).
 	pendingDraft *Draft
+	// usage is the active provider's newest plan usage reading, and
+	// usageProvider names the provider it is for. usageGen numbers the
+	// providers the session has been on, so an answer for one it has since
+	// left is dropped rather than drawn.
+	usage         *acpwire.ProviderUsage
+	usageProvider string
+	usageGen      uint64
 	// approvalEdit is the isolated editor for one pending approval's command
 	// or JSON arguments, or nil while no edit is open. It owns its own
 	// textarea, so editing a decision never shares text, cursor, placeholder
@@ -810,6 +817,11 @@ func (m *Model) applyNewConfig(cfg config.Config) {
 	// rebase's, which this path has never surfaced.
 	_ = m.sess.ApplyConfig(m.ctx, cfg)
 	m.configViewsChanged(cfg)
+	// A config that moved the active provider is a provider change: the next
+	// ask clears the old provider's reading and numbers the new one.
+	if m.sess.Status().ActiveRoute.Provider != m.usageProvider {
+		m.askUsage()
+	}
 }
 
 // configViewsChanged resets what the TUI caches from the config, and reloads
@@ -1424,6 +1436,9 @@ func (m Model) Init() tea.Cmd {
 	// ±N files is right from the first frame instead of waiting for a turn
 	// to end.
 	cmds = append(cmds, refreshSheetCmd(m.ctx, m.sess, acpwire.SheetRefresh{Rebase: true}))
+	// The first ask for the active provider's plan usage travels the same
+	// tick path as every later one, at zero delay.
+	cmds = append(cmds, usageTickCmd(0))
 	if cmd := pumpChanged(m.sess.Changed()); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -2053,6 +2068,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// and the queue's next entry starts from Update's epilogue.
 		cmd := m.handleCallDone(msg)
 		return m, cmd
+	case usageTickMsg:
+		return m, tea.Batch(m.askUsage(), usageTickCmd(usageRefreshInterval))
+	case usageMsg:
+		return m, m.handleUsage(msg.gen, msg.reading)
 	case settings.ChangedMsg:
 		st := m.sess.Status()
 		if msg.BlockedReason != "" {
@@ -8193,6 +8212,62 @@ func statusBarStyle() lipgloss.Style {
 }
 func browserGlyphStyle() lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(theme.Current().AccentTertiary)
+}
+
+// askUsage enqueues an ask for the active provider's plan usage. A provider
+// change clears the reading the previous provider left and numbers the new
+// one, so an answer that arrives for the provider the session has left is
+// dropped. The queue is served by Update's epilogue, so a caller inside a
+// handler needs nothing back from here.
+func (m *Model) askUsage() tea.Cmd {
+	provider := m.sess.Status().ActiveRoute.Provider
+	if provider != m.usageProvider {
+		m.usageProvider = provider
+		m.usage = nil
+		m.usageGen++
+	}
+	if provider == "" {
+		return nil
+	}
+	gen := m.usageGen
+	m.enqueueCall(func(mm *Model) callRun {
+		host := mm.host
+		return func(ctx context.Context) callOutcome {
+			res, err := host.ProviderUsage(ctx, provider)
+			return func(mm *Model) tea.Cmd {
+				return func() tea.Msg {
+					return usageMsg{gen: gen, reading: usageReadingOf(res, provider, err)}
+				}
+			}
+		}
+	})
+	return m.serveCalls()
+}
+
+// usageReadingOf picks the asked provider's entry out of the answer. A failed
+// call answers nothing, and so does an answer with no entry for the
+// provider: the model keeps the reading it holds.
+func usageReadingOf(res acpwire.ProviderUsageResult, provider string, err error) *acpwire.ProviderUsage {
+	if err != nil {
+		return nil
+	}
+	for i := range res.Providers {
+		if res.Providers[i].Provider == provider {
+			return &res.Providers[i]
+		}
+	}
+	return nil
+}
+
+// handleUsage files one answer: an answer for a provider the session has
+// left (its generation superseded) is dropped, and so is an answer that
+// carried no reading, which leaves the last one in place.
+func (m *Model) handleUsage(gen uint64, reading *acpwire.ProviderUsage) tea.Cmd {
+	if gen != m.usageGen || reading == nil {
+		return nil
+	}
+	m.usage = reading
+	return nil
 }
 
 // flags packs boolean/len state into a single uint64 for the hash.

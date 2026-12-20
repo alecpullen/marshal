@@ -337,7 +337,6 @@ class _Choice extends StatelessWidget {
     required this.onSelected,
     this.multi = false,
     this.isOn,
-    this.unavailable,
   });
 
   final String label;
@@ -350,9 +349,6 @@ class _Choice extends StatelessWidget {
   /// Whether the group states several independent values rather than one.
   final bool multi;
   final bool Function(String option)? isOn;
-
-  /// Why the group cannot be used, in words. The buttons stay but do nothing.
-  final String? unavailable;
 
   bool _chosen(String option) =>
       multi ? (isOn?.call(option) ?? false) : selected == option;
@@ -371,24 +367,10 @@ class _Choice extends StatelessWidget {
           children: [
             for (final option in options)
               _chosen(option)
-                  ? Btn.primary(
-                      option,
-                      onTap: unavailable == null
-                          ? () => onSelected(option)
-                          : null,
-                    )
-                  : Btn(
-                      option,
-                      onTap: unavailable == null
-                          ? () => onSelected(option)
-                          : null,
-                    ),
+                  ? Btn.primary(option, onTap: () => onSelected(option))
+                  : Btn(option, onTap: () => onSelected(option)),
           ],
         ),
-        if (unavailable != null) ...[
-          const SizedBox(height: Space.s4),
-          Text(unavailable!, style: e.small.tint(e.muted)),
-        ],
       ],
     );
   }

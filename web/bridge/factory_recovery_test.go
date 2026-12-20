@@ -325,7 +325,7 @@ func TestFactoryRecoveryNeverStartedNotWedged(t *testing.T) {
 			want:     "queued",
 		},
 		{
-			name:     "recovering item with effects keeps its recovery state",
+			name:     "recovering item with effects settles via factoryStateAfterRecovery",
 			state:    "recovering",
 			decision: recovery,
 			effects:  []FactoryEffect{{ID: "implement-1", Kind: "implement", Status: "completed", Outcome: &FactoryOutcome{EffectID: "implement-1", Confirmed: true}}},
@@ -364,6 +364,59 @@ func TestFactoryRecoveryNeverStartedNotWedged(t *testing.T) {
 				t.Fatalf("state=%q decision=%+v, want state %q and no decision", got.State, got.Decision, tc.want)
 			}
 		})
+	}
+}
+
+// TestFactoryRecoveryNeverStartedNoChurnWhileForgeDown pins that a never-started
+// item already in recovering is returned unchanged by an observation error: the
+// decision and version are not rewritten on every pass while the forge is down,
+// and the clean pass then clears it back to queued.
+func TestFactoryRecoveryNeverStartedNoChurnWhileForgeDown(t *testing.T) {
+	now := time.Now().UTC()
+	recovery := &FactoryDecision{ID: "decision-1", Kind: "recovery", Reason: "forge API returned 503", CreatedAt: now}
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	created, err := s.Create(factoryReq(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, err := s.Update(created.ID, "seed-state", created.Version, json.RawMessage(`{"kind":"seed"}`), func(dst *FactoryItem) error {
+		dst.State = "recovering"
+		dst.Decision = recovery
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx := &recoveryEffects{observation: FactoryObservation{Error: "forge API returned 503"}}
+	c := NewFactoryController(s, fx, time.Now)
+	if err := c.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(i.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "recovering" || got.Version != i.Version {
+		t.Fatalf("state=%q version=%d, want recovering at version %d", got.State, got.Version, i.Version)
+	}
+	if got.Decision == nil || got.Decision.Kind != "recovery" || got.Decision.Reason != recovery.Reason {
+		t.Fatalf("decision=%+v, want the original recovery decision unchanged", got.Decision)
+	}
+	// The next clean pass clears the wedged never-started item back to queued.
+	fx.observation = FactoryObservation{}
+	if err := c.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Get(i.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "queued" || got.Decision != nil {
+		t.Fatalf("after the clean pass: state=%q decision=%+v, want queued and no decision", got.State, got.Decision)
 	}
 }
 

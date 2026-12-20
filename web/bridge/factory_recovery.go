@@ -1416,12 +1416,15 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 		}
 	}
 	if obs.Error != "" {
-		if factoryNeverStarted(item) {
+		if factoryNeverStarted(item) || factoryRecoveringNeverStarted(item) {
 			// Nothing has started for this item: no effect, worker or pull
 			// request is in flight whose outcome the forge failure could have
 			// lost. A transient observation error (a forge 503) leaves it
 			// queued for the next pass rather than raising a recovery
-			// question that a retry and an attestation both refuse.
+			// question that a retry and an attestation both refuse. One
+			// already wedged in recovering is likewise returned unchanged
+			// so the observation error does not rewrite the decision and
+			// bump the version on every pass until a clean pass clears it.
 			return item, nil
 		}
 		return c.internalUpdate(item, "observe_unknown", func(dst *FactoryItem) error {
@@ -2123,6 +2126,14 @@ const factoryWorkerStoppedReason = "Previous worker stopped; the retry resumes t
 // with no effect, worker or pull request, so nothing about it is in flight.
 func factoryNeverStarted(item FactoryItem) bool {
 	return item.State == "queued" && len(item.Effects) == 0 && len(item.Workers) == 0 && len(item.PRs) == 0
+}
+
+// factoryRecoveringNeverStarted reports whether item has never started but is
+// already in recovering with a recovery decision: no effect, worker or pull
+// request exists to recover.
+func factoryRecoveringNeverStarted(item FactoryItem) bool {
+	return item.State == "recovering" && item.Decision != nil && item.Decision.Kind == "recovery" &&
+		len(item.Effects) == 0 && len(item.Workers) == 0 && len(item.PRs) == 0
 }
 
 func factoryStateAfterRecovery(e FactoryEffect) string {

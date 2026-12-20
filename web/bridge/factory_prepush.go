@@ -81,6 +81,25 @@ func factoryPrePushPush(kind string) bool {
 	return kind == "publish" || kind == "update"
 }
 
+// factoryPrePushRepairBefore is the publish or update effect whose pre-push
+// check failed and that the implement turn at position at answers, or nil when
+// there is none. A park and a resume between the failure and the retry name no
+// step of their own, so both are skipped: a retry after the item was parked for
+// the person still answers the check that stopped the push.
+func factoryPrePushRepairBefore(i FactoryItem, at int) *FactoryEffect {
+	for n := at - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind == "resume" || e.Kind == "park" {
+			continue
+		}
+		if !factoryPrePushPush(e.Kind) || e.Outcome == nil || e.Outcome.StopReason != factoryPrePushFailed {
+			return nil
+		}
+		return &i.Effects[n]
+	}
+	return nil
+}
+
 // factoryRunPrePushForPush runs the item's configured check in dir, records what
 // it cost on out, and answers whether the push must stop.
 //

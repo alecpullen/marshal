@@ -20,6 +20,7 @@ import 'work_item_model.dart'
     show
         Stage,
         activeMergeOf,
+        blockingQueuedWords,
         completeLabel,
         completionReceiptOf,
         isNeedDecision,
@@ -49,10 +50,22 @@ class FloorListRow {
     this.action,
     this.since,
     this.priority = const PriorityInfo.normal(),
+    this.blockedQueuedCount = 0,
   });
 
   final FloorOrderSummary order;
   final FloorWaitGroup group;
+
+  /// How many distinct queued items transitively need this item, from the
+  /// bridge's status (blast radius design D1, D2).
+  final int blockedQueuedCount;
+
+  /// "Blocking N queued items" while a stopped item holds queued work, or
+  /// empty for every other item and when it blocks none.
+  String get blockingQueuedLabel =>
+      (order.item.state == 'needs_input' || order.item.state == 'recovering')
+      ? blockingQueuedWords(blockedQueuedCount)
+      : '';
 
   /// The item's priority as the bridge derived it (factory queue priority D2),
   /// read from the item's status or its own stored tier — never re-derived
@@ -411,6 +424,7 @@ List<FloorListRow> _rows(
           inheritedFrom: status?.inheritedFrom,
           inheritedFromTitle: donor.isEmpty ? null : (titles[donor] ?? donor),
         ),
+        blockedQueuedCount: status?.blockedQueuedCount ?? 0,
       ),
     );
   }
@@ -864,7 +878,17 @@ List<FloorListRow> _ordered(Iterable<FloorListRow> rows) {
         if (at != null && bt == null) return -1;
         return a.order.item.id.compareTo(b.order.item.id);
       });
-    case FloorWaitGroup.you || FloorWaitGroup.working || FloorWaitGroup.checks:
+    case FloorWaitGroup.you:
+      // The highest-leverage unblock first: a stop that freezes the most queued
+      // work is read before one that freezes less, then the longest wait
+      // (blast radius design D2).
+      list.sort((a, b) {
+        if (a.blockedQueuedCount != b.blockedQueuedCount) {
+          return b.blockedQueuedCount.compareTo(a.blockedQueuedCount);
+        }
+        return _byOldestWait(a, b);
+      });
+    case FloorWaitGroup.working || FloorWaitGroup.checks:
       list.sort(_byOldestWait);
   }
   return list;

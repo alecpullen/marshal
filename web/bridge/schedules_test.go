@@ -1,11 +1,15 @@
 package bridge
 
 import (
+	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 func scheduleRecipe(t *testing.T, f *Fleet) {
@@ -280,6 +284,274 @@ func TestScheduleRoutesAndValidation(t *testing.T) {
 	}
 	if rec := doReq(t, s, http.MethodDelete, "/api/schedules/"+created.ID, nil, nil); rec.Code != http.StatusNotFound {
 		t.Errorf("second delete = %d", rec.Code)
+	}
+}
+
+func TestSchedulerTimezoneValidationAndFiring(t *testing.T) {
+	if _, err := time.LoadLocation("Australia/Sydney"); err != nil {
+		t.Skipf("no tzdata: %v", err)
+	}
+	f, _ := recipeFleet(t, nil)
+	scheduleRecipe(t, f)
+	putSchedule(t, f, Schedule{ID: "s1", Project: t.TempDir(), Cron: "0 9 * * *",
+		Timezone: "Australia/Sydney", Enabled: true})
+	// 2026-04-02 09:00 in Sydney (AEDT) is 2026-04-01 22:00 UTC: a UTC
+	// schedule would not fire at 22:00 UTC, its fire being 09:00 UTC.
+	f.sched.lastTick = utc("2026-04-01 21:59")
+	f.schedulerTick(utc("2026-04-01 22:00"))
+	waitFor(t, 5*time.Second, "the Sydney run to finish", func() bool {
+		s, _ := f.ws.Schedule("s1")
+		return s.LastResult == "ok"
+	})
+	if s, _ := f.ws.Schedule("s1"); !s.LastRun.Equal(utc("2026-04-01 22:00")) {
+		t.Errorf("LastRun = %s, want 2026-04-01 22:00 UTC", s.LastRun)
+	}
+	f.schedulerTick(utc("2026-04-01 22:01"))
+	if n := len(scheduleAgents(f)); n != 1 {
+		t.Errorf("%d runs, want the one Sydney fire", n)
+	}
+
+	f2, _ := recipeFleet(t, nil)
+	scheduleRecipe(t, f2)
+	s := NewServer(f2)
+	good := map[string]any{"name": "Nightly", "recipe": "nightly", "project": t.TempDir(),
+		"cron": "0 3 * * *", "inputs": map[string]string{"since": "1d"}, "enabled": true}
+	for _, tz := range []string{"Not/AZone", "Local", "Mars/Olympus"} {
+		body := map[string]any{}
+		for k, v := range good {
+			body[k] = v
+		}
+		body["timezone"] = tz
+		if rec := doReq(t, s, http.MethodPost, "/api/schedules", body, nil); rec.Code != http.StatusBadRequest {
+			t.Errorf("timezone %q = %d %s, want 400", tz, rec.Code, rec.Body.String())
+		}
+	}
+	good["timezone"] = "Australia/Sydney"
+	rec := doReq(t, s, http.MethodPost, "/api/schedules", good, nil)
+	var created Schedule
+	decodeBody(t, rec, &created)
+	if rec.Code != http.StatusCreated || created.Timezone != "Australia/Sydney" {
+		t.Fatalf("create with timezone = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSchedulerDrainCatchUpBounded(t *testing.T) {
+	x := newDrainIntakeFixture(t)
+	f := x.f
+	scheduleRecipe(t, f)
+	putSchedule(t, f, Schedule{ID: "s1", Project: t.TempDir(), Cron: "*/5 * * * *", Enabled: true})
+	f.sched.lastTick = utc("2026-03-02 12:03")
+
+	opID := x.start(t)
+	// A short drain keeps the window: the due fire at 12:05 is still the
+	// scheduler's to make when admission reopens.
+	f.schedulerTick(utc("2026-03-02 12:05"))
+	f.sched.mu.Lock()
+	last := f.sched.lastTick
+	f.sched.mu.Unlock()
+	if !last.Equal(utc("2026-03-02 12:03")) {
+		t.Fatalf("lastTick advanced to %s inside the catch-up window", last)
+	}
+	// A drain that outlasts the cap advances the window to the current
+	// minute, so reopening does not replay every fire the outage missed.
+	f.schedulerTick(utc("2026-03-02 12:40"))
+	f.sched.mu.Lock()
+	last = f.sched.lastTick
+	f.sched.mu.Unlock()
+	if !last.Equal(utc("2026-03-02 12:40")) {
+		t.Fatalf("lastTick = %s after a prolonged drain, want 2026-03-02 12:40", last)
+	}
+	// Once a drain is past the cap the window keeps moving with the clock:
+	// two more ticks of the same drain do not leave it up to a cap plus a
+	// tick behind.
+	for _, tick := range []string{"2026-03-02 12:42", "2026-03-02 12:43"} {
+		f.schedulerTick(utc(tick))
+		f.sched.mu.Lock()
+		last = f.sched.lastTick
+		f.sched.mu.Unlock()
+		if !last.Equal(utc(tick)) {
+			t.Fatalf("lastTick = %s inside a prolonged drain, want %s", last, tick)
+		}
+	}
+	x.withdraw(t, opID)
+	f.schedulerTick(utc("2026-03-02 12:44"))
+	if n := len(scheduleAgents(f)); n != 0 {
+		t.Fatalf("%d stale fires replayed after the drain", n)
+	}
+	// The next fire after the drain is still the scheduler's to make.
+	f.schedulerTick(utc("2026-03-02 12:45"))
+	waitFor(t, 5*time.Second, "the fire after the drain", func() bool {
+		return len(scheduleAgents(f)) == 1
+	})
+}
+
+func TestSchedulerReconcilesStaleRunningOnStart(t *testing.T) {
+	f, _ := recipeFleet(t, nil)
+	scheduleRecipe(t, f)
+	root := t.TempDir()
+	// "0 0 30 2 *" never fires, so no tick of the real clock can run it.
+	putSchedule(t, f, Schedule{ID: "s-gone", Project: root, Cron: "0 0 30 2 *", Enabled: false,
+		LastRun: utc("2026-03-02 03:00"), LastRunAgent: "a-gone", LastResult: "running"})
+	putSchedule(t, f, Schedule{ID: "s-skipped", Project: root, Cron: "0 0 30 2 *", Enabled: false,
+		LastRun: utc("2026-03-02 03:00"), LastRunAgent: "a-skipped",
+		LastResult: skippedResultPrefix + "previous run active"})
+	putSchedule(t, f, Schedule{ID: "s-live", Project: root, Cron: "0 0 30 2 *", Enabled: false,
+		LastRun: utc("2026-03-02 03:00"), LastRunAgent: "a-live", LastResult: "running"})
+	putSchedule(t, f, Schedule{ID: "s-ok", Project: root, Cron: "0 0 30 2 *", Enabled: false,
+		LastRun: utc("2026-03-02 03:00"), LastRunAgent: "a-ok", LastResult: "ok"})
+	// A run recorded before its spawn returned an agent id — the window in
+	// which a second tick is skipped behind it — has nothing live behind it
+	// either: an empty id is tracked by neither the in-flight table nor the
+	// runtimes, so it is reconciled too.
+	putSchedule(t, f, Schedule{ID: "s-unnamed", Project: root, Cron: "0 0 30 2 *", Enabled: false,
+		LastRun: utc("2026-03-02 03:00"), LastResult: "running"})
+	putSchedule(t, f, Schedule{ID: "s-unnamed-skipped", Project: root, Cron: "0 0 30 2 *", Enabled: false,
+		LastRun: utc("2026-03-02 03:00"), LastResult: skippedResultPrefix + "previous run active"})
+	// The fleet still holds a runtime for one recorded agent: that run is
+	// this image's own, and is left alone.
+	f.mu.Lock()
+	f.runtimes["a-live"] = &agentRuntime{id: "a-live"}
+	f.mu.Unlock()
+
+	f.StartScheduler(nil)
+
+	gone, _ := f.ws.Schedule("s-gone")
+	if gone.LastResult != "interrupted: daemon restarted" || !gone.LastRun.Equal(utc("2026-03-02 03:00")) ||
+		gone.LastRunAgent != "a-gone" {
+		t.Errorf("s-gone = %+v, want interrupted with its history kept", gone)
+	}
+	if s, _ := f.ws.Schedule("s-skipped"); s.LastResult != "interrupted: daemon restarted" {
+		t.Errorf("s-skipped = %q, want interrupted", s.LastResult)
+	}
+	if s, _ := f.ws.Schedule("s-live"); s.LastResult != "running" {
+		t.Errorf("s-live = %q, want running for a live run", s.LastResult)
+	}
+	if s, _ := f.ws.Schedule("s-ok"); s.LastResult != "ok" {
+		t.Errorf("s-ok = %q, want ok", s.LastResult)
+	}
+	for _, id := range []string{"s-unnamed", "s-unnamed-skipped"} {
+		s, _ := f.ws.Schedule(id)
+		if s.LastResult != "interrupted: daemon restarted" {
+			t.Errorf("%s = %q, want interrupted: an empty agent id has nothing live behind it", id, s.LastResult)
+		}
+		if !s.LastRun.Equal(utc("2026-03-02 03:00")) {
+			t.Errorf("%s LastRun = %s, want its history kept", id, s.LastRun)
+		}
+	}
+}
+
+func TestScheduleListComputesNextRunAndDiagnostic(t *testing.T) {
+	if _, err := time.LoadLocation("Australia/Sydney"); err != nil {
+		t.Skipf("no tzdata: %v", err)
+	}
+	f, _ := recipeFleet(t, nil)
+	scheduleRecipe(t, f)
+	root := t.TempDir()
+	now := utc("2026-03-02 12:00")
+	f.clock = func() time.Time { return now }
+	s := NewServer(f)
+
+	putSchedule(t, f, Schedule{ID: "s-on", Project: root, Cron: "0 3 * * *",
+		Timezone: "Australia/Sydney", Enabled: true})
+	putSchedule(t, f, Schedule{ID: "s-off", Project: root, Cron: "0 3 * * *", Enabled: false})
+	putSchedule(t, f, Schedule{ID: "s-recipe", Project: root, Cron: "0 3 * * *", Enabled: true, Recipe: "gone"})
+	putSchedule(t, f, Schedule{ID: "s-repo", RepoID: "ghost", Cron: "0 3 * * *", Enabled: true})
+	putSchedule(t, f, Schedule{ID: "s-cron", Project: root, Cron: "nope", Enabled: true})
+	putSchedule(t, f, Schedule{ID: "s-tz", Project: root, Cron: "0 3 * * *", Timezone: "Not/AZone", Enabled: true})
+
+	rec := doReq(t, s, http.MethodGet, "/api/schedules", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list = %d %s", rec.Code, rec.Body.String())
+	}
+	var list []Schedule
+	decodeBody(t, rec, &list)
+	byID := map[string]Schedule{}
+	for _, sc := range list {
+		byID[sc.ID] = sc
+	}
+	// 03:00 on 2026-03-03 in Sydney (AEDT) is 2026-03-02 16:00 UTC.
+	on := byID["s-on"]
+	if !on.NextRun.Equal(utc("2026-03-02 16:00")) || on.Diagnostic != "" {
+		t.Errorf("s-on = %+v, want nextRun 2026-03-02 16:00 UTC and no diagnostic", on)
+	}
+	if off := byID["s-off"]; !off.NextRun.IsZero() || off.Diagnostic != "" {
+		t.Errorf("s-off = %+v, want no nextRun and no diagnostic", off)
+	}
+	for _, id := range []string{"s-recipe", "s-repo", "s-cron", "s-tz"} {
+		sc := byID[id]
+		if sc.Diagnostic == "" {
+			t.Errorf("%s has no diagnostic: %+v", id, sc)
+		}
+		if !sc.NextRun.IsZero() {
+			t.Errorf("%s computed nextRun %s for a broken schedule", id, sc.NextRun)
+		}
+	}
+	// The computed fields never reach the stored schedules or fleet.json.
+	for _, sc := range f.ws.Schedules() {
+		if !sc.NextRun.IsZero() || sc.Diagnostic != "" {
+			t.Errorf("%s stored its computed fields: %+v", sc.ID, sc)
+		}
+	}
+	data, err := os.ReadFile(f.ws.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "nextRun") || strings.Contains(string(data), "diagnostic") {
+		t.Errorf("fleet.json carries computed schedule fields: %s", data)
+	}
+}
+
+func TestScheduleMutationsEmitDelta(t *testing.T) {
+	release := make(chan struct{})
+	f, _ := recipeFleet(t, blockPrompt(release))
+	scheduleRecipe(t, f)
+	s := NewServer(f)
+	root := t.TempDir()
+
+	deltas := func() []contract.SchedulesDelta {
+		var out []contract.SchedulesDelta
+		for _, ev := range f.fleetLog.Tail(fleetStreamKey) {
+			var d contract.SchedulesDelta
+			if json.Unmarshal(ev.Data, &d) == nil && d.Kind == contract.DeltaSchedules {
+				out = append(out, d)
+			}
+		}
+		return out
+	}
+
+	body := map[string]any{"name": "Nightly", "recipe": "nightly", "project": root,
+		"cron": "@daily", "inputs": map[string]string{"since": "1d"}, "enabled": true}
+	rec := doReq(t, s, http.MethodPost, "/api/schedules", body, nil)
+	var created Schedule
+	decodeBody(t, rec, &created)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := deltas(); len(got) != 1 || got[0].ScheduleID != created.ID {
+		t.Fatalf("save deltas = %+v", got)
+	}
+	// A run's start and completion each emit a delta.
+	if _, err := f.runSchedule(t.Context(), created.ID, f.now()); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	waitFor(t, 5*time.Second, "the run's result", func() bool {
+		sc, _ := f.ws.Schedule(created.ID)
+		return sc.LastResult == "ok"
+	})
+	if got := deltas(); len(got) < 3 || got[len(got)-1].ScheduleID != created.ID {
+		t.Fatalf("run deltas = %+v", got)
+	}
+	body["cron"] = "@hourly"
+	if rec := doReq(t, s, http.MethodPut, "/api/schedules/"+created.ID, body, nil); rec.Code != http.StatusOK {
+		t.Fatalf("put = %d %s", rec.Code, rec.Body.String())
+	}
+	beforeDelete := len(deltas())
+	if rec := doReq(t, s, http.MethodDelete, "/api/schedules/"+created.ID, nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("delete = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := deltas(); len(got) != beforeDelete+1 || got[len(got)-1].ScheduleID != created.ID {
+		t.Fatalf("delete deltas = %+v", got)
 	}
 }
 

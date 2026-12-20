@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -91,7 +92,11 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 	if c.store == nil || c.effects == nil {
 		return ErrFactoryUnavailable
 	}
+	var errs []error
 	for _, item := range c.store.List() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// An OCR run still marked running at recovery has no process left to
 		// finish it. It becomes unavailable once and is never repeated, so the
 		// journal cannot present an interrupted run as clean (factory OCR D4).
@@ -103,7 +108,9 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 				return nil
 			})
 			if err != nil && !errors.Is(err, ErrFactoryConflict) {
-				return err
+				slog.Default().Warn("webbridge: factory recovery", "item", item.ID, "err", err)
+				errs = append(errs, err)
+				continue
 			}
 			if err == nil {
 				item = saved
@@ -121,11 +128,19 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 			}
 		}
 		if _, err := c.reconcile(ctx, item, false, ""); err != nil {
-			return err
+			if errors.Is(err, ErrFactoryConflict) {
+				// Another writer won: the journal's state is the one that reads.
+				continue
+			}
+			slog.Default().Warn("webbridge: factory recovery", "item", item.ID, "err", err)
+			errs = append(errs, err)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.admitAfterRecovery()
-	return nil
+	return errors.Join(errs...)
 }
 
 // factorySeedDidNotRun reports a clean checkout still at the approved base,
@@ -615,7 +630,7 @@ func (c *FactoryController) recoveryContinuationOutcome(ctx context.Context, ite
 	// plain markdown is synthesized through the same seam a live turn uses, and
 	// a synthesis that fails or is unavailable leaves the effect uncertain
 	// rather than guessing: recovery never fabricates a result.
-	report, err := parseFactoryReport(proof.Report, e.ID, worker.Role, e.ExpectedBase, e.ExpectedHead, factoryReviewRequiredAnswerIDs(item, e))
+	report, err := parseFactoryReport(proof.Report, e.ID, worker.Role, e.Kind, e.ExpectedBase, e.ExpectedHead, factoryReviewRequiredAnswerIDs(item, e))
 	if err != nil {
 		synthesizer, ok := c.effects.(factoryReportSynthesizer)
 		if !ok {
@@ -712,6 +727,13 @@ func (c *FactoryController) reconcileDelegated(ctx context.Context, item Factory
 				next.History = append(next.History, FactoryEvent{At: c.now(), Kind: "continuation_accepted", EffectID: e.ID, Message: d.ContinuationID})
 				return c.internalUpdate(item, "continuation_accepted", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 			}
+		}
+		// A continuation whose turn kept running through the restart is
+		// collected from that turn when its worker's runtime is live; only a
+		// worker whose runtime is gone falls through to the recovery
+		// decision.
+		if next, ok := c.collectWorkerEffect(item, e); ok {
+			return next, nil
 		}
 		if d.State == factoryDelegatedUncertain {
 			return item, nil
@@ -860,6 +882,44 @@ func factoryCollectFailed(item FactoryItem, e FactoryEffect) bool {
 	return false
 }
 
+// factoryCollectRetries is how many times the recovery pass collects a turn
+// again after a collection whose report synthesis failed for a transient
+// reason. The journal's turn_collecting_failed events for the effect are the
+// count, so no field of its own is needed and the bound survives a restart.
+const factoryCollectRetries = 2
+
+// factoryCollectRetryable reports whether effect e's failed collection may be
+// tried again: the newest turn_collecting_failed event for it is an uncertain
+// outcome — nothing answered, as when a report's answer stream was cut off or
+// its synthesis call timed out — the retries are not spent, and the item's only
+// question is that recovery.
+//
+// Without it such a failure latches the item: the effect stays uncertain, so a
+// retry is refused, and a check again leaves it to the latch. A collection only
+// reads the turn and asks for its report, so reading it again re-sends nothing.
+// A report the controller rejected is never retried here: another call would
+// only transcribe the same turn differently; nor is a turn the session no longer
+// names, which is not an uncertain outcome.
+func factoryCollectRetryable(item FactoryItem, e FactoryEffect) bool {
+	if item.Decision != nil && item.Decision.Kind != "recovery" {
+		return false
+	}
+	failures, newest := 0, ""
+	for _, h := range item.History {
+		if h.Kind == "turn_collecting_failed" && h.EffectID == e.ID {
+			failures++
+			newest = h.Message
+		}
+	}
+	return failures > 0 && failures <= factoryCollectRetries && factoryCollectUncertainText(newest)
+}
+
+// factoryCollectUncertainText reports whether a journalled collection failure
+// is an uncertain outcome rather than a definite one.
+func factoryCollectUncertainText(text string) bool {
+	return strings.Contains(text, ErrFactoryUncertain.Error()) && !strings.Contains(text, ErrFactoryInvalidResult.Error())
+}
+
 // factoryCollector is one background collection of a dispatched worker effect.
 // It is identified by its pointer, so a collector's clean-up removes its own
 // cancel and never a newer collector's for the same effect.
@@ -870,16 +930,66 @@ type factoryCollector struct {
 
 // factoryCollectableTurn reports whether effect e is a worker turn the next image
 // can collect from the worker's own session: an implement, describe or review
-// turn that names its turn, its pre-turn facts and its worker, and has no
-// delegated work. A describe turn is the implementer's, so it is collectable on
-// the same terms. A shutdown leaves such an effect dispatched so the next boot
-// collects it (fast restart, R2 decision 6), and the recovery pass collects it
-// from there; every other effect is marked uncertain as before.
+// turn that names its turn, its pre-turn facts and its worker. A describe turn
+// is the implementer's, so it is collectable on the same terms. A turn that
+// handed back delegated work is collectable too while its continuation is
+// dispatched or uncertain: the continuation's own turn is the one the journal
+// names, so a restart that met it in flight reads its outcome from that turn
+// instead of asking a person to settle a step the factory can read.
+//
+// The recovery pass collects such an effect from where the journal left it; a
+// shutdown leaves only a worker turn with no delegated work dispatched
+// (factoryShutdownCollectableTurn), so a continuation the shutdown met is left
+// uncertain as before and collected from there.
 func factoryCollectableTurn(e FactoryEffect) bool {
 	if e.Kind != "implement" && e.Kind != "describe" && e.Kind != "review" {
 		return false
 	}
-	return e.Worker != nil && e.TurnID != "" && e.PreTurn != nil && e.Delegated == nil
+	if e.TurnID == "" || e.PreTurn == nil {
+		return false
+	}
+	if e.Delegated == nil {
+		return e.Worker != nil
+	}
+	if e.Delegated.State != factoryDelegatedDispatched && e.Delegated.State != factoryDelegatedUncertain {
+		return false
+	}
+	// A continuation names the worker its own turn runs on; the effect's worker
+	// row is the same worker when it was recorded, and a journal written before
+	// it was names only the continuation's identity.
+	return e.Delegated.WorkerID != "" || e.Worker != nil
+}
+
+// factoryShutdownCollectableTurn reports whether a shutdown (Quiesce) leaves
+// effect e dispatched for the next image to collect: a worker turn the next
+// image can collect from the worker's own session, which has no delegated work.
+// A turn that handed back a continuation is marked uncertain by the shutdown as
+// before — the journal records that the continuation was sent, and the next
+// image's recovery pass is what collected the turn it names, from the uncertain
+// step the shutdown left (fast restart, R2 decision 6).
+func factoryShutdownCollectableTurn(e FactoryEffect) bool {
+	return e.Delegated == nil && factoryCollectableTurn(e)
+}
+
+// factoryEffectWorkerFor is the worker an effect's turn runs on: the worker the
+// effect itself names, or — for a delegated continuation whose effect names no
+// worker row — the item's own row for the worker the continuation names. A
+// journal may carry only the continuation's identity, and the item's rows are
+// where that worker's session and checkout are recorded. ok is false when
+// neither names a worker, so nothing is guessed.
+func factoryEffectWorkerFor(item FactoryItem, e FactoryEffect) (FactoryWorker, bool) {
+	if e.Worker != nil {
+		return *e.Worker, true
+	}
+	if e.Delegated == nil || e.Delegated.WorkerID == "" {
+		return FactoryWorker{}, false
+	}
+	for _, w := range item.Workers {
+		if w.AgentID == e.Delegated.WorkerID && w.SessionID == e.Delegated.SessionID {
+			return w, true
+		}
+	}
+	return FactoryWorker{}, false
 }
 
 // collectWorkerEffect completes a dispatched worker effect from the turn the
@@ -904,8 +1014,14 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 		// waiting to be collected.
 		return item, false
 	}
-	host, err := c.hostForWorker(item, e.Worker)
-	if err != nil || !host.WorkerLive(context.Background(), item, *e.Worker) {
+	worker, ok := factoryEffectWorkerFor(item, e)
+	if !ok {
+		// No worker row names the session to ask: nothing here can collect
+		// the turn, and the recovery decision is what settles the step.
+		return item, false
+	}
+	host, err := c.hostForWorker(item, &worker)
+	if err != nil || !host.WorkerLive(context.Background(), item, worker) {
 		// The worker's runtime is gone: its session cannot be asked anything.
 		return item, false
 	}
@@ -923,10 +1039,13 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 	}
 	c.mu.Unlock()
 	if factoryCollectingTurn(item) == "" {
-		if factoryCollectFailed(item, e) {
+		if factoryCollectFailed(item, e) && !factoryCollectRetryable(item, e) {
 			// A collection of this turn was tried and failed: the item holds
 			// the recovery decision it raised, and another pass does not
-			// collect the same turn again (fast restart, R2 decision 2).
+			// collect the same turn again (fast restart, R2 decision 2). A
+			// collection that failed with an uncertain outcome is the
+			// exception, up to factoryCollectRetries times: reading the turn
+			// again re-sends nothing, and asking for its report may answer.
 			return item, true
 		}
 		next, err := c.collectTurn(item, e)
@@ -1016,21 +1135,29 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 		// did before a turn could be named. The failed attempt is journalled so
 		// a later pass does not collect the same turn again; a step that is
 		// already uncertain is left exactly as it stands.
-		_, _ = c.internalUpdate(latest, "collected_uncertain", func(dst *FactoryItem) error {
+		_, uerr := c.internalUpdate(latest, "collected_uncertain", func(dst *FactoryItem) error {
 			last := &dst.Effects[len(dst.Effects)-1]
 			if last.ID != e.ID || last.Status != "dispatched" {
 				return ErrFactoryConflict
 			}
 			last.Status = "uncertain"
+			if d := last.Delegated; d != nil && d.State != factoryDelegatedUncertain {
+				next := *d
+				next.State = factoryDelegatedUncertain
+				last.Delegated = &next
+			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "turn_collecting_failed", EffectID: e.ID, Message: err.Error()})
 			factoryDecision(dst, "recovery", err.Error(), c.now())
 			return nil
 		})
+		if uerr == nil {
+			c.Wake()
+		}
 		return
 	}
 	if out.Delegated != nil {
 		delegated := *out.Delegated
-		_, _ = c.internalUpdate(latest, "collected_delegated", func(dst *FactoryItem) error {
+		_, uerr := c.internalUpdate(latest, "collected_delegated", func(dst *FactoryItem) error {
 			last := &dst.Effects[len(dst.Effects)-1]
 			if last.ID != e.ID || (last.Status != "dispatched" && last.Status != "uncertain") {
 				return ErrFactoryConflict
@@ -1049,6 +1176,9 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "delegated_waiting", EffectID: e.ID, Message: fmt.Sprintf("waiting on %d child(ren) the collected turn launched", len(delegated.ChildIDs))})
 			return nil
 		})
+		if uerr == nil {
+			c.Wake()
+		}
 		return
 	}
 	if out.EffectID == "" {
@@ -1058,6 +1188,27 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 	copy.Effects[len(copy.Effects)-1].Status = "dispatched"
 	next, cerr := CompleteFactoryEffect(copy, e.ID, out, c.now())
 	if cerr != nil {
+		// The outcome was rejected, so what the step did is not proved: the
+		// effect becomes uncertain with the recovery decision every unreadable
+		// step raises, rather than staying dispatched with no collector.
+		_, uerr := c.internalUpdate(latest, "collected_uncertain", func(dst *FactoryItem) error {
+			last := &dst.Effects[len(dst.Effects)-1]
+			if last.ID != e.ID || (last.Status != "dispatched" && last.Status != "uncertain") {
+				return ErrFactoryConflict
+			}
+			last.Status = "uncertain"
+			if d := last.Delegated; d != nil && d.State != factoryDelegatedUncertain {
+				next := *d
+				next.State = factoryDelegatedUncertain
+				last.Delegated = &next
+			}
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "turn_collecting_failed", EffectID: e.ID, Message: cerr.Error()})
+			factoryDecision(dst, "recovery", cerr.Error(), c.now())
+			return nil
+		})
+		if uerr == nil {
+			c.Wake()
+		}
 		return
 	}
 	if latest.State == "recovering" && next.State == "recovering" {
@@ -1076,11 +1227,14 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 		next.History = append(next.History, FactoryEvent{At: c.now(), Kind: "collected", EffectID: e.ID,
 			Message: "the turn the journal named was collected after the step was left uncertain; its outcome completes the " + e.Kind + " step"})
 	}
-	_, _ = c.internalUpdate(latest, "collected", func(dst *FactoryItem) error {
+	_, uerr := c.internalUpdate(latest, "collected", func(dst *FactoryItem) error {
 		*dst = next
 		dst.Version = latest.Version
 		return nil
 	})
+	if uerr == nil {
+		c.Wake()
+	}
 }
 
 func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, attest bool, reason string) (FactoryItem, error) {
@@ -1416,18 +1570,43 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 		}
 	}
 	if obs.Error != "" {
+		if factoryNeverStarted(item) || factoryRecoveringNeverStarted(item) {
+			// Nothing has started for this item: no effect, worker or pull
+			// request is in flight whose outcome the forge failure could have
+			// lost. A transient observation error (a forge 503) leaves it
+			// queued for the next pass rather than raising a recovery
+			// question that a retry and an attestation both refuse. One
+			// already wedged in recovering is likewise returned unchanged
+			// so the observation error does not rewrite the decision and
+			// bump the version on every pass until a clean pass clears it.
+			return item, nil
+		}
 		return c.internalUpdate(item, "observe_unknown", func(dst *FactoryItem) error {
 			factoryDecision(dst, "recovery", obs.Error, c.now())
 			dst.State = "recovering"
 			return nil
 		})
 	}
-	if item.State == "recovering" && item.Decision != nil && item.Decision.Kind == "recovery" && len(item.Effects) > 0 {
-		return c.internalUpdate(item, "recovered", func(dst *FactoryItem) error {
-			dst.Decision = nil
-			dst.State = factoryStateAfterRecovery(dst.Effects[len(dst.Effects)-1])
-			return nil
-		})
+	if item.State == "recovering" && item.Decision != nil && item.Decision.Kind == "recovery" {
+		if len(item.Effects) == 0 && len(item.Workers) == 0 && len(item.PRs) == 0 {
+			// The item never started, so there is no effect to recover, no
+			// worker to confirm and no pull request to observe: the recovery
+			// decision that a forge failure raised would wedge it for good,
+			// since both retry and attestation refuse while it stands. Return
+			// it to the queue and clear the decision.
+			return c.internalUpdate(item, "recovered", func(dst *FactoryItem) error {
+				dst.Decision = nil
+				dst.State = "queued"
+				return nil
+			})
+		}
+		if len(item.Effects) > 0 {
+			return c.internalUpdate(item, "recovered", func(dst *FactoryItem) error {
+				dst.Decision = nil
+				dst.State = factoryStateAfterRecovery(dst.Effects[len(dst.Effects)-1])
+				return nil
+			})
+		}
 	}
 	return item, nil
 }
@@ -2096,6 +2275,20 @@ func (c *FactoryController) attestSettledWorker(item FactoryItem, w FactoryWorke
 // in, resumed in place (design D2) — so it spends no allowance and the decision
 // says so rather than demanding one.
 const factoryWorkerStoppedReason = "Previous worker stopped; the retry resumes the work it held"
+
+// factoryNeverStarted reports whether item has never started: it is still queued
+// with no effect, worker or pull request, so nothing about it is in flight.
+func factoryNeverStarted(item FactoryItem) bool {
+	return item.State == "queued" && len(item.Effects) == 0 && len(item.Workers) == 0 && len(item.PRs) == 0
+}
+
+// factoryRecoveringNeverStarted reports whether item has never started but is
+// already in recovering with a recovery decision: no effect, worker or pull
+// request exists to recover.
+func factoryRecoveringNeverStarted(item FactoryItem) bool {
+	return item.State == "recovering" && item.Decision != nil && item.Decision.Kind == "recovery" &&
+		len(item.Effects) == 0 && len(item.Workers) == 0 && len(item.PRs) == 0
+}
 
 func factoryStateAfterRecovery(e FactoryEffect) string {
 	switch e.Kind {

@@ -253,6 +253,10 @@ func (m *Model) applyNewSession(name string, oldCount int, sess acpclient.Sessio
 	if m.cmdPopup != nil {
 		m.cmdPopup.items = nil
 	}
+	if m.skillPopup != nil {
+		m.skillPopup.items = nil
+		m.skillPopup.dismiss()
+	}
 	m.syncTranscriptWidth()
 	m.resetExpansion()
 	m.nodeRegions = nil

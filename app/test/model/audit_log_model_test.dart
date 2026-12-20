@@ -290,6 +290,21 @@ void main() {
     expect(model.items.last.detail, 'POST /api/hosts');
   });
 
+  test('a soft_start record is worded by its kind', () async {
+    page([record(kind: 'soft_start')]);
+    final model = modelOf(
+      titles: const _Titles(items: {'w-1': 'Factory reliability 2'}),
+    );
+    addTearDown(model.dispose);
+
+    await model.load();
+
+    expect(
+      model.items.single.what,
+      'started on the current head of Factory reliability 2',
+    );
+  });
+
   test('a record with a summary is worded by it', () async {
     page([
       record(summary: "changed the factory's host settings"),

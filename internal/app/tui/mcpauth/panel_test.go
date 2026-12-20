@@ -173,7 +173,7 @@ func TestMCPAuthLongURLCanBePagedAndCopied(t *testing.T) {
 			t.Fatalf("first page does not start at the authorization URL: %v", rows)
 		}
 		covered = authURLCoverage(t, longAuthURL, covered, rows)
-		if p.offset == p.maxOffset {
+		if p.body.Offset() == p.body.MaxOffset() {
 			break // the last page is on screen
 		}
 		if pages == 40 {
@@ -190,8 +190,8 @@ func TestMCPAuthLongURLCanBePagedAndCopied(t *testing.T) {
 	// Home returns to the first page; End reaches the query suffix, which is
 	// the part a manual transcription is most likely to lose.
 	p.Update(tea.KeyPressMsg{Code: tea.KeyHome})
-	if p.offset != 0 {
-		t.Fatalf("Home left offset = %d, want 0", p.offset)
+	if p.body.Offset() != 0 {
+		t.Fatalf("Home left offset = %d, want 0", p.body.Offset())
 	}
 	p.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
 	if tail := strings.Join(authURLRows(p.View(authPanelWidth, authPanelDockRows)), ""); !strings.HasSuffix(tail, authURLTail) {
@@ -295,28 +295,28 @@ func TestMCPAuthURLViewportClampsOnResize(t *testing.T) {
 		p := NewPanel("github", disp)
 
 		p.View(authPanelWidth, authPanelDockRows)
-		if p.offset != 0 {
-			t.Fatalf("initial offset = %d, want 0", p.offset)
+		if p.body.Offset() != 0 {
+			t.Fatalf("initial offset = %d, want 0", p.body.Offset())
 		}
 		for range 8 {
 			p.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 		}
 		p.View(authPanelWidth, authPanelDockRows)
-		if p.offset != p.maxOffset {
-			t.Fatalf("paging past the end left offset %d, want %d", p.offset, p.maxOffset)
+		if p.body.Offset() != p.body.MaxOffset() {
+			t.Fatalf("paging past the end left offset %d, want %d", p.body.Offset(), p.body.MaxOffset())
 		}
-		paged := p.offset
+		paged := p.body.Offset()
 		if paged == 0 {
 			t.Fatal("the fixture fit one page; the resize case is untested")
 		}
 
 		const tall = 20
 		view := p.View(authPanelWidth, tall)
-		if p.offset > paged {
-			t.Fatalf("a taller dock raised the offset: %d → %d", paged, p.offset)
+		if p.body.Offset() > paged {
+			t.Fatalf("a taller dock raised the offset: %d → %d", paged, p.body.Offset())
 		}
-		if p.offset > p.maxOffset {
-			t.Fatalf("resize left offset %d past the last page %d", p.offset, p.maxOffset)
+		if p.body.Offset() > p.body.MaxOffset() {
+			t.Fatalf("resize left offset %d past the last page %d", p.body.Offset(), p.body.MaxOffset())
 		}
 		if got := lipgloss.Height(view); got > tall {
 			t.Fatalf("frame is %d rows tall at maxHeight %d", got, tall)

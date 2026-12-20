@@ -281,6 +281,7 @@ type Model struct {
 	cmdPopup             *completionPopup
 	filePopup            *completionPopup
 	setPopup             *completionPopup
+	skillPopup           *completionPopup
 	fileIndex            []completionItem
 	fileIndexLoaded      bool
 	lastInputForPopups   string
@@ -1365,6 +1366,9 @@ func New(host acpclient.Host, sess acpclient.Session, opts ...Option) Model {
 	}
 	if m.filePopup == nil {
 		m.filePopup = newCompletionPopup(m.fileIndex)
+	}
+	if m.skillPopup == nil {
+		m.skillPopup = newCompletionPopup(nil)
 	}
 	// Seed the work view from the session the model holds. The session serves
 	// the runtime's Work snapshot, and signals Changed when it changes.
@@ -3649,6 +3653,10 @@ func (m *Model) updateCompletionPopups() {
 		m.updateSetCompletionPopup(rest)
 		m.cmdPopup.dismiss()
 		m.filePopup.dismiss()
+		if m.skillPopup != nil {
+			m.skillPopup.dismiss()
+			m.skillPopup.items = nil
+		}
 		return
 	}
 
@@ -3683,6 +3691,48 @@ func (m *Model) updateCompletionPopups() {
 		if m.setPopup != nil {
 			m.setPopup.dismiss()
 		}
+		if m.skillPopup != nil {
+			m.skillPopup.dismiss()
+			m.skillPopup.items = nil
+		}
+		return
+	}
+
+	skillTrigger, skillQuery := m.skillTrigger(value)
+	if skillTrigger && m.skillPopup != nil {
+		if m.skillPopup.items == nil {
+			// The listing is refetched each time the ':' menu opens, so a
+			// nil items slice only ever means "not fetched yet". The call
+			// runs off Update, and its outcome builds the rows and renews
+			// the popup for the value already in the composer. An empty
+			// slice while the call is queued keeps the next keystroke from
+			// enqueueing the listing a second time.
+			m.skillPopup.items = []completionItem{}
+			m.enqueueCall(func(mm *Model) callRun {
+				sess := mm.sess
+				return func(ctx context.Context) callOutcome {
+					entries, err := sess.Skills(ctx)
+					return func(mm *Model) tea.Cmd {
+						mm.skillPopup.items = skillCompletionItems(entries, err)
+						mm.lastInputForPopups = ""
+						mm.updateCompletionPopups()
+						return nil
+					}
+				}
+			})
+		}
+		if m.skillPopup.items != nil {
+			if skillQuery == "" {
+				m.skillPopup.showAll()
+			} else {
+				m.skillPopup.update(skillQuery)
+			}
+		}
+		m.cmdPopup.dismiss()
+		m.filePopup.dismiss()
+		if m.setPopup != nil {
+			m.setPopup.dismiss()
+		}
 		return
 	}
 
@@ -3709,6 +3759,10 @@ func (m *Model) updateCompletionPopups() {
 		if m.setPopup != nil {
 			m.setPopup.dismiss()
 		}
+		if m.skillPopup != nil {
+			m.skillPopup.dismiss()
+			m.skillPopup.items = nil
+		}
 		return
 	}
 
@@ -3717,6 +3771,44 @@ func (m *Model) updateCompletionPopups() {
 	if m.setPopup != nil {
 		m.setPopup.dismiss()
 	}
+	if m.skillPopup != nil {
+		m.skillPopup.dismiss()
+		m.skillPopup.items = nil
+	}
+}
+
+// skillCompletionItems builds the ':' menu's rows: one per declared skill
+// name, from the entry the session resolves (Effective). A failed listing
+// becomes one disabled row, the way the '@' placeholder does, so the menu
+// can say why it is empty.
+func skillCompletionItems(entries []acpwire.SkillEntry, err error) []completionItem {
+	if err != nil {
+		return []completionItem{{
+			Text:     "(skills unavailable: " + err.Error() + ")",
+			Kind:     completionSkill,
+			Disabled: true,
+		}}
+	}
+	items := make([]completionItem, 0, len(entries))
+	for _, e := range entries {
+		if !e.Effective {
+			continue
+		}
+		item := completionItem{
+			Text:        e.Name,
+			Description: e.Description,
+			Kind:        completionSkill,
+		}
+		switch {
+		case e.Active:
+			item.Mark = "active"
+		case e.LoadBlocked != "":
+			item.Disabled = true
+			item.Mark = "unavailable — " + e.LoadBlocked
+		}
+		items = append(items, item)
+	}
+	return items
 }
 
 func (m *Model) updateSetCompletionPopup(rest string) {
@@ -3816,6 +3908,25 @@ func isAtFileBoundary(b byte) bool {
 	return false
 }
 
+// skillTrigger returns (true, query) when value has a ':' at a word start
+// with no whitespace between it and the end of the value. The query is the
+// text after the ':'. It mirrors fileTrigger's boundary rule, so 'http://x'
+// and '12:30' never trigger.
+func (m *Model) skillTrigger(value string) (bool, string) {
+	idx := strings.LastIndex(value, ":")
+	if idx < 0 {
+		return false, ""
+	}
+	if idx > 0 && !isAtFileBoundary(value[idx-1]) {
+		return false, ""
+	}
+	rest := value[idx+1:]
+	if strings.ContainsAny(rest, " \t\n") {
+		return false, ""
+	}
+	return true, rest
+}
+
 // populateFileIndexIfNeeded lazy-loads the repo file index on the first
 // @-keystroke. Skipped when the model was constructed with WithFileIndex
 // (eager seed); otherwise the session supplies the paths.
@@ -3840,6 +3951,9 @@ func (m *Model) activeCompletionPopup() *completionPopup {
 	if m.setPopup != nil && m.setPopup.isVisible() {
 		return m.setPopup
 	}
+	if m.skillPopup != nil && m.skillPopup.isVisible() {
+		return m.skillPopup
+	}
 	if m.cmdPopup != nil && m.cmdPopup.isVisible() {
 		return m.cmdPopup
 	}
@@ -3858,6 +3972,10 @@ func (m *Model) dismissCompletionPopups() {
 	}
 	if m.setPopup != nil {
 		m.setPopup.dismiss()
+	}
+	if m.skillPopup != nil {
+		m.skillPopup.dismiss()
+		m.skillPopup.items = nil
 	}
 }
 
@@ -3896,7 +4014,7 @@ func (m *Model) completionShouldSubmit(p *completionPopup) bool {
 		}
 		return false
 	}
-	// File paths keep editing.
+	// File paths and :<skill> names keep editing.
 	return false
 }
 
@@ -3951,9 +4069,10 @@ func replaceSetCompletionToken(value, replacement string) string {
 }
 
 // replaceTriggerToken finds the most recent trigger token in value
-// (either the leading "/<cmd...>" word or the last "<sep>@<path...>"
-// word at a word boundary) and replaces it with replacement. The cursor
-// stays in the same word after replacement.
+// (either the leading "/<cmd...>" word, the last "<sep>@<path...>"
+// word at a word boundary, or the last "<sep>:<skill...>" word at a
+// word boundary) and replaces it with replacement. The cursor stays in
+// the same word after replacement.
 func replaceTriggerToken(value, replacement string) string {
 	if value == "" {
 		return replacement
@@ -3964,22 +4083,32 @@ func replaceTriggerToken(value, replacement string) string {
 	}
 	// File trigger: find the last "@<...>" at a word start, and consume
 	// any immediately-preceding "@"s as part of the trigger. F-SEC-28.
-	idx := strings.LastIndex(value, "@")
-	if idx < 0 {
-		return value
-	}
-	// Walk back over any preceding "@"s in the same run.
-	start := idx
-	for start > 0 && value[start-1] == '@' {
-		start--
-	}
-	if start > 0 {
-		prev := value[start-1]
-		if !isAtFileBoundary(prev) {
-			return value
+	at := -1
+	if idx := strings.LastIndex(value, "@"); idx >= 0 {
+		// Walk back over any preceding "@"s in the same run.
+		start := idx
+		for start > 0 && value[start-1] == '@' {
+			start--
+		}
+		if start == 0 || isAtFileBoundary(value[start-1]) {
+			at = start
 		}
 	}
-	return value[:start] + replacement
+	// Skill trigger: find the last ":<...>" at a word start.
+	colon := -1
+	if idx := strings.LastIndex(value, ":"); idx >= 0 {
+		if idx == 0 || isAtFileBoundary(value[idx-1]) {
+			colon = idx
+		}
+	}
+	switch {
+	case at < 0 && colon < 0:
+		return value
+	case colon > at:
+		return value[:colon] + replacement
+	default:
+		return value[:at] + replacement
+	}
 }
 
 // popOldestSteering returns and removes the oldest queued steering
@@ -5651,6 +5780,20 @@ func (m Model) handleAgentFinished(msg agentFinishedMsg) (Model, tea.Cmd) {
 	// suggestionCmd is the Phase 2 LLM fallback returned by computeSuggestion
 	// on the success path; nil otherwise.
 	var suggestionCmd tea.Cmd
+	// A prompt refused because a :<skill> token names no skill this session
+	// has is the user's draft, not a failed run: the composer gets the
+	// line back, tokens included, and the note carries the refusal's own
+	// message. Nothing is armed.
+	if acpclient.IsCode(msg.err, acpwire.CodeSkillUnavailable) {
+		m.busy = false
+		m.turnStartedAt = time.Time{}
+		m.agentCancel = nil
+		m.cancelling = false
+		m.restoreSkillDraft(msg.err)
+		m.updateViewportHeight()
+		m.refreshViewport()
+		return m.afterRun(msg.err, msg.followed, nil)
+	}
 	// A prompt refused because the route cannot see images is the user's draft,
 	// not a failed run: the composer gets its text and chips back and the
 	// notice names the cause and the fix. The active route arms send-anyway.

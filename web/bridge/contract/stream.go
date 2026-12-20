@@ -34,6 +34,10 @@ const (
 	// DeltaPull announces a pull request record added or changed, or one
 	// removed. Its payload is PullDelta.
 	DeltaPull DeltaKind = "pull"
+	// DeltaSchedules announces that a schedule was saved or deleted, or that
+	// the result of a scheduled run changed. Its payload is
+	// SchedulesDelta; read GET /api/schedules again for the rows.
+	DeltaSchedules DeltaKind = "schedules"
 )
 
 // DeltaSessions announces that a project's sessions changed. Its payload is
@@ -117,6 +121,14 @@ type ProjectAddedDelta struct {
 type SessionsDelta struct {
 	Kind    DeltaKind `json:"kind"`
 	Project string    `json:"project"`
+}
+
+// SchedulesDelta is a "schedules" fleet delta: a schedule was saved or
+// deleted, or a scheduled run's result changed. The delta names the schedule
+// when one is known and carries no rows, so read GET /api/schedules again.
+type SchedulesDelta struct {
+	Kind       DeltaKind `json:"kind"`
+	ScheduleID string    `json:"scheduleId,omitempty"`
 }
 
 type FactoryItemDelta struct {

@@ -47,6 +47,10 @@ type UsageWindow struct {
 	Used float64
 	// ResetsAt is when the window resets, when the provider said.
 	ResetsAt *time.Time
+	// Limited is the provider's own status: true when it reported the limit
+	// used up. It is a pointer because "not limited" and "not reported" are
+	// different answers; no reader derives it from Used == 1.
+	Limited *bool
 }
 
 // UsageBalance is one balance in a currency.

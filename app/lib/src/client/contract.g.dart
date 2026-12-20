@@ -10465,6 +10465,7 @@ class FactoryConfig {
     this.prePublishProfile,
     this.ocr,
     this.implementerPool,
+    this.earlyStart,
   });
 
   final String repoID;
@@ -10523,6 +10524,12 @@ class FactoryConfig {
   /// pinned implementer routing is refused as ambiguous. It is omitted when
   /// empty, so a configuration written before pools existed keeps its bytes.
   final String? implementerPool;
+  /// EarlyStart allows a queued item to start on a need once that need has
+  /// published Round 1 cleanly onto an open pull request, before it merges
+  /// (stacked early start D1, D3). Nil means enabled; an explicit false opts
+  /// the item out. It is omitted when nil, so a configuration written
+  /// before early start existed keeps its bytes.
+  final bool? earlyStart;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -10564,6 +10571,7 @@ class FactoryConfig {
         FactoryOCRConfig.fromJson,
       ),
       implementerPool: json['implementerPool'] as String?,
+      earlyStart: json['earlyStart'] as bool?,
     );
   }
 
@@ -10609,6 +10617,9 @@ class FactoryConfig {
     }
     if (implementerPool != null) {
       json['implementerPool'] = implementerPool;
+    }
+    if (earlyStart != null) {
+      json['earlyStart'] = earlyStart;
     }
     return json;
   }
@@ -14346,6 +14357,8 @@ class FactoryItemSummary {
     required this.planHead,
     required this.planTasks,
     this.roundCauses,
+    this.blockedQueuedCount,
+    this.blockedQueuedIDs,
   });
 
   final String id;
@@ -14415,6 +14428,13 @@ class FactoryItemSummary {
   /// summary leaves out. It is omitted when the item's rounds record no
   /// causes, so a summary the Studio reads as an older bridge's is unchanged.
   final FactoryRoundCauseCounts? roundCauses;
+  /// BlockedQueuedCount is how many distinct queued items transitively need
+  /// this item (blast radius design D1). Closed and stopped items are never
+  /// counted.
+  final int? blockedQueuedCount;
+  /// BlockedQueuedIDs names the queued items BlockedQueuedCount counts,
+  /// sorted and bounded.
+  final List<String>? blockedQueuedIDs;
 
   factory FactoryItemSummary.fromJson(Map<String, dynamic> json) {
     return FactoryItemSummary(
@@ -14508,6 +14528,11 @@ class FactoryItemSummary {
         json['roundCauses'],
         FactoryRoundCauseCounts.fromJson,
       ),
+      blockedQueuedCount: (json['blockedQueuedCount'] as num?)?.toInt(),
+      blockedQueuedIDs: _listOrNull(
+        json['blockedQueuedIds'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -14584,6 +14609,12 @@ class FactoryItemSummary {
     json['planTasks'] = planTasks;
     if (roundCauses != null) {
       json['roundCauses'] = roundCauses!.toJson();
+    }
+    if (blockedQueuedCount != null) {
+      json['blockedQueuedCount'] = blockedQueuedCount;
+    }
+    if (blockedQueuedIDs != null) {
+      json['blockedQueuedIds'] = blockedQueuedIDs!;
     }
     return json;
   }
@@ -15998,6 +16029,7 @@ class FactoryHostSettings {
     this.bundleLimit,
     this.providerPools,
     this.providerBudgets,
+    this.stackedEarlyStart,
   });
 
   final int lanes;
@@ -16056,6 +16088,14 @@ class FactoryHostSettings {
   /// processes, and omitted when empty, so a host without budgets keeps the
   /// bytes it had.
   final Map<String, FactoryProviderBudget>? providerBudgets;
+  /// StackedEarlyStart is whether a queued item may start on a need's
+  /// published Round 1 before that need merges (stacked early start D3).
+  /// Absent and true leave early start enabled; false turns it off for every
+  /// item the host runs. A dependent whose own configuration sets
+  /// earlyStart: false stays opted out either way. It is a pointer and omitted
+  /// when absent, so a host settings file written before the field keeps its
+  /// bytes.
+  final bool? stackedEarlyStart;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -16078,6 +16118,7 @@ class FactoryHostSettings {
         json['providerBudgets'],
         (value) => _object(value, FactoryProviderBudget.fromJson),
       ),
+      stackedEarlyStart: json['stackedEarlyStart'] as bool?,
     );
   }
 
@@ -16112,6 +16153,9 @@ class FactoryHostSettings {
     }
     if (providerBudgets != null) {
       json['providerBudgets'] = {for (final entry in providerBudgets!.entries) entry.key: entry.value.toJson()};
+    }
+    if (stackedEarlyStart != null) {
+      json['stackedEarlyStart'] = stackedEarlyStart;
     }
     return json;
   }
@@ -16402,7 +16446,12 @@ class FactoryQueueNext {
 ///
 /// Waiting is one of lane, disk, need, not_alongside, target, provider, slot, ci
 /// or person, and empty when the item is not waiting. On names the items a need
-/// or a not_alongside wait refers to; every other reason names none.
+/// or a not_alongside wait refers to; every other reason names none. A client
+/// reads the state of each item On names from that item's own record (factory
+/// list or get), or from the same queue read where the read carries items with
+/// their own state; a not_alongside wait names a wait-only item as holding the
+/// lane only while one of its mutating effects is in flight (prepared,
+/// dispatched or uncertain).
 ///
 /// A slot wait is a step that needs an agent slot and found none: its lane is
 /// free behind the question, and a slot comes back when a worker elsewhere
@@ -18179,6 +18228,8 @@ class FactoryItemStatus {
     this.effectivePriority,
     this.inheritedFrom,
     this.hostReach,
+    this.blockedQueuedCount,
+    this.blockedQueuedIDs,
   });
 
   /// ItemID is the item this status describes.
@@ -18287,6 +18338,14 @@ class FactoryItemStatus {
   /// (multi-host factory design H7, decision 1): the item keeps its
   /// placement and waits, and no effect is sent to it.
   final FactoryHostReach? hostReach;
+  /// BlockedQueuedCount is how many distinct queued items transitively
+  /// need this item: one stop here is freezing an entire subtree (blast
+  /// radius design D1). Closed and stopped items are never counted.
+  final int? blockedQueuedCount;
+  /// BlockedQueuedIDs names the queued items BlockedQueuedCount counts,
+  /// sorted and bounded, so a client can say which items one stop holds
+  /// without deriving the needs graph itself.
+  final List<String>? blockedQueuedIDs;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -18335,6 +18394,11 @@ class FactoryItemStatus {
       hostReach: _objectOrNull(
         json['hostReach'],
         FactoryHostReach.fromJson,
+      ),
+      blockedQueuedCount: (json['blockedQueuedCount'] as num?)?.toInt(),
+      blockedQueuedIDs: _listOrNull(
+        json['blockedQueuedIds'],
+        (value) => value as String,
       ),
     );
   }
@@ -18405,6 +18469,12 @@ class FactoryItemStatus {
     }
     if (hostReach != null) {
       json['hostReach'] = hostReach!.toJson();
+    }
+    if (blockedQueuedCount != null) {
+      json['blockedQueuedCount'] = blockedQueuedCount;
+    }
+    if (blockedQueuedIDs != null) {
+      json['blockedQueuedIds'] = blockedQueuedIDs!;
     }
     return json;
   }
@@ -27815,7 +27885,10 @@ class Schedule {
     this.ref,
     this.inputs,
     required this.cron,
+    this.timezone,
     required this.enabled,
+    this.nextRun,
+    this.diagnostic,
     this.lastRun,
     this.lastRunAgent,
     this.lastResult,
@@ -27832,7 +27905,19 @@ class Schedule {
   final String? ref;
   final Map<String, String>? inputs;
   final String cron;
+  /// Timezone is the optional IANA timezone the cron is evaluated in
+  /// (for example "Australia/Sydney"). Empty or "UTC" means UTC, which
+  /// is what a schedule stored before the field existed runs in.
+  final String? timezone;
   final bool enabled;
+  /// NextRun is the next UTC instant the schedule will fire, computed on
+  /// read for an enabled schedule that is valid. A client reading it must
+  /// allow for its absence.
+  final String? nextRun;
+  /// Diagnostic says what is wrong with a schedule that cannot run — a
+  /// recipe, repo, cron or timezone it names is gone or invalid — so a
+  /// broken one is visible before it fails. Computed on read.
+  final String? diagnostic;
   final String? lastRun;
   final String? lastRunAgent;
   final String? lastResult;
@@ -27852,7 +27937,10 @@ class Schedule {
         (value) => value as String,
       ),
       cron: json['cron'] as String,
+      timezone: json['timezone'] as String?,
       enabled: json['enabled'] as bool,
+      nextRun: json['nextRun'] as String?,
+      diagnostic: json['diagnostic'] as String?,
       lastRun: json['lastRun'] as String?,
       lastRunAgent: json['lastRunAgent'] as String?,
       lastResult: json['lastResult'] as String?,
@@ -27878,7 +27966,16 @@ class Schedule {
       json['inputs'] = inputs!;
     }
     json['cron'] = cron;
+    if (timezone != null) {
+      json['timezone'] = timezone;
+    }
     json['enabled'] = enabled;
+    if (nextRun != null) {
+      json['nextRun'] = nextRun;
+    }
+    if (diagnostic != null) {
+      json['diagnostic'] = diagnostic;
+    }
     if (lastRun != null) {
       json['lastRun'] = lastRun;
     }
@@ -30388,6 +30485,7 @@ enum DeltaKind {
   deltaProjectAdded('project_added'),
   deltaInbox('inbox'),
   deltaPull('pull'),
+  deltaSchedules('schedules'),
   deltaSessions('sessions'),
   deltaFactoryItem('factory_item'),
   unknown('unknown');
@@ -30799,6 +30897,47 @@ class SessionsDelta {
     final json = <String, dynamic>{};
     json['kind'] = rawEnums['kind'] ?? kind.wire;
     json['project'] = project;
+    return json;
+  }
+}
+
+/// SchedulesDelta is a "schedules" fleet delta: a schedule was saved or
+/// deleted, or a scheduled run's result changed. The delta names the schedule
+/// when one is known and carries no rows, so read GET /api/schedules again.
+class SchedulesDelta {
+  const SchedulesDelta({
+    required this.kind,
+    this.scheduleID,
+    this.rawEnums = const {},
+  });
+
+  final DeltaKind kind;
+  final String? scheduleID;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory SchedulesDelta.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = DeltaKind.fromWire(kindWire);
+    if (kind == DeltaKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return SchedulesDelta(
+      kind: kind,
+      scheduleID: json['scheduleId'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    if (scheduleID != null) {
+      json['scheduleId'] = scheduleID;
+    }
     return json;
   }
 }

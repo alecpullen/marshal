@@ -253,27 +253,6 @@ func TestProviderUsageFailedPollKeepsTheLastReading(t *testing.T) {
 	}
 }
 
-// TestProviderUsageWithoutTheCapabilityIsRefused pins the method's audience: a
-// client that declared neither the marshal capability nor the daemon one is
-// refused rather than shown the host owner's plans.
-func TestProviderUsageWithoutTheCapabilityIsRefused(t *testing.T) {
-	s := newUsageSession(t, "s1", config.Config{Providers: usageProviders("https://ollama.com")},
-		provider.NewUsageStore(), &provider.UsagePoller{})
-	a := startSettingsAgent(t, false, []*settingsSession{s.settingsSession}, otherHandlers())
-
-	var res acpwire.ProviderUsageResult
-	err := a.call(acpwire.MethodProviderUsage, acpwire.ProviderUsageParams{SessionID: "s1"}, &res)
-	if err == nil {
-		t.Fatal("config/provider_usage served a client that declared no capability")
-	}
-	if !strings.Contains(err.Error(), "serves the owner's clients only") {
-		t.Fatalf("error = %q, want the refusal's sentence", err)
-	}
-	if len(res.Providers) != 0 {
-		t.Fatalf("answer = %+v, want no readings", res.Providers)
-	}
-}
-
 // TestProviderUsageServesTheDaemon pins the bridge's access (subscription usage
 // plan 2, decision 2): the local daemon declares the daemon capability rather
 // than the marshal one and is answered, because it is one of the host owner's
@@ -330,5 +309,64 @@ func TestProviderUsageNoPollAvoidsTheEndpoint(t *testing.T) {
 	}
 	if n := asked.Load(); n != 0 {
 		t.Errorf("noPoll reached the endpoint %d times, want none", n)
+	}
+}
+
+// TestProviderUsageCarriesALimitedWindow pins the provider's own status on the
+// wire: a limited window answers limited true, and a window the provider said
+// nothing about leaves the field out.
+func TestProviderUsageCarriesALimitedWindow(t *testing.T) {
+	limited := true
+	reading := schema.UsageReading{
+		Provider: "codex",
+		Windows: []schema.UsageWindow{
+			{Label: "5 hours", Used: 0.94, Limited: &limited},
+			{Label: "week", Used: 0.08},
+		},
+		ObservedAt: time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC),
+		Source:     schema.UsageSourceResponse,
+	}
+	store := provider.NewUsageStore()
+	store.Record(reading)
+	s := newUsageSession(t, "s1", config.Config{Providers: usageProviders("https://ollama.com")},
+		store, &provider.UsagePoller{})
+	a := startSettingsAgent(t, true, []*settingsSession{s.settingsSession}, otherHandlers())
+
+	var res acpwire.ProviderUsageResult
+	a.mustCall(acpwire.MethodProviderUsage, acpwire.ProviderUsageParams{SessionID: "s1", Provider: "codex"}, &res)
+	if len(res.Providers) != 1 || len(res.Providers[0].Windows) != 2 {
+		t.Fatalf("providers = %+v, want codex with its two windows", res.Providers)
+	}
+	if got := res.Providers[0].Windows[0].Limited; got == nil || !*got {
+		t.Errorf("limited = %v, want true", got)
+	}
+	if got := res.Providers[0].Windows[1].Limited; got != nil {
+		t.Errorf("limited = %v, want absent for a window that reported none", *got)
+	}
+}
+
+// TestProviderUsageServesAClientWithoutTheCapability pins the method's
+// audience: a client that did not declare the marshal capability (webbridge's
+// ACP client) is served the reading too, because the Studio shows a host's
+// plans. "codex" is asked alone, from the reading its response carried, so
+// the test makes no request.
+func TestProviderUsageServesAClientWithoutTheCapability(t *testing.T) {
+	store := provider.NewUsageStore()
+	store.Record(codexUsageReading)
+	s := newUsageSession(t, "s1", config.Config{Providers: usageProviders("https://ollama.com")},
+		store, &provider.UsagePoller{})
+	a := startSettingsAgent(t, false, []*settingsSession{s.settingsSession}, otherHandlers())
+
+	var res acpwire.ProviderUsageResult
+	err := a.call(acpwire.MethodProviderUsage,
+		acpwire.ProviderUsageParams{SessionID: "s1", Provider: "codex"}, &res)
+	if err != nil {
+		t.Fatalf("config/provider_usage refused a client without the marshal capability: %v", err)
+	}
+	if len(res.Providers) != 1 || res.Providers[0].Provider != "codex" {
+		t.Fatalf("answer = %+v, want codex's reading alone", res.Providers)
+	}
+	if len(res.Providers[0].Windows) != 1 || res.Providers[0].Windows[0].Used != 0.5 {
+		t.Fatalf("windows = %+v, want the response reading's window", res.Providers[0].Windows)
 	}
 }

@@ -262,6 +262,10 @@ type Session struct {
 	pluginScans   map[string]*pluginScan
 	pluginSeq     uint64
 	skillsWriteMu sync.Mutex
+	// skillTypeUndo remembers the type ML-04 replaced for each managed
+	// copy, by (scope, source), for a type undo. Guarded by mu; it is
+	// session-owned memory and is not persisted across restart.
+	skillTypeUndo map[string]skillTypeUndo
 
 	// marshalAccess, saveMarshalAccess and selectMarshalInstance are
 	// Deps.MarshalAccess and its writes. Without them the session reports the

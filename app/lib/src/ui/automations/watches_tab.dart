@@ -12,7 +12,13 @@ import 'watch_form.dart';
 /// A watch is started here, by an agent through the same route, and stopped
 /// from its detail; what the detail never does is edit one in place.
 class WatchesTab extends StatelessWidget {
-  const WatchesTab({super.key, required this.model, this.tabs, this.state});
+  const WatchesTab({
+    super.key,
+    required this.model,
+    this.tabs,
+    this.state,
+    this.onOpenAgent,
+  });
 
   final WatchesModel model;
 
@@ -21,6 +27,9 @@ class WatchesTab extends StatelessWidget {
 
   /// The state the shell knows.
   final StateKind? state;
+
+  /// Opens the agent thread that started a watch, when the shell can.
+  final ValueChanged<String>? onOpenAgent;
 
   @override
   Widget build(BuildContext context) {
@@ -54,7 +63,11 @@ class WatchesTab extends StatelessWidget {
         value: _state(watch),
         onTap: onTap,
       ),
-      detail: (context, watch) => _WatchDetail(model: model, watch: watch),
+      detail: (context, watch) => _WatchDetail(
+        model: model,
+        watch: watch,
+        onOpenAgent: onOpenAgent,
+      ),
     );
   }
 
@@ -88,10 +101,15 @@ class WatchesTab extends StatelessWidget {
 /// A watch's detail: what it watches, what it does on a trip, and what the
 /// last trip did. Nothing here is edited, so the section is read only.
 class _WatchDetail extends StatefulWidget {
-  const _WatchDetail({required this.model, required this.watch});
+  const _WatchDetail({
+    required this.model,
+    required this.watch,
+    this.onOpenAgent,
+  });
 
   final WatchesModel model;
   final WatchInfo watch;
+  final ValueChanged<String>? onOpenAgent;
 
   @override
   State<_WatchDetail> createState() => _WatchDetailState();
@@ -100,6 +118,16 @@ class _WatchDetail extends StatefulWidget {
 class _WatchDetailState extends State<_WatchDetail> {
   String? _note;
   String? _error;
+
+  @override
+  void didUpdateWidget(covariant _WatchDetail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A new trip made a new record to undo: offer it again. The same record
+    // stays undone, and the note stays with what this screen did.
+    if (oldWidget.watch.lastReroute?.id != widget.watch.lastReroute?.id) {
+      _undone = false;
+    }
+  }
 
   /// The reroute this detail has undone, so the action is not offered twice
   /// while the list still holds the row it was opened from.
@@ -194,6 +222,12 @@ class _WatchDetailState extends State<_WatchDetail> {
               ? 'Once'
               : 'Every ${_duration(watch.intervalMs)}',
         ),
+        if (watch.agentID.isNotEmpty &&
+            watch.agentID != 'studio' &&
+            widget.onOpenAgent != null) ...[
+          const SizedBox(height: Space.s16),
+          Btn('Open agent', onTap: () => widget.onOpenAgent!(watch.agentID)),
+        ],
         const SizedBox(height: Space.s16),
         Text(
           watch.fireCount == 1

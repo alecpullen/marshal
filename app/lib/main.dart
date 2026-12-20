@@ -1592,8 +1592,13 @@ class _Sections {
           : BotsTab(model: bots, tabs: tabs, state: state),
       schedules: (tabs, state) =>
           SchedulesTab(model: models.schedules, tabs: tabs, state: state),
-      watches: (tabs, state) =>
-          WatchesTab(model: models.watches, tabs: tabs, state: state),
+      watches: (tabs, state) => WatchesTab(
+        model: models.watches,
+        tabs: tabs,
+        state: state,
+        onOpenAgent: (id) =>
+            _open?.call(Place(PlaceKind.thread, host: host, id: id)),
+      ),
       recipes: (tabs, state) =>
           RecipesTab(model: models.recipes, tabs: tabs, state: state),
       tab: section,

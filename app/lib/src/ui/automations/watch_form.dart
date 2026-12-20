@@ -55,6 +55,8 @@ class _WatchFormState extends State<_WatchForm> {
   String _mode = 'once';
   bool _notify = true;
   bool _resume = false;
+  bool _customAgent = false;
+  String _selectedAgent = '';
   bool _reroute = false;
   String _slot = 'default';
   String _model = '';
@@ -69,10 +71,25 @@ class _WatchFormState extends State<_WatchForm> {
     super.dispose();
   }
 
-  /// The agent whose session starts it, or the bridge's own when empty.
-  String get _agent => _owner.text.trim();
+  /// The agent whose session starts it: the picked agent, or the typed id
+  /// when another agent was chosen. Empty is the bridge's own session.
+  String get _agent => _customAgent ? _owner.text.trim() : _selectedAgent;
 
   bool get _isStudio => _agent.isEmpty || _agent == 'studio';
+
+  /// What the agent picker shows: Studio, the chosen agent's label, or the
+  /// typed id.
+  String get _ownerLabel {
+    if (!_customAgent) {
+      if (_selectedAgent.isEmpty) return 'Studio';
+      for (final agent in widget.choices.agents) {
+        if (agent.id == _selectedAgent) return agent.label;
+      }
+      return _selectedAgent;
+    }
+    final typed = _owner.text.trim();
+    return typed.isEmpty ? 'Another agent id' : typed;
+  }
 
   String get _nameValue => _name.text.trim();
 
@@ -98,7 +115,7 @@ class _WatchFormState extends State<_WatchForm> {
       mode: _mode,
       intervalMs: _seconds * 1000,
       notify: _notify,
-      resume: _resume,
+      resume: !_isStudio && _resume,
     ),
     onTrip: _isStudio && _reroute
         ? OnTrip(
@@ -138,12 +155,52 @@ class _WatchFormState extends State<_WatchForm> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Field(
-          label: 'Agent',
-          hint: 'studio for the bridge’s own session, or an agent id',
-          controller: _owner,
-          onChanged: (_) => setState(() {}),
+        Text('Agent', style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s6),
+        Menu(
+          choices: [
+            MenuChoice(
+              'Studio',
+              'The bridge’s own control session',
+              onSelect: () => setState(() {
+                _selectedAgent = '';
+                _customAgent = false;
+              }),
+            ),
+            for (final agent in widget.choices.agents)
+              MenuChoice(
+                agent.label,
+                agent.detail,
+                onSelect: () => setState(() {
+                  _selectedAgent = agent.id;
+                  _customAgent = false;
+                  _error = null;
+                }),
+              ),
+            MenuChoice(
+              'Another agent id',
+              'Type an agent id directly',
+              onSelect: () => setState(() {
+                _customAgent = true;
+                _error = null;
+              }),
+            ),
+          ],
+          anchor: (context, toggle) => Btn(
+            _ownerLabel,
+            icon: Glyphs.chevron_down,
+            onTap: toggle,
+          ),
         ),
+        if (_customAgent) ...[
+          const SizedBox(height: Space.s12),
+          Field(
+            label: 'Agent id',
+            hint: 'an agent id',
+            controller: _owner,
+            onChanged: (_) => setState(() {}),
+          ),
+        ],
         const SizedBox(height: Space.s16),
         Field(
           label: 'Name',
@@ -196,7 +253,9 @@ class _WatchFormState extends State<_WatchForm> {
         const SizedBox(height: Space.s16),
         _Choice(
           label: 'On trip',
-          options: const ['Notify', 'Resume the agent'],
+          options: _isStudio
+              ? const ['Notify']
+              : const ['Notify', 'Resume the agent'],
           selected: '$_notify|$_resume',
           multi: true,
           onSelected: (choice) => setState(() {
@@ -205,48 +264,51 @@ class _WatchFormState extends State<_WatchForm> {
           }),
           isOn: (choice) => switch (choice) {
             'Notify' => _notify,
-            _ => _resume,
+            _ => !_isStudio && _resume,
           },
-          unavailable: widget.choices.isEmpty
-              ? 'The bridge could not list the models, so a reroute is not '
-                    'offered.'
-              : null,
         ),
-        if (_isStudio && !widget.choices.isEmpty) ...[
+        if (_isStudio) ...[
           const SizedBox(height: Space.s16),
-          _Choice(
-            label: 'Reroute a model slot when this trips',
-            options: const ['Reroute'],
-            selected: _reroute ? 'Reroute' : '',
-            onSelected: (_) => setState(() {
-              _reroute = !_reroute;
-              if (!_reroute) {
-                _slot = 'default';
-                _model = '';
-              }
-            }),
-          ),
-          if (_reroute) ...[
-            const SizedBox(height: Space.s12),
+          if (widget.choices.hasModels) ...[
             _Choice(
-              label: 'Slot',
-              options: widget.choices.slots,
-              selected: _slot,
-              onSelected: (slot) => setState(() => _slot = slot),
+              label: 'Reroute a model slot when this trips',
+              options: const ['Reroute'],
+              selected: _reroute ? 'Reroute' : '',
+              onSelected: (_) => setState(() {
+                _reroute = !_reroute;
+                if (!_reroute) {
+                  _slot = 'default';
+                  _model = '';
+                }
+              }),
             ),
-            const SizedBox(height: Space.s16),
-            _ModelChoice(
-              models: widget.choices.models,
-              selected: _model,
-              onPicked: (model) => setState(() => _model = model),
-            ),
-            const SizedBox(height: Space.s8),
+            if (_reroute) ...[
+              const SizedBox(height: Space.s12),
+              _Choice(
+                label: 'Slot',
+                options: widget.choices.slots,
+                selected: _slot,
+                onSelected: (slot) => setState(() => _slot = slot),
+              ),
+              const SizedBox(height: Space.s16),
+              _ModelChoice(
+                models: widget.choices.models,
+                selected: _model,
+                onPicked: (model) => setState(() => _model = model),
+              ),
+              const SizedBox(height: Space.s8),
+              Text(
+                'Changes the global model slot. Applies to agents started after '
+                'it fires; the Overview offers Undo.',
+                style: e.small.tint(e.muted),
+              ),
+            ],
+          ] else
             Text(
-              'Changes the global model slot. Applies to agents started after '
-              'it fires; the Overview offers Undo.',
+              'The bridge could not list the models, so a reroute is not '
+              'offered.',
               style: e.small.tint(e.muted),
             ),
-          ],
         ],
         if (_error != null) ...[
           const SizedBox(height: Space.s16),

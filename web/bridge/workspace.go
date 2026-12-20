@@ -2076,6 +2076,45 @@ func (w *Workspace) DeleteWatchRule(watchID string) error {
 	return w.save()
 }
 
+// SpendWatchReroute atomically claims a watch's pending reroute rule,
+// clearing it under the same lock that read it. It reports ok=false when
+// the watch has no rule to spend, so concurrent trip events produce at
+// most one reroute.
+func (w *Workspace) SpendWatchReroute(watchID string) (RerouteRule, bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.watchRules[watchID]
+	if !ok || r.Reroute == nil {
+		return RerouteRule{}, false, nil
+	}
+	claimed := *r.Reroute
+	r.Reroute = nil
+	w.watchRules[watchID] = r
+	return claimed, true, w.save()
+}
+
+// RestoreWatchReroute puts a claimed reroute rule back after its reroute
+// failed. A watch rule deleted while the RPC was in flight is never
+// resurrected, and a newer rule is never overwritten: only a stored rule
+// with no reroute is restored.
+func (w *Workspace) RestoreWatchReroute(watchID string, rule RerouteRule) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.watchRules[watchID]
+	if !ok || r.Reroute != nil {
+		return nil
+	}
+	prior := r
+	cp := rule
+	r.Reroute = &cp
+	w.watchRules[watchID] = r
+	if err := w.save(); err != nil {
+		w.watchRules[watchID] = prior
+		return err
+	}
+	return nil
+}
+
 // PutPull stores one pull request record, keyed by its id. Recording the same
 // id again replaces the record, so a writer that runs twice leaves one entry.
 func (w *Workspace) PutPull(rec contract.PullRecord) error {

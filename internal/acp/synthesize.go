@@ -18,12 +18,19 @@ import (
 	"marshal/internal/llm/schema"
 )
 
-// hostSynthesizeTimeout bounds one host/synthesize_report call, the engine's
-// single repair retry included. Synthesis is transcription of a turn that has
-// already finished, so a call that takes longer than a minute is a stuck
-// provider, not slow work; the caller's own, possibly shorter, deadline still
-// wins.
-const hostSynthesizeTimeout = 60 * time.Second
+// hostSynthesizeAttemptTimeout bounds one synthesis attempt: the first answer,
+// the schema downgrade, any repair turn and any transient retry each get this
+// long. A model writing a ~10 KB report can legitimately take longer than a
+// minute, and cutting it off surfaced as a stream that ended without a
+// completion signal rather than as the deadline it was.
+const hostSynthesizeAttemptTimeout = 90 * time.Second
+
+// hostSynthesizeTimeout is the ceiling over the whole host/synthesize_report
+// call, its repair retry and its transient retries included. Synthesis is
+// transcription of a turn that has already finished, so a call still running
+// after five minutes is a stuck provider, not slow work; the caller's own,
+// possibly shorter, deadline still wins.
+const hostSynthesizeTimeout = 5 * time.Minute
 
 // SynthesizeReporter serves host/synthesize_report: it resolves which Marshal
 // provider and model should answer, builds it from the user-global config, and
@@ -104,7 +111,10 @@ func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.R
 
 	synthCtx, cancel := context.WithTimeout(runCtx, hostSynthesizeTimeout)
 	defer cancel()
-	res, err := agent.SynthesizeFactoryReport(synthCtx, prov, modelID, p, agent.SynthesizeOptions{ThinkingOptions: thinkingOpts})
+	res, err := agent.SynthesizeFactoryReport(synthCtx, prov, modelID, p, agent.SynthesizeOptions{
+		ThinkingOptions: thinkingOpts,
+		AttemptTimeout:  hostSynthesizeAttemptTimeout,
+	})
 	if err != nil {
 		return nil, serverErrorf("report synthesis: %v", err)
 	}

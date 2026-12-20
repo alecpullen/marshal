@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -46,6 +48,16 @@ const (
 	// synthesizeMaxAttempts is the whole budget: the first attempt and one
 	// bounded repair retry.
 	synthesizeMaxAttempts = 2
+	// synthesizeAttemptTimeout bounds one synthesis attempt. A model writing a
+	// ~10 KB report can be slow, and the whole call's ceiling used to cut it
+	// off mid-stream, which surfaced as a stream that ended without a
+	// completion signal rather than as the deadline it was.
+	synthesizeAttemptTimeout = 90 * time.Second
+	// synthesizeMaxTransientRetries bounds how many times one attempt's answer
+	// is asked again after a transient failure: a dropped or interrupted
+	// stream, a provider rate limit or 5xx, a connection reset. A transient
+	// retry spends no repair attempt and appends nothing to the conversation.
+	synthesizeMaxTransientRetries = 2
 	// synthesizeFindingTitleMaxRunes bounds a title derived from a finding's
 	// body, the ellipsis included.
 	synthesizeFindingTitleMaxRunes = 80
@@ -243,8 +255,19 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 	var lastErr error
 	var meter synthesizeMeter
 	for attempt := 1; attempt <= synthesizeMaxAttempts; attempt++ {
-		out, err := synthesizeCall(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier, options.ThinkingOptions), &meter)
+		out, err := synthesizeCallWithRetries(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier, options.ThinkingOptions), &meter, options)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				// The caller's own cancellation, or the ceiling this whole
+				// call runs under, ended the answer and is never retried:
+				// returning it is what keeps a cancelled synthesis cancelled
+				// and an expired ceiling expired rather than a report
+				// failure.
+				if errors.Is(err, ctxErr) {
+					return acpwire.SynthesizeReportResult{}, fmt.Errorf("report synthesis: %w", err)
+				}
+				return acpwire.SynthesizeReportResult{}, fmt.Errorf("report synthesis: %w", ctxErr)
+			}
 			// A provider that rejects json_schema outright is downgraded once,
 			// on the same conversation: nothing the model said is being
 			// repaired, only the mechanism it answered through.
@@ -379,6 +402,63 @@ type SynthesizeOptions struct {
 	// rejects "off"/"none" is never sent one. Nil means unknown, and the
 	// request then leaves Thinking unset rather than guessing.
 	ThinkingOptions *schema.ThinkingOptions
+	// AttemptTimeout overrides the per-attempt bound. Zero uses
+	// synthesizeAttemptTimeout; a caller with a shorter deadline of its own
+	// keeps it, because the caller's context always bounds the attempt too.
+	AttemptTimeout time.Duration
+	// transientBackoff overrides the wait before a transient retry, so a test
+	// proves the retry without sleeping through the real one. Nil uses
+	// synthesizeTransientBackoff.
+	transientBackoff func(retry int) time.Duration
+}
+
+// attemptTimeout is the per-attempt bound this call runs with.
+func (o SynthesizeOptions) attemptTimeout() time.Duration {
+	if o.AttemptTimeout > 0 {
+		return o.AttemptTimeout
+	}
+	return synthesizeAttemptTimeout
+}
+
+// backoff is the wait before the given transient retry (1-based).
+func (o SynthesizeOptions) backoff(retry int) time.Duration {
+	if o.transientBackoff != nil {
+		return o.transientBackoff(retry)
+	}
+	return synthesizeTransientBackoff(retry)
+}
+
+// synthesizeTransientBackoff is the bounded wait before the nth transient
+// retry: one second, then three. The waits are short because a finished turn's
+// report is still waiting to be stored, and long enough for a provider that
+// dropped a connection to be worth asking again.
+func synthesizeTransientBackoff(retry int) time.Duration {
+	switch {
+	case retry <= 1:
+		return time.Second
+	default:
+		return 3 * time.Second
+	}
+}
+
+// synthesizeWait waits d, or returns early with the context's error when the
+// call's context ends first. A wait is the caller's to end: a superseded or
+// cancelled synthesis never sits through a retry's backoff.
+func synthesizeWait(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // synthesizeThinkingLevel picks the reasoning effort a synthesis request may
@@ -516,6 +596,7 @@ func (m *synthesizeMeter) snapshot() *acpwire.SynthesizeUsage {
 // a gap so partial token totals are never shown as complete.
 func synthesizeCall(ctx context.Context, p provider.Provider, req schema.ChatRequest, meter *synthesizeMeter) (synthesizeAnswer, error) {
 	var out synthesizeAnswer
+	started := time.Now()
 	if meter != nil {
 		meter.requests++
 	}
@@ -566,10 +647,119 @@ func synthesizeCall(ctx context.Context, p provider.Provider, req schema.ChatReq
 		}
 	}
 	if !done {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if errors.Is(ctxErr, context.DeadlineExceeded) {
+				// The attempt's own deadline ended the stream: that is a
+				// timeout, never a provider answer that stopped without a
+				// signal, and naming it as one is what tells a slow model
+				// from a dropped connection.
+				return out, &synthesizeTimeoutError{elapsed: time.Since(started), err: ctxErr}
+			}
+			// The caller cancelled the attempt: the caller's own decision,
+			// not a provider that stopped without a signal.
+			return out, ctxErr
+		}
 		return out, fmt.Errorf("the answer stream ended without a completion signal (%d bytes received)", b.Len())
 	}
 	out.text = b.String()
 	return out, nil
+}
+
+// synthesizeTimeoutError is one synthesis attempt that ran out of time: the
+// stream it was reading was cut by a deadline rather than by a provider that
+// stopped without a completion signal. It unwraps to the context's error, so a
+// caller still sees context.DeadlineExceeded, and its message names how long
+// the attempt ran.
+type synthesizeTimeoutError struct {
+	elapsed time.Duration
+	err     error
+}
+
+func (e *synthesizeTimeoutError) Error() string {
+	return fmt.Sprintf("synthesis timed out after %s: %v", e.elapsed.Round(time.Second), e.err)
+}
+
+func (e *synthesizeTimeoutError) Unwrap() error { return e.err }
+
+// synthesizeCallWithRetries drains one attempt's answer, giving each attempt a
+// bound of its own and asking again after a transient failure.
+//
+// A bound per attempt rather than per call is what lets a slow model finish a
+// ~10 KB report: the whole call is bounded by the caller's context, and one
+// attempt is bounded by the attempt timeout, so a slow first attempt is not the
+// thing that decides every later one.
+//
+// A transient retry spends no repair attempt and appends nothing to the
+// conversation: the same request is sent again, after a bounded wait the
+// caller's context can end. Cancellation, a context that has expired, and a
+// schema rejection are never retried here.
+func synthesizeCallWithRetries(ctx context.Context, p provider.Provider, req schema.ChatRequest, meter *synthesizeMeter, options SynthesizeOptions) (synthesizeAnswer, error) {
+	var lastErr error
+	for retry := 0; ; retry++ {
+		attemptCtx, cancelAttempt := context.WithTimeout(ctx, options.attemptTimeout())
+		out, err := synthesizeCall(attemptCtx, p, req, meter)
+		cancelAttempt()
+		if err == nil {
+			return out, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil || retry >= synthesizeMaxTransientRetries || !synthesizeTransient(err) {
+			return out, lastErr
+		}
+		if werr := synthesizeWait(ctx, options.backoff(retry+1)); werr != nil {
+			// The wait was ended by the caller: the answer was never asked
+			// again, and the caller's own error is what stopped it.
+			return out, werr
+		}
+	}
+}
+
+// synthesizeTransient reports whether err is a failure worth asking again for:
+// a stream that was cut or interrupted mid-answer, or a provider error the
+// agent's own retry ladder treats as transient (a rate limit, a 5xx, a lost
+// connection, a bare EOF).
+//
+// The caller's own cancellation is not transient, and neither is a deadline that
+// is not an attempt's timeout — the overall ceiling this call runs under — nor
+// a provider refusing the answer's format: those retry the same failure.
+func synthesizeTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var timedOut *synthesizeTimeoutError
+	if errors.As(err, &timedOut) {
+		// One attempt ran out of time, not the whole call: a slow model is
+		// worth asking again.
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		// A bare deadline is the caller's own ceiling, which retrying cannot
+		// outlast.
+		return false
+	}
+	if synthesizeSchemaRejected(err) {
+		// A rejected response format is downgraded once, never retried here.
+		return false
+	}
+	msg := err.Error()
+	for _, needle := range []string{
+		"the answer stream ended without a completion signal",
+		"the answer stream was interrupted before it finished",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	// The agent's own classification is the one the turn's retry ladder uses:
+	// a 429, a 5xx, a reset connection or a network error is transient, and
+	// a 4xx answer or a thinking-loop abort is not.
+	return isRetryableChatError(err)
 }
 
 // synthesizeSchemaRejected reports whether err is a provider refusing the

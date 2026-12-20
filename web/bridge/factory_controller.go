@@ -7401,6 +7401,23 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 				return nil
 			}
 		}
+		if factoryTransientReportFailure(runErr) && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+			// The turn finished and its report could not be read for a
+			// transient reason: the work is committed in the checkout, so the
+			// report is the factory's to ask for again rather than a person's
+			// to clear. The retry is the existing one — the worker is parked
+			// and the derivation resumes it into the same step — and it is
+			// bounded per step. Only once that budget is spent is the decision
+			// raised, and it says how many automatic attempts were made.
+			attempts, retried, err := c.retryTransientReport(dispatched, e, runErr)
+			if err != nil {
+				return err
+			}
+			if retried {
+				return nil
+			}
+			runErr = fmt.Errorf("%w: the report was retried automatically %d time(s) before this", runErr, attempts)
+		}
 		if e.Kind == "publish" && errors.Is(runErr, errFactoryPublishRetry) {
 			if factoryPublishRetryCount(dispatched, e.ID) < factoryRepeatedFailureLimit-1 && dispatched.State != "stopping" {
 				if _, err := c.requeuePublish(dispatched, e, runErr.Error()); err != nil {
@@ -7639,6 +7656,158 @@ func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffec
 		c.Wake()
 	}
 	return err
+}
+
+// factoryTransientReportRetries bounds how many times one finished worker
+// turn's report is retried automatically after the synthesis failed in a way
+// another attempt can answer: a cut or interrupted stream, one attempt's
+// timeout, a provider rate limit, a control call that never answered. The work
+// is finished and committed, so the read of its report is the factory's to
+// retry; a person is asked only once the budget is spent.
+const factoryTransientReportRetries = 3
+
+// factoryReportRetryEvent is the history event one automatic report retry
+// journals. It is counted the way the publish retry is counted, from the
+// journal itself, so no new field is added and an older journal keeps its
+// bytes.
+const factoryReportRetryEvent = "report_retry"
+
+// errFactoryReportRetryUnapplied aborts the journal write of an automatic
+// report retry that no longer applies: nothing is written, so the decision the
+// caller raises next writes over the version this turn read.
+var errFactoryReportRetryUnapplied = errors.New("factory: the automatic report retry no longer applies")
+
+// factoryReportSynthesisErrorText reports whether an effect's outcome error is
+// a finished worker turn's report the synthesis could not read for a transient
+// reason. A report the controller itself rejected is never one: another call
+// would only transcribe the same turn differently, not honestly.
+func factoryReportSynthesisErrorText(text string) bool {
+	if text == "" || strings.Contains(text, ErrFactoryInvalidResult.Error()) {
+		return false
+	}
+	if !strings.Contains(text, ErrFactoryUncertain.Error()) {
+		return false
+	}
+	return strings.Contains(text, "report synthesis:")
+}
+
+// factoryTransientReportFailure reports whether err is a finished worker turn's
+// report that could not be read for a transient reason, so asking again — and,
+// when the item's own route keeps failing, asking another route — may answer.
+func factoryTransientReportFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrFactoryInvalidResult) || errors.Is(err, ErrFactoryRefused) {
+		return false
+	}
+	if !errors.Is(err, ErrFactoryUncertain) {
+		return false
+	}
+	return factoryReportSynthesisErrorText(err.Error())
+}
+
+// factoryReportRetryCount is how many automatic report retries the journal
+// already records for this round's step: each retry leaves the step it retried
+// completed with the transient report error, so the item's own effects are the
+// count and no field of its own is needed.
+func factoryReportRetryCount(item FactoryItem, kind string, round int) int {
+	count := 0
+	for _, e := range item.Effects {
+		if e.Kind != kind || e.Round != round || e.Outcome == nil {
+			continue
+		}
+		if factoryReportSynthesisErrorText(e.Outcome.Error) {
+			count++
+		}
+	}
+	return count
+}
+
+// factoryRetryTransientReport journals the automatic report retry of step.
+//
+// The step is completed as one whose report could not be read, and the worker
+// is parked with the step the item resumes into: the derivation that follows
+// derives the resume that reloads the worker's saved session and then the same
+// step again, which is the retry a person's own retry command already
+// derives. No round, grant or decision is spent, and a step whose budget is
+// spent, or whose worker is already parked, is left to the caller's decision.
+func factoryRetryTransientReport(dst *FactoryItem, step FactoryEffect, w FactoryWorker, cause error, now time.Time) (attempts int, retried bool, err error) {
+	if len(dst.Effects) == 0 {
+		return 0, false, ErrFactoryConflict
+	}
+	last := &dst.Effects[len(dst.Effects)-1]
+	if last.ID != step.ID || last.Kind != step.Kind || last.Status != "dispatched" {
+		return 0, false, ErrFactoryConflict
+	}
+	attempts = factoryReportRetryCount(*dst, step.Kind, step.Round)
+	if attempts >= factoryTransientReportRetries {
+		// The budget is spent: the caller raises the decision, which names
+		// how many automatic attempts were made.
+		return attempts, false, nil
+	}
+	for n := range dst.Workers {
+		if dst.Workers[n].AgentID == w.AgentID && dst.Workers[n].Parked {
+			// The worker is already parked: there is no park to journal and
+			// no saved session to reload, so nothing here retries the report.
+			return attempts, false, nil
+		}
+	}
+	last.Status = "completed"
+	last.Outcome = &FactoryOutcome{EffectID: last.ID, Error: cause.Error()}
+	parked := w
+	e := factoryNext(dst, "park", w.Role, 0, now)
+	park := &dst.Effects[len(dst.Effects)-1]
+	park.Worker = &parked
+	park.ResumeTo = step.Kind
+	if dst.Decision != nil && dst.Decision.Kind == "recovery" {
+		dst.Decision = nil
+	}
+	dst.State = factoryStateAfterRecovery(step)
+	dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryReportRetryEvent, EffectID: e.ID,
+		Message: fmt.Sprintf("the %s turn's report could not be read: %s; the parked worker resumes into it (attempt %d of %d)", step.Kind, cause.Error(), attempts+1, factoryTransientReportRetries)})
+	return attempts, true, nil
+}
+
+// retryTransientReport applies the automatic report retry to the journal. It
+// answers with the automatic attempts the journal already recorded for the step
+// and whether the retry was journalled; a conflict leaves the item to the
+// caller's decision, as an item that moved on has nothing for this turn to
+// retry.
+func (c *FactoryController) retryTransientReport(item FactoryItem, e FactoryEffect, cause error) (int, bool, error) {
+	attempts := factoryReportRetryCount(item, e.Kind, e.Round)
+	if e.Worker == nil || attempts >= factoryTransientReportRetries {
+		// Nothing is written when there is no retry to journal: the decision
+		// the caller raises after this reads the journal exactly as it stands.
+		return attempts, false, nil
+	}
+	for _, w := range item.Workers {
+		if w.AgentID == e.Worker.AgentID && w.Parked {
+			return attempts, false, nil
+		}
+	}
+	_, err := c.internalUpdate(item, factoryReportRetryEvent, func(dst *FactoryItem) error {
+		got, applied, uerr := factoryRetryTransientReport(dst, e, *e.Worker, cause, c.now())
+		attempts = got
+		if uerr != nil {
+			return uerr
+		}
+		if !applied {
+			// The retry no longer applies to the journal as it stands: the
+			// write is refused rather than made with no change, so the
+			// caller's decision writes over the version this turn read.
+			return errFactoryReportRetryUnapplied
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrFactoryConflict) || errors.Is(err, errFactoryReportRetryUnapplied) {
+			return attempts, false, nil
+		}
+		return attempts, false, err
+	}
+	c.Wake()
+	return attempts, true, nil
 }
 
 // settleNotStarted returns a dispatched effect to the step the scheduler

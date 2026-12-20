@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/llm/provider"
@@ -31,6 +32,12 @@ type synthStep struct {
 	// finishReason is the upstream finish_reason carried on the done event
 	// ("stop", "length", …).
 	finishReason string
+	// delay holds the answer back before it is streamed, so a test proves a
+	// slow model finishes inside its attempt's bound.
+	delay time.Duration
+	// waitCtx closes the stream with no completion signal once the context
+	// ends: the shape of a stream a deadline or a cancellation cut.
+	waitCtx bool
 }
 
 // synthProvider is a scripted provider.Provider: it records every request and
@@ -47,7 +54,7 @@ func (p *synthProvider) Models(context.Context) ([]schema.ModelInfo, error) { re
 
 func (p *synthProvider) Capabilities(context.Context) schema.ProviderCapabilities { return p.caps }
 
-func (p *synthProvider) Chat(_ context.Context, req schema.ChatRequest) (<-chan schema.ChatEvent, error) {
+func (p *synthProvider) Chat(ctx context.Context, req schema.ChatRequest) (<-chan schema.ChatEvent, error) {
 	idx := len(p.reqs)
 	p.reqs = append(p.reqs, req)
 	step := synthStep{}
@@ -63,6 +70,21 @@ func (p *synthProvider) Chat(_ context.Context, req schema.ChatRequest) (<-chan 
 	ch := make(chan schema.ChatEvent, 8)
 	go func() {
 		defer close(ch)
+		if step.waitCtx {
+			// The stream is cut mid-answer: it closes with no completion
+			// signal once the context ends.
+			<-ctx.Done()
+			return
+		}
+		if step.delay > 0 {
+			t := time.NewTimer(step.delay)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
 		if step.thinking != "" {
 			ch <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: step.thinking}
 		}
@@ -1495,4 +1517,167 @@ func TestSynthesizeThinkingFollowsModelControls(t *testing.T) {
 	if got := withOff.reqs[0].Thinking; got != "off" {
 		t.Fatalf("Thinking = %q, want off when the model supports it", got)
 	}
+}
+
+// TestSynthesizeAttemptTimeoutIsNamedAsATimeout pins that a stream the
+// attempt's own deadline cut is reported as the timeout it was, never as a
+// provider answer that stopped without a completion signal: the two used to
+// read the same, so a slow model looked like a dropped connection.
+func TestSynthesizeAttemptTimeoutIsNamedAsATimeout(t *testing.T) {
+	params := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+	p := newSynthProvider(synthCapsStructured, synthStep{waitCtx: true})
+	_, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, SynthesizeOptions{
+		AttemptTimeout:   20 * time.Millisecond,
+		transientBackoff: func(int) time.Duration { return 0 },
+	})
+	if err == nil {
+		t.Fatal("SynthesizeFactoryReport: want the timeout error")
+	}
+	if !strings.Contains(err.Error(), "synthesis timed out after") {
+		t.Fatalf("err = %v, want the attempt named as a timeout", err)
+	}
+	if strings.Contains(err.Error(), "ended without a completion signal") {
+		t.Fatalf("err = %v, want the timeout rather than the stream message", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded preserved", err)
+	}
+}
+
+// TestSynthesizeSlowAnswerFitsInsideTheAttemptBound pins that the bound is per
+// attempt: a slow model writing its report still answers when it finishes
+// inside it. The real bound is 90 seconds; the bound is injected here so the
+// shape is proved without a slow test.
+func TestSynthesizeSlowAnswerFitsInsideTheAttemptBound(t *testing.T) {
+	params := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+	p := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerComplete, delay: 30 * time.Millisecond})
+	res, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, SynthesizeOptions{
+		AttemptTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("SynthesizeFactoryReport: %v", err)
+	}
+	if strings.TrimSpace(res.Summary) == "" {
+		t.Fatal("a slow answer inside its attempt's bound produced no report")
+	}
+	if len(p.reqs) != 1 {
+		t.Fatalf("requests = %d, want the one slow attempt", len(p.reqs))
+	}
+	if synthesizeAttemptTimeout != 90*time.Second {
+		t.Fatalf("synthesizeAttemptTimeout = %s, want 90s", synthesizeAttemptTimeout)
+	}
+}
+
+// TestSynthesizeOverallCeilingStopsSlowAttempts pins that the overall ceiling
+// still bounds a loop of slow attempts: each attempt has its own bound, and the
+// call's context ends the whole thing rather than letting retries run past it.
+func TestSynthesizeOverallCeilingStopsSlowAttempts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Millisecond)
+	defer cancel()
+	params := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+	p := newSynthProvider(synthCapsStructured, synthStep{waitCtx: true})
+	started := time.Now()
+	_, err := SynthesizeFactoryReport(ctx, p, "test-model", params, SynthesizeOptions{
+		AttemptTimeout:   25 * time.Millisecond,
+		transientBackoff: func(int) time.Duration { return 0 },
+	})
+	if err == nil {
+		t.Fatal("SynthesizeFactoryReport: want the ceiling's error")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if len(p.reqs) > synthesizeMaxTransientRetries+1 {
+		t.Fatalf("requests = %d, want at most %d", len(p.reqs), synthesizeMaxTransientRetries+1)
+	}
+	if waited := time.Since(started); waited > 5*time.Second {
+		t.Fatalf("SynthesizeFactoryReport ran %s, want the ceiling to stop it", waited)
+	}
+}
+
+// TestSynthesizeRetriesATransientStreamFailure pins that a cut or interrupted
+// stream is asked again inside the same attempt: the retry spends no repair
+// attempt, appends nothing to the conversation, and is bounded.
+func TestSynthesizeRetriesATransientStreamFailure(t *testing.T) {
+	params := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+	noWait := SynthesizeOptions{transientBackoff: func(int) time.Duration { return 0 }}
+
+	t.Run("one cut stream then success", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured,
+			synthStep{noDone: true},
+			synthStep{text: synthImplementerComplete})
+		res, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, noWait)
+		if err != nil {
+			t.Fatalf("SynthesizeFactoryReport: %v", err)
+		}
+		if res.Attempts != 1 {
+			t.Fatalf("Attempts = %d, want 1: a transient retry spends no repair attempt", res.Attempts)
+		}
+		if len(p.reqs) != 2 {
+			t.Fatalf("requests = %d, want the attempt asked twice", len(p.reqs))
+		}
+		if len(p.reqs[1].Messages) != len(p.reqs[0].Messages) {
+			t.Fatal("a transient retry appended to the conversation")
+		}
+	})
+
+	t.Run("two cut streams then success", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured,
+			synthStep{noDone: true},
+			synthStep{interrupted: true},
+			synthStep{text: synthImplementerComplete})
+		res, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, noWait)
+		if err != nil {
+			t.Fatalf("SynthesizeFactoryReport: %v", err)
+		}
+		if res.Attempts != 1 {
+			t.Fatalf("Attempts = %d, want 1", res.Attempts)
+		}
+		if len(p.reqs) != 3 {
+			t.Fatalf("requests = %d, want the attempt asked three times", len(p.reqs))
+		}
+	})
+
+	t.Run("three cut streams fail", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{noDone: true})
+		_, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, noWait)
+		if err == nil {
+			t.Fatal("want the cut stream's error")
+		}
+		if !strings.Contains(err.Error(), "ended without a completion signal") {
+			t.Fatalf("err = %v, want the cut stream's own error", err)
+		}
+		if len(p.reqs) != synthesizeMaxTransientRetries+1 {
+			t.Fatalf("requests = %d, want %d", len(p.reqs), synthesizeMaxTransientRetries+1)
+		}
+	})
+
+	t.Run("cancellation stops at once", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		p := newSynthProvider(synthCapsStructured, synthStep{waitCtx: true})
+		_, err := SynthesizeFactoryReport(ctx, p, "test-model", params, noWait)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if len(p.reqs) != 1 {
+			t.Fatalf("requests = %d, want a cancelled synthesis asked once", len(p.reqs))
+		}
+	})
+
+	t.Run("a schema rejection is not retried here", func(t *testing.T) {
+		rejected := errors.New("400 bad request: response_format json_schema is not supported")
+		p := newSynthProvider(schema.ProviderCapabilities{StructuredOutput: true},
+			synthStep{err: rejected, errAtOpen: true},
+			synthStep{text: synthImplementerComplete})
+		if _, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, noWait); err != nil {
+			t.Fatalf("SynthesizeFactoryReport: %v", err)
+		}
+		if len(p.reqs) != 2 {
+			t.Fatalf("requests = %d, want the one downgrade and no transient retry", len(p.reqs))
+		}
+		if synthesizeTransient(rejected) {
+			t.Fatal("a schema rejection was classified transient")
+		}
+	})
 }

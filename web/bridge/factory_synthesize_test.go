@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // synthTurnStack is a session/stack snapshot naming one turn: its user prompt,
@@ -81,6 +82,9 @@ func newSynthFixture(t *testing.T, sessions ...string) *synthFixture {
 	t.Helper()
 	fx := &synthFixture{dw: newDelegatedWorkers(t, "i1", sessions...)}
 	fx.workers = newFactoryWorkers(fx.dw.fleet)
+	// A retry after a transient failure is proved without waiting its own
+	// backoff out: the wait is the factory's, not the retry's subject.
+	fx.workers.reportBackoff = func(int) time.Duration { return 0 }
 	fx.workers.synthesize = func(_ context.Context, req factorySynthRequest) (factorySynthResponse, error) {
 		fx.requests = append(fx.requests, req)
 		if fx.answer != nil {
@@ -1504,4 +1508,158 @@ func TestFactoryResolveOCRDispositionsSanitizesRunID(t *testing.T) {
 			t.Fatalf("%s runId = %q, want it sanitized to one line", id, runID)
 		}
 	}
+}
+
+// TestResolveTurnReportRetriesTransientSynthesis pins Task 3: a finished
+// turn's report is asked for again after a transient synthesis failure on the
+// same evidence, and one last time on the item's reviewer route when that
+// route names a different model. The work is already done — only the read of
+// its report was lost — so another route's model, never another turn, is the
+// answer.
+func TestResolveTurnReportRetriesTransientSynthesis(t *testing.T) {
+	newTurn := func(t *testing.T, implementer, reviewer string) (*synthFixture, json.RawMessage) {
+		t.Helper()
+		fx := newSynthFixture(t, "s1")
+		base, _, _ := delegatedRepo(t, fx.dw)
+		fx.dw.item.BaseSHA = base
+		approval := fx.dw.item.Approvals[0]
+		approval.Config.ImplementerRouting = json.RawMessage(`{"model":"` + implementer + `"}`)
+		if reviewer != "" {
+			approval.Config.ReviewerRouting = json.RawMessage(`{"model":"` + reviewer + `"}`)
+		}
+		fx.dw.item.Approvals[0] = approval
+		stack := synthTurnsStack(t,
+			synthTurnStack(t, "turn:1", "do the work", nil, ""),
+			synthTurnStack(t, "turn:2", "do the work", nil, "Implemented the change."))
+		return fx, stack
+	}
+	resolve := func(t *testing.T, fx *synthFixture, stack json.RawMessage) (factoryResolvedReport, error) {
+		t.Helper()
+		return fx.workers.resolveTurnReport(context.Background(), fx.dw.item, FactoryEffect{ID: "op1", Kind: "implement"}, fx.dw.workers[0], stack, "final:turn:1")
+	}
+	transport := errors.New("control call: connection reset by peer")
+	routeModel := func(t *testing.T, req factorySynthRequest) string {
+		t.Helper()
+		var routing factoryRouteRead
+		if len(req.Routing) > 0 {
+			if err := json.Unmarshal(req.Routing, &routing); err != nil {
+				t.Fatalf("routing is not an object: %v", err)
+			}
+		}
+		return routing.Model
+	}
+
+	t.Run("a transport failure then success returns the report", func(t *testing.T) {
+		fx, stack := newTurn(t, "test/implementer", "")
+		calls := 0
+		fx.answer = func(req factorySynthRequest) (factorySynthResponse, error) {
+			calls++
+			if calls == 1 {
+				return factorySynthResponse{}, transport
+			}
+			return factorySynthResponse{
+				Outcome: "complete", Summary: "implemented", Model: routeModel(t, req),
+				Narration: &factorySynthNarration{Issue: "the issue", Approach: "the approach"},
+			}, nil
+		}
+		resolved, err := resolve(t, fx, stack)
+		if err != nil {
+			t.Fatalf("resolveTurnReport: %v", err)
+		}
+		if resolved.Report.Outcome != "complete" || !resolved.Synthesized {
+			t.Fatalf("the report was not the synthesized one: %+v", resolved)
+		}
+		if calls != 2 {
+			t.Fatalf("calls = %d, want the turn asked twice on the same route", calls)
+		}
+		if resolved.Route != "test/implementer" {
+			t.Fatalf("route = %q, want the implementer route that answered", resolved.Route)
+		}
+		for _, req := range fx.requests {
+			if got := routeModel(t, req); got != "test/implementer" {
+				t.Fatalf("retry routing = %q, want the same turn evidence on the same route", got)
+			}
+		}
+	})
+
+	t.Run("one failing route then the reviewer route answers", func(t *testing.T) {
+		fx, stack := newTurn(t, "test/implementer", "test/reviewer")
+		fx.answer = func(req factorySynthRequest) (factorySynthResponse, error) {
+			if routeModel(t, req) != "test/reviewer" {
+				return factorySynthResponse{}, transport
+			}
+			return factorySynthResponse{
+				Outcome: "complete", Summary: "implemented", Model: routeModel(t, req),
+				Narration: &factorySynthNarration{Issue: "the issue", Approach: "the approach"},
+			}, nil
+		}
+		resolved, err := resolve(t, fx, stack)
+		if err != nil {
+			t.Fatalf("resolveTurnReport: %v", err)
+		}
+		if resolved.Report.Outcome != "complete" {
+			t.Fatalf("the report was not accepted: %+v", resolved)
+		}
+		if resolved.Route != "test/reviewer" {
+			t.Fatalf("route = %q, want the reviewer route recorded as what answered", resolved.Route)
+		}
+		if len(fx.requests) != factoryResolveReportRetries+2 {
+			t.Fatalf("requests = %d, want %d on the implementer route and one on the reviewer route", len(fx.requests), factoryResolveReportRetries+1)
+		}
+		if got := routeModel(t, fx.lastRequest(t)); got != "test/reviewer" {
+			t.Fatalf("last routing = %q, want the reviewer route", got)
+		}
+		if role := fx.routing(t, fx.lastRequest(t))["role"]; role != "reviewer" {
+			t.Fatalf("last routing role = %v, want the route's own role named", role)
+		}
+	})
+
+	t.Run("the same model on both routes is asked three times", func(t *testing.T) {
+		fx, stack := newTurn(t, "test/same", "test/same")
+		fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+			return factorySynthResponse{}, transport
+		}
+		_, err := resolve(t, fx, stack)
+		if !errors.Is(err, ErrFactoryUncertain) {
+			t.Fatalf("err = %v, want ErrFactoryUncertain", err)
+		}
+		if len(fx.requests) != factoryResolveReportRetries+1 {
+			t.Fatalf("requests = %d, want %d: the same model on both routes is no second route", len(fx.requests), factoryResolveReportRetries+1)
+		}
+	})
+
+	t.Run("a semantic rejection is not retried", func(t *testing.T) {
+		fx, stack := newTurn(t, "test/implementer", "test/reviewer")
+		fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+			return factorySynthResponse{Outcome: "incomplete", Reason: "cut off"}, nil
+		}
+		_, err := resolve(t, fx, stack)
+		if !errors.Is(err, ErrFactoryInvalidResult) {
+			t.Fatalf("err = %v, want ErrFactoryInvalidResult", err)
+		}
+		if len(fx.requests) != 1 {
+			t.Fatalf("requests = %d, want a semantic rejection asked once", len(fx.requests))
+		}
+	})
+
+	t.Run("a cancelled wait stops the retry at once", func(t *testing.T) {
+		fx, stack := newTurn(t, "test/implementer", "test/reviewer")
+		fx.workers.reportBackoff = func(int) time.Duration { return 30 * time.Second }
+		ctx, cancel := context.WithCancel(context.Background())
+		fx.answer = func(factorySynthRequest) (factorySynthResponse, error) {
+			cancel()
+			return factorySynthResponse{}, transport
+		}
+		started := time.Now()
+		_, err := fx.workers.resolveTurnReport(ctx, fx.dw.item, FactoryEffect{ID: "op1", Kind: "implement"}, fx.dw.workers[0], stack, "final:turn:1")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if len(fx.requests) != 1 {
+			t.Fatalf("requests = %d, want the cancelled turn asked once", len(fx.requests))
+		}
+		if waited := time.Since(started); waited > 5*time.Second {
+			t.Fatalf("resolveTurnReport waited %s, want the backoff ended by the cancelled context", waited)
+		}
+	})
 }

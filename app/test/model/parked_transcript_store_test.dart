@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
@@ -118,6 +120,72 @@ void main() {
     });
     await Future.wait([store.load(), store.load()]);
     expect(calls, 1);
+    store.dispose();
+  });
+
+  test('a parked answer with no transcript is unavailable', () async {
+    final store = ParkedTranscriptStore(
+      () async => FactoryWorkerTranscript(agentID: 'a-2', state: 'parked'),
+    );
+    await store.load();
+    expect(store.status, ParkedTranscriptStatus.unavailable);
+    expect(store.reason, 'The bridge sent no transcript.');
+    expect(store.stack, isNull);
+    store.dispose();
+  });
+
+  test('a retargeted read discards the answer for worker A', () async {
+    final pendingA = Completer<FactoryWorkerTranscript>();
+    final store = ParkedTranscriptStore(() => pendingA.future);
+    final loadA = store.load();
+    expect(store.status, ParkedTranscriptStatus.loading);
+
+    store.retarget(
+      () async => FactoryWorkerTranscript(
+        agentID: 'a-2',
+        state: 'parked',
+        stack: const StackSnapshot(
+          sessionID: 's-2',
+          rev: 1,
+          roots: ['turn:2'],
+          nodes: [
+            WireNode(id: 'turn:2', kind: 'turn'),
+            WireNode(id: 'msg:2', kind: 'message', parent: 'turn:2'),
+          ],
+        ),
+        readAt: '2026-12-10T09:31:00Z',
+      ),
+    );
+    expect(store.status, ParkedTranscriptStatus.loading);
+    await store.load();
+    expect(store.status, ParkedTranscriptStatus.ready);
+    expect(store.stack?.sessionId, 's-2');
+    expect(store.readAt, DateTime.utc(2026, 12, 10, 9, 31));
+
+    // Worker A's late answer never replaces worker B's transcript.
+    pendingA.complete(_parked());
+    await loadA;
+    expect(store.stack?.sessionId, 's-2');
+    await store.load();
+    expect(store.stack?.sessionId, 's-2');
+    expect(store.status, ParkedTranscriptStatus.ready);
+    expect(store.readAt, DateTime.utc(2026, 12, 10, 9, 31));
+    store.dispose();
+  });
+
+  test('a retarget after an error clears the old reason', () async {
+    final store = ParkedTranscriptStore(
+      () async => throw BridgeFailure(502, 'bad gateway'),
+    );
+    await store.load();
+    expect(store.status, ParkedTranscriptStatus.error);
+    expect(store.reason, isNotEmpty);
+
+    store.retarget(() async => _parked());
+    expect(store.status, ParkedTranscriptStatus.loading);
+    expect(store.reason, isEmpty);
+    await store.load();
+    expect(store.status, ParkedTranscriptStatus.ready);
     store.dispose();
   });
 }

@@ -81,6 +81,24 @@ void main() {
     );
   }
 
+  /// Types [text] into the field labelled [label].
+  Future<void> enter(
+    WidgetTester tester,
+    String label,
+    String text,
+  ) async {
+    final field = find.ancestor(
+      of: find.text(label),
+      matching: find.byType(Field),
+    );
+    expect(field, findsWidgets, reason: 'a field labelled $label');
+    await tester.enterText(
+      find.descendant(of: field.first, matching: find.byType(EditableText)),
+      text,
+    );
+    await tester.pump();
+  }
+
   testWidgets('create posts a schedule', (tester) async {
     final transport = _Scripted({
       'GET /api/schedules': const Response(status: 200, body: '[]'),
@@ -97,9 +115,10 @@ void main() {
     // The header's create: the empty list offers the same one below it.
     await tester.tap(find.text('New schedule').first);
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(EditableText).at(0), 'nightly gate');
-    await tester.enterText(find.byType(EditableText).at(1), 'gate');
-    await tester.enterText(find.byType(EditableText).at(2), '0 3 * * *');
+    await enter(tester, 'Name', 'nightly gate');
+    await enter(tester, 'Project', '/home/u/marshal');
+    await enter(tester, 'Recipe', 'gate');
+    await enter(tester, 'Cron', '0 3 * * *');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
@@ -112,8 +131,289 @@ void main() {
     expect(posts, hasLength(1), reason: 'a create posts once');
     final body = posts.single.body! as Schedule;
     expect(body.name, 'nightly gate');
+    expect(body.project, '/home/u/marshal');
+    expect(body.recipe, 'gate');
     expect(body.cron, '0 3 * * *');
     expect(model.items.single.id, 's-new');
+  });
+
+  testWidgets('a new schedule picks its project, recipe and inputs', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/schedules': const Response(status: 200, body: '[]'),
+      'GET /api/recipes': Response(
+        status: 200,
+        body: jsonEncode([
+          {
+            'name': 'gate',
+            'title': 'The gate',
+            'kind': 'prompt',
+            'prompt': 'Run the gate on {{ since }}',
+            'inputs': [
+              {'name': 'since', 'label': 'Since', 'required': true},
+            ],
+          },
+        ]),
+      ),
+      'POST /api/schedules': Response(
+        status: 201,
+        body: jsonEncode(scheduleJson(id: 's-new', name: 'nightly gate')),
+      ),
+    });
+    final schedules = SchedulesModel(BridgeClient(transport));
+    final recipes = RecipesModel(BridgeClient(transport));
+    addTearDown(schedules.dispose);
+    addTearDown(recipes.dispose);
+    await schedules.load();
+
+    await pump(
+      tester,
+      SchedulesTab(
+        model: schedules,
+        projects: const ['/home/u/alpha', '/home/u/app'],
+        recipes: recipes,
+      ),
+    );
+    await tester.tap(find.text('New schedule').first);
+    await tester.pumpAndSettle();
+
+    // The host's first project is filled in, and another one is picked from
+    // the project menu.
+    await tester.tap(find.text('Choose a project'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('/home/u/app'));
+    await tester.pumpAndSettle();
+    await enter(tester, 'Name', 'nightly gate');
+    await tester.tap(find.text('Choose a recipe'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('The gate'));
+    await tester.pumpAndSettle();
+    await enter(tester, 'Since (required)', '1d');
+    await enter(tester, 'Cron', '0 3 * * *');
+    await enter(tester, 'Timezone', 'Australia/Sydney');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    final body =
+        transport.requests
+                .firstWhere(
+                  (request) =>
+                      request.method == 'POST' &&
+                      request.path == '/api/schedules',
+                )
+                .body!
+            as Schedule;
+    expect(body.project, '/home/u/app');
+    expect(body.recipe, 'gate');
+    expect(body.inputs, {'since': '1d'});
+    expect(body.cron, '0 3 * * *');
+    expect(body.timezone, 'Australia/Sydney');
+  });
+
+  testWidgets('switching to a registered repo clears the project', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/schedules': const Response(status: 200, body: '[]'),
+      'GET /api/repos': Response(
+        status: 200,
+        body: jsonEncode([
+          {
+            'id': 'acme/widgets',
+            'url': 'https://example.com/acme/widgets.git',
+            'ownerId': 'owner-1',
+            'forge': 'github',
+          },
+        ]),
+      ),
+      'POST /api/schedules': Response(
+        status: 201,
+        body: jsonEncode(
+          scheduleJson(id: 's-new', name: 'nightly gate'),
+        ),
+      ),
+    });
+    final model = SchedulesModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(
+      tester,
+      SchedulesTab(model: model, projects: const ['/home/u/app']),
+    );
+    await tester.tap(find.text('New schedule').first);
+    await tester.pumpAndSettle();
+    await enter(tester, 'Name', 'nightly gate');
+    await enter(tester, 'Recipe', 'gate');
+    await enter(tester, 'Cron', '0 3 * * *');
+
+    await tester.tap(find.text('Registered repo'));
+    await tester.pumpAndSettle();
+    expect(model.editing?.project, isNull);
+    expect(
+      transport.requests.where(
+        (request) => request.path == '/api/repos',
+      ),
+      hasLength(1),
+    );
+    await tester.tap(find.text('Choose a repository'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('acme/widgets'));
+    await tester.pumpAndSettle();
+    await enter(tester, 'Ref', 'main');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    final body =
+        transport.requests
+                .firstWhere(
+                  (request) =>
+                      request.method == 'POST' &&
+                      request.path == '/api/schedules',
+                )
+                .body!
+            as Schedule;
+    expect(body.project, isNull);
+    expect(body.repoID, 'acme/widgets');
+    expect(body.ref, 'main');
+  });
+
+  testWidgets('switching recipes drops the keys the new one does not declare', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/schedules': const Response(status: 200, body: '[]'),
+      'GET /api/recipes': Response(
+        status: 200,
+        body: jsonEncode([
+          {
+            'name': 'gate',
+            'title': 'The gate',
+            'kind': 'prompt',
+            'prompt': 'Run the gate on {{ since }}',
+            'inputs': [
+              {'name': 'since', 'label': 'Since', 'required': true},
+            ],
+          },
+          {
+            'name': 'review',
+            'title': 'Nightly review',
+            'kind': 'prompt',
+            'prompt': 'Review {{ branch }}',
+            'inputs': [
+              {'name': 'branch', 'label': 'Branch'},
+            ],
+          },
+        ]),
+      ),
+      'POST /api/schedules': Response(
+        status: 201,
+        body: jsonEncode(scheduleJson(id: 's-new', name: 'nightly gate')),
+      ),
+    });
+    final schedules = SchedulesModel(BridgeClient(transport));
+    final recipes = RecipesModel(BridgeClient(transport));
+    addTearDown(schedules.dispose);
+    addTearDown(recipes.dispose);
+    await schedules.load();
+
+    await pump(
+      tester,
+      SchedulesTab(
+        model: schedules,
+        projects: const ['/home/u/app'],
+        recipes: recipes,
+      ),
+    );
+    await tester.tap(find.text('New schedule').first);
+    await tester.pumpAndSettle();
+    await enter(tester, 'Name', 'nightly gate');
+    await tester.tap(find.text('Choose a recipe'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('The gate'));
+    await tester.pumpAndSettle();
+    await enter(tester, 'Since (required)', '1d');
+
+    await tester.tap(find.text('The gate'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nightly review'));
+    await tester.pumpAndSettle();
+    expect(find.text('Since (required)'), findsNothing);
+    await enter(tester, 'Branch', 'main');
+    await enter(tester, 'Cron', '0 3 * * *');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    final body =
+        transport.requests
+                .firstWhere(
+                  (request) =>
+                      request.method == 'POST' &&
+                      request.path == '/api/schedules',
+                )
+                .body!
+            as Schedule;
+    expect(body.recipe, 'review');
+    expect(body.inputs, {'branch': 'main'});
+    expect(body.inputs?.containsKey('since'), isFalse);
+  });
+
+  testWidgets('a saved schedule shows its diagnostic and runs', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/schedules': Response(
+        status: 200,
+        body: jsonEncode([
+          {
+            ...scheduleJson(),
+            'project': '/home/u/marshal',
+            'diagnostic': 'The recipe "gate" is not stored.',
+            'nextRun': '2026-11-18T03:00:00Z',
+            'lastRun': '2026-11-17T03:00:00Z',
+            'lastRunAgent': 'a-9',
+            'lastResult': 'passed',
+          },
+        ]),
+      ),
+    });
+    final model = SchedulesModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+    String? opened;
+
+    await pump(
+      tester,
+      SchedulesTab(
+        model: model,
+        onOpenAgent: (agent) => opened = agent,
+      ),
+    );
+    expect(
+      find.textContaining('Needs attention · gate'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('nightly gate'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('The recipe "gate" is not stored.'), findsOneWidget);
+    expect(
+      find.text('Next run: 2026-11-18 03:00 UTC'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Last run: 2026-11-17 03:00 UTC · passed'),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(find.text('Open last run'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open last run'));
+    await tester.pumpAndSettle();
+    expect(opened, 'a-9');
   });
 
   testWidgets('run now posts', (tester) async {
@@ -301,7 +601,7 @@ void main() {
     expect(schedules.isCreating, isTrue);
     expect(tester.widget<Btn>(find.widgetWithText(Btn, 'Save')).onTap, isNull);
     final fields = tester.widgetList<EditableText>(find.byType(EditableText));
-    expect(fields, hasLength(3));
+    expect(fields, hasLength(5));
     expect(
       fields.every((field) => field.controller.text.isEmpty),
       isTrue,

@@ -4,7 +4,7 @@ import 'section_model.dart';
 
 // A section's own type reaches its screens through the model, so `ui/` reads
 // `model/` and never `client/` (test/boundary_test.dart).
-export '../client/contract.g.dart' show Recipe, RecipeRun;
+export '../client/contract.g.dart' show Recipe, RecipeInput, RecipeRun;
 
 /// The Recipes section of Automations (F7 decision 4): the built-in recipes
 /// and the user's own.

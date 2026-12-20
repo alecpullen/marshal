@@ -41,7 +41,7 @@ class WatchesTab extends StatelessWidget {
       ),
       detailTitle: (watch) => watch.name,
       emptyMessage:
-          'A watch an agent starts — a command, a job or a file — is listed '
+          'A watch an agent starts (a command, a job or a file) is listed '
           'here with what it does when it trips.',
       row: (watch, onTap) => RowItem(
         name: watch.name,

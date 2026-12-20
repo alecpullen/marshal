@@ -133,7 +133,7 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
             children: [
               if (unreachable == null)
                 const Pill(
-                  'Parked — not live',
+                  'Parked · not live',
                   tooltip:
                       'This worker is not running. This is the transcript '
                       'it last saved.',

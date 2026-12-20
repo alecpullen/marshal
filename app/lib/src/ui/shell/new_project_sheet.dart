@@ -251,7 +251,7 @@ class _NewProjectFormState extends State<NewProjectForm> {
       'An empty git repository, with no commit yet. The folder must be new '
           'or empty.',
     NewProjectWay.clone =>
-      '$host clones with its own git setup — its SSH keys and credential '
+      '$host clones with its own git setup: its SSH keys and credential '
           'helpers. Closing this sheet does not stop the clone.',
     NewProjectWay.existing =>
       'The folder is added as it is: nothing in it is changed.',

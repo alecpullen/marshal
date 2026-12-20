@@ -22,7 +22,7 @@ String? sharingWords(ThreadViewState view) => switch (view.sharing) {
   DraftSharing.local => null,
   DraftSharing.shared => null,
   DraftSharing.saving => null,
-  DraftSharing.failed => 'This reply is on this device only — not saved yet.',
+  DraftSharing.failed => 'This reply is on this device only, not saved yet.',
   DraftSharing.conflict => 'Another device edited this reply.',
 };
 

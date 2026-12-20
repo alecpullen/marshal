@@ -43,7 +43,7 @@ void main() {
     );
 
     expect(find.text('Unreachable — stale'), findsOneWidget);
-    expect(find.text('Parked — not live'), findsNothing);
+    expect(find.text('Parked · not live'), findsNothing);
     expect(find.textContaining('strix is unreachable'), findsOneWidget);
   });
 
@@ -76,7 +76,7 @@ void main() {
       height: 600,
     );
 
-    expect(find.text('Parked — not live'), findsOneWidget);
+    expect(find.text('Parked · not live'), findsOneWidget);
     expect(find.text('Unreachable — stale'), findsNothing);
   });
 }

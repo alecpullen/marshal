@@ -563,12 +563,24 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 	// The turn's report is synthesized from what the turn actually wrote, and
 	// only an older control agent — or a bridge with none — falls back to the
 	// JSON block workers used to serialize themselves.
-	report, err := w.resolveReport(ctx, item, effect, worker, after, oldFinal)
+	resolved, err := w.resolveTurnReport(ctx, item, effect, worker, after, oldFinal)
 	if err != nil {
 		return result, err
 	}
+	report := resolved.Report
 	result.Report = &report
 	result.Worker = &worker
+	if effect.Delegated != nil {
+		// A continuation report answers this iteration: a synthesized report is
+		// bound by the synchronous turn, and the legacy JSON fallback is read
+		// for the identity it names (matching Continue).
+		if !resolved.Synthesized {
+			if got := factoryReportContinuationID(resolved.Turn.FinalMessage); got != effect.Delegated.ContinuationID {
+				return result, fmt.Errorf("%w: continuation report names %q, want %q", ErrFactoryInvalidResult, got, effect.Delegated.ContinuationID)
+			}
+		}
+		result.Continuation = effect.Delegated.ContinuationID
+	}
 	if report.Outcome == "needs_input" {
 		result.Confirmed = true
 		return result, nil
@@ -645,10 +657,10 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 // resolves (fast restart, R2 decision 6).
 func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
 	result := FactoryOutcome{EffectID: effect.ID}
-	if effect.Worker == nil {
+	worker, ok := factoryEffectWorkerFor(item, effect)
+	if !ok {
 		return result, fmt.Errorf("factory: effect has no worker")
 	}
-	worker := *effect.Worker
 	if effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe" {
 		return result, fmt.Errorf("factory: unsupported worker effect %s", effect.Kind)
 	}
@@ -660,9 +672,15 @@ func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect F
 		return result, fmt.Errorf("factory: the dispatched effect names no turn")
 	}
 	if effect.Delegated != nil {
-		// A turn that handed back delegated work is reconciled against its
-		// continuation, never collected from the transcript alone.
-		return result, fmt.Errorf("factory: the effect is waiting on delegated work")
+		// A delegated continuation is collected from its own turn when that
+		// turn ran on through the restart: the continuation's identity is the
+		// worker's own, and what the turn wrote answers this iteration.
+		if effect.Delegated.State != factoryDelegatedDispatched && effect.Delegated.State != factoryDelegatedUncertain {
+			return result, fmt.Errorf("factory: the effect is waiting on delegated work")
+		}
+		if effect.Delegated.WorkerID != worker.AgentID || effect.Delegated.SessionID != worker.SessionID {
+			return result, fmt.Errorf("factory: continuation identity mismatch")
+		}
 	}
 	rt, err := w.workerRuntime(item, worker)
 	if err != nil {

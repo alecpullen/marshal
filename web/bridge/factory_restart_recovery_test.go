@@ -206,6 +206,58 @@ func TestFactoryRestartReconcilesTheForgeEffectOnce(t *testing.T) {
 	}
 }
 
+// TestFactoryRestartRecoversDescribeAndPark: a describe turn changes nothing
+// and parking is idempotent, so a restart casualty of either kind is prepared
+// again for the same head, with no recovery decision and under the single
+// recovery bound.
+func TestFactoryRestartRecoversDescribeAndPark(t *testing.T) {
+	for _, kind := range []string{"describe", "park"} {
+		t.Run(kind, func(t *testing.T) {
+			got := restartCasualtyPass(t, "restart-"+kind, kind, "boot-2")
+			if got.Decision != nil {
+				t.Fatalf("the %s recovery still asks the person: %+v", kind, got.Decision)
+			}
+			last := got.Effects[len(got.Effects)-1]
+			if last.Kind != kind || last.Status != "prepared" {
+				t.Fatalf("the %s was left %s, want it prepared again", kind, last.Status)
+			}
+			if want := factoryStateAfterRecovery(last); got.State != want {
+				t.Fatalf("state = %q, want %q for the %s step", got.State, want, kind)
+			}
+			assertRestartRecoveryJournal(t, got, last.ID, "boot-2")
+
+			// Recovered once already and uncertain again: the person decides.
+			s, err := OpenFactoryStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { s.Close() })
+			item := restartCasualtyItem(t, s, "bound-"+kind, "boot-1", kind)
+			item, err = s.Update(item.ID, "already-recovered", item.Version, json.RawMessage(`{"recovered":true}`), func(dst *FactoryItem) error {
+				dst.History = append(dst.History, FactoryEvent{At: time.Now(), Kind: factoryRestartRecoveryKind, EffectID: kind + "-1",
+					Message: "a restart left the " + kind + " in flight (boot boot-2)"})
+				return nil
+			}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &restartCasualtyEffects{store: s, boot: "boot-3", observation: FactoryObservation{AbsentWorkers: []string{"implementer"}}}
+			c := NewFactoryController(s, f, time.Now)
+			c.admitAfterRecovery()
+			if err := c.Recover(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			bound, err := s.Get(item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bound.Decision == nil || bound.Decision.Kind != "recovery" {
+				t.Fatalf("the %s was recovered a second time without a person: %+v", kind, bound.Decision)
+			}
+		})
+	}
+}
+
 // TestFactoryRestartRecoversOnceOnly is design D1's bound, end to end: an effect
 // the factory already recovered, and that is uncertain again, is the person's.
 func TestFactoryRestartRecoversOnceOnly(t *testing.T) {

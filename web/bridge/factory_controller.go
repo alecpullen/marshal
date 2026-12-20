@@ -3715,6 +3715,12 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	}
 	e.Status = "completed"
 	o := factoryCopy(outcome)
+	// factoryCopy round-trips through JSON, and the bridge-internal carriers are
+	// never on the wire: they are kept here so a completed outcome still names
+	// the iteration, stack conflict or dirty paths it was produced with.
+	o.Continuation = outcome.Continuation
+	o.StackConflict = outcome.StackConflict
+	o.ReviewerDirtyPaths = outcome.ReviewerDirtyPaths
 	e.Outcome = &o
 	if strings.TrimSpace(o.Error) == "" {
 		// A turn that completed cleanly has no transport stall left to name:
@@ -4920,7 +4926,7 @@ func (c *FactoryController) Quiesce() error {
 				// decision.
 				break
 			}
-			if factoryCollectableTurn(item.Effects[len(item.Effects)-1]) {
+			if factoryShutdownCollectableTurn(item.Effects[len(item.Effects)-1]) {
 				// A worker turn the next image can collect stays dispatched:
 				// the agent kept the turn running across the restart, and the
 				// next boot collects its outcome from the turn the journal

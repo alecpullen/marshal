@@ -13,14 +13,13 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"marshal/internal/app/tui/chrome"
 	"marshal/internal/app/tui/dock"
 	"marshal/internal/app/tui/layout"
+	"marshal/internal/app/tui/oauthurl"
 	"marshal/internal/app/tui/theme"
 )
 
@@ -95,12 +94,8 @@ type Panel struct {
 	cancel     context.CancelFunc
 	spinner    int
 	cancelling bool
-	// offset is the first wrapped URL row the viewport shows; pageRows and
-	// maxOffset record the last rendered viewport so PgUp/PgDn and End move
-	// by what the user can actually see. View re-clamps both after a resize.
-	offset    int
-	pageRows  int
-	maxOffset int
+	// body is the paged viewport over the wrapped URL.
+	body oauthurl.Body
 }
 
 var _ dock.Panel = (*Panel)(nil)
@@ -156,15 +151,9 @@ func (p *Panel) Update(msg tea.Msg) tea.Cmd {
 			if url := p.disp.URL(); url != "" && !p.cancelling {
 				return func() tea.Msg { return CopyLinkMsg{Panel: p, URL: url} }
 			}
-		case "pgdown":
-			// View clamps to the last page, so paging past the end is inert.
-			p.offset += max(p.pageRows, 1)
-		case "pgup":
-			p.offset = max(p.offset-max(p.pageRows, 1), 0)
-		case "home":
-			p.offset = 0
-		case "end":
-			p.offset = p.maxOffset
+		default:
+			// PgUp/PgDn/Home/End page the wrapped URL.
+			p.body.Move(msg.String())
 		}
 	}
 	return nil
@@ -222,75 +211,24 @@ func (p *Panel) View(width, maxHeight int) string {
 		tail = []string{status + " · " + hint}
 	}
 
-	var urlLines []string
-	if url != "" {
-		urlLines = strings.Split(ansi.Wrap(displayURL(url), inner, "/-:?&=#"), "\n")
-	}
-
+	// The URL rows are paged inside the viewport the panel has room for.
 	rows := head
-	p.pageRows, p.maxOffset = 0, 0
 	viewport := max(budget-len(head)-len(tail), 0)
-	if len(urlLines) > 0 && viewport > 0 {
-		textRows := viewport
-		scrollable := len(urlLines) > viewport
-		if scrollable && viewport <= 1 {
-			// A one-row viewport cannot afford the indicator row, so the
-			// paging keys ride on the hint instead of vanishing entirely.
-			if len(tail) == 2 {
-				tail[1] = hint + " · PgUp/PgDn scroll"
-			} else {
-				tail[0] += " · PgUp/PgDn scroll"
-			}
-		}
-		if scrollable && viewport > 1 {
-			// One viewport row pays for the position indicator.
-			textRows = viewport - 1
-		}
-		p.pageRows = textRows
-		p.maxOffset = max(len(urlLines)-textRows, 0)
-		p.offset = min(max(p.offset, 0), p.maxOffset)
-		end := min(p.offset+textRows, len(urlLines))
-		rows = append(rows, urlLines[p.offset:end]...)
-		if scrollable && viewport > 1 {
-			rows = append(rows, p.indicator(len(urlLines), end))
+	urlRows, scrollable := p.body.Render(url, inner, viewport)
+	if scrollable && viewport <= 1 {
+		// A one-row viewport cannot afford the indicator row, so the
+		// paging keys ride on the hint instead of vanishing entirely.
+		if len(tail) == 2 {
+			tail[1] = hint + " · PgUp/PgDn scroll"
+		} else {
+			tail[0] += " · PgUp/PgDn scroll"
 		}
 	}
+	rows = append(rows, urlRows...)
 
 	rows = append(rows, tail...)
 	h := min(len(rows)+1, maxHeight)
 	return chrome.Panel("mcp auth", strings.Join(rows, "\n"), pw, h, true, theme.Current())
-}
-
-// indicator reports where the URL viewport sits in the whole URL and which keys
-// move it, so paging is discoverable without a browser or a clipboard.
-func (p *Panel) indicator(total, end int) string {
-	where := "↓ PgDn"
-	switch {
-	case p.offset > 0 && end < total:
-		where = "↑ PgUp · ↓ PgDn"
-	case p.offset > 0:
-		where = "↑ PgUp"
-	}
-	label := fmt.Sprintf("%s · URL lines %d–%d of %d", where, p.offset+1, end, total)
-	return theme.MutedStyle().Render(label)
-}
-
-// displayURL makes a URL safe to render: control characters (a stray newline, a
-// smuggled ESC sequence) become single-cell control pictures so they never
-// reach the terminal as control. Only the rendering is escaped — CopyLinkMsg
-// still carries the exact URL the authorization server returned.
-func displayURL(url string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == 0x7f:
-			return 0x2421 // ␡
-		case r < 0x20:
-			return 0x2400 + r // ␀ … ␟
-		case unicode.IsControl(r):
-			return 0x2421 // C1 controls: visible, and inert
-		}
-		return r
-	}, url)
 }
 
 // OpenBrowser opens url in the platform's default browser. It is best-effort: a

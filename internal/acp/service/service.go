@@ -23,6 +23,7 @@ import (
 	"marshal/internal/llm/schema"
 	"marshal/internal/pubsub"
 	"marshal/internal/repo/gitinfo"
+	"marshal/internal/skilldraft"
 	"marshal/internal/skills"
 	"marshal/internal/tools/native"
 	"marshal/internal/trust"
@@ -89,6 +90,9 @@ type Deps struct {
 	// /learn's drafting pass. Nil means the session cannot draft: Learn
 	// reports the manual path and makes no model call.
 	LearnDraft func(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error)
+	// LearnLearner returns the bounded read-only repository view a /learn
+	// run inspects. Nil means no repository evidence is gathered.
+	LearnLearner func() skilldraft.SkillLearner
 
 	// Swarm, NewPlanRun, PlanPreflight and AuthorPlan are the runtime's
 	// pipeline calls. Each reads the runtime's current orchestrator or
@@ -270,6 +274,13 @@ type Session struct {
 	// copy, by (scope, source), for a type undo. Guarded by mu; it is
 	// session-owned memory and is not persisted across restart.
 	skillTypeUndo map[string]skillTypeUndo
+	// learnDraft and learnLearner are Deps.LearnDraft and
+	// Deps.LearnLearner: the session's tool-free drafting call and its
+	// bounded read-only repository view. learnLearner is guarded by
+	// skillsWriteMu, the learned evidence source the type-undo map's
+	// neighbour.
+	learnDraft   func(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error)
+	learnLearner func() skilldraft.SkillLearner
 
 	// marshalAccess, saveMarshalAccess and selectMarshalInstance are
 	// Deps.MarshalAccess and its writes. Without them the session reports the

@@ -1061,15 +1061,14 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if ocrErr != nil {
 			return FactoryItem{}, ocrErr
 		}
-		if err := factoryNormalize(&followUp); err != nil {
-			return FactoryItem{}, factoryInputError(err)
-		}
-		revision.FollowUp = &followUp
-		cmd.Revision = &revision
 		candidate, err := factoryFollowUpCandidate(followUp)
 		if err != nil {
 			return FactoryItem{}, err
 		}
+		// Store the resolved, normalized follow-up so the created draft keeps
+		// the OCR descriptor verified above.
+		revision.FollowUp = &candidate
+		cmd.Revision = &revision
 		if err := a.preflight(ctx, candidate.Config, cmd.RequestID); err != nil {
 			return FactoryItem{}, err
 		}

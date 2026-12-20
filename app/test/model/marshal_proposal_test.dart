@@ -815,7 +815,10 @@ void main() {
         host: 'alpha',
         projectId: 'p-a',
         projectRoot: '/home/u/alpha',
-        details: [detailOf(id: '01'), detailOf(id: '02')],
+        details: [
+          detailOf(id: '01'),
+          detailOf(id: '02'),
+        ],
         now: now,
       )!;
       expect(proposal.orderedIds, ['01', '02']);

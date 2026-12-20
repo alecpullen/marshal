@@ -1188,7 +1188,8 @@ class Studio extends StatefulWidget {
   /// (supervisor design D4, plan 06-proposals task 1 step 9 and task 2 step
   /// 3): the project's Marshal access `approveAndQueue`, which GET
   /// /api/marshal/access answers. Null leaves the bridge the authority.
-  final Future<bool> Function(String host, String projectRoot)? canApproveMarshal;
+  final Future<bool> Function(String host, String projectRoot)?
+  canApproveMarshal;
 
   /// Where this window remembers the project it selected last and the thread
   /// it read there (agent-first Studio, task 2). Null keeps a memory this
@@ -6230,7 +6231,8 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     return MarshalProposalPreview(
       host: widget.host,
       text: text,
-      note: 'The coordinator wrote this in its conversation and has not '
+      note:
+          'The coordinator wrote this in its conversation and has not '
           'submitted it as drafts, so this is discussion material only: '
           'nothing here can be approved.',
     );

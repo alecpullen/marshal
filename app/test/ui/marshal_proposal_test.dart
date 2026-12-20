@@ -694,10 +694,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.widgetWithText(Btn, 'Review the 9 steps'));
       await tester.pumpAndSettle();
-      expect(
-        primary(tester, 'Approve the 9 reviewed drafts').onTap,
-        isNotNull,
-      );
+      expect(primary(tester, 'Approve the 9 reviewed drafts').onTap, isNotNull);
     });
 
     testWidgets('the coordinator’s preview is drawn as material only', (

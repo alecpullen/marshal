@@ -515,6 +515,55 @@ class SharedDraftRoutes {
   }
 }
 
+/// Where the transcript's top edge sits on its rows (design.md D4).
+///
+/// It names the source node that holds the top edge and how far that node's
+/// top sits below the viewport's top: negative once the node's top has
+/// scrolled past. It is the reading place a relayout keeps — an activity
+/// group opening, the dock resizing or a patch rewrapping a row all change
+/// the heights above the node without changing what the person was reading.
+@immutable
+class TranscriptAnchor {
+  const TranscriptAnchor(this.nodeId, this.offset);
+
+  /// The source node at the top edge.
+  final String nodeId;
+
+  /// How far that node's top sits below the viewport's top.
+  final double offset;
+
+  @override
+  bool operator ==(Object other) =>
+      other is TranscriptAnchor &&
+      other.nodeId == nodeId &&
+      other.offset == offset;
+
+  @override
+  int get hashCode => Object.hash(nodeId, offset);
+
+  @override
+  String toString() => 'TranscriptAnchor($nodeId, ${offset.round()}px)';
+}
+
+/// What a previous or next browse key lands on (design.md D4): the person's
+/// own words, a failure, an approval, a report, or a change to the files.
+enum TranscriptLandmark {
+  /// What the person sent: a user message.
+  instruction,
+
+  /// A failure: a failed call, a failed completion or a diagnostic.
+  error,
+
+  /// A call that carried an approval.
+  approval,
+
+  /// What the agent reported back: a final answer or a completion's report.
+  report,
+
+  /// A call that changed a file.
+  fileChange,
+}
+
 /// Where the keyboard focus was in a thread, so Back returns it to the
 /// control the person left (D3: Back restores selection, drafts, focus and
 /// scroll).
@@ -548,6 +597,15 @@ class ThreadViewState extends ChangeNotifier {
   HandoffView? _handoff;
   ThreadFocus _focusTarget = ThreadFocus.thread;
   double? _scrollOffset;
+  TranscriptAnchor? _anchor;
+  int _unseen = 0;
+  bool _findOpen = false;
+  String _findQuery = '';
+  int _findIndex = 0;
+  int _findMatches = 0;
+  int _findStep = 0;
+  bool _findOnMatch = false;
+  TranscriptAnchor? _findAnchor;
 
   /// How much of each row to draw.
   Density get density => _density;
@@ -611,6 +669,135 @@ class ThreadViewState extends ChangeNotifier {
   void rememberScroll(double offset) {
     _scrollOffset = offset;
   }
+
+  /// Where the transcript's top edge sits on its rows, or null before the
+  /// transcript has read it. It is the reading place a relayout keeps, so an
+  /// activity group opening, the dock resizing, a child switching or a patch
+  /// arriving never moves what the person was reading (design.md D4).
+  TranscriptAnchor? get anchor => _anchor;
+
+  /// Remembers the transcript's reading place without notifying listeners:
+  /// the anchor is corrected for a relayout, never a rebuild's reason.
+  void rememberAnchor(TranscriptAnchor? anchor) {
+    if (anchor == _anchor) return;
+    _anchor = anchor;
+  }
+
+  /// How many events the transcript appended while the person was reading
+  /// older content, each counted once (design.md D4). Jump to live and
+  /// returning to the live end clear it.
+  int get unseen => _unseen;
+
+  /// Records the unseen count the transcript counted, telling the jump
+  /// control and every listener about a change.
+  void rememberUnseen(int count) {
+    if (_unseen == count) return;
+    _unseen = count;
+    notifyListeners();
+  }
+
+  /// Clears the unseen count: jump to live, and returning to the live end.
+  void clearUnseen() => rememberUnseen(0);
+
+  /// Whether the transcript's find is open.
+  bool get findOpen => _findOpen;
+
+  /// The words the transcript's find looks for: empty until the person types
+  /// one, and empty again once the find is cancelled.
+  String get findQuery => _findQuery;
+
+  /// The match the person is on, as its place among the matches from zero.
+  /// A query that found fewer clamps it in [rememberFindMatches].
+  int get findIndex => _findIndex;
+
+  /// How many matches the transcript's find found, as it last counted them.
+  /// Zero when the query matched nothing, and zero while nothing was
+  /// searched.
+  int get findMatches => _findMatches;
+
+  /// Where the person was reading before the find opened, so cancelling the
+  /// find puts them back where they were (design.md D4).
+  TranscriptAnchor? get findAnchor => _findAnchor;
+
+  /// Opens the transcript's find, remembering the reading place it opened
+  /// at. An open find does nothing.
+  void openFind() {
+    if (_findOpen) return;
+    _findOpen = true;
+    _findAnchor = _anchor;
+    notifyListeners();
+  }
+
+  /// Cancels the transcript's find and forgets its query and its match, so
+  /// the next find starts afresh. The reading place goes back to the one
+  /// [findAnchor] kept.
+  void closeFind() {
+    if (!_findOpen) return;
+    _findOpen = false;
+    _findQuery = '';
+    _findIndex = 0;
+    _findMatches = 0;
+    _findOnMatch = false;
+    notifyListeners();
+  }
+
+  set findQuery(String value) {
+    if (_findQuery == value) return;
+    _findQuery = value;
+    _findIndex = 0;
+    _findMatches = 0;
+    _findOnMatch = false;
+    notifyListeners();
+  }
+
+  /// Records how many matches the query found, without notifying: the
+  /// transcript counts them while it rebuilds around them. A match the
+  /// person was on stays, clamped to the matches there are.
+  void rememberFindMatches(int count) {
+    _findMatches = count;
+    if (_findIndex < count) return;
+    _findIndex = count <= 0 ? 0 : count - 1;
+  }
+
+  /// Moves to the next match, wrapping round: from the last match back to
+  /// the first. A query that found nothing moves nothing.
+  ///
+  /// The first move of a new query lands on the match the count already names
+  /// — "1 of N" — rather than skipping it: typing a query counts its matches
+  /// and reveals none (design.md D4: searching never steals the scroll), so
+  /// the person's first move in is the one that reveals that match.
+  void nextMatch() {
+    if (_findMatches <= 0) return;
+    if (_findOnMatch) {
+      _findIndex = (_findIndex + 1) % _findMatches;
+    } else {
+      _findOnMatch = true;
+    }
+    _findStep++;
+    notifyListeners();
+  }
+
+  /// Moves to the previous match, wrapping round: from the first match back
+  /// to the last. A query that found nothing moves nothing.
+  ///
+  /// The first move of a new query lands on the last match — the one before
+  /// the first — as a previous key from the first match does.
+  void previousMatch() {
+    if (_findMatches <= 0) return;
+    if (_findOnMatch) {
+      _findIndex = (_findIndex - 1 + _findMatches) % _findMatches;
+    } else {
+      _findOnMatch = true;
+      _findIndex = _findMatches - 1;
+    }
+    _findStep++;
+    notifyListeners();
+  }
+
+  /// How many times the person moved to a match: a new value is a move, so a
+  /// query with one match is revealed again when the person asks again even
+  /// though the match's place did not change.
+  int get findStep => _findStep;
 
   /// The composer's text for this thread: kept across rebuilds, and across a
   /// reconnect, because it belongs to the thread rather than to a connection.

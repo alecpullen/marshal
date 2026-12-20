@@ -61,6 +61,11 @@ const threadKeys = <ThreadKey>[
   ThreadKey('i', 'inspector', 'Show or close the inspector'),
   ThreadKey('⌘\\', 'inspectorWidth', 'The inspector: docked, expanded, closed'),
   ThreadKey('⌘N', 'newWork', 'Start a new agent'),
+  ThreadKey('⌘F', 'find', 'Find in the transcript'),
+  ThreadKey('n', 'nextMatch', 'Next match'),
+  ThreadKey('N', 'previousMatch', 'Previous match'),
+  ThreadKey('[', 'previousLandmark', 'Previous landmark'),
+  ThreadKey(']', 'nextLandmark', 'Next landmark'),
 ];
 
 /// What [key] says about itself, for a tooltip.
@@ -442,6 +447,35 @@ class _ThreadScreenState extends State<ThreadScreen> {
       widget.inspector?.cycleWidth();
       return KeyEventResult.handled;
     }
+    if ((meta || control) && key == LogicalKeyboardKey.keyF) {
+      // The find opens at the place the person is reading, and reads the
+      // source nodes' text rather than the drawn rows, so folded content
+      // is searched too (design.md D4).
+      widget.view.openFind();
+      return KeyEventResult.handled;
+    }
+    // A field that has the keyboard keeps its own keys: typing `n`, `[` or
+    // `j` into the composer or the find is text, never a browse key. The
+    // shell names the same field for its own keys; Escape stays the
+    // screen's, so it closes the nearest layer a field belongs to.
+    if (!meta && !control && key != LogicalKeyboardKey.escape && _editingText) {
+      return KeyEventResult.ignored;
+    }
+    if (!meta && !control && key == LogicalKeyboardKey.keyN) {
+      if (shift) {
+        widget.view.previousMatch();
+      } else {
+        widget.view.nextMatch();
+      }
+      return KeyEventResult.handled;
+    }
+    if (!meta &&
+        !control &&
+        (key == LogicalKeyboardKey.bracketLeft ||
+            key == LogicalKeyboardKey.bracketRight)) {
+      _stepLandmark(key == LogicalKeyboardKey.bracketLeft ? -1 : 1);
+      return KeyEventResult.handled;
+    }
     if (!meta && !control && key == LogicalKeyboardKey.keyI) {
       final inspector = widget.inspector;
       if (inspector != null) {
@@ -455,10 +489,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
     }
     if (key == LogicalKeyboardKey.escape) {
       // Escape closes the nearest layer: the child open beside the parent
-      // first (D3), and then it leaves browse mode, where the cursor stays
-      // and the next `j` or `k` starts again from there.
+      // first (D3), then the transcript's find — which puts the reading
+      // place back where it was — and then it leaves browse mode, where
+      // the cursor stays and the next `j` or `k` starts again from there.
       if (widget.side != null && widget.onCloseSubagent != null) {
         widget.onCloseSubagent!();
+        return KeyEventResult.handled;
+      }
+      if (widget.view.findOpen) {
+        widget.view.closeFind();
         return KeyEventResult.handled;
       }
       widget.view.cursor = null;
@@ -721,6 +760,19 @@ class _ThreadScreenState extends State<ThreadScreen> {
     return null;
   }
 
+  /// Whether a text field has the keyboard, so that a key the screen would
+  /// otherwise act on belongs to the field instead (the shell's own guard
+  /// names the same field).
+  ///
+  /// A text field keeps its own keys. In this Flutter the field's focus node
+  /// is attached by a Focus widget inside EditableText, so the field is an
+  /// ancestor of the focused context rather than that context's own widget.
+  bool get _editingText {
+    final focused = FocusManager.instance.primaryFocus?.context;
+    return focused != null &&
+        focused.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
   /// Whether the focused control takes Enter itself — a button or a plan
   /// step pressed with the keyboard — so the screen's density key leaves it
   /// alone.
@@ -911,7 +963,14 @@ class _ThreadScreenState extends State<ThreadScreen> {
         // The compact step and activity strip stays above the composer,
         // whatever the inspector's width (design.md D4): the active step,
         // the running count and what waits on the person stay in reach.
-        _progressStrip(context, store),
+        // A conversation with too little height for the four-row plan window
+        // — a phone held sideways — keeps the strip to one line, so the
+        // strip never pushes the conversation out of the window (D2).
+        _progressStrip(
+          context,
+          store,
+          compact: constraints.maxHeight < Layout.inspector,
+        ),
         // An agent stopped at its budget says why its next prompt would be
         // refused, above the field it would be typed in (agent control,
         // decision 4).
@@ -1340,7 +1399,11 @@ class _ThreadScreenState extends State<ThreadScreen> {
   ///   shows it: the header carries it while a desk's dock is collapsed
   ///   (D3), and the Overview panel while a phone's sheet or a desk's
   ///   column is open.
-  Widget _progressStrip(BuildContext context, StackStore store) {
+  Widget _progressStrip(
+    BuildContext context,
+    StackStore store, {
+    bool compact = false,
+  }) {
     final overview = SessionOverview.fromStack(
       store,
       thread: widget.thread,
@@ -1366,6 +1429,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
             waiting: _waitWords,
             showPlan: _stripShowsPlan,
             showCount: hasList && _stripOwnsCount,
+            compact: compact,
             session: (store.sessionId, store.subagentId),
             onOpenPlan: _openPlan,
             onOpenSubagents: _showSubagents,
@@ -1464,29 +1528,45 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// any ancestor the person folded away. It uses the transcript's existing
   /// cursor and folds, and never opens the node's detail or changes the tab.
   void _jumpToTask(String ref) {
-    if (widget.store.node(ref) == null) return;
-    bool unfoldTo(String parentId) {
-      final node = widget.store.node(parentId);
-      if (node == null) return false;
-      final children = node.children ?? const <String>[];
-      if (children.contains(ref)) {
-        if (widget.view.folded(parentId)) widget.view.toggleFold(parentId);
-        return true;
-      }
-      for (final child in children) {
-        if (unfoldTo(child)) {
-          if (widget.view.folded(parentId)) widget.view.toggleFold(parentId);
-          return true;
+    if (!revealNode(widget.store, widget.view, ref)) return;
+    widget.view.cursor = ref;
+  }
+
+  /// Moves the browse cursor to the previous or next landmark: what the
+  /// person sent, a failure, an approval, a report or a change to the files
+  /// (design.md D4). From no cursor, next starts at the first landmark and
+  /// previous at the last; from a row that is no landmark, next takes the
+  /// first after it and previous the last before it. The landmark's folded
+  /// ancestors unfold and its group opens, and the list is never left on a
+  /// row that folded away.
+  void _stepLandmark(int step) {
+    final marks = landmarkNodesOfEveryKind(widget.store);
+    if (marks.isEmpty) return;
+    final rows = _order;
+    final cursor = widget.view.cursor;
+    final at = cursor == null ? -1 : rows.indexOf(cursor);
+    final String target;
+    if (cursor == null || at < 0) {
+      target = step > 0 ? marks.first : marks.last;
+    } else {
+      final current = marks.indexOf(cursor);
+      if (current >= 0) {
+        final next = (current + step) % marks.length;
+        target = marks[next < 0 ? marks.length + next : next];
+      } else {
+        // The cursor is on a row that is no landmark: the landmark taken
+        // is the nearest one in the direction pressed.
+        final before = marks.where((id) => rows.indexOf(id) < at).toList();
+        final after = marks.where((id) => rows.indexOf(id) > at).toList();
+        if (step > 0) {
+          target = after.isEmpty ? marks.first : after.first;
+        } else {
+          target = before.isEmpty ? marks.last : before.last;
         }
       }
-      return false;
     }
-
-    for (final root in widget.store.roots) {
-      if (root == ref) break;
-      if (unfoldTo(root)) break;
-    }
-    widget.view.cursor = ref;
+    if (!revealNode(widget.store, widget.view, target)) return;
+    widget.view.cursor = target;
   }
 
   /// The name of the node the inspector is following, or null while it

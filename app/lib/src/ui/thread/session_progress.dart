@@ -30,6 +30,7 @@ class SessionProgress extends StatelessWidget {
     this.waiting,
     this.showPlan = true,
     this.showCount = true,
+    this.compact = false,
     this.session,
     this.onOpenPlan,
     this.onOpenSubagents,
@@ -63,6 +64,14 @@ class SessionProgress extends StatelessWidget {
   /// on a desk with the dock closed, or the Overview panel on a phone — so
   /// the count is never drawn twice.
   final bool showCount;
+
+  /// Whether the conversation has too little height for the strip's four-row
+  /// plan window and meter: a phone held sideways leaves the whole thread
+  /// under 300 points, so the strip keeps one line — the active step — and
+  /// leaves the rest to the conversation above it and the overview panel.
+  /// The screen passes it from the conversation's own height, so a strip
+  /// pumped alone in a test is never compact by accident.
+  final bool compact;
 
   /// The session this strip's plan belongs to: another one resets the
   /// person's expansion of the plan.
@@ -203,10 +212,13 @@ class SessionProgress extends StatelessWidget {
     // An on-screen keyboard takes the bottom of the window, so while it is
     // open the strip keeps one line: the active step, cut to the width there
     // is and whole in its tooltip, and no four-row window and no meter —
-    // the field keeps the typing room (design.md D1).
-    final typing = MediaQuery.viewInsetsOf(context).bottom > 0;
+    // the field keeps the typing room (design.md D1). A conversation with
+    // too little height for the four-row window — a phone held sideways —
+    // keeps the same one line, so the strip never pushes the conversation
+    // out of the window it shares.
+    final tight = compact || MediaQuery.viewInsetsOf(context).bottom > 0;
     if (showPlan && overview.total > 0) {
-      if (typing) {
+      if (tight) {
         final active = overview.active?.trim() ?? '';
         if (active.isNotEmpty) rows.add(_line(e, active, e.muted, lines: 1));
       } else {
@@ -223,10 +235,10 @@ class SessionProgress extends StatelessWidget {
     // 4 · An explicit wait: only when the session reports one.
     final wait = (waiting ?? '').trim();
     if (wait.isNotEmpty) {
-      rows.add(_line(e, wait, e.muted, lines: typing ? 1 : 2));
+      rows.add(_line(e, wait, e.muted, lines: tight ? 1 : 2));
     }
 
-    final meter = typing ? null : _context();
+    final meter = tight ? null : _context();
     if (meter != null) rows.add(meter);
 
     // Idle activity is hidden: with nothing to say the strip is nothing.

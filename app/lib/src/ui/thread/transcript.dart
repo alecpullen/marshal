@@ -97,6 +97,231 @@ int stepOrdinal(StackStore store, String nodeId) {
   return ordinal;
 }
 
+/// The nodes the transcript's find matches, in the transcript's own order:
+/// every source node whose plain text holds [query], folded content
+/// included (design.md D4).
+///
+/// It walks the tree the store holds rather than the rows that are drawn, so
+/// a row the person folded away and a call inside a collapsed group are
+/// still found, by their source node. A query that is empty matches
+/// nothing, and the match is the node's own text rather than a drawing of
+/// it: nothing is inferred from what happens to be visible.
+List<String> transcriptMatches(StackStore store, String query) {
+  final needle = query.trim().toLowerCase();
+  if (needle.isEmpty) return const <String>[];
+  final ids = <String>[];
+  void walk(String id) {
+    final node = store.node(id);
+    if (node == null) return;
+    if (node.kind != 'band' && node.kind != 'turn') {
+      if (store.plainText(id).toLowerCase().contains(needle)) ids.add(id);
+    }
+    for (final child in node.children ?? const <String>[]) {
+      walk(child);
+    }
+  }
+
+  for (final root in store.roots) {
+    walk(root);
+  }
+  return ids;
+}
+
+/// The nodes one landmark kind names, in the transcript's own order: the
+/// person's own words, a failure, an approval, a report or a change to the
+/// files (design.md D4).
+///
+/// It walks the whole tree, so a landmark inside folded content or a
+/// collapsed group is still found by its source node.
+List<String> landmarkNodes(StackStore store, TranscriptLandmark kind) {
+  final ids = <String>[];
+  void walk(String id) {
+    final node = store.node(id);
+    if (node == null) return;
+    if (node.kind != 'band' && node.kind != 'turn' && _isLandmark(node, kind)) {
+      ids.add(id);
+    }
+    for (final child in node.children ?? const <String>[]) {
+      walk(child);
+    }
+  }
+
+  for (final root in store.roots) {
+    walk(root);
+  }
+  return ids;
+}
+
+/// Every landmark the previous and next browse keys land on, in the
+/// transcript's own order: the person's own words, a failure, an approval, a
+/// report and a change to the files, each node once and by the first kind
+/// it is (design.md D4).
+List<String> landmarkNodesOfEveryKind(StackStore store) {
+  final ids = <String>[];
+  void walk(String id) {
+    final node = store.node(id);
+    if (node == null) return;
+    if (node.kind != 'band' && node.kind != 'turn') {
+      for (final kind in TranscriptLandmark.values) {
+        if (!_isLandmark(node, kind)) continue;
+        ids.add(id);
+        break;
+      }
+    }
+    for (final child in node.children ?? const <String>[]) {
+      walk(child);
+    }
+  }
+
+  for (final root in store.roots) {
+    walk(root);
+  }
+  return ids;
+}
+
+/// Whether [node] is the landmark [kind] names.
+bool _isLandmark(WireNode node, TranscriptLandmark kind) => switch (kind) {
+  TranscriptLandmark.instruction => _isInstruction(node),
+  TranscriptLandmark.error => _isError(node),
+  TranscriptLandmark.approval => _isApproval(node),
+  TranscriptLandmark.report => _isReport(node),
+  TranscriptLandmark.fileChange => _isFileChange(node),
+};
+
+/// Whether [node] is what the person sent: a user message.
+bool _isInstruction(WireNode node) =>
+    node.kind == 'message' &&
+    (node.message?.role ?? '').trim().toLowerCase() == 'user';
+
+/// Whether [node] is a failure: a failed call, a failed completion or a
+/// diagnostic the session reported about itself. A steering interruption is
+/// not a failure (design.md D4).
+bool _isError(WireNode node) {
+  for (final call in node.tool?.calls ?? const <WireCall>[]) {
+    if (call.failed == true) return true;
+    if ((call.error ?? '').trim().isNotEmpty) return true;
+    if (call.exitCode != null && call.exitCode != 0) return true;
+  }
+  final completion = node.completion;
+  if (completion != null && completion.failed == true) {
+    final outcome = completion.outcome.trim().toLowerCase();
+    if (outcome != 'cancelled' &&
+        outcome != 'canceled' &&
+        outcome != 'interrupted' &&
+        outcome != 'stopped' &&
+        outcome != 'aborted') {
+      return true;
+    }
+  }
+  final event = node.runEvent;
+  if (event != null) {
+    final severity = (event.severity ?? '').trim().toLowerCase();
+    if (severity == 'error' || severity == 'warn' || severity == 'warning') {
+      return true;
+    }
+    if (event.kind.trim().toLowerCase() == 'verifyfailed') return true;
+  }
+  final message = node.message;
+  if (message != null && message.role == 'system') return true;
+  return false;
+}
+
+/// Whether [node] carried an approval: a call the session asked about, or
+/// was refused. A call needing no approval carried none.
+bool _isApproval(WireNode node) {
+  for (final call in node.tool?.calls ?? const <WireCall>[]) {
+    final approval = (call.approval ?? '').trim().toLowerCase();
+    if (approval.isNotEmpty && approval != 'not_required') return true;
+  }
+  return false;
+}
+
+/// Whether [node] is a report: a final answer, or a completion that
+/// reported one back.
+bool _isReport(WireNode node) {
+  if (node.kind == 'final') return true;
+  final completion = node.completion;
+  if (completion != null && (completion.report ?? '').trim().isNotEmpty) {
+    return true;
+  }
+  return false;
+}
+
+/// Whether [node] changed a file: a call that wrote, edited, patched, moved
+/// or deleted one.
+bool _isFileChange(WireNode node) {
+  final tool = node.tool;
+  if (tool == null) return false;
+  final name = tool.name.trim().toLowerCase();
+  final verb = (tool.verb ?? '').trim().toLowerCase();
+  const writing = <String>{
+    'write',
+    'edit',
+    'patch',
+    'create',
+    'delete',
+    'remove',
+    'move',
+    'apply',
+  };
+  if (writing.contains(verb)) return true;
+  if (name == 'file.write' ||
+      name == 'file.edit' ||
+      name == 'file.write_patch' ||
+      name == 'file.delete' ||
+      name == 'file.move') {
+    return true;
+  }
+  return name.endsWith('.write') ||
+      name.endsWith('.edit') ||
+      name.endsWith('.patch') ||
+      name.endsWith('.delete');
+}
+
+/// Unfolds every ancestor of [nodeId] the person folded away and opens the
+/// activity group holding it, so a match, a landmark or a plan step inside
+/// folded content is drawn where it is (design.md D4).
+///
+/// It answers whether the tree holds the node: a node the tree does not
+/// hold is left alone rather than revealing nothing.
+bool revealNode(StackStore store, ThreadViewState view, String nodeId) {
+  if (store.node(nodeId) == null) return false;
+  bool unfoldTo(String parentId) {
+    final node = store.node(parentId);
+    if (node == null) return false;
+    final children = node.children ?? const <String>[];
+    for (final child in children) {
+      if (child == nodeId) {
+        if (view.folded(parentId)) view.toggleFold(parentId);
+        return true;
+      }
+      if (unfoldTo(child)) {
+        if (view.folded(parentId)) view.toggleFold(parentId);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  for (final root in store.roots) {
+    if (root == nodeId) break;
+    if (unfoldTo(root)) break;
+  }
+  // The activity group holding the node opens, so a match inside a
+  // collapsed group is drawn: the group is found in the rows the unfolded
+  // tree draws.
+  final order = [for (final row in flattenRows(store, view)) row.id];
+  for (final group in projectActivity(store, order)) {
+    if (!group.ids.contains(nodeId)) continue;
+    if (group.kind != ActivityKind.diagnostics &&
+        (group.isGrouped || group.count > 1)) {
+      view.expandGroup(group.firstId);
+    }
+    break;
+  }
+  return true;
+}
+
 /// The transcript (design-system.md §5): a lazily built list over the store's
 /// tree, drawing each node with the row for its kind at the view's density.
 ///
@@ -167,6 +392,7 @@ class Transcript extends StatefulWidget {
 
 class _TranscriptState extends State<Transcript> {
   final _controller = ScrollController();
+  final _listKey = GlobalKey(debugLabel: 'transcript');
   late final TranscriptSelection _selection =
       widget.selection ?? TranscriptSelection(textOf: widget.store.plainText);
   List<TranscriptRow> _rows = const [];
@@ -176,12 +402,191 @@ class _TranscriptState extends State<Transcript> {
   Density _lastDensity = Density.comfortable;
   String? _lastCursor;
 
+  /// The node ids the transcript has already counted as seen, so an event
+  /// appended while the person reads older content is counted once, and a
+  /// patch that only edits a node the tree holds appends nothing (design.md
+  /// D4).
+  final _seen = <String>{};
+
+  /// The store generation the seen nodes were read at: a new generation is a
+  /// snapshot read again, never events the session appended.
+  int _lastGeneration = 0;
+
+  /// The list's own pixels at the last frame, so a movement of the list the
+  /// person made is told from a relayout that moved the row they read.
+  double _lastPixels = 0;
+  bool _keeping = false;
+
+  bool _lastFindOpen = false;
+  String _lastFindQuery = '';
+  int _lastFindIndex = 0;
+  int _lastFindStep = 0;
+
+  /// The matches the find's query has, as they were last counted.
+  List<String> _matchIds = const [];
+  String _matchQuery = '';
+  int _matchRev = -1;
+  int _matchGeneration = -1;
+
   void _recompute() {
     _rows = flattenRows(widget.store, widget.view);
     _depthOf
       ..clear()
       ..addEntries([for (final row in _rows) MapEntry(row.id, row.depth)]);
     _groups = projectActivity(widget.store, [for (final row in _rows) row.id]);
+  }
+
+  /// The list's own box: the viewport a row's offset is measured from.
+  RenderBox? get _listBox {
+    final box = _listKey.currentContext?.findRenderObject();
+    return box is RenderBox && box.hasSize ? box : null;
+  }
+
+  /// The node ids the store holds now, taken as already seen: the baseline a
+  /// snapshot read again is counted from, so replaying the tree never counts
+  /// its nodes as newly appended.
+  void _countSeen() {
+    _seen
+      ..clear()
+      ..addAll([for (final node in widget.store.nodes) node.id]);
+  }
+
+  /// Counts the nodes the store appended while the person was detached from
+  /// the live end, once each: a patch that only edits a node the tree
+  /// already holds appends nothing, and a node counted before is never
+  /// counted again (design.md D4).
+  void _countAppended() {
+    var added = 0;
+    for (final node in widget.store.nodes) {
+      if (!_seen.add(node.id)) continue;
+      if (node.kind == 'band') continue;
+      added++;
+    }
+    if (added > 0) widget.view.rememberUnseen(widget.view.unseen + added);
+  }
+
+  /// Where the transcript's top edge sits on its rows: the source node that
+  /// holds the top edge and how far its top sits below the viewport's top. A
+  /// row outside the built window holds no box, so the top edge's own row is
+  /// what this reads.
+  TranscriptAnchor? _captureAnchor() {
+    final list = _listBox;
+    if (list == null) return null;
+    TranscriptAnchor? above;
+    TranscriptAnchor? below;
+    for (final entry in _rowContexts.entries) {
+      final box = entry.value.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) continue;
+      final offset = box.localToGlobal(Offset.zero, ancestor: list).dy;
+      if (offset <= 0.5) {
+        if (above == null || offset > above.offset) {
+          above = TranscriptAnchor(entry.key, offset);
+        }
+      } else if (below == null || offset < below.offset) {
+        below = TranscriptAnchor(entry.key, offset);
+      }
+    }
+    return above ?? below;
+  }
+
+  /// Schedules the reading place to be kept after the frame that is being
+  /// built: a wider or narrower column (the dock resizing), an activity group
+  /// opening and a patch that rewrapped a row all move the row a person was
+  /// reading without moving the list.
+  void _keepAnchorSoon() {
+    if (_keeping) return;
+    _keeping = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _keeping = false;
+      _keepAnchor();
+    });
+  }
+
+  /// Keeps the reading place: the row at the top edge and the pixel offset it
+  /// sits at. A movement of the list the person made is the list's own — the
+  /// place is then whatever is at the top edge — and a relayout that moved
+  /// the row while the list stayed put is corrected by scrolling by the
+  /// difference, so the person keeps what they were reading (design.md D4).
+  void _keepAnchor() {
+    if (!mounted || !_controller.hasClients) return;
+    final position = _controller.position;
+    final pixels = position.pixels;
+    final moved = (pixels - _lastPixels).abs() > 0.5;
+    _lastPixels = pixels;
+    if (widget.view.following) {
+      widget.view.rememberAnchor(_captureAnchor());
+      return;
+    }
+    if (moved) {
+      // The list moved the way the person scrolled it: the place is the row at
+      // the top edge now, never the one they had before scrolling — keeping
+      // that one would pull the next relayout back to where they were.
+      widget.view.rememberAnchor(_captureAnchor());
+      return;
+    }
+    final list = _listBox;
+    if (list == null) return;
+    final was = widget.view.anchor;
+    if (was != null) {
+      final box = _rowContexts[was.nodeId]?.findRenderObject();
+      if (box is RenderBox && box.hasSize) {
+        final offset = box.localToGlobal(Offset.zero, ancestor: list).dy;
+        final delta = offset - was.offset;
+        if (delta.abs() > 0.5) {
+          final target = (pixels + delta).clamp(0.0, position.maxScrollExtent);
+          if ((target - pixels).abs() > 0.5) _controller.jumpTo(target);
+          _lastPixels = _controller.position.pixels;
+        }
+        return;
+      }
+      // The anchor's row is gone from the built window — a patch removed it
+      // — or it sits far outside it: the place is the rows that are built,
+      // and the list is never moved to a row it cannot find.
+    }
+    widget.view.rememberAnchor(_captureAnchor());
+  }
+
+  /// The matches the find's query has, counted only when the query or the
+  /// store's revision changed: a rebuild that changed neither reads the
+  /// matches it already counted, so a clock tick costs no search.
+  List<String> _matches() {
+    final query = widget.view.findQuery;
+    if (query.trim().isEmpty) {
+      _matchQuery = query;
+      _matchIds = const [];
+      _matchRev = widget.store.rev;
+      _matchGeneration = widget.store.generation;
+      widget.view.rememberFindMatches(0);
+      return _matchIds;
+    }
+    if (query == _matchQuery &&
+        widget.store.rev == _matchRev &&
+        widget.store.generation == _matchGeneration) {
+      return _matchIds;
+    }
+    _matchQuery = query;
+    _matchRev = widget.store.rev;
+    _matchGeneration = widget.store.generation;
+    _matchIds = transcriptMatches(widget.store, query);
+    widget.view.rememberFindMatches(_matchIds.length);
+    return _matchIds;
+  }
+
+  /// Reveals the match the find is on, after a frame that moved to it: the
+  /// match's folded ancestors unfold, its activity group opens and its row is
+  /// scrolled to. Typing a query reveals nothing — searching never steals
+  /// the scroll (design.md D4) — and only the person's own move does.
+  void _revealMatchSoon() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final matches = _matchIds;
+      final index = widget.view.findIndex;
+      if (matches.isEmpty || index < 0 || index >= matches.length) return;
+      final id = matches[index];
+      revealNode(widget.store, widget.view, id);
+      widget.view.cursor = id;
+      _revealNodeSoon(id);
+    });
   }
 
   ActivityGroup? _groupOf(String id) {
@@ -199,6 +604,12 @@ class _TranscriptState extends State<Transcript> {
     _controller.addListener(_onScroll);
     _lastDensity = widget.view.density;
     _lastCursor = widget.view.cursor;
+    _lastFindOpen = widget.view.findOpen;
+    _lastFindQuery = widget.view.findQuery;
+    _lastFindIndex = widget.view.findIndex;
+    _lastFindStep = widget.view.findStep;
+    _lastGeneration = widget.store.generation;
+    _countSeen();
     _recompute();
     final cursor = widget.view.cursor;
     if (cursor != null) {
@@ -212,8 +623,13 @@ class _TranscriptState extends State<Transcript> {
     if (widget.view.following) {
       _followSoon();
     } else {
-      final offset = widget.view.scrollOffset;
-      if (offset != null) _restoreSoon(offset);
+      final anchor = widget.view.anchor;
+      if (anchor != null) {
+        _restoreAnchorSoon(anchor);
+      } else {
+        final offset = widget.view.scrollOffset;
+        if (offset != null) _restoreSoon(offset);
+      }
     }
   }
 
@@ -223,6 +639,12 @@ class _TranscriptState extends State<Transcript> {
     if (old.store != widget.store) {
       old.store.removeListener(_onStore);
       widget.store.addListener(_onStore);
+      // Another transcript — a child switched, or another session's — is
+      // another tree: its nodes are what it holds now, never events this one
+      // appended, so nothing is counted as unseen across the switch.
+      _lastGeneration = widget.store.generation;
+      _countSeen();
+      _matchRev = -1;
       _recompute();
     }
     if (old.view != widget.view) {
@@ -243,10 +665,25 @@ class _TranscriptState extends State<Transcript> {
 
   void _onStore() {
     final before = _rows.length;
+    // A snapshot the bridge read again is a whole tree, not events the
+    // session appended, so it is counted as seen and never as new
+    // (design.md D4).
+    final generation = widget.store.generation;
+    final replay = generation != _lastGeneration;
+    _lastGeneration = generation;
     _recompute();
     final grew = _rows.length != before;
     setState(() {});
-    if (grew && widget.view.following) _followSoon();
+    if (widget.view.following) {
+      _countSeen();
+      if (grew) _followSoon();
+      return;
+    }
+    if (replay) {
+      _countSeen();
+    } else {
+      _countAppended();
+    }
   }
 
   void _onView() {
@@ -256,6 +693,22 @@ class _TranscriptState extends State<Transcript> {
     final cursorChanged = cursor != _lastCursor;
     _lastDensity = density;
     _lastCursor = cursor;
+    final findOpen = widget.view.findOpen;
+    final findQuery = widget.view.findQuery;
+    final findIndex = widget.view.findIndex;
+    final findStep = widget.view.findStep;
+    // A move to a match is the person's own: typing a query counts its
+    // matches and moves nothing, so searching never steals the scroll
+    // (design.md D4). A new query is no move either, whatever place it
+    // resets the match to.
+    final findMoved =
+        findQuery == _lastFindQuery &&
+        (findIndex != _lastFindIndex || findStep != _lastFindStep);
+    final cancelledFind = !findOpen && _lastFindOpen;
+    _lastFindOpen = findOpen;
+    _lastFindQuery = findQuery;
+    _lastFindIndex = findIndex;
+    _lastFindStep = findStep;
     _recompute();
     if ((modeChanged || cursorChanged) && cursor != null) {
       final group = _groupOf(cursor);
@@ -267,20 +720,36 @@ class _TranscriptState extends State<Transcript> {
     }
     setState(() {});
     if (widget.view.following) _followSoon();
+    if (cancelledFind) {
+      // Cancelling the find puts the reading place back where it was before
+      // the search opened (design.md D4).
+      final anchor = widget.view.findAnchor;
+      if (anchor != null && !widget.view.following) {
+        _restoreAnchorSoon(anchor);
+      }
+    }
     if (modeChanged || cursorChanged) _revealSoon();
+    if (findMoved && findOpen) _revealMatchSoon();
   }
 
   /// Keeps the selected node visible after a mode change or a cursor move,
   /// scrolled to its built row, or to the nearest position when its group is
   /// too far away to be built yet.
   void _revealSoon() {
+    final cursor = widget.view.cursor;
+    if (cursor == null) return;
+    _revealNodeSoon(cursor);
+  }
+
+  /// Keeps [nodeId] visible after a mode change, a cursor move or a find that
+  /// moved to a match: scrolled to its built row, or to the nearest position
+  /// when its group is too far away to be built yet.
+  void _revealNodeSoon(String nodeId) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final cursor = widget.view.cursor;
-      if (cursor == null) return;
-      final group = _groupOf(cursor);
+      final group = _groupOf(nodeId);
       final context =
-          _rowContexts[cursor] ?? _rowContexts[group?.firstId ?? cursor];
+          _rowContexts[nodeId] ?? _rowContexts[group?.firstId ?? nodeId];
       if (context != null && context.mounted) {
         unawaited(Scrollable.ensureVisible(context, alignment: 0.5));
         return;
@@ -288,8 +757,8 @@ class _TranscriptState extends State<Transcript> {
       final items = _items();
       final index = items.indexWhere(
         (item) =>
-            item.nodeId == cursor ||
-            (item.group?.ids.contains(cursor) ?? false),
+            item.nodeId == nodeId ||
+            (item.group?.ids.contains(nodeId) ?? false),
       );
       if (index < 0 || !_controller.hasClients) return;
       final position = _controller.position;
@@ -301,11 +770,68 @@ class _TranscriptState extends State<Transcript> {
       _controller.jumpTo(target.clamp(0.0, position.maxScrollExtent));
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        final context = _rowContexts[cursor];
+        final context = _rowContexts[nodeId];
         if (context != null && context.mounted) {
           unawaited(Scrollable.ensureVisible(context, alignment: 0.5));
         }
       });
+    });
+  }
+
+  /// Puts the transcript's top edge back on [anchor]: the row it names
+  /// scrolls to the offset it had, and a row the list cannot find leaves
+  /// the list where it is rather than jumping to nowhere. A person following
+  /// the live end is not moved back.
+  ///
+  /// The row may sit outside the built window — a search that revealed a match
+  /// far up the list leaves the place the search opened at not drawn — so the
+  /// list is first taken to where the row stands among the rows its mode
+  /// draws, and once the row is drawn the place is corrected to its offset.
+  void _restoreAnchorSoon(TranscriptAnchor anchor) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.view.following) return;
+      if (!_controller.hasClients) return;
+      final position = _controller.position;
+      if (!position.hasContentDimensions) return;
+      final list = _listBox;
+      if (list == null) return;
+      final box = _rowContexts[anchor.nodeId]?.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) {
+        final items = _items();
+        final index = items.indexWhere(
+          (item) =>
+              item.nodeId == anchor.nodeId ||
+              (item.group?.ids.contains(anchor.nodeId) ?? false),
+        );
+        if (index < 0 || items.length < 2) return;
+        if (position.maxScrollExtent <= 0) return;
+        final target = position.maxScrollExtent * index / (items.length - 1);
+        _controller.jumpTo(target.clamp(0.0, position.maxScrollExtent));
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || widget.view.following) return;
+          if (!_controller.hasClients) return;
+          final position = _controller.position;
+          final list = _listBox;
+          if (list == null) return;
+          final box = _rowContexts[anchor.nodeId]?.findRenderObject();
+          if (box is! RenderBox || !box.hasSize) return;
+          final offset = box.localToGlobal(Offset.zero, ancestor: list).dy;
+          final target = (position.pixels + (offset - anchor.offset)).clamp(
+            0.0,
+            position.maxScrollExtent,
+          );
+          if ((target - position.pixels).abs() > 0.5) {
+            _controller.jumpTo(target);
+          }
+        });
+        return;
+      }
+      final offset = box.localToGlobal(Offset.zero, ancestor: list).dy;
+      final target = (position.pixels + (offset - anchor.offset)).clamp(
+        0.0,
+        position.maxScrollExtent,
+      );
+      if ((target - position.pixels).abs() > 0.5) _controller.jumpTo(target);
     });
   }
 
@@ -348,6 +874,9 @@ class _TranscriptState extends State<Transcript> {
     widget.view.rememberScroll(position.pixels);
     if (atEnd == widget.view.following) return;
     widget.view.following = atEnd;
+    // Returning to the live end is reading the live end: nothing the
+    // session appended there is unseen.
+    if (atEnd) widget.view.clearUnseen();
   }
 
   /// The asks pinned after one row: those whose step is this row, and — after
@@ -399,10 +928,29 @@ class _TranscriptState extends State<Transcript> {
     return 'Working';
   }
 
+  /// The jump control's words: the live headline, and the count of the
+  /// events the session appended while the person was reading older content.
+  /// The count is the evidence's, never an estimate, and it is absent until
+  /// something new arrived (design.md D4).
+  String get _jumpLabel {
+    final unseen = widget.view.unseen;
+    final count = unseen == 0
+        ? ''
+        : unseen == 1
+        ? ' · 1 new'
+        : ' · $unseen new';
+    return 'Jump to live$count · $_liveHeadline';
+  }
+
   void _jumpToLive() {
+    // Jumping to live reads the live end: the count of unseen events is
+    // cleared and the rows that are the live end are taken as seen.
+    widget.view.clearUnseen();
+    _countSeen();
     widget.view.following = true;
     if (_controller.hasClients) {
       _controller.jumpTo(_controller.position.maxScrollExtent);
+      _lastPixels = _controller.position.pixels;
     }
   }
 
@@ -410,6 +958,12 @@ class _TranscriptState extends State<Transcript> {
   Widget build(BuildContext context) {
     final following = widget.view.following;
     final handoff = widget.view.handoff;
+    // The matches are counted for the find's query, and remembered in the
+    // view so the match a person moved to is kept clamped to them.
+    final matches = _matches();
+    // A person who is not at the live end keeps the row they are reading
+    // whatever the layout does to the rows above it (design.md D4).
+    if (!following && _rows.isNotEmpty) _keepAnchorSoon();
     return Column(
       children: [
         if (handoff != null)
@@ -420,14 +974,16 @@ class _TranscriptState extends State<Transcript> {
             onOpenAssignment: widget.onOpenAssignment,
             onRetry: widget.onRetryAssignment,
           ),
+        if (widget.view.findOpen)
+          _FindBar(
+            view: widget.view,
+            matches: matches.length,
+            onClose: widget.view.closeFind,
+          ),
         if (!following && _rows.isNotEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: Space.s4),
-            child: Btn(
-              'Jump to live · $_liveHeadline',
-              icon: Glyphs.arrow_down,
-              onTap: _jumpToLive,
-            ),
+            child: Btn(_jumpLabel, icon: Glyphs.arrow_down, onTap: _jumpToLive),
           ),
         Expanded(
           child: SelectionLayer(
@@ -441,6 +997,7 @@ class _TranscriptState extends State<Transcript> {
                     builder: (context) {
                       final items = _items();
                       return ListView.builder(
+                        key: _listKey,
                         controller: _controller,
                         padding: const EdgeInsets.symmetric(
                           horizontal: Layout.pageSide,
@@ -655,6 +1212,7 @@ class _TranscriptState extends State<Transcript> {
   Widget _asksAlone() {
     final asks = _allAsks;
     return ListView(
+      key: _listKey,
       controller: _controller,
       padding: const EdgeInsets.symmetric(
         horizontal: Layout.pageSide,
@@ -1548,5 +2106,95 @@ class _DiagnosticRow extends StatelessWidget {
     ];
     if (original.isEmpty) return '';
     return original.first;
+  }
+}
+
+/// The transcript's find bar (design.md D4): what the person searches for,
+/// how many matches the query has and the way through them and out.
+///
+/// It reads the source nodes' text rather than the drawn rows, so folded
+/// content is searched too. Typing never moves the list — searching never
+/// steals the scroll — and only the previous and next controls reveal a
+/// match.
+class _FindBar extends StatefulWidget {
+  const _FindBar({
+    required this.view,
+    required this.matches,
+    required this.onClose,
+  });
+
+  final ThreadViewState view;
+
+  /// How many matches the query found, as the transcript counted them.
+  final int matches;
+
+  /// Cancels the find, which puts the reading place back where it was
+  /// before the search opened.
+  final VoidCallback onClose;
+
+  @override
+  State<_FindBar> createState() => _FindBarState();
+}
+
+class _FindBarState extends State<_FindBar> {
+  final _text = TextEditingController();
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final query = widget.view.findQuery;
+    final matches = widget.matches;
+    final words = query.trim().isEmpty
+        ? ''
+        : matches == 0
+        ? 'No matches'
+        : '${widget.view.findIndex + 1} of $matches';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s8,
+        Layout.pageSide,
+        Space.s4,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Field(
+              label: 'Find in the transcript',
+              controller: _text,
+              hint: 'Search the transcript',
+              onChanged: (value) => widget.view.findQuery = value,
+              onSubmitted: (_) => widget.view.nextMatch(),
+            ),
+          ),
+          if (words.isNotEmpty) ...[
+            const SizedBox(width: Space.s8),
+            Text(words, style: e.monoSmall.tint(e.muted)),
+          ],
+          const SizedBox(width: Space.s8),
+          IconBtn(
+            Glyphs.chevron_up,
+            tooltip: 'Previous match',
+            onTap: widget.view.previousMatch,
+          ),
+          IconBtn(
+            Glyphs.chevron_down,
+            tooltip: 'Next match',
+            onTap: widget.view.nextMatch,
+          ),
+          IconBtn(
+            Glyphs.xmark,
+            tooltip: 'Close the find',
+            onTap: widget.onClose,
+          ),
+        ],
+      ),
+    );
   }
 }

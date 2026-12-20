@@ -187,6 +187,7 @@ func bindTurnDeps(d *service.Deps, rt *Runtime) {
 	d.RunAgent = rt.RunCustomAgent
 	d.Suggest = rt.SuggestNextReply
 	d.VerifyProposal = rt.ProposeVerifyCommands
+	d.Reflect = rt.ReflectOnce
 	d.Swarm = rt.RunSwarm
 	d.NewPlanRun = rt.NewPlanRun
 	d.PlanPreflight = rt.PlanPreflight

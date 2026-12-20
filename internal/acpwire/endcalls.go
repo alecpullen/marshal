@@ -74,6 +74,11 @@ type PostmortemResult struct {
 	Path string `json:"path"`
 }
 
+// ReflectResult is session/reflect's result: the advisory entry's display text.
+type ReflectResult struct {
+	Text string `json:"text"`
+}
+
 // NewSessionParams is session/new's params when it replaces a session: the
 // session to replace, and the new one's title. Without Replaces, session/new
 // is ACP's own and starts a runtime.

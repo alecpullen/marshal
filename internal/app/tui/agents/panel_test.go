@@ -61,7 +61,7 @@ func TestRosterShowsEveryUsageWindow(t *testing.T) {
 		Windows: []acpwire.UsageWindow{
 			{Label: "5 hours", Used: 0.61, ResetAt: now.Add(4*time.Hour + 7*time.Minute).Format(time.RFC3339)},
 			{Label: "week", Used: 0.74, ResetAt: now.Add(3*24*time.Hour + 4*time.Hour).Format(time.RFC3339)},
-			{Label: "month", Used: 0.61, ResetAt: now.Add(20*24*time.Hour).Format(time.RFC3339)},
+			{Label: "month", Used: 0.61, ResetAt: now.Add(20 * 24 * time.Hour).Format(time.RFC3339)},
 		},
 	})
 	view := ansi.Strip(p.View(100, 30))

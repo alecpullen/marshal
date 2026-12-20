@@ -3,12 +3,15 @@ package tui
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
+	"marshal/internal/commands"
 )
 
 // usageFakeHost is an acpclient.Host whose ProviderUsage answers a canned
@@ -128,5 +131,74 @@ func TestUsageSupersededGenerationIsDropped(t *testing.T) {
 	m.handleUsage(1, &acpwire.ProviderUsage{Provider: "a", Plan: "other"})
 	if m.usage != last {
 		t.Fatalf("m.usage = %+v after a superseded answer, want the last reading", m.usage)
+	}
+}
+
+// TestUsageEffectIsRegistered: /usage is a TUIOnly command in the settings
+// group and carries a TUI effect.
+func TestUsageEffectIsRegistered(t *testing.T) {
+	if tuiCommandEffects["usage"] == nil {
+		t.Fatal("tuiCommandEffects has no usage effect")
+	}
+	reg := commands.New()
+	if err := commands.RegisterAll(reg, nil); err != nil {
+		t.Fatalf("RegisterAll() error = %v", err)
+	}
+	cmd, ok := reg.Lookup("usage")
+	if !ok {
+		t.Fatal("/usage not registered")
+	}
+	if !cmd.TUIOnly {
+		t.Error("/usage should be TUIOnly")
+	}
+	if cmd.Group != "Settings & info" {
+		t.Errorf("/usage group = %q, want Settings & info", cmd.Group)
+	}
+}
+
+// TestUsageReportPrintsTheActiveProviderInFull: /usage notes the active
+// provider in full and every other reporting provider in one line each.
+func TestUsageReportPrintsTheActiveProviderInFull(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	limited := true
+	res := acpwire.ProviderUsageResult{Providers: []acpwire.ProviderUsage{
+		{
+			Provider:   "opencode-go",
+			Plan:       "go",
+			ObservedAt: now.Add(-3 * time.Minute).Format(time.RFC3339),
+			Source:     "poll",
+			Windows: []acpwire.UsageWindow{
+				{Label: "5 hours", Used: 1, ResetAt: now.Add(2 * time.Hour).Format(time.RFC3339), Limited: &limited},
+				{Label: "week", Used: 0.74, ResetAt: now.Add(3 * 24 * time.Hour).Format(time.RFC3339)},
+				{Label: "month", Used: 0.61, ResetAt: now.Add(20 * 24 * time.Hour).Format(time.RFC3339)},
+			},
+		},
+		{
+			Provider: "ollama-cloud",
+			Windows:  []acpwire.UsageWindow{{Label: "month", Used: 0.5}},
+		},
+	}}
+
+	got := usageReport("opencode-go", res, nil, now)
+	for _, want := range []string{
+		"Plan usage for opencode-go",
+		"5 hours 100% limited",
+		"week 74%",
+		"month 61%",
+		"Other providers:",
+		"  ollama-cloud ",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("usageReport missing %q:\n%s", want, got)
+		}
+	}
+
+	callErr := errors.New("transport gone")
+	if got := usageReport("opencode-go", res, callErr, now); !strings.Contains(got, "Could not read plan usage: transport gone") {
+		t.Fatalf("usageReport error = %q, want the call sentence", got)
+	}
+
+	if got := usageReport("opencode-go", acpwire.ProviderUsageResult{}, nil, now); got != "No configured provider reports plan usage." {
+		t.Fatalf("usageReport empty = %q", got)
 	}
 }

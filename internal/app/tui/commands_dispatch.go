@@ -284,6 +284,21 @@ func (m *Model) applyNewSession(name string, oldCount int, sess acpclient.Sessio
 
 func init() {
 	tuiCommandEffects = map[string]func(m *Model, args []string) (tea.Model, tea.Cmd){
+		"usage": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
+			active := m.sess.Status().ActiveRoute.Provider
+			now := m.now()
+			m.enqueueCall(func(mm *Model) callRun {
+				host := mm.host
+				return func(ctx context.Context) callOutcome {
+					res, err := host.ProviderUsage(ctx, "")
+					return func(mm *Model) tea.Cmd {
+						mm.note(usageReport(active, res, err, now))
+						return nil
+					}
+				}
+			})
+			return m, nil
+		},
 		"exit": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
 			return m, m.beginEnd(&endIntent{kind: acpwire.EndIntentExit})
 		},

@@ -40,6 +40,7 @@ dependencies:
   # The phone's own notification channels, one per event kind, and the
   # notifications it shows in them (native apps plan 4 task 3).
   flutter_local_notifications: ^23.2.0
+  go_router: ^18.2.1
 
 # unifiedpush_linux 1.1.0 pulls window_manager 0.6+, whose nativeapi build hook
 # needs the GTK 3, X11 and Xi development packages on whatever machine runs

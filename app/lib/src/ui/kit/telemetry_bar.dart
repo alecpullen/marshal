@@ -69,7 +69,7 @@ class TelemetryBar extends StatelessWidget {
             children: [
               ConstrainedBox(
                 constraints: const BoxConstraints(
-                  minHeight: Layout.telemetryBar - Sizes.border,
+                  minHeight: Layout.topBar - Sizes.border,
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: Space.s16),
@@ -100,12 +100,12 @@ class TelemetryBar extends StatelessWidget {
                               LayoutBuilder(
                                 builder: (context, hostBox) {
                                   final avail = hostBox.maxWidth;
-                                  if (avail < Layout.telemetryBar) {
+                                  if (avail < Layout.topBar) {
                                     return const SizedBox.shrink();
                                   }
                                   final maxChips =
                                       ((avail + Space.s6) ~/
-                                              (Layout.telemetryBar + Space.s6))
+                                              (Layout.topBar + Space.s6))
                                           .clamp(0, hosts.length);
                                   if (maxChips == 0) {
                                     return const SizedBox.shrink();

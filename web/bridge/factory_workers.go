@@ -644,10 +644,10 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 // resolves (fast restart, R2 decision 6).
 func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
 	result := FactoryOutcome{EffectID: effect.ID}
-	if effect.Worker == nil {
+	worker, ok := factoryEffectWorkerFor(item, effect)
+	if !ok {
 		return result, fmt.Errorf("factory: effect has no worker")
 	}
-	worker := *effect.Worker
 	if effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe" {
 		return result, fmt.Errorf("factory: unsupported worker effect %s", effect.Kind)
 	}

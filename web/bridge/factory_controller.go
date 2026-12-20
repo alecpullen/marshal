@@ -4856,7 +4856,7 @@ func (c *FactoryController) Quiesce() error {
 				// decision.
 				break
 			}
-			if factoryCollectableTurn(item.Effects[len(item.Effects)-1]) {
+			if factoryShutdownCollectableTurn(item.Effects[len(item.Effects)-1]) {
 				// A worker turn the next image can collect stays dispatched:
 				// the agent kept the turn running across the restart, and the
 				// next boot collects its outcome from the turn the journal

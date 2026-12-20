@@ -285,3 +285,66 @@ func TestCollectDelegatedContinuationAcrossRestart(t *testing.T) {
 		}
 	})
 }
+
+// TestCollectDelegatedContinuationWithoutWorkerRow: a journal that records the
+// continuation's worker only on the continuation — no worker row on the effect —
+// is collected from the worker the item's own rows name, and raises the recovery
+// decision, never a nil read, when no row names it.
+func TestCollectDelegatedContinuationWithoutWorkerRow(t *testing.T) {
+	old := factoryTurnCollectPoll
+	factoryTurnCollectPoll = time.Millisecond
+	t.Cleanup(func() { factoryTurnCollectPoll = old })
+
+	for _, tc := range []struct {
+		name   string
+		drop   bool
+		status string
+	}{
+		{"the item's row names the worker", false, "completed"},
+		{"no row names the worker", true, "uncertain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newTurnFixture(t, "delegated-no-worker-row")
+			worker := fx.worker
+			item, err := fx.store.Update(fx.item.ID, "delegated", fx.item.Version, json.RawMessage(`{"delegated":true}`), func(dst *FactoryItem) error {
+				if tc.drop {
+					dst.Workers = nil
+				}
+				last := &dst.Effects[len(dst.Effects)-1]
+				last.TurnID = "turn-1"
+				last.PreTurn = &FactoryPreTurn{OldFinalID: "final:turn-0", StackIndex: 1}
+				last.Worker = nil
+				last.Delegated = &FactoryDelegatedTurn{
+					EffectID: last.ID, WorkerID: worker.AgentID, SessionID: worker.SessionID,
+					ParentTurnID: "turn:1", ContinuationID: "cont-1", ChildIDs: []int64{7},
+					State: factoryDelegatedDispatched,
+				}
+				return nil
+			}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			fx.tr.stackResult = turnStack(t, "turn-1", "the report")
+			fx.tr.results = map[string]json.RawMessage{
+				"session/turn":     json.RawMessage(`{"last":{"turnId":"turn-1","stopReason":"end_turn"}}`),
+				"session/status":   json.RawMessage(`{}`),
+				"session/end_work": json.RawMessage(`{"items":[]}`),
+			}
+			effects := &turnCollectEffects{fleet: fx.fleet, workers: fx.workers()}
+			c := NewFactoryController(fx.store, effects, time.Now)
+			fx.fleet.SetFactoryController(c)
+			if _, err := c.reconcile(context.Background(), item, false, ""); err != nil {
+				t.Fatalf("recovery pass: %v", err)
+			}
+			awaitCollector(t, c, "op1")
+			got := storeItem(t, fx.store, fx.item.ID)
+			last := got.Effects[len(got.Effects)-1]
+			if last.Status != tc.status {
+				t.Fatalf("the continuation's step was left %q, want %q: %+v", last.Status, tc.status, last)
+			}
+			if tc.status == "uncertain" && (got.Decision == nil || got.Decision.Kind != "recovery") {
+				t.Fatalf("decision = %+v, want a recovery decision", got.Decision)
+			}
+		})
+	}
+}

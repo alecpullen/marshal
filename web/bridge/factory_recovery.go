@@ -892,11 +892,17 @@ type factoryCollector struct {
 
 // factoryCollectableTurn reports whether effect e is a worker turn the next image
 // can collect from the worker's own session: an implement, describe or review
-// turn that names its turn, its pre-turn facts and its worker, and has no
-// delegated work. A describe turn is the implementer's, so it is collectable on
-// the same terms. A shutdown leaves such an effect dispatched so the next boot
-// collects it (fast restart, R2 decision 6), and the recovery pass collects it
-// from there; every other effect is marked uncertain as before.
+// turn that names its turn, its pre-turn facts and its worker. A describe turn
+// is the implementer's, so it is collectable on the same terms. A turn that
+// handed back delegated work is collectable too while its continuation is
+// dispatched or uncertain: the continuation's own turn is the one the journal
+// names, so a restart that met it in flight reads its outcome from that turn
+// instead of asking a person to settle a step the factory can read.
+//
+// The recovery pass collects such an effect from where the journal left it; a
+// shutdown leaves only a worker turn with no delegated work dispatched
+// (factoryShutdownCollectableTurn), so a continuation the shutdown met is left
+// uncertain as before and collected from there.
 func factoryCollectableTurn(e FactoryEffect) bool {
 	if e.Kind != "implement" && e.Kind != "describe" && e.Kind != "review" {
 		return false
@@ -910,10 +916,42 @@ func factoryCollectableTurn(e FactoryEffect) bool {
 	if e.Delegated.State != factoryDelegatedDispatched && e.Delegated.State != factoryDelegatedUncertain {
 		return false
 	}
-	if e.Delegated.WorkerID != "" {
-		return true
+	// A continuation names the worker its own turn runs on; the effect's worker
+	// row is the same worker when it was recorded, and a journal written before
+	// it was names only the continuation's identity.
+	return e.Delegated.WorkerID != "" || e.Worker != nil
+}
+
+// factoryShutdownCollectableTurn reports whether a shutdown (Quiesce) leaves
+// effect e dispatched for the next image to collect: a worker turn the next
+// image can collect from the worker's own session, which has no delegated work.
+// A turn that handed back a continuation is marked uncertain by the shutdown as
+// before — the journal records that the continuation was sent, and the next
+// image's recovery pass is what collected the turn it names, from the uncertain
+// step the shutdown left (fast restart, R2 decision 6).
+func factoryShutdownCollectableTurn(e FactoryEffect) bool {
+	return e.Delegated == nil && factoryCollectableTurn(e)
+}
+
+// factoryEffectWorkerFor is the worker an effect's turn runs on: the worker the
+// effect itself names, or — for a delegated continuation whose effect names no
+// worker row — the item's own row for the worker the continuation names. A
+// journal may carry only the continuation's identity, and the item's rows are
+// where that worker's session and checkout are recorded. ok is false when
+// neither names a worker, so nothing is guessed.
+func factoryEffectWorkerFor(item FactoryItem, e FactoryEffect) (FactoryWorker, bool) {
+	if e.Worker != nil {
+		return *e.Worker, true
 	}
-	return e.Worker != nil
+	if e.Delegated == nil || e.Delegated.WorkerID == "" {
+		return FactoryWorker{}, false
+	}
+	for _, w := range item.Workers {
+		if w.AgentID == e.Delegated.WorkerID && w.SessionID == e.Delegated.SessionID {
+			return w, true
+		}
+	}
+	return FactoryWorker{}, false
 }
 
 // collectWorkerEffect completes a dispatched worker effect from the turn the
@@ -938,8 +976,14 @@ func (c *FactoryController) collectWorkerEffect(item FactoryItem, e FactoryEffec
 		// waiting to be collected.
 		return item, false
 	}
-	host, err := c.hostForWorker(item, e.Worker)
-	if err != nil || !host.WorkerLive(context.Background(), item, *e.Worker) {
+	worker, ok := factoryEffectWorkerFor(item, e)
+	if !ok {
+		// No worker row names the session to ask: nothing here can collect
+		// the turn, and the recovery decision is what settles the step.
+		return item, false
+	}
+	host, err := c.hostForWorker(item, &worker)
+	if err != nil || !host.WorkerLive(context.Background(), item, worker) {
 		// The worker's runtime is gone: its session cannot be asked anything.
 		return item, false
 	}

@@ -2242,6 +2242,9 @@ func (f *Fleet) endFactoryRuntime(rt *agentRuntime, a Agent, worker FactoryWorke
 	}
 	f.closeTerminals(worker.AgentID)
 	rt.stopTimeout()
+	if f.egress != nil {
+		f.egress.remove(worker.AgentID)
+	}
 	f.mu.Lock()
 	dropped := false
 	if f.runtimes[worker.AgentID] == rt {
@@ -2253,10 +2256,13 @@ func (f *Fleet) endFactoryRuntime(rt *agentRuntime, a Agent, worker FactoryWorke
 	if dropped {
 		// The process was stopped and confirmed gone above, so the owner holds
 		// nothing: the drain account is told now rather than waiting for a gate
-		// pass to prove it.
+		// pass to prove it. The slot goes with the runtime this teardown
+		// dropped: a runtime another path already removed has had its slot
+		// returned, and releasing a second time would hand the pool a slot that
+		// belongs to a worker still running.
 		f.drainOwnerProcessGone(worker.AgentID)
+		f.slots.release()
 	}
-	f.slots.release()
 	return nil
 }
 

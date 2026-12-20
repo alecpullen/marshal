@@ -23,7 +23,7 @@ apply here too:
 | 3 | [R2 Now, desktop](2026-12-21-r2-now-desktop-plan.md) | 1, 2 |
 | 4 | [R3 Work item](2026-12-21-r3-work-item-plan.md) | 1, 2; may run beside 3 |
 | 5 | [R4 Work](2026-12-21-r4-work-plan.md) | 3 |
-| 6 | [R5 Phone List](2026-12-21-r5-phone-list-plan.md) | 3, 4 |
+| 6 | [R5 Phone List](2026-12-21-r5-phone-list-plan.md) | 3, 4, 5 |
 | 7 | [R6 Triage](2026-12-21-r6-triage-plan.md) | 6 |
 | 8 | [R7 Palette and keys](2026-12-21-r7-palette-keys-plan.md) | 3 |
 

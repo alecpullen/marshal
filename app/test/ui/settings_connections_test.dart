@@ -271,7 +271,7 @@ void main() {
       await model.load();
       await pump(
         tester,
-        ConnectionsSection(model: model, host: host, state: state),
+        ConnectionsSection(model: model, state: state),
       );
       await tester.tap(find.text('Add provider'));
       await tester.pumpAndSettle();
@@ -651,7 +651,7 @@ void main() {
       await studioModel.load();
       await pump(
         tester,
-        ConnectionsSection(model: studioModel, host: 'studio'),
+        ConnectionsSection(model: studioModel),
       );
       await tester.tap(find.text('Add provider'));
       await tester.pumpAndSettle();
@@ -696,7 +696,6 @@ void main() {
             valueListenable: host,
             builder: (context, name, _) => ConnectionsSection(
               model: name == 'local' ? localModel : studioModel,
-              host: name,
             ),
           ),
         ),
@@ -738,7 +737,7 @@ void main() {
       await model.load();
       await pump(
         tester,
-        ConnectionsSection(model: model, host: 'local', state: StateKind.stale),
+        ConnectionsSection(model: model, state: StateKind.stale),
       );
       expect(find.text('local'), findsOneWidget);
       expect(
@@ -756,7 +755,7 @@ void main() {
         models: ModelsConfig.fromJson(modelsBody()),
       );
       addTearDown(fixture.dispose);
-      await pump(tester, ConnectionsSection(model: fixture, host: 'local'));
+      await pump(tester, ConnectionsSection(model: fixture));
       expect(
         tester.widget<Btn>(find.widgetWithText(Btn, 'Add provider')).onTap,
         isNull,
@@ -773,7 +772,7 @@ void main() {
       final model = ConnectionsModel(BridgeClient(fake), host: 'local');
       addTearDown(model.dispose);
       await model.load();
-      await pump(tester, ConnectionsSection(model: model, host: 'local'));
+      await pump(tester, ConnectionsSection(model: model));
       return (fake, model);
     }
 

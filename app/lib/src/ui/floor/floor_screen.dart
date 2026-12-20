@@ -8,7 +8,9 @@ import '../../model/factory_priority.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
+import '../../client/contract.g.dart' show UsageBalance, UsageWindow;
 import '../../model/overview_model.dart' show HostCapacity;
+import '../../model/provider_usage_model.dart';
 import '../../model/rack_model.dart'
     show RackChildTint, RackSlot, parkedGroupKey, rackFolded, workerRackKey;
 import '../../model/thread_ref.dart';
@@ -86,7 +88,13 @@ class FloorScreen extends StatefulWidget {
     this.onViewChanged,
     this.onQueueViewChanged,
     this.onQueueChainChanged,
+    this.usage,
   });
+
+  /// The shell's plan-usage readings, for the top bar's indicator and the
+  /// popover it opens. Null draws no indicator: a build with no plan reader
+  /// shows none.
+  final ProviderUsageModel? usage;
 
   final FloorModel model;
   final DateTime now;
@@ -279,6 +287,9 @@ class _FloorScreenState extends State<FloorScreen> {
   /// rebuilds a live floor makes, and for as long as the Floor is shown.
   late final _openChildren = <String>{...widget.openChildren};
 
+  /// The usage popover's anchor under the telemetry bar.
+  final _usageMenu = MenuController();
+
   /// The folding choices a person has made here, by group key. Only the groups
   /// they touched are held: every other group keeps taking the default its
   /// width and grouping give it (D10), so a tap never freezes the rest.
@@ -396,6 +407,79 @@ class _FloorScreenState extends State<FloorScreen> {
     // A Floor a link opened on an item opens that item once it is laid out
     // (floor-attention D10). A Floor reached another way opens nothing.
     if (widget.linkedItem != null) _openLinkedItem();
+    widget.usage?.addListener(_usageChanged);
+  }
+
+  void _usageChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// The usage popover opening under the bar (usage UI design §2.6): the
+  /// model reads again when it opens.
+  void _toggleUsageMenu(ProviderUsageModel model) {
+    unawaited(model.read());
+    if (_usageMenu.isOpen) {
+      _usageMenu.close();
+    } else {
+      _usageMenu.open();
+    }
+  }
+
+  /// The plan-usage popover's rows: one per provider that reports, with each
+  /// window's reset time, the reading's age and the provider's failure.
+  List<UsageMenuRow> _usageRows(ProviderUsageModel model) {
+    final now = model.now;
+    final rows = <UsageMenuRow>[];
+    for (final host in model.hosts) {
+      final answer = host.answer;
+      final hostError = host.error ?? '';
+      if (answer == null) {
+        if (hostError.isNotEmpty) {
+          rows.add(
+            UsageMenuRow(
+              provider: host.host,
+              windows: const [],
+              error: hostError,
+            ),
+          );
+        }
+        continue;
+      }
+      final age = model.ageOf(host.host);
+      for (final provider in answer.providers) {
+        final error = [
+          if ((provider.error ?? '').isNotEmpty) provider.error!,
+          if (hostError.isNotEmpty) hostError,
+        ].join(' · ');
+        rows.add(
+          UsageMenuRow(
+            provider: provider.provider,
+            plan: provider.plan,
+            age: age,
+            windows: [
+              for (final window in provider.windows ?? const <UsageWindow>[])
+                UsageMenuWindow(
+                  label: window.label,
+                  fraction: window.used,
+                  resetAt: planWindowReset(window, now),
+                  limited: window.limited ?? false,
+                ),
+            ],
+            balances: [
+              for (final balance
+                  in provider.balances ?? const <UsageBalance>[])
+                UsageMenuBalance(
+                  label: balance.label,
+                  remaining: balance.remaining,
+                  currency: balance.currency,
+                ),
+            ],
+            error: error.isEmpty ? null : error,
+          ),
+        );
+      }
+    }
+    return rows;
   }
 
   /// Folds or unfolds one group, keeping the choice for the caller's own store.
@@ -492,6 +576,10 @@ class _FloorScreenState extends State<FloorScreen> {
         oldWidget.now != widget.now) {
       _publishView();
     }
+    if (!identical(oldWidget.usage, widget.usage)) {
+      oldWidget.usage?.removeListener(_usageChanged);
+      widget.usage?.addListener(_usageChanged);
+    }
     if (oldWidget.linkedItem != widget.linkedItem) _openLinkedItem();
     // Pop out returns the item to a modal (D6). The selection is kept, so the
     // item must not vanish when its panel closes: the screen opens the sheet for
@@ -533,6 +621,7 @@ class _FloorScreenState extends State<FloorScreen> {
 
   @override
   void dispose() {
+    widget.usage?.removeListener(_usageChanged);
     _view.dispose();
     _bodyScroll.dispose();
     super.dispose();
@@ -1017,7 +1106,7 @@ class _FloorScreenState extends State<FloorScreen> {
       state == StateKind.unauthorized ||
       state == StateKind.planned;
 
-  TelemetryBar _telemetryBar(
+  Widget _telemetryBar(
     FloorModel model, {
     required bool showPrimaryAction,
     bool showAttention = true,
@@ -1036,7 +1125,16 @@ class _FloorScreenState extends State<FloorScreen> {
               : 'Daily spend: \$${spend.spentUSD.toStringAsFixed(2)}')
         : null;
 
-    return TelemetryBar(
+    final usageModel = widget.usage;
+    final figure = usageModel?.fullest;
+    final usage = usageModel == null || figure == null
+        ? null
+        : TelemetryUsage(
+            fraction: figure.fraction,
+            fault: figure.fault,
+            onTap: () => _toggleUsageMenu(usageModel),
+          );
+    final bar = TelemetryBar(
       title: 'Factory floor',
       subtitle: showAttention ? attentionLine(model.allOrders) : null,
       hosts: [
@@ -1062,8 +1160,41 @@ class _FloorScreenState extends State<FloorScreen> {
       spendLabel: spendLabel,
       spendFraction: spendFraction,
       spendTooltip: spendTooltip,
+      usage: usage,
       filter: _filterMenu(model),
       primaryAction: showPrimaryAction ? _workOrderAction(model) : null,
+    );
+    if (usageModel == null) return bar;
+    return RawMenuAnchor(
+      controller: _usageMenu,
+      consumeOutsideTaps: true,
+      overlayBuilder: (context, info) {
+        final below = info.anchorRect.bottomLeft + const Offset(0, Space.s4);
+        final left = below.dx.clamp(
+          0.0,
+          (info.overlaySize.width - Layout.sidebar).clamp(0.0, double.infinity),
+        );
+        return Positioned(
+          left: left,
+          top: below.dy,
+          child: TapRegion(
+            groupId: info.tapRegionGroupId,
+            onTapOutside: (_) => _usageMenu.close(),
+            child: AnimatedBuilder(
+              animation: usageModel,
+              builder: (context, _) => UsageMenu(
+                rows: _usageRows(usageModel),
+                loading: !usageModel.loaded && usageModel.error == null,
+                error: usageModel.error,
+                onRetry: () => unawaited(usageModel.read()),
+                stale: usageModel.stale,
+                staleAge: usageModel.oldestAge ?? '10m',
+              ),
+            ),
+          ),
+        );
+      },
+      builder: (context, controller, child) => bar,
     );
   }
 

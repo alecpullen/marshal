@@ -58,8 +58,8 @@ import 'src/model/per_host.dart';
 import 'src/model/place.dart';
 import 'src/model/place_host.dart' show placeHost, readOwner;
 import 'src/model/plan_handoff_model.dart';
-import 'src/model/plan_usage_model.dart';
 import 'src/model/project_model.dart';
+import 'src/model/provider_usage_model.dart';
 import 'src/model/pulls_model.dart';
 import 'src/model/pulls_store.dart';
 import 'src/model/recipes_model.dart';
@@ -114,7 +114,6 @@ import 'src/ui/settings/notifications_section.dart';
 import 'src/ui/settings/secrets_section.dart';
 import 'src/ui/settings/settings_place.dart';
 import 'src/ui/settings/usage_section.dart';
-import 'src/ui/shared/plan_usage.dart';
 import 'src/ui/shell/first_run.dart';
 import 'src/ui/shell/shell.dart';
 import 'src/ui/thread/thread_screen.dart' show threadKeys;
@@ -264,14 +263,16 @@ Future<void> main([List<String> args = const []]) async {
   // that host's place. A browser was served by the daemon it reaches, so the
   // mode row — and the question behind it — is a desktop's alone (D3).
   //
-  // The subscription-plan readings are the one set that is fleet-wide: the
-  // Overview warns across hosts from it, and Connections and Usage read their
-  // own host out of the same holdings (subscription usage design decision 1).
-  // It reads nothing until a view opens (PlanUsageScope). A host that is not
-  // listed yet answers with the same failing client every other read uses,
-  // which the model keeps as that host's failure rather than taking the
-  // window down.
-  final planUsage = PlanUsageModel((name) => _maybeClientFor(hosts, name));
+  // The plan-usage readings the Studio's floor indicator, Settings › Usage and
+  // Connections read (usage UI design §2.6). One model for the window: it reads
+  // every host in the shell's scope on construction and each minute, and a host
+  // that is not listed yet answers with the same failing client every other
+  // read uses, which the model keeps as that host's failure rather than taking
+  // the window down.
+  final planUsage = ProviderUsageModel(
+    clientFor: (name) => _maybeClientFor(hosts, name),
+    allHosts: () => [for (final host in hosts.hosts) host.name],
+  );
   // The phone's push adapter, made once: a UnifiedPush distributor reaches
   // the daemon the way a browser's worker does (native apps D4, plan 4 task
   // 2). A desktop Studio has none, so this is null there.
@@ -1364,6 +1365,7 @@ class _Sections {
         stopDaemon: stopDaemon,
         trayUnavailable: trayUnavailable,
         push: push,
+        plans: plans,
       ),
       dispose: (models) => models.dispose(),
     );
@@ -1414,11 +1416,10 @@ class _Sections {
   /// the Overview's card and the inbox's asks are that read's (spec D4).
   final SignalsStore signals;
 
-  /// The subscription-plan readings every host reported (subscription usage
-  /// design decision 1). One model for the window, not one per host: the
-  /// Overview warns across hosts from it, and a Settings section reads the
-  /// host it is open on out of it.
-  final PlanUsageModel plans;
+  /// The plan-usage readings every host reported (usage UI design §2.6). One
+  /// model for the window, not one per host: the Floor's indicator, Settings ›
+  /// Usage and Connections all read it, scoped by the shell's host scope.
+  final ProviderUsageModel plans;
 
   /// Where this window opens a place, offered by the shell when it mounts.
   ///
@@ -1723,16 +1724,10 @@ class _Sections {
             state: state,
           ),
         ),
-        SettingsSectionKind.connections: (state) => PlanUsageScope(
-          model: plans,
-          hosts: {host},
-          child: ConnectionsSection(
-            model: models.connections,
-            state: state,
-            host: host,
-            plans: plans,
-            onChanged: () => unawaited(models.models.load()),
-          ),
+        SettingsSectionKind.connections: (state) => ConnectionsSection(
+          model: models.connections,
+          state: state,
+          onChanged: () => unawaited(models.models.load()),
         ),
         // The one setup sheet both sections open, on this host's shared
         // Connections model: the Connections section opens it from there, and
@@ -1772,15 +1767,11 @@ class _Sections {
             SecretsSection(model: models.secrets, state: state),
         SettingsSectionKind.network: (state) =>
             NetworkSection(model: models.network, state: state),
-        SettingsSectionKind.usage: (state) => PlanUsageScope(
-          model: plans,
-          hosts: {host},
-          child: UsageSection(
-            model: models.usage,
-            state: state,
-            host: host,
-            plans: plans,
-          ),
+        SettingsSectionKind.usage: (state) => UsageSection(
+          model: models.usage,
+          state: state,
+          host: host,
+          plans: plans,
         ),
         SettingsSectionKind.notifications: (state) =>
             NotificationsSection(model: models.notifications, state: state),
@@ -1912,6 +1903,7 @@ class _Settings {
     required Future<void> Function()? stopDaemon,
     required this.trayUnavailable,
     required PushAdapter? push,
+    required ProviderUsageModel plans,
   }) : hosts = studioHostsModel(
          store: store,
          registry: registry,
@@ -1920,7 +1912,7 @@ class _Settings {
        ),
        hostGrants = HostGrantsModel(client),
        environments = EnvironmentsModel(client),
-       connections = ConnectionsModel(client, host: host),
+       connections = ConnectionsModel(client, host: host, usage: plans),
        models = ModelsModel(client),
        secrets = SecretsModel(client),
        network = NetworkModel(client),

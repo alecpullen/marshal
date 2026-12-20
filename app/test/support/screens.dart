@@ -129,7 +129,7 @@ import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/usage_model.dart';
 import 'package:marshal_app/src/model/audit_log_model.dart';
-import 'package:marshal_app/src/model/plan_usage_model.dart';
+import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
 import 'package:marshal_app/src/model/agents_model.dart';
@@ -652,15 +652,10 @@ Widget _inbox({StateKind? state}) => Inbox(
 Widget _overview({
   StateKind? state,
   List<HostSetup> setups = const [],
-  List<PlanWarning> planWarnings = const [],
 }) => Overview(
   overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
   now: shellNow,
   hosts: shellHosts,
-  // The warning each window at or above 90% raises, as the usage model hands
-  // them to the Overview (subscription usage design decision 4). They come
-  // from the readings, never from the bridge's attention feed.
-  planWarnings: planWarnings,
   pulls: [
     _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
     _pull(
@@ -1985,92 +1980,97 @@ final _auditRefusedRecords = <contract.AuditRecord>[
   ..._auditRecords,
 ];
 
-/// The subscription-plan readings the Connections, Usage and Overview fixtures
-/// draw (subscription usage design U5).
+/// The plan readings the Connections, Usage and Floor fixtures draw (usage UI
+/// design §2.6).
 ///
 /// Three shapes the readers actually report: a legacy Ollama plan (two windows
 /// and no balance), a current one (a balance out of an allowance, and the month
 /// window it is spent from), and Codex's two windows. Every reading is taken
 /// four minutes ago, so it is old enough to show its age and too fresh to be
 /// stale.
-List<PlanReading> _planReadings() => [
-  PlanReading(
+String _planTime(DateTime at) => at.toUtc().toIso8601String();
+
+List<HostPlanUsage> _planHosts({bool stale = false}) => [
+  HostPlanUsage(
     host: 'local',
-    provider: 'ollama-cloud',
-    windows: [
-      PlanWindow(
-        label: '5 hours',
-        used: .72,
-        resetAt: shellNow.add(const Duration(hours: 2, minutes: 18)),
-      ),
-      PlanWindow(
-        label: 'week',
-        used: .31,
-        resetAt: shellNow.add(const Duration(days: 3)),
-      ),
-    ],
-    observedAt: shellNow.subtract(const Duration(minutes: 4)),
-    source: 'poll',
-  ),
-  PlanReading(
-    host: 'local',
-    provider: 'ollama-cloud-pro',
-    plan: 'pro',
-    windows: [
-      PlanWindow(
-        label: 'month',
-        used: .275,
-        resetAt: shellNow.add(const Duration(days: 19)),
-      ),
-    ],
-    balances: [
-      PlanBalance(
-        label: 'included',
-        remaining: 72.5,
-        allowance: 100,
-        currency: 'USD',
-      ),
-      PlanBalance(label: 'purchased', remaining: 25, currency: 'USD'),
-    ],
-    observedAt: shellNow.subtract(const Duration(minutes: 4)),
-    source: 'poll',
-  ),
-  PlanReading(
-    host: 'local',
-    provider: 'chatgpt',
-    plan: 'plus',
-    windows: [
-      PlanWindow(
-        label: '5 hours',
-        used: .94,
-        resetAt: shellNow.add(const Duration(minutes: 41)),
-      ),
-      PlanWindow(
-        label: 'week',
-        used: .5,
-        resetAt: shellNow.add(const Duration(days: 2)),
-      ),
-    ],
-    observedAt: shellNow.subtract(const Duration(minutes: 2)),
-    source: 'response',
+    answer: contract.ProviderUsageAnswer(
+      providers: [
+        contract.ProviderUsage(
+          provider: 'ollama-cloud',
+          observedAt: _planTime(
+            shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
+          ),
+          source: 'poll',
+          windows: [
+            contract.UsageWindow(
+              label: '5 hours',
+              used: .72,
+              resetAt: _planTime(
+                shellNow.add(const Duration(hours: 2, minutes: 18)),
+              ),
+            ),
+            contract.UsageWindow(
+              label: 'week',
+              used: .31,
+              resetAt: _planTime(shellNow.add(const Duration(days: 3))),
+            ),
+          ],
+        ),
+        contract.ProviderUsage(
+          provider: 'ollama-cloud-pro',
+          plan: 'pro',
+          observedAt: _planTime(shellNow.subtract(const Duration(minutes: 4))),
+          source: 'poll',
+          windows: [
+            contract.UsageWindow(
+              label: 'month',
+              used: .275,
+              resetAt: _planTime(shellNow.add(const Duration(days: 19))),
+            ),
+          ],
+          balances: [
+            contract.UsageBalance(
+              label: 'included',
+              remaining: 72.5,
+              allowance: 100,
+              currency: 'USD',
+            ),
+            contract.UsageBalance(
+              label: 'purchased',
+              remaining: 25,
+              currency: 'USD',
+            ),
+          ],
+        ),
+        contract.ProviderUsage(
+          provider: 'chatgpt',
+          plan: 'plus',
+          observedAt: _planTime(shellNow.subtract(const Duration(minutes: 2))),
+          source: 'response',
+          windows: [
+            contract.UsageWindow(
+              label: '5 hours',
+              used: .94,
+              resetAt: _planTime(shellNow.add(const Duration(minutes: 41))),
+            ),
+            contract.UsageWindow(
+              label: 'week',
+              used: .5,
+              resetAt: _planTime(shellNow.add(const Duration(days: 2))),
+            ),
+          ],
+        ),
+      ],
+    ),
   ),
 ];
 
 /// The plan readings as the sections hold them, with the clock pinned to
 /// [shellNow] so an age and a reset read the same on every run.
-PlanUsageModel _plans() =>
-    PlanUsageModel.fixture(readings: _planReadings(), now: () => shellNow);
+ProviderUsageModel _plans() =>
+    ProviderUsageModel.fixture(hosts: _planHosts(), now: () => shellNow);
 
-/// The windows at or above 90%, as the Overview warns about them (decision 4).
-/// One, out of the fixture's three readers: Codex's five-hour window at 94% —
-/// the legacy plan's session window sits at 72 and reports no warning.
-List<PlanWarning> _planWarnings() => [
-  for (final reading in _plans().readings)
-    for (final window in reading.nearLimit)
-      PlanWarning(reading: reading, window: window),
-];
-
-/// The readings at the edges decision 2 names, for the screen cases that draw
+/// The readings at the edges the design names, for the screen cases that draw
 /// them: one old enough to be stale, one whose last attempt failed while its
 /// numbers stand, a provider that reports nothing at all (which draws nothing),
 /// and a plan name long enough to test the header's pill where it is narrowest.
@@ -2079,83 +2079,134 @@ List<PlanWarning> _planWarnings() => [
 /// its own, and states_test allows a case to show only the state it is
 /// registered for. The stale rendering is drawn by the `ready` case, which is
 /// the one every gauntlet pumps first.
-PlanUsageModel _edgePlans({bool stale = true}) => PlanUsageModel.fixture(
-  readings: [
-    PlanReading(
+ProviderUsageModel _edgePlans({bool stale = true}) => ProviderUsageModel.fixture(
+  hosts: [
+    HostPlanUsage(
       host: 'local',
-      provider: 'ollama-cloud',
-      windows: [
-        PlanWindow(
-          label: '5 hours',
-          used: .72,
-          resetAt: shellNow.add(const Duration(hours: 2)),
-        ),
-      ],
-      // Twelve minutes: past the ten the design marks a reading stale at.
-      observedAt: shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
-      source: 'poll',
-    ),
-    PlanReading(
-      host: 'local',
-      provider: 'chatgpt',
-      plan: 'plus',
-      windows: [
-        PlanWindow(
-          label: '5 hours',
-          used: .94,
-          resetAt: shellNow.add(const Duration(minutes: 41)),
-        ),
-      ],
-      observedAt: shellNow.subtract(const Duration(minutes: 2)),
-      source: 'response',
-      error:
-          'the balance endpoint answered 429: you have reached your session '
-          'usage limit',
-    ),
-    // A provider the bridge names and reports nothing about, and which the
-    // local host has a row for: it must draw no meter at all.
-    PlanReading(
-      host: 'local',
-      provider: 'local',
-      observedAt: shellNow.subtract(const Duration(minutes: 1)),
-      source: 'poll',
-    ),
-    PlanReading(
-      host: 'local',
-      provider: 'ollama-cloud-pro',
-      plan: 'a plan name long enough that it has to be cut where it is drawn',
-      windows: [
-        PlanWindow(
-          label: 'month',
-          used: .34,
-          resetAt: shellNow.add(const Duration(days: 19)),
-        ),
-      ],
-      balances: [
-        PlanBalance(
-          label: 'included',
-          remaining: 66,
-          allowance: 100,
-          currency: 'USD',
-        ),
-      ],
-      observedAt: shellNow.subtract(const Duration(minutes: 3)),
-      source: 'poll',
+      answer: contract.ProviderUsageAnswer(
+        providers: [
+          contract.ProviderUsage(
+            provider: 'ollama-cloud',
+            observedAt: _planTime(
+              shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
+            ),
+            source: 'poll',
+            windows: [
+              contract.UsageWindow(
+                label: '5 hours',
+                used: .72,
+                resetAt: _planTime(shellNow.add(const Duration(hours: 2))),
+              ),
+            ],
+          ),
+          contract.ProviderUsage(
+            provider: 'chatgpt',
+            plan: 'plus',
+            observedAt: _planTime(
+              shellNow.subtract(const Duration(minutes: 2)),
+            ),
+            source: 'response',
+            windows: [
+              contract.UsageWindow(
+                label: '5 hours',
+                used: .94,
+                resetAt: _planTime(shellNow.add(const Duration(minutes: 41))),
+              ),
+            ],
+            error:
+                'the balance endpoint answered 429: you have reached your session '
+                'usage limit',
+          ),
+          // A provider the bridge names and reports nothing about, and which the
+          // local host has a row for: it must draw no meter at all.
+          contract.ProviderUsage(
+            provider: 'local',
+            observedAt: _planTime(
+              shellNow.subtract(const Duration(minutes: 1)),
+            ),
+            source: 'poll',
+          ),
+          contract.ProviderUsage(
+            provider: 'ollama-cloud-pro',
+            plan: 'a plan name long enough that it has to be cut where it is drawn',
+            observedAt: _planTime(
+              shellNow.subtract(const Duration(minutes: 3)),
+            ),
+            source: 'poll',
+            windows: [
+              contract.UsageWindow(
+                label: 'month',
+                used: .34,
+                resetAt: _planTime(shellNow.add(const Duration(days: 19))),
+              ),
+            ],
+            balances: [
+              contract.UsageBalance(
+                label: 'included',
+                remaining: 66,
+                allowance: 100,
+                currency: 'USD',
+              ),
+            ],
+          ),
+        ],
+      ),
     ),
   ],
   now: () => shellNow,
 );
 
+/// The plan-usage model for one Floor usage state: loading, empty (no provider
+/// reports a window), stale, error, or the host unavailable.
+ProviderUsageModel _floorUsageFixture(StateKind state) => switch (state) {
+  StateKind.loading => ProviderUsageModel.fixture(now: () => shellNow),
+  StateKind.empty => ProviderUsageModel.fixture(
+    hosts: [
+      HostPlanUsage(
+        host: 'local',
+        answer: contract.ProviderUsageAnswer(
+          providers: [contract.ProviderUsage(provider: 'local')],
+        ),
+      ),
+    ],
+    now: () => shellNow,
+  ),
+  StateKind.stale => ProviderUsageModel.fixture(
+    hosts: _planHosts(stale: true),
+    now: () => shellNow,
+  ),
+  StateKind.error => ProviderUsageModel.fixture(
+    hosts: const [
+      HostPlanUsage(
+        host: 'local',
+        answer: null,
+        error: 'the host did not answer',
+      ),
+    ],
+    now: () => shellNow,
+  ),
+  _ => ProviderUsageModel.fixture(
+    hosts: const [
+      HostPlanUsage(
+        host: 'local',
+        answer: null,
+        error: 'Host "local" is not available',
+      ),
+    ],
+    now: () => shellNow,
+  ),
+};
+
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
 ///
-/// [plans] is the subscription-plan readings the Connections and Usage
-/// sections draw (subscription usage design U5): null is a build with no plan
-/// reader, which must draw no meter at all.
+/// [plans] is the plan-usage readings the Connections and Usage sections draw
+/// (usage UI design §2.6): null is a build with no plan reader, which must
+/// draw no meter at all.
 Widget _settings({
   int section = 0,
   StateKind? state,
-  PlanUsageModel? plans,
+  ProviderUsageModel? plans,
   contract.CallerIdentity? identity = _signedInAsAlice,
   AuditLogModel? auditLog,
   ModelsConfig modelsConfig = _settingsModels,
@@ -2311,6 +2362,7 @@ Widget _settings({
         error: 'gitea credential unavailable',
       ),
     },
+    usage: plans,
   );
   final models = ModelsModel.fixture(modelsConfig);
   final environments = EnvironmentsModel.fixture(
@@ -2571,8 +2623,6 @@ Widget _settings({
       SettingsSectionKind.connections: (state) => ConnectionsSection(
         model: connections,
         state: state,
-        host: 'local',
-        plans: plans,
       ),
       SettingsSectionKind.models: (state) => ModelsSection(
         model: models,
@@ -2933,17 +2983,6 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _overview(state: kind),
     },
   ),
-  // A plan window at or above 90% (subscription usage design decision 4): the
-  // warning names the provider, the host and the reset, and opens that host's
-  // Connections section.
-  ScreenCase(
-    name: 'overview · a plan near its limit',
-    ready: () => _overview(planWarnings: _planWarnings()),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _overview(state: kind, planWarnings: _planWarnings()),
-    },
-  ),
   // A first run (first-run plan, task 3): the "Getting set up" card, on a new
   // host, on a host with a provider and no default, and on two hosts in
   // different states.
@@ -2999,6 +3038,18 @@ final screens = <ScreenCase>[
     ready: () => _floorScreen(),
     states: {
       for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
+  // The Floor's plan-usage indicator and popover (usage UI design §2.6): the
+  // indicator shows the fullest window across the hosts in scope, and the
+  // popover lists each provider's windows, resets, ages and errors.
+  ScreenCase(
+    name: 'factory floor · plan usage',
+    ready: () => _floorScreen(usage: _plans()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
     },
   ),
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
@@ -9860,8 +9911,8 @@ Widget _workerAskPanel({required bool question}) {
   );
 }
 
-Widget _floorScreen({StateKind? state}) =>
-    _floorWith(_floorModel(), state: state);
+Widget _floorScreen({StateKind? state, ProviderUsageModel? usage}) =>
+    _floorWith(_floorModel(), state: state, usage: usage);
 
 /// The Floor with one item the Studio could not decode (self-resolving stops
 /// 8): a readable running item beside a row that says it cannot be read.
@@ -9962,9 +10013,11 @@ Widget _floorWith(
   Map<String, bool>? foldOverrides,
   bool pinned = false,
   bool itemBuilder = false,
+  ProviderUsageModel? usage,
 }) => FloorScreen(
   model: model,
   now: shellNow,
+  usage: usage,
   groups: floorGroupsOf(model, shellNow),
   foldOverrides: foldOverrides,
   state: state,

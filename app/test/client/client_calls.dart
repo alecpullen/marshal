@@ -284,7 +284,7 @@ const Map<String, String> clientCalls = {
   'promoteMemory': 'live/library_test.dart',
   'prompt': 'live/fleet_test.dart',
   'providerTemplates': 'live/settings_test.dart',
-  'providerUsage':
+  'planUsage':
       'requests only: no screen reads it yet, and a reading needs a provider '
       'with a usage reader the fixture does not configure',
   'prune':

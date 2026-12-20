@@ -1141,11 +1141,10 @@ class BridgeClient {
     body: ProbeRequest(name: name),
   );
 
-  /// GET /api/models/usage: the newest subscription-plan reading each provider
-  /// on this host reported, with its age and the last error. A provider with no
-  /// reading is absent, never present with an empty meter.
-  Future<ProviderUsageList> providerUsage() =>
-      _objectOf('/api/models/usage', ProviderUsageList.fromJson);
+  /// GET /api/models/usage: the plan usage the hosts in scope report. The
+  /// session's host answers it; the bridge keeps no cache.
+  Future<ProviderUsageAnswer> planUsage() =>
+      _objectOf('/api/models/usage', ProviderUsageAnswer.fromJson);
 
   /// PUT /api/budgets: writes the caps to the user's global config and
   /// answers the report the engine stored, which may clamp what was sent.

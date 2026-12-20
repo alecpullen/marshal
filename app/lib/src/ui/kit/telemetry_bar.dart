@@ -7,9 +7,29 @@ import '../tokens.dart';
 import 'dot.dart';
 import 'hairline.dart';
 import 'meter.dart';
+import 'press.dart';
 import 'surface.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
+
+/// The plan usage the bar's indicator draws (usage UI design §2.6).
+///
+/// It is the kit's own shape rather than the model's, so the kit never imports
+/// `model/`: the caller maps the fullest window across the hosts in scope onto
+/// it. `fraction` is that window's used share and `fault` is true when it is
+/// limited or at 90% or more; tapping it calls [onTap].
+@immutable
+class TelemetryUsage {
+  const TelemetryUsage({
+    required this.fraction,
+    required this.onTap,
+    this.fault = false,
+  });
+
+  final double fraction;
+  final bool fault;
+  final VoidCallback onTap;
+}
 
 /// A compact host status chip shown inside [TelemetryBar].
 @immutable
@@ -37,6 +57,7 @@ class TelemetryBar extends StatelessWidget {
     this.spendLabel,
     this.spendFraction,
     this.spendTooltip,
+    this.usage,
     this.filter,
     this.primaryAction,
     this.runningCount = 0,
@@ -48,6 +69,11 @@ class TelemetryBar extends StatelessWidget {
   final String? spendLabel;
   final double? spendFraction;
   final String? spendTooltip;
+
+  /// The plan usage indicator beside the spend meter. Null draws none: a host
+  /// with no reader has no indicator at all.
+  final TelemetryUsage? usage;
+
   final Widget? filter;
   final Widget? primaryAction;
   final int runningCount;
@@ -60,6 +86,7 @@ class TelemetryBar extends StatelessWidget {
         final wideEnough = constraints.maxWidth >= Layout.narrow;
         final hasSpend =
             wideEnough && (spendLabel != null || spendFraction != null);
+        final hasUsage = wideEnough && usage != null;
         return Surface.flush(
           level: SurfaceLevel.surface,
           bordered: false,
@@ -132,6 +159,10 @@ class TelemetryBar extends StatelessWidget {
                           fraction: spendFraction,
                           tooltip: spendTooltip,
                         ),
+                      ],
+                      if (hasUsage) ...[
+                        const SizedBox(width: Space.s12),
+                        _UsageIndicator(usage!),
                       ],
                       if (primaryAction != null) ...[
                         const SizedBox(width: Space.s12),
@@ -212,6 +243,43 @@ class _SpendIndicator extends StatelessWidget {
         value: label ?? '${(share.clamp(0.0, 1.0) * 100).round()}%',
         fraction: share,
         tooltip: tooltip,
+      ),
+    );
+  }
+}
+
+/// The plan usage indicator: one `Meter` inside the bar, as the spend meter
+/// is. Its label is `⚡`, its value the percentage, and a fault is drawn in
+/// `err`. Tapping it opens the usage popover.
+class _UsageIndicator extends StatelessWidget {
+  const _UsageIndicator(this.usage);
+
+  final TelemetryUsage usage;
+
+  @override
+  Widget build(BuildContext context) {
+    final share = usage.fraction.clamp(0.0, 1.0);
+    final value = '${(share * 100).round()}%';
+    final tooltip = 'Plan usage: $value${usage.fault ? ', near the limit' : ''}';
+    final meter = usage.fault
+        ? Meter.fault(
+            label: '⚡',
+            value: value,
+            fraction: share,
+            tooltip: tooltip,
+          )
+        : Meter(
+            label: '⚡',
+            value: value,
+            fraction: share,
+            tooltip: tooltip,
+          );
+    return SizedBox(
+      width: MediaQuery.textScalerOf(context).scale(Space.s32 * 4),
+      child: Press(
+        onTap: usage.onTap,
+        semanticLabel: tooltip,
+        builder: (context, state) => meter,
       ),
     );
   }

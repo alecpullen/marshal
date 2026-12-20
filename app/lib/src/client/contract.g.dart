@@ -26273,18 +26273,17 @@ class DiscoveryReport {
   }
 }
 
-/// ProviderUsageList is GET /api/models/usage's answer: one entry per provider
-/// that reported a reading on this host, in provider-name order. A provider with
-/// no reading is absent rather than present with an empty meter.
-class ProviderUsageList {
-  const ProviderUsageList({
+/// ProviderUsageAnswer is GET /api/models/usage's answer: one entry per
+/// configured provider that reports plan usage.
+class ProviderUsageAnswer {
+  const ProviderUsageAnswer({
     required this.providers,
   });
 
   final List<ProviderUsage> providers;
 
-  factory ProviderUsageList.fromJson(Map<String, dynamic> json) {
-    return ProviderUsageList(
+  factory ProviderUsageAnswer.fromJson(Map<String, dynamic> json) {
+    return ProviderUsageAnswer(
       providers: _list(
         json['providers'],
         (value) => _object(value, ProviderUsage.fromJson),
@@ -26301,8 +26300,9 @@ class ProviderUsageList {
   }
 }
 
-/// ProviderUsage is one provider's newest reading on this host, how old it is,
-/// and the sentence of the attempt that failed beside the last good reading.
+/// ProviderUsage is one provider's plan usage: its plan, the windows it
+/// reported, its balances, the age and source of the reading, and the sentence
+/// its last poll failed with.
 class ProviderUsage {
   const ProviderUsage({
     required this.provider,
@@ -26311,30 +26311,15 @@ class ProviderUsage {
     this.balances,
     this.observedAt,
     this.source,
-    required this.ageSeconds,
     this.error,
   });
 
   final String provider;
-  /// Plan names the subscription, when the provider names one.
   final String? plan;
-  /// Windows are the limits the plan counts against, each used as a fraction
-  /// from 0 (nothing spent) to 1 (full).
   final List<UsageWindow>? windows;
-  /// Balances are the credit the plan holds, each in its own currency.
   final List<UsageBalance>? balances;
-  /// ObservedAt is when the reading was made, RFC 3339.
   final String? observedAt;
-  /// Source is where the reading came from: "response" for one a provider's
-  /// own answer carried, "poll" for one its endpoint was asked for.
   final String? source;
-  /// AgeSeconds is how old the reading was when this answer was built, so a
-  /// client shows a stale reading as stale instead of as current. It is
-  /// measured here rather than sent by the agent: the bridge is the party
-  /// that knows when its own holdings were last refilled.
-  final int ageSeconds;
-  /// Error is the sentence of the newest attempt that failed, if it did. The
-  /// reading beside it is still the last one that succeeded.
   final String? error;
 
   factory ProviderUsage.fromJson(Map<String, dynamic> json) {
@@ -26351,7 +26336,6 @@ class ProviderUsage {
       ),
       observedAt: json['observedAt'] as String?,
       source: json['source'] as String?,
-      ageSeconds: (json['ageSeconds'] as num).toInt(),
       error: json['error'] as String?,
     );
   }
@@ -26378,7 +26362,6 @@ class ProviderUsage {
     if (source != null) {
       json['source'] = source;
     }
-    json['ageSeconds'] = ageSeconds;
     if (error != null) {
       json['error'] = error;
     }
@@ -26386,27 +26369,27 @@ class ProviderUsage {
   }
 }
 
-/// UsageWindow is one limit's consumption. Used is stored as used rather than
-/// remaining because Codex reports used and Ollama Cloud reports remaining, and
-/// one direction keeps every comparison simple.
+/// UsageWindow is one limit's consumption in a plan usage reading. Limited is
+/// present only when the provider reported a status: true is its rate-limited.
 class UsageWindow {
   const UsageWindow({
     required this.label,
     required this.used,
     this.resetAt,
+    this.limited,
   });
 
   final String label;
-  /// Used runs from 0 (nothing spent) to 1 (the window is full).
   final double used;
-  /// ResetAt is when the window resets, RFC 3339, when the provider says.
   final String? resetAt;
+  final bool? limited;
 
   factory UsageWindow.fromJson(Map<String, dynamic> json) {
     return UsageWindow(
       label: json['label'] as String,
       used: (json['used'] as num).toDouble(),
       resetAt: json['resetsAt'] as String?,
+      limited: json['limited'] as bool?,
     );
   }
 
@@ -26417,13 +26400,15 @@ class UsageWindow {
     if (resetAt != null) {
       json['resetsAt'] = resetAt;
     }
+    if (limited != null) {
+      json['limited'] = limited;
+    }
     return json;
   }
 }
 
-/// UsageBalance is one balance a reading reports. Allowance is a pointer because
-/// "nothing left" and "out of an amount the provider did not report" are
-/// different answers.
+/// UsageBalance is one balance in a plan usage reading. Allowance is a pointer
+/// because "out of nothing" and "out of an amount we do not know" differ.
 class UsageBalance {
   const UsageBalance({
     required this.label,

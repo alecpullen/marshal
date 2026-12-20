@@ -114,6 +114,19 @@ func (rt *Runtime) SuggestNextReply(ctx context.Context, lastMessage string) (st
 	return text, nil
 }
 
+// ReflectOnce is the runtime's tool-free one-shot provider call, bound to
+// service.Deps.Reflect. A runtime with no runner returns an error the session
+// reports as unavailability without a model call.
+func (rt *Runtime) ReflectOnce(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error) {
+	rt.mu.Lock()
+	runner := rt.Runner
+	rt.mu.Unlock()
+	if runner == nil {
+		return schema.ChatMessage{}, errors.New("reflection: no configured model")
+	}
+	return runner.ChatOnce(ctx, req)
+}
+
 // ProposeVerifyCommands runs a one-shot subagent that proposes build and test
 // commands, and parses its reply.
 func (rt *Runtime) ProposeVerifyCommands(ctx context.Context) (acpwire.VerifyCommands, error) {

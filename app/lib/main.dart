@@ -1622,7 +1622,13 @@ class _Sections {
                   'this fleet lists none yet.',
               tabs: tabs,
             )
-          : BotsTab(model: bots, tabs: tabs, state: state),
+          : BotsTab(
+              model: bots,
+              tabs: tabs,
+              state: state,
+              onOpenAgent: (id) =>
+                  _open?.call(Place(PlaceKind.thread, host: host, id: id)),
+            ),
       schedules: (tabs, state) =>
           SchedulesTab(model: models.schedules, tabs: tabs, state: state),
       watches: (tabs, state) =>

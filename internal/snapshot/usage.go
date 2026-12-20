@@ -347,6 +347,32 @@ func (g *WorkspaceGenerations) Reclaimable() int64 {
 type usageOptions struct {
 	// allocationUnit is the rounding granularity applied to logical lengths.
 	allocationUnit int64
+	// reuseWorkspaceUsage lets a pass reuse the cached measurement of a
+	// versioned workspace store whose fingerprint shows it has not changed
+	// since it was measured. It exists for the capture admission path, which
+	// runs under the capture's own time bound and must not walk every other
+	// workspace store on the machine (see usage_cache.go). A plain usage pass
+	// leaves it off and measures every store fresh.
+	reuseWorkspaceUsage bool
+	// activeWorkspace is the workspace store the caller is about to write to.
+	// It is always measured fresh even when reuseWorkspaceUsage is set: it is
+	// the one store the caller is changing.
+	activeWorkspace string
+}
+
+// UsageContextForActive is UsageContext for a caller about to write into
+// activeWorkspace — a capture's admission. That workspace's store is measured
+// fresh; every other versioned workspace store is reused from its own earlier
+// measurement while its fingerprint shows it has not changed.
+//
+// The reuse is bounded by the store's own identities (see workspaceUsageEntry)
+// and by workspaceUsageTTL, so a store that changed is measured again.
+func (m *Manager) UsageContextForActive(ctx context.Context, activeWorkspace string) (*StoreUsage, error) {
+	return m.usageWith(ctx, usageOptions{
+		allocationUnit:      m.limits.Normalize().AllocationUnitBytes,
+		reuseWorkspaceUsage: true,
+		activeWorkspace:     activeWorkspace,
+	})
 }
 
 // Usage walks root and measures it conservatively. It never follows symlinks,
@@ -360,38 +386,6 @@ func (m *Manager) Usage() (*StoreUsage, error) {
 // not held open by a per-generation accounting pass.
 func (m *Manager) UsageContext(ctx context.Context) (*StoreUsage, error) {
 	return m.usageWith(ctx, usageOptions{allocationUnit: m.limits.Normalize().AllocationUnitBytes})
-}
-
-// measureV2Workspaces adds a per-generation breakdown for every versioned
-// workspace under the versioned root.
-//
-// A workspace whose breakdown cannot be read is reported with Corrupt set
-// rather than failing the whole pass: one broken workspace must not hide the
-// accounting of every other one, and a caller can still see that it must not be
-// reclaimed.
-func (m *Manager) measureV2Workspaces(ctx context.Context, out *StoreUsage, inv *usageInventory) error {
-	entries, err := readDirNoFollow(filepath.Join(m.root, v2DirName))
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return m.storeError(ReasonUnreadableFile, filepath.Join(m.root, v2DirName), err)
-	}
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		name := entry.Name()
-		if !validWorkspaceID(name) {
-			continue
-		}
-		gens, err := m.measureWorkspaceGenerations(ctx, name, inv)
-		if err != nil {
-			return err
-		}
-		out.Generations[name] = gens
-	}
-	return nil
 }
 
 // usageWith is Usage with explicit rounding.
@@ -445,16 +439,15 @@ func (m *Manager) usageWith(ctx context.Context, o usageOptions) (*StoreUsage, e
 		case name == v2DirName && entryInfo.IsDir():
 			// The versioned store root: measured as one entry so its total is
 			// visible, and classified separately from legacy storage because
-			// only the v2 side is ever automatically reclaimed.
-			inv, u, err := m.inventoryTree(ctx, p, entryInfo, StoreKindWorkspace, name, o.allocationUnit)
+			// only the v2 side is ever automatically reclaimed. Each workspace
+			// store below it is measured on its own so an unchanged one is
+			// reused from its earlier measurement (see usage_cache.go).
+			u, err := m.measureV2Store(ctx, p, entryInfo, o.allocationUnit, o, out)
 			if err != nil {
 				return nil, err
 			}
 			out.Workspaces[name] = u
 			out.V2Allocated = u.Allocated
-			if err := m.measureV2Workspaces(ctx, out, inv); err != nil {
-				return nil, err
-			}
 		case entryInfo.IsDir():
 			measure := m.measureTree
 			if validWorkspaceID(name) {

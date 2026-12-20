@@ -156,8 +156,11 @@ func (m *Manager) AdmitCapture(ctx context.Context, cat *Catalog, req CaptureReq
 		if err := ctx.Err(); err != nil {
 			return nil, interruptedCapture(err)
 		}
-		// 3. Measure.
-		usage, err := m.UsageContext(ctx)
+		// 3. Measure. The workspace this capture writes into is measured fresh;
+		//    every other workspace store is reused while it provably has not
+		//    changed, so a capture pays for its own store instead of every
+		//    store on the machine (see usage_cache.go).
+		usage, err := m.UsageContextForActive(ctx, cat.Workspace())
 		if err != nil {
 			return nil, err
 		}
@@ -185,7 +188,7 @@ func (m *Manager) AdmitCapture(ctx context.Context, cat *Catalog, req CaptureReq
 			// stale by exactly the metadata that was just written. Re-measuring
 			// is what keeps the comparison honest rather than optimistically
 			// small.
-			if usage, err = m.UsageContext(ctx); err != nil {
+			if usage, err = m.UsageContextForActive(ctx, cat.Workspace()); err != nil {
 				return nil, err
 			}
 		}
@@ -303,7 +306,7 @@ func (m *Manager) rotateToReplacement(ctx context.Context, cat *Catalog, usage *
 		if err := ctx.Err(); err != nil {
 			return nil, interruptedCapture(err)
 		}
-		fresh, err := m.UsageContext(ctx)
+		fresh, err := m.UsageContextForActive(ctx, cat.Workspace())
 		if err != nil {
 			return nil, err
 		}

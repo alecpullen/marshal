@@ -820,7 +820,10 @@ type CleanupOptions struct {
 // reports what legacy work is outstanding. It simply does not touch legacy.
 func (m *Manager) Cleanup(ctx context.Context, opts CleanupOptions) (*CleanupReport, error) {
 	// This changes legacy stores; cached legacy sizes must not outlive it.
+	// It can change versioned stores too, so their cached measurements go as
+	// well.
 	m.forgetLegacyUsage()
+	m.forgetWorkspaceUsage()
 	defer m.forgetLegacyUsage()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1269,7 +1272,10 @@ type MigrationReport struct {
 //     the original store into the accounted deleting state and remove it.
 func (m *Manager) MigrateWorkspace(ctx context.Context, workspace string, opts RecoveryOptions) (*MigrationReport, error) {
 	// This changes legacy stores; cached legacy sizes must not outlive it.
+	// It can change versioned stores too, so their cached measurements go as
+	// well.
 	m.forgetLegacyUsage()
+	m.forgetWorkspaceUsage()
 	defer m.forgetLegacyUsage()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1909,7 +1915,10 @@ type ResetReport struct {
 // filesystem path is never resolved for deletion.
 func (m *Manager) ResetWorkspace(ctx context.Context, workspace string, opts RecoveryOptions) (*ResetReport, error) {
 	// This changes legacy stores; cached legacy sizes must not outlive it.
+	// It can change versioned stores too, so their cached measurements go as
+	// well.
 	m.forgetLegacyUsage()
+	m.forgetWorkspaceUsage()
 	defer m.forgetLegacyUsage()
 	if err := ctx.Err(); err != nil {
 		return nil, err

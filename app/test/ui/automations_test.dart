@@ -578,8 +578,7 @@ void main() {
 
     final runs = [
       for (final request in transport.requests)
-        if (request.method == 'POST' &&
-            request.path == '/api/recipes/gate/run')
+        if (request.method == 'POST' && request.path == '/api/recipes/gate/run')
           request,
     ];
     expect(runs, hasLength(1));
@@ -642,8 +641,7 @@ void main() {
 
     final runs = [
       for (final request in transport.requests)
-        if (request.method == 'POST' &&
-            request.path == '/api/recipes/gate/run')
+        if (request.method == 'POST' && request.path == '/api/recipes/gate/run')
           request,
     ];
     expect(runs, hasLength(1));

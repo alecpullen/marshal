@@ -111,9 +111,7 @@ class RecipesModel extends SectionModel<Recipe> {
       throw const FormatException('A recipe needs a name.');
     }
     if (_creatingItem && items.any((held) => held.name == recipe.name)) {
-      throw FormatException(
-        'A recipe named "${recipe.name}" already exists.',
-      );
+      throw FormatException('A recipe named "${recipe.name}" already exists.');
     }
     return _requireBridge().saveRecipe(recipe);
   }
@@ -143,12 +141,7 @@ class RecipesModel extends SectionModel<Recipe> {
     Map<String, String> inputs = const {},
   }) => _requireBridge().runRecipe(
     recipe.name,
-    RecipeRun(
-      project: project,
-      repoID: repoID,
-      ref: ref,
-      inputs: inputs,
-    ),
+    RecipeRun(project: project, repoID: repoID, ref: ref, inputs: inputs),
   );
 
   BridgeClient _requireBridge() {

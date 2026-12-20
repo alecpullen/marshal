@@ -54,11 +54,8 @@ class RecipesTab extends StatelessWidget {
         value: (recipe.builtin ?? false) ? 'Built-in' : 'Yours',
         onTap: onTap,
       ),
-      detail: (context, recipe) => _RecipeForm(
-        model: model,
-        recipe: recipe,
-        onOpenAgent: onOpenAgent,
-      ),
+      detail: (context, recipe) =>
+          _RecipeForm(model: model, recipe: recipe, onOpenAgent: onOpenAgent),
     );
   }
 
@@ -71,11 +68,8 @@ class RecipesTab extends StatelessWidget {
     openSectionDetail<Recipe>(
       context,
       model: model,
-      detail: (context, recipe) => _RecipeForm(
-        model: model,
-        recipe: recipe,
-        onOpenAgent: onOpenAgent,
-      ),
+      detail: (context, recipe) =>
+          _RecipeForm(model: model, recipe: recipe, onOpenAgent: onOpenAgent),
       item: RecipesModel.blank(),
       title: 'New recipe',
     );
@@ -358,7 +352,9 @@ class _RecipeFormState extends State<_RecipeForm> {
   /// The words a declared input's field is labelled with: its label when it
   /// has one, else its name, marked when the recipe requires it.
   static String _inputLabel(RecipeInput input) {
-    final label = (input.label?.isNotEmpty ?? false) ? input.label! : input.name;
+    final label = (input.label?.isNotEmpty ?? false)
+        ? input.label!
+        : input.name;
     return (input.required ?? false) ? '$label (required)' : label;
   }
 
@@ -609,11 +605,7 @@ class _RecipeFormState extends State<_RecipeForm> {
           const SizedBox(height: Space.s20),
           _runSection(context, recipe),
           const SizedBox(height: Space.s20),
-          Field(
-            label: 'Copy it as',
-            controller: _copyAs,
-            hint: 'nightly-gate',
-          ),
+          Field(label: 'Copy it as', controller: _copyAs, hint: 'nightly-gate'),
           const SizedBox(height: Space.s12),
           Align(
             alignment: Alignment.centerLeft,
@@ -689,10 +681,7 @@ class _RecipeFormState extends State<_RecipeForm> {
               selected: draft.required,
               onTap: _builtin ? null : () => _toggleRequired(draft),
             ),
-            Btn(
-              'Remove',
-              onTap: _builtin ? null : () => _removeInput(draft),
-            ),
+            Btn('Remove', onTap: _builtin ? null : () => _removeInput(draft)),
           ],
         ),
       ],

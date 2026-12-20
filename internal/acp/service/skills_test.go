@@ -415,6 +415,43 @@ func TestAnActiveSkillBlocksTheNextLoadOfItsName(t *testing.T) {
 	}
 }
 
+// TestTheListingMarksAnActiveSkill pins the listing's Active field: the skill
+// loaded into the session carries Active: true, and every other skill carries
+// Active: false.
+func TestTheListingMarksAnActiveSkill(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	global, _ := skillStores(t, home, work)
+	tddPath := writeSkillEntry(t, global, "tdd.md", "tdd", "test-driven development")
+	writeSkillEntry(t, global, "review.md", "review", "code review")
+
+	idx := skills.NewIndex()
+	idx.Set("tdd", parseSkill(t, tddPath))
+	idx.Set("review", parseSkill(t, filepath.Join(global, "review.md")))
+	sess, state := newSkillSession(t, home, work, Deps{SkillIndex: func() *skills.Index { return idx }})
+	ctx := context.Background()
+
+	if _, err := sess.Skills(ctx); err != nil {
+		t.Fatalf("Skills: %v", err)
+	}
+	if _, err := sess.LoadSkill(ctx, "global", "tdd.md"); err != nil {
+		t.Fatalf("LoadSkill(global, tdd.md): %v", err)
+	}
+	if !state.HasActiveSkill("tdd") {
+		t.Fatal("the loaded skill is not active in the session")
+	}
+
+	entries, err := sess.Skills(ctx)
+	if err != nil {
+		t.Fatalf("Skills after the load: %v", err)
+	}
+	if active := entryFor(t, entries, "global", "tdd.md"); !active.Active {
+		t.Errorf("global tdd.md Active = false, want true")
+	}
+	if other := entryFor(t, entries, "global", "review.md"); other.Active {
+		t.Errorf("global review.md Active = true, want false")
+	}
+}
+
 // TestRemovalRefusesTheReadOnlySources pins the two read-only sources: a
 // built-in has no file to remove, and the shared store belongs to another
 // tool.

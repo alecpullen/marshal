@@ -19,6 +19,19 @@ type factoryWorkers struct {
 	// means the production call (host/synthesize_report on the control
 	// agent); a test states the answer instead of standing up a provider.
 	synthesize func(ctx context.Context, req factorySynthRequest) (factorySynthResponse, error)
+	// reportBackoff is the wait before the nth synthesis retry of the same
+	// finished turn (1-based). Nil uses factoryResolveReportBackoff; a test
+	// sets it so a retry is proved without waiting the real backoff out.
+	reportBackoff func(retry int) time.Duration
+}
+
+// resolveReportBackoff is the wait before the nth synthesis retry of one
+// finished turn.
+func (w *factoryWorkers) resolveReportBackoff(retry int) time.Duration {
+	if w != nil && w.reportBackoff != nil {
+		return w.reportBackoff(retry)
+	}
+	return factoryResolveReportBackoff(retry)
 }
 
 // factoryRolePhase maps a worker role to the lifecycle phase its turn's usage
@@ -550,12 +563,24 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 	// The turn's report is synthesized from what the turn actually wrote, and
 	// only an older control agent — or a bridge with none — falls back to the
 	// JSON block workers used to serialize themselves.
-	report, err := w.resolveReport(ctx, item, effect, worker, after, oldFinal)
+	resolved, err := w.resolveTurnReport(ctx, item, effect, worker, after, oldFinal)
 	if err != nil {
 		return result, err
 	}
+	report := resolved.Report
 	result.Report = &report
 	result.Worker = &worker
+	if effect.Delegated != nil {
+		// A continuation report answers this iteration: a synthesized report is
+		// bound by the synchronous turn, and the legacy JSON fallback is read
+		// for the identity it names (matching Continue).
+		if !resolved.Synthesized {
+			if got := factoryReportContinuationID(resolved.Turn.FinalMessage); got != effect.Delegated.ContinuationID {
+				return result, fmt.Errorf("%w: continuation report names %q, want %q", ErrFactoryInvalidResult, got, effect.Delegated.ContinuationID)
+			}
+		}
+		result.Continuation = effect.Delegated.ContinuationID
+	}
 	if report.Outcome == "needs_input" {
 		result.Confirmed = true
 		return result, nil
@@ -632,10 +657,10 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 // resolves (fast restart, R2 decision 6).
 func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
 	result := FactoryOutcome{EffectID: effect.ID}
-	if effect.Worker == nil {
+	worker, ok := factoryEffectWorkerFor(item, effect)
+	if !ok {
 		return result, fmt.Errorf("factory: effect has no worker")
 	}
-	worker := *effect.Worker
 	if effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe" {
 		return result, fmt.Errorf("factory: unsupported worker effect %s", effect.Kind)
 	}
@@ -647,9 +672,15 @@ func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect F
 		return result, fmt.Errorf("factory: the dispatched effect names no turn")
 	}
 	if effect.Delegated != nil {
-		// A turn that handed back delegated work is reconciled against its
-		// continuation, never collected from the transcript alone.
-		return result, fmt.Errorf("factory: the effect is waiting on delegated work")
+		// A delegated continuation is collected from its own turn when that
+		// turn ran on through the restart: the continuation's identity is the
+		// worker's own, and what the turn wrote answers this iteration.
+		if effect.Delegated.State != factoryDelegatedDispatched && effect.Delegated.State != factoryDelegatedUncertain {
+			return result, fmt.Errorf("factory: the effect is waiting on delegated work")
+		}
+		if effect.Delegated.WorkerID != worker.AgentID || effect.Delegated.SessionID != worker.SessionID {
+			return result, fmt.Errorf("factory: continuation identity mismatch")
+		}
 	}
 	rt, err := w.workerRuntime(item, worker)
 	if err != nil {
@@ -800,7 +831,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	// the rejection will read. Nothing is read on a first round, which has no
 	// earlier work to account for (design D2).
 	unintegrated := []FactoryRepairChild(nil)
-	if effect.Kind == "implement" && effect.Round > 1 && factoryEffectSubagentSnapshot(item, worker).Enabled {
+	if effect.Kind == "implement" && factoryEffectSubagentSnapshot(item, worker).Enabled {
 		checkout := ""
 		if a, ok := w.fleet.ws.Agent(worker.AgentID); ok {
 			checkout = a.Project
@@ -2242,6 +2273,9 @@ func (f *Fleet) endFactoryRuntime(rt *agentRuntime, a Agent, worker FactoryWorke
 	}
 	f.closeTerminals(worker.AgentID)
 	rt.stopTimeout()
+	if f.egress != nil {
+		f.egress.remove(worker.AgentID)
+	}
 	f.mu.Lock()
 	dropped := false
 	if f.runtimes[worker.AgentID] == rt {
@@ -2253,10 +2287,13 @@ func (f *Fleet) endFactoryRuntime(rt *agentRuntime, a Agent, worker FactoryWorke
 	if dropped {
 		// The process was stopped and confirmed gone above, so the owner holds
 		// nothing: the drain account is told now rather than waiting for a gate
-		// pass to prove it.
+		// pass to prove it. The slot goes with the runtime this teardown
+		// dropped: a runtime another path already removed has had its slot
+		// returned, and releasing a second time would hand the pool a slot that
+		// belongs to a worker still running.
 		f.drainOwnerProcessGone(worker.AgentID)
+		f.slots.release()
 	}
-	f.slots.release()
 	return nil
 }
 

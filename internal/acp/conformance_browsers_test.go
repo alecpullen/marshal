@@ -84,6 +84,8 @@ func TestBrowserConformance(t *testing.T) {
 		{name: "the install refusals", run: theInstallRefusals},
 		{name: "autoload writes the user config", run: autoloadWritesTheUserConfig},
 		{name: "the skill gate is in the status", run: theSkillGateIsInTheStatus},
+		{name: "a skill token activates and strips", run: aSkillTokenActivatesAndStrips},
+		{name: "a steering skill token activates and strips", run: aSteeringSkillTokenActivatesAndStrips},
 	}
 	for _, arm := range seamArms() {
 		for _, tc := range cases {

@@ -49,6 +49,7 @@ import (
 	"marshal/internal/permissions"
 	"marshal/internal/pipeline"
 	"marshal/internal/postmortem"
+	"marshal/internal/skills"
 	"marshal/internal/tools/native"
 	"marshal/internal/tools/registry"
 	"marshal/internal/trust"
@@ -7632,6 +7633,160 @@ func TestReplaceTriggerTokenHandlesConsecutiveAt(t *testing.T) {
 	got2 := replaceTriggerToken("hello @world", "X")
 	if got2 != "hello X" {
 		t.Fatalf("expected 'hello X', got %q", got2)
+	}
+}
+
+func TestReplaceTriggerTokenRewritesSkillToken(t *testing.T) {
+	if got := replaceTriggerToken(":td", ":tdd "); got != ":tdd " {
+		t.Errorf("replaceTriggerToken(:td) = %q, want :tdd ", got)
+	}
+	if got := replaceTriggerToken("fix :td", ":tdd "); got != "fix :tdd " {
+		t.Errorf("replaceTriggerToken(fix :td) = %q, want fix :tdd ", got)
+	}
+	// The existing / and @ cases are unchanged.
+	if got := replaceTriggerToken("/pl", "/plan "); got != "/plan " {
+		t.Errorf("replaceTriggerToken(/pl) = %q, want /plan ", got)
+	}
+	if got := replaceTriggerToken("hello @world", "X"); got != "hello X" {
+		t.Errorf("replaceTriggerToken(hello @world) = %q, want hello X", got)
+	}
+}
+
+func TestSkillTrigger(t *testing.T) {
+	m := newTestModel(t)
+	cases := []struct {
+		value string
+		want  bool
+		query string
+	}{
+		{value: ":", want: true, query: ""},
+		{value: "fix :td", want: true, query: "td"},
+		{value: "http://", want: false},
+		{value: "12:30", want: false},
+		{value: "note: foo", want: false},
+		{value: ":tdd more", want: false},
+		{value: ":tdd", want: true, query: "tdd"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			got, query := m.skillTrigger(tc.value)
+			if got != tc.want || query != tc.query {
+				t.Fatalf("skillTrigger(%q) = (%v, %q), want (%v, %q)", tc.value, got, query, tc.want, tc.query)
+			}
+		})
+	}
+}
+
+// TestSkillPopupOpensFromTheSessionListing pins the async half: typing ':'
+// fetches the session's skills listing and builds the menu's rows from it.
+func TestSkillPopupOpensFromTheSessionListing(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	store := filepath.Join(config.UserDir(home), "skills")
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatalf("mkdir skill store: %v", err)
+	}
+	body := "+++\nname = \"tdd\"\ndescription = \"test-driven development\"\n+++\n\n# tdd\n"
+	path := filepath.Join(store, "tdd.md")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write skill: %v", err)
+	}
+	skill, err := skills.Parse(body)
+	if err != nil {
+		t.Fatalf("parse skill: %v", err)
+	}
+	idx := skills.NewIndex()
+	idx.Set("tdd", skill)
+	state := session.New(config.Default(), work, time.Unix(100, 0), session.Persistence{SessionID: unnamedSessionID})
+	m := testModelWith(t, service.Deps{
+		State:      state,
+		HomeDir:    home,
+		SkillIndex: func() *skills.Index { return idx },
+	}, WithHomeDir(home))
+
+	m.input.SetValue(":")
+	m.updateCompletionPopups()
+	m = settleCalls(t, m)
+
+	p := m.activeCompletionPopup()
+	if p == nil || p != m.skillPopup {
+		t.Fatal("the : popup did not open from the session's skills listing")
+	}
+	found := false
+	for _, item := range p.matches() {
+		if item.Text == "tdd" {
+			found = true
+			if item.Kind != completionSkill {
+				t.Errorf("tdd kind = %v, want completionSkill", item.Kind)
+			}
+			if item.Disabled {
+				t.Errorf("tdd row is disabled: %q", item.Mark)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("matches = %+v, want the tdd skill row", p.matches())
+	}
+}
+
+// TestSkillRefusalKeepsDraft pins that a prompt refused because a :<skill>
+// token names no skill this session has is the user's draft, not a failed run:
+// the composer gets the line back, token included, and the note carries the
+// refusal's own message. Nothing is armed.
+func TestSkillRefusalKeepsDraft(t *testing.T) {
+	m := newViewTestModel(t, 80, 24)
+	m = withPromptRunner(t, m, &imageTestRunner{})
+	m.input.SetValue("use :tddd here")
+	m = sendKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if got := m.input.Value(); got != "use :tddd here" {
+		t.Fatalf("composer = %q, want the refused line back with its :tddd token", got)
+	}
+	if m.busy {
+		t.Fatal("busy = true after a refusal, want the model idle")
+	}
+	if m.visionDraft != nil && m.visionDraft.armed {
+		t.Fatal("a skill refusal armed the draft, want nothing armed")
+	}
+	note := lastMessageContent(stateOf(m).Messages())
+	if !strings.Contains(note, "no skill index") {
+		t.Fatalf("note = %q, want the refusal's own message", note)
+	}
+}
+
+// TestAnotherPromptErrorDoesNotRestoreSkillDraft pins that the skill branch
+// adds nothing to the ordinary failure path: the composer stays cleared.
+func TestAnotherPromptErrorDoesNotRestoreSkillDraft(t *testing.T) {
+	m := newViewTestModel(t, 80, 24)
+	m.busy = true
+	m.visionDraft = &visionDraft{line: "use :tdd here", text: "use :tdd here"}
+	m.input.SetValue("")
+	m2, _ := m.handleAgentFinished(agentFinishedMsg{err: errors.New("boom")})
+
+	if got := m2.input.Value(); got != "" {
+		t.Fatalf("composer = %q, want nothing restored for another error", got)
+	}
+	if m2.busy {
+		t.Fatal("busy = true after a finished run")
+	}
+}
+
+// TestSkillRefusalWithoutDraftNotesTheMessage pins the no-stash arm: a refusal
+// with no stashed draft notes the message and does not panic.
+func TestSkillRefusalWithoutDraftNotesTheMessage(t *testing.T) {
+	m := newViewTestModel(t, 80, 24)
+	m.busy = true
+	m.visionDraft = nil
+	m2, _ := m.handleAgentFinished(agentFinishedMsg{err: &acpwire.Error{
+		Code:    acpwire.CodeSkillUnavailable,
+		Message: "unknown skill :tddd — this session has no such skill",
+	}})
+
+	note := lastMessageContent(stateOf(m2).Messages())
+	if !strings.Contains(note, "unknown skill :tddd") {
+		t.Fatalf("note = %q, want the refusal's own message", note)
+	}
+	if got := m2.input.Value(); got != "" {
+		t.Fatalf("composer = %q, want it untouched", got)
 	}
 }
 

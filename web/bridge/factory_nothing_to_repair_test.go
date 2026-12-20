@@ -108,3 +108,71 @@ func TestFactoryRoundWithACauseIsSent(t *testing.T) {
 		}
 	})
 }
+
+// publishedUnreviewedParkItem is the b578bb15 shape: round 2 merged its target
+// and published its head, a forge 503 raised a decision before the round's
+// checks were read, and parkWaiting parked the implementer with an empty
+// ResumeTo — the post-publish step waits on checks, so it derived nothing. The
+// person's retry has cleared the decision.
+func publishedUnreviewedParkItem() FactoryItem {
+	i := loopItem()
+	i.State = "queued"
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", TreeSHA: "tree-1", ImplementEffectID: "implement-1",
+			Review:     &FactoryReport{Outcome: "complete", HeadSHA: "head-1", BaseSHA: "base", InputsAccessible: true, Findings: []ReviewFinding{{Title: "gap", Severity: "blocking", Path: "a.go"}}},
+			FinishedAt: time.Now().Add(-4 * time.Hour)},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "target", HeadSHA: "head-2", TreeSHA: "tree-2", ImplementEffectID: "implement-2", Causes: []string{"review", "conflict"}},
+	}
+	i.Effects = []FactoryEffect{
+		{ID: "implement-2", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 2, ApprovalRevision: 1,
+			Outcome: &FactoryOutcome{EffectID: "implement-2", Confirmed: true, HeadSHA: "head-2", TreeSHA: "tree-2", BaseSHA: "target", Report: &FactoryReport{OperationID: "implement-2", Outcome: "complete"}}},
+		{ID: "publish-2", Kind: "publish", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1,
+			Outcome: &FactoryOutcome{EffectID: "publish-2", Confirmed: true, HeadSHA: "head-2", TreeSHA: "tree-2"}},
+		{ID: "park-2", Kind: "park", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, ResumeTo: "",
+			Outcome: &FactoryOutcome{EffectID: "park-2", Confirmed: true}},
+	}
+	i.History = []FactoryEvent{
+		{At: time.Now().Add(-2 * time.Hour), Kind: "recovery", Message: "forge API returned 503"},
+		{At: time.Now().Add(-2 * time.Hour), Kind: "parked_waiting", EffectID: "park-2", Message: ""},
+	}
+	return i
+}
+
+// TestFactoryEmptyResumeParkAfterPublishWaitsForChecks: a parked_waiting park
+// with an empty ResumeTo after an unreviewed published round joins the ordinary
+// post-publish rule. With no checks read it waits in checking; it never opens a
+// round with nothing to repair.
+func TestFactoryEmptyResumeParkAfterPublishWaitsForChecks(t *testing.T) {
+	i := publishedUnreviewedParkItem()
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none: the round's checks are owed, not a repair", got.Decision)
+	}
+	if e != nil {
+		t.Fatalf("derived %+v, want nothing until the round's checks are read", e)
+	}
+	if got.State != "checking" {
+		t.Fatalf("state = %q, want checking", got.State)
+	}
+}
+
+// TestFactoryEmptyResumeParkAfterPublishSpawnsReviewer: once the round's checks
+// are read on its head, the same park sends the reviewer, as any post-publish
+// park does.
+func TestFactoryEmptyResumeParkAfterPublishSpawnsReviewer(t *testing.T) {
+	i := publishedUnreviewedParkItem()
+	ci := &FactoryCI{HeadSHA: "head-2", Complete: true}
+	got, e, err := AdvanceFactory(i, FactoryObservation{CI: ci}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none", got.Decision)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("derived %+v, want the reviewer spawned", e)
+	}
+}

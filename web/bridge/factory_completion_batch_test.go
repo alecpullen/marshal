@@ -327,6 +327,97 @@ func TestCompletionBatchOrder(t *testing.T) {
 	}
 }
 
+// TestCompletionBatchNextPassIsNotPacedByThePollDelay covers the wait between
+// the passes a reviewed merge batch needs: each pass sends at most one merge, so
+// the pass that follows one which moved the batch is due at once rather than
+// after the poll delay — a batch of two takes two passes, not two poll
+// intervals.
+func TestCompletionBatchNextPassIsNotPacedByThePollDelay(t *testing.T) {
+	// run drives the loop over the batch until it completes, answering every
+	// wait at once, and returns the waits the loop asked for while the batch
+	// still had work.
+	run := func(t *testing.T, paused bool) []time.Duration {
+		t.Helper()
+		now := time.Date(2026, 5, 16, 12, 0, 0, 0, time.UTC)
+		s, item := batchJournal(t, now, 12, 13)
+		forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12), 13: reviewedPR(13)}}
+		c := batchController(s, forge, forge, func() time.Time { return now })
+		authorizeBatch(t, c, item, "merge-pace", "merge_and_complete", "squash", "", 12, 13)
+		if paused {
+			c.obsMu.Lock()
+			c.obs.pauseUntil = now.Add(30 * time.Second)
+			c.obsMu.Unlock()
+		}
+
+		waits := make(chan time.Duration, 64)
+		// Every wait asked for while the batch still has work is recorded and
+		// then answered at once, so no test sleeps a real poll delay. Once the
+		// batch has finished, the wait parks until the test cancels it.
+		c.after = func(d time.Duration) <-chan time.Time {
+			ch := make(chan time.Time, 1)
+			if current, err := s.Get(item.ID); err == nil && factoryCompletionStatus(current) == "complete" {
+				return ch
+			}
+			select {
+			case waits <- d:
+			default:
+			}
+			ch <- time.Now()
+			return ch
+		}
+		c.admitAfterRecovery()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- c.Run(ctx) }()
+
+		deadline := time.Now().Add(5 * time.Second)
+		for factoryCompletionStatus(currentItem(t, s, item.ID)) != "complete" {
+			if time.Now().After(deadline) {
+				t.Fatalf("the merge batch never completed under the loop: %+v", currentItem(t, s, item.ID))
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not return on cancel")
+		}
+		close(waits)
+		var got []time.Duration
+		for d := range waits {
+			got = append(got, d)
+		}
+		return got
+	}
+
+	t.Run("follows the batch at once", func(t *testing.T) {
+		follows := false
+		for _, d := range run(t, false) {
+			if d == 0 {
+				follows = true
+			}
+		}
+		if !follows {
+			t.Fatal("the pass after a moved batch was never asked to follow it at once")
+		}
+	})
+
+	t.Run("rate limit pause still holds it back", func(t *testing.T) {
+		waits := run(t, true)
+		if len(waits) == 0 {
+			t.Fatal("the loop never waited while the batch had work")
+		}
+		for _, d := range waits {
+			if d < 30*time.Second {
+				t.Fatalf("a rate limit pause was bypassed by a wait of %s", d)
+			}
+		}
+	})
+}
+
 // TestCompletionBatchStopsOnFailure covers a refused merge and a forge with no
 // merge capability: both fail the entry, stop the batch, leave every later
 // entry unattempted and never resend anything.

@@ -62,6 +62,59 @@ void main() {
     }
   }
 
+  testWidgets('a narrow strip keeps every stage word on one line', (
+    tester,
+  ) async {
+    const labels = ['Plan', 'Implement', 'Checks', 'Review', 'Ready'];
+    final heights = <double, Map<String, double>>{};
+    for (final width in [390.0, 240.0]) {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: width,
+          child: const StageStrip(
+            labels: labels,
+            current: 2,
+            status: Status.running,
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      final at = <String, double>{
+        for (final label in labels)
+          label: tester.getSize(find.text(label)).height,
+      };
+      // Every word is one line of its own style: the four non-current words
+      // are `small`, so a word that wrapped mid-word would be twice as tall
+      // as "Plan" and fails here.
+      for (final label in labels.where((label) => label != 'Checks')) {
+        expect(
+          at[label],
+          moreOrLessEquals(at['Plan']!),
+          reason: '$label at $width wide is one line',
+        );
+      }
+      // The current stage is `bodyStrong`: one line of that, never two.
+      expect(
+        at['Checks']!,
+        lessThan(at['Plan']! * 2),
+        reason: 'Checks at $width wide is one line',
+      );
+      heights[width] = at;
+      // A word the segment had to cut is whole in its tooltip (§3, §9).
+      expect(hasTip(tester, find.text('Implement'), 'Implement'), isTrue);
+    }
+    // The strip is the same height at 240 as at 390: a word broke, or a line
+    // was added, only if one of them grew.
+    for (final label in labels) {
+      expect(
+        heights[240.0]![label],
+        moreOrLessEquals(heights[390.0]![label]!),
+        reason: '$label stays one line at 240',
+      );
+    }
+  });
+
   testWidgets('StageStrip truncates a long stage name on one line', (
     tester,
   ) async {

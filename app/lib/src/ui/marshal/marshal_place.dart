@@ -6,11 +6,11 @@ import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart';
 import '../../model/marshal_access_model.dart'
     show marshalAccessFields, marshalAuthorityField;
+import '../../model/marshal_activity.dart' show MarshalAuditSource;
 import '../../model/marshal_model.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/marshal_supervisor.dart';
 import '../../model/marshal_work.dart' show MarshalWorkItem;
-import '../../model/overview_model.dart' show FleetAudit;
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
 import '../../model/thread_view_state.dart';
@@ -53,7 +53,7 @@ class MarshalPlace extends StatefulWidget {
     this.current,
     this.factory,
     this.pulls,
-    this.audit,
+    this.audit = const [],
     this.identityOf,
     this.onDiscuss,
   });
@@ -126,8 +126,9 @@ class MarshalPlace extends StatefulWidget {
   /// The pull requests, for their observations in the Activity view.
   final PullsModel? pulls;
 
-  /// The audit feed the last read answered, for the Activity view.
-  final FleetAudit Function()? audit;
+  /// Each host's accessible who-did-what audit records, as the last read
+  /// answered them, for the Activity view.
+  final List<MarshalAuditSource> audit;
 
   /// Reads which daemon one host alias reaches.
   final MarshalIdentityOf? identityOf;

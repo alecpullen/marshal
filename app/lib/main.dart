@@ -76,7 +76,8 @@ import 'src/model/usage_model.dart';
 import 'src/model/watches_model.dart';
 import 'src/model/work_item_model.dart' show retryModelChoices;
 import 'src/model/nav_model.dart' show projectName;
-import 'src/model/overview_model.dart' show readFleetAudit, readFleetUsage;
+import 'src/model/overview_model.dart'
+    show readFleetAudit, readFleetAuditRecords, readFleetUsage;
 import 'src/ui/automations/automations_place.dart';
 import 'src/ui/automations/bots_tab.dart';
 import 'src/ui/automations/placeholder.dart';
@@ -365,6 +366,11 @@ Future<void> main() async {
                   // once; a host that could not answer leaves the total labelled
                   // partial rather than silently smaller.
                   readAudit: (selected) => readFleetAudit(hosts, selected),
+                  // The supervisor's Activity view draws the who-did-what audit
+                  // log beside its own rows: the same selected hosts, one bounded
+                  // page each, through the same proven daemon.
+                  readAuditRecords: (selected) =>
+                      readFleetAuditRecords(hosts, selected),
                   readUsage: (selected, {String by = 'project'}) =>
                       readFleetUsage(hosts, selected, by: by),
                   // The place the page's own address names: an old hash route from the

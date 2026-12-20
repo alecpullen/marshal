@@ -1,15 +1,21 @@
+import 'dart:async';
+
 import '../../model/age.dart';
 import '../../model/factory_store.dart';
+import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart';
+import '../../model/marshal_activity.dart';
 import '../../model/marshal_model.dart';
+import '../../model/marshal_reference.dart' show MarshalReferenceKind;
 import '../../model/marshal_supervisor.dart';
-import '../../model/marshal_work.dart' show MarshalWorkItem;
-import '../../model/overview_model.dart' show FleetAudit;
+import '../../model/marshal_work.dart';
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
 import '../kit/kit.dart';
 import '../thread/transcript.dart' show HandoffBand;
+import 'activity_panel.dart';
 import 'supervisor_overview.dart';
+import 'work_panel.dart';
 
 /// The three views of Marshal's operational panel (supervisor D2): the
 /// coordinator's own overview, the work this conversation owns, and its
@@ -49,7 +55,7 @@ class SupervisorPanel extends StatefulWidget {
     this.current,
     this.factory,
     this.pulls,
-    this.audit,
+    this.audit = const [],
     this.identityOf,
     this.onDiscuss,
   });
@@ -104,8 +110,11 @@ class SupervisorPanel extends StatefulWidget {
   /// The pull requests, for their observations in the Activity view.
   final PullsModel? pulls;
 
-  /// The audit feed the last read answered, for the Activity view.
-  final FleetAudit Function()? audit;
+  /// Each host's accessible who-did-what audit records, as the last read
+  /// answered them, for the Activity view: each with the daemon proven for
+  /// its alias and why it could not be read. Empty leaves the Activity view
+  /// with the assignment, item and pull rows alone.
+  final List<MarshalAuditSource> audit;
 
   /// Reads which daemon one host alias reaches, for the work item's owner.
   final MarshalIdentityOf? identityOf;
@@ -170,14 +179,234 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
     ScrollController(),
   ];
 
+  /// The one Work projection for the supervisor's snapshot, built when the
+  /// snapshot moves: the entry that was projected, and the generation that
+  /// owns the answer so a late build never replaces a newer one.
+  MarshalWork? _projectedWork;
+  MarshalActivityHistory? _projectedActivity;
+  String? _projectionFailure;
+  SupervisorSnapshot? _projectedFor;
+  int _projectionSeq = 0;
+
   DateTime get _now => widget.now ?? DateTime.now();
 
   @override
+  void initState() {
+    super.initState();
+    widget.supervisor?.addListener(_supervisorChanged);
+    _project();
+  }
+
+  @override
+  void didUpdateWidget(SupervisorPanel old) {
+    super.didUpdateWidget(old);
+    if (old.supervisor != widget.supervisor) {
+      old.supervisor?.removeListener(_supervisorChanged);
+      widget.supervisor?.addListener(_supervisorChanged);
+    }
+    if (old.supervisor != widget.supervisor ||
+        old.factory != widget.factory ||
+        old.pulls != widget.pulls ||
+        old.identityOf != widget.identityOf) {
+      _projectedFor = null;
+      _projectionSeq++;
+      _projectedWork = null;
+      _projectedActivity = null;
+      _project();
+      return;
+    }
+    // The audit records arrived after the snapshot they belong to: the Work
+    // projection still holds, so only the Activity history is derived again.
+    if (old.audit != widget.audit) _refreshActivity();
+  }
+
+  @override
   void dispose() {
+    widget.supervisor?.removeListener(_supervisorChanged);
     for (final controller in _scroll) {
       controller.dispose();
     }
     super.dispose();
+  }
+
+  /// A store or the supervisor moved: the projection is built again from the
+  /// new snapshot, and a snapshot that has not moved is never built twice.
+  void _supervisorChanged() {
+    if (!mounted) return;
+    _project();
+  }
+
+  /// Builds the Work projection and the Activity history for the supervisor's
+  /// one coherent snapshot (supervisor design D2): the items, details and
+  /// observations the stores this build already wires hold.
+  void _project() {
+    final supervisor = widget.supervisor;
+    if (supervisor == null) return;
+    final snapshot = supervisor.snapshot;
+    if (identical(snapshot, _projectedFor)) return;
+    _projectedFor = snapshot;
+    final seq = ++_projectionSeq;
+    _projectedWork = null;
+    _projectedActivity = null;
+    _projectionFailure = null;
+    if (snapshot == null) return;
+    final factory = widget.factory;
+    final details = [
+      if (factory != null)
+        for (final host in factory.hosts)
+          for (final item in factory.items(host: host))
+            if (factory.isFull(host, item.id)) ?factory.byId(host, item.id),
+    ];
+    unawaited(
+      buildMarshalWork(
+        snapshot: snapshot,
+        summaries: factory?.items() ?? const [],
+        details: details,
+        sessionId: widget.model.task?.sessionId ?? '',
+        linked: _linkedSubmissions(snapshot),
+        progress: {
+          if (factory != null)
+            for (final host in factory.hosts)
+              if (_instanceOf(snapshot, host) case final instance
+                  when instance.isNotEmpty)
+                for (final item in factory.items(host: host))
+                  if (factory.progressOf(host, item.id) case final read?
+                      when read.known)
+                    (instance, item.id): read,
+        },
+        identityOf: widget.identityOf,
+      ).then(
+        (work) {
+          if (!mounted || seq != _projectionSeq) return;
+          final history = _activityOf(work, snapshot);
+          setState(() {
+            _projectedWork = work;
+            _projectedActivity = history;
+          });
+        },
+        onError: (Object error) {
+          if (!mounted || seq != _projectionSeq) return;
+          setState(() => _projectionFailure = describeFailure(error));
+        },
+      ),
+    );
+  }
+
+  /// The submissions this conversation attached explicitly: a typed identity,
+  /// resolved to the proven daemon from the snapshot's scope entries.
+  Iterable<MarshalSubmissionLink> _linkedSubmissions(
+    SupervisorSnapshot snapshot,
+  ) sync* {
+    for (final reference in widget.model.references) {
+      if (reference.kind != MarshalReferenceKind.submission) continue;
+      final projectId = reference.projectId.trim();
+      final id = reference.resourceId.trim();
+      if (projectId.isEmpty || id.isEmpty) continue;
+      final host = reference.host.trim();
+      for (final entry in snapshot.scope.entries) {
+        if (entry.projectId != projectId) continue;
+        if (host.isNotEmpty && entry.host != host) continue;
+        yield MarshalSubmissionLink(
+          instance: entry.instance,
+          projectId: projectId,
+          id: id,
+        );
+        break;
+      }
+    }
+  }
+
+  /// The proven daemon a host alias reaches, from the snapshot's own scope.
+  static String _instanceOf(SupervisorSnapshot snapshot, String alias) {
+    if (alias == snapshot.scope.servingHost) {
+      return snapshot.scope.servingInstance;
+    }
+    for (final entry in snapshot.scope.entries) {
+      if (entry.host == alias) return entry.instance;
+    }
+    for (final host in snapshot.hosts) {
+      if (host.host == alias) return host.instance;
+    }
+    return '';
+  }
+
+  /// The Activity history for one Work projection and snapshot: the
+  /// assignment changes, item events, pull observations and accessible audit
+  /// records the stores this build already holds. The loaded item details are
+  /// the ones the factory store already holds whole, exactly as the Work
+  /// projection read them.
+  MarshalActivityHistory _activityOf(
+    MarshalWork work,
+    SupervisorSnapshot snapshot,
+  ) {
+    final factory = widget.factory;
+    final details = [
+      if (factory != null)
+        for (final host in factory.hosts)
+          for (final item in factory.items(host: host))
+            if (factory.isFull(host, item.id)) ?factory.byId(host, item.id),
+    ];
+    return buildMarshalActivity(
+      work: work,
+      details: details,
+      audit: widget.audit,
+      pulls: _pullObservations(snapshot),
+      now: widget.now == null ? null : () => widget.now!,
+    );
+  }
+
+  /// The scope's audit records arrived after the snapshot that anchors them:
+  /// the Work projection still holds, so only the Activity history is derived
+  /// again from it.
+  void _refreshActivity() {
+    final work = _projectedWork;
+    final snapshot = widget.supervisor?.snapshot;
+    if (!mounted || work == null || snapshot == null) return;
+    setState(() => _projectedActivity = _activityOf(work, snapshot));
+  }
+
+  /// Each pull request observation in scope: a pull request names its
+  /// project by root only, so it is placed on a scope entry that recorded
+  /// that root and never widened to every host.
+  List<MarshalPullObservation> _pullObservations(SupervisorSnapshot snapshot) {
+    final pulls = widget.pulls;
+    if (pulls == null) return const [];
+    final observations = <MarshalPullObservation>[];
+    for (final view in pulls.views) {
+      final root = view.projectRoot.trim();
+      for (final entry in snapshot.scope.entries) {
+        if (entry.projectRoot != root) continue;
+        observations.add(
+          MarshalPullObservation(
+            record: view.record,
+            instance: entry.instance,
+            host: entry.host,
+            place: const Place(PlaceKind.pulls),
+          ),
+        );
+        break;
+      }
+    }
+    return observations;
+  }
+
+  /// The loading or failed state while the Work and Activity projections are
+  /// derived, with the one recovery control a failure offers.
+  Widget _projecting(BuildContext context) {
+    final why = _projectionFailure;
+    if (why != null) {
+      return Padding(
+        padding: const EdgeInsets.all(Space.s12),
+        child: StateMessage.error(
+          message: 'The work could not be built: $why',
+          retry: StateAction('Read again', onTap: widget.onRetry ?? () {}),
+        ),
+      );
+    }
+    return const Padding(
+      padding: EdgeInsets.all(Space.s12),
+      child: StateMessage.loading(lines: 4),
+    );
   }
 
   void _push(_Drill drill) => setState(() => _drills[_tab].add(drill));
@@ -248,6 +477,31 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
         failure: supervisor.failure,
         current: widget.current,
         inbox: widget.inbox,
+        onOpen: widget.onOpen,
+        onRetry: widget.onRetry,
+      );
+    }
+    if (tab == 1 && widget.supervisor != null) {
+      final work = _projectedWork;
+      if (work == null) return _projecting(context);
+      return WorkPanel(
+        work: work,
+        host: widget.host,
+        now: _now,
+        factory: widget.factory,
+        onOpen: widget.onOpen,
+        onDiscuss: widget.onDiscuss,
+        onRetryAssignment: (id) => unawaited(widget.model.retryAssignment(id)),
+        onRetry: widget.onRetry,
+      );
+    }
+    if (tab == 2 && widget.supervisor != null) {
+      final history = _projectedActivity;
+      if (history == null) return _projecting(context);
+      return ActivityPanel(
+        history: history,
+        host: widget.host,
+        now: _now,
         onOpen: widget.onOpen,
         onRetry: widget.onRetry,
       );

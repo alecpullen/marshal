@@ -19,6 +19,7 @@ import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/marshal_access_model.dart';
+import '../../model/marshal_activity.dart' show MarshalAuditSource;
 import '../../model/marshal_model.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/marshal_supervisor.dart';
@@ -1006,6 +1007,7 @@ class Studio extends StatefulWidget {
     this.queueFor,
     this.read,
     this.readAudit,
+    this.readAuditRecords,
     this.readUsage,
     this.threadStore,
     this.subagentStore,
@@ -1102,6 +1104,15 @@ class Studio extends StatefulWidget {
   /// host that cannot answer is recorded rather than dropped, so the feed says
   /// what it is missing. Null leaves the feed empty rather than promising one.
   final Future<FleetAudit> Function(Set<String> hosts)? readAudit;
+
+  /// Reads the who-did-what audit log of every host in [hosts], one bounded
+  /// page per host, each record with the daemon the fleet proved for it: the
+  /// supervisor's Activity view draws it beside its own rows (supervisor
+  /// design D2). A host that cannot answer is kept as a source that could
+  /// not be read, so the view marks its history incomplete. Null leaves the
+  /// Activity view with the assignment, item and pull rows alone.
+  final Future<List<MarshalAuditSource>> Function(Set<String> hosts)?
+  readAuditRecords;
 
   /// Reads the usage report the Overview's spend rail draws over [hosts],
   /// grouped by [by]: the day series for its spark and the role series for its
@@ -1470,6 +1481,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// read time: the Overview's activity feed. Empty when no read has
   /// succeeded.
   FleetAudit _audit = const FleetAudit();
+
+  /// Each host's accessible who-did-what audit records the last read
+  /// answered: the supervisor's Activity view. Empty when no read has
+  /// succeeded.
+  List<MarshalAuditSource> _auditRecords = const [];
 
   /// The spend figures' day series and role split, over the hosts the last
   /// read asked; null when no read has succeeded.
@@ -2051,6 +2067,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       setState(() {
         _reportHosts = selected;
         _audit = const FleetAudit();
+        _auditRecords = const [];
         _spendByProject = null;
         _spendByDay = null;
         _spendByRole = null;
@@ -2065,6 +2082,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           () => readAudit(selected),
           const FleetAudit(),
           (audit) => _audit = audit,
+        ),
+      );
+    }
+    final readAuditRecords = widget.readAuditRecords;
+    if (readAuditRecords != null) {
+      unawaited(
+        _readReport<List<MarshalAuditSource>>(
+          generation,
+          () => readAuditRecords(selected),
+          const [],
+          (records) => _auditRecords = records,
         ),
       );
     }
@@ -3382,7 +3410,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       inbox: widget.inbox,
       factory: widget.factory,
       pulls: widget.pulls,
-      audit: () => _audit,
+      audit: _auditRecords,
       identityOf: _marshalIdentityOf,
       onDiscuss: (item) {
         final itemHost = item.host.trim().isEmpty ? host : item.host.trim();
@@ -5715,7 +5743,7 @@ class _MarshalRegion extends StatefulWidget {
     this.inbox,
     this.factory,
     this.pulls,
-    this.audit,
+    this.audit = const [],
     this.identityOf,
     this.onDiscuss,
   });
@@ -5760,8 +5788,9 @@ class _MarshalRegion extends StatefulWidget {
   /// The pull requests, for their observations in the Activity view.
   final PullsModel? pulls;
 
-  /// The audit feed the last read answered.
-  final FleetAudit Function()? audit;
+  /// Each host's accessible who-did-what audit records the last read
+  /// answered, for the Activity view.
+  final List<MarshalAuditSource> audit;
 
   /// Reads which daemon one host alias reaches.
   final MarshalIdentityOf? identityOf;

@@ -1,4 +1,3 @@
-import '../../client/host.dart' show HostReach;
 import '../../model/age.dart';
 import '../../model/inbox_model.dart';
 import '../../model/marshal_model.dart';
@@ -286,7 +285,7 @@ class SupervisorOverview extends StatelessWidget {
             RowItem(
               name: host.host,
               description: [
-                _reachWords(host.reach),
+                _reachWords(host.reach.name),
                 if (host.lastContact != null)
                   'last heard ${relativeAge(host.lastContact!, now)} ago',
                 host.lanes == null
@@ -473,12 +472,14 @@ class SupervisorOverview extends StatelessWidget {
     MarshalAssignmentState.stopped => 'stopped',
   };
 
-  static String _reachWords(HostReach reach) => switch (reach) {
-    HostReach.live => 'Live',
-    HostReach.stale => 'Stale',
-    HostReach.unreachable => 'Unreachable',
-    HostReach.unauthorized => 'Signed out',
-    HostReach.connecting => 'Connecting',
+  /// What the app can reach of one host, worded from the reach's own name:
+  /// the screen reads the model's value and never the client type behind it.
+  static String _reachWords(String reach) => switch (reach) {
+    'live' => 'Live',
+    'stale' => 'Stale',
+    'unreachable' => 'Unreachable',
+    'unauthorized' => 'Signed out',
+    _ => 'Connecting',
   };
 
   /// How old the answer is, in words: "just now" rather than "now ago".

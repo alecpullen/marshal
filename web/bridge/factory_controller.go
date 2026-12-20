@@ -4321,6 +4321,11 @@ type FactoryController struct {
 	// under it, so a health read cannot hold a lock the tick waits on.
 	healthMu sync.Mutex
 	health   factorySchedulerHealth
+	// pause is the host's pause as the last tick read it. It is a read-through
+	// mirror of the durable setting, not a second source of truth: the gate
+	// must not read the settings file while it holds mu, and Health reads
+	// memory only. Nil means not paused.
+	pause atomic.Pointer[contract.FactoryPause]
 	// tickObs holds the observations the running tick has already made, by item
 	// id, so one tick reads each item once. It is nil outside a tick.
 	tickObs map[string]factoryObservedResult
@@ -4446,6 +4451,10 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 		}
 	}
 	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	// Health, the queue and the admission gate all read this mirror. A pause
+	// survives a restart, so the replacement must report it before its first
+	// tick — and before an HTTP or MCP pause measures an idempotent repeat.
+	c.refreshPause()
 	if store != nil {
 		store.hostKnown = func(name string) bool {
 			if name == factoryHostLocal {
@@ -5342,7 +5351,7 @@ func (c *FactoryController) factoryLanesNow() int {
 // call, exactly as the scheduler derives it, so the answer can never drift from
 // the work the controller would dispatch next.
 func (c *FactoryController) Queue() FactoryQueueStatus {
-	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Items: []FactoryQueueEntry{}, Next: []FactoryQueueNext{}}
+	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Paused: c.factoryPause() != nil, Items: []FactoryQueueEntry{}, Next: []FactoryQueueNext{}}
 	if c == nil || c.store == nil {
 		return status
 	}
@@ -5572,6 +5581,10 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if !c.isReady() {
 		return nil
 	}
+	// Read the host's pause once for this pass, before anything is prepared.
+	// The mirror is what the admission gate and a health read consult; the
+	// store is read here and nowhere on the dispatch path.
+	c.refreshPause()
 	// Each host's capacity report is read on the home's scheduling cadence
 	// before anything is placed on a host (multi-host factory design H5,
 	// decision 1). Only a configured multi-host factory reads one; with one
@@ -6970,6 +6983,13 @@ func (c *FactoryController) factorySlotFree() bool {
 // dispatches it. Nothing is written, so the journal never records a dispatch that
 // did not start.
 func (c *FactoryController) reserveDispatch(item FactoryItem, e FactoryEffect, what string) (func(), error) {
+	// One consultation, at the only point an effect becomes dispatched. A
+	// refusal leaves the effect prepared and writes nothing, so the journal
+	// never records a dispatch that did not start — the same shape a drain
+	// leaves behind.
+	if c.factoryPause() != nil {
+		return nil, errFactoryPaused
+	}
 	seam := c.drain()
 	if seam == nil {
 		return func() {}, nil

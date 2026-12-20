@@ -97,6 +97,7 @@ void main() {
     'lanes': lanes,
     'held': held,
     'free': lanes - held < 0 ? 0 : lanes - held,
+    'paused': false,
     'next': const <Object?>[],
     'items': items,
   };

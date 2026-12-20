@@ -1610,7 +1610,7 @@ void main() {
       const FakeReply(
         200,
         body:
-            '{"lanes":2,"held":1,"free":1,"next":['
+            '{"lanes":2,"held":1,"free":1,"paused":false,"next":['
             '{"itemId":"item-1","step":"resume_reviewer","started":true,'
             '"effectivePriority":"high"}],"items":['
             '{"itemId":"item-1","rank":"a0","lane":true},'

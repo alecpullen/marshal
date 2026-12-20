@@ -1271,8 +1271,7 @@ void main() {
     // host chip pulses, so nothing here settles.
     await tester.tap(
       find.byWidgetPredicate(
-        (widget) =>
-            widget is IconBtn && widget.tooltip == 'More work item actions',
+        (widget) => widget is IconBtn && widget.tooltip == 'More floor actions',
       ),
     );
     await tester.pump();
@@ -1335,7 +1334,7 @@ void main() {
       await tester.tap(
         find.byWidgetPredicate(
           (widget) =>
-              widget is IconBtn && widget.tooltip == 'More work item actions',
+              widget is IconBtn && widget.tooltip == 'More floor actions',
         ),
       );
       await tester.pump();

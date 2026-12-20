@@ -225,6 +225,33 @@ them. And the pre-write bound is 30 seconds while the workspace is cold
 (`Service.ColdCapture`, `snapshotColdCaptureDeadline`), which is paid once per
 workspace; the five-second bound applies from the first published snapshot on.
 
+**Amendment — accounting for other workspaces' stores.** The five-second bound
+also assumed a capture's accounting is proportional to the workspace being
+captured. It was not: admission measured the whole snapshots root
+(`Manager.UsageContext`) at least once per capture, walking every object file
+of every workspace store on the machine. Measured in production on a store of a
+hundred-odd workspace stores (one per worktree a session had ever captured
+into: 389k files, 5.7 GB, most of them stores whose checkouts no longer
+existed), that pass took 14.6 s — so every pre-write capture timed out inside
+the measurement, its turn-start sibling exceeded the 30 s command deadline, and
+the startup maintenance sweep that would have pruned the dead stores timed out
+on the same walk before reclaiming anything. Nothing could shrink the store,
+because nothing could finish measuring it.
+
+`AdmitCapture` now measures through `UsageContextForActive`: the workspace the
+capture writes into is measured fresh (0.3 s on that store), and every other
+versioned workspace store is reused from its own earlier measurement while a
+fingerprint of the store directory, its manifest, its generations directory and
+its staging directory shows it has not changed (`usage_cache.go`, the
+versioned-store counterpart of `measureLegacyStore`). The reused figure is a
+measurement taken under the store lock, not an estimate: every mutation of a
+versioned store replaces the manifest, changes the generations directory or
+touches staging, so a changed store is measured again; the entry also expires
+after `workspaceUsageTTL`. A plain `UsageContext` still measures every store
+fresh — `TestUsageInventoryIsFreshAcrossCalls` pins that — and only leaves the
+stores it measured for the admission path to reuse. On the same store the
+admission pass went from 14.6 s to 0.4 s with the same measured total.
+
 ## 3. Index defaults (C1, C2, C4)
 
 ### C1 — ignore defaults

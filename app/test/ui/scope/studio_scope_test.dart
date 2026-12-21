@@ -129,11 +129,9 @@ void main() {
       r'class Studio extends StatefulWidget \{\s*const Studio\(\{(.*?)\n  \}\);',
       dotAll: true,
     ).firstMatch(shell)!;
-    final parameters = RegExp(r'this\.(\w+)')
-        .allMatches(ctor.group(1)!)
-        .map((m) => m.group(1)!)
-        .toList()
-      ..sort();
+    final parameters = RegExp(
+      r'this\.(\w+)',
+    ).allMatches(ctor.group(1)!).map((m) => m.group(1)!).toList()..sort();
     expect(parameters, equals(['initialPlace', 'services', 'startPage']));
   });
 }

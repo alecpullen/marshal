@@ -7,6 +7,7 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/route_translation.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
+
 import '../../model/support.dart';
 import '../../support/fake_services.dart';
 import '../../support/studio_app.dart';

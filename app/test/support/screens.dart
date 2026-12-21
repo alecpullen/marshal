@@ -149,6 +149,7 @@ import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
+import 'package:marshal_app/src/ui/library/learn_tab.dart';
 import 'package:marshal_app/src/ui/library/library_place.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
 import 'package:marshal_app/src/ui/library/memory_tab.dart';
@@ -891,6 +892,48 @@ Widget _automations({StateKind? state, int tab = 1}) {
 
 /// The Library fixture: one skill, one plugin, one client and one memory, with
 /// the memory a promotion is suggested for.
+/// The /learn drafts tab: one pending draft with a cited turn and a stale
+/// file, so its evidence, stale warning, destination and shadowing preview
+/// are all rendered.
+Widget _learn({StateKind? state}) => LearnTab(
+  model: LearnModel.fixture(const [
+    SkillDraft(
+      id: 1,
+      revision: 2,
+      status: 'pending',
+      kind: 'new',
+      type: 'troubleshooting',
+      typeLabel: 'Troubleshooting',
+      purpose: 'Fix a broken build',
+      rationale: 'the turn showed the failure',
+      turns: [
+        SkillDraftCitation(
+          ref: '1',
+          text: 'the build failed',
+          available: true,
+        ),
+      ],
+      files: [
+        SkillDraftCitation(
+          path: 'internal/build.go',
+          startLine: 1,
+          endLine: 3,
+          text: 'package build',
+          stale: true,
+        ),
+      ],
+      content: '+++\nname = "fix-build"\n+++\n\nBody.\n',
+      targetScope: 'project',
+      targetSource: 'fix-build.md',
+      targetPath: '/repo/.marshal/skills/fix-build.md',
+      shadowing: 'builtin copy brainstorming currently wins',
+      stale: true,
+      staleReason: 'internal/build.go changed since it was captured',
+    ),
+  ], scope: 'global'),
+  state: state,
+);
+
 Widget _library({StateKind? state, int tab = 0}) {
   final skills = SkillsModel.fixture(const [
     SkillEntry(
@@ -4229,6 +4272,13 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _library(tab: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'library · learn',
+    ready: () => _learn(),
+    states: {
+      for (final kind in requiredStates) kind: () => _learn(state: kind),
     },
   ),
   ScreenCase(

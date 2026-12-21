@@ -93,9 +93,21 @@ class SkillsModel extends SectionModel<SkillEntry> {
   /// The project a project-scoped skill belongs to.
   final String? project;
 
+  /// The type label the list is narrowed to, or '' for every skill.
+  var typeFilter = '';
+
   @override
-  Future<List<SkillEntry>> fetch() async =>
-      _fixture ?? await _requireBridge().skills(scope: scope, project: project);
+  Future<List<SkillEntry>> fetch() async {
+    final rows =
+        _fixture ??
+        await _requireBridge().skills(scope: scope, project: project);
+    if (typeFilter.isEmpty) return rows;
+    final want = typeFilter.toLowerCase();
+    return [
+      for (final skill in rows)
+        if (skillTypeLabel(skill.type ?? '').toLowerCase() == want) skill,
+    ];
+  }
 
   @override
   Object keyOf(SkillEntry skill) => '${skill.scope}|${skill.name}';
@@ -163,12 +175,18 @@ class SkillsModel extends SectionModel<SkillEntry> {
     final updated = await _requireBridge().setSkillType(
       SkillTypeBody(
         scope: skill.scope,
-        source: skill.source,
+        source: skill.source ?? '',
         type: type,
         project: project,
       ),
     );
-    store(_typed(skill, updated.type, updated.typeLabel));
+    store(
+      _typed(
+        skill,
+        updated.type ?? '',
+        updated.typeLabel ?? 'Uncategorized',
+      ),
+    );
     final key = '${skill.scope}|${skill.source}';
     if (updated.canUndo ?? false) {
       _typeUndo[key] = true;
@@ -185,12 +203,18 @@ class SkillsModel extends SectionModel<SkillEntry> {
     final restored = await _requireBridge().undoSkillType(
       SkillTypeBody(
         scope: skill.scope,
-        source: skill.source,
+        source: skill.source ?? '',
         type: '',
         project: project,
       ),
     );
-    store(_typed(skill, restored.type, restored.typeLabel));
+    store(
+      _typed(
+        skill,
+        restored.type ?? '',
+        restored.typeLabel ?? 'Uncategorized',
+      ),
+    );
     if (!(restored.canUndo ?? false)) {
       _typeUndo.remove('${skill.scope}|${skill.source}');
     }
@@ -204,7 +228,7 @@ class SkillsModel extends SectionModel<SkillEntry> {
         description: skill.description,
         risk: skill.risk,
         scope: skill.scope,
-        source: skill.source,
+        source: skill.source ?? '',
         type: type,
         typeLabel: typeLabel,
       );
@@ -221,7 +245,7 @@ class SkillsModel extends SectionModel<SkillEntry> {
 /// The /learn drafts of one session: the evidence-linked project skill
 /// proposals, each with its content or diff, destination and lifecycle, and
 /// the manual path that makes no model call.
-class LearnModel extends ChangeNotifier {
+class LearnModel extends SectionModel<SkillDraft> {
   LearnModel(this._bridge, {this.scope = 'global', this.project})
     : _fixture = null;
 
@@ -231,42 +255,33 @@ class LearnModel extends ChangeNotifier {
     List<SkillDraft> drafts, {
     this.scope = 'global',
     this.project,
-  }) : _fixture = drafts,
-       _drafts = drafts;
+  }) : _bridge = null,
+       _fixture = drafts;
 
   final BridgeClient? _bridge;
   final List<SkillDraft>? _fixture;
   final String scope;
   final String? project;
 
-  var _drafts = <SkillDraft>[];
-  var _loading = true;
-  String? _error;
+  /// The row a "Create from template" action opens: an empty draft whose
+  /// detail is the manual template form.
+  static SkillDraft blank() =>
+      const SkillDraft(id: 0, revision: 0, status: 'pending', kind: 'new');
 
-  List<SkillDraft> get drafts => List.unmodifiable(_drafts);
-  bool get loading => _loading;
-  String? get error => _error;
+  @override
+  Future<List<SkillDraft>> fetch() async =>
+      _fixture ??
+      await _requireBridge().skillDrafts(scope: scope, project: project);
 
-  /// Reads the session's drafts, pending and resolved, recomputing each
-  /// citation now.
-  Future<void> load() async {
-    _loading = true;
-    _error = null;
-    notifyListeners();
-    try {
-      _drafts = _fixture ?? await _requireBridge().skillDrafts(scope: scope, project: project);
-      _error = null;
-    } catch (error) {
-      _error = describeFailure(error);
-    }
-    _loading = false;
-    notifyListeners();
-  }
+  @override
+  Object keyOf(SkillDraft draft) => draft.id;
 
-  void _replace(SkillDraft draft) {
-    _drafts = [for (final held in _drafts) if (held.id == draft.id) draft else held];
-    notifyListeners();
-  }
+  @override
+  bool isNew(SkillDraft draft) => draft.id == 0;
+
+  @override
+  Future<SkillDraft> persist(SkillDraft draft) =>
+      throw StateError('a draft is created through the manual template form');
 
   /// POST /api/library/skills/drafts/manual: one pending draft with no
   /// model call from a named template.
@@ -274,14 +289,17 @@ class LearnModel extends ChangeNotifier {
     final draft = await _requireBridge().manualSkillDraft(
       SkillDraftManualBody(template: template, scope: scope, project: project),
     );
-    _drafts = [..._drafts, draft];
-    notifyListeners();
+    await load();
     return draft;
   }
 
   /// POST /api/library/skills/drafts/edit: replaces a pending draft's
   /// content or type, keeping the original proposal and citations.
-  Future<SkillDraft> edit(SkillDraft draft, {String content = '', String type = ''}) async {
+  Future<SkillDraft> edit(
+    SkillDraft draft, {
+    String content = '',
+    String type = '',
+  }) async {
     final updated = await _requireBridge().editSkillDraft(
       SkillDraftEditBody(
         id: draft.id,
@@ -292,7 +310,7 @@ class LearnModel extends ChangeNotifier {
         project: project,
       ),
     );
-    _replace(updated);
+    await load();
     return updated;
   }
 
@@ -311,7 +329,7 @@ class LearnModel extends ChangeNotifier {
         project: project,
       ),
     );
-    _replace(updated);
+    await load();
     return updated;
   }
 
@@ -320,7 +338,7 @@ class LearnModel extends ChangeNotifier {
     final updated = await _requireBridge().dismissSkillDraft(
       SkillDraftResolveBody(id: draft.id, scope: scope, project: project),
     );
-    _replace(updated);
+    await load();
     return updated;
   }
 
@@ -329,7 +347,7 @@ class LearnModel extends ChangeNotifier {
     final updated = await _requireBridge().revertSkillDraft(
       SkillDraftResolveBody(id: draft.id, scope: scope, project: project),
     );
-    _replace(updated);
+    await load();
     return updated;
   }
 

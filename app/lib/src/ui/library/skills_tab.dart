@@ -7,8 +7,9 @@ import 'library_place.dart' show LibraryTabs;
 
 /// The Skills tab of Library (F7 decision 5): the installed skills of one
 /// scope. Adding one goes through a preview, and only the preview's Confirm
-/// installs it.
-class SkillsTab extends StatelessWidget {
+/// installs it. Every row shows its type label, a type filter narrows the
+/// list, and a managed copy's type can be set and undone.
+class SkillsTab extends StatefulWidget {
   const SkillsTab({super.key, required this.model, this.tabs, this.state});
 
   final SkillsModel model;
@@ -16,15 +17,26 @@ class SkillsTab extends StatelessWidget {
   final StateKind? state;
 
   @override
+  State<SkillsTab> createState() => _SkillsTabState();
+}
+
+class _SkillsTabState extends State<SkillsTab> {
+  void _filter(String label) {
+    setState(() => widget.model.typeFilter = label);
+    widget.model.load();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final model = widget.model;
     return SectionPage<SkillEntry>(
       title: 'Skills',
       subtitle: 'Instruction sets an agent can use, in this scope',
       model: model,
-      tabs: tabs?.items,
-      tabIndex: tabs?.index ?? 0,
-      onTab: tabs?.onChanged,
-      state: state,
+      tabs: widget.tabs?.items,
+      tabIndex: widget.tabs?.index ?? 0,
+      onTab: widget.tabs?.onChanged,
+      state: widget.state,
       readOnly: true,
       createLabel: 'Add a skill',
       blank: SkillsModel.blank,
@@ -32,10 +44,23 @@ class SkillsTab extends StatelessWidget {
       emptyMessage:
           'A skill you add appears here. Nothing is installed until its '
           'preview is confirmed.',
+      header: [
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            Btn('All types', onTap: () => _filter('')),
+            for (final label in skillTypeLabels.values)
+              Btn(label, onTap: () => _filter(label)),
+          ],
+        ),
+      ],
       row: (skill, onTap) => RowItem(
         name: skill.name,
         description: skill.description,
-        value: '${skill.scope} · ${skill.risk} risk',
+        value:
+            '${skill.scope} · ${skill.risk} risk · '
+            '${skillTypeLabel(skill.type ?? '')}',
         onTap: onTap,
       ),
       detail: (context, skill) => skill.name.isEmpty
@@ -197,6 +222,32 @@ class _InstalledState extends State<_Installed> {
   var _confirming = false;
   String? _error;
 
+  Future<void> _setType(String type) async {
+    setState(() => _error = null);
+    try {
+      await widget.model.setSkillType(widget.skill, type);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = describeFailure(error));
+      return;
+    }
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  Future<void> _undoType() async {
+    setState(() => _error = null);
+    try {
+      await widget.model.undoSkillType(widget.skill);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = describeFailure(error));
+      return;
+    }
+    if (!mounted) return;
+    setState(() {});
+  }
+
   Future<void> _remove() async {
     setState(() => _error = null);
     try {
@@ -219,6 +270,17 @@ class _InstalledState extends State<_Installed> {
         _Fact(label: 'What it is for', value: widget.skill.description),
         _Fact(label: 'Risk', value: widget.skill.risk),
         _Fact(label: 'Scope', value: widget.skill.scope),
+        _Fact(
+          label: 'Type',
+          value: skillTypeLabel(widget.skill.type ?? ''),
+        ),
+        const SizedBox(height: Space.s12),
+        _TypeEditor(
+          skill: widget.skill,
+          onSet: _setType,
+          onUndo: _undoType,
+          canUndo: widget.model.canUndoType(widget.skill),
+        ),
         if (_error != null) ...[
           const SizedBox(height: Space.s12),
           Text(_error!, style: e.small.tint(e.err)),
@@ -241,6 +303,59 @@ class _InstalledState extends State<_Installed> {
               onTap: () => setState(() => _confirming = true),
             ),
           ),
+      ],
+    );
+  }
+}
+
+/// The type editor of one skill copy. Type is descriptive metadata only: a
+/// built-in or shared copy says why it cannot be changed, and a managed copy
+/// offers the six types and Uncategorized and, while the session reports an
+/// undo available, an undo action.
+class _TypeEditor extends StatelessWidget {
+  const _TypeEditor({
+    required this.skill,
+    required this.onSet,
+    required this.onUndo,
+    required this.canUndo,
+  });
+
+  final SkillEntry skill;
+  final ValueChanged<String> onSet;
+  final VoidCallback onUndo;
+  final bool canUndo;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    if (skill.scope == 'builtin' || skill.scope == 'shared') {
+      return Text(
+        skill.scope == 'builtin'
+            ? 'A built-in copy is read-only through Marshal; its type cannot '
+                  'be changed.'
+            : 'A shared copy is read-only through Marshal; change its type '
+                  'where it was installed.',
+        style: e.small.tint(e.muted),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Type is descriptive metadata only: it never changes discovery, '
+          'loading or precedence.',
+          style: e.small.tint(e.muted),
+        ),
+        const SizedBox(height: Space.s8),
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            for (final entry in skillTypeLabels.entries)
+              Btn(entry.value, onTap: () => onSet(entry.key)),
+            if (canUndo) Btn('Undo type', onTap: onUndo),
+          ],
+        ),
       ],
     );
   }

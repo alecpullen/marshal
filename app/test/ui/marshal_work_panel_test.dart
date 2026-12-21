@@ -251,8 +251,7 @@ void main() {
     'summary': summary,
   });
 
-  /// The uppercase text a [Label] draws.
-  Finder labelText(String text) => find.text(text.toUpperCase());
+  Finder labelText(String text) => find.text(text);
 
   group('the Work view', () {
     testWidgets('owned, observed and other work are drawn apart', (

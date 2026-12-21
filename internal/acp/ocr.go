@@ -263,6 +263,11 @@ func (h *ocrHost) Review(ctx context.Context, params json.RawMessage) (any, erro
 	if err := validateOCRReviewParams(&p); err != nil {
 		return nil, invalidParamsError("%v", err)
 	}
+	// A $/cancel_request from the driver ends an in-flight review, so a
+	// cancelled or stopped item neither orphans the OCR subprocess nor holds
+	// the host-wide lease while it finishes.
+	runCtx, cancel := cancellable(ctx)
+	defer cancel()
 	rt, ok := h.manager.Get(p.SessionID)
 	if !ok || rt == nil || rt.State == nil {
 		return nil, serverErrorf("ocr review: unknown session %q", p.SessionID)
@@ -310,13 +315,13 @@ func (h *ocrHost) Review(ctx context.Context, params json.RawMessage) (any, erro
 	// The OS-backed lease is nonblocking and released automatically if this
 	// process exits abruptly; it is held here through the runner's process
 	// cleanup, which finishes before h.run returns.
-	lease, lerr := ocr.AcquireLease(ctx, h.leaseDir)
+	lease, lerr := ocr.AcquireLease(runCtx, h.leaseDir)
 	if lerr != nil {
 		code := ocr.CodeOf(lerr)
 		switch code {
 		case ocr.CodeCancelled:
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			if runCtx.Err() != nil {
+				return nil, runCtx.Err()
 			}
 			return nil, serverErrorf("ocr review: cancelled")
 		case ocr.CodeBusy:
@@ -327,15 +332,17 @@ func (h *ocrHost) Review(ctx context.Context, params json.RawMessage) (any, erro
 	}
 	defer func() { _ = lease.Release() }()
 
-	// The private history is scoped by the trusted project, item, approval and
-	// frozen digest (factory OCR D6). A request without all of them retains
-	// nothing, so no session is kept under a half scope.
+	// The private history is scoped by the reviewer's actual worktree checkout,
+	// item, approval and frozen digest (factory OCR D6): the session artifact
+	// records its checkout as cwd, and separate worktrees are separate scopes
+	// and never relabelled. A request without all of them retains nothing, so
+	// no session is kept under a half scope.
 	var history *ocr.History
 	var scope ocr.HistoryScope
 	if h.dataDir != "" && strings.TrimSpace(p.ItemID) != "" && p.ApprovalRevision != 0 {
 		history = &ocr.History{Dir: filepath.Join(h.dataDir, "ocr-history")}
 		scope = ocr.HistoryScope{
-			Project:  binding.Project,
+			Project:  checkout,
 			Item:     p.ItemID,
 			Approval: p.ApprovalRevision,
 			Digest:   p.Digest,
@@ -344,7 +351,7 @@ func (h *ocrHost) Review(ctx context.Context, params json.RawMessage) (any, erro
 	// The worker verifies ancestry: the requested base must be the merge base
 	// of the range, so a rebased head can never silently widen the diff. The
 	// returned manifest's resolved_base must equal that base exactly.
-	res, runErr := h.run(ctx, ocr.Request{
+	res, runErr := h.run(runCtx, ocr.Request{
 		Root:       checkout,
 		Base:       p.Base,
 		Head:       p.Head,

@@ -973,18 +973,18 @@ void main() {
     );
 
     // The navigation is behind the app bar's button, not beside the content.
-    expect(find.text('PROJECTS'), findsNothing);
+    expect(find.text('Projects'), findsNothing);
     expect(find.text('Needs you'), findsNothing);
 
     await tester.tap(find.byTooltip('Projects and threads').first);
     await tester.pump();
-    expect(find.text('PROJECTS'), findsOneWidget);
+    expect(find.text('Projects'), findsOneWidget);
 
     // Choosing a place closes the panel and opens it.
     await tester.tap(find.text('Needs you'));
     await tester.pump();
     expect(opened, [const Place(PlaceKind.inbox)]);
-    expect(find.text('PROJECTS'), findsNothing);
+    expect(find.text('Projects'), findsNothing);
   });
 
   testWidgets('planned places say so', (tester) async {
@@ -1105,7 +1105,7 @@ void main() {
     ]) {
       expect(find.byTooltip(tip), findsOneWidget, reason: tip);
     }
-    expect(find.text('PROJECTS'), findsNothing);
+    expect(find.text('Projects'), findsNothing);
   });
 
   for (final width in [390.0, 800.0, 1440.0]) {
@@ -1134,7 +1134,7 @@ void main() {
       for (final name in [
         'Marshal',
         'Overview',
-        'PROJECTS',
+        'Projects',
         'Automations',
         'Library',
         'Open Fleet in TUI',
@@ -1154,7 +1154,7 @@ void main() {
         await tester.tap(find.byTooltip('Collapse the navigation'));
         await tester.pump();
         expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
-        expect(row('PROJECTS'), findsNothing);
+        expect(row('Projects'), findsNothing);
       } else {
         expect(sidebar, findsNothing);
       }
@@ -1204,7 +1204,7 @@ void main() {
 
     // The tree is replaced by what matches: the thread whose title holds the
     // word, with no other thread of the project's under it.
-    expect(find.text('THREADS'), findsOneWidget);
+    expect(find.text('Threads'), findsOneWidget);
     expect(find.text('Reliable session recovery'), findsOneWidget);
     expect(find.text('Web studio contract'), findsNothing);
     expect(find.text('Bump the gate'), findsNothing);
@@ -1212,8 +1212,8 @@ void main() {
     // The tree's own label is gone with it, and a group holding nothing —
     // here the places and the projects — is not drawn at all. The fixed
     // places are the panel's items, so they stay where they are.
-    expect(find.text('PROJECTS'), findsNothing);
-    expect(find.text('PLACES'), findsNothing);
+    expect(find.text('Projects'), findsNothing);
+    expect(find.text('Places'), findsNothing);
     expect(find.text('Needs you'), findsOneWidget);
   });
 
@@ -1232,9 +1232,9 @@ void main() {
     expect(opened, [const Place(PlaceKind.thread, host: 'local', id: 'a-2')]);
 
     // And the search is put back: the tree is drawn again in full.
-    expect(find.text('THREADS'), findsNothing);
+    expect(find.text('Threads'), findsNothing);
     expect(find.text('Bump the gate'), findsOneWidget);
-    expect(find.text('PROJECTS'), findsOneWidget);
+    expect(find.text('Projects'), findsOneWidget);
   });
 
   testWidgets('Escape restores the tree', (tester) async {
@@ -1252,7 +1252,7 @@ void main() {
 
     // The query is gone, so the tree is back, and nothing was opened.
     expect(opened, isEmpty);
-    expect(find.text('PROJECTS'), findsOneWidget);
+    expect(find.text('Projects'), findsOneWidget);
     expect(find.text('Reliable session recovery'), findsOneWidget);
     expect(find.text('Web studio contract'), findsOneWidget);
 
@@ -1278,8 +1278,8 @@ void main() {
     // One line, in the words of the thing searched for, and no group labels
     // standing over nothing.
     expect(find.text('Nothing is called “zzz”'), findsOneWidget);
-    expect(find.text('THREADS'), findsNothing);
-    expect(find.text('PROJECTS'), findsNothing);
+    expect(find.text('Threads'), findsNothing);
+    expect(find.text('Projects'), findsNothing);
     expect(find.text('Reliable session recovery'), findsNothing);
   });
 
@@ -1385,7 +1385,7 @@ void main() {
     final edge = left(find.byType(HostSwitcher));
     expect(left(find.byType(Field)), edge);
     expect(left(find.byType(NavRow).first), edge);
-    expect(left(find.text('PROJECTS')), edge + Space.s4);
+    expect(left(find.text('Projects')), edge + Space.s4);
 
     // And one inset on the right: the search's plus and the `Projects` plus
     // end at the same edge.

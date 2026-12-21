@@ -729,7 +729,16 @@ func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect F
 	for _, id := range effect.PreTurn.Children {
 		prior[id] = true
 	}
-	return w.completeWorkerTurn(ctx, result, item, effect, worker, rt, prior, after, effect.PreTurn.OldFinalID)
+	out, err := w.completeWorkerTurn(ctx, result, item, effect, worker, rt, prior, after, effect.PreTurn.OldFinalID)
+	if err != nil && factoryNoNewReport(err) {
+		// The turn the journal names is proven ended (it is the session's last
+		// turn and nothing is running), so a collection with no new final
+		// report proved the turn ended without one: a definite outcome the
+		// controller settles through the bounded stall re-dispatch rather than
+		// leaving the step dispatched as a collection that proved nothing.
+		return out, fmt.Errorf("%w: %w", ErrFactoryTurnEndedNoReport, err)
+	}
+	return out, err
 }
 
 // waitForTurnEnd blocks until the turn named turnID is no longer running. The

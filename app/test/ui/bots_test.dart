@@ -920,6 +920,6 @@ void main() {
     expect(opened, 'agent-3');
 
     await tapVisible(tester, find.text('Back to the bot'));
-    expect(find.text('RECENT RUNS'), findsOneWidget);
+    expect(find.text('Recent runs'), findsOneWidget);
   });
 }

@@ -242,18 +242,18 @@ void main() {
     await pump(tester, ModelsSection(model: model));
 
     // The four labels, one each, over the rows that answer them.
-    for (final label in ['MODELS', 'OVERRIDES', 'KEYS', 'SPENDING']) {
+    for (final label in ['Models', 'Overrides', 'Keys', 'Spending']) {
       expect(find.text(label), findsOneWidget, reason: label);
     }
     expect(find.byType(Rows), findsNWidgets(4));
 
     double top(String text) => tester.getTopLeft(find.text(text)).dy;
-    expect(top('MODELS'), lessThan(top('Default model')));
-    expect(top('Default model'), lessThan(top('OVERRIDES')));
-    expect(top('OVERRIDES'), lessThan(top('KEYS')));
-    expect(top('KEYS'), lessThan(top('anthropic key')));
-    expect(top('anthropic key'), lessThan(top('SPENDING')));
-    expect(top('SPENDING'), lessThan(top('Daily cap')));
+    expect(top('Models'), lessThan(top('Default model')));
+    expect(top('Default model'), lessThan(top('Overrides')));
+    expect(top('Overrides'), lessThan(top('Keys')));
+    expect(top('Keys'), lessThan(top('anthropic key')));
+    expect(top('anthropic key'), lessThan(top('Spending')));
+    expect(top('Spending'), lessThan(top('Daily cap')));
   });
 
   testWidgets('a new override names the model it tunes before it can save', (

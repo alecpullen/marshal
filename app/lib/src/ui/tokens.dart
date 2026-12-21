@@ -44,6 +44,7 @@ final class Ember {
     required this.termBlue,
     required this.termMagenta,
     required this.termCyan,
+    this.compact = false,
   });
 
   static const dark = Ember._(
@@ -86,9 +87,12 @@ final class Ember {
     termCyan: Color(0xFF1C666B),
   );
 
-  /// The tokens for [brightness].
-  static Ember resolve(Brightness brightness) =>
-      brightness == Brightness.dark ? dark : light;
+  /// The tokens for [brightness]. Below [Layout.narrow] the [compact] step
+  /// is applied.
+  static Ember resolve(Brightness brightness, {bool compact = false}) {
+    final base = brightness == Brightness.dark ? dark : light;
+    return compact ? base._withCompact() : base;
+  }
 
   /// The tokens in force at [context]: the nearest [EmberTheme]'s choice,
   /// or else the platform's brightness.
@@ -96,14 +100,44 @@ final class Ember {
     final chosen = context
         .dependOnInheritedWidgetOfExactType<EmberTheme>()
         ?.brightness;
+    final compact =
+        (MediaQuery.maybeSizeOf(context)?.width ?? Layout.page) < Layout.narrow;
     return resolve(
       chosen ??
           MediaQuery.maybePlatformBrightnessOf(context) ??
           Brightness.light,
+      compact: compact,
     );
   }
 
   final Brightness brightness;
+
+  /// Whether the window is below [Layout.narrow], where the compact step
+  /// applies to [body] and [bodyStrong].
+  final bool compact;
+
+  /// A copy of these tokens with [compact] set. Every field is carried so a
+  /// new token cannot be left behind by the compact step.
+  Ember _withCompact() => Ember._(
+    brightness: brightness,
+    bg: bg,
+    surface: surface,
+    card: card,
+    border: border,
+    fg: fg,
+    muted: muted,
+    faint: faint,
+    accent: accent,
+    onAccent: onAccent,
+    active: active,
+    ok: ok,
+    warn: warn,
+    err: err,
+    termBlue: termBlue,
+    termMagenta: termMagenta,
+    termCyan: termCyan,
+    compact: true,
+  );
 
   bool get isDark => brightness == Brightness.dark;
 
@@ -236,36 +270,41 @@ final class Ember {
 
   // §3 — the text roles, each in [fg]. Recolour with [TintText.tint].
 
+  /// A phone place's title. 28 / 600.
+  TextStyle get largeTitle => _sans(28, FontWeight.w600);
+
   /// One headline number on a card. 22 / 600.
   TextStyle get display => _sans(22, FontWeight.w600);
 
   /// The title of a page. 20 / 600.
   TextStyle get heading => _sans(20, FontWeight.w600);
 
-  /// A thread's title; the prompt in the new-work dialog. 15 / 600.
-  TextStyle get title => _sans(15, FontWeight.w600);
+  /// The title of a triage deck card. 20 / 600.
+  TextStyle get cardTitle => _sans(20, FontWeight.w600);
+
+  /// An item's title in the detail pane. 16 / 600.
+  TextStyle get title => _sans(16, FontWeight.w600);
 
   /// The title of a card or an ask. 14 / 600.
   TextStyle get strong => _sans(14, FontWeight.w600);
 
-  /// Conversation prose. 14 / 400, line height 1.55.
-  TextStyle get reading => _sans(14, FontWeight.w400, height: 1.55);
+  /// Conversation prose, an ask or a cause. 15 / 400, line height 1.5.
+  TextStyle get reading => _sans(15, FontWeight.w400, height: 1.5);
 
-  /// The default. 13 / 400.
-  TextStyle get body => _sans(13, FontWeight.w400);
+  /// The default. 14 / 400 (15 in the compact step).
+  TextStyle get body => _sans(compact ? 15 : 14, FontWeight.w400);
 
-  /// A row's name, an emphasised value. 13 / 600.
-  TextStyle get bodyStrong => _sans(13, FontWeight.w600);
+  /// A row's title, an emphasised value. 14 / 500 (15 in the compact step).
+  TextStyle get bodyStrong => _sans(compact ? 15 : 14, FontWeight.w500);
 
-  /// Secondary lines. 12 / 400.
-  TextStyle get small => _sans(12, FontWeight.w400);
+  /// Secondary lines: state sentences, properties. 13 / 400.
+  TextStyle get small => _sans(13, FontWeight.w400);
 
-  /// Chips, timestamps. 11 / 500.
-  TextStyle get caption => _sans(11, FontWeight.w500);
+  /// Chips, timestamps. 12 / 500.
+  TextStyle get caption => _sans(12, FontWeight.w500);
 
-  /// Section labels only: 11 / 600, tracking 0.6. The `Label` component
-  /// uppercases its text; nothing else is uppercase.
-  TextStyle get label => _sans(11, FontWeight.w600, letterSpacing: 0.6);
+  /// Section labels only: 12 / 600, sentence case.
+  TextStyle get label => _sans(12, FontWeight.w600);
 
   /// Code, commands, paths, diffs. 12 / 400, line height 1.45.
   TextStyle get mono => _mono(12, height: 1.45);
@@ -275,8 +314,10 @@ final class Ember {
 
   /// Every role by name, for the gallery and the tests.
   Map<String, TextStyle> get roles => {
+    'largeTitle': largeTitle,
     'display': display,
     'heading': heading,
+    'cardTitle': cardTitle,
     'title': title,
     'strong': strong,
     'reading': reading,
@@ -380,6 +421,28 @@ extension TintText on TextStyle {
   TextStyle tint(Color color) => copyWith(color: color);
 }
 
+/// A sentence's inline spans: `**bold**` or `__bold__` is drawn in [base] at
+/// weight 600, and every other run in [base]. The markers are not drawn.
+List<InlineSpan> emphasis(String sentence, TextStyle base) {
+  final strong = base.copyWith(fontWeight: FontWeight.w600);
+  final marker = RegExp(r'\*\*(.+?)\*\*|__(.+?)__');
+  final spans = <InlineSpan>[];
+  var at = 0;
+  for (final match in marker.allMatches(sentence)) {
+    if (match.start > at) {
+      spans.add(
+        TextSpan(text: sentence.substring(at, match.start), style: base),
+      );
+    }
+    spans.add(TextSpan(text: match.group(1) ?? match.group(2)!, style: strong));
+    at = match.end;
+  }
+  if (at < sentence.length) {
+    spans.add(TextSpan(text: sentence.substring(at), style: base));
+  }
+  return spans;
+}
+
 /// Chooses light or dark for everything below it. With no [brightness] it
 /// follows the system, which is the default (§2).
 class EmberTheme extends InheritedWidget {
@@ -411,6 +474,9 @@ abstract final class Radii {
   static const double control = 8;
   static const double bar = 2;
 
+  /// A triage deck card: `Radii.panel` × 1.5.
+  static const double sheet = 18;
+
   /// Fully round: a chip's ends, a dot.
   static const double full = 999;
 }
@@ -429,6 +495,9 @@ abstract final class Sizes {
   /// An icon in navigation.
   static const double iconNav = 15;
 
+  /// An icon in the bottom tab bar: `Sizes.iconNav` × 1.5.
+  static const double iconTab = 22;
+
   /// A button and an icon button.
   static const double control = 28;
 
@@ -444,6 +513,16 @@ abstract final class Sizes {
   /// The least a `TimeTrack` span is drawn wide, so one short step stays
   /// visible on a range of hours.
   static const double span = 4;
+
+  /// One segment of a `StageMarker`.
+  static const double stageSegment = 14;
+  static const double stageSegmentHeight = 4;
+
+  /// The label column of a `PropertyList`.
+  static const double propertyLabel = 120;
+
+  /// One revealed action of a `SwipeRow`.
+  static const double swipeAction = 76;
 
   /// A full-height sheet's drag handle: 40 wide and 5 thick (§5, §9).
   static const double sheetHandleWidth = 40;
@@ -499,8 +578,24 @@ abstract final class Layout {
   /// Docked Factory Floor station inspector drawer width.
   static const double inspectorFloor = 360;
 
+  /// The command palette's maximum width.
+  static const double palette = 560;
+
   /// The width the design is checked at below `Layout.narrow`: a phone held in
   /// one hand (floor-attention D10, §11). It is the narrow window the gallery
   /// draws its narrow specimens in, and the width `overflow_test.dart` uses.
   static const double phone = 390;
+}
+
+/// §9 — motion. Reduce Motion turns every one into [Duration.zero] (see
+/// [Motion.of]).
+abstract final class Motion {
+  static const Duration fast = Duration(milliseconds: 120);
+  static const Duration base = Duration(milliseconds: 200);
+  static const Duration emphasized = Duration(milliseconds: 300);
+  static const Curve curve = Curves.easeOutCubic;
+
+  /// [d], or [Duration.zero] when `MediaQuery.disableAnimationsOf(context)`.
+  static Duration of(BuildContext context, Duration d) =>
+      MediaQuery.maybeDisableAnimationsOf(context) ?? false ? Duration.zero : d;
 }

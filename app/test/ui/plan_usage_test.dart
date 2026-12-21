@@ -171,7 +171,7 @@ void main() {
       expect(find.byType(Meter), findsOneWidget);
       // The group is labelled for what it is: a host with no reader draws no
       // label at all, so the label's presence is worth pinning too.
-      expect(find.text('PLANS'), findsOneWidget);
+      expect(find.text('Plans'), findsOneWidget);
     });
 
     testWidgets('it is absent when nothing reports', (tester) async {
@@ -184,7 +184,7 @@ void main() {
         ),
       );
 
-      expect(find.text('PLANS'), findsNothing);
+      expect(find.text('Plans'), findsNothing);
       expect(find.byType(Meter), findsNothing);
     });
 

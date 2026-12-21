@@ -97,11 +97,7 @@ void main() {
   }
 
   /// Types [text] into the field labelled [label].
-  Future<void> enter(
-    WidgetTester tester,
-    String label,
-    String text,
-  ) async {
+  Future<void> enter(WidgetTester tester, String label, String text) async {
     final field = find.ancestor(
       of: find.text(label),
       matching: find.byType(Field),
@@ -284,9 +280,7 @@ void main() {
       ),
       'POST /api/schedules': Response(
         status: 201,
-        body: jsonEncode(
-          scheduleJson(id: 's-new', name: 'nightly gate'),
-        ),
+        body: jsonEncode(scheduleJson(id: 's-new', name: 'nightly gate')),
       ),
     });
     final model = SchedulesModel(BridgeClient(transport));
@@ -307,9 +301,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(model.editing?.project, isNull);
     expect(
-      transport.requests.where(
-        (request) => request.path == '/api/repos',
-      ),
+      transport.requests.where((request) => request.path == '/api/repos'),
       hasLength(1),
     );
     await tester.tap(find.text('Choose a repository'));
@@ -416,9 +408,7 @@ void main() {
     expect(body.inputs?.containsKey('since'), isFalse);
   });
 
-  testWidgets('a saved schedule shows its diagnostic and runs', (
-    tester,
-  ) async {
+  testWidgets('a saved schedule shows its diagnostic and runs', (tester) async {
     final transport = _Scripted({
       'GET /api/schedules': Response(
         status: 200,
@@ -442,23 +432,14 @@ void main() {
 
     await pump(
       tester,
-      SchedulesTab(
-        model: model,
-        onOpenAgent: (agent) => opened = agent,
-      ),
+      SchedulesTab(model: model, onOpenAgent: (agent) => opened = agent),
     );
-    expect(
-      find.textContaining('Needs attention · gate'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Needs attention · gate'), findsOneWidget);
     await tester.tap(find.text('nightly gate'));
     await tester.pumpAndSettle();
 
     expect(find.text('The recipe "gate" is not stored.'), findsOneWidget);
-    expect(
-      find.text('Next run: 2026-11-18 03:00 UTC'),
-      findsOneWidget,
-    );
+    expect(find.text('Next run: 2026-11-18 03:00 UTC'), findsOneWidget);
     expect(
       find.text('Last run: 2026-11-17 03:00 UTC · passed'),
       findsOneWidget,

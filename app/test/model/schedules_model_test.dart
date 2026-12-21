@@ -26,10 +26,8 @@ class _Scripted implements Transport {
   Stream<String> lines(Request request) => const Stream.empty();
 }
 
-Response _json(Object body, {int status = 200}) => Response(
-  status: status,
-  body: jsonEncode(body),
-);
+Response _json(Object body, {int status = 200}) =>
+    Response(status: status, body: jsonEncode(body));
 
 Map<String, Object?> _scheduleJson({
   String id = 's-1',
@@ -110,7 +108,8 @@ void main() {
   test('runNow posts and reads the row the run updated', () async {
     var listed = 0;
     final transport = _Scripted((request) {
-      if (request.method == 'POST' && request.path == '/api/schedules/s-1/run') {
+      if (request.method == 'POST' &&
+          request.path == '/api/schedules/s-1/run') {
         return _json({'agentId': 'a-9'}, status: 202);
       }
       if (request.method == 'GET' && request.path == '/api/schedules') {
@@ -200,27 +199,28 @@ void main() {
     expect(model.saveState, SaveState.dirty);
   });
 
-  test('an unedited detail follows its row when the list reads again', () async {
-    var reads = 0;
-    final transport = _Scripted((request) {
-      if (request.method == 'GET' && request.path == '/api/schedules') {
-        reads++;
-        return _json([
-          _scheduleJson(
-            lastResult: reads >= 2 ? 'passed' : 'running',
-          ),
-        ]);
-      }
-      return Response(status: 404, body: '{"error":"no route"}');
-    });
-    final model = SchedulesModel(BridgeClient(transport));
-    addTearDown(model.dispose);
-    await model.load();
-    model.edit(model.items.single);
+  test(
+    'an unedited detail follows its row when the list reads again',
+    () async {
+      var reads = 0;
+      final transport = _Scripted((request) {
+        if (request.method == 'GET' && request.path == '/api/schedules') {
+          reads++;
+          return _json([
+            _scheduleJson(lastResult: reads >= 2 ? 'passed' : 'running'),
+          ]);
+        }
+        return Response(status: 404, body: '{"error":"no route"}');
+      });
+      final model = SchedulesModel(BridgeClient(transport));
+      addTearDown(model.dispose);
+      await model.load();
+      model.edit(model.items.single);
 
-    await model.refreshIfLoaded();
+      await model.refreshIfLoaded();
 
-    expect(model.editing?.lastResult, 'passed');
-    expect(model.saveState, SaveState.clean);
-  });
+      expect(model.editing?.lastResult, 'passed');
+      expect(model.saveState, SaveState.clean);
+    },
+  );
 }

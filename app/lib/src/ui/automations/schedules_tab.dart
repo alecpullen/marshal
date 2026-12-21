@@ -176,9 +176,7 @@ class _ScheduleFormState extends State<_ScheduleForm> {
     text: widget.schedule.project ?? '',
   );
   late final _ref = TextEditingController(text: widget.schedule.ref ?? '');
-  late final _recipeField = TextEditingController(
-    text: widget.schedule.recipe,
-  );
+  late final _recipeField = TextEditingController(text: widget.schedule.recipe);
 
   /// The declared inputs' values, one controller per input of the picked
   /// recipe. A key the new recipe does not declare is dropped.
@@ -585,10 +583,8 @@ class _ScheduleFormState extends State<_ScheduleForm> {
         for (final repo in repos)
           MenuChoice(repo.id, repo.url, onSelect: () => _selectRepo(repo.id)),
       ],
-      anchor: (context, toggle) => Btn(
-        _repoID.isEmpty ? 'Choose a repository' : _repoID,
-        onTap: toggle,
-      ),
+      anchor: (context, toggle) =>
+          Btn(_repoID.isEmpty ? 'Choose a repository' : _repoID, onTap: toggle),
     );
   }
 

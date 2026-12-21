@@ -46,6 +46,10 @@ enum AskKind {
   /// An agent was paused at its own budget, and a person may let it continue
   /// (agent control, decision 4).
   budgetPaused,
+
+  /// A plan change was proposed for the item, and a person authorizes, rejects
+  /// or withdraws it (revision visibility D1).
+  planChange,
 }
 
 /// The blocked request a [AskKind.network] ask answers: who was blocked, from
@@ -290,7 +294,8 @@ class Ask {
     AskKind.recovery ||
     AskKind.pull ||
     AskKind.reviewDraft ||
-    AskKind.network => true,
+    AskKind.network ||
+    AskKind.planChange => true,
     AskKind.intake || AskKind.completion || AskKind.budgetPaused => false,
   };
 
@@ -309,7 +314,8 @@ class Ask {
     AskKind.pull ||
     AskKind.reviewDraft ||
     AskKind.network ||
-    AskKind.budgetPaused => false,
+    AskKind.budgetPaused ||
+    AskKind.planChange => false,
   };
 
   /// The card's source line.
@@ -744,6 +750,10 @@ class InboxModel extends ChangeNotifier {
         // carries the item's version (F6 decision 5): the list only shows it,
         // and opening it is the screen's.
         return;
+      case AskKind.planChange:
+        // A plan change is answered in the item's own thread: the list opens
+        // the item page, where the card is, and posts nothing.
+        return;
       case AskKind.approval:
       case AskKind.question:
       case AskKind.intake:
@@ -957,6 +967,7 @@ class InboxModel extends ChangeNotifier {
       case AskKind.recovery:
       case AskKind.completion:
       case AskKind.budgetPaused:
+      case AskKind.planChange:
         // Answered in the item's thread; nothing is posted from the list.
         return;
     }

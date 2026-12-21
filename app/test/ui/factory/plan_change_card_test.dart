@@ -67,14 +67,72 @@ void main() {
     // The changed lines, in the kit's diff: the removed line and the added one.
     expect(find.text('Approve it.'), findsOneWidget);
     expect(find.text('Ship it later.'), findsOneWidget);
-    // An assessment that never ran reads as nobody having judged the change.
-    expect(find.text('Not assessed'), findsOneWidget);
-    expect(find.text('Proposed by studio'), findsOneWidget);
     // The three commands a person can send from the card.
     expect(find.text('Authorize'), findsOneWidget);
     expect(find.text('Reject'), findsOneWidget);
     expect(find.text('Withdraw'), findsOneWidget);
   });
+
+  testWidgets('plan change card explains a missing assessment', (tester) async {
+    for (final state in const ['not_requested', 'unavailable', 'failed']) {
+      await pumpKit(
+        tester,
+        PlanChangeCard(change: change(assessmentState: state), now: now),
+      );
+      // One line says nothing assessed the change and what the person does
+      // instead, in the kit's secondary text role.
+      expect(find.text(noAssessmentLine), findsOneWidget, reason: state);
+      expect(find.text('Not assessed'), findsNothing, reason: state);
+      expect(
+        find.text('The assessment failed'),
+        findsNothing,
+        reason: state,
+      );
+    }
+    // An assessment that answered keeps its own words, and never says there
+    // was none.
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(
+          assessmentState: 'assessed',
+          assessment: assessed(recommendation: 'follow_up', strategy: 'hold'),
+        ),
+        now: now,
+      ),
+    );
+    expect(find.text(noAssessmentLine), findsNothing);
+    expect(find.textContaining('Assessed'), findsOneWidget);
+  });
+
+  testWidgets(
+    'authorization sheet defaults to amend and wait_safe without an assessment',
+    (tester) async {
+      for (final state in const ['not_requested', 'unavailable', 'failed']) {
+        String? routing;
+        String? strategy;
+        await pumpKit(
+          tester,
+          PlanChangeCard(
+            change: change(assessmentState: state),
+            now: now,
+            onAuthorize: (r, s) async {
+              routing = r;
+              strategy = s;
+            },
+          ),
+        );
+        await tester.tap(find.text('Authorize'));
+        await tester.pumpAndSettle();
+        // The sheet opens on amend and wait_safe, so authorizing without
+        // touching a choice sends the person's own default.
+        await tester.tap(find.text('Authorize').last);
+        await tester.pumpAndSettle();
+        expect(routing, 'amend', reason: state);
+        expect(strategy, 'wait_safe', reason: state);
+      }
+    },
+  );
 
   testWidgets('authorizes with the defaults, each choice saying what it does', (
     tester,

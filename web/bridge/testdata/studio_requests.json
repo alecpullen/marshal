@@ -1440,6 +1440,54 @@
     ]
   },
   {
+    "method": "recall",
+    "http": "GET",
+    "path": "/api/sessions/session-1/recall",
+    "query": [
+      "cursor",
+      "q"
+    ],
+    "body": []
+  },
+  {
+    "method": "recall",
+    "http": "GET",
+    "path": "/api/sessions/session-1/recall",
+    "query": [
+      "q"
+    ],
+    "body": []
+  },
+  {
+    "method": "recallContext",
+    "http": "POST",
+    "path": "/api/sessions/session-1/recall/context",
+    "query": [],
+    "body": [
+      "loadMore",
+      "ref"
+    ]
+  },
+  {
+    "method": "recallContext",
+    "http": "POST",
+    "path": "/api/sessions/session-1/recall/context",
+    "query": [],
+    "body": [
+      "ref"
+    ]
+  },
+  {
+    "method": "recallQuote",
+    "http": "POST",
+    "path": "/api/sessions/session-1/recall/quote",
+    "query": [],
+    "body": [
+      "existingDraft",
+      "refs"
+    ]
+  },
+  {
     "method": "recentPrompts",
     "http": "GET",
     "path": "/api/prompts/recent",

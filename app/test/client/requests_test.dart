@@ -830,6 +830,31 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // Sessions and the fleet's own screen.
   await r.call('stack', () => c.stack('session-1'));
+  await r.call(
+    'recall',
+    () => c.recall('session-1', query: 'daemon reconnect'),
+  );
+  await r.call(
+    'recall',
+    () => c.recall('session-1', query: 'daemon reconnect', cursor: 'c-1'),
+  );
+  const ref = RecallRef(
+    sessionID: 'session-1',
+    generationID: 'gen-1',
+    generationSeq: 1,
+    turnSeq: 2,
+    role: 'assistant',
+    createdAt: '2026-01-01T00:00:00Z',
+  );
+  await r.call('recallContext', () => c.recallContext('session-1', ref));
+  await r.call(
+    'recallContext',
+    () => c.recallContext('session-1', ref, loadMore: 'before'),
+  );
+  await r.call(
+    'recallQuote',
+    () => c.recallQuote('session-1', const [ref], 'existing draft'),
+  );
   await r.call('commands', () => c.commands('session-1'));
   await r.call('runCommand', () => c.runCommand('session-1', 'plan', const []));
   await r.stream('sessionEvents', c.sessionEvents('session-1'));

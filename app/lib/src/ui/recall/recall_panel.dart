@@ -1,7 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/widgets.dart';
-
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/recall_model.dart';
 import '../kit/kit.dart';

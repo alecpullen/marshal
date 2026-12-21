@@ -146,6 +146,8 @@ var auditFragments = map[string]auditFragment{
 	"PATCH /api/sessions/{id}/access":                           {Fragment: "changed who may use a session"},
 	"POST /api/sessions/{id}/subagents/{subagentId}/steer":      {Fragment: "steered a subagent"},
 	"POST /api/sessions/{id}/subagents/{subagentId}/cancel":     {Fragment: "cancelled a subagent"},
+	"POST /api/sessions/{id}/recall/context":                    {Fragment: "inspected an earlier turn in a session"},
+	"POST /api/sessions/{id}/recall/quote":                      {Fragment: "quoted earlier turns into a session's draft"},
 	"POST /api/agents":                                          {Fragment: "started an agent"},
 	"POST /api/agents/{id}/merge":                               {Fragment: "merged an agent"},
 	"POST /api/agents/{id}/discard":                             {Fragment: "discarded an agent"},

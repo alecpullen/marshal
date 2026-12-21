@@ -11,7 +11,7 @@ import '../../model/marshal_model.dart';
 import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/marshal_supervisor.dart';
-import '../../model/marshal_work.dart' show MarshalWorkItem;
+import '../../model/marshal_work.dart' show MarshalWork, MarshalWorkItem;
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
 import '../../model/thread_view_state.dart';
@@ -61,6 +61,8 @@ class MarshalPlace extends StatefulWidget {
     this.preview,
     this.canApprove,
     this.panelMemory,
+    this.blockerDetail,
+    this.workerDetail,
   });
 
   /// The host-local tasks, drafts and attention result.
@@ -162,6 +164,26 @@ class MarshalPlace extends StatefulWidget {
   /// (supervisor design D1). Null starts on the panel's default tab.
   final SupervisorPanelMemory? panelMemory;
 
+  /// One blocked item's detail, drawn through the panel's Work route when a
+  /// caller supplies it (plan 08-conversation-cards task 2). Null leaves the
+  /// panel's own rows, so a default caller is unchanged.
+  final Widget Function(
+    BuildContext context,
+    MarshalWork work,
+    MarshalWorkItem item,
+  )?
+  blockerDetail;
+
+  /// One item's worker detail, drawn through the panel's Work route when a
+  /// caller supplies it and the item names a worker. Null leaves the panel's
+  /// own rows, so a default caller is unchanged.
+  final Widget Function(
+    BuildContext context,
+    MarshalWork work,
+    MarshalWorkItem item,
+  )?
+  workerDetail;
+
   @override
   State<MarshalPlace> createState() => _MarshalPlaceState();
 }
@@ -221,6 +243,8 @@ class _MarshalPlaceState extends State<MarshalPlace> {
             onApproveProposal: widget.onApproveProposal,
             preview: widget.preview,
             canApprove: widget.canApprove,
+            blockerDetail: widget.blockerDetail,
+            workerDetail: widget.workerDetail,
             memory: widget.panelMemory,
           ),
         ),
@@ -344,6 +368,8 @@ class _MarshalPlaceState extends State<MarshalPlace> {
                     onApproveProposal: widget.onApproveProposal,
                     preview: widget.preview,
                     canApprove: widget.canApprove,
+                    blockerDetail: widget.blockerDetail,
+                    workerDetail: widget.workerDetail,
                     memory: widget.panelMemory,
                   ),
                 ),

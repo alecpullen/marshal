@@ -1,10 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/marshal_cards.dart';
+import 'package:marshal_app/src/model/marshal_supervisor.dart';
+import 'package:marshal_app/src/model/marshal_work.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
+import 'package:marshal_app/src/model/work_item_model.dart' show Stage;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/conversation_card.dart';
+import 'package:marshal_app/src/ui/marshal/work_panel.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 
 import '../support/kit.dart';
@@ -367,5 +371,97 @@ void main() {
     expect(cardY, lessThan(step2Y));
     store.dispose();
     view.dispose();
+  });
+
+  testWidgets('the Work route presents blocker and worker detail', (
+    tester,
+  ) async {
+    final item = MarshalWorkItem(
+      id: 'wo-1',
+      instance: 'd-a',
+      host: 'alpha',
+      projectId: 'p-a',
+      projectRoot: '/home/u/alpha',
+      title: 'Connect work cards',
+      state: 'blocked',
+      stage: Stage.implement,
+      ownership: MarshalWorkOwnership.single,
+      readiness: MarshalReadiness.workerStarted,
+      needs: const [],
+      neededBy: const [],
+      notAlongside: const [],
+      unresolvedNeeds: const [],
+      blockers: const ['check:unit'],
+      worker: const MarshalWorkWorker(
+        agentId: 'agent-1',
+        sessionId: 'sess-1',
+        role: 'implementer',
+        parked: false,
+        stale: false,
+      ),
+    );
+    final work = MarshalWork(
+      scope: const MarshalScope(
+        servingHost: 'alpha',
+        servingInstance: 'd-a',
+        kind: MarshalScopeKind.task,
+        taskId: 't-1',
+        entries: [
+          MarshalScopeEntry(
+            instance: 'd-a',
+            host: 'alpha',
+            projectId: 'p-a',
+            projectRoot: '/home/u/alpha',
+          ),
+        ],
+        unresolved: [],
+      ),
+      observedAt: now,
+      ownedAssignments: const [],
+      observedLinks: const [],
+      submissions: const [],
+      items: [item],
+      needs: const [],
+      notAlongside: const [],
+      unresolvedNeeds: const [],
+      cycles: const [],
+      partial: false,
+      limited: false,
+      cachedOnly: false,
+    );
+
+    // A caller that wires the details: the Work route presents the same
+    // blocker_detail and worker_detail the panel routes draw, keyed to the
+    // item and the work it was read from.
+    await pumpKit(
+      tester,
+      WorkPanel(
+        work: work,
+        host: 'alpha',
+        now: now,
+        blockerDetail: (context, item) => const Text('Blocker detail body'),
+        workerDetail: (context, item) => const Text('Worker detail body'),
+      ),
+      height: 2400,
+    );
+    await tester.pump();
+    await tester.tap(find.text('Connect work cards'));
+    await tester.pump();
+    expect(find.text('Blocker detail body'), findsOneWidget);
+    expect(find.text('Worker detail body'), findsOneWidget);
+
+    // A default caller is unchanged: neither detail is drawn and the item's
+    // own rows are drawn as they always were.
+    await pumpKit(
+      tester,
+      WorkPanel(work: work, host: 'alpha', now: now),
+      height: 2400,
+    );
+    await tester.pump();
+    await tester.tap(find.text('Connect work cards'));
+    await tester.pump();
+    expect(find.text('Blocker detail body'), findsNothing);
+    expect(find.text('Worker detail body'), findsNothing);
+    expect(find.text('check:unit'), findsOneWidget);
   });
 }

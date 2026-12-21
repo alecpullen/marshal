@@ -25,7 +25,8 @@ import '../../model/marshal_model.dart';
 import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/marshal_supervisor.dart';
-import '../../model/marshal_work.dart' show MarshalWorkItem;
+import '../../model/marshal_blocker.dart' show buildMarshalBlocker;
+import '../../model/marshal_work.dart' show MarshalWork, MarshalWorkItem;
 import '../../model/model_choices.dart';
 import '../../model/new_project_model.dart';
 import '../../model/new_work_model.dart';
@@ -89,10 +90,12 @@ import '../factory/stop_confirm.dart';
 import '../factory/work_item_screen.dart';
 import '../kit/kit.dart';
 import '../marshal/conversation_card.dart';
+import '../marshal/blocker_detail.dart';
 import '../marshal/marshal_place.dart';
 import '../marshal/reference_picker.dart';
 import '../marshal/supervisor_overview.dart' show SupervisorCurrentTask;
 import '../marshal/supervisor_panel.dart' show SupervisorPanelMemory;
+import '../marshal/worker_detail.dart';
 import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
 import '../shared/plan_usage.dart' show PlanUsageScope;
@@ -6508,8 +6511,66 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         onDiscuss: widget.onDiscuss,
         onApproveProposal: widget.onApproveProposal,
         canApprove: widget.canApprove,
+        blockerDetail: _blockerDetail,
+        workerDetail: _workerDetail,
         panelMemory: widget.panelMemory,
       ),
+    );
+  }
+
+  /// One blocked item's detail, presented through the panel's Work route
+  /// (plan 08-conversation-cards task 2): the same [BlockerDetail] the
+  /// blocker route draws, keyed to the item and the work it reads.
+  Widget _blockerDetail(
+    BuildContext context,
+    MarshalWork work,
+    MarshalWorkItem item,
+  ) => BlockerDetail(
+    blocker: buildMarshalBlocker(
+      work: work,
+      item: item,
+      pulls: widget.pulls?.views ?? const [],
+      factory: widget.factory,
+      host: widget.host,
+      now: widget.now,
+    ),
+    onDiscuss: widget.onDiscuss == null ? null : () => widget.onDiscuss!(item),
+  );
+
+  /// One item's worker detail, presented through the same route: the
+  /// read-only [WorkerDetail] keyed to the worker the item names. Opening
+  /// it never sends worker input, and it reads the stored transcript where
+  /// no live store is wired.
+  Widget _workerDetail(
+    BuildContext context,
+    MarshalWork work,
+    MarshalWorkItem item,
+  ) {
+    final worker = item.worker;
+    if (worker == null) return const SizedBox.shrink();
+    final alias = item.host.trim().isEmpty ? widget.host : item.host.trim();
+    return WorkerDetail(
+      worker: MarshalWorkerRef(
+        host: alias,
+        agentId: worker.agentId,
+        sessionId: worker.sessionId,
+        role: worker.role,
+        itemId: item.id,
+        itemTitle: item.title,
+        projectRoot: item.projectRoot,
+        availability: worker.parked
+            ? MarshalWorkerAvailability.parked
+            : MarshalWorkerAvailability.live,
+        stale: worker.stale,
+      ),
+      factory: widget.factory,
+      now: widget.now,
+      onOpenConversation: (worker) => widget.navigation.go(
+        Place(PlaceKind.thread, host: worker.host, id: worker.conversationId),
+      ),
+      onDiscuss: widget.onDiscuss == null
+          ? null
+          : (worker) => widget.onDiscuss!(item),
     );
   }
 }

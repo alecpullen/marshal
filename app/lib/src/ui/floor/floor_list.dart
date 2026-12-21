@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart' show FloorUnreadableRow, hostLossWords;
+import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../factory/priority_control.dart';
 import '../kit/kit.dart';
@@ -33,6 +34,7 @@ class FloorList extends StatelessWidget {
     this.showHosts = false,
     this.rowKey,
     this.workers,
+    this.moved,
   });
 
   /// The groups, already ordered by the grouping in force.
@@ -65,6 +67,10 @@ class FloorList extends StatelessWidget {
   /// The worker rack. At and above `Layout.narrow` the Floor keeps it under
   /// the list; below, it folds into a "Workers" group at the end.
   final Widget? workers;
+
+  /// The `Moved` mark a row draws, when its item changed while the person
+  /// was not looking (spec B.2).
+  final MovedMark? Function(FloorListRow row)? moved;
 
   @override
   Widget build(BuildContext context) {
@@ -316,6 +322,7 @@ class FloorList extends StatelessWidget {
   }) {
     final e = Ember.of(context);
     final order = row.order;
+    final mark = moved?.call(row);
     final showStatusWord = grouping != FloorGrouping.waitingOn;
     final title = order.item.title.trim().isEmpty
         ? order.item.id
@@ -370,6 +377,13 @@ class FloorList extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _titleLine(context, row, title, maxLines: 1),
+                    if (mark != null) ...[
+                      const SizedBox(height: Space.s6),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Pill(mark.label, mono: true, tooltip: mark.tooltip),
+                      ),
+                    ],
                     if (secondary.isNotEmpty)
                       Text(
                         secondary,
@@ -433,6 +447,7 @@ class FloorList extends StatelessWidget {
   Widget _narrowRow(BuildContext context, FloorListRow row) {
     final e = Ember.of(context);
     final order = row.order;
+    final mark = moved?.call(row);
     final showStatusWord = grouping != FloorGrouping.waitingOn;
     final title = order.item.title.trim().isEmpty
         ? order.item.id
@@ -494,6 +509,13 @@ class FloorList extends StatelessWidget {
             if (showStatusWord) ...[
               const SizedBox(height: Space.s8),
               _titleLine(context, row, title, maxLines: 2),
+            ],
+            if (mark != null) ...[
+              const SizedBox(height: Space.s6),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Pill(mark.label, mono: true, tooltip: mark.tooltip),
+              ),
             ],
             if (secondary.isNotEmpty) ...[
               const SizedBox(height: Space.s4),

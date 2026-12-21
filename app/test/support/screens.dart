@@ -2882,7 +2882,10 @@ final screens = <ScreenCase>[
     name: 'recall',
     ready: () => _recall(
       query: 'phrase',
-      hits: [_recallHit(3, 'daemon reconnect'), _recallHit(7, 'later decision')],
+      hits: [
+        _recallHit(3, 'daemon reconnect'),
+        _recallHit(7, 'later decision'),
+      ],
       nextCursor: 'cursor-2',
     ),
     states: _recallStates(),

@@ -80,26 +80,28 @@ class _RecallPanelState extends State<RecallPanel> {
       _inspection = null;
       _quoteFailure = null;
     });
-    widget.source.search(phrase, null).then(
-      (res) {
-        if (!mounted || gen != _gen) return;
-        setState(() {
-          _loading = false;
-          _searched = true;
-          _hits = res.hits ?? const [];
-          _unavailable = res.unavailable ?? const [];
-          _nextCursor = res.nextCursor;
-        });
-      },
-      onError: (Object error) {
-        if (!mounted || gen != _gen) return;
-        setState(() {
-          _loading = false;
-          _searched = true;
-          _failure = describeFailure(error);
-        });
-      },
-    );
+    widget.source
+        .search(phrase, null)
+        .then(
+          (res) {
+            if (!mounted || gen != _gen) return;
+            setState(() {
+              _loading = false;
+              _searched = true;
+              _hits = res.hits ?? const [];
+              _unavailable = res.unavailable ?? const [];
+              _nextCursor = res.nextCursor;
+            });
+          },
+          onError: (Object error) {
+            if (!mounted || gen != _gen) return;
+            setState(() {
+              _loading = false;
+              _searched = true;
+              _failure = describeFailure(error);
+            });
+          },
+        );
   }
 
   void _loadMoreResults() {
@@ -108,20 +110,22 @@ class _RecallPanelState extends State<RecallPanel> {
     if (phrase.isEmpty || cursor == null || cursor.isEmpty) return;
     _gen++;
     final gen = _gen;
-    widget.source.search(phrase, cursor).then(
-      (res) {
-        if (!mounted || gen != _gen) return;
-        setState(() {
-          _hits = [..._hits, ...(res.hits ?? const <RecallHit>[])];
-          _nextCursor = res.nextCursor;
-          _unavailable = res.unavailable ?? const [];
-        });
-      },
-      onError: (Object error) {
-        if (!mounted || gen != _gen) return;
-        setState(() => _failure = describeFailure(error));
-      },
-    );
+    widget.source
+        .search(phrase, cursor)
+        .then(
+          (res) {
+            if (!mounted || gen != _gen) return;
+            setState(() {
+              _hits = [..._hits, ...(res.hits ?? const <RecallHit>[])];
+              _nextCursor = res.nextCursor;
+              _unavailable = res.unavailable ?? const [];
+            });
+          },
+          onError: (Object error) {
+            if (!mounted || gen != _gen) return;
+            setState(() => _failure = describeFailure(error));
+          },
+        );
   }
 
   void _open(RecallHit hit) {
@@ -131,60 +135,68 @@ class _RecallPanelState extends State<RecallPanel> {
       _failure = null;
       _quoteFailure = null;
     });
-    widget.source.inspect(hit.ref, null).then(
-      (res) {
-        if (!mounted || gen != _gen) return;
-        setState(() => _inspection = res);
-      },
-      onError: (Object error) {
-        if (!mounted || gen != _gen) return;
-        setState(() => _failure = describeFailure(error));
-      },
-    );
+    widget.source
+        .inspect(hit.ref, null)
+        .then(
+          (res) {
+            if (!mounted || gen != _gen) return;
+            setState(() => _inspection = res);
+          },
+          onError: (Object error) {
+            if (!mounted || gen != _gen) return;
+            setState(() => _failure = describeFailure(error));
+          },
+        );
   }
 
   void _loadNeighbour(RecallContextResponse ctx, String side) {
     _gen++;
     final gen = _gen;
-    widget.source.inspect(ctx.ref, side).then(
-      (res) {
-        if (!mounted || gen != _gen) return;
-        final current = _inspection;
-        if (current == null) return;
-        final shown = current.turns ?? const <RecallTurn>[];
-        final added = res.turns ?? const <RecallTurn>[];
-        setState(() {
-          _inspection = RecallContextResponse(
-            ref: current.ref,
-            turns: side == 'before' ? [...added, ...shown] : [...shown, ...added],
-            moreBefore: res.moreBefore,
-            moreAfter: res.moreAfter,
-          );
-        });
-      },
-      onError: (Object error) {
-        if (!mounted || gen != _gen) return;
-        setState(() => _failure = describeFailure(error));
-      },
-    );
+    widget.source
+        .inspect(ctx.ref, side)
+        .then(
+          (res) {
+            if (!mounted || gen != _gen) return;
+            final current = _inspection;
+            if (current == null) return;
+            final shown = current.turns ?? const <RecallTurn>[];
+            final added = res.turns ?? const <RecallTurn>[];
+            setState(() {
+              _inspection = RecallContextResponse(
+                ref: current.ref,
+                turns: side == 'before'
+                    ? [...added, ...shown]
+                    : [...shown, ...added],
+                moreBefore: res.moreBefore,
+                moreAfter: res.moreAfter,
+              );
+            });
+          },
+          onError: (Object error) {
+            if (!mounted || gen != _gen) return;
+            setState(() => _failure = describeFailure(error));
+          },
+        );
   }
 
   void _quote() {
     if (_selected.isEmpty) return;
     final refs = List<RecallRef>.of(_selected);
     final existing = widget.draft();
-    widget.source.quote(refs, existing).then(
-      (res) {
-        if (!mounted) return;
-        setState(() => _quoteFailure = null);
-        widget.onQuote(res.text);
-      },
-      onError: (Object error) {
-        if (!mounted) return;
-        // A refused quote leaves the draft untouched.
-        setState(() => _quoteFailure = describeFailure(error));
-      },
-    );
+    widget.source
+        .quote(refs, existing)
+        .then(
+          (res) {
+            if (!mounted) return;
+            setState(() => _quoteFailure = null);
+            widget.onQuote(res.text);
+          },
+          onError: (Object error) {
+            if (!mounted) return;
+            // A refused quote leaves the draft untouched.
+            setState(() => _quoteFailure = describeFailure(error));
+          },
+        );
   }
 
   bool _same(RecallRef a, RecallRef b) =>
@@ -368,7 +380,11 @@ class _RecallPanelState extends State<RecallPanel> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  '${i == matched ? 'Match' : i < matched ? 'Before' : 'After'}'
+                  '${i == matched
+                      ? 'Match'
+                      : i < matched
+                      ? 'Before'
+                      : 'After'}'
                   ' · ${turns[i].ref.role} · ${_meta(turns[i].ref)}',
                   style: e.caption.tint(e.muted),
                 ),

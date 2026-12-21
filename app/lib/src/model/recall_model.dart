@@ -32,17 +32,16 @@ class RecallSource {
 
   /// POST /api/sessions/{id}/recall/context: the matching turn and its
   /// eligible neighbours, or five more on [loadMore] ("before" or "after").
-  final Future<RecallContextResponse> Function(
-    RecallRef ref,
-    String? loadMore,
-  ) inspect;
+  final Future<RecallContextResponse> Function(RecallRef ref, String? loadMore)
+  inspect;
 
   /// POST /api/sessions/{id}/recall/quote: the whole new draft text, the
   /// cited turns appended to [existingDraft].
   final Future<RecallQuoteResponse> Function(
     List<RecallRef> refs,
     String existingDraft,
-  ) quote;
+  )
+  quote;
 }
 
 /// What a fixture seeds the panel with, without a bridge: the screens in

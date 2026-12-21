@@ -32,10 +32,8 @@ RecallSource _source({
 }) => RecallSource(
   search:
       search ??
-      (query, cursor) async => RecallResponse(
-        hits: [_hit(3, 'daemon reconnect')],
-        total: 1,
-      ),
+      (query, cursor) async =>
+          RecallResponse(hits: [_hit(3, 'daemon reconnect')], total: 1),
   inspect:
       inspect ??
       (ref, loadMore) async => RecallContextResponse(
@@ -46,7 +44,8 @@ RecallSource _source({
       ),
   quote:
       quote ??
-      (refs, existing) async => RecallQuoteResponse(text: '$existing\n\n[quote]'),
+      (refs, existing) async =>
+          RecallQuoteResponse(text: '$existing\n\n[quote]'),
 );
 
 Future<void> _pumpThread(

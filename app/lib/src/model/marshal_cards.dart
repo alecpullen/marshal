@@ -17,6 +17,8 @@
 // Nothing here dispatches: a descriptor is data a screen draws, and no
 // rendering path sends an action.
 
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart' show FactoryItem, FactoryPR, FactoryWorker;
@@ -468,6 +470,35 @@ class MarshalCardSubmit {
       result: result,
       at: at,
     );
+  }
+
+  /// Reads one completed `factory_submit_plans` tool call as the transcript
+  /// holds it: the tool's own name, the call's identity and its answer text.
+  ///
+  /// The answer text is the JSON `writeFactoryToolResult` in
+  /// web/bridge/mcp_factory_tools.go writes into the tool's text block. A
+  /// call of another tool, a call that failed, and text that is not this
+  /// complete JSON are all null: what the model said about it never becomes
+  /// a result, and the row keeps its plain transcript text.
+  static MarshalCardSubmit? fromCallOutput({
+    required String nodeId,
+    required String callId,
+    required String? toolName,
+    required String? output,
+    bool failed = false,
+    DateTime? at,
+  }) {
+    if (toolName?.trim() != 'factory_submit_plans') return null;
+    if (failed) return null;
+    final raw = (output ?? '').trim();
+    if (raw.isEmpty) return null;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      return null;
+    }
+    return fromJson(nodeId: nodeId, callId: callId, json: decoded, at: at);
   }
 
   /// The transcript node the call appeared in.

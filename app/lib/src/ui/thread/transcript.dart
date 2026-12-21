@@ -342,6 +342,7 @@ class Transcript extends StatefulWidget {
     this.onOpenAssignment,
     this.onRetryAssignment,
     this.onOpenSubagent,
+    this.accessory,
   });
 
   /// The session's tree.
@@ -385,6 +386,17 @@ class Transcript extends StatefulWidget {
   /// Null leaves the row without the affordance rather than drawing one that
   /// goes nowhere.
   final void Function(int subagentId)? onOpenSubagent;
+
+  /// A caller-supplied accessory drawn above the row original transcript
+  /// evidence belongs to (plan 08-conversation-cards task 2): given a node id
+  /// the tree holds, it returns the widget to draw for that evidence — the
+  /// conversation cards Marshal resolved for it — or null for nothing.
+  ///
+  /// It is keyed to the node itself, so a card is drawn once at the message
+  /// or call it was attached to and never moved to a parent message or
+  /// inferred from time proximity. Null leaves every default caller exactly
+  /// as it was: no accessory, no extra row and no folded content changed.
+  final Widget? Function(String nodeId)? accessory;
 
   @override
   State<Transcript> createState() => _TranscriptState();
@@ -1144,16 +1156,19 @@ class _TranscriptState extends State<Transcript> {
     if (item.nodeId != null) {
       final id = item.nodeId!;
       return wrap(
-        SelectableRow(
-          nodeId: id,
-          child: _Row(
+        _withAccessory(
+          [id],
+          SelectableRow(
             nodeId: id,
-            depth: _depthOf[id] ?? 0,
-            store: widget.store,
-            view: widget.view,
-            density: mode,
-            onOpen: widget.onOpenNode,
-            onOpenSubagent: widget.onOpenSubagent,
+            child: _Row(
+              nodeId: id,
+              depth: _depthOf[id] ?? 0,
+              store: widget.store,
+              view: widget.view,
+              density: mode,
+              onOpen: widget.onOpenNode,
+              onOpenSubagent: widget.onOpenSubagent,
+            ),
           ),
         ),
       );
@@ -1179,7 +1194,14 @@ class _TranscriptState extends State<Transcript> {
       onOpenSubagent: widget.onOpenSubagent,
     );
     if (!item.expanded) {
-      return wrap(SelectableRow(nodeId: group.firstId, child: summary));
+      // A card attached to a row inside a folded group is still drawn, above
+      // the group row, so folding never hides evidence a card resolved.
+      return wrap(
+        _withAccessory(
+          group.ids,
+          SelectableRow(nodeId: group.firstId, child: summary),
+        ),
+      );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1191,18 +1213,43 @@ class _TranscriptState extends State<Transcript> {
             targets: _rowContexts,
             child: SelectableRow(
               nodeId: id,
-              child: _Row(
-                nodeId: id,
-                depth: _depthOf[id] ?? 0,
-                store: widget.store,
-                view: widget.view,
-                density: Density.comfortable,
-                onOpen: widget.onOpenNode,
-                onOpenSubagent: widget.onOpenSubagent,
+              child: _withAccessory(
+                [id],
+                _Row(
+                  nodeId: id,
+                  depth: _depthOf[id] ?? 0,
+                  store: widget.store,
+                  view: widget.view,
+                  density: Density.comfortable,
+                  onOpen: widget.onOpenNode,
+                  onOpenSubagent: widget.onOpenSubagent,
+                ),
               ),
             ),
           ),
       ],
+    );
+  }
+
+  /// [child] with the caller-supplied accessories for [ids] drawn above it,
+  /// or [child] unchanged when no accessory is wired or none is returned for
+  /// any of the ids.
+  ///
+  /// An accessory is drawn for the node its evidence belongs to: a card never
+  /// moves to a parent message, and folding a row never drops the card that
+  /// resolved for a node inside it.
+  Widget _withAccessory(Iterable<String> ids, Widget child) {
+    final build = widget.accessory;
+    if (build == null) return child;
+    final accessories = <Widget>[];
+    for (final id in ids) {
+      final accessory = build(id);
+      if (accessory != null) accessories.add(accessory);
+    }
+    if (accessories.isEmpty) return child;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [...accessories, child],
     );
   }
 

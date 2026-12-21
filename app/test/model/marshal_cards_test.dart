@@ -126,7 +126,7 @@ void main() {
     'itemId': itemId,
     'version': version,
     'state': state,
-    if (refused != null) 'refused': refused,
+    'refused': ?refused,
     'link': link,
     'planBytes': planBytes,
     'planSha256': planSha256,

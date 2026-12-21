@@ -20,6 +20,7 @@ import '../../model/handoff_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/marshal_access_model.dart';
 import '../../model/marshal_activity.dart' show MarshalAuditSource;
+import '../../model/marshal_cards.dart';
 import '../../model/marshal_model.dart';
 import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
@@ -87,6 +88,7 @@ import '../factory/run_screen.dart';
 import '../factory/stop_confirm.dart';
 import '../factory/work_item_screen.dart';
 import '../kit/kit.dart';
+import '../marshal/conversation_card.dart';
 import '../marshal/marshal_place.dart';
 import '../marshal/reference_picker.dart';
 import '../marshal/supervisor_overview.dart' show SupervisorCurrentTask;
@@ -6006,6 +6008,134 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   ThreadViewState? _view;
   String? _sessionId;
 
+  /// The conversation cards resolved for the open task's transcript
+  /// (plan 08-conversation-cards task 2): each keyed to the transcript
+  /// node its evidence belongs to. They are resolved again whenever the
+  /// transcript or the fresh factory read moves, and a slower resolution
+  /// never replaces a newer one.
+  MarshalCards _cards = MarshalCards.empty;
+  int _cardsSeq = 0;
+
+  /// Resolves the conversation cards from what the app already holds: the
+  /// completed `factory_submit_plans` calls the transcript carries, as
+  /// lookup hints validated against the fresh authorized factory read on its
+  /// owning host and the supervisor's scope. Nothing here dispatches: the
+  /// result is descriptors a screen draws.
+  void _resolveCards() {
+    final store = _store;
+    final snapshot = _supervisor?.snapshot;
+    final task = _model.task;
+    final seq = ++_cardsSeq;
+    if (store == null || snapshot == null || task == null) {
+      if (_cards.isNotEmpty) setState(() => _cards = MarshalCards.empty);
+      return;
+    }
+    final submits = <MarshalCardSubmit>[];
+    for (final node in store.nodes) {
+      final tool = node.tool;
+      if (tool == null) continue;
+      for (final call in tool.calls ?? const <WireCall>[]) {
+        final submit = MarshalCardSubmit.fromCallOutput(
+          nodeId: node.id,
+          callId: call.callID ?? '',
+          toolName: tool.name,
+          output: call.output,
+          failed: call.failed ?? false,
+        );
+        if (submit != null) submits.add(submit);
+      }
+    }
+    final factory = widget.factory;
+    final fresh = factory?.items() ?? const [];
+    unawaited(
+      buildMarshalCards(
+        taskId: task.id,
+        scope: snapshot.scope,
+        fresh: fresh,
+        identityOf: widget.identityOf,
+        submits: submits,
+        observedAt: widget.now,
+      ).then(
+        (cards) {
+          if (!mounted || seq != _cardsSeq) return;
+          setState(() => _cards = cards);
+        },
+        onError: (Object _) {
+          if (!mounted || seq != _cardsSeq) return;
+          setState(() => _cards = MarshalCards.empty);
+        },
+      ),
+    );
+  }
+
+  /// The accessory drawn above one transcript row: the cards resolved for
+  /// that original transcript evidence, or null when it has none.
+  Widget? _accessoryFor(String nodeId) {
+    final cards = _cards.cardsAt(nodeId);
+    if (cards.isEmpty) return null;
+    return ConversationCards(
+      cards: cards,
+      now: widget.now,
+      onOpen: widget.navigation.go,
+      onDiscuss: _discussCard,
+    );
+  }
+
+  /// Adds one card as a removable reference to the coordinator's draft, and
+  /// sends nothing: the same route the panel's *Discuss with Marshal* uses.
+  void _discussCard(MarshalCard card) {
+    final reference = _referenceOfCard(card);
+    if (reference == null || !reference.isValid) return;
+    if (_model.attachReference(reference)) setState(() {});
+  }
+
+  /// The typed reference one card names, built from the identities the card
+  /// validated against the store: never from the call's own link.
+  MarshalReference? _referenceOfCard(MarshalCard card) {
+    final host = card.host.trim().isEmpty ? widget.host : card.host.trim();
+    final projectId = card.projectId.trim();
+    if (projectId.isEmpty) return null;
+    switch (card.kind) {
+      case MarshalCardKind.submission:
+        if (card.submissionId.trim().isEmpty) return null;
+        return MarshalReference(
+          kind: MarshalReferenceKind.submission,
+          host: host,
+          projectId: projectId,
+          resourceId: card.submissionId,
+          name: card.title,
+        );
+      case MarshalCardKind.pull:
+        if (card.pullId.trim().isEmpty) return null;
+        return MarshalReference(
+          kind: MarshalReferenceKind.pullRequest,
+          host: host,
+          projectId: projectId,
+          resourceId: card.pullId,
+          name: card.title,
+        );
+      case MarshalCardKind.worker:
+        if (card.workerSession.trim().isEmpty) return null;
+        return MarshalReference(
+          kind: MarshalReferenceKind.workerSession,
+          host: host,
+          projectId: projectId,
+          resourceId: card.workerSession,
+          name: card.title,
+        );
+      case MarshalCardKind.blocker:
+      case MarshalCardKind.work:
+        if (card.itemId.trim().isEmpty) return null;
+        return MarshalReference(
+          kind: MarshalReferenceKind.item,
+          host: host,
+          projectId: projectId,
+          resourceId: card.itemId,
+          name: card.title,
+        );
+    }
+  }
+
   /// A session replaced during a build, released once the frame is done: a
   /// store is never disposed while a row it built may still be listening.
   void Function()? _releaseAfterFrame;
@@ -6016,19 +6146,31 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     _follow();
     _adoptSupervisor();
     _applyAbout();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _resolveCards();
+    });
   }
 
   void _adoptSupervisor() {
     _supervisor = widget.supervisorFor?.call(_model);
+    _supervisor?.addListener(_supervisorMoved);
     _supervisor?.start();
+  }
+
+  /// The supervisor's snapshot moved: the cards are resolved again from the
+  /// fresh authorized read and the scope it now holds.
+  void _supervisorMoved() {
+    if (mounted) _resolveCards();
   }
 
   @override
   void didUpdateWidget(_MarshalRegion old) {
     super.didUpdateWidget(old);
     if (old.supervisorFor != widget.supervisorFor) {
+      _supervisor?.removeListener(_supervisorMoved);
       _supervisor?.dispose();
       _adoptSupervisor();
+      _resolveCards();
     }
     if (old.taskId != widget.taskId || old.draft != widget.draft) _follow();
     if (old.about != widget.about ||
@@ -6037,6 +6179,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         old.draft != widget.draft) {
       _applyAbout();
     }
+    if (old.factory != widget.factory) _resolveCards();
   }
 
   /// Puts the text and the typed reference the place was opened with in the
@@ -6137,6 +6280,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
 
   @override
   void dispose() {
+    _supervisor?.removeListener(_supervisorMoved);
     _supervisor?.dispose();
     _releaseSession();
     _model.dispose();
@@ -6225,7 +6369,9 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   }
 
   void _transcriptChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    _resolveCards();
   }
 
   /// The coordinator's own last message for the open task, when it wrote one:
@@ -6311,7 +6457,15 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         // says which state it is in when it may not.
         transcript: store == null || view == null
             ? null
-            : Transcript(store: store, view: view, now: widget.now),
+            : Transcript(
+                store: store,
+                view: view,
+                now: widget.now,
+                // The cards resolved for the transcript's own evidence:
+                // drawn above the row they were attached to, never moved
+                // to a parent message or inferred from time proximity.
+                accessory: _accessoryFor,
+              ),
         composer: composer == null || view == null
             ? null
             : ThreadComposer(

@@ -135,57 +135,63 @@ class TopBar extends StatelessWidget {
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: Space.s16),
-              child: Row(
-                children: [
-                  if (leading != null) ...[
-                    leading!,
-                    const SizedBox(width: Space.s12),
-                  ],
-                  Expanded(
-                    child: _SequentialHeader(
-                      hasSubtitle: subtitle != null,
-                      hasExtras: extras.isNotEmpty,
-                      children: [
-                        Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: e.strong,
-                        ),
-                        if (subtitle != null)
-                          Text(
-                            subtitle!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: e.monoSmall.tint(e.muted),
-                          ),
-                        if (extras.isNotEmpty) _ExtrasStrip(children: extras),
-                      ],
-                    ),
-                  ),
-                  if (search != null) ...[
-                    const SizedBox(width: Space.s12),
-                    search!,
-                  ],
-                  if (status != null) ...[
-                    const SizedBox(width: Space.s12),
-                    status!,
-                  ],
-                  for (final fact in facts) ...[
-                    const SizedBox(width: Space.s12),
-                    fact,
-                  ],
-                  for (final action in actions) ...[
-                    const SizedBox(width: Space.s12),
-                    action,
-                  ],
-                ],
-              ),
+              child: _wide(e),
             ),
           ),
           const Hairline(),
         ],
       ),
+    );
+  }
+
+  /// The wide row: the page's header takes the room the rest leaves, as an
+  /// `Expanded` would. When the row cannot hold everything — the window is a
+  /// little wider than `Layout.narrow` with the panel open, or the text is
+  /// scaled up — the shell's search, then the actions and then the facts give
+  /// way in that order, each laid out at its own width but drawn not at all,
+  /// so the title stays and no row overflows. The header's own extras give
+  /// way inside it first (`_SequentialHeader`).
+  Widget _wide(Ember e) {
+    final children = <Widget>[];
+    if (leading != null) children.add(leading!);
+    final header = children.length;
+    children.add(
+      _SequentialHeader(
+        hasSubtitle: subtitle != null,
+        hasExtras: extras.isNotEmpty,
+        children: [
+          Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.strong,
+          ),
+          if (subtitle != null)
+            Text(
+              subtitle!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: e.monoSmall.tint(e.muted),
+            ),
+          if (extras.isNotEmpty) _ExtrasStrip(children: extras),
+        ],
+      ),
+    );
+    final searchIndex = search == null ? -1 : children.length;
+    if (search != null) children.add(search!);
+    if (status != null) children.add(status!);
+    final factStart = children.length;
+    children.addAll(facts);
+    final actionStart = children.length;
+    children.addAll(actions);
+    return _WideRow(
+      headerIndex: header,
+      hideOrder: [
+        if (searchIndex >= 0) searchIndex,
+        for (var i = actionStart; i < children.length; i++) i,
+        for (var i = factStart; i < factStart + facts.length; i++) i,
+      ],
+      children: children,
     );
   }
 
@@ -617,4 +623,205 @@ class _RenderExtrasStrip extends RenderBox
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
       defaultHitTestChildren(result, position: position);
+}
+
+/// Lays out the wide bar's children in order, 12 apart: the header takes the
+/// room the rest leaves, and the children listed in [hideOrder] give way in
+/// turn when even that cannot hold the row.
+class _WideRow extends MultiChildRenderObjectWidget {
+  const _WideRow({
+    required this.headerIndex,
+    required this.hideOrder,
+    required super.children,
+  });
+
+  final int headerIndex;
+  final List<int> hideOrder;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderWideRow(headerIndex: headerIndex, hideOrder: hideOrder);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderWideRow renderObject) {
+    renderObject
+      ..headerIndex = headerIndex
+      ..hideOrder = hideOrder;
+  }
+}
+
+class _RenderWideRow extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _HeaderParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _HeaderParentData> {
+  _RenderWideRow({
+    required int headerIndex,
+    required List<int> hideOrder,
+  }) // Dart has no private named parameter.
+    // ignore: prefer_initializing_formals
+    : _headerIndex = headerIndex,
+       // ignore: prefer_initializing_formals
+       _hideOrder = hideOrder;
+
+  int _headerIndex;
+  int get headerIndex => _headerIndex;
+  set headerIndex(int value) {
+    if (_headerIndex == value) return;
+    _headerIndex = value;
+    markNeedsLayout();
+  }
+
+  List<int> _hideOrder;
+  List<int> get hideOrder => _hideOrder;
+  set hideOrder(List<int> value) {
+    if (_hideOrder.length == value.length) {
+      var same = true;
+      for (var i = 0; i < value.length; i++) {
+        if (_hideOrder[i] != value[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
+    }
+    _hideOrder = value;
+    markNeedsLayout();
+  }
+
+  /// The children hidden as the row gave way: laid out at their own width,
+  /// drawn not at all, so the row never overflows.
+  final _hidden = <RenderBox>{};
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _HeaderParentData) {
+      child.parentData = _HeaderParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final children = <RenderBox>[];
+    var child = firstChild;
+    while (child != null) {
+      children.add(child);
+      child = childAfter(child);
+    }
+    if (children.isEmpty) {
+      size = constraints.constrain(Size.zero);
+      return;
+    }
+
+    final maxW = constraints.maxWidth;
+    final maxH = constraints.maxHeight;
+
+    // Each child first at its own width, whatever the row is given: what the
+    // row is too narrow to hold is then known before anything is decided.
+    final preferred = List<double>.filled(children.length, 0);
+    for (var i = 0; i < children.length; i++) {
+      final c = children[i];
+      c.layout(BoxConstraints(maxHeight: maxH), parentUsesSize: true);
+      preferred[i] = c.size.width;
+    }
+
+    var used = Space.s12 * (children.length - 1);
+    for (var i = 0; i < children.length; i++) {
+      if (i != headerIndex) used += preferred[i];
+    }
+    _hidden.clear();
+    var hiding = 0;
+    while (used > maxW && hiding < hideOrder.length) {
+      final i = hideOrder[hiding++];
+      if (i == headerIndex) continue;
+      _hidden.add(children[i]);
+      used -= preferred[i];
+    }
+
+    final headerWidth = math.max(0.0, maxW - used);
+    var x = 0.0;
+    var placed = 0;
+    final xs = List<double>.filled(children.length, 0);
+    var maxHeight = 0.0;
+    for (var i = 0; i < children.length; i++) {
+      final c = children[i];
+      if (_hidden.contains(c)) {
+        // Laid out at its own width above, so nothing inside overflowed;
+        // it keeps that size and is drawn none.
+        xs[i] = x;
+        continue;
+      }
+      if (placed > 0) x += Space.s12;
+      xs[i] = x;
+      if (i == headerIndex) {
+        c.layout(
+          BoxConstraints(
+            minWidth: headerWidth,
+            maxWidth: headerWidth,
+            maxHeight: maxH,
+          ),
+          parentUsesSize: true,
+        );
+      } else {
+        c.layout(
+          BoxConstraints(maxWidth: preferred[i], maxHeight: maxH),
+          parentUsesSize: true,
+        );
+      }
+      x += c.size.width;
+      maxHeight = math.max(maxHeight, c.size.height);
+      placed++;
+    }
+
+    for (var i = 0; i < children.length; i++) {
+      final c = children[i];
+      final pd = c.parentData! as _HeaderParentData;
+      if (_hidden.contains(c)) {
+        pd.offset = Offset.zero;
+      } else {
+        pd.offset = Offset(xs[i], (maxHeight - c.size.height) / 2);
+      }
+    }
+
+    size = constraints.constrain(Size(x, maxHeight));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    var child = firstChild;
+    while (child != null) {
+      if (!_hidden.contains(child)) {
+        final pd = child.parentData! as _HeaderParentData;
+        context.paintChild(child, offset + pd.offset);
+      }
+      child = childAfter(child);
+    }
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    var child = lastChild;
+    while (child != null) {
+      if (!_hidden.contains(child)) {
+        final pd = child.parentData! as _HeaderParentData;
+        final isHit = result.addWithPaintOffset(
+          offset: pd.offset,
+          position: position,
+          hitTest: (result, transformed) =>
+              child!.hitTest(result, position: transformed),
+        );
+        if (isHit) return true;
+      }
+      child = childBefore(child);
+    }
+    return false;
+  }
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    var child = firstChild;
+    while (child != null) {
+      if (!_hidden.contains(child)) visitor(child);
+      child = childAfter(child);
+    }
+  }
 }

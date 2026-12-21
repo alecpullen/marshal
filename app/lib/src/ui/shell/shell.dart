@@ -481,6 +481,10 @@ class _ShellState extends State<Shell> {
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // The open drawer sits beneath the compact bar (design-system.md
+              // §5): no page body stands above it to supply one, so the shell
+              // draws the bar for the place the drawer covers.
+              if (_panel) _bar(title: placeTitle(widget.place, widget.nav)),
               Expanded(
                 child: _panel
                     ? _sidebar(expanded: true, docked: false)

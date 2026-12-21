@@ -451,11 +451,13 @@ void main() {
     await settleIo(tester);
 
     // One child at a time: the second is beside the parent and the first is
-    // released with its own store, its model and its view.
+    // released with its own store, its model and its view. The bar's search
+    // is a field too, so the parent's composer and the child's are the other
+    // two.
     expect(find.byType(ChildPanel), findsOneWidget);
     expect(find.text('#8 · the docs sweep'), findsOneWidget);
     expect(find.text('#7 · the callers scan'), findsNothing);
-    expect(find.byType(EditableText), findsNWidgets(2));
+    expect(find.byType(EditableText), findsNWidgets(3));
   });
 
   testWidgets('steer and stop are sent to the child’s own routes', (

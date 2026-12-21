@@ -283,11 +283,16 @@ class _SearchPopoverState extends State<SearchPopover> {
       ),
     );
     // In a Row the field's own width is unbounded (the bar's search slot);
-    // a bounded parent, such as a Sheet, sizes it.
+    // a bounded parent, such as a Sheet or the bar's open row, sizes it. The
+    // `SizedBox` stays in both cases, so a change of constraints rebuilds
+    // nothing but its width.
     return LayoutBuilder(
-      builder: (context, constraints) => constraints.hasBoundedWidth
-          ? anchor
-          : SizedBox(width: Layout.rackSlotMax, child: anchor),
+      builder: (context, constraints) => SizedBox(
+        width: constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : Layout.rackSlotMax,
+        child: anchor,
+      ),
     );
   }
 }

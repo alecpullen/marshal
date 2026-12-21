@@ -1363,6 +1363,29 @@ func (f *factoryEffects) slotFree() bool {
 	return f.fleet == nil || f.fleet.slots.available() > 0
 }
 
+// slotCapacity answers how many agent slots the host has free now and how many it
+// has in all: the seam the backfill pass reads to leave the host's
+// reserveSlotsForPriority slots free for higher-priority work. An adapter with no
+// fleet behind it reports one free slot and no limit, as an unbounded pool does.
+func (f *factoryEffects) slotCapacity() (free, limit int) {
+	if f == nil || f.fleet == nil {
+		return 1, 0
+	}
+	limit, free = f.fleet.slots.capacity()
+	return free, limit
+}
+
+// drainAdmissionOpen answers whether a drain holds admission for a new step now:
+// it is the phase the bridge's own drain gate refuses on, asked without naming
+// an effect. The backfill pass reads it before journalling anything, so a drain
+// leaves no prepared backfill step holding a lane.
+func (f *factoryEffects) drainAdmissionOpen() bool {
+	if f == nil || f.fleet == nil {
+		return true
+	}
+	return f.fleet.drainOwners().admissionClosed(intakeSurfaceFactory) == nil
+}
+
 // setError records a failed read on the observation, keeping the error beside
 // its text. A rate limit is not overwritten by a later failure: it is the one
 // the scheduler has to act on.

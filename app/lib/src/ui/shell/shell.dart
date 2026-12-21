@@ -704,6 +704,19 @@ class _ShellState extends State<Shell> {
       tooltip: 'Needs you',
       onTap: () => _leave(() => widget.onSelect(const Place(PlaceKind.inbox))),
     );
+    // A page that already supplies a primary "New" action of its own — the
+    // Overview's New, the Project page's New, a PageBody page passing
+    // `Btn.primary('New', …)` — keeps its own actions; the shell adds the
+    // place-level New only where the bar has none. The Floor's "New work item"
+    // is a different action, so the place-level New stays beside it.
+    bool hasOwnNew(List<Widget> supplied) => supplied.any(
+      (action) =>
+          (action is Btn && action.primary && action.label == 'New') ||
+          (action is Row &&
+              action.children.any(
+                (c) => c is Btn && c.primary && c.label == 'New',
+              )),
+    );
     return TopBar(
       compact: narrow,
       leading: narrow
@@ -731,7 +744,7 @@ class _ShellState extends State<Shell> {
       usage: usage,
       actions: [
         ...actions,
-        if (widget.onNew != null)
+        if (widget.onNew != null && !hasOwnNew(actions))
           IconBtn(
             Glyphs.plus,
             tooltip: 'New',
@@ -760,28 +773,35 @@ class _ShellState extends State<Shell> {
   Future<void> _openSearchSheet(BuildContext context) async {
     if (_searchOpen) return;
     _openSearch();
-    await Sheet.show<void>(
-      context,
-      Sheet(
-        title: 'Search',
-        child: SearchPopover(
-          controller: _search,
-          focusNode: widget.searchFocus,
-          query: _searchQuery,
-          fixed: widget.nav.fixed,
-          projects: widget.nav.projects,
-          workItems: widget.workItems,
-          workers: widget.workers,
-          onQuery: (text) => setState(() => _searchQuery = text),
-          onSelect: (place) => _leave(() => _select(place)),
-          onOpenWorkItem: widget.onOpenWorkItem ?? (_, _) {},
-          onClose: () {
-            _closeSearch();
-            Navigator.of(context).maybePop();
-          },
+    try {
+      await Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'Search',
+          child: SearchPopover(
+            controller: _search,
+            focusNode: widget.searchFocus,
+            query: _searchQuery,
+            fixed: widget.nav.fixed,
+            projects: widget.nav.projects,
+            workItems: widget.workItems,
+            workers: widget.workers,
+            onQuery: (text) => setState(() => _searchQuery = text),
+            onSelect: (place) => _leave(() => _select(place)),
+            onOpenWorkItem: widget.onOpenWorkItem ?? (_, _) {},
+            onClose: () {
+              _closeSearch();
+              Navigator.of(context).maybePop();
+            },
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      // A barrier tap or a back gesture dismisses the sheet without calling
+      // the popover's onClose: clear the open flag here too, or the next tap
+      // on the search icon returns at the guard forever.
+      if (mounted && _searchOpen) _closeSearch();
+    }
   }
 
   /// The place's content, or the state that stands in for it (§7).
@@ -1631,7 +1651,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// it, and a place that edits watches the models it holds (F7 decision 3).
   final _unsaved = UnsavedGuard();
 
-  /// The node the sidebar's search field draws its keyboard from. The screen
+  /// The node the bar's search field draws its keyboard from. The screen
   /// owns it so `⌘K` can put the keyboard there from anywhere — including
   /// from inside another text field, which loses nothing typed by moving
   /// focus.
@@ -2485,7 +2505,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   },
                 ),
                 // `⌘K` and the shell's autofocus moved into `Shell` itself,
-                // beside the sidebar search field they move the keyboard to,
+                // beside the bar's search field they move the keyboard to,
                 // so this map carries the place keys alone.
               },
               child: shell,
@@ -4400,6 +4420,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           statuses: statuses,
           lanes: queue?.lanes ?? 0,
           held: queue?.held ?? 0,
+          idleSlots: queue?.idleSlots ?? 0,
           lostRecent: lostRecent ?? Duration.zero,
           lostRecentKnown: lostRecent != null,
         ),

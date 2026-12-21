@@ -702,6 +702,18 @@ func factoryRestackOffBaseReason(newBase, oldBase string, paths []string) string
 	return fmt.Sprintf("the branch does not stand on %s, the base the factory recorded for it, so it cannot be rebased onto %s", factorySeedShortSHA(oldBase), newBase)
 }
 
+// factoryRestackMergedReason says, for the implementer that merges it, why a
+// restack could not replay a branch that already merged the base it stands on:
+// a rebase would linearize the merge and replay the base's own commits. The
+// paths a merge of the new base would conflict in are named as a rebase's
+// conflict names them.
+func factoryRestackMergedReason(newBase string, paths []string) string {
+	if len(paths) > 0 {
+		return factoryRestackConflictReason(newBase, paths)
+	}
+	return fmt.Sprintf("the branch has merged its base, so it cannot be rebased onto %s; it takes the base by a merge", newBase)
+}
+
 // factoryRestackRepairStandsOnBase reports whether the item's newest restack is
 // one whose rebase git could not apply and the item still stands on the base that
 // restack moved it to. The restack is the factory's own act: the journal moved

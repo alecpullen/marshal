@@ -925,7 +925,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			// merge the implementer makes, as it does for a rebase git could not
 			// apply, and the paths a merge would conflict in are named for it.
 			out.BaseSHA = newBase
-			out.Error = factoryRestackOffBaseReason(newBase, offBase.OldBase, offBase.Paths)
+			if offBase.Merged {
+				out.Error = factoryRestackMergedReason(newBase, offBase.Paths)
+			} else {
+				out.Error = factoryRestackOffBaseReason(newBase, offBase.OldBase, offBase.Paths)
+			}
 			out.Confirmed = true
 			return out, nil
 		}

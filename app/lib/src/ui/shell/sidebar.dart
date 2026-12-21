@@ -1,5 +1,3 @@
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
-
 import '../../model/fleet_store.dart' show HostView;
 import '../../model/nav_model.dart';
 import '../../model/place.dart';
@@ -10,10 +8,10 @@ import 'host_switcher.dart';
 
 /// The Studio's navigation (design-system.md §5, Navigation): one [NavPanel],
 /// slim or expanded. Every fixed place is an item of it, once, with its icon
-/// and its label; expanded, the host switcher, the search field, the projects
-/// with their threads and the foot's *Open Fleet in TUI* follow them. In
-/// Settings the items are its sections under a Back row (F7 decision 7), drawn
-/// by the same panel at the same width, padding, row height and selection.
+/// and its label; expanded, the host switcher, the projects with their threads
+/// and the foot's *Open Fleet in TUI* follow them. In Settings the items are
+/// its sections under a Back row (F7 decision 7), drawn by the same panel at
+/// the same width, padding, row height and selection.
 ///
 /// It draws the model it is given and never fetches (F2 decision 3): the same
 /// [NavModel] makes the same sidebar in a test as on screen.
@@ -27,14 +25,12 @@ class Sidebar extends StatefulWidget {
     this.host,
     this.onHost,
     this.onAddProject,
-    this.onNew,
     this.onOpenFleetInTui,
     this.onLeaveSettings,
     this.now,
     this.expanded = true,
     this.onToggle,
     this.docked = true,
-    this.searchFocus,
   });
 
   final NavModel nav;
@@ -53,10 +49,6 @@ class Sidebar extends StatefulWidget {
   /// out, so a Studio that wires no bridge offers no sheet.
   final VoidCallback? onAddProject;
 
-  /// The place-level New (F9 B3): the plus beside the search field. Null leaves
-  /// it out — there is no project to start work in.
-  final VoidCallback? onNew;
-
   /// Copies the fleet command for the selected host.
   final VoidCallback? onOpenFleetInTui;
 
@@ -67,21 +59,17 @@ class Sidebar extends StatefulWidget {
   /// What a host's age is measured against.
   final DateTime? now;
 
-  /// Drawn with labels, the host switcher, search and tree; false draws the
-  /// slim, icons-only panel.
+  /// Drawn with labels, the host switcher and tree; false draws the slim,
+  /// icons-only panel.
   final bool expanded;
 
   /// Collapses or expands the panel. Null leaves the toggle out: the narrow
-  /// layout's panel is opened and closed by the app bar.
+  /// layout's panel is opened and closed by the bar.
   final VoidCallback? onToggle;
 
   /// Takes the panel's own width. False fills the parent, which is the narrow
   /// layout's panel.
   final bool docked;
-
-  /// The node the search field's keyboard belongs to, when the shell holds one
-  /// so `⌘K` can reach it from anywhere. Null leaves the field its own.
-  final FocusNode? searchFocus;
 
   @override
   State<Sidebar> createState() => _SidebarState();
@@ -96,39 +84,24 @@ class _SidebarState extends State<Sidebar> {
   /// starts closed: it is there to be found, not to be read.
   final _openEarlier = <String>{};
 
-  /// What is typed in the search field. While it holds something, the sidebar
-  /// draws what the search finds in place of its tree.
-  final _query = TextEditingController();
-
-  @override
-  void dispose() {
-    _query.dispose();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     if (widget.place.kind == PlaceKind.settings) return _settings();
     final fixed = widget.nav.fixed;
     final tree = _tree();
-    final found = _query.text.trim().isEmpty
-        ? null
-        : searchNav(fixed, tree, _query.text);
 
     return NavPanel(
       expanded: widget.expanded,
       onToggle: widget.onToggle,
       docked: widget.docked,
       items: [for (final place in fixed) _item(place)],
-      header: widget.expanded ? _header(fixed, tree) : null,
+      header: widget.expanded ? _header() : null,
       body: !widget.expanded
           ? const []
-          : found != null
-          ? _results(found)
           : [
               Padding(
                 // The label is inset as a row's content is; the plus ends at
-                // the edge the search's plus does.
+                // the edge the panel's plus does.
                 padding: const EdgeInsets.fromLTRB(
                   Space.s4,
                   Space.s6,
@@ -160,13 +133,8 @@ class _SidebarState extends State<Sidebar> {
     );
   }
 
-  /// The host switcher and the search field with the plus beside it.
-  ///
-  /// The search finds by title: what is typed narrows the tree to the places,
-  /// threads and projects whose words it holds, and Enter opens the first of
-  /// them. The plus beside it starts work, the way a page header's New does
-  /// (F9 B3).
-  Widget _header(List<NavPlace> fixed, List<NavProject> tree) {
+  /// The host switcher above the projects.
+  Widget _header() {
     final now = widget.now ?? DateTime.now();
     return Padding(
       padding: const EdgeInsets.fromLTRB(Space.s8, 0, Space.s8, Space.s8),
@@ -179,73 +147,9 @@ class _SidebarState extends State<Sidebar> {
             onSelect: widget.onHost ?? (_) {},
             now: now,
           ),
-          const SizedBox(height: Space.s8),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: Tip(
-                  message: 'Find a thread, project or place (⌘K)',
-                  child: CallbackShortcuts(
-                    // Escape is the field's own: it empties the search and
-                    // lets the keyboard go, so the tree's shortcuts work
-                    // again.
-                    bindings: {
-                      const SingleActivator(LogicalKeyboardKey.escape): _escape,
-                    },
-                    child: Field.search(
-                      controller: _query,
-                      hint: 'Search threads and places',
-                      focusNode: widget.searchFocus,
-                      onChanged: (_) => setState(() {}),
-                      onSubmitted: (text) =>
-                          _openFirst(searchNav(fixed, tree, text)),
-                    ),
-                  ),
-                ),
-              ),
-              if (widget.onNew != null) ...[
-                const SizedBox(width: Space.s8),
-                IconBtn(Glyphs.plus, tooltip: 'New', onTap: widget.onNew),
-              ],
-            ],
-          ),
         ],
       ),
     );
-  }
-
-  /// What the search found, drawn in place of the tree: places, then threads,
-  /// then projects, and a group with nothing in it is not drawn at all. The
-  /// fixed places stay where they are above it, so a place found here is also
-  /// the row it names.
-  List<Widget> _results(NavSearch found) {
-    if (found.isEmpty) {
-      final e = Ember.of(context);
-      return [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: Space.s4),
-          child: Text(
-            'Nothing is called “${_query.text.trim()}”',
-            style: e.small.tint(e.muted),
-          ),
-        ),
-      ];
-    }
-    return [
-      if (found.places.isNotEmpty) ...[
-        const _GroupLabel('Places'),
-        for (final place in found.places) _row(place),
-      ],
-      if (found.threads.isNotEmpty) ...[
-        const _GroupLabel('Threads'),
-        for (final thread in found.threads) _threadRow(thread),
-      ],
-      if (found.projects.isNotEmpty) ...[
-        const _GroupLabel('Projects'),
-        for (final project in found.projects) _projectRow(project),
-      ],
-    ];
   }
 
   /// The settings panel (F7 decision 7): the way back, the place's name, then
@@ -380,57 +284,8 @@ class _SidebarState extends State<Sidebar> {
     onTap: () => _open(Place(row.kind)),
   );
 
-  Widget _row(NavPlace row) => NavRow(
-    label: row.label,
-    icon: _icon(row.kind),
-    count: row.count,
-    selected: row.active,
-    onTap: () => _open(Place(row.kind)),
-  );
-
-  /// A project the search found: its folder and its name, opening its page.
-  Widget _projectRow(NavProject project) => NavRow(
-    label: project.name,
-    icon: Glyphs.folder,
-    selected: project.active,
-    onTap: () => _open(Place(PlaceKind.project, id: project.id)),
-  );
-
-  /// Opens [place], and clears the search: what was found is now what is open.
-  void _open(Place place) {
-    widget.onSelect(place);
-    if (_query.text.isNotEmpty) _clear();
-  }
-
-  /// Enter: the first entry the search draws — a place, else a thread, else a
-  /// project — opens, and the field goes back to empty.
-  void _openFirst(NavSearch found) {
-    if (found.places.isNotEmpty) {
-      _open(Place(found.places.first.kind));
-    } else if (found.threads.isNotEmpty) {
-      final first = found.threads.first;
-      _open(Place(PlaceKind.thread, host: first.host, id: first.id));
-    } else if (found.projects.isNotEmpty) {
-      _open(Place(PlaceKind.project, id: found.projects.first.id));
-    } else {
-      // Nothing was found to open: the field still empties, so the tree the
-      // person was looking for is one keystroke away.
-      _clear();
-    }
-  }
-
-  /// Empties the field, so the sidebar draws its tree again.
-  void _clear() {
-    _query.clear();
-    setState(() {});
-  }
-
-  /// Escape empties the search and lets go of the keyboard, so the tree's own
-  /// shortcuts work again: the field is the only thing Escape is bound to.
-  void _escape() {
-    _clear();
-    FocusScope.of(context).unfocus();
-  }
+  /// Opens [place]: what a row names is now what is open.
+  void _open(Place place) => widget.onSelect(place);
 
   /// The mark each fixed place carries (§6: a kind is an icon and a tooltip,
   /// and a place is its icon here).
@@ -481,18 +336,4 @@ class _SidebarState extends State<Sidebar> {
     model.ThreadKind.planRun => ThreadKind.planRun,
     model.ThreadKind.session => ThreadKind.session,
   };
-}
-
-/// The label above one group of search results, spaced as the tree's own
-/// `Projects` label is.
-class _GroupLabel extends StatelessWidget {
-  const _GroupLabel(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(Space.s4, Space.s6, Space.s4, Space.s4),
-    child: Label(text),
-  );
 }

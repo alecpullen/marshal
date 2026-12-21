@@ -166,6 +166,13 @@ class _SearchPopoverState extends State<SearchPopover> {
     widget.onClose();
   }
 
+  /// Escape empties the search, closes the panel and lets the keyboard go, so
+  /// the place's own shortcuts work again.
+  void _escape() {
+    _focus.unfocus();
+    widget.onClose();
+  }
+
   /// Enter opens the first result of the active scope, when it opens anything.
   void _openFirst() {
     final hits = [
@@ -178,7 +185,7 @@ class _SearchPopoverState extends State<SearchPopover> {
 
   @override
   Widget build(BuildContext context) {
-    return RawMenuAnchor(
+    final anchor = RawMenuAnchor(
       controller: _menu,
       consumeOutsideTaps: true,
       overlayBuilder: (context, info) {
@@ -208,7 +215,7 @@ class _SearchPopoverState extends State<SearchPopover> {
                 actions: {
                   DismissIntent: CallbackAction<DismissIntent>(
                     onInvoke: (_) {
-                      widget.onClose();
+                      _escape();
                       return null;
                     },
                   ),
@@ -264,9 +271,7 @@ class _SearchPopoverState extends State<SearchPopover> {
         child: CallbackShortcuts(
           // Escape empties the search and lets the keyboard go, so the place's
           // own shortcuts work again.
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.escape): widget.onClose,
-          },
+          bindings: {const SingleActivator(LogicalKeyboardKey.escape): _escape},
           child: Field.search(
             controller: widget.controller,
             hint: 'Search places and work',
@@ -276,6 +281,13 @@ class _SearchPopoverState extends State<SearchPopover> {
           ),
         ),
       ),
+    );
+    // In a Row the field's own width is unbounded (the bar's search slot);
+    // a bounded parent, such as a Sheet, sizes it.
+    return LayoutBuilder(
+      builder: (context, constraints) => constraints.hasBoundedWidth
+          ? anchor
+          : SizedBox(width: Layout.rackSlotMax, child: anchor),
     );
   }
 }

@@ -32,29 +32,33 @@ class HostChip extends StatelessWidget {
     final e = Ember.of(context);
     return Tip(
       message: tooltip,
-      child: Surface(
-        level: SurfaceLevel.card,
-        tone: SurfaceTone.plain,
-        radius: Radii.full,
-        padding: const EdgeInsets.symmetric(
-          horizontal: Space.s8,
-          vertical: Space.s4,
-        ),
-        onTap: onTap,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Dot(status, tooltip: tooltip),
-            const SizedBox(width: Space.s4),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: e.monoSmall,
+      // Hidden when the room cannot hold the chip, as the running pill is: the
+      // bar's extras give way rather than squeezing a chip past its dot.
+      child: _ShrinkToWidth(
+        child: Surface(
+          level: SurfaceLevel.card,
+          tone: SurfaceTone.plain,
+          radius: Radii.full,
+          padding: const EdgeInsets.symmetric(
+            horizontal: Space.s8,
+            vertical: Space.s4,
+          ),
+          onTap: onTap,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Dot(status, tooltip: tooltip),
+              const SizedBox(width: Space.s4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.monoSmall,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

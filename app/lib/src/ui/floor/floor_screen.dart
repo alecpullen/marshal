@@ -571,18 +571,12 @@ class _FloorScreenState extends State<FloorScreen> {
           // give: "Nothing on the floor" would claim the floor was read and
           // found empty, beside a message saying it could not be read.
           final unread = _isUnread(state);
-          final bar = isNarrow
-              ? _narrowStatusStrip(
-                  context,
-                  model,
-                  showPrimaryAction: !isEmpty,
-                  showAttention: !unread,
-                )
-              : _telemetryBar(
-                  model,
-                  showPrimaryAction: !isEmpty,
-                  showAttention: !unread,
-                );
+          final bar = _bar(
+            context,
+            model,
+            showPrimaryAction: !isEmpty,
+            showAttention: !unread,
+          );
 
           if (state == StateKind.loading ||
               state == StateKind.error ||
@@ -1017,38 +1011,57 @@ class _FloorScreenState extends State<FloorScreen> {
       state == StateKind.unauthorized ||
       state == StateKind.planned;
 
-  TopBar _telemetryBar(
+  /// The one bar above the Floor: the compact bar below `Layout.narrow`, the
+  /// wide one above it, with the shell's own chrome when the screen is under
+  /// a [TopBarScope]. With no scope — the Floor's own widget tests and the
+  /// gallery — the screen is the whole window and draws the bar itself.
+  TopBar _bar(
+    BuildContext context,
     FloorModel model, {
     required bool showPrimaryAction,
     bool showAttention = true,
   }) {
-    final filterMenu = _filterMenu(model);
-    final spendMeter = _spendMeter(model);
-    return TopBar(
-      title: 'Factory floor',
-      subtitle: showAttention ? attentionLine(model.allOrders) : null,
-      extras: [
-        for (final h in model.hosts)
-          HostChip(
-            label: '${h.host} ${h.threads}',
-            status: _hostStatus(h),
-            tooltip: _hostTooltip(
-              h,
-              lanes: h.host == model.queueHost ? model.lanes.length : null,
-              held: h.host == model.queueHost ? model.held : null,
-            ),
-            // A chip already showing narrows back to every host: the wide bar
-            // is the host selection here, and it must offer the way back
-            // (remote-studio F06).
-            onTap: widget.onSelectHost != null
-                ? () => widget.onSelectHost!(
-                    widget.hostFilter == h.host ? null : h.host,
-                  )
-                : null,
+    final title = 'Factory floor';
+    final subtitle = showAttention ? attentionLine(model.allOrders) : null;
+    final extras = [
+      for (final h in model.hosts)
+        HostChip(
+          label: '${h.host} ${h.threads}',
+          status: _hostStatus(h),
+          tooltip: _hostTooltip(
+            h,
+            lanes: h.host == model.queueHost ? model.lanes.length : null,
+            held: h.host == model.queueHost ? model.held : null,
           ),
-      ],
-      facts: [?spendMeter, ?filterMenu],
-      actions: [if (showPrimaryAction) ?_workOrderAction(model)],
+          // A chip already showing narrows back to every host: the bar is the
+          // host selection here, and it must offer the way back
+          // (remote-studio F06).
+          onTap: widget.onSelectHost != null
+              ? () => widget.onSelectHost!(
+                  widget.hostFilter == h.host ? null : h.host,
+                )
+              : null,
+        ),
+    ];
+    final facts = <Widget>[?_spendMeter(model), ?_filterMenu(model)];
+    final actions = <Widget>[if (showPrimaryAction) ?_workOrderAction(model)];
+    final scope = TopBarScope.maybeOf(context);
+    if (scope != null) {
+      return scope.bar(
+        title: title,
+        subtitle: subtitle,
+        extras: extras,
+        facts: facts,
+        actions: actions,
+      );
+    }
+    return TopBar(
+      compact: MediaQuery.sizeOf(context).width < Layout.narrow,
+      title: title,
+      subtitle: subtitle,
+      extras: extras,
+      facts: facts,
+      actions: actions,
     );
   }
 
@@ -1193,103 +1206,6 @@ class _FloorScreenState extends State<FloorScreen> {
     final parsed = at == null ? null : DateTime.tryParse(at);
     if (parsed == null) return 'now';
     return relativeAge(parsed, widget.now);
-  }
-
-  Widget _narrowStatusStrip(
-    BuildContext context,
-    FloorModel model, {
-    required bool showPrimaryAction,
-    bool showAttention = true,
-  }) {
-    final e = Ember.of(context);
-    final filterMenu = _filterMenu(model);
-    final hostMenu = _hostMenu(model);
-    final summary = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (showAttention)
-          Flexible(
-            child: Text(
-              attentionLine(model.allOrders),
-              // At 390 the line is four counts wide: it wraps rather than
-              // ellipsizing, because a count cut off ("1 queu…") is exactly
-              // the attention the line exists to give (legibility D10).
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: e.monoSmall.tint(e.muted),
-            ),
-          ),
-      ],
-    );
-    // The controls the wide bar keeps in its row: the host whose orders show
-    // (remote-studio F06), the project filter, and the work-order action
-    // (with its "Approve drafts together" menu once two drafts exist). A
-    // populated floor keeps all three at 390 as well, and they wrap rather
-    // than overflow when the window is narrow or the text is large.
-    final workOrderAction = showPrimaryAction ? _workOrderAction(model) : null;
-    final controls = <Widget>[?hostMenu, ?filterMenu, ?workOrderAction];
-
-    return Surface.flush(
-      level: SurfaceLevel.surface,
-      bordered: false,
-      radius: Radii.bar,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: Space.s16,
-              vertical: Space.s8,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                summary,
-                if (controls.isNotEmpty) ...[
-                  const SizedBox(height: Space.s8),
-                  Wrap(
-                    spacing: Space.s8,
-                    runSpacing: Space.s8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: controls,
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const Hairline(),
-        ],
-      ),
-    );
-  }
-
-  /// The host selector the narrow layout needs (remote-studio F06): a floor
-  /// showing one daemon says which, and choosing another is one tap away.
-  /// Null when the fleet lists no host to choose between, because a menu of
-  /// one answer is noise.
-  Widget? _hostMenu(FloorModel model) {
-    if (model.hosts.length < 2 || widget.onSelectHost == null) return null;
-    return Menu(
-      choices: [
-        MenuChoice(
-          'All hosts',
-          'Show work items from every host',
-          onSelect: () => widget.onSelectHost!(null),
-        ),
-        for (final host in model.hosts)
-          MenuChoice(
-            host.host,
-            _hostTooltip(host),
-            onSelect: () => widget.onSelectHost!(host.host),
-          ),
-      ],
-      anchor: (context, toggle) => Btn(
-        widget.hostFilter ?? 'All hosts',
-        icon: Glyphs.chevron_down,
-        onTap: toggle,
-      ),
-    );
   }
 
   Widget? _filterMenu(FloorModel model) {

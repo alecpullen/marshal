@@ -133,6 +133,40 @@ class ThreadHeader extends StatelessWidget {
       ),
     );
     final headline = narrow ? null : thread.headline;
+    final actions = _actions(narrow: narrow);
+    // Under the shell the bar carries the title, the kind line and the
+    // controls, with the shell's own chrome; the headline stands below it.
+    final scope = TopBarScope.maybeOf(context);
+    if (scope != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          scope.bar(
+            title: thread.title,
+            subtitle: rest,
+            extras: [Dot(_status(thread.status))],
+            actions: actions,
+          ),
+          if (headline != null &&
+              headline.isNotEmpty &&
+              thread.status != model.ThreadStatus.needsYou)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Layout.pageSide,
+                Space.s8,
+                Layout.pageSide,
+                Space.s8,
+              ),
+              child: Text(
+                headline,
+                style: e.small.tint(e.muted),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+      );
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         Layout.pageSide,
@@ -186,110 +220,110 @@ class ThreadHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(width: Space.s8),
-          if (runningCount != null && onShowSubagents != null) ...[
-            Tip(
-              message: 'Show the subagents',
-              child: Btn('$runningCount running', onTap: onShowSubagents),
-            ),
-            const SizedBox(width: Space.s6),
-          ],
-          if (onInspect != null)
-            IconBtn(
-              Glyphs.sidebar_right,
-              tooltip: 'Inspector',
-              onTap: onInspect,
-            ),
-          if (onDensityChanged != null) ...[
-            const SizedBox(width: Space.s6),
-            Menu(
-              choices: [
-                for (final level in Density.values)
-                  MenuChoice(
-                    level.words,
-                    level.about,
-                    onSelect: () => onDensityChanged!(level),
-                  ),
-              ],
-              anchor: (context, toggle) => Tip(
-                message: 'Detail level',
-                child: Btn(density.words, onTap: toggle),
-              ),
-            ),
-          ],
-          // Only a planning thread hands a plan off (external agents plan 5,
-          // task 7); every other thread draws no such control. On the narrow
-          // layout it is an item of the menu, where there is room for it.
-          if (thread.planning && !narrow) ...[
-            _handToFactory(),
-            const SizedBox(width: Space.s6),
-          ],
-          IconBtn(
-            Glyphs.share,
-            tooltip: 'Share a read-only status link',
-            onTap: onShare,
-          ),
-          // The menu carries what this thread can do to itself besides Share:
-          // Stop, Hold, a live subagent's Cancel, Delete, and a planning
-          // thread's handoff on the narrow layout. A null callback is omitted.
-          if (onStop != null ||
-              onHold != null ||
-              onCancelSubagent != null ||
-              onDelete != null ||
-              (thread.planning && narrow))
-            Menu(
-              choices: [
-                if (thread.planning && narrow)
-                  MenuChoice(
-                    'Hand to the factory',
-                    handToFactoryWhy ?? 'Freeze the plan and review it',
-                    // The item carries the reason and, while one stands, does
-                    // what the wide button's null `onTap` does: nothing. The
-                    // kit's menu has no disabled state (§7), so the gate is
-                    // here, where the wide layout gates it too.
-                    onSelect: handToFactoryWhy == null
-                        ? (onHandToFactory ?? () {})
-                        : () {},
-                  ),
-                if (onStop != null)
-                  MenuChoice('Stop', 'End the turn now', onSelect: onStop!),
-                if (onHold != null)
-                  MenuChoice(
-                    held ? 'Resume' : 'Hold',
-                    held
-                        ? 'Let it carry on from where it stopped'
-                        : 'Pause before its next step. Its work is kept.',
-                    onSelect: onHold!,
-                  ),
-                // A live subagent is cancelled from this menu too (agent
-                // control, decision 2): the acknowledgement is not the end, so
-                // the item disappears while the child shows Stopping.
-                if (onCancelSubagent != null)
-                  MenuChoice(
-                    'Cancel subagent',
-                    'Ask the subagent to stop; its completion says when it did',
-                    onSelect: onCancelSubagent!,
-                  ),
-                // Deleting a conversation is for an idle one (agent control,
-                // decision 5). While a turn runs the item is drawn but does
-                // nothing, and the reason is the item's own second line: the
-                // kit's menu has no disabled state (§7).
-                if (onDelete != null)
-                  MenuChoice(
-                    'Delete conversation',
-                    deleteWhy ?? 'Remove its history for good',
-                    onSelect: deleteWhy == null ? onDelete! : () {},
-                  ),
-              ],
-              anchor: (context, toggle) => IconBtn(
-                Glyphs.ellipsis,
-                tooltip: 'More actions',
-                onTap: toggle,
-              ),
-            ),
+          ...actions,
         ],
       ),
     );
   }
+
+  /// The thread's controls at the end of its header, or of its bar under the
+  /// shell: the running count, the inspector, the detail level, Share and the
+  /// overflow menu.
+  List<Widget> _actions({required bool narrow}) => [
+    if (runningCount != null && onShowSubagents != null) ...[
+      Tip(
+        message: 'Show the subagents',
+        child: Btn('$runningCount running', onTap: onShowSubagents),
+      ),
+      const SizedBox(width: Space.s6),
+    ],
+    if (onInspect != null)
+      IconBtn(Glyphs.sidebar_right, tooltip: 'Inspector', onTap: onInspect),
+    if (onDensityChanged != null) ...[
+      const SizedBox(width: Space.s6),
+      Menu(
+        choices: [
+          for (final level in Density.values)
+            MenuChoice(
+              level.words,
+              level.about,
+              onSelect: () => onDensityChanged!(level),
+            ),
+        ],
+        anchor: (context, toggle) => Tip(
+          message: 'Detail level',
+          child: Btn(density.words, onTap: toggle),
+        ),
+      ),
+    ],
+    // Only a planning thread hands a plan off (external agents plan 5,
+    // task 7); every other thread draws no such control. On the narrow
+    // layout it is an item of the menu, where there is room for it.
+    if (thread.planning && !narrow) ...[
+      _handToFactory(),
+      const SizedBox(width: Space.s6),
+    ],
+    IconBtn(
+      Glyphs.share,
+      tooltip: 'Share a read-only status link',
+      onTap: onShare,
+    ),
+    // The menu carries what this thread can do to itself besides Share:
+    // Stop, Hold, a live subagent's Cancel, Delete, and a planning
+    // thread's handoff on the narrow layout. A null callback is omitted.
+    if (onStop != null ||
+        onHold != null ||
+        onCancelSubagent != null ||
+        onDelete != null ||
+        (thread.planning && narrow))
+      Menu(
+        choices: [
+          if (thread.planning && narrow)
+            MenuChoice(
+              'Hand to the factory',
+              handToFactoryWhy ?? 'Freeze the plan and review it',
+              // The item carries the reason and, while one stands, does
+              // what the wide button's null `onTap` does: nothing. The
+              // kit's menu has no disabled state (§7), so the gate is
+              // here, where the wide layout gates it too.
+              onSelect: handToFactoryWhy == null
+                  ? (onHandToFactory ?? () {})
+                  : () {},
+            ),
+          if (onStop != null)
+            MenuChoice('Stop', 'End the turn now', onSelect: onStop!),
+          if (onHold != null)
+            MenuChoice(
+              held ? 'Resume' : 'Hold',
+              held
+                  ? 'Let it carry on from where it stopped'
+                  : 'Pause before its next step. Its work is kept.',
+              onSelect: onHold!,
+            ),
+          // A live subagent is cancelled from this menu too (agent
+          // control, decision 2): the acknowledgement is not the end, so
+          // the item disappears while the child shows Stopping.
+          if (onCancelSubagent != null)
+            MenuChoice(
+              'Cancel subagent',
+              'Ask the subagent to stop; its completion says when it did',
+              onSelect: onCancelSubagent!,
+            ),
+          // Deleting a conversation is for an idle one (agent control,
+          // decision 5). While a turn runs the item is drawn but does
+          // nothing, and the reason is the item's own second line: the
+          // kit's menu has no disabled state (§7).
+          if (onDelete != null)
+            MenuChoice(
+              'Delete conversation',
+              deleteWhy ?? 'Remove its history for good',
+              onSelect: deleteWhy == null ? onDelete! : () {},
+            ),
+        ],
+        anchor: (context, toggle) =>
+            IconBtn(Glyphs.ellipsis, tooltip: 'More actions', onTap: toggle),
+      ),
+  ];
 
   /// The plan's handoff, wide enough for its own button: faint, with the why
   /// it cannot be pressed as its tooltip, while a reason stands (§7).

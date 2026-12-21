@@ -92,26 +92,32 @@ func (p *Panel) setDraft(d acpwire.SkillDraft) {
 }
 
 func (p *Panel) buildFields() []*settings.Field {
-	fields := []*settings.Field{
-		settings.NewField("learn.header", "Project skill drafts", settings.KindHeader),
-	}
+	header := settings.NewField("learn.header", "Project skill drafts", settings.KindHeader)
+	settings.SetFieldDesc(header, "one /learn run's proposals from this session's evidence — review each draft independently")
+	fields := []*settings.Field{header}
 	if p.res.RetrievalFailed != "" {
-		fields = append(fields, settings.NewField("learn.retrieval", "Retrieval failed: "+p.res.RetrievalFailed, settings.KindHeader))
+		failed := settings.NewField("learn.retrieval", "Retrieval failed", settings.KindHeader)
+		settings.SetFieldDesc(failed, "Retrieval failed: "+p.res.RetrievalFailed)
+		fields = append(fields, failed)
 	}
 	if p.res.Searches > 0 || p.res.Files > 0 || p.res.Bytes > 0 {
 		counts := fmt.Sprintf("repository evidence: %d searches · %d files · %d bytes", p.res.Searches, p.res.Files, p.res.Bytes)
-		fields = append(fields, settings.NewField("learn.counts", counts, settings.KindHeader))
+		evidence := settings.NewField("learn.counts", counts, settings.KindHeader)
+		settings.SetFieldDesc(evidence, "the bounded repository evidence this run gathered, within the fixed caps")
+		fields = append(fields, evidence)
 	}
 	if p.errMsg != "" {
-		fields = append(fields, settings.NewField("learn.error", "error: "+p.errMsg, settings.KindHeader))
+		failed := settings.NewField("learn.error", "error: "+p.errMsg, settings.KindHeader)
+		settings.SetFieldDesc(failed, "the run refused and why")
+		fields = append(fields, failed)
 	}
 	if len(p.res.Drafts) == 0 {
 		text := "No project skill drafts proposed."
 		if p.res.Manual {
 			text = "No reusable evidence to draft from — create a skill from a template or edit one below."
 		}
-		none := settings.NewField("learn.empty", text, settings.KindHeader)
-		settings.SetFieldTitle(none, "(none)")
+		none := settings.NewField("learn.empty", "(none)", settings.KindHeader)
+		settings.SetFieldDesc(none, text)
 		fields = append(fields, none)
 	}
 
@@ -245,7 +251,10 @@ func (p *Panel) detailFrame(d acpwire.SkillDraft) *settings.Frame {
 		fields = append(fields, life)
 
 		if d.Error != "" {
-			fields = append(fields, settings.NewField("draft.error", "error: "+d.Error, settings.KindScalar))
+			rejected := settings.NewField("draft.error", "Error", settings.KindScalar)
+			settings.SetFieldDesc(rejected, "the proposal was rejected alone and why")
+			settings.SetFieldGetStr(rejected, func() string { return d.Error })
+			fields = append(fields, rejected)
 		}
 
 		if d.Status == "pending" {

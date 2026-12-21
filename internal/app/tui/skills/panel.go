@@ -376,10 +376,9 @@ func (p *Panel) detailFrame(s acpwire.SkillEntry) *settings.Frame {
 		// copy can be classified, and built-in and shared copies explain
 		// why they cannot.
 		switch {
-		case s.Scope == scopeBuiltin:
-			fields = append(fields, readOnlyRow("built-in skills are read-only through Marshal — their type cannot be changed"))
-		case s.Scope == scopeShared:
-			fields = append(fields, readOnlyRow("shared skills are read-only through Marshal — change their type where they were installed"))
+		case s.Scope == scopeBuiltin, s.Scope == scopeShared:
+			// The read-only row below says why neither a type edit nor a
+			// removal is offered for this copy.
 		case s.Scope == scopeGlobal || (s.Scope == scopeProject && p.projectTrusted):
 			sel := settings.NewField("detail.settype", "Set type", settings.KindEnum)
 			settings.SetFieldDesc(sel, "descriptive metadata only — it does not change loading or precedence")
@@ -462,11 +461,12 @@ func (p *Panel) detailFrame(s acpwire.SkillEntry) *settings.Frame {
 	})
 }
 
-// readOnlyRow is where an entry that Marshal cannot remove says why, in place
-// of the Remove action: the row explains the source instead of offering a
-// deletion the session would refuse.
+// readOnlyRow is where an entry Marshal cannot change or remove says why, in
+// place of the actions: the row explains the source instead of offering a
+// type edit or a deletion the session would refuse.
 func readOnlyRow(text string) *settings.Field {
 	row := settings.NewField("detail.readonly", "Read-only", settings.KindScalar)
+	settings.SetFieldDesc(row, "read-only — "+text)
 	settings.SetFieldGetStr(row, func() string { return text })
 	return row
 }
@@ -652,11 +652,10 @@ func (p *Panel) buildFields() []*settings.Field {
 		// preference names the skill are otherwise invisible without opening
 		// each copy, so they belong in the row summary.
 		settings.SetFieldSummary(f, func() string {
-			label := s.TypeLabel
-			if label == "" {
-				label = "Uncategorized"
+			parts := []string{s.Scope}
+			if s.TypeLabel != "" && s.TypeLabel != "Uncategorized" {
+				parts = append(parts, s.TypeLabel)
 			}
-			parts := []string{s.Scope, label}
 			if p.isAutoloaded(s.Name) {
 				parts = append(parts, "autoload")
 			}

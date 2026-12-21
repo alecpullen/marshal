@@ -1100,3 +1100,66 @@ func TestSaveUserModelsRoundTrip(t *testing.T) {
 		t.Fatalf("config/save_models' overrides = %+v, want the written entry", sentOverrides)
 	}
 }
+
+// TestProviderUsageAnswersOverConfigProviderUsage pins the seam's call: the
+// answer's providers and windows arrive as config/provider_usage sent them,
+// and a call before an attach reports there is no session.
+func TestProviderUsageAnswersOverConfigProviderUsage(t *testing.T) {
+	ctx := context.Background()
+	host, a := dialScripted(t, DialOptions{})
+
+	if _, err := host.ProviderUsage(ctx, ""); !errors.Is(err, errNoSession) {
+		t.Fatalf("ProviderUsage before an attach = %v, want %v", err, errNoSession)
+	}
+
+	attachScripted(t, host, a, "s1", acpwire.SessionStatus{WorkingDir: "B"})
+	limited := true
+	var got acpwire.ProviderUsageResult
+	params, err := callHost(t, a, acpwire.MethodProviderUsage, "s1",
+		acpwire.ProviderUsageResult{Providers: []acpwire.ProviderUsage{{
+			Provider: "codex",
+			Plan:     "go",
+			Windows: []acpwire.UsageWindow{{
+				Label:   "5 hours",
+				Used:    0.61,
+				ResetAt: "2026-12-20T15:00:00Z",
+				Limited: &limited,
+			}},
+		}}},
+		func() error {
+			var err error
+			got, err = host.ProviderUsage(ctx, "")
+			return err
+		})
+	if err != nil {
+		t.Fatalf("ProviderUsage: %v", err)
+	}
+
+	var sent acpwire.ProviderUsageParams
+	if err := json.Unmarshal(params, &sent); err != nil {
+		t.Fatalf("decode config/provider_usage params: %v", err)
+	}
+	if sent.SessionID != "s1" || sent.Provider != "" {
+		t.Fatalf("config/provider_usage params = %+v, want session s1 and every provider", sent)
+	}
+	if len(got.Providers) != 1 {
+		t.Fatalf("ProviderUsage = %+v, want one provider", got.Providers)
+	}
+	provider := got.Providers[0]
+	if provider.Provider != "codex" || provider.Plan != "go" {
+		t.Fatalf("provider = %+v, want codex on the go plan", provider)
+	}
+	if len(provider.Windows) != 1 {
+		t.Fatalf("windows = %+v, want one window", provider.Windows)
+	}
+	window := provider.Windows[0]
+	if window.Label != "5 hours" || window.Used != 0.61 {
+		t.Errorf("window = %+v, want 5 hours used 0.61", window)
+	}
+	if window.ResetAt != "2026-12-20T15:00:00Z" {
+		t.Errorf("resetAt = %q, want 2026-12-20T15:00:00Z", window.ResetAt)
+	}
+	if window.Limited == nil || !*window.Limited {
+		t.Errorf("limited = %v, want true", window.Limited)
+	}
+}

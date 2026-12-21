@@ -394,7 +394,7 @@ func factoryNeedChain(view factoryItemView, start, target string) ([]string, boo
 // base its needs decided, and changing them under it would move that base.
 // Not-alongside says only which items never share a lane, so it may move at any
 // time.
-func factoryApplySetEdges(i *FactoryItem, c FactoryCommand, view factoryItemView) error {
+func factoryApplySetEdges(i *FactoryItem, c FactoryCommand, view factoryItemView, now time.Time) error {
 	q := c.Queue
 	if q == nil {
 		return fmt.Errorf("%w: queue payload required", errFactoryInput)
@@ -410,6 +410,12 @@ func factoryApplySetEdges(i *FactoryItem, c FactoryCommand, view factoryItemView
 	}
 	if err := factoryCheckEdges(view, *i, needs, notAlongside); err != nil {
 		return err
+	}
+	if !factorySameEdges(needs, i.Needs) {
+		// Re-pointing the needs drops the deliberate soft-start override: the
+		// item no longer branches from the need the person chose, so it waits
+		// on its needs again until a new soft_start is asked for.
+		factoryClearSoftStart(i, now, "the item's needs changed after it soft-started; the soft start was cleared")
 	}
 	i.Needs, i.NotAlongside = needs, notAlongside
 	return nil
@@ -477,6 +483,118 @@ func factoryNeedsMet(view factoryItemView, i FactoryItem) (met bool, failed, wai
 		}
 	}
 	return len(failed) == 0 && len(waiting) == 0, failed, waiting
+}
+
+// factorySoftStarted reports whether the item was soft-started: the person
+// started a queued item on a blocking need's published pull request head while
+// the need edge stayed in place (blast radius design D3). A later edge change
+// clears it, so the override never survives a need it no longer branches from.
+func factorySoftStarted(i FactoryItem) bool {
+	for n := len(i.History) - 1; n >= 0; n-- {
+		switch i.History[n].Kind {
+		case "soft_started":
+			return true
+		case "soft_start_cleared":
+			return false
+		}
+	}
+	return false
+}
+
+// factoryClearSoftStart drops a soft-start override whose need edge has changed:
+// the bypass, the stack base it recorded, and the base sha. The item waits on
+// its needs again, and a later soft_start is offered on what remains.
+func factoryClearSoftStart(i *FactoryItem, now time.Time, reason string) {
+	if i == nil || !factorySoftStarted(*i) {
+		return
+	}
+	i.Stack = nil
+	i.BaseSHA = ""
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "soft_start_cleared", Message: reason})
+}
+
+// factoryNeedPublishedHead answers the head of a need's published pull request,
+// or "" when it has none: a closed or merged pull request is not a head a
+// dependent can start on.
+func factoryNeedPublishedHead(need FactoryItem) string {
+	if len(need.PRs) == 0 {
+		return ""
+	}
+	p := need.PRs[len(need.PRs)-1]
+	if p.State != "" && p.State != "open" {
+		return ""
+	}
+	return strings.TrimSpace(p.HeadSHA)
+}
+
+// factoryApplySoftStart applies the deliberate soft_start override (blast radius
+// design D3): a queued item blocked on an unmerged need with a published pull
+// request head records that head as its stack base, without dropping the need
+// edge. Hard merge-gating stays intact because the edge remains and the ready
+// gate still reads it.
+func factoryApplySoftStart(i *FactoryItem, p *factoryPrincipal, view factoryItemView, items factoryItems, now time.Time) error {
+	if i.State != "queued" {
+		return fmt.Errorf("%w: only a queued item can soft start; the item is %s", ErrFactoryConflict, i.State)
+	}
+	if len(i.Needs) == 0 {
+		return fmt.Errorf("%w: the item needs nothing to soft start on", ErrFactoryConflict)
+	}
+	if factorySoftStarted(*i) {
+		return fmt.Errorf("%w: the item already started on a current head", ErrFactoryConflict)
+	}
+	need, head, ok := factorySoftStartNeed(*i, view, items)
+	if !ok {
+		return fmt.Errorf("%w: no blocking need has a published pull request head to soft start on", ErrFactoryConflict)
+	}
+	stack := FactoryStack{
+		Kind:       factoryStackNeed,
+		BaseBranch: factoryNeedBranch(need),
+		State:      factoryStackStacked,
+		Needs:      []FactoryStackNeed{{ItemID: need.ID, HeadSHA: head}},
+	}
+	i.Stack = &stack
+	i.BaseSHA = head
+	message := fmt.Sprintf("the person started the item on need %s's current pull request head %s", need.ID, factorySeedShortSHA(head))
+	if p != nil {
+		i.History = append(i.History, p.event("soft_started", message, "", now))
+	} else {
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "soft_started", Message: message})
+	}
+	return nil
+}
+
+// factorySoftStartNeed answers the blocking need a soft start branches from and
+// the head of its published pull request. A met need blocks nothing, so it is
+// never one.
+func factorySoftStartNeed(i FactoryItem, view factoryItemView, items factoryItems) (FactoryItem, string, bool) {
+	var all []FactoryItem
+	lookup := func(id string) (FactoryItem, bool) {
+		if need, ok := factoryEdgeTarget(view, id); ok {
+			return need, true
+		}
+		if all == nil && items != nil {
+			all = items()
+			if all == nil {
+				all = []FactoryItem{}
+			}
+		}
+		for _, need := range all {
+			if need.ID == id {
+				return need, true
+			}
+		}
+		return FactoryItem{}, false
+	}
+	for _, id := range i.Needs {
+		need, ok := lookup(id)
+		if !ok || factoryNeedStateOf(need, ok) == factoryNeedMet {
+			continue
+		}
+		if head := factoryNeedPublishedHead(need); head != "" {
+			return need, head, true
+		}
+	}
+	return FactoryItem{}, "", false
 }
 
 // factoryDecisionNamesNeed reports whether d is a question a need raised —
@@ -597,6 +715,9 @@ func factoryApplyDropNeed(i *FactoryItem, c FactoryCommand, now time.Time) error
 			}
 		}
 	}
+	// Dropping a need changes the edges the soft-start override branched on,
+	// so the override is cleared with the edge it named.
+	factoryClearSoftStart(i, now, "the item's needs changed after it soft-started; the soft start was cleared")
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "need_dropped", Message: id})
 	return nil
 }

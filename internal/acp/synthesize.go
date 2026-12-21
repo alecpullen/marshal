@@ -18,12 +18,19 @@ import (
 	"marshal/internal/llm/schema"
 )
 
-// hostSynthesizeTimeout bounds one host/synthesize_report call, the engine's
-// single repair retry included. Synthesis is transcription of a turn that has
-// already finished, so a call that takes longer than a minute is a stuck
-// provider, not slow work; the caller's own, possibly shorter, deadline still
-// wins.
-const hostSynthesizeTimeout = 60 * time.Second
+// hostSynthesizeAttemptTimeout bounds one synthesis attempt: the first answer,
+// the schema downgrade, any repair turn and any transient retry each get this
+// long. A model writing a ~10 KB report can legitimately take longer than a
+// minute, and cutting it off surfaced as a stream that ended without a
+// completion signal rather than as the deadline it was.
+const hostSynthesizeAttemptTimeout = 90 * time.Second
+
+// hostSynthesizeTimeout is the ceiling over the whole host/synthesize_report
+// call, its repair retry and its transient retries included. Synthesis is
+// transcription of a turn that has already finished, so a call still running
+// after five minutes is a stuck provider, not slow work; the caller's own,
+// possibly shorter, deadline still wins.
+const hostSynthesizeTimeout = 5 * time.Minute
 
 // SynthesizeReporter serves host/synthesize_report: it resolves which Marshal
 // provider and model should answer, builds it from the user-global config, and
@@ -68,6 +75,11 @@ func NewSynthesizeReporter(m *ConfigManager) *SynthesizeReporter {
 // a FactoryReport carries — operationId, continuationId, baseSha, headSha — is
 // the caller's to stamp, so no model output can invent or resurrect one.
 func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.RawMessage) (any, error) {
+	// A $/cancel_request from the bridge ends the in-flight synthesis call,
+	// so a superseded or abandoned turn's transcription does not keep a model
+	// answering and spending tokens.
+	runCtx, cancelReq := cancellable(ctx)
+	defer cancelReq()
 	var p acpwire.SynthesizeReportParams
 	if err := decodeParams(params, &p, acpwire.MethodHostSynthesizeReport); err != nil {
 		return nil, invalidParamsError("%v", err)
@@ -94,10 +106,15 @@ func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.R
 	if err != nil {
 		return nil, serverErrorf("report synthesis: build provider %q: %v", name, err)
 	}
+	override := cfg.Models.Overrides[name+"/"+modelID]
+	thinkingOpts := provider.ThinkingOptionsFor(config.DataDir(r.home), name, pc, modelID, override.ThinkingOptions)
 
-	synthCtx, cancel := context.WithTimeout(ctx, hostSynthesizeTimeout)
+	synthCtx, cancel := context.WithTimeout(runCtx, hostSynthesizeTimeout)
 	defer cancel()
-	res, err := agent.SynthesizeFactoryReport(synthCtx, prov, modelID, p)
+	res, err := agent.SynthesizeFactoryReport(synthCtx, prov, modelID, p, agent.SynthesizeOptions{
+		ThinkingOptions: thinkingOpts,
+		AttemptTimeout:  hostSynthesizeAttemptTimeout,
+	})
 	if err != nil {
 		return nil, serverErrorf("report synthesis: %v", err)
 	}
@@ -105,9 +122,9 @@ func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.R
 	// Price the measured synthesis usage with the same estimate the turn
 	// metrics use, and give the call a durable usage identity so the bridge's
 	// ledger counts it once. An unpriced model is reported as unpriced, never
-	// as free.
+	// as free; a [models.overrides.<ref>.pricing] entry prices it.
 	if res.Usage != nil {
-		rate := pricing.Lookup(name, modelID, nil, nil)
+		rate := pricing.Lookup(name, modelID, override.Pricing, nil)
 		res.Usage.CostMicroUSD = pricing.EstimateCostMicroUSD(schema.TokenUsage{
 			PromptTokens:     res.Usage.PromptTokens,
 			CompletionTokens: res.Usage.CompletionTokens,
@@ -115,7 +132,7 @@ func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.R
 			CacheReadTokens:  res.Usage.CacheReadTokens,
 			CacheWriteTokens: res.Usage.CacheWriteTokens,
 		}, rate)
-		res.Usage.Priced = pricing.Known(name, modelID, nil)
+		res.Usage.Priced = pricing.Known(name, modelID, override.Pricing)
 		res.Usage.UsageID = "synth-" + rand.Text()
 	}
 	return res, nil

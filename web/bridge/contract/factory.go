@@ -1718,6 +1718,13 @@ type FactoryItemSummary struct {
 	// summary leaves out. It is omitted when the item's rounds record no
 	// causes, so a summary the Studio reads as an older bridge's is unchanged.
 	RoundCauses *FactoryRoundCauseCounts `json:"roundCauses,omitempty"`
+	// BlockedQueuedCount is how many distinct queued items transitively need
+	// this item (blast radius design D1). Closed and stopped items are never
+	// counted.
+	BlockedQueuedCount int `json:"blockedQueuedCount,omitempty"`
+	// BlockedQueuedIDs names the queued items BlockedQueuedCount counts,
+	// sorted and bounded.
+	BlockedQueuedIDs []string `json:"blockedQueuedIds,omitempty"`
 }
 
 // FactoryItemPage is the paged answer for `GET /api/factory/items?view=summary
@@ -2267,6 +2274,14 @@ type FactoryHostSettings struct {
 	// Absent (0) keeps every slot available for backfill. It is omitted when
 	// zero, so a host that never wrote it keeps the bytes it had.
 	ReserveSlotsForPriority int `json:"reserveSlotsForPriority,omitempty"`
+
+	// Paused is a person's halt of the host's factory: no new step is prepared
+	// into dispatch while it is set, and work already in flight settles
+	// normally. PausedAt, PausedBy and PausedReason record the decision.
+	Paused       bool   `json:"paused,omitempty"`
+	PausedAt     string `json:"pausedAt,omitempty"`
+	PausedBy     string `json:"pausedBy,omitempty"`
+	PausedReason string `json:"pausedReason,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical
@@ -2356,6 +2371,10 @@ type FactoryQueueStatus struct {
 	IdleSlots int                 `json:"idleSlots,omitempty"`
 	Next      []FactoryQueueNext  `json:"next"`
 	Items     []FactoryQueueEntry `json:"items"`
+	// Paused is true while a person has halted the host's factory. Lanes is
+	// deliberately unchanged: pausing does not pretend the host has fewer
+	// lanes, it just admits no new step.
+	Paused bool `json:"paused"`
 }
 
 // FactoryQueueNext is one item in the queue's claim order: the item that would

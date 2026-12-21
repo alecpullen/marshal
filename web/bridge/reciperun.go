@@ -294,19 +294,29 @@ func lastFinalMessage(stack json.RawMessage) string {
 	return ""
 }
 
-// lastJSONBlock returns the body of the last ```json fenced block in text.
+// lastJSONBlock returns the body of the last terminated ```json fenced
+// block in text. The opening fence allows spaces or tabs around a
+// case-insensitive language tag and is followed by a line break, so a
+// different tag such as ```jsonl or ```javascript does not count and an
+// unterminated trailing fence falls back to an earlier complete block.
 func lastJSONBlock(text string) (string, bool) {
-	const open = "```json"
-	start := strings.LastIndex(text, open)
-	for start >= 0 {
-		body := text[start+len(open):]
-		if nl := strings.IndexByte(body, '\n'); nl >= 0 {
-			if end := strings.Index(body[nl+1:], "```"); end >= 0 {
-				return strings.TrimSpace(body[nl+1 : nl+1+end]), true
-			}
+	const fence = "```"
+	for i := strings.LastIndex(text, fence); i >= 0; i = strings.LastIndex(text[:i], fence) {
+		rest := strings.TrimLeft(text[i+len(fence):], " \t")
+		if len(rest) < 4 || !strings.EqualFold(rest[:4], "json") {
+			continue
 		}
-		// An unterminated block: try the one before it.
-		start = strings.LastIndex(text[:start], open)
+		rest = strings.TrimLeft(rest[4:], " \t")
+		rest = strings.TrimPrefix(rest, "\r")
+		if !strings.HasPrefix(rest, "\n") {
+			continue
+		}
+		body := rest[1:]
+		end := strings.Index(body, fence)
+		if end < 0 {
+			continue
+		}
+		return strings.TrimSpace(body[:end]), true
 	}
 	return "", false
 }

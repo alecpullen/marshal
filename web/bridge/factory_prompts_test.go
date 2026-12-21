@@ -1416,7 +1416,9 @@ func TestFactoryRepairPromptReachesTheWorker(t *testing.T) {
 		t.Fatalf("the repair round was not told what to integrate:\n%s", prompt)
 	}
 
-	// A first round has nothing behind it to account for, so it is not told.
+	// A first round with an unintegrated child names it too: a
+	// factoryDelegatedIntegration rejection in Round 1 is retried with the
+	// same round and must account for the child.
 	dw.script(t, 0,
 		delegatedTurnStack(t, "turn:1", nil, ""),
 		delegatedTurnStack(t, "turn:2", nil, delegatedReport("op1")),
@@ -1426,8 +1428,8 @@ func TestFactoryRepairPromptReachesTheWorker(t *testing.T) {
 	if _, err := newFactoryWorkers(dw.fleet).Execute(context.Background(), dw.item, first); err != nil {
 		t.Fatal(err)
 	}
-	if prompt := dw.sentPrompt(t, 0); strings.Contains(prompt, "Unintegrated subagent") {
-		t.Fatalf("a first round named unintegrated children:\n%s", prompt)
+	if prompt := dw.sentPrompt(t, 0); !strings.Contains(prompt, "Unintegrated subagent 7 (task 3): conflict") {
+		t.Fatalf("a first round with an unintegrated child did not name it:\n%s", prompt)
 	}
 }
 
@@ -1585,7 +1587,7 @@ func TestParseFactoryReportReadsFindingAnswersAndOutsideRepair(t *testing.T) {
 	text := "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"reviewed\",\"baseSha\":\"base\",\"headSha\":\"head\",\"inputsAccessible\":true," +
 		"\"findings\":[{\"severity\":\"should-fix\",\"title\":\"narrow the API\",\"path\":\"web/other.go\",\"outsideRepair\":true},{\"severity\":\"blocking\",\"title\":\"the gate is broken\",\"path\":\"web/repair.go\"}]," +
 		"\"findingAnswers\":[{\"id\":\"1/0\",\"fixed\":true},{\"id\":\"1/1\",\"fixed\":false}]}\n```"
-	report, err := parseFactoryReport(text, "op-1", "reviewer", "base", "head", []string{"1/0", "1/1"})
+	report, err := parseFactoryReport(text, "op-1", "reviewer", "review", "base", "head", []string{"1/0", "1/1"})
 	if err != nil {
 		t.Fatalf("a report with answers and an outside-repair finding was refused: %v", err)
 	}
@@ -1611,14 +1613,14 @@ func TestParseFactoryReportReadsFindingAnswersAndOutsideRepair(t *testing.T) {
 func TestParseFactoryReportMissingEarlierAnswerIsIncomplete(t *testing.T) {
 	text := "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"reviewed\",\"baseSha\":\"base\",\"headSha\":\"head\",\"inputsAccessible\":true," +
 		"\"findings\":[],\"findingAnswers\":[{\"id\":\"1/0\",\"fixed\":true}]}\n```"
-	_, err := parseFactoryReport(text, "op-1", "reviewer", "base", "head", []string{"1/0", "1/1"})
+	_, err := parseFactoryReport(text, "op-1", "reviewer", "review", "base", "head", []string{"1/0", "1/1"})
 	if err == nil || !strings.Contains(err.Error(), "review evidence incomplete or mismatched") {
 		t.Fatalf("a report missing an answer was accepted: %v", err)
 	}
 	// An answer of false is still an answer: the earlier finding is reported
 	// unresolved, which is a complete report.
 	withFalse := strings.Replace(text, `{"id":"1/0","fixed":true}`, `{"id":"1/0","fixed":true},{"id":"1/1","fixed":false}`, 1)
-	if _, err := parseFactoryReport(withFalse, "op-1", "reviewer", "base", "head", []string{"1/0", "1/1"}); err != nil {
+	if _, err := parseFactoryReport(withFalse, "op-1", "reviewer", "review", "base", "head", []string{"1/0", "1/1"}); err != nil {
 		t.Fatalf("a complete report with an unfixed answer was refused: %v", err)
 	}
 }

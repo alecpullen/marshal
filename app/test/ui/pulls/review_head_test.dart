@@ -56,7 +56,7 @@ void main() {
     await pumpKit(tester, thread(pull: pullView()), width: 900, height: 1000);
 
     expect(find.byType(ReviewHead), findsOneWidget);
-    expect(find.text('READY FOR REVIEW'), findsOneWidget);
+    expect(find.text('Ready for review'), findsOneWidget);
     expect(find.text('#131'), findsOneWidget);
     // Each check by name, not only a strip of blocks.
     expect(find.text('build'), findsOneWidget);

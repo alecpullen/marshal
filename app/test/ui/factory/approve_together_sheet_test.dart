@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/factory_priority.dart';
+import 'package:marshal_app/src/model/marshal_proposal.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -228,7 +229,7 @@ void main() {
 
     // The group is the submission's title; its drafts are in its order, not
     // the order the caller happened to list them in.
-    expect(find.text('RELIABLE CAPTURE'), findsOneWidget);
+    expect(find.text('Reliable capture'), findsOneWidget);
     final first = tester.getTopLeft(find.text('First plan')).dy;
     final second = tester.getTopLeft(find.text('Second plan')).dy;
     final third = tester.getTopLeft(find.text('Third plan')).dy;
@@ -241,7 +242,7 @@ void main() {
     // The drafts made alone are their own group without a group button; when
     // multiple groups exist the submission offers Approve group, and the sheet
     // footer offers Approve all.
-    expect(find.text('DRAFTS'), findsOneWidget);
+    expect(find.text('Drafts'), findsOneWidget);
     expect(find.text('Approve group'), findsOneWidget);
     expect(find.text('Approve all'), findsOneWidget);
   });
@@ -975,5 +976,379 @@ void main() {
     done.complete();
     await tester.pumpAndSettle();
     expect(find.byType(ApproveTogetherSheet), findsNothing);
+  });
+
+  // Marshal's proposal review opens this sheet confined to the exact set it
+  // reviewed (plan 06-proposals task 2): the host's other drafts are not its
+  // to approve, and membership, versions, authority and freshness are read
+  // again before anything is sent.
+  group('a reviewed set', () {
+    MarshalReviewedSet reviewedOf(
+      List<String> ids, {
+      String host = 'alpha',
+      String instance = 'd-a',
+      String projectId = 'p-a',
+    }) => MarshalReviewedSet(
+      host: host,
+      instance: instance,
+      projectId: projectId,
+      projectRoot: '/home/u/alpha',
+      orderedIds: ids,
+      versions: {for (final id in ids) id: 1},
+    );
+
+    testWidgets('it is the only set the sheet offers', (tester) async {
+      final asked = <List<String>>[];
+      await pumpKit(
+        tester,
+        ApproveTogetherSheet(
+          // The host holds a draft the review never saw, listed first.
+          drafts: [
+            draft('wo-3'),
+            draft('wo-other'),
+            draft('wo-1'),
+            draft('wo-2'),
+          ],
+          approve: (ids) => allApproved(ids, asked),
+          reviewed: reviewedOf(['wo-1', 'wo-2', 'wo-3']),
+          recheck: () async => const [],
+        ),
+        height: 1200,
+      );
+      await tester.pump();
+
+      // The reviewed set is the whole list, in the review's own order.
+      expect(find.text('Plan wo-1'), findsOneWidget);
+      expect(find.text('Plan wo-2'), findsOneWidget);
+      expect(find.text('Plan wo-3'), findsOneWidget);
+      expect(find.text('Plan wo-other'), findsNothing);
+      // Its exact count, host and project are named.
+      expect(
+        find.text(
+          'Sending exactly the set you reviewed: '
+          '3 reviewed drafts on alpha · p-a.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(Btn, 'Approve the 3 selected'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(Btn, 'Approve all 3 reviewed'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(Btn, 'Approve all'), findsNothing);
+
+      await tester.tap(find.widgetWithText(Btn, 'Approve the 3 selected'));
+      await tester.pumpAndSettle();
+      expect(asked.single, ['wo-1', 'wo-2', 'wo-3']);
+    });
+
+    testWidgets('a set that changed is refused and nothing is sent', (
+      tester,
+    ) async {
+      final asked = <List<String>>[];
+      await pumpKit(
+        tester,
+        ApproveTogetherSheet(
+          drafts: [draft('wo-1'), draft('wo-2')],
+          approve: (ids) => allApproved(ids, asked),
+          reviewed: reviewedOf(['wo-1', 'wo-2']),
+          // The recheck reads the work again and finds wo-2 moved.
+          recheck: () async => ['wo-2 is at version 4, not 1'],
+        ),
+        height: 1200,
+      );
+      await tester.pump();
+
+      await tester.tap(find.widgetWithText(Btn, 'Approve the 2 selected'));
+      await tester.pumpAndSettle();
+
+      expect(asked, isEmpty);
+      expect(
+        find.textContaining('The set changed since you reviewed it'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('wo-2 is at version 4, not 1'),
+        findsOneWidget,
+      );
+      // A refusal is not a run: the action is offered again, and what the
+      // person reads next is the review behind this sheet.
+      expect(
+        tester
+            .widget<Btn>(find.widgetWithText(Btn, 'Approve the 2 selected'))
+            .onTap,
+        isNotNull,
+      );
+    });
+
+    testWidgets('a refused authority sends nothing either', (tester) async {
+      final asked = <List<String>>[];
+      await pumpKit(
+        tester,
+        ApproveTogetherSheet(
+          drafts: [draft('wo-1')],
+          approve: (ids) => allApproved(ids, asked),
+          reviewed: reviewedOf(['wo-1']),
+          recheck: () async => const [
+            'You cannot approve work on this host from here.',
+          ],
+        ),
+        height: 1200,
+      );
+      await tester.pump();
+      await tester.tap(find.widgetWithText(Btn, 'Approve the 1 selected'));
+      await tester.pumpAndSettle();
+
+      expect(asked, isEmpty);
+      expect(
+        find.textContaining('cannot approve work on this host'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a membership this read no longer holds sends nothing', (
+      tester,
+    ) async {
+      final asked = <List<String>>[];
+      await pumpKit(
+        tester,
+        ApproveTogetherSheet(
+          // wo-2 left the read while the sheet was open.
+          drafts: [draft('wo-1')],
+          approve: (ids) => allApproved(ids, asked),
+          reviewed: reviewedOf(['wo-1', 'wo-2']),
+          recheck: () async => const [],
+        ),
+        height: 1200,
+      );
+      await tester.pump();
+
+      expect(
+        find.textContaining('This read no longer holds wo-2'),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Btn>(find.widgetWithText(Btn, 'Approve the 1 selected'))
+            .onTap,
+        isNull,
+      );
+      expect(asked, isEmpty);
+    });
+
+    testWidgets('a double tap sends the programme once', (tester) async {
+      final asked = <List<String>>[];
+      final gate = Completer<void>();
+      Stream<ProgrammeStep> slow(List<String> ids) async* {
+        asked.add(ids);
+        await gate.future;
+        for (final id in ids) {
+          yield ProgrammeStep(itemID: id, state: ProgrammeStepState.approved);
+        }
+      }
+
+      await pumpKit(
+        tester,
+        ApproveTogetherSheet(
+          drafts: [draft('wo-1'), draft('wo-2')],
+          approve: slow,
+          reviewed: reviewedOf(['wo-1', 'wo-2']),
+          recheck: () async => const [],
+        ),
+        height: 1200,
+      );
+      await tester.pump();
+
+      await tester.tap(find.widgetWithText(Btn, 'Approve the 2 selected'));
+      await tester.pump();
+      // The programme is in flight: the sheet says so and offers nothing to
+      // press, so a second tap sends no second programme.
+      expect(find.text('Approving…'), findsOneWidget);
+      expect(
+        tester.widget<Btn>(find.widgetWithText(Btn, 'Approving…')).onTap,
+        isNull,
+      );
+      await tester.tap(
+        find.widgetWithText(Btn, 'Approving…'),
+        warnIfMissed: false,
+      );
+      await tester.pump();
+      expect(asked, hasLength(1));
+
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(asked, hasLength(1));
+      expect(find.text('2 of 2 approved'), findsOneWidget);
+    });
+
+    testWidgets('a lost answer offers no further approval until the work is '
+        'read again', (tester) async {
+      final asked = <List<String>>[];
+      var reads = 0;
+      Stream<ProgrammeStep> flaky(List<String> ids) async* {
+        asked.add(ids);
+        // The connection dropped: nothing says which command the bridge
+        // stored, so nothing else is sent until the work is read again.
+        throw BridgeFailure(503, '{"error":"bridge is restarting"}');
+      }
+
+      var listed = [draft('wo-1'), draft('wo-2')];
+      late StateSetter setOuter;
+      await pumpKit(
+        tester,
+        StatefulBuilder(
+          builder: (context, setState) {
+            setOuter = setState;
+            return ApproveTogetherSheet(
+              drafts: listed,
+              approve: flaky,
+              reviewed: reviewedOf(['wo-1', 'wo-2']),
+              recheck: () async => const [],
+              onRefresh: () => reads++,
+            );
+          },
+        ),
+        height: 1200,
+      );
+      await tester.pump();
+
+      await tester.tap(find.widgetWithText(Btn, 'Approve the 2 selected'));
+      await tester.pumpAndSettle();
+
+      expect(asked, hasLength(1));
+      expect(reads, 1);
+      expect(find.textContaining('The answer was lost'), findsOneWidget);
+      expect(
+        tester
+            .widget<Btn>(find.widgetWithText(Btn, 'Approve the 2 selected'))
+            .onTap,
+        isNull,
+      );
+
+      // The fresh read arrives and reconciles the lost answer: the sheet
+      // offers approval again for the drafts that read confirmed.
+      setOuter(() => listed = [draft('wo-1'), draft('wo-2')]);
+      await tester.pump();
+      expect(
+        tester
+            .widget<Btn>(find.widgetWithText(Btn, 'Approve the 2 selected'))
+            .onTap,
+        isNotNull,
+      );
+    });
+
+    test('a reviewed set on another host is refused', () {
+      final set = reviewedOf(['wo-1']);
+      expect(reviewedSetOnHost(set, 'alpha'), isNull);
+      expect(
+        reviewedSetOnHost(set, 'beta'),
+        'That reviewed set is on another host.',
+      );
+    });
+
+    testWidgets('Set priority is disabled while a recheck is in flight', (
+      tester,
+    ) async {
+      final gate = Completer<List<String>>();
+      final priorityCalls = <List<String>>[];
+      await pumpKit(
+        tester,
+        ApproveTogetherSheet(
+          drafts: [draft('wo-1', submission: submitted('sub-1', 0))],
+          approve: (ids) => allApproved(ids, []),
+          onSetSubmissionPriority: (ids, priority) async {
+            priorityCalls.add(ids);
+            return null;
+          },
+          reviewed: reviewedOf(['wo-1']),
+          recheck: () => gate.future,
+        ),
+        height: 1200,
+      );
+      await tester.pump();
+
+      await tester.tap(find.widgetWithText(Btn, 'Approve the 1 selected'));
+      await tester.pump();
+      // The recheck is in flight: nothing may be sent, priority included.
+      expect(find.text('Checking the set…'), findsOneWidget);
+      expect(
+        tester.widget<Btn>(find.widgetWithText(Btn, 'Set priority')).onTap,
+        isNull,
+      );
+      gate.complete(const ['wo-1 is at version 4, not 1']);
+      await tester.pumpAndSettle();
+      expect(priorityCalls, isEmpty);
+      // A refusal is not a run: the draft is still the person's to move.
+      expect(
+        tester.widget<Btn>(find.widgetWithText(Btn, 'Set priority')).onTap,
+        isNotNull,
+      );
+    });
+
+    testWidgets('Cancel closes the sheet during a recheck and sends nothing', (
+      tester,
+    ) async {
+      final gate = Completer<List<String>>();
+      final asked = <List<String>>[];
+      final drafts = ValueNotifier([draft('wo-1'), draft('wo-2')]);
+      addTearDown(drafts.dispose);
+      await pumpKit(
+        tester,
+        Builder(
+          builder: (context) => Btn(
+            'Open',
+            onTap: () => showApproveTogetherSheet(
+              context,
+              listenable: drafts,
+              build: () => ApproveTogetherSheet(
+                drafts: drafts.value,
+                approve: (ids) => allApproved(ids, asked),
+                reviewed: reviewedOf(['wo-1', 'wo-2']),
+                recheck: () => gate.future,
+              ),
+            ),
+          ),
+        ),
+        height: 1200,
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Btn, 'Approve the 2 selected'));
+      await tester.pump();
+      expect(find.text('Checking the set…'), findsOneWidget);
+
+      // The person closes the sheet while the recheck is still in flight.
+      await tester.tap(find.widgetWithText(Btn, 'Close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ApproveTogetherSheet), findsNothing);
+
+      // The recheck answers afterwards: nothing is sent and nothing is left
+      // behind.
+      gate.complete(const []);
+      await tester.pumpAndSettle();
+      expect(asked, isEmpty);
+      expect(find.byType(ApproveTogetherSheet), findsNothing);
+    });
+
+    testWidgets('the Floor’s own sheet is unchanged', (tester) async {
+      await pumpKit(
+        tester,
+        ApproveTogetherSheet(
+          drafts: [draft('wo-1'), draft('wo-2')],
+          approve: (ids) => allApproved(ids, []),
+        ),
+        height: 900,
+      );
+      await tester.pump();
+
+      expect(find.widgetWithText(Btn, 'Approve all'), findsOneWidget);
+      expect(
+        find.textContaining('Sending exactly the set you reviewed'),
+        findsNothing,
+      );
+    });
   });
 }

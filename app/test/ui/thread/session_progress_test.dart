@@ -269,7 +269,7 @@ void main() {
     expect(find.byType(WorkPlan), findsNothing);
     expect(find.textContaining('Step '), findsNothing);
     expect(find.text('2 running'), findsOneWidget);
-    expect(find.text('WORK PLAN'), findsNothing);
+    expect(find.text('Work plan'), findsNothing);
   });
 
   testWidgets('an agentless thread shows the plan and no running count', (
@@ -390,7 +390,7 @@ void main() {
     // The dock is closed, so the Overview draws nothing: the strip carries
     // the active step and the plan, and the header carries the running
     // count (D3), so the count appears once.
-    expect(find.text('SUBAGENTS'), findsNothing);
+    expect(find.text('Subagents'), findsNothing);
     expect(find.text('Step 2 of 9'), findsOneWidget);
     expect(find.text('The second step'), findsOneWidget);
     expect(find.text('5 running'), findsOneWidget);

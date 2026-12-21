@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/commands"
 )
@@ -49,5 +51,45 @@ func TestOldActionsExpire(t *testing.T) {
 	}
 	if res.Text != "ran" {
 		t.Errorf("CommandAction(%s).Text = %q, want %q", newest, res.Text, "ran")
+	}
+}
+
+func TestReflectIsListedAsHeadlessAndRuns(t *testing.T) {
+	state, _ := newReflectState(t, "reflect-cmd")
+	addReflectTurn(t, state, "q", "a")
+	reg := commands.New()
+	if err := commands.RegisterAll(reg, nil); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+	stub := newReflectStub(`{"lessons":[]}`)
+	_, sess := New(Deps{State: state, Commands: reg, Reflect: stub.Call})
+
+	var info acpwire.CommandInfo
+	var found bool
+	for _, c := range sess.Commands() {
+		if c.Name == "reflect" {
+			info, found = c, true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("Commands() does not list /reflect")
+	}
+	if info.Kind != acpwire.CommandKindHeadless {
+		t.Fatalf("reflect kind = %q, want %q", info.Kind, acpwire.CommandKindHeadless)
+	}
+
+	res, err := sess.Command(context.Background(), "reflect", nil)
+	if err != nil {
+		t.Fatalf("Command(reflect): %v", err)
+	}
+	if got := stub.calls(); got != 1 {
+		t.Fatalf("reflection calls = %d, want 1", got)
+	}
+	if !strings.Contains(res.Text, "No project lessons or preference candidates found") {
+		t.Fatalf("Command(reflect).Text = %q, want the rendered entry", res.Text)
+	}
+	if got := len(reflectionMessages(state)); got != 1 {
+		t.Fatalf("reflection entries = %d, want 1", got)
 	}
 }

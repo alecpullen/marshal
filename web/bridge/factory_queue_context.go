@@ -60,6 +60,10 @@ type factoryQueueContext struct {
 
 	claimTaken bool
 	claimants  []factoryLaneClaimant
+
+	blockedTaken bool
+	blockedCount map[string]int
+	blockedIDs   map[string][]string
 }
 
 // newQueueContext builds the context for a read of the journal as it stands now.
@@ -104,6 +108,79 @@ func (q *factoryQueueContext) item(id string) (FactoryItem, bool) {
 	}
 	i, ok := q.byID[id]
 	return i, ok
+}
+
+// factoryBlockedQueuedIDCap bounds the ids a status names beside the count:
+// the count is always the whole number, and a client that wants the whole list of
+// a very wide subtree reads the queue itself.
+const factoryBlockedQueuedIDCap = 200
+
+// blockedQueued answers how many distinct queued items transitively need id and
+// the ids themselves, sorted and bounded (blast radius design D1). The count is
+// derived once per read from the journal snapshot, and it walks only queued
+// dependents: a closed or non-queued item is never counted and never carries
+// the walk past itself.
+func (q *factoryQueueContext) blockedQueued(id string) (int, []string) {
+	if q == nil {
+		return 0, nil
+	}
+	if !q.blockedTaken {
+		q.blockedTaken = true
+		q.blockedCount, q.blockedIDs = factoryBlockedQueuedCounts(q.items)
+	}
+	return q.blockedCount[id], q.blockedIDs[id]
+}
+
+// factoryBlockedQueuedCounts derives each item's queued dependents from the
+// needs graph: the items whose transitive needs include it, counted and named
+// over queued items alone. The walk is cycle-safe and never counts closed or
+// stopped items.
+func factoryBlockedQueuedCounts(items []FactoryItem) (map[string]int, map[string][]string) {
+	byID := make(map[string]FactoryItem, len(items))
+	dependents := make(map[string][]string, len(items))
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	for _, item := range items {
+		for _, need := range item.Needs {
+			dependents[need] = append(dependents[need], item.ID)
+		}
+	}
+	counts := make(map[string]int, len(items))
+	ids := make(map[string][]string, len(items))
+	for _, root := range items {
+		seen := map[string]bool{root.ID: true}
+		queue := []string{root.ID}
+		var blocked []string
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for _, depID := range dependents[cur] {
+				if seen[depID] {
+					continue
+				}
+				seen[depID] = true
+				dep, ok := byID[depID]
+				if !ok || dep.State != "queued" {
+					// A closed, stopped or otherwise non-queued dependent is
+					// never counted and never carries the walk past itself.
+					continue
+				}
+				blocked = append(blocked, depID)
+				queue = append(queue, depID)
+			}
+		}
+		if len(blocked) == 0 {
+			continue
+		}
+		sort.Strings(blocked)
+		counts[root.ID] = len(blocked)
+		if len(blocked) > factoryBlockedQueuedIDCap {
+			blocked = blocked[:factoryBlockedQueuedIDCap]
+		}
+		ids[root.ID] = blocked
+	}
+	return counts, ids
 }
 
 // itemsFunc is the journal view the admitted actions are probed against: the
@@ -552,8 +629,13 @@ func (q *factoryQueueContext) laneClaimant(i FactoryItem) (factoryLaneClaimant, 
 	// A queued item starts only when every need may start it (stacked early
 	// start D1): merged, or published Round 1 cleanly unless the item opted out.
 	if i.State == "queued" && len(i.Needs) > 0 {
-		if met, _, _ := factoryNeedsStart(q.hostSettings(), q.needView(), i); !met {
-			return factoryLaneClaimant{}, false
+		if met, failed, _ := factoryNeedsStart(q.hostSettings(), q.needView(), i); !met {
+			// A soft-started item may start on its need's published head
+			// while the need is unmerged; a failed need still blocks it,
+			// exactly as the scheduler's queued gate reads it.
+			if len(failed) > 0 || !factorySoftStarted(i) {
+				return factoryLaneClaimant{}, false
+			}
 		}
 	}
 	// Not-alongside items never hold lanes together (spec §4.2): a partner
@@ -867,13 +949,18 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 	// one is a question for the person, which the decision above reports.
 	if i.State == "queued" && len(i.Needs) > 0 {
 		if met, failed, waiting := factoryNeedsStart(q.hostSettings(), q.needView(), i); !met {
-			if len(waiting) == 0 {
-				// Nothing is still on its way, so the needs the person answers
-				// are the failed ones, and they are named: the queue never
-				// reports `need` without saying which (spec §7.1).
-				return "need", failed
+			// A soft-started item may start on its need's published head
+			// while the need is unmerged; a failed need still blocks it,
+			// exactly as the scheduler's queued gate reads it.
+			if len(failed) > 0 || !factorySoftStarted(i) {
+				if len(waiting) == 0 {
+					// Nothing is still on its way, so the needs the person answers
+					// are the failed ones, and they are named: the queue never
+					// reports `need` without saying which (spec §7.1).
+					return "need", failed
+				}
+				return "need", waiting
 			}
-			return "need", waiting
 		}
 	}
 	if on := q.notAlongsideBlocked(i); len(on) > 0 {

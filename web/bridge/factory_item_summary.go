@@ -311,6 +311,7 @@ func factorySummaryList(items []FactoryItem, closedOnly bool, before string, lim
 		}
 	}
 	page := FactoryItemPage{Items: []FactoryItemSummary{}}
+	blockedCounts, blockedIDs := factoryBlockedQueuedCounts(items)
 	seen := map[string]bool{}
 	for _, item := range items {
 		if item.State == "closed" && !needed[item.ID] {
@@ -322,7 +323,9 @@ func factorySummaryList(items []FactoryItem, closedOnly bool, before string, lim
 			}
 			continue
 		}
-		page.Items = append(page.Items, factorySummarize(item))
+		summary := factorySummarize(item)
+		summary.BlockedQueuedCount, summary.BlockedQueuedIDs = blockedCounts[item.ID], blockedIDs[item.ID]
+		page.Items = append(page.Items, summary)
 	}
 	page.Total = len(page.Items)
 	return page, nil
@@ -360,8 +363,11 @@ func factoryClosedPage(items []FactoryItem, before string, limit int) (FactoryIt
 		end = len(closed)
 	}
 	page := FactoryItemPage{Items: []FactoryItemSummary{}, Total: len(closed)}
+	blockedCounts, blockedIDs := factoryBlockedQueuedCounts(items)
 	for _, item := range closed[start:end] {
-		page.Items = append(page.Items, factorySummarize(item))
+		summary := factorySummarize(item)
+		summary.BlockedQueuedCount, summary.BlockedQueuedIDs = blockedCounts[item.ID], blockedIDs[item.ID]
+		page.Items = append(page.Items, summary)
 	}
 	if end < len(closed) && end > start {
 		last := closed[end-1]

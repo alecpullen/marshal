@@ -700,6 +700,16 @@ class FactoryStore extends ChangeNotifier {
         if (entry.value.held != null) (host, entry.key): entry.value.held!,
   };
 
+  /// The items a person's pause holds, with the bridge's words about who set
+  /// it and why. A drain hold is not a pause hold: while one is in flight the
+  /// status names the drain instead, and the card shows that first.
+  Map<(String, String), String> get pausedItems => {
+    for (final host in hosts)
+      for (final entry in (_statuses[host] ?? const {}).entries)
+        if (entry.value.held?.reason == 'paused')
+          (host, entry.key): _holdWords(entry.value.held),
+  };
+
   /// Every check this project's recorded work has observed, newest first and
   /// deduped by (kind, name, appID): the evidence an editor may suggest.
   ///
@@ -2110,6 +2120,79 @@ class FactoryStore extends ChangeNotifier {
     );
   }
 
+  /// Re-points the named model routes on every in-flight item of [host]
+  /// (factory-model-routes): one durable write per item, and one outcome per
+  /// item, so a refused item is retried on its own rather than with the rest.
+  ///
+  /// It is not a command on an item: the answer is the whole operation's, so
+  /// the floor is read again afterwards rather than folded from one item. A
+  /// turn already running keeps the route it started with, and a question
+  /// waiting for a person still waits, which is the bridge's rule and not this
+  /// store's to enforce.
+  Future<FactoryRouteChangeResult> changeRoutes(
+    String host,
+    FactoryRouteChangeRequest request,
+  ) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    final result = await owner.client.factoryRoutes(request);
+    await refresh(host);
+    return result;
+  }
+
+  /// Halts [host]'s factory with the person's reason (factory-pause): no new
+  /// step is prepared into dispatch, work already in flight settles normally,
+  /// and only a person resumes it.
+  ///
+  /// The bridge's answer is the state, so nothing here is set optimistically: a
+  /// local flag would contradict the floor's own read the moment the two
+  /// disagreed.
+  Future<void> pause(String host, {String reason = '', String by = ''}) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    await owner.client.pauseFactory(reason: reason, by: by);
+    await refresh(host);
+  }
+
+  /// Ends [host]'s pause, with the person's reason when they gave one.
+  Future<void> resume(String host, {String reason = ''}) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    await owner.client.resumeFactory(reason: reason);
+    await refresh(host);
+  }
+
+  /// Re-points the models of the roles the person named on every work item of
+  /// [host] that is already in flight, and answers what happened in words a
+  /// screen reads (factory-model-routes).
+  ///
+  /// It is [changeRoutes] with the wire types taken out: `ui/` reads `model/`
+  /// and never `client/` (F1's boundary), so a screen names roles and routes
+  /// and this builds the request. Only the roles given change — an absent role
+  /// keeps the route the item's approval holds — which is why the caller sends
+  /// the roles that moved rather than all three.
+  Future<RouteChangeReport> repointRoutes(
+    String host, {
+    required Map<RouteRole, RouteSpec> roles,
+    String reason = '',
+    String? projectRoot,
+  }) async {
+    final result = await changeRoutes(
+      host,
+      FactoryRouteChangeRequest(
+        requestID: _requestID(),
+        routes: FactoryRouteSet(
+          implementer: roles[RouteRole.implementer]?.toJson(),
+          reviewer: roles[RouteRole.reviewer]?.toJson(),
+          followUpReviewer: roles[RouteRole.followUpReviewer]?.toJson(),
+        ),
+        projectRoot: projectRoot,
+        reason: reason.trim().isEmpty ? null : reason.trim(),
+      ),
+    );
+    return RouteChangeReport.of(result);
+  }
+
   /// Accepts the known findings the item stopped on (design C4, C5): it
   /// answers the decision it stopped on and marks the reviewed head ready.
   ///
@@ -2574,6 +2657,14 @@ class FactoryStore extends ChangeNotifier {
           'queue': {'itemId': needID},
         }),
       );
+
+  /// Starts a blocked queued item on its blocking need's current published
+  /// pull request head without dropping the need edge (blast radius design
+  /// D3). The bridge refuses it unless the item is queued and its blocking
+  /// need has a published pull request head, and it keeps the ready gate on the
+  /// need edge, so the item still cannot go ready before the need is met.
+  Future<FactoryItem> softStart(String host, String id) =>
+      command(host, id, _command({'kind': 'soft_start'}));
 
   /// Merges the reviewed pull request and completes the item.
   ///
@@ -3349,6 +3440,62 @@ class _FactoryStreamWiring {
   }
 }
 
+/// One item a bulk model change refused, and why, in the bridge's own words
+/// (factory-model-routes): each is retried on its own, so each is named.
+@immutable
+class RouteChangeRefusal {
+  const RouteChangeRefusal({required this.itemID, required this.reason});
+
+  final String itemID;
+
+  /// What the bridge said, as a sentence; a refusal that carried no words
+  /// still says it was refused rather than reading as an empty line.
+  final String reason;
+}
+
+/// What one bulk model change did, as a screen reads it
+/// (factory-model-routes): four counts and every item the bridge refused.
+@immutable
+class RouteChangeReport {
+  const RouteChangeReport({
+    required this.changed,
+    required this.unchanged,
+    required this.skipped,
+    required this.refused,
+    required this.refusals,
+  });
+
+  /// [report] as a screen reads it, taking each refusal's own words.
+  factory RouteChangeReport.of(FactoryRouteChangeResult report) =>
+      RouteChangeReport(
+        changed: report.changed,
+        unchanged: report.unchanged,
+        skipped: report.skipped,
+        refused: report.refused,
+        refusals: List.unmodifiable([
+          for (final change in report.results)
+            if (change.outcome == 'refused')
+              RouteChangeRefusal(
+                itemID: change.itemID,
+                reason: (change.error ?? '').trim().isEmpty
+                    ? 'The bridge refused it'
+                    : change.error!.trim(),
+              ),
+        ]),
+      );
+
+  final int changed;
+  final int unchanged;
+  final int skipped;
+  final int refused;
+
+  /// The items the bridge refused, with its reason for each.
+  final List<RouteChangeRefusal> refusals;
+
+  /// How many work items the change reached, changed or not.
+  int get items => changed + unchanged + skipped + refused;
+}
+
 /// Whether an item is still doing something (web/ui/src/lib/studio/model.ts's
 /// `isFactoryActive`): a draft, a ready review, a state waiting on a person
 /// and a terminal one are not live, and every other state — including one this
@@ -3363,3 +3510,10 @@ bool isActiveItem(FactoryItem item) => switch (item.state) {
   'draft' || 'needs_input' || 'stopped' || 'closed' || 'discarded' => false,
   _ => true,
 };
+
+/// The one line a hold gives the Floor: the bridge's own words when it sent
+/// them, or a plain word when an older bridge sent a hold without detail.
+String _holdWords(FactoryHold? hold) {
+  final words = hold?.detail?.trim() ?? '';
+  return words.isEmpty ? 'Paused' : words;
+}

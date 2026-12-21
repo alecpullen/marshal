@@ -10,6 +10,15 @@ import (
 )
 
 var ErrFactoryInvalidResult = errors.New("factory worker result invalid")
+
+// ErrFactoryTurnEndedNoReport marks a collection of a turn the journal proves
+// ended — it is the session's last turn and nothing is running — whose workspace
+// left no new final report behind. The collection proved the turn ended without a
+// report, so the controller settles the step through the bounded stall
+// re-dispatch rather than leaving it dispatched as a collection that proved
+// nothing (factoryNoNewReport) does. It still wraps ErrFactoryInvalidResult, so
+// every other caller classifies it as before.
+var ErrFactoryTurnEndedNoReport = fmt.Errorf("%w: the turn ended without a report", ErrFactoryInvalidResult)
 var ErrFactoryWorkerFailed = errors.New("factory worker turn failed")
 var ErrFactoryRefused = errors.New("factory effect refused before dispatch")
 var ErrFactoryUncertain = errors.New("factory effect outcome uncertain")

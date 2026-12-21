@@ -65,12 +65,14 @@ Map<String, Object?> queueStatus(
   int held = 0,
   int? free,
   List<Map<String, Object?>> next = const [],
+  bool paused = false,
 }) => {
   'lanes': lanes,
   'held': held,
   'free': free ?? (lanes - held < 0 ? 0 : lanes - held),
   'next': next,
   'items': items,
+  'paused': paused,
 };
 
 /// The command answer the bridge gives for one item.
@@ -208,6 +210,7 @@ FactoryQueueStatus _emptyQueueStatus() => FactoryQueueStatus(
   free: 2,
   next: const [],
   items: const [],
+  paused: false,
 );
 
 FactoryQueueStatus _queueState(
@@ -1370,5 +1373,260 @@ void main() {
 
       expect(queueReads(fixture), 1);
     });
+  });
+
+  group('a reviewed set is approved at the version that was reviewed', () {
+    /// A queue of [ids] on one host, with every command answered.
+    Future<(ModelFixture, QueueModel)> queueOf(
+      List<String> ids, {
+      Map<String, int> versions = const {},
+    }) async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          factoryItems: [
+            for (final id in ids) item(id: id, version: versions[id] ?? 1),
+          ],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      await factory.refresh('local');
+      fixture.serve('local', '/api/factory/queue', queueStatus([]));
+      for (final id in ids) {
+        fixture.bridges['local']!.reply(
+          'POST',
+          '/api/factory/items/$id/commands',
+          answered(item(id: id, state: 'queued', version: 2)),
+        );
+      }
+      final queue = QueueModel(
+        fixture.registry,
+        factory,
+        host: 'local',
+        now: fixture.clock.now,
+      );
+      addTearDown(queue.dispose);
+      return (fixture, queue);
+    }
+
+    /// The approve commands a fixture was sent, by item id, in order.
+    List<Map<String, dynamic>> approvesOf(ModelFixture fixture, String id) => [
+      for (final request in fixture.requests('local'))
+        if (request.method == 'POST' &&
+            request.uri == '/api/factory/items/$id/commands')
+          jsonDecode(request.body) as Map<String, dynamic>,
+    ];
+
+    test(
+      'the command carries the reviewed version, not the one on hand',
+      () async {
+        final (fixture, queue) = await queueOf(['item-1', 'item-2']);
+        // The person reviewed item-1 at version 4; the queue holds version 1.
+        fixture.bridges['local']!.replyOnce(
+          'POST',
+          '/api/factory/items/item-1/commands',
+          const FakeReply(
+            409,
+            body:
+                '{"error":"item-1 moved while you were deciding",'
+                '"code":"conflict"}',
+          ),
+        );
+
+        final steps = await queue
+            .approveTogether(
+              ['item-1', 'item-2'],
+              versions: {'item-1': 4, 'item-2': 1},
+            )
+            .toList();
+
+        // The bridge refused it against the reviewed version, and the programme
+        // stopped there: nothing was sent for item-2.
+        expect(steps.map((step) => step.itemID), ['item-1']);
+        expect(steps.single.state, ProgrammeStepState.refused);
+        expect(steps.single.failure, contains('item-1 moved'));
+        final sends = approvesOf(fixture, 'item-1');
+        expect(sends, hasLength(1));
+        expect(sends.single['expectedVersion'], 4);
+        expect(approvesOf(fixture, 'item-2'), isEmpty);
+        expect(
+          [for (final step in queue.steps) step.state],
+          [ProgrammeStepState.refused, ProgrammeStepState.waiting],
+        );
+      },
+    );
+
+    test(
+      'an id the queue no longer holds is refused before any command',
+      () async {
+        final (fixture, queue) = await queueOf(['item-1']);
+        final steps = await queue
+            .approveTogether(
+              ['item-1', 'item-gone'],
+              versions: {'item-1': 1, 'item-gone': 3},
+            )
+            .toList();
+
+        expect(steps.map((step) => step.itemID), ['item-1', 'item-gone']);
+        expect(steps.last.state, ProgrammeStepState.refused);
+        expect(steps.last.failure, contains('The queue no longer holds'));
+        // item-1 was approved at the version that was reviewed; no command
+        // carried a version nobody reviewed.
+        expect(approvesOf(fixture, 'item-1').single['expectedVersion'], 1);
+        expect(approvesOf(fixture, 'item-gone'), isEmpty);
+      },
+    );
+
+    test(
+      'the fourth command is refused and the rest is left untouched',
+      () async {
+        final (fixture, queue) = await queueOf([
+          'item-1',
+          'item-2',
+          'item-3',
+          'item-4',
+        ]);
+        fixture.bridges['local']!.replyOnce(
+          'POST',
+          '/api/factory/items/item-4/commands',
+          const FakeReply(
+            409,
+            body:
+                '{"error":"item-4 moved while you were deciding",'
+                '"code":"conflict"}',
+          ),
+        );
+
+        final steps = await queue
+            .approveTogether(
+              ['item-1', 'item-2', 'item-3', 'item-4'],
+              versions: {'item-1': 1, 'item-2': 1, 'item-3': 1, 'item-4': 1},
+            )
+            .toList();
+
+        expect(steps.map((step) => step.itemID), [
+          'item-1',
+          'item-2',
+          'item-3',
+          'item-4',
+        ]);
+        expect(steps.take(3).map((step) => step.state), [
+          ProgrammeStepState.approved,
+          ProgrammeStepState.approved,
+          ProgrammeStepState.approved,
+        ]);
+        expect(steps.last.state, ProgrammeStepState.refused);
+        expect(steps.last.failure, contains('item-4 moved'));
+      },
+    );
+
+    test('running the same programme again replays it without a second '
+        'approval', () async {
+      final (fixture, queue) = await queueOf([
+        'item-1',
+        'item-2',
+        'item-3',
+        'item-4',
+      ]);
+      fixture.bridges['local']!.replyOnce(
+        'POST',
+        '/api/factory/items/item-4/commands',
+        const FakeReply(
+          409,
+          body:
+              '{"error":"item-4 moved while you were deciding",'
+              '"code":"conflict"}',
+        ),
+      );
+      const reviewed = {'item-1': 1, 'item-2': 1, 'item-3': 1, 'item-4': 1};
+      const ids = ['item-1', 'item-2', 'item-3', 'item-4'];
+
+      final first = await queue
+          .approveTogether(ids, versions: reviewed)
+          .toList();
+      expect(first.last.state, ProgrammeStepState.refused);
+
+      // The same programme again: the three approvals it already made are
+      // sent again exactly as they were, so the bridge replays them, and the
+      // remainder is decided afresh.
+      final second = await queue
+          .approveTogether(ids, versions: reviewed)
+          .toList();
+      expect(
+        second.map((step) => step.state),
+        everyElement(ProgrammeStepState.approved),
+      );
+      for (final id in const ['item-1', 'item-2', 'item-3']) {
+        final sends = approvesOf(fixture, id);
+        expect(sends, hasLength(2), reason: id);
+        // The same request id and the same reviewed version: what makes the
+        // bridge answer a replay rather than approve a second time.
+        expect(sends.last, sends.first, reason: id);
+        expect(sends.last['expectedVersion'], 1, reason: id);
+      }
+      expect(approvesOf(fixture, 'item-4'), hasLength(2));
+    });
+
+    test(
+      'a lost answer after the third keeps the ordering for the remainder',
+      () async {
+        final (fixture, queue) = await queueOf([
+          'item-1',
+          'item-2',
+          'item-3',
+          'item-4',
+        ]);
+        // The connection is lost on the fourth command: the bridge's answer
+        // never arrives, so nothing says whether it stored the approval.
+        fixture.bridges['local']!.replyOnce(
+          'POST',
+          '/api/factory/items/item-4/commands',
+          const FakeReply(503, body: '{"error":"bridge is restarting"}'),
+        );
+        const reviewed = {'item-1': 1, 'item-2': 1, 'item-3': 1, 'item-4': 1};
+        const ids = ['item-1', 'item-2', 'item-3', 'item-4'];
+
+        final first = await queue
+            .approveTogether(ids, versions: reviewed)
+            .toList();
+        expect(first.take(3).map((step) => step.state), [
+          ProgrammeStepState.approved,
+          ProgrammeStepState.approved,
+          ProgrammeStepState.approved,
+        ]);
+        expect(first.last.state, ProgrammeStepState.refused);
+
+        // After the reconnect the same programme is started again: the three
+        // it already made keep their request ids and are replayed in the same
+        // order, and the remainder is decided afresh.
+        final second = await queue
+            .approveTogether(ids, versions: reviewed)
+            .toList();
+        expect(second.map((step) => step.itemID), ids);
+        expect(
+          second.map((step) => step.state),
+          everyElement(ProgrammeStepState.approved),
+        );
+        final replayOrder = [
+          for (final id in const ['item-1', 'item-2', 'item-3'])
+            approvesOf(fixture, id).first['requestId'] as String,
+        ];
+        for (final id in const ['item-1', 'item-2', 'item-3']) {
+          final sends = approvesOf(fixture, id);
+          expect(sends, hasLength(2), reason: id);
+          expect(sends.last, sends.first, reason: id);
+        }
+        // The replay runs in the reviewed order: the first three before the
+        // remainder the lost answer left.
+        expect(replayOrder, [
+          for (final id in const ['item-1', 'item-2', 'item-3'])
+            'app-programme-'
+                '${ids.join('+')}:$id',
+        ]);
+        expect(approvesOf(fixture, 'item-4'), hasLength(2));
+      },
+    );
   });
 }

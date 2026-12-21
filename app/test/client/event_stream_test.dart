@@ -257,6 +257,21 @@ void main() {
     expect(events.single.data, 'fresh');
   });
 
+  test('stop cancels the watchdog timer', () async {
+    // The production wait uses a real timer, not this test's clock. A stream
+    // that is stopped before its silence window must leave no timer behind.
+    final production = EventStream(transport, '/api/events', jitter: 0);
+    addTearDown(production.stop);
+    production.start();
+    await settle();
+    expect(production.state.value, StreamState.connecting);
+
+    production.stop();
+    await settle();
+    expect(production.state.value, StreamState.stopped);
+    expect(transport.cancellations, hasLength(1));
+  });
+
   test('stop while stalled does not retry', () async {
     stream.start();
     await settle();

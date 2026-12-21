@@ -634,9 +634,18 @@ class BridgeClient {
     return Recipe.fromJson(_object(response));
   }
 
-  /// POST /api/recipes/{name}/run: starts the recipe where [run] says.
-  Future<void> runRecipe(String name, RecipeRun run) =>
-      _post('/api/recipes/${Uri.encodeComponent(name)}/run', run);
+  /// POST /api/recipes/{name}/run: starts the recipe where [run] says, and
+  /// answers the agent it spawned (empty when the bridge names none).
+  Future<String> runRecipe(String name, RecipeRun run) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/recipes/${Uri.encodeComponent(name)}/run',
+        body: run,
+      ),
+    );
+    return _object(response)['agentId'] as String? ?? '';
+  }
 
   /// GET /api/watches: every watch the bridge's sources report.
   Future<List<WatchInfo>> watches() =>
@@ -1141,11 +1150,10 @@ class BridgeClient {
     body: ProbeRequest(name: name),
   );
 
-  /// GET /api/models/usage: the newest subscription-plan reading each provider
-  /// on this host reported, with its age and the last error. A provider with no
-  /// reading is absent, never present with an empty meter.
-  Future<ProviderUsageList> providerUsage() =>
-      _objectOf('/api/models/usage', ProviderUsageList.fromJson);
+  /// GET /api/models/usage: the plan usage the hosts in scope report. The
+  /// session's host answers it; the bridge keeps no cache.
+  Future<ProviderUsageAnswer> planUsage() =>
+      _objectOf('/api/models/usage', ProviderUsageAnswer.fromJson);
 
   /// PUT /api/budgets: writes the caps to the user's global config and
   /// answers the report the engine stored, which may clamp what was sent.
@@ -2343,6 +2351,21 @@ class BridgeClient {
     return FactorySourcesRefreshResult.fromJson(body);
   }
 
+  /// POST /api/factory/routes: re-point the named model routes on every
+  /// in-flight item the request's filters reach. The answer is one entry per
+  /// in-scope item, so a refused item is retried on its own.
+  ///
+  /// Only the roles the request names change: an absent role keeps the route
+  /// the item's approval holds, which is why nothing here fills one in.
+  Future<FactoryRouteChangeResult> factoryRoutes(
+    FactoryRouteChangeRequest request,
+  ) => _objectOf(
+    '/api/factory/routes',
+    FactoryRouteChangeResult.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
   /// GET /api/factory/host-settings: the host's factory settings — how many
   /// work items it runs at once — with the host's agent-slot limit, the lanes
   /// actually in use and the ETag naming the stored bytes.
@@ -2390,6 +2413,40 @@ class BridgeClient {
     return FactoryHostSettingsState.fromJson(_object(response));
   }
 
+  /// POST /api/factory/pause: halts the host's factory. No new step is
+  /// prepared into dispatch while it is set, work already in flight settles
+  /// normally, and only a person resumes it. It answers the settings state a
+  /// GET would, with the pause recorded in it.
+  ///
+  /// It takes no `If-Match`: a pause is a decision rather than an edit of a
+  /// record a client read first, so last writer wins.
+  Future<FactoryHostSettingsState> pauseFactory({
+    String reason = '',
+    String by = '',
+  }) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/factory/pause',
+        body: {'reason': reason, 'by': by},
+      ),
+    );
+    return FactoryHostSettingsState.fromJson(_object(response));
+  }
+
+  /// POST /api/factory/resume: ends the host's pause, and answers the settings
+  /// state a GET would.
+  Future<FactoryHostSettingsState> resumeFactory({String reason = ''}) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/factory/resume',
+        body: {'reason': reason},
+      ),
+    );
+    return FactoryHostSettingsState.fromJson(_object(response));
+  }
+
   /// GET /api/factory/queue: the host's queue as the scheduler derives it —
   /// how many lanes it runs, how many an item holds now, the claim order, and
   /// one entry per item the controller owns, in rank order, saying whether it
@@ -2407,6 +2464,9 @@ class BridgeClient {
     final nextKnown = next is List;
     final normalized = Map<String, dynamic>.from(body);
     if (!nextKnown) normalized['next'] = const <Object?>[];
+    // A pause is newer than the queue itself: an older daemon omits it and has
+    // no pause to report.
+    if (body['paused'] is! bool) normalized['paused'] = false;
     if (body['free'] is! num) {
       final lanes = (body['lanes'] as num?)?.toInt() ?? 0;
       final held = (body['held'] as num?)?.toInt() ?? 0;

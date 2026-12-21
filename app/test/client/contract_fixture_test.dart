@@ -417,8 +417,8 @@ final _codecs = <String, _Codec>{
   'UsageTotals': (json) => UsageTotals.fromJson(_object(json)).toJson(),
   // providerusage.json
   'ProviderUsage': (json) => ProviderUsage.fromJson(_object(json)).toJson(),
-  'ProviderUsageList': (json) =>
-      ProviderUsageList.fromJson(_object(json)).toJson(),
+  'ProviderUsageAnswer': (json) =>
+      ProviderUsageAnswer.fromJson(_object(json)).toJson(),
   'UsageBalance': (json) => UsageBalance.fromJson(_object(json)).toJson(),
   'UsageWindow': (json) => UsageWindow.fromJson(_object(json)).toJson(),
   // notifications.json

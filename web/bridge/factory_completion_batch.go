@@ -518,7 +518,10 @@ func (c *FactoryController) advanceCompletionBatches(ctx context.Context) error 
 		}
 		if after, err := c.store.Get(item.ID); err != nil || after.Version != item.Version {
 			// The batch moved, so this pass already spent its one mutation and
-			// may have sent a merge: nothing else may go out beside it.
+			// may have sent a merge: nothing else may go out beside it. The
+			// next entry is one pass away, not one poll delay away, so the
+			// loop is told to take it at once.
+			c.completionProgress.Store(true)
 			return nil
 		}
 	}

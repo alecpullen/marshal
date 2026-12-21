@@ -43,11 +43,14 @@ type ProviderUsage struct {
 	Error      string         `json:"error,omitempty"`
 }
 
-// UsageWindow is one limit's consumption in a reading.
+// UsageWindow is one limit's consumption in a reading. Limited is present only
+// when the provider reported a status: true is its rate-limited, false its ok,
+// and absent is a provider that reports none.
 type UsageWindow struct {
 	Label   string  `json:"label"`
 	Used    float64 `json:"used"`
 	ResetAt string  `json:"resetsAt,omitempty"`
+	Limited *bool   `json:"limited,omitempty"`
 }
 
 // UsageBalance is one balance in a reading. Allowance is a pointer because

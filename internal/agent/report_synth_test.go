@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/llm/provider"
@@ -28,6 +29,15 @@ type synthStep struct {
 	// the same without an event.
 	interrupted bool
 	noDone      bool
+	// finishReason is the upstream finish_reason carried on the done event
+	// ("stop", "length", …).
+	finishReason string
+	// delay holds the answer back before it is streamed, so a test proves a
+	// slow model finishes inside its attempt's bound.
+	delay time.Duration
+	// waitCtx closes the stream with no completion signal once the context
+	// ends: the shape of a stream a deadline or a cancellation cut.
+	waitCtx bool
 }
 
 // synthProvider is a scripted provider.Provider: it records every request and
@@ -44,7 +54,7 @@ func (p *synthProvider) Models(context.Context) ([]schema.ModelInfo, error) { re
 
 func (p *synthProvider) Capabilities(context.Context) schema.ProviderCapabilities { return p.caps }
 
-func (p *synthProvider) Chat(_ context.Context, req schema.ChatRequest) (<-chan schema.ChatEvent, error) {
+func (p *synthProvider) Chat(ctx context.Context, req schema.ChatRequest) (<-chan schema.ChatEvent, error) {
 	idx := len(p.reqs)
 	p.reqs = append(p.reqs, req)
 	step := synthStep{}
@@ -60,6 +70,21 @@ func (p *synthProvider) Chat(_ context.Context, req schema.ChatRequest) (<-chan 
 	ch := make(chan schema.ChatEvent, 8)
 	go func() {
 		defer close(ch)
+		if step.waitCtx {
+			// The stream is cut mid-answer: it closes with no completion
+			// signal once the context ends.
+			<-ctx.Done()
+			return
+		}
+		if step.delay > 0 {
+			t := time.NewTimer(step.delay)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
 		if step.thinking != "" {
 			ch <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: step.thinking}
 		}
@@ -77,7 +102,7 @@ func (p *synthProvider) Chat(_ context.Context, req schema.ChatRequest) (<-chan 
 		if step.noDone {
 			return
 		}
-		done := schema.ChatEvent{Type: schema.ChatEventDone}
+		done := schema.ChatEvent{Type: schema.ChatEventDone, FinishReason: step.finishReason}
 		if step.toolName != "" {
 			done.ToolCalls = []schema.ToolCall{{ID: "call_1", Name: step.toolName, Args: step.toolArgs}}
 		}
@@ -182,8 +207,11 @@ func TestSynthesizeFactoryReportTier1Implementer(t *testing.T) {
 	if !req.Stream {
 		t.Error("Stream = false, want true: every Marshal provider streams")
 	}
-	if req.Thinking != "off" {
-		t.Errorf("Thinking = %q, want %q", req.Thinking, "off")
+	// With no resolved thinking controls the request leaves Thinking unset —
+	// the provider default — rather than asking for "off", which a
+	// reasoning-only model rejects.
+	if req.Thinking != "" {
+		t.Errorf("Thinking = %q, want unset without resolved controls", req.Thinking)
 	}
 	if req.Temperature == nil || *req.Temperature != 0 {
 		t.Errorf("Temperature = %v, want 0", req.Temperature)
@@ -500,8 +528,15 @@ func TestSynthesizeFactoryReportDowngradesOnSchemaRejection(t *testing.T) {
 	if len(p.reqs) != 2 {
 		t.Fatalf("requests = %d, want 2", len(p.reqs))
 	}
-	if rf := p.reqs[1].ResponseFormat; rf == nil || rf.Type != "json_object" || rf.JSONSchema != nil {
-		t.Fatalf("retry ResponseFormat = %+v, want json_object", rf)
+	// The provider reports tool calling, so the retry keeps the strict schema
+	// through the synthetic emit_factory_report tool rather than falling back
+	// to json_object mode, which an endpoint that ignores ResponseFormat also
+	// refuses.
+	if rf := p.reqs[1].ResponseFormat; rf != nil {
+		t.Fatalf("retry ResponseFormat = %+v, want none: the retry answers through the synthetic tool", rf)
+	}
+	if len(p.reqs[1].Tools) != 1 || p.reqs[1].Tools[0].Name != synthesizeToolName || p.reqs[1].ToolChoice != "required" {
+		t.Fatalf("retry tools = %+v / tool choice %q, want %s required", p.reqs[1].Tools, p.reqs[1].ToolChoice, synthesizeToolName)
 	}
 	// The downgrade must not lose the conversation, only change the mechanism.
 	if got, want := len(p.reqs[1].Messages), len(p.reqs[0].Messages); got != want {
@@ -1006,7 +1041,7 @@ func TestOCRAttribution(t *testing.T) {
 				ocrAttributionDisposition("run-1", "f3", "confirmed", "no finding reference", 0),
 				ocrAttributionDisposition("run-1", "zz", "confirmed", "invented id", 1),
 			})
-		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx)
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1039,7 +1074,7 @@ func TestOCRAttribution(t *testing.T) {
 				ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 3),
 				ocrAttributionDisposition("run-1", "f2", "duplicate", "same as the other", 2),
 			})
-		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx)
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1065,7 +1100,7 @@ func TestOCRAttribution(t *testing.T) {
 		raw := ocrAttributionPayload(t,
 			[]map[string]any{ocrAttributionFinding("should-fix", "bug", "a.go")},
 			[]map[string]any{ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 1)})
-		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx)
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1077,7 +1112,7 @@ func TestOCRAttribution(t *testing.T) {
 		bad := ocrAttributionPayload(t,
 			[]map[string]any{ocrAttributionFinding("critical", "bug", "a.go")},
 			[]map[string]any{ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 1)})
-		if _, err := synthesizeParse(bad, acpwire.SynthesizeRoleReviewer, ocrCtx); err == nil {
+		if _, err := synthesizeParse(bad, acpwire.SynthesizeRoleReviewer, ocrCtx, nil); err == nil {
 			t.Fatal("an invalid finding severity was accepted because a disposition confirmed it")
 		}
 		for _, d := range res.OCRDispositions {
@@ -1090,7 +1125,7 @@ func TestOCRAttribution(t *testing.T) {
 	t.Run("old replies without dispositions and unrelated fields drop", func(t *testing.T) {
 		old := ocrAttributionPayload(t,
 			[]map[string]any{ocrAttributionFinding("blocking", "bug", "a.go")}, nil)
-		res, err := synthesizeParse(old, acpwire.SynthesizeRoleReviewer, ocrCtx)
+		res, err := synthesizeParse(old, acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1113,7 +1148,7 @@ func TestOCRAttribution(t *testing.T) {
 		withDisps := ocrAttributionPayload(t,
 			[]map[string]any{ocrAttributionFinding("blocking", "bug", "a.go")},
 			[]map[string]any{ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 1)})
-		plain, err := synthesizeParse(withDisps, acpwire.SynthesizeRoleReviewer, nil)
+		plain, err := synthesizeParse(withDisps, acpwire.SynthesizeRoleReviewer, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1122,7 +1157,7 @@ func TestOCRAttribution(t *testing.T) {
 		}
 		// An implementer never carries dispositions either.
 		impl := `{"outcome":"complete","summary":"done","question":"","reason":"","choices":[],"personOnly":false,"remaining":[],"leftForPerson":[],"narration":{"issue":"i","approach":"a","existingBehaviour":"","alternatives":"","tradeoffs":"","choice":"","verification":"","limitations":"","excerpts":[]},"ocrDispositions":[]}`
-		implRes, err := synthesizeParse([]byte(impl), acpwire.SynthesizeRoleImplementer, ocrCtx)
+		implRes, err := synthesizeParse([]byte(impl), acpwire.SynthesizeRoleImplementer, ocrCtx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1132,9 +1167,16 @@ func TestOCRAttribution(t *testing.T) {
 	})
 
 	t.Run("earlier round answers stay beside dispositions", func(t *testing.T) {
-		raw := ocrAttributionPayload(t,
-			[]map[string]any{ocrAttributionFinding("blocking", "bug", "a.go")},
-			[]map[string]any{ocrAttributionDisposition("run-1", "f1", "dismissed", "not a defect", 0)})
+		raw, err := json.Marshal(map[string]any{
+			"outcome": "complete", "summary": "Reviewed.", "question": "", "reason": "",
+			"inputsAccessible": true,
+			"findings":         []map[string]any{ocrAttributionFinding("blocking", "bug", "a.go")},
+			"ocrDispositions":  []map[string]any{ocrAttributionDisposition("run-1", "f1", "dismissed", "not a defect", 0)},
+			"findingAnswers":   []map[string]any{{"id": "1/0", "fixed": false}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		params := acpwire.SynthesizeReportParams{
 			Role: "reviewer", FinalMessage: "reviewed", OCRContext: ocrCtx,
 			ReviewContext: &acpwire.SynthesizeReviewContext{
@@ -1142,7 +1184,7 @@ func TestOCRAttribution(t *testing.T) {
 				EarlierFindings: []string{"round 1 [should-fix] earlier (a.go) [id 1/0]"},
 			},
 		}
-		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, params.OCRContext)
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, params.OCRContext, params.ReviewContext)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1179,7 +1221,7 @@ func TestOCRAttributionAcrossHostAndBridge(t *testing.T) {
 			ocrAttributionDisposition("run-1", "f2", "duplicate", "same as the other", 2),
 			ocrAttributionDisposition("run-1", "f3", "confirmed", "points at a dropped nit", 1),
 		})
-	res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx)
+	res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1264,6 +1306,378 @@ func TestSynthesizeIncompleteRequiresReason(t *testing.T) {
 		mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "I started editing.", TurnError: turnErr})
 		if got := p.reqs[0].Messages[1].Content; !strings.Contains(got, "worker's turn ended: "+turnErr) {
 			t.Fatalf("the user prompt does not carry the worker's turn error: %q", got)
+		}
+	})
+}
+
+// An over-budget narration whose excerpts include an empty one must clamp
+// without panicking: deleting an entry while ranging over a shrinking slice
+// used to run past the end of the slice.
+func TestSynthesizeClampsOverBudgetNarrationWithEmptyExcerpts(t *testing.T) {
+	long := strings.Repeat("z", synthesizeMaxSectionRunes)
+	n := &acpwire.SynthesizeNarration{
+		Issue: long, Approach: long, ExistingBehaviour: long, Alternatives: long,
+		Tradeoffs: long, Choice: long, Verification: long, Limitations: long,
+		Excerpts: []acpwire.SynthesizeExcerpt{
+			{Path: "a.go", Code: strings.Repeat("x", 1_000)},
+			{Path: "b.go", Code: ""},
+			{Path: "c.go", Code: strings.Repeat("y", 1_000)},
+		},
+	}
+	synthesizeClampNarration(n)
+	for _, ex := range n.Excerpts {
+		if ex.Path == "b.go" || strings.TrimSpace(ex.Code) == "" {
+			t.Fatalf("an empty-code excerpt survived clamping: %+v", n.Excerpts)
+		}
+	}
+	// Compaction itself stays safe with an empty excerpt before the last one.
+	direct := &acpwire.SynthesizeNarration{
+		Issue: long, Approach: long, ExistingBehaviour: long,
+		Excerpts: []acpwire.SynthesizeExcerpt{
+			{Path: "a.go", Code: ""},
+			{Path: "b.go", Code: "kept"},
+		},
+	}
+	synthesizeTrimToTotal(direct)
+	if len(direct.Excerpts) != 1 || direct.Excerpts[0].Path != "b.go" {
+		t.Fatalf("compacted excerpts = %+v, want only b.go", direct.Excerpts)
+	}
+}
+
+// A repeat review must answer every finding id the round asked about, and a
+// duplicate id with conflicting fixed values is refused, so Attempt 2 repairs
+// the report rather than the bridge rejecting it later.
+func TestSynthesizeRepeatReviewRequiresFindingAnswers(t *testing.T) {
+	reviewCtx := &acpwire.SynthesizeReviewContext{RequiredAnswers: []string{"1/0", "2/0"}}
+	params := acpwire.SynthesizeReportParams{
+		Role: "reviewer", FinalMessage: "Reviewed the repair.", ReviewContext: reviewCtx,
+	}
+	prompt := synthesizeUserPrompt(params)
+	if !strings.Contains(prompt, "- 1/0") || !strings.Contains(prompt, "- 2/0") {
+		t.Fatalf("prompt does not name the required answers: %s", prompt)
+	}
+
+	finding := `{"severity":"should-fix","title":"A","path":"a.go","line":1,"body":"b","outsideRepair":false}`
+	missing := `{"outcome":"complete","summary":"Fixed.","inputsAccessible":true,"findings":[` + finding + `],"findingAnswers":[{"id":"1/0","fixed":true}]}`
+	complete := `{"outcome":"complete","summary":"Fixed.","inputsAccessible":true,"findings":[` + finding + `],"findingAnswers":[{"id":"1/0","fixed":true},{"id":"2/0","fixed":false}]}`
+	p := newSynthProvider(synthCapsStructured, synthStep{text: missing}, synthStep{text: complete})
+	res := mustSynth(t, p, params)
+	if len(p.reqs) != 2 {
+		t.Fatalf("requests = %d, want the omitted answer repaired", len(p.reqs))
+	}
+	if got := p.reqs[1].Messages[3].Content; !strings.Contains(got, "2/0") {
+		t.Fatalf("the repair prompt does not name the missing id: %q", got)
+	}
+	if len(res.FindingAnswers) != 2 || res.FindingAnswers[1].Fixed {
+		t.Fatalf("finding answers = %+v", res.FindingAnswers)
+	}
+
+	conflict := `{"outcome":"complete","summary":"Fixed.","inputsAccessible":true,"findings":[],"findingAnswers":[{"id":"1/0","fixed":true},{"id":"1/0","fixed":false}]}`
+	p2 := newSynthProvider(synthCapsStructured, synthStep{text: conflict}, synthStep{text: complete})
+	mustSynth(t, p2, params)
+	if len(p2.reqs) != 2 {
+		t.Fatalf("requests = %d, want the conflicting duplicate answers repaired", len(p2.reqs))
+	}
+	if got := p2.reqs[1].Messages[3].Content; !strings.Contains(got, "conflicting") {
+		t.Fatalf("the repair prompt does not name the conflict: %q", got)
+	}
+}
+
+// A reviewer that could not read an input has not reviewed the change, so any
+// OCR adjudication it volunteered is dropped rather than carried.
+func TestSynthesizeInaccessibleReviewClearsOCRDispositions(t *testing.T) {
+	ocrCtx := &acpwire.SynthesizeOCRContext{RunID: "run-1", EvidenceIDs: []string{"f1"}}
+	raw := `{"outcome":"complete","summary":"Could not read.","reason":"the diff was truncated","inputsAccessible":false,"findings":[],"ocrDispositions":[{"runId":"run-1","evidenceId":"f1","status":"confirmed","reason":"x","finding":0}]}`
+	res, err := synthesizeParse([]byte(raw), acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.InputsAccessible == nil || *res.InputsAccessible {
+		t.Fatalf("InputsAccessible = %v, want false", res.InputsAccessible)
+	}
+	if res.OCRDispositions != nil {
+		t.Fatalf("OCR dispositions survived an inaccessible review: %+v", res.OCRDispositions)
+	}
+}
+
+// Extraction must not stop at a brace in the model's prose: a fenced block is
+// the answer, and otherwise the first balanced object that is valid JSON wins.
+func TestSynthesizeExtractJSONSkipsProseBraces(t *testing.T) {
+	text := "The change runs func f() { return } and then gives the report:\n{\"outcome\":\"complete\",\"summary\":\"Done.\"}"
+	if got := string(synthesizeExtractJSON(text)); got != `{"outcome":"complete","summary":"Done."}` {
+		t.Fatalf("extracted %q", got)
+	}
+	fenced := "Prose with { return } first.\n```json\n{\"outcome\":\"complete\"}\n```\n"
+	if got := string(synthesizeExtractJSON(fenced)); got != `{"outcome":"complete"}` {
+		t.Fatalf("fenced extraction = %q", got)
+	}
+	two := "```json\n{\"outcome\":\"partial\"}\n{\"outcome\":\"complete\"}\n```"
+	if got := string(synthesizeExtractJSON(two)); got != `{"outcome":"complete"}` {
+		t.Fatalf("last fenced object = %q", got)
+	}
+}
+
+// The repair turn never sends an empty assistant message, and an answer cut off
+// at the output token limit is named as truncated so Attempt 2 asks for a
+// shorter report.
+func TestSynthesizeRepairNeverSendsAnEmptyAssistantMessage(t *testing.T) {
+	truncated := `{"outcome":"complete","summary":"Added the guard"`
+	p := newSynthProvider(synthCapsStructured,
+		synthStep{text: truncated, finishReason: "length"},
+		synthStep{text: synthImplementerComplete},
+	)
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Added the guard."})
+	if len(p.reqs) != 2 {
+		t.Fatalf("requests = %d, want one repair retry", len(p.reqs))
+	}
+	repair := p.reqs[1]
+	if repair.Messages[2].Content == "" {
+		t.Fatal("the repair turn sent an empty assistant message")
+	}
+	if !strings.Contains(repair.Messages[3].Content, "output token limit") {
+		t.Fatalf("the repair prompt does not surface the truncation: %q", repair.Messages[3].Content)
+	}
+	if res.Outcome != acpwire.SynthesizeOutcomeComplete {
+		t.Fatalf("outcome = %q", res.Outcome)
+	}
+
+	empty := newSynthProvider(synthCapsStructured,
+		synthStep{text: ""},
+		synthStep{text: synthImplementerComplete},
+	)
+	mustSynth(t, empty, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Added the guard."})
+	if len(empty.reqs) != 2 {
+		t.Fatalf("requests = %d, want one repair retry", len(empty.reqs))
+	}
+	if got := empty.reqs[1].Messages[2].Content; got != "(empty response)" {
+		t.Fatalf("empty-answer repair assistant message = %q", got)
+	}
+}
+
+// A provider that reports tool calling but not JSON mode is downgraded to the
+// synthetic emit_factory_report tool, never to json_object mode it does not
+// support — openai_codex being the case that broke.
+func TestSynthesizeDowngradePrefersToolCalling(t *testing.T) {
+	codex := schema.ProviderCapabilities{StructuredOutput: true, JSONMode: false, ToolCalling: true, Reasoning: true}
+	if got := synthesizeDowngrade(codex); got != synthesizeTierTool {
+		t.Fatalf("synthesizeDowngrade(openai_codex) = %v, want the tool tier", got)
+	}
+	if got := synthesizeDowngrade(schema.ProviderCapabilities{JSONMode: true}); got != synthesizeTierObject {
+		t.Fatalf("synthesizeDowngrade(JSONMode) = %v, want object", got)
+	}
+	if got := synthesizeDowngrade(schema.ProviderCapabilities{}); got != synthesizeTierText {
+		t.Fatalf("synthesizeDowngrade(no guarantees) = %v, want text", got)
+	}
+}
+
+// A generic HTTP 400 that names no schema or format problem must not spend
+// the single retry downgrading the structured-output mechanism.
+func TestSynthesizeSchemaRejectedNeedsAFormatKeyword(t *testing.T) {
+	if synthesizeSchemaRejected(errors.New("400 bad request: invalid reasoning effort")) {
+		t.Fatal("a generic 400 was read as a rejected json_schema")
+	}
+	if !synthesizeSchemaRejected(errors.New("400 bad request: text.format is not supported")) {
+		t.Fatal("a text.format refusal was not read as a rejected json_schema")
+	}
+}
+
+// Synthesis on a reasoning-only model must never ask for "off"/"none", and with
+// unknown controls it leaves Thinking unset rather than guessing.
+func TestSynthesizeThinkingFollowsModelControls(t *testing.T) {
+	params := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+
+	reasoningOnly := &schema.ThinkingOptions{Levels: []string{"low", "medium", "high"}, Mode: "effort"}
+	p := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerComplete})
+	if _, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, SynthesizeOptions{ThinkingOptions: reasoningOnly}); err != nil {
+		t.Fatalf("SynthesizeFactoryReport: %v", err)
+	}
+	if got := p.reqs[0].Thinking; got == "off" || got == "none" {
+		t.Fatalf("Thinking = %q, want the model's lowest supported effort", got)
+	}
+	if got := p.reqs[0].Thinking; got != "low" {
+		t.Fatalf("Thinking = %q, want low", got)
+	}
+	if p.reqs[0].ThinkingOptions != reasoningOnly {
+		t.Fatal("the request does not carry the model's thinking options")
+	}
+
+	unknown := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerComplete})
+	if _, err := SynthesizeFactoryReport(context.Background(), unknown, "test-model", params); err != nil {
+		t.Fatalf("SynthesizeFactoryReport(unknown): %v", err)
+	}
+	if got := unknown.reqs[0].Thinking; got != "" {
+		t.Fatalf("Thinking = %q with unknown controls, want unset rather than off", got)
+	}
+
+	canOff := &schema.ThinkingOptions{Levels: []string{"off", "low"}, Mode: "effort"}
+	withOff := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerComplete})
+	if _, err := SynthesizeFactoryReport(context.Background(), withOff, "test-model", params, SynthesizeOptions{ThinkingOptions: canOff}); err != nil {
+		t.Fatalf("SynthesizeFactoryReport(canOff): %v", err)
+	}
+	if got := withOff.reqs[0].Thinking; got != "off" {
+		t.Fatalf("Thinking = %q, want off when the model supports it", got)
+	}
+}
+
+// TestSynthesizeAttemptTimeoutIsNamedAsATimeout pins that a stream the
+// attempt's own deadline cut is reported as the timeout it was, never as a
+// provider answer that stopped without a completion signal: the two used to
+// read the same, so a slow model looked like a dropped connection.
+func TestSynthesizeAttemptTimeoutIsNamedAsATimeout(t *testing.T) {
+	params := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+	p := newSynthProvider(synthCapsStructured, synthStep{waitCtx: true})
+	_, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, SynthesizeOptions{
+		AttemptTimeout:   20 * time.Millisecond,
+		transientBackoff: func(int) time.Duration { return 0 },
+	})
+	if err == nil {
+		t.Fatal("SynthesizeFactoryReport: want the timeout error")
+	}
+	if !strings.Contains(err.Error(), "synthesis timed out after") {
+		t.Fatalf("err = %v, want the attempt named as a timeout", err)
+	}
+	if strings.Contains(err.Error(), "ended without a completion signal") {
+		t.Fatalf("err = %v, want the timeout rather than the stream message", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded preserved", err)
+	}
+}
+
+// TestSynthesizeSlowAnswerFitsInsideTheAttemptBound pins that the bound is per
+// attempt: a slow model writing its report still answers when it finishes
+// inside it. The real bound is 90 seconds; the bound is injected here so the
+// shape is proved without a slow test.
+func TestSynthesizeSlowAnswerFitsInsideTheAttemptBound(t *testing.T) {
+	params := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+	p := newSynthProvider(synthCapsStructured, synthStep{text: synthImplementerComplete, delay: 30 * time.Millisecond})
+	res, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, SynthesizeOptions{
+		AttemptTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("SynthesizeFactoryReport: %v", err)
+	}
+	if strings.TrimSpace(res.Summary) == "" {
+		t.Fatal("a slow answer inside its attempt's bound produced no report")
+	}
+	if len(p.reqs) != 1 {
+		t.Fatalf("requests = %d, want the one slow attempt", len(p.reqs))
+	}
+	if synthesizeAttemptTimeout != 90*time.Second {
+		t.Fatalf("synthesizeAttemptTimeout = %s, want 90s", synthesizeAttemptTimeout)
+	}
+}
+
+// TestSynthesizeOverallCeilingStopsSlowAttempts pins that the overall ceiling
+// still bounds a loop of slow attempts: each attempt has its own bound, and the
+// call's context ends the whole thing rather than letting retries run past it.
+func TestSynthesizeOverallCeilingStopsSlowAttempts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Millisecond)
+	defer cancel()
+	params := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+	p := newSynthProvider(synthCapsStructured, synthStep{waitCtx: true})
+	started := time.Now()
+	_, err := SynthesizeFactoryReport(ctx, p, "test-model", params, SynthesizeOptions{
+		AttemptTimeout:   25 * time.Millisecond,
+		transientBackoff: func(int) time.Duration { return 0 },
+	})
+	if err == nil {
+		t.Fatal("SynthesizeFactoryReport: want the ceiling's error")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if len(p.reqs) > synthesizeMaxTransientRetries+1 {
+		t.Fatalf("requests = %d, want at most %d", len(p.reqs), synthesizeMaxTransientRetries+1)
+	}
+	if waited := time.Since(started); waited > 5*time.Second {
+		t.Fatalf("SynthesizeFactoryReport ran %s, want the ceiling to stop it", waited)
+	}
+}
+
+// TestSynthesizeRetriesATransientStreamFailure pins that a cut or interrupted
+// stream is asked again inside the same attempt: the retry spends no repair
+// attempt, appends nothing to the conversation, and is bounded.
+func TestSynthesizeRetriesATransientStreamFailure(t *testing.T) {
+	params := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+	noWait := SynthesizeOptions{transientBackoff: func(int) time.Duration { return 0 }}
+
+	t.Run("one cut stream then success", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured,
+			synthStep{noDone: true},
+			synthStep{text: synthImplementerComplete})
+		res, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, noWait)
+		if err != nil {
+			t.Fatalf("SynthesizeFactoryReport: %v", err)
+		}
+		if res.Attempts != 1 {
+			t.Fatalf("Attempts = %d, want 1: a transient retry spends no repair attempt", res.Attempts)
+		}
+		if len(p.reqs) != 2 {
+			t.Fatalf("requests = %d, want the attempt asked twice", len(p.reqs))
+		}
+		if len(p.reqs[1].Messages) != len(p.reqs[0].Messages) {
+			t.Fatal("a transient retry appended to the conversation")
+		}
+	})
+
+	t.Run("two cut streams then success", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured,
+			synthStep{noDone: true},
+			synthStep{interrupted: true},
+			synthStep{text: synthImplementerComplete})
+		res, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, noWait)
+		if err != nil {
+			t.Fatalf("SynthesizeFactoryReport: %v", err)
+		}
+		if res.Attempts != 1 {
+			t.Fatalf("Attempts = %d, want 1", res.Attempts)
+		}
+		if len(p.reqs) != 3 {
+			t.Fatalf("requests = %d, want the attempt asked three times", len(p.reqs))
+		}
+	})
+
+	t.Run("three cut streams fail", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{noDone: true})
+		_, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, noWait)
+		if err == nil {
+			t.Fatal("want the cut stream's error")
+		}
+		if !strings.Contains(err.Error(), "ended without a completion signal") {
+			t.Fatalf("err = %v, want the cut stream's own error", err)
+		}
+		if len(p.reqs) != synthesizeMaxTransientRetries+1 {
+			t.Fatalf("requests = %d, want %d", len(p.reqs), synthesizeMaxTransientRetries+1)
+		}
+	})
+
+	t.Run("cancellation stops at once", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		p := newSynthProvider(synthCapsStructured, synthStep{waitCtx: true})
+		_, err := SynthesizeFactoryReport(ctx, p, "test-model", params, noWait)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if len(p.reqs) != 1 {
+			t.Fatalf("requests = %d, want a cancelled synthesis asked once", len(p.reqs))
+		}
+	})
+
+	t.Run("a schema rejection is not retried here", func(t *testing.T) {
+		rejected := errors.New("400 bad request: response_format json_schema is not supported")
+		p := newSynthProvider(schema.ProviderCapabilities{StructuredOutput: true},
+			synthStep{err: rejected, errAtOpen: true},
+			synthStep{text: synthImplementerComplete})
+		if _, err := SynthesizeFactoryReport(context.Background(), p, "test-model", params, noWait); err != nil {
+			t.Fatalf("SynthesizeFactoryReport: %v", err)
+		}
+		if len(p.reqs) != 2 {
+			t.Fatalf("requests = %d, want the one downgrade and no transient retry", len(p.reqs))
+		}
+		if synthesizeTransient(rejected) {
+			t.Fatal("a schema rejection was classified transient")
 		}
 	})
 }

@@ -71,6 +71,7 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	"stop":            {Tool: factoryToolAct},
 	"drop_need":       {Tool: factoryToolAct},
 	"adopt_head":      {Tool: factoryToolAct},
+	"soft_start":      {Tool: factoryToolAct},
 	"reconcile":       {Tool: factoryToolAct},
 	"recover":         {Tool: factoryToolAct},
 	"delivery_choice": {Tool: factoryToolAct},

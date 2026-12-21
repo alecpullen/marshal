@@ -84,3 +84,11 @@ func TestCodeVisionUnsupported(t *testing.T) {
 		t.Fatalf("CodeVisionUnsupported = %q, want %q", got, want)
 	}
 }
+
+// TestCodeSkillUnavailable pins the :<skill> refusal's code: a client
+// branches on this one to restore the refused draft.
+func TestCodeSkillUnavailable(t *testing.T) {
+	if got, want := string(CodeSkillUnavailable), "skill_unavailable"; got != want {
+		t.Fatalf("CodeSkillUnavailable = %q, want %q", got, want)
+	}
+}

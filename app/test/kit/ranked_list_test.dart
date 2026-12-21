@@ -135,8 +135,8 @@ void main() {
       // One header per group change: Urgent (opening the list) and Low, never a
       // second Urgent above the row after it.
       expect(find.byType(Label), findsNWidgets(2));
-      expect(find.text('URGENT'), findsOneWidget);
-      expect(find.text('LOW'), findsOneWidget);
+      expect(find.text('Urgent'), findsOneWidget);
+      expect(find.text('Low'), findsOneWidget);
 
       // The rows still sit in one list, separated by hairlines.
       expect(find.byType(Hairline), findsNWidgets(2));

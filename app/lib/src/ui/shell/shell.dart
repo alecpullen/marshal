@@ -21,6 +21,7 @@ import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/marshal_access_model.dart';
 import '../../model/marshal_activity.dart' show MarshalAuditSource;
 import '../../model/marshal_model.dart';
+import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/marshal_supervisor.dart';
 import '../../model/marshal_work.dart' show MarshalWorkItem;
@@ -39,8 +40,8 @@ import '../../model/place_host.dart'
     show OwnerRead, OwnerResolution, OwnerState, placeHost, resolveOwner;
 import '../../model/per_host.dart';
 import '../../model/plan_handoff_model.dart';
-import '../../model/plan_usage_model.dart';
 import '../../model/plan_progress.dart';
+import '../../model/provider_usage_model.dart';
 import '../../model/plan_snapshot.dart';
 import '../../model/project_model.dart';
 import '../../model/queue_model.dart';
@@ -92,7 +93,6 @@ import '../marshal/supervisor_overview.dart' show SupervisorCurrentTask;
 import '../marshal/supervisor_panel.dart' show SupervisorPanelMemory;
 import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
-import '../shared/plan_usage.dart' show PlanUsageScope;
 import '../pulls/fix_control.dart';
 import '../pulls/merge_control.dart';
 import '../pulls/send_back_control.dart';
@@ -1021,6 +1021,7 @@ class Studio extends StatefulWidget {
     this.newWorkFor,
     this.marshalFor,
     this.canAskMarshal,
+    this.canApproveMarshal,
     this.memory,
     this.shareFor,
     this.inspectorFor,
@@ -1182,6 +1183,14 @@ class Studio extends StatefulWidget {
   /// control that opens one would be a promise it cannot keep.
   final Future<bool> Function(String host, String projectRoot)? canAskMarshal;
 
+  /// Whether this session may approve work in one project's factory, read
+  /// again for every proposal review and every recheck of a reviewed set
+  /// (supervisor design D4, plan 06-proposals task 1 step 9 and task 2 step
+  /// 3): the project's Marshal access `approveAndQueue`, which GET
+  /// /api/marshal/access answers. Null leaves the bridge the authority.
+  final Future<bool> Function(String host, String projectRoot)?
+  canApproveMarshal;
+
   /// Where this window remembers the project it selected last and the thread
   /// it read there (agent-first Studio, task 2). Null keeps a memory this
   /// window holds alone, which is what a test and a build with no preference
@@ -1304,10 +1313,10 @@ class Studio extends StatefulWidget {
   /// test or an embedded host that supplies none still builds.
   final SignalsStore? signals;
 
-  /// The subscription-plan readings, when this build reads them (subscription
-  /// usage design U5). The Overview warns from it, and opening the Overview
-  /// keeps its hosts reading. Null draws no warning and reads nothing.
-  final PlanUsageModel? plans;
+  /// The plan-usage readings, when this build reads them (usage UI design
+  /// §2.6): the Floor's top bar indicator and the popover it opens. Null
+  /// draws no indicator and reads nothing.
+  final ProviderUsageModel? plans;
 
   /// The density a thread opens at, as Settings' General section set it: what
   /// General picks is what a transcript starts as. A thread's own switch still
@@ -1677,10 +1686,66 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   /// Opens the approve-together sheet over one host's drafts (queue spec
   /// §5.3): every draft, or the group an ask named.
-  Future<void> _openApproveTogether(String host, String? submissionID) async {
+  ///
+  /// [reviewed] confines the sheet to the exact set Marshal's proposal review
+  /// approved (plan 06-proposals task 2): its host, its project, its ordered
+  /// ids and the version each was read at. The sheet then offers that set
+  /// alone — the host's other drafts are not its to approve — and rechecks it
+  /// before anything is sent, refusing a set that changed. [recheck] answers
+  /// what no longer matches in words; null reads this host's items again.
+  ///
+  /// Null [reviewed] is the Floor's ordinary host-wide sheet, which this
+  /// leaves exactly as it was.
+  /// Reads the reviewed set again before anything is sent (plan 06-proposals
+  /// task 2 step 3): the host's items are read again, the operator's
+  /// permission to approve in the reviewed project is read again, and the
+  /// read's own freshness is named. Empty is the only answer an approval may
+  /// be sent on; a refusal refreshes the review behind the sheet so the
+  /// person reads the changed set.
+  Future<List<String>> _recheckReviewedSet(
+    String host,
+    MarshalReviewedSet reviewed,
+    FactoryStore factory,
+  ) async {
+    var canApprove = true;
+    final read = widget.canApproveMarshal;
+    final root = reviewed.projectRoot.trim();
+    if (read != null && root.isNotEmpty) {
+      try {
+        canApprove = await read(host, root);
+      } catch (_) {
+        // A permission read that failed is not a denial this screen can
+        // claim: the bridge remains the authority.
+        canApprove = true;
+      }
+    }
+    await factory.refresh(host);
+    return reviewedSetChanges(
+      reviewed,
+      factory.items(host: host),
+      canApprove: canApprove,
+      readFailure: factory.failure(host),
+    );
+  }
+
+  Future<void> _openApproveTogether(
+    String host,
+    String? submissionID, {
+    MarshalReviewedSet? reviewed,
+    Future<List<String>> Function()? recheck,
+  }) async {
     final factory = widget.factory;
     final queue = _queueFor(host);
     if (factory == null || queue == null) return;
+    // A reviewed set belongs to one host: a set naming another host is not
+    // this host's to approve, so nothing is opened for it.
+    if (reviewed != null) {
+      final notice = reviewedSetOnHost(reviewed, host);
+      if (notice != null) {
+        setState(() => _notice = notice);
+        return;
+      }
+    }
     // The drafts as the store holds them now: the sheet asks again whenever
     // the factory changes, so what it lists is not what was there when it
     // opened.
@@ -1693,7 +1758,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
     List<ApproveDraft> draftsNow() {
       final items = factory.items(host: host);
-      return [
+      final drafts = [
         for (final item in items)
           if (item.state == 'draft')
             ApproveDraft(
@@ -1726,15 +1791,46 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               ),
             ),
       ];
+      if (reviewed == null) return drafts;
+      // The reviewed set is the only set the Marshal sheet offers: the drafts
+      // the review read, in the review's own order. The host's other drafts
+      // are not its to approve.
+      final byId = {for (final draft in drafts) draft.id: draft};
+      return [for (final id in reviewed.orderedIds) ?byId[id]];
     }
 
-    if (draftsNow().isEmpty) return;
+    if (draftsNow().isEmpty) {
+      // A reviewed set whose drafts have all left the read has nothing to
+      // send, and the review behind the sheet says what changed.
+      if (reviewed != null) {
+        setState(() {
+          _notice = 'The drafts you reviewed are no longer waiting approval.';
+        });
+      }
+      return;
+    }
     await showApproveTogetherSheet(
       context,
       listenable: factory,
       build: () => ApproveTogetherSheet(
         drafts: draftsNow(),
-        approve: queue.approveTogether,
+        // A reviewed set is approved at the versions the review read, never at
+        // whatever version happens to be on hand.
+        approve: reviewed == null
+            ? queue.approveTogether
+            : (ids) => queue.approveTogether(ids, versions: reviewed.versions),
+        reviewed: reviewed,
+        // Membership, versions, authority and freshness are read again before
+        // anything is sent: a set that no longer matches is refused, and the
+        // review left behind the sheet is what the person reads next.
+        recheck: reviewed == null
+            ? null
+            : (recheck ?? () => _recheckReviewedSet(host, reviewed, factory)),
+        onRefresh: () {
+          unawaited(factory.refresh(host));
+          final latest = _queueFor(host);
+          if (latest != null) unawaited(latest.refresh());
+        },
         initialSubmission: submissionID,
         // A submission that went wrong together is thrown away together
         // (factory-authoring 1 §4.3): the same all-or-nothing request the item
@@ -2170,12 +2266,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         if (widget.drainUpdates != null) widget.drainUpdates!,
         if (_place.kind == PlaceKind.overview && widget.signals != null)
           widget.signals!,
-        // The Overview's warnings are read out of the plan readings, and the
-        // readings arrive after the first build: without this the place would
-        // draw the list it was built with and never see a warning appear or
-        // clear (subscription usage design decision 4).
-        if (_place.kind == PlaceKind.overview && widget.plans != null)
-          widget.plans!,
       ]),
       builder: (context, _) {
         final store = widget.store;
@@ -2230,6 +2320,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onHostScope: (host) {
             if (host == _scope) return;
             _scope = host;
+            widget.plans?.setHostScope(host ?? '');
             _rereadReports();
           },
         );
@@ -2798,7 +2889,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return _marshal(place, nav, navigation);
     }
     if (place.kind == PlaceKind.overview) {
-      final plans = widget.plans;
       final overview = Overview(
         overview: buildOverview(
           widget.store,
@@ -2814,9 +2904,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         automations: widget.signals?.tripped ?? const [],
         manyHosts: widget.signals?.manyHosts ?? false,
         pulls: widget.pulls?.views ?? const [],
-        // The windows near a limit come from the plan readings, not from the
-        // bridge's attention feed (subscription usage design decision 4).
-        planWarnings: plans?.warnings ?? const [],
         state: _state(widget.store),
         onSelect: navigation.go,
         onAnswer: widget.inbox.answer,
@@ -2827,13 +2914,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // repository when none is (agent-first Studio, task 2).
         onNewWork: widget.newWorkFor == null ? null : _newWork,
       );
-      // Opening the Overview is what keeps the readings live: it is the one
-      // place that warns about every host, so it watches all of them.
-      return PlanUsageScope(
-        model: plans,
-        hosts: {for (final host in widget.store.hosts) host.name},
-        child: overview,
-      );
+      return overview;
     }
     if (place.kind == PlaceKind.inbox) {
       return Inbox(
@@ -3427,6 +3508,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       about: _marshalAbout[place.draft ?? place.id],
       reference: _marshalReferences[place.draft ?? place.id],
       build: build,
+      canApprove: widget.canApproveMarshal,
       supervisorFor: _supervisorFor(navigation),
       panelMemory: _marshalPanelMemory(place, host),
       threadStore: widget.threadStore,
@@ -3453,6 +3535,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           ),
         );
       },
+      // The review's approval is the one action that leaves Marshal for the
+      // Floor's sheet, confined to the exact set the review approved: it
+      // never widens to the host's other drafts (plan 06-proposals task 2).
+      onApproveProposal: (proposal, set) => unawaited(
+        _openApproveTogether(
+          proposal.host.trim().isEmpty ? host : proposal.host.trim(),
+          proposal.submissionId,
+          reviewed: set,
+        ),
+      ),
     );
   }
 
@@ -4009,6 +4101,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final queueHost = _floorQueueHost(store);
     final queue = queueHost == null ? null : _queueFor(queueHost);
 
+    // The host's pause (factory-pause): the queue carries the flag and the
+    // health record carries who set it and why, so a floor that read neither
+    // reports no pause rather than inventing one.
+    final pause = queueHost == null
+        ? null
+        : widget.factory?.healthOf(queueHost)?.pause;
+
     // The factory's own troubles, above the assembly line (legibility spec D8).
     // They belong to the hosts this Floor is showing, in the store's host
     // order; when more than one is shown each row says which host it is about,
@@ -4074,6 +4173,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         health: health,
         now: store.now,
         heldItems: widget.factory?.heldItems ?? const {},
+        pausedItems: widget.factory?.pausedItems ?? const {},
         // The hosts whose restart is a hand-over: the items they hold say the
         // restart will not interrupt their worker (fast restart, R3/R8).
         handoverHosts: {
@@ -4092,6 +4192,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // knew it so: the rack says why the host's items wait (multi-host
         // factory design H7, H9).
         hostUnreachable: widget.factory?.hostUnreachable ?? const {},
+        paused: (queue?.paused ?? false) || pause != null,
+        pausedBy: pause?.by ?? '',
+        pausedReason: pause?.reason ?? '',
       );
       final (state, detail) = _floorState(
         store,
@@ -4119,6 +4222,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return FloorScreen(
         model: floorModel,
         now: store.now,
+        usage: widget.plans,
         showQueue: _floorView == FloorView.queue,
         showTimeline: _floorView == FloorView.timeline,
         initialQueueView: _floorQueueView,
@@ -4217,6 +4321,31 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (submissionID) =>
                   unawaited(_openApproveTogether(queue.host, submissionID)),
+        // Changing the models on the work in flight (factory-model-routes) is a
+        // host's own operation, so it is offered only when the floor reads one
+        // host's queue and has a factory to send it with.
+        onChangeModels: queue == null || widget.factory == null
+            ? null
+            : (roles) =>
+                  widget.factory!.repointRoutes(queue.host, roles: roles),
+        readModels: queue == null
+            ? null
+            : () => retryModelChoices(widget.inbox.client(queue.host)),
+        // Pausing is the host's decision, so it goes to the host whose queue
+        // this floor reads, and the queue is read again afterwards: its flag is
+        // what the banner is drawn from (factory-pause).
+        onPause: queue == null || widget.factory == null
+            ? null
+            : (reason) async {
+                await widget.factory!.pause(queue.host, reason: reason);
+                await queue.refresh();
+              },
+        onResume: queue == null || widget.factory == null
+            ? null
+            : (reason) async {
+                await widget.factory!.resume(queue.host, reason: reason);
+                await queue.refresh();
+              },
         onNewWorkOrder: (widget.newWorkFor != null || widget.handoffFor != null)
             ? () => unawaited(_openFloorNewWorkOrder(navigation, floorModel))
             : null,
@@ -5787,6 +5916,7 @@ class _MarshalRegion extends StatefulWidget {
     this.composerFor,
     this.about,
     this.reference,
+    this.canApprove,
     this.now,
     this.more,
     this.inbox,
@@ -5795,6 +5925,7 @@ class _MarshalRegion extends StatefulWidget {
     this.audit = const [],
     this.identityOf,
     this.onDiscuss,
+    this.onApproveProposal,
     this.panelMemory,
   });
 
@@ -5819,6 +5950,11 @@ class _MarshalRegion extends StatefulWidget {
   final MarshalReference? reference;
 
   final MarshalModel Function(String host) build;
+
+  /// Whether this session may approve work in one project's factory: the
+  /// project's Marshal access `approveAndQueue` (design D4). Null leaves the
+  /// bridge the authority.
+  final Future<bool> Function(String host, String projectRoot)? canApprove;
 
   /// Builds the scoped supervisor over the host's model (supervisor design
   /// D1-D2). Null leaves the panel on what the conversation alone read.
@@ -5847,6 +5983,11 @@ class _MarshalRegion extends StatefulWidget {
 
   /// Opens Marshal about one work item (*Discuss with Marshal*).
   final void Function(MarshalWorkItem item)? onDiscuss;
+
+  /// Confirms one reviewed proposal: opens the approval for exactly the set
+  /// the review approved, never for a wider one (plan 06-proposals task 2).
+  final void Function(MarshalProposal proposal, MarshalReviewedSet set)?
+  onApproveProposal;
 
   /// The panel's tab and Activity row focus kept by the shell, so returning
   /// after a place change reopens the tab and returns focus to the row it
@@ -6071,6 +6212,10 @@ class _MarshalRegionState extends State<_MarshalRegion> {
       final store = buildStore?.call(thread);
       if (store != null) {
         _store = store;
+        // The coordinator's last message is the Work view's preview, so a
+        // message that arrives redraws the destination (plan 06-proposals
+        // task 1 step 10).
+        store.addListener(_transcriptChanged);
         // A build must not start a stream. Starting one here is a side effect
         // during the frame, and a stream that answers before the frame ends
         // notifies listeners of the widgets this build is replacing. The new
@@ -6088,7 +6233,8 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     if (previousStore == null && previousComposer == null) return;
     _releaseAfterFrame = () {
       previousStore
-        ?..stop()
+        ?..removeListener(_transcriptChanged)
+        ..stop()
         ..dispose();
       previousComposer?.dispose();
       _releaseAfterFrame = null;
@@ -6100,9 +6246,39 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     });
   }
 
+  void _transcriptChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// The coordinator's own last message for the open task, when it wrote one:
+  /// discussion material for the Work view, never an actionable proposal
+  /// (supervisor design D3; plan 06-proposals task 1 step 10).
+  MarshalProposalPreview? _proposalPreview() {
+    final store = _store;
+    if (store == null) return null;
+    var text = '';
+    for (final node in store.nodes) {
+      final message = node.message;
+      if (message == null) continue;
+      if (message.role.trim().toLowerCase() != 'assistant') continue;
+      final content = message.content.trim();
+      if (content.isNotEmpty) text = content;
+    }
+    if (text.isEmpty) return null;
+    return MarshalProposalPreview(
+      host: widget.host,
+      text: text,
+      note:
+          'The coordinator wrote this in its conversation and has not '
+          'submitted it as drafts, so this is discussion material only: '
+          'nothing here can be approved.',
+    );
+  }
+
   void _releaseSession() {
     _store
-      ?..stop()
+      ?..removeListener(_transcriptChanged)
+      ..stop()
       ..dispose();
     _store = null;
     _composer?.dispose();
@@ -6152,6 +6328,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         state: _stateKind,
         now: widget.now,
         more: widget.more,
+        preview: _proposalPreview(),
         // The thread's transcript, when the shell may build one; the screen
         // says which state it is in when it may not.
         transcript: store == null || view == null
@@ -6197,6 +6374,8 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         audit: widget.audit,
         identityOf: widget.identityOf,
         onDiscuss: widget.onDiscuss,
+        onApproveProposal: widget.onApproveProposal,
+        canApprove: widget.canApprove,
         panelMemory: widget.panelMemory,
       ),
     );
@@ -6638,6 +6817,10 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       // pull request, so its words belong beside the reason the person kept.
       onAdoptHead: (reason) =>
           store.adoptHead(host, item.id, view.decisionID, reason),
+      // The deliberate soft-start override (blast radius design D3): the item
+      // starts on the blocking need's current published head, and its ready
+      // gate still waits for the need.
+      onSoftStart: () => store.softStart(host, item.id),
       // A stop's refusal is the bridge's own answer too — the worker is in the
       // middle of a turn — so it is thrown to the card that sent it.
       onStopWorker: () => store.stopWorker(host, item.id, view.decisionID),
@@ -7589,6 +7772,9 @@ class _FloorItemHostState extends State<_FloorItemHost> {
       onAdoptHead: store == null
           ? null
           : (reason) => store.adoptHead(host, item.id, view.decisionID, reason),
+      onSoftStart: store == null
+          ? null
+          : () => _command(() => store.softStart(host, item.id)),
       onStopWorker: store == null
           ? null
           : () => store.stopWorker(host, item.id, view.decisionID),

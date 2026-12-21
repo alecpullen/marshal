@@ -26,7 +26,7 @@ import (
 // capability. delivery_choice answers the delivery decision a continued run
 // raises, and is offered for that decision alone.
 var factoryRunControls = []string{
-	"retry", "stop", "reconcile", "drop_need", "adopt_head", "delivery_choice", "recover", "stop_worker", "discard",
+	"retry", "stop", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
 	"set_route",
 }
 
@@ -36,7 +36,7 @@ var factoryRunControls = []string{
 // (factory-manager design D6). A client renders them in this order rather than
 // rediscovering one.
 var factoryActionKinds = []string{
-	"retry", "stop", "reconcile", "drop_need", "adopt_head", "delivery_choice", "recover", "stop_worker", "discard",
+	"retry", "stop", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
 	"set_route", "approve", "answer", "accept",
 	"merge_pr", "merge_and_complete", "complete", "reopen",
 }
@@ -56,6 +56,35 @@ func factoryIsRunControl(kind string) bool {
 		}
 	}
 	return false
+}
+
+// factoryIsHostAction reports whether a factory_act action is host-scoped
+// rather than item-scoped: it names no item, and it is not in
+// factoryActionKinds because that list is what one item admits, offered per
+// item by its status. A host-scoped kind therefore never appears there.
+func factoryIsHostAction(kind string) bool {
+	for _, candidate := range factoryHostActions {
+		if candidate == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryHostActions are the kinds factory_act runs that name no item: a bulk
+// route change and the pause switch. They are advertised beside the run
+// controls so a client that validates the action enum can offer them, and they
+// are deliberately absent from factoryActionKinds, which is what one item
+// admits.
+var factoryHostActions = []string{"set_routes", "pause", "resume"}
+
+// factoryActActions is every kind factory_act accepts, in the order the tool
+// advertises them: the run controls, then the host-scoped kinds.
+func factoryActActions() []string {
+	out := make([]string, 0, len(factoryRunControls)+len(factoryHostActions))
+	out = append(out, factoryRunControls...)
+	out = append(out, factoryHostActions...)
+	return out
 }
 
 // factoryActionToolOf names the tool that runs a kind which is not a run
@@ -501,6 +530,8 @@ func factoryActionWords(action string) (verb, noun string) {
 		return "Drop a need from", "work items"
 	case "adopt_head":
 		return "Adopt the head for", "work items"
+	case "soft_start":
+		return "Start on the current head of", "work items"
 	case "delivery_choice":
 		return "Choose what happens to the delivery for", "work items"
 	case "recover":

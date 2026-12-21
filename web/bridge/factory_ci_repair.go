@@ -37,8 +37,11 @@ const (
 	factoryCIRepairMaxLogBytes = 512 << 10
 	// factoryCIRepairMaxLines bounds the line scan.
 	factoryCIRepairMaxLines = 20000
-	// factoryCIRepairMaxLine bounds one scanned line. A longer line is a log the
-	// classifier cannot reason about and falls back.
+	// factoryCIRepairMaxLine bounds one scanned line. A longer structural line
+	// (a test failure, footer, package boundary or annotation) is a log the
+	// classifier cannot trust and falls back; a longer non-structural test-body or
+	// command line is skipped after it is checked for an unsupported failure
+	// class.
 	factoryCIRepairMaxLine = 4096
 	// factoryCIRepairMaxPairsPerCheck bounds the pairs kept for one check.
 	factoryCIRepairMaxPairsPerCheck = 8
@@ -198,7 +201,7 @@ func factoryParseGoTestLog(log string) ([]factoryCITestPair, bool, bool) {
 			if factoryGoLogLineStructural(line) {
 				return nil, false, false
 			}
-			if factoryGoLogLineUnsupported(line) || factoryGoLogStepExitAnnotation(line) {
+			if factoryGoLogLineUnsupported(line) {
 				return nil, false, false
 			}
 			continue
@@ -636,7 +639,8 @@ func factoryValidGoTestName(name string) bool {
 			ch := part[n]
 			switch {
 			case ch >= 'A' && ch <= 'Z', ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
-			case ch == '_' || ch == '-' || ch == '.':
+			case ch == '_':
+			case idx > 0 && (ch == '-' || ch == '.'):
 			case idx > 0 && strings.IndexByte(":,=#()'+", ch) >= 0:
 				// Go's testing package preserves these in t.Run subtest names
 				// (table-driven tests use ":=", "#01", "(a=b)" and so on).

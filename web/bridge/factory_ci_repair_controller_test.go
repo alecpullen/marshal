@@ -22,12 +22,15 @@ func directCIRepairCheck(t *testing.T) FactoryCheck {
 }
 
 // directCIRepairItem is an implementer parked after publishing round one whose
-// required check failed with a clear named Go test failure.
+// required check failed with a clear named Go test failure. The check's
+// confirmation is not owed: the forge could not re-run it, which the round
+// records as a skipped re-run, so the failure is confirmed as the item's own.
 func directCIRepairItem(t *testing.T) (FactoryItem, time.Time) {
 	t.Helper()
 	i, published := parkedDeliveryItem(60)
 	r := &i.Rounds[0]
 	r.CI = &FactoryCI{HeadSHA: r.HeadSHA, Complete: true, Checks: []FactoryCheck{directCIRepairCheck(t)}}
+	r.Reruns = []FactoryCheckRerun{{Key: conflictCheck, FailedID: "run-1", Skipped: true}}
 	return i, published
 }
 
@@ -1161,6 +1164,9 @@ func TestFactoryDirectCIRepairRouteRevision(t *testing.T) {
 
 	t.Run("a stale failing run does not take direct CI repair", func(t *testing.T) {
 		i, published := directCIRepairItem(t)
+		// A stale failing run has not been confirmed: no re-run record exists
+		// on the round yet, so the stale-base confirmation is owed.
+		i.Rounds[0].Reruns = nil
 		obs := directCIRepairObservation(t, i)
 		now := published.Add(time.Minute)
 		check := directCIRepairCheck(t)
@@ -1204,6 +1210,42 @@ func TestFactoryDirectCIRepairRouteRevision(t *testing.T) {
 		}
 		if _, confirm, err := AdvanceFactory(step, obs, now.Add(6*time.Second)); err != nil || confirm == nil || confirm.Kind != "freshrun" {
 			t.Fatalf("stale-base confirmation = %+v err=%v, want a freshrun step", confirm, err)
+		}
+	})
+
+	t.Run("unavailable confirmation does not take direct CI repair", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			runBase string
+		}{
+			{name: "stale run base", runBase: "old-main"},
+			{name: "current run base", runBase: "main-tip"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				i, published := directCIRepairItem(t)
+				// The check's confirmation is still owed: no re-run record
+				// exists on the round, and the forge offers neither a re-run
+				// nor a fresh run, so confirmation is unavailable, which is
+				// not "not owed".
+				i.Rounds[0].Reruns = nil
+				obs := directCIRepairObservation(t, i)
+				now := published.Add(time.Minute)
+				check := directCIRepairCheck(t)
+				check.RunBase = tc.runBase
+				obs.CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{check}}
+				obs.TargetChecked = true
+				obs.TargetCheckHead = "main-tip"
+				got, e, err := AdvanceFactory(i, obs, now)
+				if err != nil || e == nil {
+					t.Fatalf("unavailable confirmation: e=%+v err=%v", e, err)
+				}
+				if e.Kind != "spawn" || e.WorkerRole != "reviewer" || e.DirectCIRepair != nil {
+					t.Fatalf("unavailable confirmation derived %+v, want the existing reviewer path", e)
+				}
+				if directCIRepairEffectHasPayload(got, "implement") || directCIRepairEffectHasPayload(got, "resume") || directCIRepairEffectHasPayload(got, "spawn") {
+					t.Fatalf("unavailable confirmation took direct CI repair: %+v", got.Effects)
+				}
+			})
 		}
 	})
 }

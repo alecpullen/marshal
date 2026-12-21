@@ -313,13 +313,22 @@ func factoryRerunPending(rr FactoryCheckRerun, c FactoryCheck, conf FactoryConfi
 	return true
 }
 
+// factoryConfirmStepUnavailable is step's answer when the failed checks owe
+// confirmation but this pass cannot perform it: the forge offers no re-run or
+// fresh run, the request was deferred, or the fresh run cannot be asked for.
+// It is never read as "no confirmation is owed": a caller that takes a
+// shortcut only when confirmation is not owed skips the shortcut instead.
+const factoryConfirmStepUnavailable = "unavailable"
+
 // factoryRoundConfirmFailedCI decides what to do about the failed checks on the
 // round's head before the item is sent back for them (design D6). wait means the
 // item waits for a re-run's, a fresh run's or the target branch's result; step
 // is the confirmation step the pass derives — "rerun" for a check whose run is
 // on the target as it is now, and "freshrun" for one whose run merged an
 // older target, which is never re-run in place (design D6, fresh-ci-run).
-// Neither means the item is sent back as before.
+// factoryConfirmStepUnavailable means confirmation is owed but cannot be
+// performed now, which is not the same as owing none; neither means the item is
+// sent back as before.
 //
 // The target branch's head the factory read is recorded on the round, so the
 // repair this pass opens, and the round it costs, can say whether the failing
@@ -396,7 +405,7 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	}
 	if fresh {
 		if !observed.CheckFreshRunnable {
-			return false, ""
+			return false, factoryConfirmStepUnavailable
 		}
 		if factoryRoundChecksRunning(*r) {
 			i.State = "checking"
@@ -404,12 +413,12 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 			return true, ""
 		}
 		if factoryRerunDeferredOut(*i) {
-			return false, ""
+			return false, factoryConfirmStepUnavailable
 		}
 		return false, "freshrun"
 	}
 	if !observed.CheckReRunnable {
-		return false, ""
+		return false, factoryConfirmStepUnavailable
 	}
 	// The forge refuses to re-run a workflow that is still running, so the
 	// failed check is re-run once the run's other jobs have finished. A forge
@@ -420,7 +429,7 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 		return true, ""
 	}
 	if factoryRerunDeferredOut(*i) {
-		return false, ""
+		return false, factoryConfirmStepUnavailable
 	}
 	return false, "rerun"
 }
@@ -2400,7 +2409,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						// confirmation path instead of spending the
 						// one-per-approval direct repair allowance. Only
 						// evidence that owes no confirmation takes the direct
-						// CI repair shortcut.
+						// CI repair shortcut; confirmation this pass cannot
+						// perform now (an unavailable forge capability or a
+						// deferred request) is not "not owed" either, and keeps
+						// the existing reviewer path.
 						wait, step := factoryRoundConfirmFailedCI(&i, r, observed, now)
 						if wait {
 							return i, nil, nil
@@ -2570,7 +2582,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						if wait {
 							return i, nil, nil
 						}
-						if step != "" {
+						if step != "" && step != factoryConfirmStepUnavailable {
 							kind, role = step, ""
 						}
 					}

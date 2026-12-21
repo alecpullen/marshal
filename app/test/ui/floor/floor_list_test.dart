@@ -770,6 +770,54 @@ void main() {
     expect(find.text('Lost now 1'), findsOneWidget);
     // No timeline has been read, so no lost time is claimed (task 2).
     expect(find.textContaining('Lost in 12h'), findsNothing);
+    // Nothing was said about idle slots, so none is named (idle-slot backfill
+    // D3).
+    expect(find.textContaining('Idle slots'), findsNothing);
+  });
+
+  testWidgets('the health line names idle slots when capacity is unused', (
+    tester,
+  ) async {
+    final model = floor([answeredQuestion()]);
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: decemberStatuses(),
+        health: const FloorHealthLine(
+          scheduler: 'running',
+          lostNow: 0,
+          lanesBusy: 1,
+          lanes: 4,
+          idleSlots: 3,
+          lostRecent: Duration.zero,
+        ),
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // Capacity free with nothing eligible to take it (D3): the line says how
+    // many agent slots sit idle.
+    expect(find.text('Running'), findsOneWidget);
+    expect(find.text('Lanes 1 of 4'), findsOneWidget);
+    expect(find.text('Idle slots: 3'), findsOneWidget);
+    expect(find.text('Lost now 0'), findsOneWidget);
+  });
+
+  testWidgets('floorHealthLine carries the queue\'s idle slots', (
+    tester,
+  ) async {
+    final line = floorHealthLine(
+      scheduler: 'running',
+      lanes: 4,
+      held: 1,
+      idleSlots: 3,
+    );
+    expect(line.idleSlots, 3);
+    expect(line.lanesBusy, 1);
+    expect(line.lanes, 4);
   });
 
   testWidgets('a forge-failing item sits in waiting on checks', (tester) async {

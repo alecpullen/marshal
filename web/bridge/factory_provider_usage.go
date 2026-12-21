@@ -168,6 +168,11 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind string) (factoryPro
 	if role == "" {
 		return factoryProviderHold{}, false
 	}
+	if role == "implementer" {
+		if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
+			return c.poolProviderHeld(i, routes, kind, seam, float64(percent)/100)
+		}
+	}
 	provider := factoryRouteProvider(i, role)
 	if provider == "" {
 		return factoryProviderHold{}, false
@@ -185,6 +190,52 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind string) (factoryPro
 	}
 	hold.step = kind
 	return hold, true
+}
+
+// poolProviderHeld holds a pooled implementer step only when every route of its
+// approved pool is unavailable — at its plan threshold or paused — so an open
+// overflow route lets the turn start rather than waiting on a full primary.
+func (c *FactoryController) poolProviderHeld(i FactoryItem, routes []FactoryProviderPoolRoute, kind string, seam factoryPlanUsage, threshold float64) (factoryProviderHold, bool) {
+	now := c.now()
+	paused := map[string]bool{}
+	c.obsMu.Lock()
+	for _, route := range routes {
+		profile := factoryPoolRouteProfile(route)
+		if profile == "" {
+			continue
+		}
+		if p := c.obs.providers[profile]; p != nil && now.Before(p.until) {
+			paused[profile] = true
+		}
+	}
+	c.obsMu.Unlock()
+	var best factoryProviderHold
+	found := false
+	for _, route := range routes {
+		profile := factoryPoolRouteProfile(route)
+		if profile == "" {
+			continue
+		}
+		if paused[profile] {
+			continue
+		}
+		usage, fresh := seam.reading(profile)
+		if !fresh {
+			return factoryProviderHold{}, false
+		}
+		hold, ok := factoryProviderWindow(usage, profile, threshold, now)
+		if !ok {
+			return factoryProviderHold{}, false
+		}
+		if !found || (!hold.until.IsZero() && (best.until.IsZero() || hold.until.Before(best.until))) {
+			best, found = hold, true
+		}
+	}
+	if !found {
+		return factoryProviderHold{}, false
+	}
+	best.step = kind
+	return best, true
 }
 
 // factoryProviderWindow answers the window of a fresh reading that is at or

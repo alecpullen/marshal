@@ -215,8 +215,9 @@ func TestModelsTemplatesWithoutTheMethodIsEmpty(t *testing.T) {
 	}
 }
 
-// TestModelsUsageProxiesToConfigProviderUsage pins the route: no params go
-// with the call, and the answer's body arrives unchanged.
+// TestModelsUsageProxiesToConfigProviderUsage pins the route: the call
+// addresses the control session (a settings method without a sessionId is
+// refused with invalid params), and the answer's body arrives unchanged.
 func TestModelsUsageProxiesToConfigProviderUsage(t *testing.T) {
 	s, _, agent := libraryServer(t)
 	agent.results["config/provider_usage"] = map[string]any{
@@ -233,8 +234,8 @@ func TestModelsUsageProxiesToConfigProviderUsage(t *testing.T) {
 	}
 	if got := agent.calls("config/provider_usage"); len(got) != 1 {
 		t.Fatalf("config/provider_usage sent %d times, want once", len(got))
-	} else if strings.Contains(got[0], "sessionId") {
-		t.Errorf("params = %s, want none", got[0])
+	} else if !strings.Contains(got[0], `"sessionId":"s-1"`) {
+		t.Errorf("params = %s, want the control session's id", got[0])
 	}
 }
 

@@ -194,8 +194,13 @@ func (s *Server) modelsRoutes() {
 // modelsUsage answers the plan usage each configured model provider
 // reports, straight from the session's host. The bridge keeps no cache: the
 // agent's one-minute hold per provider is the rate limit.
+//
+// The read addresses the control session (`session = true`): on the agent,
+// config/provider_usage is a settings method like the rest, and one that
+// carries no sessionId is refused with invalid params (-32602), which would
+// turn every usage read into a 400.
 func (s *Server) modelsUsage(w http.ResponseWriter, r *http.Request) {
-	raw, err := s.fleet.controlCall(r.Context(), "config/provider_usage", nil, false)
+	raw, err := s.fleet.controlCall(r.Context(), "config/provider_usage", nil, true)
 	if err != nil {
 		writeErr(w, err)
 		return

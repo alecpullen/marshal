@@ -686,7 +686,7 @@ void main() {
       await pumpRack(tester, open: true);
 
       final worker = tester.getTopLeft(find.text('Implementer')).dy;
-      final lanes = tester.getTopLeft(find.text('LANES')).dy;
+      final lanes = tester.getTopLeft(find.text('Lanes')).dy;
       final lane = tester.getTopLeft(find.text('L1')).dy;
       final group = tester.getTopLeft(find.text('2 parked')).dy;
       expect(worker, lessThan(lanes));

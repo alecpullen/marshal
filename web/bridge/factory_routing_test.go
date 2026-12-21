@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // factoryRoutingModelConfig is the canned config/get result the route-rule
@@ -737,4 +739,116 @@ func TestFactoryFollowUpReviewerRoutingValidationAndRetry(t *testing.T) {
 			t.Fatalf("history event = %+v", lastEvent)
 		}
 	})
+}
+
+// TestFactoryRouteRoleChangesNamesMovedRoles pins the per-role table a bulk
+// route change answers with: every role whose route moved, by the label it had
+// and the label it now has, in implementer, reviewer, follow-up reviewer order
+// — and nothing for a pair whose routes are the ones in force.
+func TestFactoryRouteRoleChangesNamesMovedRoles(t *testing.T) {
+	base := FactoryConfig{
+		ImplementerRouting:      json.RawMessage(`{"model":"test/model"}`),
+		ReviewerRouting:         json.RawMessage(`{"model":"test/model","thinking":"low"}`),
+		FollowUpReviewerRouting: json.RawMessage(`{"model":"test/fast"}`),
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*FactoryConfig)
+		want   []contract.FactoryRouteRoleChange
+	}{
+		{
+			name:   "the implementer",
+			mutate: func(c *FactoryConfig) { c.ImplementerRouting = json.RawMessage(`{"model":"test/alternate"}`) },
+			want:   []contract.FactoryRouteRoleChange{{Role: "implementer", From: "test/model", To: "test/alternate"}},
+		},
+		{
+			name: "the reviewer, thinking level included",
+			mutate: func(c *FactoryConfig) {
+				c.ReviewerRouting = json.RawMessage(`{"model":"test/alternate","thinking":"high"}`)
+			},
+			want: []contract.FactoryRouteRoleChange{{Role: "reviewer", From: "test/model (thinking: low)", To: "test/alternate (thinking: high)"}},
+		},
+		{
+			name:   "the follow-up reviewer, dropping its route",
+			mutate: func(c *FactoryConfig) { c.FollowUpReviewerRouting = nil },
+			want:   []contract.FactoryRouteRoleChange{{Role: "followUpReviewer", From: "test/fast", To: "-"}},
+		},
+		{
+			name:   "a pair whose routes did not move",
+			mutate: func(*FactoryConfig) {},
+			want:   []contract.FactoryRouteRoleChange{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			after := base
+			tc.mutate(&after)
+			got := factoryRouteRoleChanges(base, after)
+			if len(got) != len(tc.want) {
+				t.Fatalf("roles = %+v, want %+v", got, tc.want)
+			}
+			for n := range tc.want {
+				if got[n] != tc.want[n] {
+					t.Fatalf("role %d = %+v, want %+v", n, got[n], tc.want[n])
+				}
+			}
+		})
+	}
+	// The journal message and the result table report the same roles: the
+	// message names them in prose, the result in JSON keys, and neither is
+	// derived from the other, so this asserts they agree rather than that one
+	// is built from the other.
+	moved := base
+	moved.ImplementerRouting = json.RawMessage(`{"model":"test/alternate"}`)
+	moved.ReviewerRouting = json.RawMessage(`{"model":"test/alternate","thinking":"low"}`)
+	roles := factoryRouteRoleChanges(base, moved)
+	prose := map[string]string{"implementer": "implementer", "reviewer": "reviewer", "followUpReviewer": "follow-up reviewer"}
+	parts := strings.Split(factoryRouteChangeMessage(base, moved), "; ")
+	if len(roles) != 2 || len(parts) != len(roles) {
+		t.Fatalf("roles = %+v, message parts = %v, want one part per moved role", roles, parts)
+	}
+	for _, r := range roles {
+		named := false
+		for _, part := range parts {
+			named = named || strings.HasPrefix(part, prose[r.Role]+" route ")
+		}
+		if !named {
+			t.Fatalf("the message %v does not name the %s role that %+v reports", parts, r.Role, roles)
+		}
+	}
+}
+
+// TestFactoryValidateRouteSelectionNamesTheRole pins the bulk command's
+// validation: a null route is invalid input naming the field the request
+// carried it in, and an uncanonical model is the configuration refusal naming
+// the role at fault.
+func TestFactoryValidateRouteSelectionNamesTheRole(t *testing.T) {
+	api := factoryRoutingAPI(t, factoryRoutingModelConfig())
+	// A role the request leaves out of the selection is not validated at all.
+	if err := api.factoryValidateRouteSelection(context.Background(), factoryRouteSelection{}); err != nil {
+		t.Fatalf("an empty selection was refused: %v", err)
+	}
+	_, err := factoryRouteSetSelectionOf(contract.FactoryRouteSet{Reviewer: json.RawMessage(` null `)})
+	want := errFactoryInput.Error() + ": routes.reviewer must be a routing object, not null"
+	if !errors.Is(err, errFactoryInput) || err == nil || err.Error() != want {
+		t.Fatalf("null route: error = %v, want %q", err, want)
+	}
+	sel, err := factoryRouteSetSelectionOf(contract.FactoryRouteSet{Reviewer: json.RawMessage(`{"model":"ollama/"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = api.factoryValidateRouteSelection(context.Background(), sel)
+	if !errors.Is(err, errFactoryConfig) || err == nil || !strings.Contains(err.Error(), "invalid reviewer model") {
+		t.Fatalf("invalid route: error = %v, want the reviewer's invalid-model refusal", err)
+	}
+	// A valid route of the same selection passes, so the refusal above is the
+	// route's and not the selection's.
+	good, err := factoryRouteSetSelectionOf(contract.FactoryRouteSet{
+		Reviewer: json.RawMessage(`{"model":"test/model","thinking":"high"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := api.factoryValidateRouteSelection(context.Background(), good); err != nil {
+		t.Fatalf("a valid reviewer route was refused: %v", err)
+	}
 }

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import 'age.dart';
+import 'provider_usage_model.dart';
 import 'section_model.dart';
 
 /// What one row of Usage and audit is (F7 decision 7).
@@ -20,6 +21,9 @@ enum UsageRowKind {
 
   /// One audit record.
   audit,
+
+  /// One provider's plan usage on one host (usage UI design §2.6).
+  plan,
 
   /// The disk, and the prune that frees it.
   disk,
@@ -330,3 +334,61 @@ class UsageModel extends SectionModel<UsageRow> {
 
 /// How a grouping reads in a sentence: "Grouped by work item".
 String _groupingNoun(String by) => by == 'item' ? 'work item' : by;
+
+/// The plan rows Settings › Usage draws above its chart (usage UI design
+/// §2.6): one row per provider and host, the fullest window in the value
+/// column, and the window's reset, the reading's age and the provider's
+/// error sentence in the detail.
+List<UsageRow> planUsageRows(Iterable<HostPlanUsage> hosts, DateTime now) => [
+  for (final host in hosts)
+    for (final provider in host.answer?.providers ?? const <ProviderUsage>[])
+      if (_fullestWindow(provider) case final window
+          when window != null ||
+              (provider.error ?? '').isNotEmpty ||
+              (host.error ?? '').isNotEmpty)
+        _planRow(host, provider, window, now),
+];
+
+UsageWindow? _fullestWindow(ProviderUsage provider) {
+  UsageWindow? fullest;
+  for (final window in provider.windows ?? const <UsageWindow>[]) {
+    if (fullest == null || window.used > fullest.used) fullest = window;
+  }
+  return fullest;
+}
+
+UsageRow _planRow(
+  HostPlanUsage host,
+  ProviderUsage provider,
+  UsageWindow? window,
+  DateTime now,
+) {
+  final plan = provider.plan;
+  final reset = window == null ? null : planWindowReset(window, now);
+  final age = planObservedAge(provider.observedAt, now);
+  final error = [
+    if ((provider.error ?? '').isNotEmpty) provider.error!,
+    if ((host.error ?? '').isNotEmpty) host.error!,
+  ].join(' · ');
+  final value = window == null
+      ? ''
+      : '${(window.used.clamp(0.0, 1.0) * 100).round()}%';
+  return UsageRow(
+    kind: UsageRowKind.plan,
+    id: '${host.host}/${provider.provider}',
+    name: provider.provider,
+    description: host.host,
+    value: value,
+    facts: [
+      if (plan != null && plan.isNotEmpty) ('Plan', plan),
+      if (window != null)
+        (
+          'Window',
+          '${window.label}${(window.limited ?? false) ? ' · limited' : ''}',
+        ),
+      if (reset != null) ('Resets', reset),
+      if (age != null) ('Age', '$age ago'),
+      if (error.isNotEmpty) ('Error', error),
+    ],
+  );
+}

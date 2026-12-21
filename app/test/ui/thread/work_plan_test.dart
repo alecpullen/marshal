@@ -182,7 +182,7 @@ void main() {
     await pumpPlan(tester, _overview(_band(tasks, done: 1, total: 9)));
 
     // The words come first, then the completed count and the progress.
-    expect(find.text('WORK PLAN'), findsOneWidget);
+    expect(find.text('Work plan'), findsOneWidget);
     expect(find.text('1 of 9 done'), findsOneWidget);
     expect(find.byType(Segments), findsOneWidget);
 
@@ -191,7 +191,7 @@ void main() {
       lessThan(tester.getTopLeft(find.byType(Segments)).dy),
     );
     expect(
-      tester.getTopLeft(find.text('WORK PLAN')).dx,
+      tester.getTopLeft(find.text('Work plan')).dx,
       lessThan(tester.getTopLeft(find.text('1 of 9 done')).dx),
     );
 
@@ -246,7 +246,7 @@ void main() {
   testWidgets('an absent or cleared plan draws nothing', (tester) async {
     await pumpPlan(tester, _overview(_band(const [], done: 0, total: 0)));
 
-    expect(find.text('WORK PLAN'), findsNothing);
+    expect(find.text('Work plan'), findsNothing);
     expect(find.byType(Segments), findsNothing);
     expect(find.byType(Meter), findsNothing);
     expect(find.textContaining('steps'), findsNothing);
@@ -258,7 +258,7 @@ void main() {
     final summary = _summary(done: 2, total: 5);
     await pumpPlan(tester, summary);
 
-    expect(find.text('WORK PLAN'), findsOneWidget);
+    expect(find.text('Work plan'), findsOneWidget);
     expect(find.text('2 of 5 done'), findsOneWidget);
     expect(find.byType(Segments), findsOneWidget);
     // No rows are invented for a summary with no list, and no way to view

@@ -1269,8 +1269,7 @@ void main() {
     // host chip pulses, so nothing here settles.
     await tester.tap(
       find.byWidgetPredicate(
-        (widget) =>
-            widget is IconBtn && widget.tooltip == 'More work item actions',
+        (widget) => widget is IconBtn && widget.tooltip == 'More floor actions',
       ),
     );
     await tester.pump();
@@ -1333,7 +1332,7 @@ void main() {
       await tester.tap(
         find.byWidgetPredicate(
           (widget) =>
-              widget is IconBtn && widget.tooltip == 'More work item actions',
+              widget is IconBtn && widget.tooltip == 'More floor actions',
         ),
       );
       await tester.pump();
@@ -1461,7 +1460,7 @@ void main() {
       height: 900,
     );
 
-    expect(find.text('FACTORY HEALTH'), findsNothing);
+    expect(find.text('Factory health'), findsNothing);
   });
 
   testWidgets('an unwell factory shows its rows above the assembly line', (
@@ -1490,7 +1489,7 @@ void main() {
       height: 900,
     );
 
-    expect(find.text('FACTORY HEALTH'), findsOneWidget);
+    expect(find.text('Factory health'), findsOneWidget);
     expect(
       find.text(
         'The factory has stopped on studio-box. '
@@ -1500,7 +1499,7 @@ void main() {
     );
     // The block sits above the list it is about: its label is above the rows,
     // not beside or below them.
-    final healthTop = tester.getTopLeft(find.text('FACTORY HEALTH')).dy;
+    final healthTop = tester.getTopLeft(find.text('Factory health')).dy;
     final listTop = tester.getTopLeft(find.byType(FloorList)).dy;
     expect(healthTop, lessThan(listTop));
   });

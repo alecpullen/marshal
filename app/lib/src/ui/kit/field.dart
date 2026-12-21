@@ -20,6 +20,7 @@ class Field extends StatefulWidget {
     this.onChanged,
     this.onSubmitted,
     this.mono = false,
+    this.autofocus = false,
   }) : focusNode = null,
        _multiline = false,
        _search = false,
@@ -39,6 +40,7 @@ class Field extends StatefulWidget {
     this.enabled = true,
     this.onChanged,
     this.onSubmitted,
+    this.autofocus = false,
   }) : focusNode = null,
        mono = false,
        _multiline = false,
@@ -61,6 +63,7 @@ class Field extends StatefulWidget {
     this.onChanged,
     this.onSubmitted,
     this.mono = false,
+    this.autofocus = false,
   }) : focusNode = null,
        _multiline = true,
        _search = false,
@@ -77,6 +80,7 @@ class Field extends StatefulWidget {
     this.enabled = true,
     this.onChanged,
     this.onSubmitted,
+    this.autofocus = false,
   }) : label = null,
        error = null,
        mono = false,
@@ -108,6 +112,9 @@ class Field extends StatefulWidget {
   final bool enabled;
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
+
+  /// Whether the field takes the keyboard when it opens.
+  final bool autofocus;
 
   final bool _multiline;
   final bool _search;
@@ -205,6 +212,7 @@ class _FieldState extends State<Field> {
       child: TextField(
         controller: widget.controller,
         focusNode: _focus,
+        autofocus: widget.autofocus,
         enabled: widget.enabled,
         onChanged: widget.onChanged,
         onSubmitted: widget.onSubmitted,

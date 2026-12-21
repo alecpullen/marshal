@@ -213,6 +213,8 @@ func (r *Runner) chatRetryLadder(ctx context.Context, p provider.Provider, model
 	// so an exhausted retry loop still hands the caller something to salvage
 	// rather than an empty result. See chatOnce's ChatEventError branch.
 	var best chatResult
+	var capacityWaited time.Duration
+	capacityWaits := 0
 	for i := 0; i < attempts; i++ {
 		res, err := r.chatOnce(ctx, p, model, messages, responseFormat, includeNativeTools)
 		// Classify here, at the one place every chat call funnels through, so
@@ -270,6 +272,28 @@ func (r *Runner) chatRetryLadder(ctx context.Context, p provider.Provider, model
 			return best, err
 		}
 		lastErr = err
+		if isCapacityError(err) {
+			// The provider is up but full: a hiccup-sized backoff would burn
+			// the budget in ~150ms and throw away a long turn. Wait on the
+			// capacity schedule, which does not use up an attempt.
+			if delay, ok := r.nextCapacityDelay(err, capacityWaited, capacityWaits); ok {
+				if serr := r.sleepCtx(ctx, delay); serr != nil {
+					if session.IsSteeringCancellation(ctx, serr) {
+						return chatResult{}, session.ErrSendNow
+					}
+					return best, serr
+				}
+				capacityWaited += delay
+				capacityWaits++
+				i--
+				continue
+			}
+			if r.CapacityMaxWait >= 0 {
+				// The capacity budget is spent; the provider has said no for
+				// minutes, so more short retries only add load.
+				return best, err
+			}
+		}
 		if i < attempts-1 {
 			// Small exponential backoff so a transient provider hiccup does
 			// not become a tight retry loop. Base 50ms gives 50ms/100ms/200ms.
@@ -1484,4 +1508,84 @@ func (r *Runner) warnTemperatureLockedOnce(providerName, model string, temperatu
 		"provider", providerName,
 		"model", model,
 		"temperature", temperature)
+}
+
+const (
+	// DefaultCapacityMaxWait is the total wait a model call spends on a
+	// provider's capacity, overload or rate-limit answers before failing.
+	DefaultCapacityMaxWait = 5 * time.Minute
+	capacityDelayMin       = 3 * time.Second
+	capacityDelayBase      = 5 * time.Second
+	capacityDelayMax       = 2 * time.Minute
+)
+
+// capacityMarkers are the phrases, in a provider's error code, type or
+// message, that say it is full or limiting the caller rather than failing.
+var capacityMarkers = []string{
+	"capacity", "overload", "rate limit", "rate_limit", "ratelimit",
+	"too many requests", "throttl", "server_busy", "server busy",
+}
+
+// isCapacityError reports whether err is a provider saying it is at capacity,
+// overloaded or rate limiting: HTTP 429, 503 and 529, or an in-stream error
+// whose code, type or message says so.
+func isCapacityError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pe *provider.ProviderError
+	if errors.As(err, &pe) {
+		switch pe.StatusCode {
+		case 429, 503, 529:
+			return true
+		}
+		return false
+	}
+	var se *provider.StreamError
+	if errors.As(err, &se) {
+		text := strings.ToLower(se.Code + " " + se.Type + " " + se.Message)
+		for _, m := range capacityMarkers {
+			if strings.Contains(text, m) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// providerRetryAfter is the wait the provider named for err, or zero.
+func providerRetryAfter(err error) time.Duration {
+	var pe *provider.ProviderError
+	if errors.As(err, &pe) {
+		return pe.RetryAfter
+	}
+	var se *provider.StreamError
+	if errors.As(err, &se) {
+		return se.RetryAfter
+	}
+	return 0
+}
+
+// nextCapacityDelay is how long to wait before resending after the n-th
+// capacity answer (n counts the waits already made), and false when the
+// budget cannot cover another wait. The provider's Retry-After is honoured,
+// clamped to a sane range; without one the wait doubles from 5s up to 1m.
+func (r *Runner) nextCapacityDelay(err error, waited time.Duration, n int) (time.Duration, bool) {
+	budget := r.CapacityMaxWait
+	if budget == 0 {
+		budget = DefaultCapacityMaxWait
+	}
+	if budget < 0 {
+		return 0, false
+	}
+	delay := providerRetryAfter(err)
+	if delay > 0 {
+		delay = min(max(delay, capacityDelayMin), capacityDelayMax)
+	} else {
+		delay = min(capacityDelayBase<<min(n, 10), time.Minute)
+	}
+	if waited+delay > budget {
+		return 0, false
+	}
+	return delay, true
 }

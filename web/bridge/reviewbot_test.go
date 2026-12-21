@@ -362,6 +362,57 @@ func TestReviewDraftDiscardAndList(t *testing.T) {
 	}
 }
 
+func TestReviewDraftMutationsEmitAutomationDeltas(t *testing.T) {
+	e := newAutoEnv(t, reviewBotOn())
+	e.f.audit = NewAuditLog(t.TempDir())
+	edited := storeDraft(t, e, ReviewDraft{Summary: "before", Findings: assignFindingIDs([]DraftFinding{
+		{ReviewFinding: ReviewFinding{Severity: "nit", Title: "a"}},
+	})})
+	discarded := storeDraft(t, e, ReviewDraft{})
+	posted := storeDraft(t, e, ReviewDraft{Summary: "ok", Findings: assignFindingIDs([]DraftFinding{
+		{ReviewFinding: ReviewFinding{Severity: "nit", Title: "b"}},
+	})})
+
+	rec := doReq(t, e.srv, http.MethodPut, "/api/automations/review/drafts/"+edited.ID, map[string]any{
+		"summary":  "after",
+		"findings": []map[string]any{{"severity": "should-fix", "title": "c"}},
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit code = %d: %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, e.srv, http.MethodPost, "/api/automations/review/drafts/"+discarded.ID+"/discard", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("discard code = %d: %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, e.srv, http.MethodPost, "/api/automations/review/drafts/"+posted.ID+"/post", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("post code = %d: %s", rec.Code, rec.Body)
+	}
+
+	want := map[string]string{
+		edited.ID:    draftStatusDraft,
+		discarded.ID: draftStatusDiscarded,
+		posted.ID:    draftStatusPosted,
+	}
+	for _, delta := range automationDeltas(e.f) {
+		if delta.Type != "review_draft" {
+			continue
+		}
+		status, ok := want[delta.ID]
+		if !ok {
+			continue
+		}
+		if delta.Status != status {
+			t.Errorf("delta %s status = %q, want %q", delta.ID, delta.Status, status)
+		}
+		if delta.Title == "" || delta.Text == "" {
+			t.Errorf("delta %s is missing its title or text: %+v", delta.ID, delta)
+		}
+		delete(want, delta.ID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing automation deltas for %v", want)
+	}
+}
+
 func TestReviewDraftSendToAuthorCreatesReviewCommentsOnTheOwningAgent(t *testing.T) {
 	tr := &scriptedTransport{gate: gateResult{OK: true}}
 	f := testFleetScripted(t, tr)

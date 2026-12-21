@@ -61,7 +61,7 @@ void main() {
     );
 
     // The priority row labels itself and the anchor shows the tier in force.
-    expect(find.text('PRIORITY'), findsOneWidget);
+    expect(find.text('Priority'), findsOneWidget);
     expect(find.text('Normal'), findsOneWidget);
 
     await tester.tap(find.text('Normal'));

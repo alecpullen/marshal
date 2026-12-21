@@ -960,8 +960,8 @@ void main() {
 
     await pump(tester, model);
     await open(tester, 'box');
-    // The section label is the kit's, which is uppercase (design-system §5).
-    expect(find.text('2 AGENTS MOVING TO 1.9.0'), findsOneWidget);
+    // The section label is the kit's, in sentence case (design-system §5).
+    expect(find.text('2 agents moving to 1.9.0'), findsOneWidget);
     expect(find.text('agent-7'), findsOneWidget);
     expect(find.textContaining('a viewer is typing'), findsOneWidget);
     expect(find.text('agent-9'), findsOneWidget);

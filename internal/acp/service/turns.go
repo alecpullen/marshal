@@ -80,6 +80,18 @@ func (s *Session) Prompt(ctx context.Context, params acpwire.PromptParams) (acpw
 	if s.closed.Load() {
 		return acpwire.PromptResult{}, errSessionClosed
 	}
+	// A :<skill> token is the person's own request to load a skill: it is
+	// resolved before the turn starts, so the first model call already sees
+	// the body. A refusal returns here, before any requeue: nothing is
+	// queued and no turn runs. A watch resume writes the turn's text itself
+	// and ignores params.Text, so it is not parsed.
+	if params.WatchResume == nil {
+		resolved, _, err := s.resolveSkillTokens(params.Text)
+		if err != nil {
+			return acpwire.PromptResult{}, err
+		}
+		params.Text = resolved
+	}
 	runner := s.currentRunner()
 	if runner == nil {
 		s.requeue(params)
@@ -522,6 +534,12 @@ func runOutcome(stopped bool, runCtx context.Context, err error) acpwire.RunOutc
 // The cancel note is the user's stop and nothing else; the failure note is
 // every failed run, worded for the kind that failed.
 func runNote(kind acpwire.RunKind, outcome acpwire.RunOutcome, userStop bool, err error) string {
+	// A reflection reports its status to its caller: no failure or cancel
+	// note is appended to the transcript, so a failed or stopped reflection
+	// leaves the transcript untouched.
+	if kind == acpwire.RunReflect {
+		return ""
+	}
 	switch outcome {
 	case acpwire.RunCancelled:
 		if userStop {

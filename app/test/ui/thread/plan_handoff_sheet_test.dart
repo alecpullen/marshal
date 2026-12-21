@@ -426,7 +426,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // The group is drawn with every file unselected.
-      expect(find.text('FILES TO INCLUDE'), findsOneWidget);
+      expect(find.text('Files to include'), findsOneWidget);
       expect(find.text('Not included'), findsNWidgets(2));
       expect(find.text('Included'), findsNothing);
 

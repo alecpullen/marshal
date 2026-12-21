@@ -1536,6 +1536,10 @@ func (s *FactoryStore) putHostSettings(v FactoryHostSettings, ifMatch string) (F
 	if e != nil {
 		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
 	}
+	// A settings edit never starts or ends a pause. The pause is a person's
+	// decision, and this route must not be able to resume a halted factory by
+	// omission — it is also where a client's stale-ETag retry lands.
+	v.Paused, v.PausedAt, v.PausedBy, v.PausedReason = prev.Paused, prev.PausedAt, prev.PausedBy, prev.PausedReason
 	if ifMatch != "" && ifMatch != current {
 		return FactoryHostSettings{}, FactoryHostSettings{}, current, ErrFactoryConflict
 	}
@@ -1547,6 +1551,42 @@ func (s *FactoryStore) putHostSettings(v FactoryHostSettings, ifMatch string) (F
 		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
 	}
 	return prev, v, factoryDigest(raw), nil
+}
+
+// SetFactoryPause writes the host's pause as one unconditional durable write.
+//
+// It is a decision, not an edit of a record a client read first, so it takes no
+// If-Match: last writer wins, which is the right semantics for two people
+// reaching for the same switch. The file is replaced atomically by
+// factoryWriteFileAtomic, so a reader sees the old pause or the new one.
+func (s *FactoryStore) SetFactoryPause(paused bool, by, reason string) (FactoryHostSettings, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused() {
+		return FactoryHostSettings{}, "", ErrFactoryUnavailable
+	}
+	cur, _, err := s.hostSettings()
+	if err != nil {
+		return FactoryHostSettings{}, "", err
+	}
+	cur.Paused = paused
+	cur.PausedAt, cur.PausedBy, cur.PausedReason = "", "", ""
+	if paused {
+		cur.PausedAt = time.Now().UTC().Format(time.RFC3339)
+		cur.PausedBy = strings.TrimSpace(by)
+		if cur.PausedBy == "" {
+			cur.PausedBy = "operator"
+		}
+		cur.PausedReason = strings.TrimSpace(reason)
+	}
+	raw, err := json.Marshal(cur)
+	if err != nil {
+		return FactoryHostSettings{}, "", err
+	}
+	if err := factoryWriteFileAtomic(s.factoryHostSettingsPath(), raw); err != nil {
+		return FactoryHostSettings{}, "", err
+	}
+	return cur, factoryDigest(raw), nil
 }
 
 // factoryWriteFileAtomic replaces path with raw by writing a temporary file in
@@ -1655,6 +1695,11 @@ func factoryNormalize(r *FactoryCreate) error {
 	if err := factoryValidatePrePushCheck(c.PrePushCheck); err != nil {
 		return err
 	}
+	touches, err := factoryNormalizeTouches(c.Touches)
+	if err != nil {
+		return factoryInputRefusal("config.touches", err.Error())
+	}
+	c.Touches = touches
 	if c.PrePublishProfile != "" {
 		if c.PrePushCheck != nil {
 			return factoryInputRefusal("config.prePublishProfile", "select either prePushCheck or prePublishProfile, not both")

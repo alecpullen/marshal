@@ -7,6 +7,7 @@ import 'package:marshal_app/src/model/bots_model.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
 import 'package:marshal_app/src/model/section_model.dart' show SaveState;
 import 'package:marshal_app/src/ui/automations/bots_tab.dart';
+import 'package:marshal_app/src/ui/automations/review_draft_sheet.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../model/support.dart';
@@ -100,22 +101,27 @@ class _Scripted implements Transport {
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
 
-  Map<String, Object?> draftJson({String status = 'draft'}) => {
+  Map<String, Object?> draftJson({
+    String status = 'draft',
+    List<Map<String, Object?>>? findings,
+  }) => {
     'id': 'd-1',
     'repoId': 'acme/widgets',
     'number': 42,
     'title': 'Make the scan report a file it cannot read',
     'headSha': '9f1ad475',
-    'findings': [
-      {
-        'id': 'f-1',
-        'severity': 'blocking',
-        'path': 'internal/repo/scan.go',
-        'line': 42,
-        'title': 'The scan drops a file it cannot read',
-        'body': 'A permission error ends the walk.',
-      },
-    ],
+    'findings':
+        findings ??
+        [
+          {
+            'id': 'f-1',
+            'severity': 'blocking',
+            'path': 'internal/repo/scan.go',
+            'line': 42,
+            'title': 'The scan drops a file it cannot read',
+            'body': 'A permission error ends the walk.',
+          },
+        ],
     'summary': 'One blocking finding.',
     'status': status,
     'createdAt': '2026-11-17T03:00:00Z',
@@ -162,28 +168,36 @@ void main() {
       'check': 'go',
       'status': 'fixed',
       'reason': 'a nil dereference in the parser',
+      'prUrl': 'https://github.com/you/r/pull/9',
+      'agentId': 'agent-3',
       'costUsd': 0.42,
       'createdAt': '2026-11-17T03:10:00Z',
     },
   ];
 
-  _Scripted transportFor({Response? post, Response? send, Response? discard}) =>
-      _Scripted({
-        'GET /api/repos': Response(status: 200, body: jsonEncode(reposJson())),
-        'GET /api/automations/review/drafts': Response(
-          status: 200,
-          body: jsonEncode({
-            'drafts': [draftJson()],
-          }),
-        ),
-        'GET /api/automations/ci/history': Response(
-          status: 200,
-          body: jsonEncode({'history': historyJson()}),
-        ),
-        'POST /api/automations/review/drafts/d-1/post': ?post,
-        'POST /api/automations/review/drafts/d-1/send-to-author': ?send,
-        'POST /api/automations/review/drafts/d-1/discard': ?discard,
-      })..documents[_project] = settingsJson();
+  _Scripted transportFor({
+    Map<String, Object?>? draft,
+    Response? post,
+    Response? put,
+    Response? send,
+    Response? discard,
+  }) => _Scripted({
+    'GET /api/repos': Response(status: 200, body: jsonEncode(reposJson())),
+    'GET /api/automations/review/drafts': Response(
+      status: 200,
+      body: jsonEncode({
+        'drafts': [draft ?? draftJson()],
+      }),
+    ),
+    'GET /api/automations/ci/history': Response(
+      status: 200,
+      body: jsonEncode({'history': historyJson()}),
+    ),
+    'POST /api/automations/review/drafts/d-1/post': ?post,
+    'PUT /api/automations/review/drafts/d-1': ?put,
+    'POST /api/automations/review/drafts/d-1/send-to-author': ?send,
+    'POST /api/automations/review/drafts/d-1/discard': ?discard,
+  })..documents[_project] = settingsJson();
 
   Future<BotsModel> modelFor(
     _Scripted transport, {
@@ -201,14 +215,18 @@ void main() {
     return model;
   }
 
-  Future<void> pump(WidgetTester tester, BotsModel model) async {
+  Future<void> pump(
+    WidgetTester tester,
+    BotsModel model, {
+    ValueChanged<String>? onOpenAgent,
+  }) async {
     tester.view.physicalSize = const Size(1000, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: BotsTab(model: model),
+        home: BotsTab(model: model, onOpenAgent: onOpenAgent),
       ),
     );
   }
@@ -218,6 +236,33 @@ void main() {
     await tester.tap(find.text('The review bot'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Make the scan report a file it cannot read'));
+    await tester.pumpAndSettle();
+  }
+
+  /// The input of the [index]th [Field] labelled [label].
+  Finder inputFor(String label, [int index = 0]) => find
+      .descendant(
+        of: find.ancestor(of: find.text(label), matching: find.byType(Field)),
+        matching: find.byType(EditableText),
+      )
+      .at(index);
+
+  Future<void> enterField(
+    WidgetTester tester,
+    Finder finder,
+    String text,
+  ) async {
+    await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
+    await tester.enterText(finder, text);
+    await tester.pump();
+  }
+
+  /// Scrolls [finder] into view and taps it.
+  Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
+    await tester.tap(finder);
     await tester.pumpAndSettle();
   }
 
@@ -713,5 +758,168 @@ void main() {
       model.rivalOf(model.items.first.change(repoID: 'acme/gadgets')),
       isNull,
     );
+  });
+
+  testWidgets('editing a held review updates it in place', (tester) async {
+    final findings = [
+      {
+        'id': 'f-1',
+        'severity': 'blocking',
+        'path': 'internal/repo/scan.go',
+        'line': 42,
+        'title': 'The scan drops a file it cannot read',
+        'body': 'A permission error ends the walk.',
+      },
+      {
+        'id': 'f-2',
+        'severity': 'nit',
+        'path': 'internal/repo/walk.go',
+        'line': 7,
+        'title': 'Second finding',
+        'body': 'Something small.',
+      },
+    ];
+    final edited = draftJson(
+      findings: [
+        {
+          'id': 'f-1',
+          'severity': 'should-fix',
+          'path': 'internal/repo/scan.go',
+          'line': 42,
+          'title': 'The scan now reports unreadable files',
+          'body': 'A permission error is reported now.',
+        },
+      ],
+    )..['summary'] = 'Updated summary.';
+    final transport = transportFor(
+      draft: draftJson(findings: findings),
+      put: Response(status: 200, body: jsonEncode(edited)),
+    );
+    var writes = 0;
+    final model = await modelFor(transport, onWrote: () => writes++);
+    await pump(tester, model);
+    await openDraft(tester);
+
+    await tapVisible(tester, find.text('Edit'));
+    await enterField(
+      tester,
+      inputFor('Title'),
+      'The scan now reports unreadable files',
+    );
+    await enterField(
+      tester,
+      inputFor('Body'),
+      'A permission error is reported now.',
+    );
+    await tapVisible(tester, find.text('Should fix').first);
+    await tapVisible(tester, find.text('Remove finding').last);
+    await enterField(tester, inputFor('Summary'), 'Updated summary.');
+    await tapVisible(tester, find.text('Save the edit'));
+
+    final puts = [
+      for (final request in transport.requests)
+        if (request.method == 'PUT' &&
+            request.path == '/api/automations/review/drafts/d-1')
+          request,
+    ];
+    expect(puts, hasLength(1));
+    final body = puts.single.body! as Map;
+    expect(body['summary'], 'Updated summary.');
+    final sent = body['findings'] as List;
+    expect(sent, hasLength(1));
+    final finding = sent.single as Finding;
+    expect(finding.id, 'f-1');
+    expect(finding.title, 'The scan now reports unreadable files');
+    expect(finding.body, 'A permission error is reported now.');
+    expect(finding.severity, 'should-fix');
+    expect(finding.path, 'internal/repo/scan.go');
+    expect(finding.line, 42);
+
+    expect(writes, 1);
+    // The live draft shows the edit at once, without leaving the view.
+    expect(find.text('Updated summary.'), findsOneWidget);
+    expect(find.text('The scan now reports unreadable files'), findsOneWidget);
+    expect(find.text('A permission error is reported now.'), findsOneWidget);
+    expect(find.text('Second finding'), findsNothing);
+    expect(find.text('Back to the bot'), findsOneWidget);
+    expect(find.text('Edit'), findsOneWidget);
+  });
+
+  testWidgets('cancelling an edit sends nothing and restores the review', (
+    tester,
+  ) async {
+    final transport = transportFor();
+    final model = await modelFor(transport);
+    await pump(tester, model);
+    await openDraft(tester);
+
+    await tapVisible(tester, find.text('Edit'));
+    await enterField(tester, inputFor('Title'), 'Changed title');
+    await enterField(tester, inputFor('Summary'), 'Changed summary.');
+    await tapVisible(
+      tester,
+      find.descendant(
+        of: find.byType(ReviewDraftView),
+        matching: find.text('Cancel'),
+      ),
+    );
+
+    expect(
+      transport.requests.where((request) => request.method == 'PUT'),
+      isEmpty,
+    );
+    expect(find.text('The scan drops a file it cannot read'), findsOneWidget);
+    expect(find.text('One blocking finding.'), findsOneWidget);
+    expect(find.text('Changed title'), findsNothing);
+    expect(find.text('Changed summary.'), findsNothing);
+    expect(find.text('Edit'), findsOneWidget);
+  });
+
+  testWidgets('posting a draft settles it in place', (tester) async {
+    final posted = draftJson(status: 'posted')
+      ..['reviewUrl'] = 'https://github.com/you/r/pull/42#review-1';
+    final transport = transportFor(
+      post: Response(status: 200, body: jsonEncode(posted)),
+    );
+    final model = await modelFor(transport);
+    await pump(tester, model);
+    await openDraft(tester);
+
+    await tapVisible(tester, find.text('Post'));
+
+    Btn button(String label) =>
+        tester.widget<Btn>(find.widgetWithText(Btn, label));
+    expect(find.text('Back to the bot'), findsOneWidget);
+    expect(
+      find.text('https://github.com/you/r/pull/42#review-1'),
+      findsOneWidget,
+    );
+    expect(button('Post').onTap, isNull);
+    expect(button('Edit').onTap, isNull);
+    expect(button('Discard').onTap, isNull);
+  });
+
+  testWidgets('a CI fixer run opens in place with its cost and agent', (
+    tester,
+  ) async {
+    final transport = transportFor();
+    final model = await modelFor(transport);
+    String? opened;
+    await pump(tester, model, onOpenAgent: (id) => opened = id);
+
+    await tester.tap(find.text('The CI fixer'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('\$0.42'), findsOneWidget);
+
+    await tapVisible(tester, find.text('go'));
+
+    expect(find.text('go · fixed'), findsOneWidget);
+    expect(find.text('https://github.com/you/r/pull/9'), findsOneWidget);
+    expect(find.textContaining('\$0.42'), findsOneWidget);
+    await tapVisible(tester, find.text('Open agent'));
+    expect(opened, 'agent-3');
+
+    await tapVisible(tester, find.text('Back to the bot'));
+    expect(find.text('Recent runs'), findsOneWidget);
   });
 }

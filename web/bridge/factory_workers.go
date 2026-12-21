@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -61,6 +62,132 @@ func factoryUsageDriver(item FactoryItem, effect FactoryEffect, phase string) *U
 }
 
 func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fleet: fleet} }
+
+// factoryWorkerExitCause is the stall cause a step whose prompt was lost to
+// its worker's child process exiting is re-dispatched with: it names the exit
+// the journal never saw before, so a repeated stall is still the same step.
+const factoryWorkerExitCause = "the worker process exited before the step started"
+
+// factoryChildExited reports whether err is a worker request a worker child
+// process exit lost: the bridge's own exit errors, a failed respawn, or an
+// EPIPE or ECONNRESET on the control socket (factory worker exit, R2). The
+// error chain decides first, where it still reaches the syscall errno; the
+// wording is the fallback, because an uncertain wrap keeps only the text.
+func factoryChildExited(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	text := err.Error()
+	for _, marker := range []string{
+		"bridge: child exited",
+		"bridge: respawn:",
+		"broken pipe",
+		"connection reset by peer",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryWorkerExitedError is what a worker effect answers when the request
+// that carried its prompt failed because the worker's child process exited.
+// TurnID names the turn the restored session showed, which is collected the
+// way a restarted daemon collects one; it is empty when the session proved
+// the prompt never ran, which is re-dispatched within the bounded stall
+// budget. It is settled by the controller and never wrapped as an uncertain
+// outcome.
+type factoryWorkerExitedError struct {
+	Err    error
+	TurnID string
+}
+
+func (e *factoryWorkerExitedError) Error() string {
+	return fmt.Sprintf("factory: the worker's process exited while the step was dispatched: %v", e.Err)
+}
+
+// Unwrap is the transport failure the exit produced, so errors.Is still
+// reaches the syscall errno where the chain holds it.
+func (e *factoryWorkerExitedError) Unwrap() error { return e.Err }
+
+// factoryWorkerExited extracts the typed error from err's chain.
+func factoryWorkerExited(err error) (*factoryWorkerExitedError, bool) {
+	var exited *factoryWorkerExitedError
+	if errors.As(err, &exited) {
+		return exited, true
+	}
+	return nil, false
+}
+
+func isFactoryWorkerExited(err error) bool {
+	_, ok := factoryWorkerExited(err)
+	return ok
+}
+
+// lostDispatch classifies a worker request that failed, answering the error
+// the controller settles in its place. A request lost because the worker's
+// child process exited is settled from the restored session's turn state —
+// the evidence Collect already uses — and every other failure, or one whose
+// state cannot be read, is not handled here (factory worker exit, R2).
+//
+// Nothing new in the session — nothing running, and a stack exactly what the
+// dispatcher read before the prompt — proves the prompt never ran, so the
+// error re-dispatches the step. A turn the session names is journalled on the
+// effect, so the controller collects it. Neither proves nothing: the caller
+// keeps the failure it already had.
+func (w *factoryWorkers) lostDispatch(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, rt *agentRuntime, before json.RawMessage, err error) (error, bool) {
+	if !factoryChildExited(err) {
+		return nil, false
+	}
+	state, terr := rt.reg.Turn(ctx, worker.SessionID)
+	if terr != nil {
+		// The turn state cannot be read: nothing is proven, and the caller's
+		// ordinary handling stands.
+		return nil, false
+	}
+	if state.Running != nil && state.Running.TurnID != "" {
+		// A turn is running that the journal does not name: the session
+		// names it, so the effect is collected from it.
+		w.recordTurn(item, effect, state.Running.TurnID, factoryPreTurn(before))
+		return &factoryWorkerExitedError{Err: err, TurnID: state.Running.TurnID}, true
+	}
+	after, serr := rt.reg.Stack(ctx, worker.SessionID, 0)
+	if serr != nil {
+		return nil, false
+	}
+	if factoryStackUnchanged(before, after) {
+		// Nothing ran: the prompt never reached the agent, so the step is
+		// re-dispatched within the bounded stall budget.
+		return &factoryWorkerExitedError{Err: err}, true
+	}
+	if state.Last == nil || state.Last.TurnID == "" {
+		// A stack that moved with no turn the session names proves nothing.
+		return nil, false
+	}
+	// A turn finished after the dispatch: the session names it, so the effect
+	// is collected from it.
+	w.recordTurn(item, effect, state.Last.TurnID, factoryPreTurn(before))
+	return &factoryWorkerExitedError{Err: err, TurnID: state.Last.TurnID}, true
+}
+
+// factoryStackUnchanged reports whether the stack after a prompt is exactly
+// what the dispatcher read before it: the same last final message, the same
+// node count and the same subagent children. A stack that cannot be read is
+// not proven unchanged.
+func factoryStackUnchanged(before, after json.RawMessage) bool {
+	if len(before) == 0 || len(after) == 0 {
+		return false
+	}
+	oldFinal, _, _ := factoryFinal(before)
+	newFinal, _, _ := factoryFinal(after)
+	return oldFinal == newFinal &&
+		factoryStackNodes(before) == factoryStackNodes(after) &&
+		len(factoryStackChildren(before)) == len(factoryStackChildren(after))
+}
 
 // factoryStallRetryLimit is how many times an effect whose model provider
 // stalled its stream is re-dispatched before the turn is confirmed a worker
@@ -563,12 +690,24 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 	// The turn's report is synthesized from what the turn actually wrote, and
 	// only an older control agent — or a bridge with none — falls back to the
 	// JSON block workers used to serialize themselves.
-	report, err := w.resolveReport(ctx, item, effect, worker, after, oldFinal)
+	resolved, err := w.resolveTurnReport(ctx, item, effect, worker, after, oldFinal)
 	if err != nil {
 		return result, err
 	}
+	report := resolved.Report
 	result.Report = &report
 	result.Worker = &worker
+	if effect.Delegated != nil {
+		// A continuation report answers this iteration: a synthesized report is
+		// bound by the synchronous turn, and the legacy JSON fallback is read
+		// for the identity it names (matching Continue).
+		if !resolved.Synthesized {
+			if got := factoryReportContinuationID(resolved.Turn.FinalMessage); got != effect.Delegated.ContinuationID {
+				return result, fmt.Errorf("%w: continuation report names %q, want %q", ErrFactoryInvalidResult, got, effect.Delegated.ContinuationID)
+			}
+		}
+		result.Continuation = effect.Delegated.ContinuationID
+	}
 	if report.Outcome == "needs_input" {
 		result.Confirmed = true
 		return result, nil
@@ -645,10 +784,10 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 // resolves (fast restart, R2 decision 6).
 func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
 	result := FactoryOutcome{EffectID: effect.ID}
-	if effect.Worker == nil {
+	worker, ok := factoryEffectWorkerFor(item, effect)
+	if !ok {
 		return result, fmt.Errorf("factory: effect has no worker")
 	}
-	worker := *effect.Worker
 	if effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe" {
 		return result, fmt.Errorf("factory: unsupported worker effect %s", effect.Kind)
 	}
@@ -660,9 +799,15 @@ func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect F
 		return result, fmt.Errorf("factory: the dispatched effect names no turn")
 	}
 	if effect.Delegated != nil {
-		// A turn that handed back delegated work is reconciled against its
-		// continuation, never collected from the transcript alone.
-		return result, fmt.Errorf("factory: the effect is waiting on delegated work")
+		// A delegated continuation is collected from its own turn when that
+		// turn ran on through the restart: the continuation's identity is the
+		// worker's own, and what the turn wrote answers this iteration.
+		if effect.Delegated.State != factoryDelegatedDispatched && effect.Delegated.State != factoryDelegatedUncertain {
+			return result, fmt.Errorf("factory: the effect is waiting on delegated work")
+		}
+		if effect.Delegated.WorkerID != worker.AgentID || effect.Delegated.SessionID != worker.SessionID {
+			return result, fmt.Errorf("factory: continuation identity mismatch")
+		}
 	}
 	rt, err := w.workerRuntime(item, worker)
 	if err != nil {
@@ -711,7 +856,16 @@ func (w *factoryWorkers) Collect(ctx context.Context, item FactoryItem, effect F
 	for _, id := range effect.PreTurn.Children {
 		prior[id] = true
 	}
-	return w.completeWorkerTurn(ctx, result, item, effect, worker, rt, prior, after, effect.PreTurn.OldFinalID)
+	out, err := w.completeWorkerTurn(ctx, result, item, effect, worker, rt, prior, after, effect.PreTurn.OldFinalID)
+	if err != nil && factoryNoNewReport(err) {
+		// The turn the journal names is proven ended (it is the session's last
+		// turn and nothing is running), so a collection with no new final
+		// report proved the turn ended without one: a definite outcome the
+		// controller settles through the bounded stall re-dispatch rather than
+		// leaving the step dispatched as a collection that proved nothing.
+		return out, fmt.Errorf("%w: %w", ErrFactoryTurnEndedNoReport, err)
+	}
+	return out, err
 }
 
 // waitForTurnEnd blocks until the turn named turnID is no longer running. The
@@ -745,7 +899,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryWorkerRestarted(err) && !isFactoryProviderLimited(err) && !isFactoryProviderCapacity(err) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryWorkerRestarted(err) && !isFactoryWorkerExited(err) && !isFactoryProviderLimited(err) && !isFactoryProviderCapacity(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -862,6 +1016,9 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	driver := factoryUsageDriver(item, effect, factoryRolePhase(worker.Role))
 	h, err := rt.reg.StartPromptRouted(ctx, worker.SessionID, prompt, driver, factoryWorkerTurnRoute(effect))
 	if err != nil {
+		if lost, ok := w.lostDispatch(ctx, item, effect, worker, rt, before, err); ok {
+			return result, lost
+		}
 		return result, err
 	}
 	// Name the turn and what the dispatcher read before it, in one journal
@@ -873,6 +1030,13 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	turn, err := h.Wait(ctx)
 	result.StopReason = turn.StopReason
 	if err != nil {
+		if lost, ok := w.lostDispatch(ctx, item, effect, worker, rt, before, err); ok {
+			// The request that carried the prompt failed because the worker's
+			// child process exited: the step is settled from the restored
+			// session's turn state rather than as an unknown outcome
+			// (factory worker exit, R2).
+			return result, lost
+		}
 		if ownerDrainRefusal(err) {
 			// The owner's gate refused the turn before it admitted anything, so
 			// nothing started: this is not an unknown outcome.
@@ -887,7 +1051,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			capacity.Progressed = factoryProviderTurnProgressed(before, after, aerr)
 			return result, capacity
 		}
-		if limited := factoryProviderLimitOf(err); limited != nil {
+		if limited := factoryResolveProviderLimit(factoryProviderLimitOf(err), item); limited != nil {
 			// The agent ended the turn because its model provider refused it
 			// with a limit: the turn is over, and the provider is what waits.
 			return result, limited
@@ -1717,7 +1881,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 			capacity.Progressed = factoryProviderTurnProgressed(before, after, aerr)
 			return result, capacity
 		}
-		if limited := factoryProviderLimitOf(err); limited != nil {
+		if limited := factoryResolveProviderLimit(factoryProviderLimitOf(err), item); limited != nil {
 			// The agent ended the turn because its model provider refused it
 			// with a limit: the turn is over, and the provider is what waits.
 			return result, limited
@@ -2255,6 +2419,9 @@ func (f *Fleet) endFactoryRuntime(rt *agentRuntime, a Agent, worker FactoryWorke
 	}
 	f.closeTerminals(worker.AgentID)
 	rt.stopTimeout()
+	if f.egress != nil {
+		f.egress.remove(worker.AgentID)
+	}
 	f.mu.Lock()
 	dropped := false
 	if f.runtimes[worker.AgentID] == rt {
@@ -2266,10 +2433,13 @@ func (f *Fleet) endFactoryRuntime(rt *agentRuntime, a Agent, worker FactoryWorke
 	if dropped {
 		// The process was stopped and confirmed gone above, so the owner holds
 		// nothing: the drain account is told now rather than waiting for a gate
-		// pass to prove it.
+		// pass to prove it. The slot goes with the runtime this teardown
+		// dropped: a runtime another path already removed has had its slot
+		// returned, and releasing a second time would hand the pool a slot that
+		// belongs to a worker still running.
 		f.drainOwnerProcessGone(worker.AgentID)
+		f.slots.release()
 	}
-	f.slots.release()
 	return nil
 }
 

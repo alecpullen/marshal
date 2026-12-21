@@ -86,6 +86,8 @@ import 'package:marshal_app/src/model/fleet_recovery.dart'
         TurnState;
 import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/factory_priority.dart';
+import 'package:marshal_app/src/model/factory_store.dart'
+    show RouteChangeRefusal, RouteChangeReport;
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
@@ -130,7 +132,7 @@ import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/usage_model.dart';
 import 'package:marshal_app/src/model/audit_log_model.dart';
-import 'package:marshal_app/src/model/plan_usage_model.dart';
+import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
 import 'package:marshal_app/src/model/agents_model.dart';
@@ -206,6 +208,7 @@ import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart'
     show RecoveryChoice;
+import 'package:marshal_app/src/ui/factory/route_change_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
@@ -650,55 +653,49 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
-Widget _overview({
-  StateKind? state,
-  List<HostSetup> setups = const [],
-  List<PlanWarning> planWarnings = const [],
-}) => Overview(
-  overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
-  now: shellNow,
-  hosts: shellHosts,
-  // The warning each window at or above 90% raises, as the usage model hands
-  // them to the Overview (subscription usage design decision 4). They come
-  // from the readings, never from the bridge's attention feed.
-  planWarnings: planWarnings,
-  pulls: [
-    _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-    _pull(
-      number: 132,
-      title: 'Fix flaky calendar test',
-      group: PullGroup.failing,
-      checkSummary: '1 failing: unit',
-      checks: const [
-        PullCheckView('build', PullCheckState.passed),
-        PullCheckView('unit', PullCheckState.failed),
+Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
+    Overview(
+      overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
+      now: shellNow,
+      hosts: shellHosts,
+      pulls: [
+        _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
+        _pull(
+          number: 132,
+          title: 'Fix flaky calendar test',
+          group: PullGroup.failing,
+          checkSummary: '1 failing: unit',
+          checks: const [
+            PullCheckView('build', PullCheckState.passed),
+            PullCheckView('unit', PullCheckState.failed),
+          ],
+        ),
       ],
-    ),
-  ],
-  automations: [
-    TrippedWatch(
-      host: 'local',
-      name: 'the gate',
-      agent: 'Agent a-1',
-      action: 'Reroutes default to local/deepseek',
-      age: '4m',
-    ),
-    TrippedWatch(
-      host: 'studio',
-      name: 'the queue',
-      agent: 'studio',
-      action: 'Notifies you',
-      age: '12m',
-    ),
-  ],
-  manyHosts: true,
-  state: state,
-  onRetry: () {},
-  onSelect: (_) {},
-  onAnswer: (_, _, {reply, answers}) {},
-);
+      automations: [
+        TrippedWatch(
+          host: 'local',
+          name: 'the gate',
+          agent: 'Agent a-1',
+          action: 'Reroutes default to local/deepseek',
+          age: '4m',
+        ),
+        TrippedWatch(
+          host: 'studio',
+          name: 'the queue',
+          agent: 'studio',
+          action: 'Notifies you',
+          age: '12m',
+        ),
+      ],
+      manyHosts: true,
+      state: state,
+      onRetry: () {},
+      onSelect: (_) {},
+      onAnswer: (_, _, {reply, answers}) {},
+    );
 
-/// The schedules the Automations fixture lists: one that ran, one paused.
+/// The schedules the Automations fixture lists: one that ran on a project, one
+/// paused on a registered repo, and one the bridge cannot run.
 SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
   Schedule(
     id: 's-1',
@@ -706,8 +703,11 @@ SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
     recipe: 'gate',
     project: '/home/u/marshal',
     cron: '0 3 * * *',
+    timezone: 'Australia/Sydney',
     enabled: true,
+    nextRun: '2026-11-18T03:00:00Z',
     lastRun: '2026-11-17T03:00:00Z',
+    lastRunAgent: 'a-1',
     lastResult: 'passed',
     ownerID: 'owner-1',
   ),
@@ -715,30 +715,61 @@ SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
     id: 's-2',
     name: 'weekly review',
     recipe: 'review',
+    repoID: 'acme/widgets',
+    ref: 'main',
     cron: '0 9 * * 1',
     enabled: false,
+    ownerID: 'owner-1',
+  ),
+  Schedule(
+    id: 's-3',
+    name: 'broken gate',
+    recipe: 'gate',
+    project: '/home/u/marshal',
+    cron: '0 3 * * *',
+    enabled: true,
+    diagnostic: 'The recipe "gate" is not stored.',
     ownerID: 'owner-1',
   ),
 ]);
 
 /// The recipes the Automations fixture lists: one of the bridge's, one of the
 /// user's.
-RecipesModel _recipesFixture() => RecipesModel.fixture(const [
-  Recipe(
-    name: 'gate',
-    title: 'The gate',
-    kind: 'prompt',
-    prompt: 'Run the gate on {{ branch }}',
-    builtin: true,
-  ),
-  Recipe(
-    name: 'nightly-gate',
-    title: 'Nightly gate',
-    kind: 'prompt',
-    prompt: 'Run the gate',
-    builtin: false,
-  ),
-]);
+RecipesModel _recipesFixture() => RecipesModel.fixture(
+  const [
+    Recipe(
+      name: 'gate',
+      title: 'The gate',
+      description: 'Run the gate on a pull request',
+      kind: 'prompt',
+      mode: 'ask',
+      prompt: 'Run the gate on {{ branch }}',
+      inputs: [RecipeInput(name: 'branch', label: 'Branch', required: true)],
+      limits: RecipeLimits(maxMinutes: 30),
+      output: 'none',
+      builtin: true,
+    ),
+    Recipe(
+      name: 'nightly-gate',
+      title: 'Nightly gate',
+      kind: 'prompt',
+      mode: 'act',
+      auto: false,
+      prompt: 'Run the gate',
+      limits: RecipeLimits(maxUSD: 2.5),
+      builtin: false,
+    ),
+  ],
+  projects: const ['/home/u/marshal'],
+  repos: const [
+    Repo(
+      id: 'acme/widgets',
+      url: 'https://example.com/acme/widgets.git',
+      ownerID: 'owner-1',
+      forge: 'github',
+    ),
+  ],
+);
 
 /// The watches the Automations fixture lists: one that tripped with a
 /// reroute, and one watching quietly from the bridge's own session.
@@ -879,8 +910,14 @@ Widget _automations({StateKind? state, int tab = 1}) {
   final recipes = _recipesFixture();
   return AutomationsPlace(
     bots: (tabs, state) => BotsTab(model: bots, tabs: tabs, state: state),
-    schedules: (tabs, state) =>
-        SchedulesTab(model: schedules, tabs: tabs, state: state),
+    schedules: (tabs, state) => SchedulesTab(
+      model: schedules,
+      tabs: tabs,
+      state: state,
+      projects: const ['/home/u/marshal'],
+      recipes: recipes,
+      onOpenAgent: (_) {},
+    ),
     watches: (tabs, state) =>
         WatchesTab(model: watches, tabs: tabs, state: state),
     recipes: (tabs, state) =>
@@ -1986,92 +2023,97 @@ final _auditRefusedRecords = <contract.AuditRecord>[
   ..._auditRecords,
 ];
 
-/// The subscription-plan readings the Connections, Usage and Overview fixtures
-/// draw (subscription usage design U5).
+/// The plan readings the Connections, Usage and Floor fixtures draw (usage UI
+/// design §2.6).
 ///
 /// Three shapes the readers actually report: a legacy Ollama plan (two windows
 /// and no balance), a current one (a balance out of an allowance, and the month
 /// window it is spent from), and Codex's two windows. Every reading is taken
 /// four minutes ago, so it is old enough to show its age and too fresh to be
 /// stale.
-List<PlanReading> _planReadings() => [
-  PlanReading(
+String _planTime(DateTime at) => at.toUtc().toIso8601String();
+
+List<HostPlanUsage> _planHosts({bool stale = false}) => [
+  HostPlanUsage(
     host: 'local',
-    provider: 'ollama-cloud',
-    windows: [
-      PlanWindow(
-        label: '5 hours',
-        used: .72,
-        resetAt: shellNow.add(const Duration(hours: 2, minutes: 18)),
-      ),
-      PlanWindow(
-        label: 'week',
-        used: .31,
-        resetAt: shellNow.add(const Duration(days: 3)),
-      ),
-    ],
-    observedAt: shellNow.subtract(const Duration(minutes: 4)),
-    source: 'poll',
-  ),
-  PlanReading(
-    host: 'local',
-    provider: 'ollama-cloud-pro',
-    plan: 'pro',
-    windows: [
-      PlanWindow(
-        label: 'month',
-        used: .275,
-        resetAt: shellNow.add(const Duration(days: 19)),
-      ),
-    ],
-    balances: [
-      PlanBalance(
-        label: 'included',
-        remaining: 72.5,
-        allowance: 100,
-        currency: 'USD',
-      ),
-      PlanBalance(label: 'purchased', remaining: 25, currency: 'USD'),
-    ],
-    observedAt: shellNow.subtract(const Duration(minutes: 4)),
-    source: 'poll',
-  ),
-  PlanReading(
-    host: 'local',
-    provider: 'chatgpt',
-    plan: 'plus',
-    windows: [
-      PlanWindow(
-        label: '5 hours',
-        used: .94,
-        resetAt: shellNow.add(const Duration(minutes: 41)),
-      ),
-      PlanWindow(
-        label: 'week',
-        used: .5,
-        resetAt: shellNow.add(const Duration(days: 2)),
-      ),
-    ],
-    observedAt: shellNow.subtract(const Duration(minutes: 2)),
-    source: 'response',
+    answer: contract.ProviderUsageAnswer(
+      providers: [
+        contract.ProviderUsage(
+          provider: 'ollama-cloud',
+          observedAt: _planTime(
+            shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
+          ),
+          source: 'poll',
+          windows: [
+            contract.UsageWindow(
+              label: '5 hours',
+              used: .72,
+              resetAt: _planTime(
+                shellNow.add(const Duration(hours: 2, minutes: 18)),
+              ),
+            ),
+            contract.UsageWindow(
+              label: 'week',
+              used: .31,
+              resetAt: _planTime(shellNow.add(const Duration(days: 3))),
+            ),
+          ],
+        ),
+        contract.ProviderUsage(
+          provider: 'ollama-cloud-pro',
+          plan: 'pro',
+          observedAt: _planTime(shellNow.subtract(const Duration(minutes: 4))),
+          source: 'poll',
+          windows: [
+            contract.UsageWindow(
+              label: 'month',
+              used: .275,
+              resetAt: _planTime(shellNow.add(const Duration(days: 19))),
+            ),
+          ],
+          balances: [
+            contract.UsageBalance(
+              label: 'included',
+              remaining: 72.5,
+              allowance: 100,
+              currency: 'USD',
+            ),
+            contract.UsageBalance(
+              label: 'purchased',
+              remaining: 25,
+              currency: 'USD',
+            ),
+          ],
+        ),
+        contract.ProviderUsage(
+          provider: 'chatgpt',
+          plan: 'plus',
+          observedAt: _planTime(shellNow.subtract(const Duration(minutes: 2))),
+          source: 'response',
+          windows: [
+            contract.UsageWindow(
+              label: '5 hours',
+              used: .94,
+              resetAt: _planTime(shellNow.add(const Duration(minutes: 41))),
+            ),
+            contract.UsageWindow(
+              label: 'week',
+              used: .5,
+              resetAt: _planTime(shellNow.add(const Duration(days: 2))),
+            ),
+          ],
+        ),
+      ],
+    ),
   ),
 ];
 
 /// The plan readings as the sections hold them, with the clock pinned to
 /// [shellNow] so an age and a reset read the same on every run.
-PlanUsageModel _plans() =>
-    PlanUsageModel.fixture(readings: _planReadings(), now: () => shellNow);
+ProviderUsageModel _plans() =>
+    ProviderUsageModel.fixture(hosts: _planHosts(), now: () => shellNow);
 
-/// The windows at or above 90%, as the Overview warns about them (decision 4).
-/// One, out of the fixture's three readers: Codex's five-hour window at 94% —
-/// the legacy plan's session window sits at 72 and reports no warning.
-List<PlanWarning> _planWarnings() => [
-  for (final reading in _plans().readings)
-    for (final window in reading.nearLimit)
-      PlanWarning(reading: reading, window: window),
-];
-
-/// The readings at the edges decision 2 names, for the screen cases that draw
+/// The readings at the edges the design names, for the screen cases that draw
 /// them: one old enough to be stale, one whose last attempt failed while its
 /// numbers stand, a provider that reports nothing at all (which draws nothing),
 /// and a plan name long enough to test the header's pill where it is narrowest.
@@ -2080,83 +2122,137 @@ List<PlanWarning> _planWarnings() => [
 /// its own, and states_test allows a case to show only the state it is
 /// registered for. The stale rendering is drawn by the `ready` case, which is
 /// the one every gauntlet pumps first.
-PlanUsageModel _edgePlans({bool stale = true}) => PlanUsageModel.fixture(
-  readings: [
-    PlanReading(
-      host: 'local',
-      provider: 'ollama-cloud',
-      windows: [
-        PlanWindow(
-          label: '5 hours',
-          used: .72,
-          resetAt: shellNow.add(const Duration(hours: 2)),
+ProviderUsageModel _edgePlans({bool stale = true}) =>
+    ProviderUsageModel.fixture(
+      hosts: [
+        HostPlanUsage(
+          host: 'local',
+          answer: contract.ProviderUsageAnswer(
+            providers: [
+              contract.ProviderUsage(
+                provider: 'ollama-cloud',
+                observedAt: _planTime(
+                  shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
+                ),
+                source: 'poll',
+                windows: [
+                  contract.UsageWindow(
+                    label: '5 hours',
+                    used: .72,
+                    resetAt: _planTime(shellNow.add(const Duration(hours: 2))),
+                  ),
+                ],
+              ),
+              contract.ProviderUsage(
+                provider: 'chatgpt',
+                plan: 'plus',
+                observedAt: _planTime(
+                  shellNow.subtract(const Duration(minutes: 2)),
+                ),
+                source: 'response',
+                windows: [
+                  contract.UsageWindow(
+                    label: '5 hours',
+                    used: .94,
+                    resetAt: _planTime(
+                      shellNow.add(const Duration(minutes: 41)),
+                    ),
+                  ),
+                ],
+                error:
+                    'the balance endpoint answered 429: you have reached your session '
+                    'usage limit',
+              ),
+              // A provider the bridge names and reports nothing about, and which the
+              // local host has a row for: it must draw no meter at all.
+              contract.ProviderUsage(
+                provider: 'local',
+                observedAt: _planTime(
+                  shellNow.subtract(const Duration(minutes: 1)),
+                ),
+                source: 'poll',
+              ),
+              contract.ProviderUsage(
+                provider: 'ollama-cloud-pro',
+                plan: 'a plan name long enough that it has to be cut where it is drawn',
+                observedAt: _planTime(
+                  shellNow.subtract(const Duration(minutes: 3)),
+                ),
+                source: 'poll',
+                windows: [
+                  contract.UsageWindow(
+                    label: 'month',
+                    used: .34,
+                    resetAt: _planTime(shellNow.add(const Duration(days: 19))),
+                  ),
+                ],
+                balances: [
+                  contract.UsageBalance(
+                    label: 'included',
+                    remaining: 66,
+                    allowance: 100,
+                    currency: 'USD',
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
-      // Twelve minutes: past the ten the design marks a reading stale at.
-      observedAt: shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
-      source: 'poll',
-    ),
-    PlanReading(
-      host: 'local',
-      provider: 'chatgpt',
-      plan: 'plus',
-      windows: [
-        PlanWindow(
-          label: '5 hours',
-          used: .94,
-          resetAt: shellNow.add(const Duration(minutes: 41)),
+      now: () => shellNow,
+    );
+
+/// The plan-usage model for one Floor usage state: loading, empty (no provider
+/// reports a window), stale, error, or the host unavailable.
+ProviderUsageModel _floorUsageFixture(StateKind state) => switch (state) {
+  StateKind.loading => ProviderUsageModel.fixture(now: () => shellNow),
+  StateKind.empty => ProviderUsageModel.fixture(
+    hosts: [
+      HostPlanUsage(
+        host: 'local',
+        answer: contract.ProviderUsageAnswer(
+          providers: [contract.ProviderUsage(provider: 'local')],
         ),
-      ],
-      observedAt: shellNow.subtract(const Duration(minutes: 2)),
-      source: 'response',
-      error:
-          'the balance endpoint answered 429: you have reached your session '
-          'usage limit',
-    ),
-    // A provider the bridge names and reports nothing about, and which the
-    // local host has a row for: it must draw no meter at all.
-    PlanReading(
-      host: 'local',
-      provider: 'local',
-      observedAt: shellNow.subtract(const Duration(minutes: 1)),
-      source: 'poll',
-    ),
-    PlanReading(
-      host: 'local',
-      provider: 'ollama-cloud-pro',
-      plan: 'a plan name long enough that it has to be cut where it is drawn',
-      windows: [
-        PlanWindow(
-          label: 'month',
-          used: .34,
-          resetAt: shellNow.add(const Duration(days: 19)),
-        ),
-      ],
-      balances: [
-        PlanBalance(
-          label: 'included',
-          remaining: 66,
-          allowance: 100,
-          currency: 'USD',
-        ),
-      ],
-      observedAt: shellNow.subtract(const Duration(minutes: 3)),
-      source: 'poll',
-    ),
-  ],
-  now: () => shellNow,
-);
+      ),
+    ],
+    now: () => shellNow,
+  ),
+  StateKind.stale => ProviderUsageModel.fixture(
+    hosts: _planHosts(stale: true),
+    now: () => shellNow,
+  ),
+  StateKind.error => ProviderUsageModel.fixture(
+    hosts: const [
+      HostPlanUsage(
+        host: 'local',
+        answer: null,
+        error: 'the host did not answer',
+      ),
+    ],
+    now: () => shellNow,
+  ),
+  _ => ProviderUsageModel.fixture(
+    hosts: const [
+      HostPlanUsage(
+        host: 'local',
+        answer: null,
+        error: 'Host "local" is not available',
+      ),
+    ],
+    now: () => shellNow,
+  ),
+};
 
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
 ///
-/// [plans] is the subscription-plan readings the Connections and Usage
-/// sections draw (subscription usage design U5): null is a build with no plan
-/// reader, which must draw no meter at all.
+/// [plans] is the plan-usage readings the Connections and Usage sections draw
+/// (usage UI design §2.6): null is a build with no plan reader, which must
+/// draw no meter at all.
 Widget _settings({
   int section = 0,
   StateKind? state,
-  PlanUsageModel? plans,
+  ProviderUsageModel? plans,
   contract.CallerIdentity? identity = _signedInAsAlice,
   AuditLogModel? auditLog,
   ModelsConfig modelsConfig = _settingsModels,
@@ -2312,6 +2408,7 @@ Widget _settings({
         error: 'gitea credential unavailable',
       ),
     },
+    usage: plans,
   );
   final models = ModelsModel.fixture(modelsConfig);
   final environments = EnvironmentsModel.fixture(
@@ -2569,12 +2666,8 @@ Widget _settings({
           ),
         ),
       ),
-      SettingsSectionKind.connections: (state) => ConnectionsSection(
-        model: connections,
-        state: state,
-        host: 'local',
-        plans: plans,
-      ),
+      SettingsSectionKind.connections: (state) =>
+          ConnectionsSection(model: connections, state: state),
       SettingsSectionKind.models: (state) => ModelsSection(
         model: models,
         state: state,
@@ -2934,17 +3027,6 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _overview(state: kind),
     },
   ),
-  // A plan window at or above 90% (subscription usage design decision 4): the
-  // warning names the provider, the host and the reset, and opens that host's
-  // Connections section.
-  ScreenCase(
-    name: 'overview · a plan near its limit',
-    ready: () => _overview(planWarnings: _planWarnings()),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _overview(state: kind, planWarnings: _planWarnings()),
-    },
-  ),
   // A first run (first-run plan, task 3): the "Getting set up" card, on a new
   // host, on a host with a provider and no default, and on two hosts in
   // different states.
@@ -3000,6 +3082,17 @@ final screens = <ScreenCase>[
     ready: () => _floorScreen(),
     states: {
       for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
+  // The Floor's plan-usage indicator and popover (usage UI design §2.6): the
+  // indicator shows the fullest window across the hosts in scope, and the
+  // popover lists each provider's windows, resets, ages and errors.
+  ScreenCase(
+    name: 'factory floor · plan usage',
+    ready: () => _floorScreen(usage: _plans()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
     },
   ),
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
@@ -3336,6 +3429,23 @@ final screens = <ScreenCase>[
         kind: () => _floorPassStuck(state: kind),
     },
   ),
+  // A host a person has halted (factory-pause): the standing banner naming who
+  // and why, the resume control it carries, and the work a paused host holds.
+  ScreenCase(
+    name: 'floor · factory paused',
+    ready: () => _floorPaused(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorPaused(state: kind),
+    },
+  ),
+  // The same floor with the host running, where the pause control is offered.
+  ScreenCase(
+    name: 'floor · factory running',
+    ready: () => _floorRunning(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorRunning(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'edges sheet',
     ready: () => _edgesSheet(),
@@ -3421,6 +3531,25 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _approveTogetherSheet(state: kind),
+    },
+  ),
+  // Changing the models on work already in flight (factory-model-routes): the
+  // sheet a person opens, with its confirm disabled until a role moves, and
+  // the same sheet once the bridge answered with one item refused.
+  ScreenCase(
+    name: 'change models',
+    ready: () => _changeModelsSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _changeModelsSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'change models · a refusal',
+    ready: () => _changeModelsResult(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _changeModelsResult(state: kind),
     },
   ),
   ScreenCase(
@@ -9032,6 +9161,10 @@ FloorModel _floorModel({
   List<HealthRow> health = const [],
   List<contract.FactoryQueueNext>? queueNext,
   int? queueFree,
+  bool paused = false,
+  String pausedBy = '',
+  String pausedReason = '',
+  Map<(String, String), String> pausedItems = const {},
 }) {
   final planItem = factoryItem(
     id: 'wo-15',
@@ -9384,6 +9517,10 @@ FloorModel _floorModel({
     ),
     selectedItemId: multiPrItem.id,
     health: health,
+    paused: paused,
+    pausedBy: pausedBy,
+    pausedReason: pausedReason,
+    pausedItems: pausedItems,
   );
   assert(floor.rack.length == 4);
   return floor;
@@ -9861,8 +9998,8 @@ Widget _workerAskPanel({required bool question}) {
   );
 }
 
-Widget _floorScreen({StateKind? state}) =>
-    _floorWith(_floorModel(), state: state);
+Widget _floorScreen({StateKind? state, ProviderUsageModel? usage}) =>
+    _floorWith(_floorModel(), state: state, usage: usage);
 
 /// The Floor with one item the Studio could not decode (self-resolving stops
 /// 8): a readable running item beside a row that says it cannot be read.
@@ -9964,10 +10101,13 @@ Widget _floorWith(
   bool pinned = false,
   bool itemBuilder = false,
   FloorSeenModel? seen,
+  ProviderUsageModel? usage,
+  bool pauseWired = false,
 }) => FloorScreen(
   model: model,
   now: shellNow,
   seen: seen,
+  usage: usage,
   groups: floorGroupsOf(model, shellNow),
   foldOverrides: foldOverrides,
   state: state,
@@ -9993,6 +10133,10 @@ Widget _floorWith(
   onCloseOrder: () {},
   onRetry: () {},
   onNewWorkOrder: () {},
+  // A paused floor offers resuming, and an unpaused one pausing; a fixture that
+  // is about the pause wires both so the controls are drawn.
+  onPause: pauseWired ? (_) async {} : null,
+  onResume: pauseWired ? (_) async {} : null,
   onSelectOrder: (_, _) {},
   onSelectProject: (_) {},
   onSelectHost: (_) {},
@@ -10175,6 +10319,27 @@ Widget _floorTimeline({StateKind? state}) {
     onRetry: () {},
   );
 }
+
+/// The Floor while a person has halted the factory (factory-pause): the banner
+/// naming who and why, the resume control beside it, and the work-starting
+/// action of a paused host.
+Widget _floorPaused({StateKind? state}) => _floorWith(
+  _floorModel(
+    paused: true,
+    pausedBy: 'operator',
+    pausedReason: 'the forge is rate limiting',
+    pausedItems: const {
+      ('studio-box', 'wo-12'): 'Paused by operator: the forge is rate limiting',
+    },
+  ),
+  state: state,
+  pauseWired: true,
+);
+
+/// The Floor reading a host that is not paused, where the pause control is what
+/// a person reaches for.
+Widget _floorRunning({StateKind? state}) =>
+    _floorWith(_floorModel(), state: state, pauseWired: true);
 
 /// The children an implementer reports, as its card lists them: a failed child
 /// first, one that finished and was merged, and two still running with the
@@ -11260,4 +11425,73 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
     staleAge: state == StateKind.stale ? '3m' : null,
     onRetry: () {},
   ),
+);
+
+/// The change-models sheet as a person opens it (factory-model-routes): the
+/// routes the floor's orders run on now, three of them in flight, and the
+/// primary action disabled because no role has moved yet.
+Widget _changeModelsSheet({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: RouteChangeSheet(
+    current: const {
+      RouteRole.implementer: RouteSpec(model: 'local/qwen3-coder'),
+      RouteRole.reviewer: RouteSpec(
+        model: 'local/qwen3-small',
+        thinking: 'high',
+      ),
+      RouteRole.followUpReviewer: RouteSpec(),
+    },
+    itemCount: 3,
+    models: const [
+      ModelChoice(
+        ref: 'local/qwen3-coder',
+        provider: 'local',
+        model: 'qwen3-coder',
+        contextWindow: 131072,
+      ),
+      ModelChoice(
+        ref: 'local/qwen3-small',
+        provider: 'local',
+        model: 'qwen3-small',
+        contextWindow: 32768,
+      ),
+    ],
+    onSubmit: (roles) async => _routeChangeReport(),
+    state: state,
+  ),
+);
+
+/// The same sheet once the change answered: three work items moved and one
+/// refused, in the bridge's own words.
+Widget _changeModelsResult({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: RouteChangeSheet(
+    current: const {
+      RouteRole.implementer: RouteSpec(model: 'local/qwen3-coder'),
+      RouteRole.reviewer: RouteSpec(model: 'local/qwen3-small'),
+      RouteRole.followUpReviewer: RouteSpec(),
+    },
+    itemCount: 4,
+    models: const [],
+    onSubmit: (roles) async => _routeChangeReport(),
+    report: _routeChangeReport(),
+    state: state,
+  ),
+);
+
+/// What a bulk model change answered: three items moved, one refused on its
+/// own with the sentence the bridge gives an unsettled step.
+RouteChangeReport _routeChangeReport() => const RouteChangeReport(
+  changed: 3,
+  unchanged: 0,
+  skipped: 0,
+  refused: 1,
+  refusals: [
+    RouteChangeRefusal(
+      itemID: 'wo-17',
+      reason:
+          'the implement step effect-9 is uncertain, so its outcome is not '
+          'settled; check the item again before you retry it',
+    ),
+  ],
 );

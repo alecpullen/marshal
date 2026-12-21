@@ -698,3 +698,19 @@ func configParams(sessionID string, cfg config.Config) (acpwire.ConfigParams, er
 	}
 	return acpwire.ConfigParams{SessionID: sessionID, Config: raw}, nil
 }
+
+// ProviderUsage answers the plan usage the session's host reports for the
+// configured providers. provider names one provider; empty asks about every
+// one of them.
+func (h *Host) ProviderUsage(ctx context.Context, provider string) (acpwire.ProviderUsageResult, error) {
+	sessionID, err := h.currentID()
+	if err != nil {
+		return acpwire.ProviderUsageResult{}, err
+	}
+	params := acpwire.ProviderUsageParams{SessionID: sessionID, Provider: provider}
+	var result acpwire.ProviderUsageResult
+	if err := h.conn.Call(ctx, acpwire.MethodProviderUsage, params, &result); err != nil {
+		return acpwire.ProviderUsageResult{}, err
+	}
+	return result, nil
+}

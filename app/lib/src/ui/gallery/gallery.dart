@@ -90,6 +90,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Label', _labels()),
         ..._section('Tabs', _tabs()),
         ..._section('Segments', _segments()),
+        ..._section('StageMarker', _stageMarkers()),
         ..._section('ChoiceRow', _choiceRow()),
         ..._section('Activity', _activity()),
         ..._section('Lanes', _lanes()),
@@ -102,10 +103,19 @@ class _GalleryState extends State<Gallery> {
         ..._section('DiffView', _diffViews()),
         ..._section('GateList', _gateLists()),
         ..._section('Rows', _rows()),
+        ..._section('PropertyList', _propertyLists()),
+        ..._section('WorkRow', _workRows()),
+        ..._section('SwipeRow', _swipeRows()),
+        ..._section('ActionBar', _actionBars()),
+        ..._section('TabBarBottom', _tabBarBottoms()),
+        ..._section('TriageDeck', _triageDecks()),
+        ..._section('CommandPalette', _commandPalettes()),
         ..._section('RankedList', _rankedLists()),
         ..._section('NavRow', _navRows()),
         ..._section('NavPanel', _navPanels()),
         ..._section('AskCard', _asks()),
+        ..._section('WhyBlock', _whyBlocks()),
+        ..._section('DetailPane', _detailPanes()),
         ..._section('PrCard', _pulls()),
         ..._section('ThreadRow', _threads()),
         ..._section('TurnPrompt', _turnPrompts()),
@@ -119,6 +129,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('StateMessage', _states()),
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
+        ..._section('UsageMenu', _usageMenus()),
         ..._section('SuggestionMenu', _suggestions()),
         ..._section('Sheet', [
           Box(child: _sheet(context)),
@@ -236,7 +247,7 @@ class _GalleryState extends State<Gallery> {
           Flexible(
             child: Text(
               name == 'label'
-                  ? 'SECTION LABEL'
+                  ? 'Section label'
                   : 'Should recovery survive a daemon restart?',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -419,6 +430,28 @@ class _GalleryState extends State<Gallery> {
       current: 4,
       status: Status.idle,
       endWord: 'Closed',
+    ),
+  ];
+
+  /// The marker under a title: five short segments, no labels.
+  List<Widget> _stageMarkers() => const [
+    StageMarker(
+      stages: 5,
+      current: 1,
+      status: Status.running,
+      tooltip: 'Implement · round 1 of 3',
+    ),
+    StageMarker(
+      stages: 5,
+      current: 2,
+      status: Status.failed,
+      tooltip: 'Checks · round 1 of 3',
+    ),
+    StageMarker(
+      stages: 5,
+      current: 4,
+      status: Status.idle,
+      tooltip: 'Ready · closed',
     ),
   ];
 
@@ -708,6 +741,112 @@ class _GalleryState extends State<Gallery> {
     ]),
   ];
 
+  /// The property column of a work item: a two-column list of facts.
+  List<Widget> _propertyLists() => [
+    _narrow(
+      250,
+      PropertyList(
+        properties: [
+          const Property('Priority', '↑ Urgent · inherited from Urgent fix'),
+          const Property('Rounds', '1 of 3 used'),
+          const Property('Branch', 'agent/restack-rebase', mono: true),
+          const Property('Checks', '1 of 1 passed', tone: Status.ready),
+          const Property('Started', '5h ago by you'),
+          Property('Owner', 'Urgent fix', onTap: _noop),
+        ],
+      ),
+    ),
+  ];
+
+  /// One row drawing an item, an ask or a stopped item, in the wide form on
+  /// desktop and the narrow form on a phone (D6).
+  List<Widget> _workRows() => [
+    LayoutBuilder(
+      builder: (context, box) {
+        final form = box.maxWidth < Layout.narrow
+            ? WorkRowForm.narrow
+            : WorkRowForm.wide;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            WorkRow(
+              status: Status.needsYou,
+              title: 'Restack the capture branch',
+              sentence: 'Should the capture branch keep the old shim?',
+              stage: const StageMarker(
+                stages: 5,
+                current: 1,
+                status: Status.needsYou,
+                tooltip: 'Implement · round 1 of 3',
+              ),
+              where: 'marshal · studio-box',
+              age: '6h',
+              actions: [
+                AskAction('Drop it', primary: true, onTap: _noop),
+                AskAction('Keep shim', onTap: _noop),
+              ],
+              onTap: _noop,
+              form: form,
+            ),
+            const SizedBox(height: Space.s4),
+            WorkRow(
+              status: Status.failed,
+              title: 'Restack after the rebase',
+              sentence: 'Stopped: main moved 3 commits since the plan',
+              stage: const StageMarker(
+                stages: 5,
+                current: 1,
+                status: Status.failed,
+                tooltip: 'Implement · round 1 of 3',
+              ),
+              where: 'marshal · studio-box',
+              age: '5h',
+              actions: [
+                AskAction('Retry on new base', primary: true, onTap: _noop),
+              ],
+              onTap: _noop,
+              form: form,
+            ),
+            const SizedBox(height: Space.s4),
+            WorkRow(
+              status: Status.running,
+              title: 'Telemetry host reachability chips',
+              sentence: 'Reviewer reading telemetry_bar.dart',
+              stage: const StageMarker(
+                stages: 5,
+                current: 3,
+                status: Status.running,
+                tooltip: 'Review · round 1 of 3',
+              ),
+              where: 'marshal · mac-mini',
+              age: '12m',
+              selected: true,
+              onTap: _noop,
+              form: form,
+            ),
+            const SizedBox(height: Space.s4),
+            WorkRow(
+              status: Status.ready,
+              title: 'Worker rack TUI attach handoff',
+              sentence: '#104 · 5 of 5 checks · 2 reviews passed',
+              stage: const StageMarker(
+                stages: 5,
+                current: 4,
+                status: Status.ready,
+                tooltip: 'Ready · round 1 of 3',
+              ),
+              where: 'marshal · studio-box',
+              age: '1h',
+              actions: [AskAction('Merge', primary: true, onTap: _noop)],
+              onTap: _noop,
+              form: form,
+            ),
+          ],
+        );
+      },
+    ),
+  ];
+
   /// A ranked list: what a person moves with a drag or its arrows.
   List<Widget> _rankedLists() => [
     RankedList(
@@ -912,6 +1051,288 @@ class _GalleryState extends State<Gallery> {
       actions: [
         AskAction('Continue past the budget', primary: true, onTap: () {}),
       ],
+    ),
+    // The ask in the detail pane: no outer border, the pane is the border.
+    _narrow(
+      Layout.inspector,
+      AskCard(
+        kind: AskKind.question,
+        title: 'Should the capture branch keep the old shim?',
+        body:
+            'The plan names both: keeping it means two code paths until '
+            '0.9; dropping it breaks the TUI attach on older daemons.',
+        waiting: '6h',
+        placement: AskPlacement.detail,
+        actions: [
+          AskAction('Drop it (recommended)', primary: true, onTap: () {}),
+          AskAction('Keep the shim', onTap: () {}),
+        ],
+      ),
+    ),
+    // The ask in the triage deck: its actions are full width and stacked.
+    _narrow(
+      Layout.phone,
+      AskCard(
+        kind: AskKind.approval,
+        title: 'git push agent/quiet-capture',
+        body: 'Approval · 3 commits, checks passed.',
+        waiting: '12m',
+        placement: AskPlacement.deck,
+        actions: [
+          AskAction('Approve', primary: true, onTap: () {}),
+          AskAction('Deny', onTap: () {}),
+          AskAction('Answer in words', onTap: () {}),
+        ],
+      ),
+    ),
+  ];
+
+  /// The one block a stopped or failed item explains itself in (D12).
+  List<Widget> _whyBlocks() => [
+    _narrow(
+      Layout.reading,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          WhyBlock(
+            status: Status.failed,
+            heading: 'Why it stopped',
+            sentence:
+                'The restack was refused: **main moved 3 commits** since the '
+                'plan was approved, and two of them touch files this item '
+                'changes. Retrying on the new base re-runs round 1 against '
+                '**7c2d4b1**.',
+            excerpt:
+                'restack refused: base a1f3e09 → 7c2d4b1\n'
+                'conflict  web/bridge/factory_routing.go   '
+                '(+41 −12 on main)\n'
+                'conflict  web/bridge/factory_store.go     '
+                '(+8 −3 on main)\n'
+                'clean     web/bridge/factory_http.go',
+            actions: [
+              AskAction('Retry as is', onTap: _noop),
+              AskAction('Retry on new base', primary: true, onTap: _noop),
+            ],
+          ),
+          const SizedBox(height: Space.s16),
+          WhyBlock(
+            status: Status.needsYou,
+            heading: 'Why it needs you',
+            sentence:
+                'A worker is waiting on **your answer** before it '
+                'changes the test.',
+            excerpt:
+                'go test ./internal/acp -run TestStack\n'
+                '--- FAIL: TestStack (3.42s)',
+            actions: [AskAction('Answer', primary: true, onTap: _noop)],
+          ),
+        ],
+      ),
+    ),
+  ];
+
+  /// The phone's pinned actions (D18) and its bottom navigation (D15).
+  List<Widget> _actionBars() => [
+    _narrow(
+      Layout.phone,
+      ActionBar(
+        actions: [
+          AskAction('Retry as is', onTap: _noop),
+          AskAction('Retry on new base', primary: true, onTap: _noop),
+        ],
+      ),
+    ),
+  ];
+
+  List<Widget> _tabBarBottoms() => [
+    _narrow(
+      Layout.phone,
+      TabBarBottom(
+        tabs: const [
+          BottomTab('Now', Glyphs.clock, badge: 3),
+          BottomTab('Work', Glyphs.line_horizontal_3),
+          BottomTab('PRs', Glyphs.arrow_branch),
+          BottomTab('Chats', Glyphs.text_bubble),
+          BottomTab('More', Glyphs.ellipsis),
+        ],
+        current: 0,
+        onSelect: (i) {},
+      ),
+    ),
+  ];
+
+  /// One ask at a time, with its answers in thumb reach and the next card
+  /// peeking below (D19, D20).
+  List<Widget> _triageDecks() => [
+    _narrow(
+      Layout.phone,
+      TriageDeck(
+        position: 1,
+        total: 4,
+        next: const SizedBox(height: Space.s12),
+        card: TriageCard(
+          eyebrow: 'Question · implementer',
+          age: '6h',
+          context: 'Restack the capture branch · marshal',
+          title: 'Should the capture branch keep the old shim?',
+          body:
+              'Keeping it means two code paths until 0.9. Dropping it breaks '
+              'TUI attach on daemons older than 0.8.',
+          actions: [
+            AskAction('Drop it · recommended', primary: true, onTap: _noop),
+            AskAction('Keep the shim', onTap: _noop),
+            AskAction('Answer in words', onTap: _noop),
+            AskAction('Skip for now', onTap: _noop),
+          ],
+          status: Status.needsYou,
+        ),
+      ),
+    ),
+    _narrow(
+      Layout.phone,
+      TriageDeck(
+        position: 4,
+        total: 4,
+        card: TriageCard(
+          eyebrow: 'Stopped',
+          age: '5h',
+          context: 'marshal · studio-box · Implement, round 1 of 3',
+          title: 'Restack after the rebase',
+          body:
+              '**main moved 3 commits** since the plan was approved, and two '
+              'of them touch files this item changes.',
+          detail: const OutputBlock(
+            text:
+                'base a1f3e09 → 7c2d4b1\n'
+                'conflict  factory_routing.go\n'
+                'conflict  factory_store.go\n'
+                'clean     factory_http.go',
+          ),
+          actions: [
+            AskAction('Retry on new base', primary: true, onTap: _noop),
+            AskAction('Retry as is', onTap: _noop),
+            AskAction('Ask Marshal', onTap: _noop),
+            AskAction('Leave it stopped', onTap: _noop),
+          ],
+          status: Status.failed,
+        ),
+      ),
+    ),
+  ];
+
+  /// The searchable list of places, items and actions (R7).
+  List<Widget> _commandPalettes() => [
+    _row([
+      SizedBox(
+        width: Layout.palette,
+        height: Layout.inspector,
+        child: CommandPalette(
+          entries: [
+            PaletteEntry(
+              'Open pull request',
+              subtitle: 'Review #108 on the forge',
+              group: 'Places',
+              shortcut: '⌘P',
+              onRun: _noop,
+            ),
+            PaletteEntry(
+              'Restack after the rebase',
+              subtitle: 'marshal · studio-box',
+              group: 'Items',
+              onRun: _noop,
+            ),
+            PaletteEntry(
+              'New work item',
+              subtitle: 'Start on marshal',
+              group: 'Actions',
+              shortcut: '⌘N',
+              onRun: _noop,
+            ),
+          ],
+          onClose: _noop,
+        ),
+      ),
+    ]),
+  ];
+
+  /// A phone row that reveals its actions on a left swipe (D17).
+  List<Widget> _swipeRows() => [
+    _narrow(
+      Layout.phone,
+      SwipeRow(
+        leading: SwipeAction('Open', onTap: _noop, status: Status.ready),
+        trailing: [
+          SwipeAction('Deny', onTap: _noop, status: Status.failed),
+          SwipeAction('Approve', onTap: _noop, status: Status.ready),
+        ],
+        child: const Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: Space.s12,
+            vertical: Space.s12,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Restack the capture branch'),
+              SizedBox(height: Space.s2),
+              Text('Should the capture branch keep the old shim?'),
+            ],
+          ),
+        ),
+      ),
+    ),
+  ];
+
+  /// The pane the shell shows beside a list on desktop: a card with a
+  /// leading border, a header and a scrolling body.
+  List<Widget> _detailPanes() => [
+    SizedBox(
+      height: 360,
+      child: _narrow(
+        Layout.inspector,
+        DetailPane(
+          header: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Dot(Status.failed),
+                  SizedBox(width: Space.s6),
+                  Text('Stopped'),
+                ],
+              ),
+              const SizedBox(height: Space.s8),
+              const Text('Restack after the rebase'),
+              const SizedBox(height: Space.s4),
+              Text('marshal · studio-box · 5h'),
+            ],
+          ),
+          onClose: _noop,
+          body: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              WhyBlock(
+                status: Status.failed,
+                heading: 'Why it stopped',
+                sentence:
+                    'The restack was refused: **main moved 3 commits** since '
+                    'the plan was approved.',
+                actions: [
+                  AskAction('Retry as is', onTap: _noop),
+                  AskAction('Retry on new base', primary: true, onTap: _noop),
+                ],
+              ),
+              const SizedBox(height: Space.s16),
+              const PropertyList(
+                properties: [
+                  Property('Stage', 'Implement · round 1 of 3'),
+                  Property('Priority', 'Urgent ↑ inherited'),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     ),
   ];
 
@@ -1336,6 +1757,39 @@ class _GalleryState extends State<Gallery> {
         anchor: (context, toggle) =>
             Btn('All hosts', icon: Glyphs.chevron_down, onTap: toggle),
       ),
+    ]),
+  ];
+
+  /// The plan-usage popover the floor's usage indicator opens (usage UI
+  /// design §2.6): two providers' windows with one limited, and the loading
+  /// state.
+  List<Widget> _usageMenus() => [
+    _row([
+      UsageMenu(
+        rows: [
+          UsageMenuRow(
+            provider: 'opencode-go',
+            plan: 'Plus',
+            age: '4m',
+            windows: [
+              UsageMenuWindow(
+                label: '5 hours',
+                fraction: 0.61,
+                resetAt: '14:00',
+              ),
+              UsageMenuWindow(label: 'week', fraction: 0.94, limited: true),
+            ],
+          ),
+          UsageMenuRow(
+            provider: 'ollama-cloud',
+            age: '12m',
+            windows: [UsageMenuWindow(label: 'month', fraction: 0.28)],
+            balances: [UsageMenuBalance(label: 'included', remaining: 72.5)],
+            error: 'the balance endpoint answered 429',
+          ),
+        ],
+      ),
+      const UsageMenu(rows: [], loading: true),
     ]),
   ];
 

@@ -681,6 +681,7 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	next := factoryResumeTo(item, now)
 	priority := queue.priorities()[item.ID]
+	blockedQueuedCount, blockedQueuedIDs := queue.blockedQueued(item.ID)
 	st := FactoryItemStatus{
 		ItemID:            item.ID,
 		Cause:             factoryStopCause(item),
@@ -694,8 +695,10 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		InheritedFrom:     priority.InheritedFrom,
 		// The route the implementer turn runs on, when its approved pool
 		// admitted it on one (factory provider pools design).
-		Route:     factoryItemPoolRoute(item),
-		HostReach: queue.hostReach(item),
+		Route:              factoryItemPoolRoute(item),
+		HostReach:          queue.hostReach(item),
+		BlockedQueuedCount: blockedQueuedCount,
+		BlockedQueuedIDs:   blockedQueuedIDs,
 	}
 	if continuing, ok := factoryContinuing(item); ok {
 		// The item is working through a hand-back: the status line says how
@@ -714,7 +717,11 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	st.Actions = factoryKeepStopWorker(st.Actions, live)
 	if a.fleet != nil {
 		st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
-		st.Held = a.fleet.factoryHold(item)
+		var pause *contract.FactoryPause
+		if a.controller != nil {
+			pause = a.controller.factoryPause()
+		}
+		st.Held = a.fleet.factoryHold(item, pause)
 	}
 	if a.controller != nil {
 		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
@@ -774,11 +781,45 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 // reading instead: nothing is journalled for it, so its state alone reads as
 // work in progress, and the hold is what says it is waiting for a window to
 // reset (subscription usage design U6, plan 4 decision 2).
-func (f *Fleet) factoryHold(item FactoryItem) *contract.FactoryHold {
+//
+// A person's pause holds the item next: a live drain wins over it, because it
+// names the operation that blocks and carries the id a client needs, so a
+// paused factory reports the deploy while one is in flight and the pause after
+// it ends. The pause wins over a provider's plan, which only says when a turn
+// could start, while the pause says no step starts at all.
+func (f *Fleet) factoryHold(item FactoryItem, pause *contract.FactoryPause) *contract.FactoryHold {
 	if held := f.drainHold(item); held != nil {
 		return held
 	}
+	if held := factoryPauseHold(item, pause); held != nil {
+		return held
+	}
 	return f.providerHold(item)
+}
+
+// factoryPauseDetail is the hold's one line about the pause.
+func factoryPauseDetail(pause *contract.FactoryPause) string {
+	by := pause.By
+	if by == "" {
+		by = "operator"
+	}
+	if pause.Reason == "" {
+		return "Paused by " + by
+	}
+	return "Paused by " + by + ": " + pause.Reason
+}
+
+// factoryPauseHold is the hold a person's pause puts on the item's next step,
+// or nil when the factory is not paused or the item has no step to hold.
+func factoryPauseHold(item FactoryItem, pause *contract.FactoryPause) *contract.FactoryHold {
+	if pause == nil || !factoryOwnsState(item.State) || item.State == "stopping" || item.Decision != nil {
+		return nil
+	}
+	step, ok := factoryHoldStep(item)
+	if !ok {
+		return nil
+	}
+	return &contract.FactoryHold{Reason: contract.FactoryHoldPaused, Step: step, Detail: factoryPauseDetail(pause)}
 }
 
 // drainHold is the hold a daemon's restart drain puts on the item's next step,
@@ -788,18 +829,8 @@ func (f *Fleet) drainHold(item FactoryItem) *contract.FactoryHold {
 	if d == nil || !d.busy() || !factoryOwnsState(item.State) || item.State == "stopping" || item.Decision != nil {
 		return nil
 	}
-	if len(item.Effects) == 0 {
-		return nil
-	}
-	last := item.Effects[len(item.Effects)-1]
-	step := ""
-	switch {
-	case last.Status == "prepared":
-		step = last.Kind
-	case last.Delegated != nil && last.Delegated.State == factoryDelegatedPrepared &&
-		(last.Status == "dispatched" || last.Status == "uncertain"):
-		step = "continuation"
-	default:
+	step, ok := factoryHoldStep(item)
+	if !ok {
 		return nil
 	}
 	return &contract.FactoryHold{

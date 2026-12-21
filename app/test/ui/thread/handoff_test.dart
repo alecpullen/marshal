@@ -91,7 +91,7 @@ void main() {
 
     // One group, named for what it is, with a row per project and the state in
     // words — never a bare wordless status.
-    expect(find.text('HANDOFF'), findsOneWidget);
+    expect(find.text('Handoff'), findsOneWidget);
     expect(find.textContaining('cli-frontend'), findsWidgets);
     expect(find.textContaining('api'), findsWidgets);
     expect(find.textContaining('Running'), findsWidgets);
@@ -167,7 +167,7 @@ void main() {
       view: ThreadViewState(),
       now: now,
     );
-    expect(find.text('HANDOFF'), findsNothing);
+    expect(find.text('Handoff'), findsNothing);
     expect(find.text('Open Marshal task'), findsNothing);
   });
 

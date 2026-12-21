@@ -204,30 +204,32 @@ func (f *Fleet) setSlot(ctx context.Context, slot, model string) error {
 // undo it, and tells the fleet. It runs at most once per watch: the rule is
 // dropped first, so a repeated event cannot reroute twice.
 func (f *Fleet) applyReroute(watchID, watchName string, rule RerouteRule) {
-	// Spend the reroute but keep the rest of the rule, so the watch still
-	// lists the notify and resume it was started with.
-	stored, _ := f.ws.WatchRule(watchID)
-	spent := stored
-	spent.Reroute = nil
-	if err := f.ws.PutWatchRule(watchID, spent); err != nil {
+	// Claim the reroute atomically: of two concurrent fire events only one
+	// sees the rule and reroutes. The rest of the rule is kept, so the watch
+	// still lists the notify and resume it was started with.
+	claimed, ok, err := f.ws.SpendWatchReroute(watchID)
+	if err != nil {
 		slog.Default().Warn("webbridge: drop watch rule failed", "watch", watchID, "err", err)
 	}
-	if err := f.rerouteSlot(watchID, watchName, rule); err != nil {
+	if !ok {
+		return
+	}
+	if err := f.rerouteSlot(watchID, watchName, claimed); err != nil {
 		slog.Default().Warn("webbridge: reroute failed", "watch", watchName, "err", err)
 		// The rule was spent but nothing changed: put it back so the watch
 		// can still act the next time it fires, and leave a record.
-		restored := stored
-		restored.Reroute = &rule
-		if perr := f.ws.PutWatchRule(watchID, restored); perr != nil {
+		if perr := f.ws.RestoreWatchReroute(watchID, claimed); perr != nil {
 			slog.Default().Warn("webbridge: restore watch rule failed", "watch", watchID, "err", perr)
 		}
 		f.auditf(AuditEvent{Event: AuditRerouteFailed, OwnerID: DefaultOwnerID,
-			Detail: sectionRouting + ":" + rule.Slot, Reason: "watch:" + watchName})
+			Detail: sectionRouting + ":" + claimed.Slot, Reason: "watch:" + watchName})
 	}
 }
 
 func (f *Fleet) rerouteSlot(watchID, watchName string, rule RerouteRule) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	parent, stop := f.autoContext()
+	defer stop()
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	f.routingMu.Lock()
 	defer f.routingMu.Unlock()

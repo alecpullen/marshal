@@ -176,6 +176,13 @@ type Model struct {
 	// the composer exists, so New seeds the textarea and m.pastes from it
 	// once they do, and drops it then (see draft.go).
 	pendingDraft *Draft
+	// usage is the active provider's newest plan usage reading, and
+	// usageProvider names the provider it is for. usageGen numbers the
+	// providers the session has been on, so an answer for one it has since
+	// left is dropped rather than drawn.
+	usage         *acpwire.ProviderUsage
+	usageProvider string
+	usageGen      uint64
 	// approvalEdit is the isolated editor for one pending approval's command
 	// or JSON arguments, or nil while no edit is open. It owns its own
 	// textarea, so editing a decision never shares text, cursor, placeholder
@@ -281,6 +288,7 @@ type Model struct {
 	cmdPopup             *completionPopup
 	filePopup            *completionPopup
 	setPopup             *completionPopup
+	skillPopup           *completionPopup
 	fileIndex            []completionItem
 	fileIndexLoaded      bool
 	lastInputForPopups   string
@@ -809,6 +817,12 @@ func (m *Model) applyNewConfig(cfg config.Config) {
 	// rebase's, which this path has never surfaced.
 	_ = m.sess.ApplyConfig(m.ctx, cfg)
 	m.configViewsChanged(cfg)
+	// A config that moved the active provider is a provider change: the ask
+	// clears the old provider's reading and numbers the new one. It is only
+	// queued here; Update's epilogue serves it.
+	if m.sess.Status().ActiveRoute.Provider != m.usageProvider {
+		m.enqueueUsage()
+	}
 }
 
 // configViewsChanged resets what the TUI caches from the config, and reloads
@@ -1093,7 +1107,7 @@ func (m *Model) openAgentsRoster(arg string) {
 		arg,
 		runNowDispatch,
 	)
-	roster.SetQuota(m.sess.Status().Quota)
+	roster.SetUsage(m.usage)
 	// The roster writes the project config, so it obeys the same block the
 	// settings browser does: with runtime work in flight, an agent edit stays
 	// in memory and says why instead of writing a file that would be reverted.
@@ -1366,6 +1380,9 @@ func New(host acpclient.Host, sess acpclient.Session, opts ...Option) Model {
 	if m.filePopup == nil {
 		m.filePopup = newCompletionPopup(m.fileIndex)
 	}
+	if m.skillPopup == nil {
+		m.skillPopup = newCompletionPopup(nil)
+	}
 	// Seed the work view from the session the model holds. The session serves
 	// the runtime's Work snapshot, and signals Changed when it changes.
 	m.resetWork()
@@ -1420,6 +1437,9 @@ func (m Model) Init() tea.Cmd {
 	// ±N files is right from the first frame instead of waiting for a turn
 	// to end.
 	cmds = append(cmds, refreshSheetCmd(m.ctx, m.sess, acpwire.SheetRefresh{Rebase: true}))
+	// The first ask for the active provider's plan usage travels the same
+	// tick path as every later one, at zero delay.
+	cmds = append(cmds, usageTickCmd(0))
 	if cmd := pumpChanged(m.sess.Changed()); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -2049,6 +2069,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// and the queue's next entry starts from Update's epilogue.
 		cmd := m.handleCallDone(msg)
 		return m, cmd
+	case usageTickMsg:
+		return m, tea.Batch(m.askUsage(), usageTickCmd(usageRefreshInterval))
+	case usageMsg:
+		return m, m.handleUsage(msg.gen, msg.reading)
 	case settings.ChangedMsg:
 		st := m.sess.Status()
 		if msg.BlockedReason != "" {
@@ -3649,6 +3673,10 @@ func (m *Model) updateCompletionPopups() {
 		m.updateSetCompletionPopup(rest)
 		m.cmdPopup.dismiss()
 		m.filePopup.dismiss()
+		if m.skillPopup != nil {
+			m.skillPopup.dismiss()
+			m.skillPopup.items = nil
+		}
 		return
 	}
 
@@ -3683,6 +3711,48 @@ func (m *Model) updateCompletionPopups() {
 		if m.setPopup != nil {
 			m.setPopup.dismiss()
 		}
+		if m.skillPopup != nil {
+			m.skillPopup.dismiss()
+			m.skillPopup.items = nil
+		}
+		return
+	}
+
+	skillTrigger, skillQuery := m.skillTrigger(value)
+	if skillTrigger && m.skillPopup != nil {
+		if m.skillPopup.items == nil {
+			// The listing is refetched each time the ':' menu opens, so a
+			// nil items slice only ever means "not fetched yet". The call
+			// runs off Update, and its outcome builds the rows and renews
+			// the popup for the value already in the composer. An empty
+			// slice while the call is queued keeps the next keystroke from
+			// enqueueing the listing a second time.
+			m.skillPopup.items = []completionItem{}
+			m.enqueueCall(func(mm *Model) callRun {
+				sess := mm.sess
+				return func(ctx context.Context) callOutcome {
+					entries, err := sess.Skills(ctx)
+					return func(mm *Model) tea.Cmd {
+						mm.skillPopup.items = skillCompletionItems(entries, err)
+						mm.lastInputForPopups = ""
+						mm.updateCompletionPopups()
+						return nil
+					}
+				}
+			})
+		}
+		if m.skillPopup.items != nil {
+			if skillQuery == "" {
+				m.skillPopup.showAll()
+			} else {
+				m.skillPopup.update(skillQuery)
+			}
+		}
+		m.cmdPopup.dismiss()
+		m.filePopup.dismiss()
+		if m.setPopup != nil {
+			m.setPopup.dismiss()
+		}
 		return
 	}
 
@@ -3709,6 +3779,10 @@ func (m *Model) updateCompletionPopups() {
 		if m.setPopup != nil {
 			m.setPopup.dismiss()
 		}
+		if m.skillPopup != nil {
+			m.skillPopup.dismiss()
+			m.skillPopup.items = nil
+		}
 		return
 	}
 
@@ -3717,6 +3791,44 @@ func (m *Model) updateCompletionPopups() {
 	if m.setPopup != nil {
 		m.setPopup.dismiss()
 	}
+	if m.skillPopup != nil {
+		m.skillPopup.dismiss()
+		m.skillPopup.items = nil
+	}
+}
+
+// skillCompletionItems builds the ':' menu's rows: one per declared skill
+// name, from the entry the session resolves (Effective). A failed listing
+// becomes one disabled row, the way the '@' placeholder does, so the menu
+// can say why it is empty.
+func skillCompletionItems(entries []acpwire.SkillEntry, err error) []completionItem {
+	if err != nil {
+		return []completionItem{{
+			Text:     "(skills unavailable: " + err.Error() + ")",
+			Kind:     completionSkill,
+			Disabled: true,
+		}}
+	}
+	items := make([]completionItem, 0, len(entries))
+	for _, e := range entries {
+		if !e.Effective {
+			continue
+		}
+		item := completionItem{
+			Text:        e.Name,
+			Description: e.Description,
+			Kind:        completionSkill,
+		}
+		switch {
+		case e.Active:
+			item.Mark = "active"
+		case e.LoadBlocked != "":
+			item.Disabled = true
+			item.Mark = "unavailable — " + e.LoadBlocked
+		}
+		items = append(items, item)
+	}
+	return items
 }
 
 func (m *Model) updateSetCompletionPopup(rest string) {
@@ -3816,6 +3928,25 @@ func isAtFileBoundary(b byte) bool {
 	return false
 }
 
+// skillTrigger returns (true, query) when value has a ':' at a word start
+// with no whitespace between it and the end of the value. The query is the
+// text after the ':'. It mirrors fileTrigger's boundary rule, so 'http://x'
+// and '12:30' never trigger.
+func (m *Model) skillTrigger(value string) (bool, string) {
+	idx := strings.LastIndex(value, ":")
+	if idx < 0 {
+		return false, ""
+	}
+	if idx > 0 && !isAtFileBoundary(value[idx-1]) {
+		return false, ""
+	}
+	rest := value[idx+1:]
+	if strings.ContainsAny(rest, " \t\n") {
+		return false, ""
+	}
+	return true, rest
+}
+
 // populateFileIndexIfNeeded lazy-loads the repo file index on the first
 // @-keystroke. Skipped when the model was constructed with WithFileIndex
 // (eager seed); otherwise the session supplies the paths.
@@ -3840,6 +3971,9 @@ func (m *Model) activeCompletionPopup() *completionPopup {
 	if m.setPopup != nil && m.setPopup.isVisible() {
 		return m.setPopup
 	}
+	if m.skillPopup != nil && m.skillPopup.isVisible() {
+		return m.skillPopup
+	}
 	if m.cmdPopup != nil && m.cmdPopup.isVisible() {
 		return m.cmdPopup
 	}
@@ -3858,6 +3992,10 @@ func (m *Model) dismissCompletionPopups() {
 	}
 	if m.setPopup != nil {
 		m.setPopup.dismiss()
+	}
+	if m.skillPopup != nil {
+		m.skillPopup.dismiss()
+		m.skillPopup.items = nil
 	}
 }
 
@@ -3896,7 +4034,7 @@ func (m *Model) completionShouldSubmit(p *completionPopup) bool {
 		}
 		return false
 	}
-	// File paths keep editing.
+	// File paths and :<skill> names keep editing.
 	return false
 }
 
@@ -3951,9 +4089,10 @@ func replaceSetCompletionToken(value, replacement string) string {
 }
 
 // replaceTriggerToken finds the most recent trigger token in value
-// (either the leading "/<cmd...>" word or the last "<sep>@<path...>"
-// word at a word boundary) and replaces it with replacement. The cursor
-// stays in the same word after replacement.
+// (either the leading "/<cmd...>" word, the last "<sep>@<path...>"
+// word at a word boundary, or the last "<sep>:<skill...>" word at a
+// word boundary) and replaces it with replacement. The cursor stays in
+// the same word after replacement.
 func replaceTriggerToken(value, replacement string) string {
 	if value == "" {
 		return replacement
@@ -3964,22 +4103,32 @@ func replaceTriggerToken(value, replacement string) string {
 	}
 	// File trigger: find the last "@<...>" at a word start, and consume
 	// any immediately-preceding "@"s as part of the trigger. F-SEC-28.
-	idx := strings.LastIndex(value, "@")
-	if idx < 0 {
-		return value
-	}
-	// Walk back over any preceding "@"s in the same run.
-	start := idx
-	for start > 0 && value[start-1] == '@' {
-		start--
-	}
-	if start > 0 {
-		prev := value[start-1]
-		if !isAtFileBoundary(prev) {
-			return value
+	at := -1
+	if idx := strings.LastIndex(value, "@"); idx >= 0 {
+		// Walk back over any preceding "@"s in the same run.
+		start := idx
+		for start > 0 && value[start-1] == '@' {
+			start--
+		}
+		if start == 0 || isAtFileBoundary(value[start-1]) {
+			at = start
 		}
 	}
-	return value[:start] + replacement
+	// Skill trigger: find the last ":<...>" at a word start.
+	colon := -1
+	if idx := strings.LastIndex(value, ":"); idx >= 0 {
+		if idx == 0 || isAtFileBoundary(value[idx-1]) {
+			colon = idx
+		}
+	}
+	switch {
+	case at < 0 && colon < 0:
+		return value
+	case colon > at:
+		return value[:colon] + replacement
+	default:
+		return value[:at] + replacement
+	}
 }
 
 // popOldestSteering returns and removes the oldest queued steering
@@ -5651,6 +5800,20 @@ func (m Model) handleAgentFinished(msg agentFinishedMsg) (Model, tea.Cmd) {
 	// suggestionCmd is the Phase 2 LLM fallback returned by computeSuggestion
 	// on the success path; nil otherwise.
 	var suggestionCmd tea.Cmd
+	// A prompt refused because a :<skill> token names no skill this session
+	// has is the user's draft, not a failed run: the composer gets the
+	// line back, tokens included, and the note carries the refusal's own
+	// message. Nothing is armed.
+	if acpclient.IsCode(msg.err, acpwire.CodeSkillUnavailable) {
+		m.busy = false
+		m.turnStartedAt = time.Time{}
+		m.agentCancel = nil
+		m.cancelling = false
+		m.restoreSkillDraft(msg.err)
+		m.updateViewportHeight()
+		m.refreshViewport()
+		return m.afterRun(msg.err, msg.followed, nil)
+	}
 	// A prompt refused because the route cannot see images is the user's draft,
 	// not a failed run: the composer gets its text and chips back and the
 	// notice names the cause and the fix. The active route arms send-anyway.
@@ -8050,6 +8213,86 @@ func statusBarStyle() lipgloss.Style {
 }
 func browserGlyphStyle() lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(theme.Current().AccentTertiary)
+}
+
+// askUsage enqueues an ask for the active provider's plan usage. A provider
+// change clears the reading the previous provider left and numbers the new
+// one, so an answer that arrives for the provider the session has left is
+// dropped. The queue is served by Update's epilogue, so a caller inside a
+// handler needs nothing back from here.
+func (m *Model) askUsage() tea.Cmd {
+	if !m.enqueueUsage() {
+		return nil
+	}
+	return m.serveCalls()
+}
+
+// enqueueUsage clears or numbers the provider and enqueues the ask for it,
+// returning whether an ask was queued. It does not serve the queue: a caller
+// inside a handler leaves that to Update's epilogue, so an ask queued there
+// is never started with its command dropped.
+func (m *Model) enqueueUsage() bool {
+	provider := m.sess.Status().ActiveRoute.Provider
+	if provider != m.usageProvider {
+		m.usageProvider = provider
+		m.usage = nil
+		m.usageGen++
+		// An open roster drew the old provider's windows: clear them now
+		// rather than on the answer that may never come.
+		m.syncRosterUsage()
+	}
+	if provider == "" {
+		return false
+	}
+	gen := m.usageGen
+	m.enqueueCall(func(mm *Model) callRun {
+		host := mm.host
+		return func(ctx context.Context) callOutcome {
+			res, err := host.ProviderUsage(ctx, provider)
+			return func(mm *Model) tea.Cmd {
+				return func() tea.Msg {
+					return usageMsg{gen: gen, reading: usageReadingOf(res, provider, err)}
+				}
+			}
+		}
+	})
+	return true
+}
+
+// usageReadingOf picks the asked provider's entry out of the answer. A failed
+// call answers nothing, and so does an answer with no entry for the
+// provider: the model keeps the reading it holds.
+func usageReadingOf(res acpwire.ProviderUsageResult, provider string, err error) *acpwire.ProviderUsage {
+	if err != nil {
+		return nil
+	}
+	for i := range res.Providers {
+		if res.Providers[i].Provider == provider {
+			return &res.Providers[i]
+		}
+	}
+	return nil
+}
+
+// handleUsage files one answer: an answer for a provider the session has
+// left (its generation superseded) is dropped, and so is an answer that
+// carried no reading, which leaves the last one in place.
+func (m *Model) handleUsage(gen uint64, reading *acpwire.ProviderUsage) tea.Cmd {
+	if gen != m.usageGen || reading == nil {
+		return nil
+	}
+	m.usage = reading
+	m.syncRosterUsage()
+	return nil
+}
+
+// syncRosterUsage pushes the model's reading into an open agents roster, the
+// way Update pushes SetSaveBlocked: the roster draws m.usage when it opens,
+// so a reading filed while it is open must reach it here.
+func (m *Model) syncRosterUsage() {
+	if roster, ok := m.dock.Panel().(*agents.Panel); ok {
+		roster.SetUsage(m.usage)
+	}
 }
 
 // flags packs boolean/len state into a single uint64 for the hash.

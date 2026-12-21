@@ -177,4 +177,53 @@ void main() {
     expect(wait.right, lessThanOrEqualTo(content.right - Sizes.border));
     expect(wait.left, greaterThanOrEqualTo(content.left + Sizes.border));
   });
+
+  testWidgets('detail placement has no border', (tester) async {
+    await pump(tester, ask(placement: AskPlacement.detail));
+    expect(find.byType(Box), findsNothing);
+    expect(
+      styleOf(tester, 'Should recovery survive a daemon restart?').fontSize,
+      e.title.fontSize,
+    );
+    expect(
+      styleOf(
+        tester,
+        'Persisting approvals widens the scope by one pull request.',
+      ).fontSize,
+      e.reading.fontSize,
+    );
+  });
+
+  testWidgets('deck stacks its actions full width', (tester) async {
+    await pump(
+      tester,
+      ask(
+        placement: AskPlacement.deck,
+        actions: [
+          AskAction('Approve once', primary: true, onTap: () {}),
+          AskAction('Deny', onTap: () {}),
+          AskAction('Answer in words', onTap: () {}),
+        ],
+      ),
+    );
+    final buttons = tester.widgetList<Btn>(find.byType(Btn)).toList();
+    expect(buttons.map((b) => b.expand), everyElement(isTrue));
+    expect(buttons.map((b) => b.primary), [true, false, false]);
+    final primary = tester.getRect(
+      find.ancestor(of: find.text('Approve once'), matching: find.byType(Btn)),
+    );
+    final deny = tester.getRect(
+      find.ancestor(of: find.text('Deny'), matching: find.byType(Btn)),
+    );
+    final words = tester.getRect(
+      find.ancestor(
+        of: find.text('Answer in words'),
+        matching: find.byType(Btn),
+      ),
+    );
+    expect(primary.height, greaterThanOrEqualTo(Sizes.touch));
+    expect(primary.bottom, lessThanOrEqualTo(deny.top));
+    expect(deny.top, moreOrLessEquals(words.top, epsilon: 0.5));
+    expect(primary.width, greaterThan(deny.width));
+  });
 }

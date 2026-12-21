@@ -136,7 +136,7 @@ func TestTheBrowserResultsRoundTrip(t *testing.T) {
 			name: "skills",
 			value: SkillsResult{Skills: []SkillEntry{
 				{Scope: "project", Source: "p.md", Name: "n"},
-				{Scope: "shared", Source: "n.md", Name: "n", Effective: true, Preferred: true},
+				{Scope: "shared", Source: "n.md", Name: "n", Effective: true, Preferred: true, Active: true},
 			}},
 			into: &SkillsResult{},
 		},
@@ -172,9 +172,9 @@ func TestTheBrowserResultsRoundTrip(t *testing.T) {
 	}
 }
 
-// TestSkillEntryCarriesTheWinnerAndThePreference pins the listing's two new
-// fields: the effective copy and the saved preference ride as explicit keys
-// when they are set, and a plain entry omits both.
+// TestSkillEntryCarriesTheWinnerAndThePreference pins the listing's three
+// new fields: the effective copy, the saved preference and the active mark
+// ride as explicit keys when they are set, and a plain entry omits all three.
 func TestSkillEntryCarriesTheWinnerAndThePreference(t *testing.T) {
 	winner := SkillEntry{
 		Scope:       "shared",
@@ -183,6 +183,7 @@ func TestSkillEntryCarriesTheWinnerAndThePreference(t *testing.T) {
 		Description: "a shared copy",
 		Effective:   true,
 		Preferred:   true,
+		Active:      true,
 	}
 	raw, err := json.Marshal(winner)
 	if err != nil {
@@ -197,7 +198,7 @@ func TestSkillEntryCarriesTheWinnerAndThePreference(t *testing.T) {
 		got = append(got, key)
 	}
 	sort.Strings(got)
-	want := []string{"description", "effective", "name", "preferred", "scope", "source"}
+	want := []string{"active", "description", "effective", "name", "preferred", "scope", "source"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the winning entry's keys:\n got: %v\nwant: %v\nJSON: %s", got, want, raw)
 	}

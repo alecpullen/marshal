@@ -161,10 +161,14 @@ void main() {
     expect(find.text('✓ +1 −1'), findsOneWidget);
 
     // Away to another tab and back: the mark is the model's, so it stays.
-    await tester.tap(find.text('Files'));
+    await tester.tap(
+      find.descendant(of: find.byType(Tabs), matching: find.text('Files')),
+    );
     await tester.pumpAndSettle();
     expect(find.text('body files'), findsOneWidget);
-    await tester.tap(find.text('Changes'));
+    await tester.tap(
+      find.descendant(of: find.byType(Tabs), matching: find.text('Changes')),
+    );
     await tester.pumpAndSettle();
     expect(find.text('✓ +1 −1'), findsOneWidget);
     expect(find.widgetWithText(Btn, 'Viewed'), findsOneWidget);

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"marshal/internal/acpclient/rpc"
 	"marshal/internal/acpwire"
 	"marshal/internal/app"
 	"marshal/internal/app/config"
@@ -80,6 +82,36 @@ func newOCRTestHarness(t *testing.T, cfg config.Config, project string, restrict
 	h.driver = handlersFor(t, host, false)
 	h.viewer = handlersFor(t, host, true)
 	return h
+}
+
+// startOCRServer serves the OCR host's handlers over a real rpc connection, so a
+// test can drive $/cancel_request through the server's dispatch path.
+func startOCRServer(t *testing.T, h *ocrTestHarness) *rpc.Conn {
+	t.Helper()
+	client, agent := rpc.Pipe()
+	srv := NewServer(agent, agent, WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	srv.MaxLineBytes = rpc.MaxFrameBytes
+	var alive atomic.Bool
+	alive.Store(true)
+	cleanup := h.host.registerHandlers(srv, &alive, h.host.sink.Notify, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		cleanup()
+		_ = agent.Close()
+		_ = client.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("the OCR server did not stop")
+		}
+	})
+	return rpc.NewConn(client, rpc.Handlers{})
 }
 
 func handlersFor(t *testing.T, h *agentHost, viewer bool) map[string]Handler {
@@ -600,6 +632,87 @@ func TestOCRLeaseHostCapacity(t *testing.T) {
 	}
 }
 
+// TestOCRCancelRequest proves $/cancel_request ends an in-flight OCR review:
+// the runner's context ends, the review returns, and the host lease is
+// released so the next item's review is not refused busy.
+func TestOCRCancelRequest(t *testing.T) {
+	f := newOCRFixture(t)
+	h := newOCRTestHarness(t, f.cfg, f.project, false)
+	f.addSession(t, h, f.sessionID, f.checkout, interaction.ModeAsk, true)
+
+	started := make(chan struct{})
+	ended := make(chan struct{})
+	var once sync.Once
+	h.host.ocr.run = func(ctx context.Context, req ocr.Request) (ocr.Result, error) {
+		h.runs.Add(1)
+		blocked := false
+		once.Do(func() {
+			blocked = true
+			close(started)
+		})
+		if !blocked {
+			return ocr.Result{State: ocr.StateComplete}, nil
+		}
+		<-ctx.Done()
+		close(ended)
+		return ocr.Result{State: ocr.StateUnavailable, ReasonCode: ocr.CodeCancelled}, context.Canceled
+	}
+	conn := startOCRServer(t, h)
+	defer conn.Close()
+
+	raw, err := json.Marshal(f.reviewParams(f.sessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	callDone := make(chan error, 1)
+	go func() {
+		callDone <- conn.Call(ctx, acpwire.MethodSessionOCRReview, json.RawMessage(raw), nil)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the review never reached the OCR runner")
+	}
+	cancel()
+	select {
+	case <-ended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("$/cancel_request did not cancel the in-flight OCR runner")
+	}
+	select {
+	case err := <-callDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Call = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the cancelled review call did not return")
+	}
+
+	// The cancelled review releases the host lease, so a fresh review is
+	// served rather than refused busy while the cancelled runner unwinds.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		out, err := h.driver[acpwire.MethodSessionOCRReview](context.Background(), ocrReviewParamsJSON(t, f.reviewParams(f.sessionID)))
+		if err == nil {
+			res, ok := out.(acpwire.OCRReviewResult)
+			if !ok {
+				t.Fatalf("result = %T, want acpwire.OCRReviewResult", out)
+			}
+			if res.State == string(ocr.StateComplete) {
+				break
+			}
+			if res.State != string(ocr.StateUnavailable) || res.ReasonCode != string(ocr.CodeBusy) {
+				t.Fatalf("fresh review result = %+v", res)
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fresh review after cancellation: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // TestOCRHistory covers the agent side of the private session history (factory
 // OCR D6): the review request carries the trusted scope and private history,
 // the bounded comparison is mirrored to the bridge with both run identities, and
@@ -647,9 +760,10 @@ func TestOCRHistory(t *testing.T) {
 		if req.History == nil {
 			t.Fatal("the runner received no private history")
 		}
-		if req.Scope.Project != f.project || req.Scope.Item != "item-1" ||
+		if req.Scope.Project != f.checkout || req.Scope.Project == f.project ||
+			req.Scope.Item != "item-1" ||
 			req.Scope.Approval != 1 || req.Scope.Digest != f.digest {
-			t.Fatalf("history scope = %+v, want the trusted project, item, approval and digest", req.Scope)
+			t.Fatalf("history scope = %+v, want the reviewer's worktree checkout %q, item, approval and digest", req.Scope, f.checkout)
 		}
 		if req.MergeBase != f.base {
 			t.Fatalf("runner merge base = %q, want the requested base %q", req.MergeBase, f.base)

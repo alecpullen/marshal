@@ -319,7 +319,7 @@ void main() {
     // draft can name, each with its owning host.
     await tester.tap(find.text('Scope'));
     await tester.pump();
-    expect(find.text('PROJECTS IN THIS TASK'), findsOneWidget);
+    expect(find.text('Projects in this task'), findsOneWidget);
     expect(find.text('alpha'), findsOneWidget);
     expect(find.text('beta'), findsOneWidget);
     expect(find.text('on box-1'), findsOneWidget);

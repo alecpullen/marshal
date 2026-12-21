@@ -341,6 +341,13 @@ type FactoryConfig struct {
 	// the item out. It is omitted when nil, so a configuration written
 	// before early start existed keeps its bytes.
 	EarlyStart *bool `json:"earlyStart,omitempty"`
+	// Touches are the repository-relative paths and globs the item declares it
+	// edits: exact paths, a directory prefix ("dir/**"), and path.Match
+	// segments. Two not-alongside items with non-empty path sets run
+	// concurrently unless their sets overlap (path-scoped conflict leases D1).
+	// It is normalized where a draft is made and omitted when empty, so a
+	// configuration written before touches existed keeps its bytes.
+	Touches []string `json:"touches,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -1718,6 +1725,13 @@ type FactoryItemSummary struct {
 	// summary leaves out. It is omitted when the item's rounds record no
 	// causes, so a summary the Studio reads as an older bridge's is unchanged.
 	RoundCauses *FactoryRoundCauseCounts `json:"roundCauses,omitempty"`
+	// BlockedQueuedCount is how many distinct queued items transitively need
+	// this item (blast radius design D1). Closed and stopped items are never
+	// counted.
+	BlockedQueuedCount int `json:"blockedQueuedCount,omitempty"`
+	// BlockedQueuedIDs names the queued items BlockedQueuedCount counts,
+	// sorted and bounded.
+	BlockedQueuedIDs []string `json:"blockedQueuedIds,omitempty"`
 }
 
 // FactoryItemPage is the paged answer for `GET /api/factory/items?view=summary
@@ -2261,6 +2275,14 @@ type FactoryHostSettings struct {
 	// when absent, so a host settings file written before the field keeps its
 	// bytes.
 	StackedEarlyStart *bool `json:"stackedEarlyStart,omitempty"`
+
+	// Paused is a person's halt of the host's factory: no new step is prepared
+	// into dispatch while it is set, and work already in flight settles
+	// normally. PausedAt, PausedBy and PausedReason record the decision.
+	Paused       bool   `json:"paused,omitempty"`
+	PausedAt     string `json:"pausedAt,omitempty"`
+	PausedBy     string `json:"pausedBy,omitempty"`
+	PausedReason string `json:"pausedReason,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical
@@ -2341,6 +2363,10 @@ type FactoryQueueStatus struct {
 	Free  int                 `json:"free"`
 	Next  []FactoryQueueNext  `json:"next"`
 	Items []FactoryQueueEntry `json:"items"`
+	// Paused is true while a person has halted the host's factory. Lanes is
+	// deliberately unchanged: pausing does not pretend the host has fewer
+	// lanes, it just admits no new step.
+	Paused bool `json:"paused"`
 }
 
 // FactoryQueueNext is one item in the queue's claim order: the item that would
@@ -2393,6 +2419,12 @@ type FactoryQueueEntry struct {
 	Lane    bool     `json:"lane"`
 	Waiting string   `json:"waiting,omitempty"` // lane | disk | need | not_alongside | target | provider | slot | host | ci | person
 	On      []string `json:"on,omitempty"`      // the items a need or not_alongside wait names
+	// OnPaths are the path patterns a not_alongside wait's leases conflict
+	// on (path-scoped conflict leases D1): the patterns from either item
+	// that overlap, sorted. It is omitted for every other wait, for a
+	// not-alongside wait that falls back to item-level serialization, and
+	// when the pair shares no path pattern.
+	OnPaths []string `json:"onPaths,omitempty"`
 	// Lacks names what each host lacks when the item is placed on no host: a
 	// host wait names every eligible candidate host and what it lacks
 	// (multi-host factory design H5, decision 3). It is omitted for every

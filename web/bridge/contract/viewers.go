@@ -79,6 +79,7 @@ var ContainerViewerMethods = []string{
 	"session/prompt",
 	"session/prompt_history",
 	"session/prompt_history_save",
+	"session/reflect",
 	"session/review",
 	"session/rollback",
 	"session/sdd_answer",

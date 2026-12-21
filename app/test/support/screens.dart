@@ -3094,6 +3094,17 @@ final screens = <ScreenCase>[
         kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
     },
   ),
+  // The plan-usage popover the indicator opens (usage UI design §2.6, §3.5),
+  // drawn open on its own: no other case shows it, so a broken popover passed
+  // every state gauntlet while the indicator beside it looked fine.
+  ScreenCase(
+    name: 'factory floor · plan usage popover',
+    ready: () => _usageMenuScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _usageMenuScreen(state: kind),
+    },
+  ),
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
   // hours on one axis, grouped by programme, at a desk and at 390.
   ScreenCase(
@@ -11492,3 +11503,58 @@ RouteChangeReport _routeChangeReport() => const RouteChangeReport(
     ),
   ],
 );
+
+/// The usage popover as the Floor draws it, open under the top bar's right
+/// edge, with rows shaped like the readings [_planHosts] reports.
+Widget _usageMenuScreen({StateKind? state}) {
+  const rows = [
+    UsageMenuRow(
+      provider: 'ollama-cloud',
+      age: '4m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .72, resetAt: '14:00'),
+        UsageMenuWindow(label: 'week', fraction: .31, resetAt: 'Fri'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'ollama-cloud-pro',
+      plan: 'pro',
+      age: '4m',
+      windows: [
+        UsageMenuWindow(label: 'month', fraction: .275, resetAt: 'Jan 10'),
+      ],
+      balances: [
+        UsageMenuBalance(label: 'included', remaining: 72.5, currency: 'USD'),
+        UsageMenuBalance(label: 'purchased', remaining: 25, currency: 'USD'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'chatgpt',
+      plan: 'plus',
+      age: '2m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .94, resetAt: '12:41'),
+        UsageMenuWindow(label: 'week', fraction: .5, resetAt: 'Wed'),
+      ],
+    ),
+  ];
+  final menu = switch (state) {
+    StateKind.loading => const UsageMenu(rows: [], loading: true),
+    StateKind.empty => const UsageMenu(rows: []),
+    StateKind.stale => const UsageMenu(rows: rows, stale: true, staleAge: '12m'),
+    StateKind.error => UsageMenu(
+      rows: const [],
+      error: 'the host did not answer',
+      onRetry: () {},
+    ),
+    StateKind.unavailable => const UsageMenu(
+      rows: [],
+      error: 'plan usage is not available on this host',
+    ),
+    _ => const UsageMenu(rows: rows),
+  };
+  return Align(
+    alignment: Alignment.topRight,
+    child: Padding(padding: const EdgeInsets.all(Space.s16), child: menu),
+  );
+}

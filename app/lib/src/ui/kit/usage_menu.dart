@@ -137,7 +137,17 @@ class UsageMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       width: Layout.sidebar,
-      child: Box(child: _body(context)),
+      // The popover is as tall as its rows. A message's own column and the
+      // rows' column both fill the height they are given, and an overlay gives
+      // a popover the whole screen's, so the body sits in a column that
+      // shrinks to it (usage UI design §2.6).
+      child: Box(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [_body(context)],
+        ),
+      ),
     );
   }
 

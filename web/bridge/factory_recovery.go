@@ -1122,6 +1122,19 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 	// or — when the collection put it back in flight — the step the journal
 	// says is being collected.
 	uncertain := last.Status == "uncertain" || factoryCollectingTurn(latest) != ""
+	if errors.Is(err, ErrFactoryTurnEndedNoReport) {
+		// The turn the journal names has ended and reported nothing new: the
+		// collection proved the turn ended without a report, so the step is
+		// re-dispatched within the same bounded, journalled stall budget a
+		// stalled stream uses, rather than left dispatched forever.
+		c.mu.Lock()
+		serr := c.settleStreamStalled(latest, e, "the turn ended without a report", "")
+		c.mu.Unlock()
+		if serr == nil {
+			c.Wake()
+		}
+		return
+	}
 	if err != nil && factoryNoNewReport(err) {
 		// The collection proved nothing: the turn has not reported anything
 		// new yet, so the effect stays dispatched exactly as the collection

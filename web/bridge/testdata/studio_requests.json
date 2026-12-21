@@ -86,6 +86,17 @@
     ]
   },
   {
+    "method": "applySkillDraft",
+    "http": "POST",
+    "path": "/api/library/skills/drafts/apply",
+    "query": [],
+    "body": [
+      "content",
+      "id",
+      "revision"
+    ]
+  },
+  {
     "method": "approveIntake",
     "http": "POST",
     "path": "/api/pending/id-1/approve",
@@ -575,6 +586,15 @@
     ]
   },
   {
+    "method": "dismissSkillDraft",
+    "http": "POST",
+    "path": "/api/library/skills/drafts/dismiss",
+    "query": [],
+    "body": [
+      "id"
+    ]
+  },
+  {
     "method": "editReviewDraft",
     "http": "PUT",
     "path": "/api/automations/review/drafts/draft-1",
@@ -582,6 +602,17 @@
     "body": [
       "findings",
       "summary"
+    ]
+  },
+  {
+    "method": "editSkillDraft",
+    "http": "POST",
+    "path": "/api/library/skills/drafts/edit",
+    "query": [],
+    "body": [
+      "content",
+      "id",
+      "revision"
     ]
   },
   {
@@ -973,6 +1004,16 @@
     "path": "/api/sessions/session-1/last-request",
     "query": [],
     "body": []
+  },
+  {
+    "method": "manualSkillDraft",
+    "http": "POST",
+    "path": "/api/library/skills/drafts/manual",
+    "query": [],
+    "body": [
+      "scope",
+      "template"
+    ]
   },
   {
     "method": "marshalAccess",
@@ -1552,6 +1593,15 @@
     "body": []
   },
   {
+    "method": "revertSkillDraft",
+    "http": "POST",
+    "path": "/api/library/skills/drafts/revert",
+    "query": [],
+    "body": [
+      "id"
+    ]
+  },
+  {
     "method": "reviewComments",
     "http": "GET",
     "path": "/api/agents/agent-1/review/comments",
@@ -1904,6 +1954,26 @@
     "body": []
   },
   {
+    "method": "setSkillType",
+    "http": "POST",
+    "path": "/api/library/skills/type",
+    "query": [],
+    "body": [
+      "scope",
+      "source",
+      "type"
+    ]
+  },
+  {
+    "method": "skillDrafts",
+    "http": "GET",
+    "path": "/api/library/skills/drafts",
+    "query": [
+      "scope"
+    ],
+    "body": []
+  },
+  {
     "method": "skills",
     "http": "GET",
     "path": "/api/library/skills",
@@ -2082,6 +2152,17 @@
     "path": "/api/reroutes/reroute-1/undo",
     "query": [],
     "body": []
+  },
+  {
+    "method": "undoSkillType",
+    "http": "POST",
+    "path": "/api/library/skills/type/undo",
+    "query": [],
+    "body": [
+      "scope",
+      "source",
+      "type"
+    ]
   },
   {
     "method": "updateBacklogEntry",

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -65,5 +66,26 @@ func TestChatOnceFailsOnStreamError(t *testing.T) {
 	}
 	if resp.Content != "" {
 		t.Fatalf("content = %q, want empty on failure", resp.Content)
+	}
+}
+
+// TestChatOnceSurfacesToolCalls pins that ChatOnce keeps the provider's
+// complete native tool calls so a caller can reject a tool-call reply as a
+// whole instead of reading it as an empty answer.
+func TestChatOnceSurfacesToolCalls(t *testing.T) {
+	p := &synthProvider{steps: []synthStep{{
+		text:     "calling a tool",
+		toolName: "file.read",
+		toolArgs: json.RawMessage(`{"path":"README.md"}`),
+	}}}
+	r := &Runner{Provider: p, Model: "configured-model"}
+	resp, err := r.ChatOnce(context.Background(), schema.ChatRequest{
+		Messages: []schema.ChatMessage{{Role: schema.RoleUser, Content: "evidence"}},
+	})
+	if err != nil {
+		t.Fatalf("ChatOnce: %v", err)
+	}
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "file.read" {
+		t.Fatalf("ToolCalls = %+v, want the provider's tool call surfaced", resp.ToolCalls)
 	}
 }

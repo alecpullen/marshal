@@ -3160,6 +3160,10 @@ func (r *Runner) ChatOnce(ctx context.Context, req schema.ChatRequest) (schema.C
 			return schema.ChatMessage{}, errStreamInterrupted
 		case schema.ChatEventDone:
 			resp.Content += event.Delta
+			// Surface complete native tool calls so the caller can reject a
+			// tool-call reply as a whole (Reflect does): dropping them
+			// would make a tool call look like an empty answer.
+			resp.ToolCalls = append(resp.ToolCalls, event.ToolCalls...)
 		}
 	}
 	return resp, nil

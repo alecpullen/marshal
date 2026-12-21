@@ -71,15 +71,17 @@ func citedReply(t *testing.T, ref, lesson, rationale string) string {
 }
 
 type reflectStub struct {
-	mu      sync.Mutex
-	reqs    []schema.ChatRequest
-	reply   string
-	err     error
-	block   bool
-	timeout bool
-	onCall  func()
-	started chan struct{}
-	once    sync.Once
+	mu           sync.Mutex
+	reqs         []schema.ChatRequest
+	reply        string
+	err          error
+	toolCalls    []schema.ToolCall
+	block        bool
+	ignoreCancel bool
+	timeout      bool
+	onCall       func()
+	started      chan struct{}
+	once         sync.Once
 }
 
 func newReflectStub(reply string) *reflectStub {
@@ -89,13 +91,18 @@ func newReflectStub(reply string) *reflectStub {
 func (p *reflectStub) Call(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error) {
 	p.mu.Lock()
 	p.reqs = append(p.reqs, req)
-	reply, err, block, timeout, onCall := p.reply, p.err, p.block, p.timeout, p.onCall
+	reply, err, toolCalls, block, ignoreCancel, timeout, onCall := p.reply, p.err, p.toolCalls, p.block, p.ignoreCancel, p.timeout, p.onCall
 	p.mu.Unlock()
 	if p.started != nil {
 		p.once.Do(func() { close(p.started) })
 	}
 	if block {
 		<-ctx.Done()
+		if ignoreCancel {
+			// A provider that ignores its context: it returns a valid reply
+			// after a Stop or the inference deadline.
+			return schema.ChatMessage{Role: schema.RoleAssistant, Content: reply, ToolCalls: toolCalls}, nil
+		}
 		return schema.ChatMessage{}, ctx.Err()
 	}
 	if timeout {
@@ -107,7 +114,7 @@ func (p *reflectStub) Call(ctx context.Context, req schema.ChatRequest) (schema.
 	if err != nil {
 		return schema.ChatMessage{}, err
 	}
-	return schema.ChatMessage{Role: schema.RoleAssistant, Content: reply}, nil
+	return schema.ChatMessage{Role: schema.RoleAssistant, Content: reply, ToolCalls: toolCalls}, nil
 }
 
 func (p *reflectStub) setReply(reply string) {
@@ -431,5 +438,73 @@ func TestStopCancelsReflection(t *testing.T) {
 	}
 	if got := len(reflectionMessages(state)); got != 1 {
 		t.Fatalf("reflection entries = %d, want 1", got)
+	}
+}
+
+// TestStopWinsOverLateProviderSuccess pins that a provider ignoring its
+// context cannot commit a reflection after Stop: the late success is discarded
+// and the slot is released for a later run.
+func TestStopWinsOverLateProviderSuccess(t *testing.T) {
+	state, _ := newReflectState(t, "s1")
+	ref := strconv.FormatInt(addReflectTurn(t, state, "q", "a"), 10)
+	stub := newReflectStub(citedReply(t, ref, "lesson", "why"))
+	stub.block = true
+	stub.ignoreCancel = true
+	_, sess := New(Deps{State: state, Reflect: stub.Call})
+
+	type outcome struct {
+		res acpwire.ReflectResult
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := sess.Reflect(context.Background())
+		done <- outcome{res: res, err: err}
+	}()
+	stub.waitStarted(t)
+	if err := sess.Stop(context.Background(), "the user stopped it"); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	select {
+	case out := <-done:
+		if out.err == nil {
+			t.Fatal("Reflect after Stop = nil error, want cancelled")
+		}
+		if out.res.Text != "" {
+			t.Fatalf("Reflect after Stop returned text %q, want none", out.res.Text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Reflect did not return after Stop")
+	}
+	if got := len(reflectionMessages(state)); got != 0 {
+		t.Fatalf("reflection entries = %d, want none after stop", got)
+	}
+
+	stub.setBlock(false)
+	if _, err := sess.Reflect(context.Background()); err != nil {
+		t.Fatalf("a later reflection failed: %v", err)
+	}
+	if got := len(reflectionMessages(state)); got != 1 {
+		t.Fatalf("reflection entries = %d, want 1", got)
+	}
+}
+
+// TestReflectSavesNothingOnToolCallReply pins that a provider tool call is
+// rejected as a whole rather than read as an empty (no-candidate) answer.
+func TestReflectSavesNothingOnToolCallReply(t *testing.T) {
+	state, _ := newReflectState(t, "s1")
+	addReflectTurn(t, state, "q", "a")
+	stub := newReflectStub(`{"lessons":[]}`)
+	stub.toolCalls = []schema.ToolCall{{ID: "call_1", Name: "file.read", Args: []byte(`{"path":"README.md"}`)}}
+	_, sess := New(Deps{State: state, Reflect: stub.Call})
+	before := len(state.Messages())
+	if _, err := sess.Reflect(context.Background()); err == nil {
+		t.Fatal("Reflect accepted a tool-call reply, want error")
+	}
+	if got := len(state.Messages()); got != before {
+		t.Fatalf("messages = %d, want unchanged %d", got, before)
+	}
+	if got := len(reflectionMessages(state)); got != 0 {
+		t.Fatalf("reflection entries = %d, want none for a tool-call reply", got)
 	}
 }

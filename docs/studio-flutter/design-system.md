@@ -920,7 +920,11 @@ pages through `TopBarScope` (`Layout.narrow`'s value, read with
 `TopBarScope.maybeOf`), so `PageBody`, `FloorScreen` and `ThreadHeader`
 take the bar from the scope instead of drawing a heading of their own; with no
 scope above them — the gallery, the kit's own tests — they draw exactly what
-they drew before. The sidebar's search field left the sidebar: the shell owns
+they drew before. At enlarged text the bar gives way rather than growing on
+itself: measured in the text's own units, a bar too narrow for its full row
+drops its usage meter, and a compact bar too narrow in text units keeps only
+its actions in the second row, so the screen's content keeps its room (§4,
+§11). The sidebar's search field left the sidebar: the shell owns
 the one `Field.search` once, and `⌘K` focuses it on every place, Settings
 included.
 

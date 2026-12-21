@@ -4,17 +4,19 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import '../support/kit.dart';
 
 void main() {
-  void _noop() {}
+  void noop() {}
 
   Widget buildBar({
     VoidCallback? onHostTap,
     VoidCallback? onAction,
     int runningCount = 0,
     bool compact = false,
+    TelemetryUsage? usage,
   }) => TopBar(
     title: 'Factory floor',
     subtitle: '3 active',
     compact: compact,
+    usage: usage,
     extras: [
       if (runningCount > 0) RunningPill(count: runningCount),
       HostChip(
@@ -37,7 +39,7 @@ void main() {
       ),
       Pill('All projects'),
     ],
-    actions: [Btn.primary('New work item', onTap: onAction ?? _noop)],
+    actions: [Btn.primary('New work item', onTap: onAction ?? noop)],
   );
 
   for (final width in [390.0, 800.0, 1440.0]) {
@@ -135,7 +137,7 @@ void main() {
             width: 60,
             height: 28,
           ),
-          actions: [Btn.primary('New', onTap: _noop)],
+          actions: [Btn.primary('New', onTap: noop)],
         ),
       ),
       width: 964,
@@ -159,8 +161,8 @@ void main() {
         child: TopBar(
           title: 'Floor',
           actions: [
-            Btn.primary('One', onTap: _noop),
-            Btn.primary('Two', onTap: _noop),
+            Btn.primary('One', onTap: noop),
+            Btn.primary('Two', onTap: noop),
           ],
         ),
       ),
@@ -177,8 +179,8 @@ void main() {
         child: TopBar(
           title: 'Floor',
           actions: [
-            Btn('Plain', onTap: _noop),
-            Btn.primary('Primary', onTap: _noop),
+            Btn('Plain', onTap: noop),
+            Btn.primary('Primary', onTap: noop),
           ],
         ),
       ),
@@ -248,6 +250,51 @@ void main() {
     expect(subtitle.dy, greaterThan(status.dy));
   });
 
+  testWidgets('with a usage value the indicator draws the percentage', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1000,
+        child: buildBar(usage: TelemetryUsage(fraction: 0.61, onTap: () {})),
+      ),
+      width: 1100,
+    );
+
+    expect(find.text('⚡'), findsOneWidget);
+    expect(find.text('61%'), findsOneWidget);
+    expect(styleOf(tester, '61%').color, tokens().muted);
+  });
+
+  testWidgets('a fault usage draws the percentage in the fault colour', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1000,
+        child: buildBar(
+          usage: TelemetryUsage(fraction: 0.94, fault: true, onTap: () {}),
+        ),
+      ),
+      width: 1100,
+    );
+
+    expect(find.text('94%'), findsOneWidget);
+    expect(styleOf(tester, '94%').color, tokens().err);
+  });
+
+  testWidgets('with no usage value no indicator appears', (tester) async {
+    await pumpKit(
+      tester,
+      SizedBox(width: 1000, child: buildBar()),
+      width: 1100,
+    );
+
+    expect(find.text('⚡'), findsNothing);
+  });
+
   testWidgets('tapping host chip and primary action fires callbacks', (
     tester,
   ) async {
@@ -306,7 +353,7 @@ void main() {
                 subtitle: '3 active',
                 extras: const [RunningPill(count: 2)],
                 facts: const [Pill('All')],
-                actions: [Btn.primary('New item', onTap: _noop)],
+                actions: [Btn.primary('New item', onTap: noop)],
               ),
             ),
           ),

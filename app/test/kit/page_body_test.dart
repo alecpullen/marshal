@@ -102,6 +102,7 @@ void main() {
                 extras = const [],
                 facts = const [],
                 actions = const [],
+                usage,
               }) {
                 gotTitle = title;
                 gotSubtitle = subtitle;

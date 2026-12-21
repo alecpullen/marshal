@@ -267,12 +267,17 @@ func (c *FactoryController) factoryPlacedHostLacks(i FactoryItem) []string {
 
 // factoryPlaceBefore reports whether a is chosen ahead of b among eligible
 // hosts, in the design's order (design H5): a host already holding the item's
-// or a need's checkout, then the most free lanes, then the host the operator
-// listed first.
-func (c *FactoryController) factoryPlaceBefore(i FactoryItem, a, b string) bool {
+// or a need's checkout, then a host where the item can take a lane now (free
+// lanes no higher-priority waiter claims), then the most free lanes, then the
+// host the operator listed first.
+func (c *FactoryController) factoryPlaceBefore(q *factoryQueueContext, i FactoryItem, a, b string) bool {
 	ca, cb := c.factoryHostHoldsCheckout(i, a), c.factoryHostHoldsCheckout(i, b)
 	if ca != cb {
 		return ca
+	}
+	la, lb := q.hostLaneFree(i.ID, a), q.hostLaneFree(i.ID, b)
+	if la != lb {
+		return la
 	}
 	fa, fb := c.factoryHostFreeLanes(a, i.ID), c.factoryHostFreeLanes(b, i.ID)
 	if fa != fb {
@@ -315,8 +320,9 @@ func (c *FactoryController) factoryPlaceHost(i FactoryItem) (string, string, map
 		return "", "", lacks, false
 	}
 	best := eligible[0]
+	q := c.newQueueContext()
 	for _, host := range eligible[1:] {
-		if c.factoryPlaceBefore(i, host, best) {
+		if c.factoryPlaceBefore(q, i, host, best) {
 			best = host
 		}
 	}

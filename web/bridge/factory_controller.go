@@ -7147,20 +7147,22 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			return nil
 		}
 		if placeHost != "" {
-			// A placement was chosen but the step stayed prepared for a lane
-			// (a higher-priority waiter or a partner): the placement is
-			// journalled now, and the item waits on its placed host's lane.
-			placed, err := c.placeItem(i, placeHost, placeInstance, c.now())
-			if err != nil {
-				return err
-			}
+			// A host was chosen for the first spawn, but the step stayed
+			// prepared for a lane (a higher-priority waiter or a partner):
+			// journalling the placement now would trap an item that has not
+			// started on a host another eligible host could open first. The
+			// placement is recorded with the prepared spawn effect once the
+			// gate admits it (design H5, decision 3).
 			c.clearHostWait(i.ID)
-			c.clearLaneWant(i.ID)
-			c.clearPartnerWait(i.ID)
-			if partnerBlocked {
-				c.notePartnerWait(placed, next)
+			if countBlocked {
+				c.noteLaneWant(i, next, gatedKind, gatedRole)
 			} else {
-				c.noteLaneWant(placed, next, gatedKind, gatedRole)
+				c.clearLaneWant(i.ID)
+			}
+			if partnerBlocked {
+				c.notePartnerWait(i, next)
+			} else {
+				c.clearPartnerWait(i.ID)
 			}
 			return nil
 		}

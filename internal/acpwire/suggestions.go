@@ -1,7 +1,5 @@
 package acpwire
 
-import "time"
-
 // Suggestion methods (ML-02). A new-only method group: no older peer serves
 // them, so they have no marshalOr branch.
 const (
@@ -43,9 +41,9 @@ type SuggestionEntry struct {
 	Sources         []SuggestionSource `json:"sources,omitempty"`
 	MemoryID        int64              `json:"memoryId,omitempty"`
 	SourceAvailable bool               `json:"sourceAvailable"`
-	CreatedAt       time.Time          `json:"createdAt"`
-	UpdatedAt       time.Time          `json:"updatedAt"`
-	ResolvedAt      *time.Time         `json:"resolvedAt,omitempty"`
+	CreatedAt       int64              `json:"createdAt,omitempty"`
+	UpdatedAt       int64              `json:"updatedAt,omitempty"`
+	ResolvedAt      int64              `json:"resolvedAt,omitempty"`
 }
 
 // SuggestionsResult is session/suggestion_list's result: pending suggestions

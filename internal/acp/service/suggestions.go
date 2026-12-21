@@ -112,9 +112,11 @@ func (s *Session) entryOf(store SuggestionStore, row db.Suggestion) acpwire.Sugg
 		Lesson:         row.Lesson,
 		Revision:       row.Revision,
 		MemoryID:       row.MemoryID,
-		CreatedAt:      row.CreatedAt,
-		UpdatedAt:      row.UpdatedAt,
-		ResolvedAt:     row.ResolvedAt,
+		CreatedAt:      acpwire.Millis(row.CreatedAt),
+		UpdatedAt:      acpwire.Millis(row.UpdatedAt),
+	}
+	if row.ResolvedAt != nil {
+		entry.ResolvedAt = acpwire.Millis(*row.ResolvedAt)
 	}
 	available := false
 	for _, src := range row.Sources {

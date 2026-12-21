@@ -396,7 +396,12 @@ retry's reason and rounds rules are D23's:
   ("Failing repeatedly") with that reason as the body.
 
 No other command changes. A path whose failure already raises its own decision
-never reaches three in a row, which is why this rule leaves it alone.
+never reaches three in a row, which is why this rule leaves it alone. A worker
+turn the agent's request ceiling cut off is likewise a transport stall, not a
+failed step: it is re-dispatched within the existing bounded stall retry
+budget and resumed from its checkpoint, and past that budget it becomes a
+definite `worker_failed` naming the ceiling and
+`agent.request_ceiling_seconds`, never an uncertain `recovery`.
 
 ### 4.8 What this does not change
 

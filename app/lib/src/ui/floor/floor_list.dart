@@ -381,7 +381,11 @@ class FloorList extends StatelessWidget {
                       const SizedBox(height: Space.s6),
                       Align(
                         alignment: Alignment.centerLeft,
-                        child: Pill(mark.label, mono: true, tooltip: mark.tooltip),
+                        child: Pill(
+                          mark.label,
+                          mono: true,
+                          tooltip: mark.tooltip,
+                        ),
                       ),
                     ],
                     if (secondary.isNotEmpty)

@@ -92,6 +92,7 @@ class FloorScreen extends StatefulWidget {
 
   final FloorModel model;
   final DateTime now;
+
   /// What the person last saw of each item (spec B.2). Null draws no marks.
   final FloorSeenModel? seen;
   final StateKind? state;

@@ -114,9 +114,7 @@ List<String> describeMoved(String before, String after) {
   final stageA = a['stage'] as String?;
   final stageB = b['stage'] as String?;
   if (stageA != stageB) {
-    sentences.add(
-      'Stage: ${_stageLabel(stageA)} → ${_stageLabel(stageB)}',
-    );
+    sentences.add('Stage: ${_stageLabel(stageA)} → ${_stageLabel(stageB)}');
   }
   if (jsonEncode(a['decision']) != jsonEncode(b['decision'])) {
     sentences.add('Needs you: decision');
@@ -163,7 +161,9 @@ List<String> describeMoved(String before, String after) {
   final placedA = a['placedHost'] as String? ?? '';
   final placedB = b['placedHost'] as String? ?? '';
   if (placedA != placedB) {
-    sentences.add('Host: ${placedA.isEmpty ? 'none' : placedA} → ${placedB.isEmpty ? 'none' : placedB}');
+    sentences.add(
+      'Host: ${placedA.isEmpty ? 'none' : placedA} → ${placedB.isEmpty ? 'none' : placedB}',
+    );
   }
   final unreachableA = a['unreachableSince'] as String?;
   final unreachableB = b['unreachableSince'] as String?;
@@ -176,7 +176,8 @@ List<String> describeMoved(String before, String after) {
       b['hostLoss'] != null) {
     sentences.add('Host lost');
   }
-  if (a['summary'] != b['summary'] && (b['summary'] as String? ?? '').isNotEmpty) {
+  if (a['summary'] != b['summary'] &&
+      (b['summary'] as String? ?? '').isNotEmpty) {
     sentences.add(b['summary'] as String);
   }
   return sentences;
@@ -280,8 +281,7 @@ class FloorSeenModel extends ChangeNotifier {
   }
 
   /// The pill for the item, when a change latched one and it is still shown.
-  MovedMark? movedFor(String host, String itemId) =>
-      _marks[_key(host, itemId)];
+  MovedMark? movedFor(String host, String itemId) => _marks[_key(host, itemId)];
 
   /// Starts a look: the stored stamp of each item is compared with its
   /// current snapshot, a difference latches `Moved`, then every item is
@@ -359,10 +359,7 @@ class FloorSeenModel extends ChangeNotifier {
   void _stamp(String key, String snapshot, String at) {
     final parsed = DateTime.tryParse(at) ?? _now();
     _stamps[key] = _Stamp(snapshot, parsed);
-    _pending[key] = jsonEncode({
-      's': snapshot,
-      'at': at,
-    });
+    _pending[key] = jsonEncode({'s': snapshot, 'at': at});
   }
 
   /// Reads the stored map and overlays this model's changed entries, then

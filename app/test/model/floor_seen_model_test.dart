@@ -7,8 +7,7 @@ import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
-import 'package:marshal_app/src/model/work_item_model.dart'
-    show Stage;
+import 'package:marshal_app/src/model/work_item_model.dart' show Stage;
 
 import '../support/seen.dart';
 import 'support.dart';
@@ -108,37 +107,31 @@ void main() {
 
     test('PR headSHA', () {
       differs(
-        _summary(item: factoryItem(prs: [factoryPR(headSHA: 'head-9')])),
+        _summary(
+          item: factoryItem(prs: [factoryPR(headSHA: 'head-9')]),
+        ),
       );
     });
 
     test('PR state', () {
       differs(
-        _summary(item: factoryItem(prs: [factoryPR(state: 'merged')])),
+        _summary(
+          item: factoryItem(prs: [factoryPR(state: 'merged')]),
+        ),
       );
     });
 
     test('PR draft', () {
-      differs(
-        _summary(item: factoryItem(prs: [factoryPR(draft: true)])),
-      );
+      differs(_summary(item: factoryItem(prs: [factoryPR(draft: true)])));
     });
 
     test('PR mergeable', () {
       final json = factoryPR().toJson()..['mergeable'] = 'conflicting';
-      differs(
-        _summary(
-          item: factoryItem(prs: [FactoryPR.fromJson(json)]),
-        ),
-      );
+      differs(_summary(item: factoryItem(prs: [FactoryPR.fromJson(json)])));
     });
 
     test('round count', () {
-      differs(
-        _summary(
-          item: factoryItem(rounds: [factoryRound(number: 1)]),
-        ),
-      );
+      differs(_summary(item: factoryItem(rounds: [factoryRound(number: 1)])));
     });
 
     test('last round CI head', () {
@@ -161,9 +154,7 @@ void main() {
           item: factoryItem(
             rounds: [
               factoryRound(
-                ci: factoryCI(
-                  checks: [factoryCheck(status: 'in_progress')],
-                ),
+                ci: factoryCI(checks: [factoryCheck(status: 'in_progress')]),
               ),
             ],
           ),
@@ -177,9 +168,7 @@ void main() {
           item: factoryItem(
             rounds: [
               factoryRound(
-                ci: factoryCI(
-                  checks: [factoryCheck(conclusion: 'failure')],
-                ),
+                ci: factoryCI(checks: [factoryCheck(conclusion: 'failure')]),
               ),
             ],
           ),
@@ -229,10 +218,7 @@ void main() {
     test('hostLoss', () {
       differs(
         _summary(
-          hostLoss: FactoryHostLoss.fromJson({
-            'host': 'box',
-            'key': 'k-1',
-          }),
+          hostLoss: FactoryHostLoss.fromJson({'host': 'box', 'key': 'k-1'}),
         ),
       );
     });
@@ -283,10 +269,14 @@ void main() {
 
     test('PR new commit', () {
       final before = snapshotOf(
-        _summary(item: factoryItem(prs: [factoryPR(headSHA: 'head-1')])),
+        _summary(
+          item: factoryItem(prs: [factoryPR(headSHA: 'head-1')]),
+        ),
       );
       final after = snapshotOf(
-        _summary(item: factoryItem(prs: [factoryPR(headSHA: 'head-2')])),
+        _summary(
+          item: factoryItem(prs: [factoryPR(headSHA: 'head-2')]),
+        ),
       );
       expect(describeMoved(before, after), ['PR: new commit']);
     });
@@ -295,7 +285,9 @@ void main() {
       final before = snapshotOf(
         _summary(
           item: factoryItem(
-            rounds: [factoryRound(ci: factoryCI(checks: [factoryCheck()]))],
+            rounds: [
+              factoryRound(ci: factoryCI(checks: [factoryCheck()])),
+            ],
           ),
         ),
       );
@@ -304,9 +296,7 @@ void main() {
           item: factoryItem(
             rounds: [
               factoryRound(
-                ci: factoryCI(
-                  checks: [factoryCheck(conclusion: 'failure')],
-                ),
+                ci: factoryCI(checks: [factoryCheck(conclusion: 'failure')]),
               ),
             ],
           ),
@@ -324,16 +314,21 @@ void main() {
             prs: [factoryPR(headSHA: 'head-2')],
             rounds: [
               factoryRound(
-                ci: factoryCI(
-                  checks: [factoryCheck(conclusion: 'failure')],
-                ),
+                ci: factoryCI(checks: [factoryCheck(conclusion: 'failure')]),
               ),
             ],
           ),
         ),
       );
       final sentences = describeMoved(before, after);
-      expect(sentences, containsAll(['Stage: Implement → Checks', 'PR: new commit', 'Checks: failed']));
+      expect(
+        sentences,
+        containsAll([
+          'Stage: Implement → Checks',
+          'PR: new commit',
+          'Checks: failed',
+        ]),
+      );
       expect(
         sentences.indexOf('Stage: Implement → Checks'),
         lessThan(sentences.indexOf('PR: new commit')),
@@ -369,7 +364,9 @@ void main() {
       seen.beginLook([_summary(item: factoryItem(updatedAt: base))]);
       expect(seen.movedFor('local', 'item-1'), isNull);
       final stored = jsonDecode(store[floorSeenKey]!) as Map;
-      expect(stored.keys, [jsonEncode(['local', 'item-1'])]);
+      expect(stored.keys, [
+        jsonEncode(['local', 'item-1']),
+      ]);
     });
 
     test('a change away latches Moved with its age and tooltip', () {
@@ -380,10 +377,7 @@ void main() {
       seen.beginLook([
         _summary(
           stage: Stage.checks,
-          item: factoryItem(
-            state: 'checking',
-            updatedAt: changedAt,
-          ),
+          item: factoryItem(state: 'checking', updatedAt: changedAt),
         ),
       ]);
       final mark = seen.movedFor('local', 'item-1');
@@ -398,17 +392,13 @@ void main() {
       seen.witness([
         _summary(
           stage: Stage.checks,
-          item: factoryItem(
-            state: 'checking',
-            updatedAt: base,
-          ),
+          item: factoryItem(state: 'checking', updatedAt: base),
         ),
       ]);
       expect(seen.movedFor('local', 'item-1'), isNull);
       final stored = jsonDecode(store[floorSeenKey]!) as Map;
       final entry =
-          jsonDecode(stored[jsonEncode(['local', 'item-1'])] as String)
-              as Map;
+          jsonDecode(stored[jsonEncode(['local', 'item-1'])] as String) as Map;
       expect((entry['s'] as String), contains('"stage":"checks"'));
     });
 
@@ -557,7 +547,9 @@ void main() {
 
     test('a bad entry among good ones drops only the bad one', () {
       final good = snapshotOf(
-        _summary(item: factoryItem(id: 'item-2', updatedAt: base)),
+        _summary(
+          item: factoryItem(id: 'item-2', updatedAt: base),
+        ),
       );
       final store = {
         floorSeenKey: jsonEncode({
@@ -576,7 +568,9 @@ void main() {
       // item-1 has no usable stamp, so it is stamped silently; item-2 keeps its.
       seen.beginLook([
         _summary(item: factoryItem(updatedAt: base)),
-        _summary(item: factoryItem(id: 'item-2', updatedAt: base)),
+        _summary(
+          item: factoryItem(id: 'item-2', updatedAt: base),
+        ),
       ]);
       expect(seen.movedFor('local', 'item-1'), isNull);
       final written = jsonDecode(store[floorSeenKey]!) as Map;
@@ -656,8 +650,16 @@ void main() {
       );
       final a = model();
       final b = model();
-      a.beginLook([_summary(item: factoryItem(id: 'item-a', updatedAt: base))]);
-      b.beginLook([_summary(item: factoryItem(id: 'item-b', updatedAt: base))]);
+      a.beginLook([
+        _summary(
+          item: factoryItem(id: 'item-a', updatedAt: base),
+        ),
+      ]);
+      b.beginLook([
+        _summary(
+          item: factoryItem(id: 'item-b', updatedAt: base),
+        ),
+      ]);
       final written = jsonDecode(store[floorSeenKey]!) as Map;
       expect(written.keys, contains(jsonEncode(['local', 'item-a'])));
       expect(written.keys, contains(jsonEncode(['local', 'item-b'])));

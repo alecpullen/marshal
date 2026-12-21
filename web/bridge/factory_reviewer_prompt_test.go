@@ -108,3 +108,32 @@ func TestFactoryReviewContinuationGrantsChecksButNotEdits(t *testing.T) {
 		t.Fatalf("review continuation still says it may not run anything: %s", prompt)
 	}
 }
+
+// TestFactoryReviewPromptRequiresLookingAtVisibleChanges pins that a reviewer
+// is told to render and view a visible change, not merely that it may: a Studio
+// screen once passed review that had never been rendered and was broken.
+func TestFactoryReviewPromptRequiresLookingAtVisibleChanges(t *testing.T) {
+	i := loopItem()
+	review, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"reading the code is not a review of it. Render it and look before you report",
+		"open every PNG it prints with image.view",
+		"app/test/support/screens.dart",
+		"Passing widget tests, goldens or analysis do not stand in for looking",
+		"A child you delegate to cannot see images.",
+	} {
+		if got := strings.Count(review, want); got != 1 {
+			t.Fatalf("reviewer prompt carries %q %d times, want 1: %s", want, got, review)
+		}
+	}
+	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(implement, "Render it and look before you report") {
+		t.Fatalf("the implementer prompt carries the reviewer's visual rule: %s", implement)
+	}
+}

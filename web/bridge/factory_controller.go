@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"reflect"
 	"runtime/debug"
 	"sort"
@@ -5474,7 +5475,31 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			EffectivePriority: eff[claim.item.ID].Effective,
 		})
 	}
+	// Idle slots: the host's free agent slots while no queued item is
+	// eligible to start on them (idle-slot backfill spec D3). A host whose
+	// highest-priority chain is blocked, with nothing approved and independent
+	// left in the queue, has slot capacity nobody can use, and the Floor's
+	// health line says so rather than leaving a person to guess why a lane
+	// sits empty.
+	if len(queue.backfillCandidates()) == 0 {
+		status.IdleSlots = c.factoryIdleSlots()
+	}
 	return status
+}
+
+// factoryIdleSlots answers how many of the host's agent slots are free now, or
+// 0 when the host reports no finite pool: a pool with no limit always has
+// room, so it has no idle slot to name.
+func (c *FactoryController) factoryIdleSlots() int {
+	pool, ok := c.effects.(factorySlotPool)
+	if !ok {
+		return 0
+	}
+	free, limit := pool.slotCapacity()
+	if limit <= 0 {
+		return 0
+	}
+	return free
 }
 
 // factoryQueueWaiting names the first reason an owned item waits, and the items
@@ -5826,11 +5851,19 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// item whose own effect is in flight, or which waits for a lane, is
 	// skipped: it is not a reason to stop the items behind it.
 	var itemErrs []error
+	queue := c.queueContextFor(items)
 	for _, item := range factoryScheduleOrder(items) {
 		// Named for the stuck-pass warning (factory_health.go): a pass held on
 		// one item says which, so a person reading the log knows where it
 		// stopped. No lock is held here.
 		c.notePassWork("item " + item.ID)
+		if queue.backfillEligible(item) {
+			// An approved item with every need met and no holder is the
+			// backfill lane's work: the normal pass leaves it queued, and the
+			// backfill pass below starts it only while capacity sits idle,
+			// journaling why (idle-slot backfill spec D1, D3).
+			continue
+		}
 		if err := c.scheduleItem(ctx, item); err != nil {
 			// Losing a write to another observer of the same item — the ready
 			// monitor watching its pull request, a completion, a person's
@@ -5851,6 +5884,14 @@ func (c *FactoryController) tick(ctx context.Context) error {
 			itemErrs = append(itemErrs, fmt.Errorf("item %s: %w", item.ID, err))
 		}
 	}
+	// Approved items with no unmet needs take whatever capacity the normal pass
+	// left idle — when higher-priority chains are blocked on the person, on CI
+	// checks or on a not-alongside lease (idle-slot backfill spec D1). The pass
+	// runs after the scheduler so it reads the journal as the scheduler left it,
+	// and starts nothing a draft, a pause, a provider hold or a drain refuses.
+	if err := c.backfillPass(ctx); err != nil {
+		itemErrs = append(itemErrs, err)
+	}
 	// Finished items give their checkouts back once their grace has passed.
 	// The pass runs after the scheduler so an item that closed on this very tick
 	// is retired from the next one: the closure is journalled here, and the
@@ -5859,6 +5900,169 @@ func (c *FactoryController) tick(ctx context.Context) error {
 		itemErrs = append(itemErrs, err)
 	}
 	return errors.Join(itemErrs...)
+}
+
+// backfillPass starts approved, independent queued items on the idle capacity
+// the normal priority pass left, journaling backfill_started on each so a person
+// reading the log sees why a lower-priority item started while a higher-priority
+// chain was blocked (idle-slot backfill spec D1, D2, D3).
+//
+// It starts them in the queue's own priority order (then FIFO within a tier),
+// through scheduleItem, so every gate the scheduler applies — the lane gate, the
+// not-alongside holder, the host's disk floor and slots, a paused provider,
+// the drain's admission — is applied to a backfill item exactly as it is to any
+// other. Capacity is what remains after keeping reserveSlotsForPriority slots
+// free for higher-priority work (spec D2).
+func (c *FactoryController) backfillPass(ctx context.Context) error {
+	if c == nil || c.store == nil || !c.isReady() {
+		return nil
+	}
+	if !c.factoryAdmissionOpen() {
+		// A drain holds admission: no new step starts, backfill included.
+		return nil
+	}
+	now := c.now()
+	pause := factoryLockedRead(&c.obsMu, func() time.Time { return c.obs.pauseUntil })
+	if now.Before(pause) {
+		// The forge is rate limited: nothing is observed or started while the
+		// pause stands, exactly as the scheduler's own observation gate holds.
+		return nil
+	}
+	queue := c.queueContextFor(c.store.List())
+	candidates := queue.backfillCandidates()
+	if len(candidates) == 0 {
+		return nil
+	}
+	var itemErrs []error
+	for _, candidate := range candidates {
+		queue := c.queueContextFor(c.store.List())
+		if c.backfillCapacity(queue) <= 0 {
+			if queue.freeLanes() > 0 || (c.backfillSlotsUsable() <= 0 && queue.laneFree(candidate.ID)) {
+				// The host's agent slots — or the slots its reserve keeps
+				// free for higher-priority work — withhold the item: backfill
+				// leaves it untouched, so no prepared step holds a lane it
+				// may not run on. The queue says the item waits for a slot.
+				//
+				// A candidate that already holds the only lane through a
+				// prepared step counts itself as a lane holder, so no lane is
+				// free behind it either: the reserve alone withholds it, and
+				// scheduleItem would dispatch it past the reserve, because
+				// the slot gate it asks is only whether a slot is free and
+				// knows nothing of the reserve. It is left as it is, holding
+				// its lane, until the reserve lets it run.
+				continue
+			}
+			// With no lane free behind the other items there is nothing to
+			// start here, and scheduleItem still runs the scheduler's lane
+			// gate on the candidate, which records its lane wait and
+			// dispatches nothing, exactly as the normal pass does for a
+			// queued item. A candidate whose own prepared step holds the only
+			// lane is dispatched there when the host's slots allow, and the
+			// journal below says why it started.
+		}
+		c.notePassWork("item " + candidate.ID)
+		before := candidate.Version
+		if err := c.scheduleItem(ctx, candidate); err != nil {
+			if errors.Is(err, ErrFactoryConflict) {
+				continue
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			c.logItemError(candidate.ID, err)
+			itemErrs = append(itemErrs, fmt.Errorf("item %s: %w", candidate.ID, err))
+			continue
+		}
+		saved, err := c.store.Get(candidate.ID)
+		if err != nil {
+			continue
+		}
+		if saved.Version == before || !factoryBackfillStarted(saved) {
+			// The candidate stayed queued or its step was left prepared — a
+			// gate refused it, its observation was held, or a drain refused
+			// its reservation — so it started nothing and its record says
+			// nothing new. The next candidate is tried on the capacity still
+			// free.
+			continue
+		}
+		if _, err := c.internalUpdate(saved, "backfill_started", func(dst *FactoryItem) error {
+			dst.History = append(dst.History, FactoryEvent{
+				At: c.now(), Kind: "backfill_started",
+				Message: "started on idle capacity while higher-priority work was blocked",
+			})
+			return nil
+		}); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			c.logItemError(candidate.ID, err)
+		}
+	}
+	return errors.Join(itemErrs...)
+}
+
+// factoryBackfillStarted reports whether one backfill candidate really started:
+// its emitted step is a lane effect that left prepared, or a worker is live. A
+// spawn the derivation left prepared is no start — the scheduler's step gate
+// refused it — and with no lane free the lane gate refuses before journalling
+// anything at all.
+func factoryBackfillStarted(saved FactoryItem) bool {
+	if len(saved.Workers) > 0 {
+		return true
+	}
+	e := factoryLastEffect(saved)
+	if e == nil {
+		return false
+	}
+	return factoryLaneEffects[e.Kind] && e.Status != "prepared"
+}
+
+// backfillCapacity answers how many more backfill items the host may start now:
+// its free lanes, and its free agent slots less the slots kept for
+// higher-priority work (reserveSlotsForPriority). An effects adapter with no
+// slot count to offer is bounded by its lanes alone.
+func (c *FactoryController) backfillCapacity(q *factoryQueueContext) int {
+	free := q.freeLanes()
+	if free <= 0 {
+		return 0
+	}
+	usable := c.backfillSlotsUsable()
+	if usable <= 0 {
+		return 0
+	}
+	if usable < free {
+		return usable
+	}
+	return free
+}
+
+// backfillUnboundedSlots is the answer of a slot pool with no finite limit:
+// more slots than any host holds, so the lanes are what bounds backfill.
+const backfillUnboundedSlots = math.MaxInt
+
+// backfillSlotsUsable answers how many agent slots backfill may take now past
+// the host's reserve: its free slots less reserveSlotsForPriority. An effects
+// adapter with no slot count, and a pool that reports no limit — an unbounded
+// pool, which always has room — answer backfillUnboundedSlots: there is no
+// finite cap to keep slots free against, so the lanes bound backfill alone.
+func (c *FactoryController) backfillSlotsUsable() int {
+	pool, ok := c.effects.(factorySlotPool)
+	if !ok {
+		return backfillUnboundedSlots
+	}
+	slotsFree, limit := pool.slotCapacity()
+	if limit <= 0 {
+		return backfillUnboundedSlots
+	}
+	return slotsFree - c.factoryReserveSlotsForPriority()
+}
+
+// factoryReserveSlotsForPriority is the host setting that keeps N agent slots
+// free for higher-priority work: backfill starts an item only while more than N
+// slots are free. Absent (0) keeps every slot available to backfill.
+func (c *FactoryController) factoryReserveSlotsForPriority() int {
+	reserve := c.factoryHostSettingsNow().ReserveSlotsForPriority
+	if reserve < 0 {
+		return 0
+	}
+	return reserve
 }
 
 // factoryLockedRead reads what the controller keeps under mu, and releases mu
@@ -7000,6 +7204,33 @@ type factoryDrain interface {
 func (c *FactoryController) drain() factoryDrain {
 	seam, _ := c.effects.(factoryDrain)
 	return seam
+}
+
+// factoryDrainGate is the optional part of the effects seam that answers whether
+// a drain holds admission for a new step now, without naming one. The backfill
+// pass reads it before it journals a prepared effect at all, so a drain leaves no
+// prepared backfill step holding a lane.
+type factoryDrainGate interface {
+	drainAdmissionOpen() bool
+}
+
+// factoryAdmissionOpen reports whether a new step may be admitted now: open
+// unless the effects seam's drain refuses it. An adapter that offers no gate is
+// open, and its dispatch's own reservation is then the refusal that acts.
+func (c *FactoryController) factoryAdmissionOpen() bool {
+	gate, ok := c.effects.(factoryDrainGate)
+	if !ok {
+		return true
+	}
+	return gate.drainAdmissionOpen()
+}
+
+// factorySlotPool is the optional part of the effects seam that counts the host's
+// agent slots. The backfill pass reads it to leave reserveSlotsForPriority slots
+// free for higher-priority work. An adapter that offers none is bounded by its
+// lanes alone.
+type factorySlotPool interface {
+	slotCapacity() (free, limit int)
 }
 
 // factorySlots is the seam a factory's effects offer the controller when their

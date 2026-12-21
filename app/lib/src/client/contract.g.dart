@@ -16045,6 +16045,7 @@ class FactoryHostSettings {
     this.providerPools,
     this.providerBudgets,
     this.stackedEarlyStart,
+    this.reserveSlotsForPriority,
     this.paused,
     this.pausedAt,
     this.pausedBy,
@@ -16115,6 +16116,12 @@ class FactoryHostSettings {
   /// when absent, so a host settings file written before the field keeps its
   /// bytes.
   final bool? stackedEarlyStart;
+  /// ReserveSlotsForPriority is how many agent slots the backfill pass leaves
+  /// free for higher-priority work: an approved item with no dependencies
+  /// starts on idle capacity only while more than this many slots are free.
+  /// Absent (0) keeps every slot available for backfill. It is omitted when
+  /// zero, so a host that never wrote it keeps the bytes it had.
+  final int? reserveSlotsForPriority;
   /// Paused is a person's halt of the host's factory: no new step is prepared
   /// into dispatch while it is set, and work already in flight settles
   /// normally. PausedAt, PausedBy and PausedReason record the decision.
@@ -16145,6 +16152,7 @@ class FactoryHostSettings {
         (value) => _object(value, FactoryProviderBudget.fromJson),
       ),
       stackedEarlyStart: json['stackedEarlyStart'] as bool?,
+      reserveSlotsForPriority: (json['reserveSlotsForPriority'] as num?)?.toInt(),
       paused: json['paused'] as bool?,
       pausedAt: json['pausedAt'] as String?,
       pausedBy: json['pausedBy'] as String?,
@@ -16186,6 +16194,9 @@ class FactoryHostSettings {
     }
     if (stackedEarlyStart != null) {
       json['stackedEarlyStart'] = stackedEarlyStart;
+    }
+    if (reserveSlotsForPriority != null) {
+      json['reserveSlotsForPriority'] = reserveSlotsForPriority;
     }
     if (paused != null) {
       json['paused'] = paused;
@@ -16386,6 +16397,11 @@ class FactoryHostSettingsState {
 ///
 /// Free is the lanes less the lanes an item holds now, never below zero.
 ///
+/// IdleSlots is how many of the host's agent slots sit idle while nothing in
+/// the queue can take them: capacity is free and no queued item is eligible for
+/// the backfill lane (idle-slot backfill spec D3). It is omitted when zero, so
+/// a queue with no idle capacity keeps the bytes it had.
+///
 /// Next is the claim order: the items that would take the next freed lanes, in
 /// the order the scheduler hands them out, each with the step it would run
 /// there. It is computed with the scheduler's own comparator over the items the
@@ -16396,6 +16412,7 @@ class FactoryQueueStatus {
     required this.lanes,
     required this.held,
     required this.free,
+    this.idleSlots,
     required this.next,
     required this.items,
     required this.paused,
@@ -16406,6 +16423,10 @@ class FactoryQueueStatus {
   /// Free is how many lanes are free right now: Lanes less Held, never
   /// below zero.
   final int free;
+  /// IdleSlots is how many agent slots are free while no queued item is
+  /// eligible to start on them: capacity a person reading the Floor's
+  /// health line can see is unused (idle-slot backfill spec D3).
+  final int? idleSlots;
   final List<FactoryQueueNext> next;
   final List<FactoryQueueEntry> items;
   /// Paused is true while a person has halted the host's factory. Lanes is
@@ -16418,6 +16439,7 @@ class FactoryQueueStatus {
       lanes: (json['lanes'] as num).toInt(),
       held: (json['held'] as num).toInt(),
       free: (json['free'] as num).toInt(),
+      idleSlots: (json['idleSlots'] as num?)?.toInt(),
       next: _list(
         json['next'],
         (value) => _object(value, FactoryQueueNext.fromJson),
@@ -16435,6 +16457,9 @@ class FactoryQueueStatus {
     json['lanes'] = lanes;
     json['held'] = held;
     json['free'] = free;
+    if (idleSlots != null) {
+      json['idleSlots'] = idleSlots;
+    }
     json['next'] = [
       for (final value in next) value.toJson(),
     ];

@@ -844,6 +844,76 @@ func (q *factoryQueueContext) notAlongsideBlocked(i FactoryItem) []string {
 	return nil
 }
 
+// backfillEligible reports whether the item is one the backfill pass may start
+// while higher-priority work is blocked and capacity sits idle (idle-slot
+// backfill spec D1): an approved item sitting in the queue — never a draft — with
+// every need met, no not-alongside holder, no paused provider and a provider
+// that is not held. A draft is never approved by this pass, and a paused item or
+// one whose provider is held is left for the scheduler's own gates.
+func (q *factoryQueueContext) backfillEligible(i FactoryItem) bool {
+	if q == nil || i.State != "queued" || factoryRevisionWorkPaused(i) || factoryEffectInFlight(i) {
+		return false
+	}
+	if len(i.Needs) > 0 {
+		if met, _, _ := factoryNeedsMet(q.needView(), i); !met {
+			return false
+		}
+	}
+	if q.notAlongsideLaneHeld(i.ID) != "" {
+		return false
+	}
+	if q.c != nil {
+		if _, _, held := q.c.factoryProviderHold(i); held {
+			return false
+		}
+		if _, held := q.c.providerHeld(i, "spawn"); held {
+			return false
+		}
+	}
+	return true
+}
+
+// backfillCandidates answers the approved independent queued items a pass may
+// take on idle capacity, in the order the scheduler starts them: the lane gate's
+// own comparator over the read's snapshot, so the backfill pass and the normal
+// pass agree about who is next.
+func (q *factoryQueueContext) backfillCandidates() []FactoryItem {
+	if q == nil {
+		return nil
+	}
+	eff := q.priorities()
+	var out []FactoryItem
+	for _, i := range q.items {
+		if q.backfillEligible(i) {
+			out = append(out, i)
+		}
+	}
+	sort.SliceStable(out, func(a, b int) bool {
+		return factoryLaneBefore(out[a], out[b], eff)
+	})
+	return out
+}
+
+// freeLanes is how many lanes the host has free now: the lanes it may run less
+// the lanes the items hold, never below zero. It is the capacity the backfill
+// pass starts approved work on.
+func (q *factoryQueueContext) freeLanes() int {
+	if q == nil || q.c == nil {
+		return 0
+	}
+	held := 0
+	for _, i := range q.items {
+		if q.lanesH[i.ID] {
+			held++
+		}
+	}
+	free := q.lanesNow() - held
+	if free < 0 {
+		return 0
+	}
+	return free
+}
+
 // slotBlocked reports whether the item's next step is a spawn or a resume that
 // stays prepared because every agent slot is taken.
 func (q *factoryQueueContext) slotBlocked(i FactoryItem) bool {

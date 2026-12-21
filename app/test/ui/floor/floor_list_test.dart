@@ -809,7 +809,9 @@ void main() {
     expect(find.text('Lost now 0'), findsOneWidget);
   });
 
-  testWidgets('floorHealthLine carries the queue\'s idle slots', (tester) async {
+  testWidgets('floorHealthLine carries the queue\'s idle slots', (
+    tester,
+  ) async {
     final line = floorHealthLine(
       scheduler: 'running',
       lanes: 4,

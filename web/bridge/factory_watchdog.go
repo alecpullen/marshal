@@ -1,6 +1,8 @@
 package bridge
 
 import (
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -15,8 +17,112 @@ import (
 // where a step is worth a line in the log without being a stuck pass.
 const factoryPassSlowStep = 30 * time.Second
 
+// factoryPassRestartAfter is how long a pass may run before the bridge asks
+// for a forced restart of the running build.
+const factoryPassRestartAfter = 15 * time.Minute
+
+// factoryPassRestartCap is how many times an hour the watchdog may restart the
+// bridge.
+const factoryPassRestartCap = 2
+
 // factoryStuckDumpKeep is how many stuck-pass stack dumps are kept.
 const factoryStuckDumpKeep = 10
+
+// factorySchedulerStuck joins the scheduler vocabulary: a pass is stuck past
+// the self-restart cap, so a person must look.
+const factorySchedulerStuck = "stuck"
+
+// factoryRestartLedger is restarts.json: the times the watchdog asked for a
+// restart, newest last.
+type factoryRestartLedger struct {
+	At []time.Time `json:"at"`
+}
+
+func loadRestartLedger(path string) factoryRestartLedger {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return factoryRestartLedger{}
+	}
+	var l factoryRestartLedger
+	if err := json.Unmarshal(data, &l); err != nil {
+		return factoryRestartLedger{}
+	}
+	return l
+}
+
+// within counts the restarts in the window ending at now.
+func (l factoryRestartLedger) within(now time.Time, d time.Duration) int {
+	n := 0
+	for _, at := range l.At {
+		if age := now.Sub(at); age >= 0 && age < d {
+			n++
+		}
+	}
+	return n
+}
+
+func saveRestartLedger(path string, l factoryRestartLedger) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// SetSelfRestart installs how the controller asks for a forced restart of the
+// running build. nil (the default) means the watchdog only dumps and reports.
+func (c *FactoryController) SetSelfRestart(fn func(reason string)) {
+	c.selfRestart = fn
+}
+
+// restartStuckPass asks for a forced restart once a pass has run for
+// factoryPassRestartAfter, at most factoryPassRestartCap times an hour. Past
+// the cap it reports scheduler: "stuck" so a person is told.
+func (c *FactoryController) restartStuckPass(start time.Time) {
+	now := c.now()
+	if factoryLockedRead(&c.healthMu, func() bool { return c.health.restartAsked }) {
+		return
+	}
+	ran := now.Sub(start)
+	path := filepath.Join(c.stuckDir, "restarts.json")
+	ledger := loadRestartLedger(path)
+	if n := ledger.within(now, time.Hour); n >= factoryPassRestartCap {
+		c.reportRestartCap(now, ran, n)
+		return
+	}
+	ledger.At = append(ledger.At, now)
+	if err := saveRestartLedger(path, ledger); err != nil {
+		slog.Default().Warn("webbridge: could not record the stuck-pass restart", "err", err)
+		c.reportRestartCap(now, ran, ledger.within(now, time.Hour))
+		return
+	}
+	factoryLocked(&c.healthMu, func() { c.health.restartAsked = true })
+	if c.selfRestart != nil {
+		c.selfRestart(fmt.Sprintf("the factory pass was stuck for %s", ran.Round(time.Minute)))
+	}
+}
+
+// reportRestartCap marks the scheduler stuck and names the newest dump so a
+// person knows what to look at.
+func (c *FactoryController) reportRestartCap(now time.Time, ran time.Duration, n int) {
+	dump := factoryLockedRead(&c.healthMu, func() string { return c.health.stuckDump })
+	message := fmt.Sprintf("the factory pass has been stuck for %s; it restarted itself %d times this hour, so a person must look: see %s", ran.Round(time.Minute), n, dump)
+	factoryLocked(&c.healthMu, func() {
+		c.health.stuck = true
+		c.health.lastError = message
+		c.health.lastErrorAt = now
+		c.health.restartAsked = true
+		c.health.failures = max(c.health.failures, 1)
+	})
+	slog.Default().Error("webbridge: the factory pass is stuck past the self-restart cap", "for", ran.Round(time.Minute).String(), "restarts", n, "dump", dump)
+}
 
 // writeStuckDump writes every goroutine's stack to dir/<start>.txt, prunes
 // older dumps to factoryStuckDumpKeep, and returns the path written.

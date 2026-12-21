@@ -323,7 +323,8 @@ type FactoryProviderPoolStatus struct {
 // the route makes no forge call, so a Studio poll never spends GitHub quota.
 type FactoryHealth struct {
 	// Scheduler is "waiting" (start-up recovery has not admitted it),
-	// "running" or "stopped".
+	// "running", "paused", "stuck" (a pass is stuck past the self-restart
+	// cap and a person must look) or "stopped".
 	Scheduler string `json:"scheduler"`
 	// LastPassAt is when a pass last completed without failing, or zero when
 	// none has. It is the last good pass and not the last attempt, so an

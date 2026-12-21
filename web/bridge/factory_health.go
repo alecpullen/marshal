@@ -39,6 +39,12 @@ type factorySchedulerHealth struct {
 	// stuckDump is the newest stack dump a stuck pass left, or empty. It is
 	// kept across passes as the newest dump and is not cleared by beginPass.
 	stuckDump string
+	// stuck is set when the watchdog reached the self-restart cap for this
+	// pass, so health reports scheduler: "stuck".
+	stuck bool
+	// restartAsked is set when this pass asked for a restart or reported the
+	// cap, so the watchdog does not ask twice for the same pass.
+	restartAsked bool
 	// lastPassAt is when a pass last completed without failing, or zero when
 	// none has. It is the last good pass and not the last attempt, so a long
 	// outage does not make a stale pass look current.
@@ -122,6 +128,10 @@ func (c *FactoryController) Health() FactoryHealth {
 		// paused one is a person's decision, which is what a client shows.
 		out.Scheduler = factorySchedulerPaused
 		out.Pause = hostPause
+	}
+	// A stuck pass is blocking and takes precedence over running and paused.
+	if h.stuck && !h.passStartedAt.IsZero() {
+		out.Scheduler = factorySchedulerStuck
 	}
 	pause, failing := func() (time.Time, int) {
 		c.obsMu.Lock()
@@ -211,6 +221,8 @@ func (c *FactoryController) beginPass() (end func()) {
 		c.health.passStartedAt = start
 		c.health.passWork = ""
 		c.health.passWarnedAt = time.Time{}
+		c.health.stuck = false
+		c.health.restartAsked = false
 	})
 	go c.watchPass(start, done)
 	var once sync.Once
@@ -262,6 +274,9 @@ func (c *FactoryController) watchPass(start time.Time, done <-chan struct{}) {
 		}
 		if c.noteStuckPass(start) {
 			wait = factoryPassStuckRepeat
+		}
+		if c.now().Sub(start) >= factoryPassRestartAfter {
+			c.restartStuckPass(start)
 		}
 	}
 }

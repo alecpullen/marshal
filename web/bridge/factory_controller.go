@@ -4362,6 +4362,9 @@ type FactoryController struct {
 	// stuckDir is where a stuck pass writes its goroutine dump
 	// (factory_watchdog.go). It is empty when the controller has no store.
 	stuckDir string
+	// selfRestart, when set, asks for a forced restart of the running build.
+	// A nil seam only dumps and reports (factory_watchdog.go).
+	selfRestart func(reason string)
 	// obsMu guards obs and tickObs: the scheduler and the ready monitor both
 	// observe items. See factory_forge_errors.go.
 	obsMu sync.Mutex

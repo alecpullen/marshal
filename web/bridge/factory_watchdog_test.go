@@ -185,3 +185,189 @@ func TestStuckPassWritesOneDump(t *testing.T) {
 		t.Fatalf("health stuck dump = %q, want %q", got, entries[0])
 	}
 }
+
+// A pass stuck for fifteen minutes asks for a forced restart, not at ten.
+func TestStuckPassRequestsRestartAt15m(t *testing.T) {
+	sink := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := newResilienceClock()
+	c := NewFactoryController(s, &loopEffects{store: s}, clock.now)
+	wake := make(chan time.Time, 4)
+	c.passWatchAfter = func(time.Duration) <-chan time.Time { return wake }
+	reasons := make(chan string, 2)
+	c.SetSelfRestart(func(r string) { reasons <- r })
+
+	end := c.beginPass()
+	defer end()
+	clock.advance(10 * time.Minute)
+	wake <- clock.now()
+	eventually(t, "the pass to be warned about", func() bool {
+		return strings.Contains(sink.String(), "still running")
+	})
+	eventually(t, "the pass to finish its check", func() bool {
+		return factoryLockedRead(&c.healthMu, func() bool { return c.health.passWarnedAt.Equal(clock.now()) })
+	})
+	select {
+	case r := <-reasons:
+		t.Fatalf("a restart was asked at 10m: %s", r)
+	default:
+	}
+
+	clock.advance(5 * time.Minute)
+	wake <- clock.now()
+	select {
+	case r := <-reasons:
+		if !strings.Contains(r, "stuck for 15m") {
+			t.Fatalf("restart reason = %q, want the stuck pass's 15m", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no restart was asked at 15m")
+	}
+}
+
+// Past two self-restarts an hour, nothing restarts and health says stuck.
+func TestRestartCapReportsStuck(t *testing.T) {
+	sink := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := newResilienceClock()
+	c := NewFactoryController(s, &loopEffects{store: s}, clock.now)
+	wake := make(chan time.Time, 4)
+	c.passWatchAfter = func(time.Duration) <-chan time.Time { return wake }
+	reasons := make(chan string, 2)
+	c.SetSelfRestart(func(r string) { reasons <- r })
+	now := clock.now()
+	path := filepath.Join(c.stuckDir, "restarts.json")
+	if err := saveRestartLedger(path, factoryRestartLedger{At: []time.Time{now.Add(-30 * time.Minute), now.Add(-10 * time.Minute)}}); err != nil {
+		t.Fatal(err)
+	}
+
+	end := c.beginPass()
+	defer end()
+	clock.advance(factoryPassRestartAfter)
+	wake <- clock.now()
+	eventually(t, "the scheduler to be reported stuck", func() bool {
+		return c.Health().Scheduler == factorySchedulerStuck
+	})
+	h := c.Health()
+	if !strings.Contains(h.LastError, h.StuckDump) {
+		t.Fatalf("last error %q does not name the dump %q", h.LastError, h.StuckDump)
+	}
+	select {
+	case r := <-reasons:
+		t.Fatalf("a restart was asked past the cap: %s", r)
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+// The restart ledger survives a reload and counts only the last hour.
+func TestRestartLedgerSurvivesReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restarts.json")
+	now := time.Date(2026, 12, 21, 15, 24, 53, 0, time.UTC)
+	l := factoryRestartLedger{At: []time.Time{now.Add(-2 * time.Hour), now.Add(-30 * time.Minute), now.Add(-10 * time.Minute)}}
+	if err := saveRestartLedger(path, l); err != nil {
+		t.Fatal(err)
+	}
+	loaded := loadRestartLedger(path)
+	if got := loaded.within(now, time.Hour); got != 2 {
+		t.Fatalf("within = %d after reload, want 2", got)
+	}
+}
+
+// A ledger that cannot be written never restarts the bridge.
+func TestLedgerWriteFailureDoesNotRestart(t *testing.T) {
+	sink := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocked, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clock := newResilienceClock()
+	c := NewFactoryController(s, &loopEffects{store: s}, clock.now)
+	c.stuckDir = blocked
+	wake := make(chan time.Time, 4)
+	c.passWatchAfter = func(time.Duration) <-chan time.Time { return wake }
+	called := make(chan string, 2)
+	c.SetSelfRestart(func(r string) { called <- r })
+
+	end := c.beginPass()
+	defer end()
+	clock.advance(factoryPassRestartAfter)
+	wake <- clock.now()
+	eventually(t, "the scheduler to be reported stuck", func() bool {
+		return c.Health().Scheduler == factorySchedulerStuck
+	})
+	select {
+	case r := <-called:
+		t.Fatalf("a restart was asked when the ledger could not be written: %s", r)
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+// Without a self-restart seam the watchdog only dumps and reports.
+func TestNoSelfRestartSeamOnlyReports(t *testing.T) {
+	sink := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := newResilienceClock()
+	c := NewFactoryController(s, &loopEffects{store: s}, clock.now)
+	wake := make(chan time.Time, 4)
+	c.passWatchAfter = func(time.Duration) <-chan time.Time { return wake }
+	ledgerPath := filepath.Join(c.stuckDir, "restarts.json")
+
+	for pass := 1; pass <= factoryPassRestartCap; pass++ {
+		end := c.beginPass()
+		clock.advance(factoryPassRestartAfter)
+		wake <- clock.now()
+		eventually(t, "the pass to record its restart", func() bool {
+			return len(loadRestartLedger(ledgerPath).At) == pass
+		})
+		eventually(t, "the pass to finish its check", func() bool {
+			return factoryLockedRead(&c.healthMu, func() bool { return c.health.restartAsked })
+		})
+		if h := c.Health(); h.Scheduler == factorySchedulerStuck {
+			t.Fatalf("pass %d reported stuck before the cap", pass)
+		}
+		end()
+	}
+	end := c.beginPass()
+	defer end()
+	clock.advance(factoryPassRestartAfter)
+	wake <- clock.now()
+	eventually(t, "the scheduler to be reported stuck", func() bool {
+		return c.Health().Scheduler == factorySchedulerStuck
+	})
+	if got := len(loadRestartLedger(ledgerPath).At); got != factoryPassRestartCap {
+		t.Fatalf("%d restarts recorded past the cap, want %d", got, factoryPassRestartCap)
+	}
+}

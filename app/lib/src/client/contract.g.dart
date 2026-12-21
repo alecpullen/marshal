@@ -19170,6 +19170,8 @@ class FactoryHealth {
     required this.scheduler,
     required this.lastPassAt,
     this.passStartedAt,
+    this.passWork,
+    this.stuckDump,
     required this.failures,
     this.lastError,
     required this.lastErrorAt,
@@ -19184,7 +19186,8 @@ class FactoryHealth {
   });
 
   /// Scheduler is "waiting" (start-up recovery has not admitted it),
-  /// "running" or "stopped".
+  /// "running", "paused", "stuck" (a pass is stuck past the self-restart
+  /// cap and a person must look) or "stopped".
   final String scheduler;
   /// LastPassAt is when a pass last completed without failing, or zero when
   /// none has. It is the last good pass and not the last attempt, so an
@@ -19196,6 +19199,13 @@ class FactoryHealth {
   /// threshold and says the scheduler is stuck past it (reliability finding
   /// 2). Absent rather than zero, so an older client ignores it.
   final String? passStartedAt;
+  /// PassWork names the step or item the running pass is on, or empty when a
+  /// pass is not running. It is what the log's stuck-pass warning says, so a
+  /// Studio reading health names the same step.
+  final String? passWork;
+  /// StuckDump is the newest stack dump a stuck pass left, or empty when
+  /// there is none.
+  final String? stuckDump;
   /// Failures is the run of consecutive passes that failed, or 0 when the
   /// last pass was good.
   final int failures;
@@ -19250,6 +19260,8 @@ class FactoryHealth {
       scheduler: json['scheduler'] as String,
       lastPassAt: json['lastPassAt'] as String,
       passStartedAt: json['passStartedAt'] as String?,
+      passWork: json['passWork'] as String?,
+      stuckDump: json['stuckDump'] as String?,
       failures: (json['failures'] as num).toInt(),
       lastError: json['lastError'] as String?,
       lastErrorAt: json['lastErrorAt'] as String,
@@ -19285,6 +19297,12 @@ class FactoryHealth {
     json['lastPassAt'] = lastPassAt;
     if (passStartedAt != null) {
       json['passStartedAt'] = passStartedAt;
+    }
+    if (passWork != null) {
+      json['passWork'] = passWork;
+    }
+    if (stuckDump != null) {
+      json['stuckDump'] = stuckDump;
     }
     json['failures'] = failures;
     if (lastError != null) {

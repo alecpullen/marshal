@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"strings"
 
 	"marshal/internal/llm/schema"
 )
@@ -9,6 +10,21 @@ import (
 type apiError struct {
 	Message string `json:"message"`
 	Type    string `json:"type"`
+	// Code is the provider's error code: a string or a number on the wire.
+	Code json.RawMessage `json:"code,omitempty"`
+}
+
+// codeString is Code as text, without a string's quotes.
+func (e *apiError) codeString() string {
+	raw := strings.TrimSpace(string(e.Code))
+	if raw == "" || raw == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(e.Code, &s) == nil {
+		return s
+	}
+	return raw
 }
 
 type chatMessageBody struct {

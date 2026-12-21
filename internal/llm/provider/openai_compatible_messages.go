@@ -52,7 +52,7 @@ func (p *OpenAICompatible) messagesChat(ctx context.Context, req schema.ChatRequ
 	events := make(chan schema.ChatEvent)
 	capture := newWireCapture(p.name)
 	if req.Stream {
-		go streamAnthropicChatEvents(capture.wrap(resp.Body), capture, events)
+		go streamAnthropicChatEvents(p.name, capture.wrap(resp.Body), capture, events)
 	} else {
 		go readAnthropicChatResponse(capture.wrap(resp.Body), events)
 	}

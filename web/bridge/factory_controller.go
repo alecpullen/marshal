@@ -313,13 +313,22 @@ func factoryRerunPending(rr FactoryCheckRerun, c FactoryCheck, conf FactoryConfi
 	return true
 }
 
+// factoryConfirmStepUnavailable is step's answer when the failed checks owe
+// confirmation but this pass cannot perform it: the forge offers no re-run or
+// fresh run, the request was deferred, or the fresh run cannot be asked for.
+// It is never read as "no confirmation is owed": a caller that takes a
+// shortcut only when confirmation is not owed skips the shortcut instead.
+const factoryConfirmStepUnavailable = "unavailable"
+
 // factoryRoundConfirmFailedCI decides what to do about the failed checks on the
 // round's head before the item is sent back for them (design D6). wait means the
 // item waits for a re-run's, a fresh run's or the target branch's result; step
 // is the confirmation step the pass derives — "rerun" for a check whose run is
 // on the target as it is now, and "freshrun" for one whose run merged an
 // older target, which is never re-run in place (design D6, fresh-ci-run).
-// Neither means the item is sent back as before.
+// factoryConfirmStepUnavailable means confirmation is owed but cannot be
+// performed now, which is not the same as owing none; neither means the item is
+// sent back as before.
 //
 // The target branch's head the factory read is recorded on the round, so the
 // repair this pass opens, and the round it costs, can say whether the failing
@@ -396,7 +405,7 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	}
 	if fresh {
 		if !observed.CheckFreshRunnable {
-			return false, ""
+			return false, factoryConfirmStepUnavailable
 		}
 		if factoryRoundChecksRunning(*r) {
 			i.State = "checking"
@@ -404,12 +413,12 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 			return true, ""
 		}
 		if factoryRerunDeferredOut(*i) {
-			return false, ""
+			return false, factoryConfirmStepUnavailable
 		}
 		return false, "freshrun"
 	}
 	if !observed.CheckReRunnable {
-		return false, ""
+		return false, factoryConfirmStepUnavailable
 	}
 	// The forge refuses to re-run a workflow that is still running, so the
 	// failed check is re-run once the run's other jobs have finished. A forge
@@ -420,7 +429,7 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 		return true, ""
 	}
 	if factoryRerunDeferredOut(*i) {
-		return false, ""
+		return false, factoryConfirmStepUnavailable
 	}
 	return false, "rerun"
 }
@@ -2051,6 +2060,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			} else {
 				kind = "implement"
 				role = "implementer"
+				if last.DirectCIRepair != nil {
+					// A direct CI repair spawned a fresh implementer on a
+					// new route: the evidence rides the spawn to the
+					// implementation its new worker opens, so the repair is
+					// still validated and still consumes the one shortcut.
+					directCI = last.DirectCIRepair
+				}
 			}
 		case "seed":
 			if last.Outcome != nil && last.Outcome.Error != "" && factoryWorker(i, "implementer") == nil {
@@ -2235,29 +2251,30 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					kind = "review"
 					role = "reviewer"
 				}
+			} else if last.Kind == "resume" && last.DirectCIRepair != nil {
+				// The dedicated repair resume is bound to the source head,
+				// approval and route it was opened on (direct CI repair D2).
+				// It is evaluated before the route-changed rule below: a
+				// route-only approval revision after the repair resume must
+				// never spawn an unvalidated round two that drops the payload
+				// and leaks the raw failure log. The continuation revalidates
+				// that evidence, and the item returns to the park boundary for
+				// a fresh routing decision when the evidence moved or the
+				// implementer route changed.
+				if len(i.Approvals) > 0 && !factoryImplementerRouteChanged(i) {
+					conf := i.Approvals[len(i.Approvals)-1].Config
+					if payload, ok := factoryDirectCIRepairContinue(i, *last, observed, conf); ok {
+						kind = "implement"
+						role = "implementer"
+						directCI = payload
+						break
+					}
+				}
+				kind = "park"
+				role = "implementer"
 			} else if last.Kind == "resume" && len(i.Approvals) > 0 && last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
 				kind = "spawn"
 				role = "implementer"
-			} else if last.Kind == "resume" && last.DirectCIRepair != nil {
-				// The dedicated repair resume is bound to the source head and
-				// approval it was opened on (direct CI repair D2). Its
-				// continuation revalidates that evidence: a CI rerun, a moved
-				// head or a superseded approval answers no, and the item returns
-				// to the park boundary for a fresh routing decision rather than
-				// spending the shortcut on stale evidence.
-				conf := i.Approvals[len(i.Approvals)-1].Config
-				if payload, ok := factoryDirectCIRepairContinue(i, *last, observed, conf); ok {
-					kind = "implement"
-					role = "implementer"
-					directCI = payload
-				} else if !factoryRevisionCurrent(i, last.DirectCIRepair.ApprovalRevision) {
-					// A superseded approval uses the existing revision flow.
-					kind = "implement"
-					role = "implementer"
-				} else {
-					kind = "park"
-					role = "implementer"
-				}
 			} else if to := factoryParkedResumeTo(i); last.Kind == "resume" && to != "" {
 				// The resume followed the park that handed this item to the
 				// person, so it continues into the step the wait interrupted
@@ -2394,17 +2411,34 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						factoryRecordPendingConflict(&i, conflictTarget, now)
 					}
 					if ciState == "failed" {
-						// A clear Go test failure on this head is the approved
-						// implementer's to repair before a review is commissioned
-						// (direct CI repair D2): derive the ordinary implement step
-						// through its usual gates, carrying the compact evidence.
-						// Only one direct repair is consumed per approval revision,
-						// and any uncertainty keeps the existing reviewer path.
-						if payload, ok := factoryDirectCIRepairFor(i, *r, observed, conf); ok {
-							kind = "implement"
-							role = "implementer"
-							directCI = payload
-							break
+						// The failed checks join the same target wait the
+						// reviewer's park boundary uses: a failure the target
+						// branch's head also has waits on the target, and a
+						// re-run or stale run keeps the existing reviewer
+						// confirmation path instead of spending the
+						// one-per-approval direct repair allowance. Only
+						// evidence that owes no confirmation takes the direct
+						// CI repair shortcut; confirmation this pass cannot
+						// perform now (an unavailable forge capability or a
+						// deferred request) is not "not owed" either, and keeps
+						// the existing reviewer path.
+						wait, step := factoryRoundConfirmFailedCI(&i, r, observed, now)
+						if wait {
+							return i, nil, nil
+						}
+						if step == "" {
+							// A clear Go test failure on this head is the approved
+							// implementer's to repair before a review is commissioned
+							// (direct CI repair D2): derive the ordinary implement step
+							// through its usual gates, carrying the compact evidence.
+							// Only one direct repair is consumed per approval revision,
+							// and any uncertainty keeps the existing reviewer path.
+							if payload, ok := factoryDirectCIRepairFor(i, *r, observed, conf); ok {
+								kind = "implement"
+								role = "implementer"
+								directCI = payload
+								break
+							}
 						}
 					}
 					kind = "spawn"
@@ -2557,7 +2591,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						if wait {
 							return i, nil, nil
 						}
-						if step != "" {
+						if step != "" && step != factoryConfirmStepUnavailable {
 							kind, role = step, ""
 						}
 					}
@@ -3052,10 +3086,21 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// (spec §3.3).
 	if kind == "implement" || kind == "publish" || kind == "seed" || kind == "restack" || kind == "update" || kind == "describe" {
 		if w := factoryWorker(i, "implementer"); w != nil && w.Parked {
-			if kind == "describe" {
-				resumeTo = "describe"
+			if kind == "implement" && directCI != nil && factoryImplementerRouteChanged(i) {
+				// The parked implementer stands on a route the latest
+				// approval no longer carries: resuming it would reopen the
+				// old worker on the old route, so the direct CI repair is
+				// prepared on a fresh implementer spawned on the new route
+				// instead. The compact evidence rides the spawn to the
+				// implementation it opens, so the repair is never unvalidated
+				// and no raw check log reaches the implementer's prompt.
+				kind, role, round = "spawn", "implementer", 0
+			} else {
+				if kind == "describe" {
+					resumeTo = "describe"
+				}
+				kind, role, round = "resume", "implementer", 0
 			}
-			kind, role, round = "resume", "implementer", 0
 		}
 	}
 	if kind == "review" {
@@ -3093,7 +3138,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		i.Effects[len(i.Effects)-1].ResumeTo = resumeTo
 		e.ResumeTo = resumeTo
 	}
-	if directCI != nil && (kind == "implement" || kind == "resume") {
+	if directCI != nil && (kind == "implement" || kind == "resume" || kind == "spawn") {
 		// The compact evidence rides the dedicated repair resume, when the
 		// implementer is parked, and the implementation that consumes the
 		// shortcut (direct CI repair D2). It is copied so the effect and the

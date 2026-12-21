@@ -467,6 +467,137 @@ func (s *Server) memoryPromote(w http.ResponseWriter, r *http.Request) {
 	writeRaw(w, raw)
 }
 
+// suggestionID validates the {id} of a suggestion route.
+func suggestionID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "suggestion id must be a non-zero integer"})
+		return 0, false
+	}
+	return id, true
+}
+
+// suggestionList lists the project's suggestions: pending first, then resolved
+// history. No audit event is written for a read.
+func (s *Server) suggestionList(w http.ResponseWriter, r *http.Request) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/suggestion_list", nil)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeRaw(w, raw)
+}
+
+// suggestionEdit changes a pending suggestion's lesson and kind at its revision.
+func (s *Server) suggestionEdit(w http.ResponseWriter, r *http.Request) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	id, ok := suggestionID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Revision int64  `json:"revision"`
+		Lesson   string `json:"lesson"`
+		Kind     string `json:"kind"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/suggestion_edit", map[string]any{
+		"id": id, "revision": body.Revision, "lesson": body.Lesson, "kind": body.Kind,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.fleet.auditf(AuditEvent{Event: AuditSuggestionEdited, OwnerID: DefaultOwnerID, Detail: strconv.FormatInt(id, 10)})
+	writeRaw(w, raw)
+}
+
+// suggestionApprove applies a pending suggestion to project memory at its
+// revision.
+func (s *Server) suggestionApprove(w http.ResponseWriter, r *http.Request) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	id, ok := suggestionID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Revision int64 `json:"revision"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/suggestion_approve", map[string]any{
+		"id": id, "revision": body.Revision,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.fleet.auditf(AuditEvent{Event: AuditSuggestionApproved, OwnerID: DefaultOwnerID, Detail: strconv.FormatInt(id, 10)})
+	writeRaw(w, raw)
+}
+
+// suggestionDismiss resolves a pending suggestion as dismissed.
+func (s *Server) suggestionDismiss(w http.ResponseWriter, r *http.Request) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	id, ok := suggestionID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Revision int64 `json:"revision"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/suggestion_dismiss", map[string]any{
+		"id": id, "revision": body.Revision,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.fleet.auditf(AuditEvent{Event: AuditSuggestionDismissed, OwnerID: DefaultOwnerID, Detail: strconv.FormatInt(id, 10)})
+	writeRaw(w, raw)
+}
+
+// suggestionUndo undoes an approved suggestion when its linked project memory
+// is unchanged. The route takes no body.
+func (s *Server) suggestionUndo(w http.ResponseWriter, r *http.Request) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	id, ok := suggestionID(w, r)
+	if !ok {
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/suggestion_undo", map[string]any{
+		"id": id,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.fleet.auditf(AuditEvent{Event: AuditSuggestionUndone, OwnerID: DefaultOwnerID, Detail: strconv.FormatInt(id, 10)})
+	writeRaw(w, raw)
+}
+
 // libraryRoutes registers the library's routes. The two kinds are written
 // out one by one rather than built in a loop, so every pattern is a literal
 // the audit walk can read beside the fragments table (see
@@ -487,4 +618,9 @@ func (s *Server) libraryRoutes() {
 	s.mux.HandleFunc("DELETE /api/library/memory/{id}", s.memoryDelete)
 	s.mux.HandleFunc("POST /api/library/memory/{id}/promote", s.memoryPromote)
 	s.mux.HandleFunc("POST /api/library/memory/{id}/confidence", s.memorySetConfidence)
+	s.mux.HandleFunc("GET /api/library/suggestions", s.suggestionList)
+	s.mux.HandleFunc("PATCH /api/library/suggestions/{id}", s.suggestionEdit)
+	s.mux.HandleFunc("POST /api/library/suggestions/{id}/approve", s.suggestionApprove)
+	s.mux.HandleFunc("POST /api/library/suggestions/{id}/dismiss", s.suggestionDismiss)
+	s.mux.HandleFunc("POST /api/library/suggestions/{id}/undo", s.suggestionUndo)
 }

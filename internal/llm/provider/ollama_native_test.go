@@ -274,7 +274,7 @@ func TestOllamaChatStreamingEOFDuringToolCallIsInterrupted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Chat: %v", err)
 	}
-	ev, ok := recvEvent(t, events)
+	ev, ok := recvNonProgress(t, events)
 	if !ok || ev.Type != schema.ChatEventInterrupted {
 		t.Fatalf("event = %+v ok=%v, want Interrupted", ev, ok)
 	}
@@ -334,7 +334,7 @@ func TestOllamaChatStreamingThinkingAndToolCall(t *testing.T) {
 	if ev1.Type != schema.ChatEventDelta || ev1.Kind != schema.DeltaThinking || ev1.Delta != "hmm" {
 		t.Fatalf("event 1 = %+v, want thinking Delta %q", ev1, "hmm")
 	}
-	ev2, _ := recvEvent(t, events)
+	ev2, _ := recvNonProgress(t, events)
 	if ev2.Type != schema.ChatEventDone {
 		t.Fatalf("event 2 = %+v, want Done", ev2)
 	}

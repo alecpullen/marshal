@@ -244,3 +244,51 @@ func TestChatTextIgnoresProgress(t *testing.T) {
 		t.Fatalf("ChatText = %q, %v", got, err)
 	}
 }
+
+func TestOllamaNativeEmitsProgressForToolArgs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write([]byte(
+			`{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"file.write","arguments":{"path":"a.go"}}}]},"done":false}` + "\n" +
+				`{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"file.write","arguments":{"path":"a.go","content":"x"}}}]},"done":false}` + "\n" +
+				`{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"file.write","arguments":{"path":"a.go","content":"xyz"}}}]},"done":false}` + "\n" +
+				`{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":1,"eval_count":1}` + "\n",
+		))
+	}))
+	defer server.Close()
+
+	p := newTestOllama(t, server.URL)
+	events, err := p.Chat(t.Context(), chatReq(true))
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	got := collectEvents(t, events)
+
+	var progress []schema.ChatEvent
+	for _, ev := range got {
+		if ev.Type == schema.ChatEventProgress {
+			progress = append(progress, ev)
+		}
+	}
+	if len(progress) != 3 {
+		t.Fatalf("progress events = %d, want 3 (one per cumulative snapshot): %+v", len(progress), got)
+	}
+	prev := 0
+	for i, ev := range progress {
+		if ev.ToolName != "file.write" {
+			t.Errorf("progress[%d].ToolName = %q, want file.write", i, ev.ToolName)
+		}
+		if ev.ToolArgBytes <= prev {
+			t.Errorf("progress[%d].ToolArgBytes = %d, want growing past %d", i, ev.ToolArgBytes, prev)
+		}
+		prev = ev.ToolArgBytes
+	}
+
+	last := got[len(got)-1]
+	if last.Type != schema.ChatEventDone {
+		t.Fatalf("last event = %+v, want done", last)
+	}
+	if len(last.ToolCalls) != 1 || last.ToolCalls[0].Name != "file.write" {
+		t.Fatalf("ToolCalls = %+v, want one file.write call", last.ToolCalls)
+	}
+}

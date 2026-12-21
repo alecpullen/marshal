@@ -1174,6 +1174,31 @@ const factoryRestackNotOnBase = "the checkout does not stand on"
 // (factoryRestackRefusedUnclean), so the one constant is what both sides name.
 const factoryRestackRequiresClean = "restack requires clean owned branch"
 
+// factoryGitScratchPath is the factory's own scratch path in a worker's
+// checkout: files a check or a worker leaves under it are never the item's work.
+const factoryGitScratchPath = ".gotmp"
+
+// cleanScratch removes the untracked ignored files under the factory's own
+// scratch path (.gotmp/) before a rebase or target merge replays commits over
+// the checkout. A commit the replay carries may once have tracked a scratch
+// path (ML-04), and git refuses to check it out over the untracked file, which
+// stops the restack before it starts. The clean-checkout check cannot see the
+// ignored file, because git status leaves ignored paths out. Only ignored
+// files under .gotmp are removed (-X, never -x), and every other untracked
+// file is left untouched.
+func (g *factoryGit) cleanScratch(ctx context.Context, dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, factoryGitScratchPath)); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if _, err := g.git(ctx, dir, "clean", "-fdX", "--", factoryGitScratchPath); err != nil {
+		return fmt.Errorf("factory: could not remove scratch under %s: %v", factoryGitScratchPath, err)
+	}
+	return nil
+}
+
 // Restack replays the item's own commits — everything after oldBase — onto
 // newBase in the implementer's checkout, and publishes nothing: the controller
 // journales the new base and the item's next step publishes it (spec §4.3).
@@ -1222,6 +1247,9 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 			return "", "", nil, fmt.Errorf("factory: restack could not read whether the checkout stands on %s: %v", factorySeedShortSHA(oldBase), err)
 		}
 		return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
+	}
+	if err := g.cleanScratch(ctx, a.Project); err != nil {
+		return "", "", nil, err
 	}
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("rebase", "--onto", newBase, oldBase)...); err != nil {
 		// Cleanup runs on a detached context: a cancelled restack must still
@@ -1341,6 +1369,9 @@ func (g *factoryGit) MergeTarget(ctx context.Context, item FactoryItem, worker F
 	}
 	if _, err := g.git(ctx, a.Project, "merge-base", "--is-ancestor", target, "HEAD"); err == nil {
 		return current, tree, nil, nil
+	}
+	if err := g.cleanScratch(ctx, a.Project); err != nil {
+		return "", "", nil, err
 	}
 	message := fmt.Sprintf("Merge %s %s into %s", factoryTargetBranch(item), factorySeedShortSHA(target), item.Branch)
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("merge", "--no-ff", "--no-edit", "-m", message, target)...); err != nil {

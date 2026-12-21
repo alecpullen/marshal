@@ -276,6 +276,7 @@ class FloorSeenModel extends ChangeNotifier {
     if (_foreground == value) return;
     _foreground = value;
     if (!value) endLook();
+    notifyListeners();
   }
 
   /// The pill for the item, when a change latched one and it is still shown.

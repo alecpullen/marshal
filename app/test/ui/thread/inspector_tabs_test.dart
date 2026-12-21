@@ -195,7 +195,7 @@ void main() {
     }
     expect(find.text('Changes'), findsNothing);
     expect(find.text('Files'), findsNothing);
-    expect(find.text('SUBAGENTS'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
   });
 
   testWidgets('a new agent conversation opens on Overview', (tester) async {
@@ -205,8 +205,8 @@ void main() {
     expect(state.tab, InspectorTab.overview);
     // The Overview is projected from the stack and thread, not from the
     // host's Inspect body.
-    expect(find.text('SUBAGENTS'), findsOneWidget);
-    expect(find.text('SESSION'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
+    expect(find.text('Session'), findsOneWidget);
     expect(find.text('0 running'), findsOneWidget);
   });
 
@@ -373,7 +373,7 @@ void main() {
     expect(find.text('Attached'), findsNothing);
     expect(find.textContaining('null'), findsNothing);
     expect(find.textContaining('unknown'), findsNothing);
-    expect(find.text('SESSION'), findsOneWidget);
+    expect(find.text('Session'), findsOneWidget);
   });
 
   testWidgets('retry failure stays inside Inspect across tab switches', (
@@ -404,7 +404,7 @@ void main() {
 
     await tester.tap(find.text('Overview'));
     await tester.pumpAndSettle();
-    expect(find.text('SUBAGENTS'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
     expect(find.text('the bridge faulted'), findsNothing);
 
     await tester.tap(find.text('Inspect'));
@@ -431,19 +431,19 @@ void main() {
       inspectorBody: (tab) => Text('body ${tab.name}'),
     );
 
-    expect(find.text('SUBAGENTS'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
     expect(find.text('body changes'), findsNothing);
 
     await tester.tap(find.text('Changes'));
     await tester.pumpAndSettle();
     expect(state.tab, InspectorTab.changes);
     expect(find.text('body changes'), findsOneWidget);
-    expect(find.text('SUBAGENTS'), findsNothing);
+    expect(find.text('Subagents'), findsNothing);
 
     await tester.tap(find.text('Overview'));
     await tester.pumpAndSettle();
     expect(state.tab, InspectorTab.overview);
-    expect(find.text('SUBAGENTS'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
     expect(find.text('body changes'), findsNothing);
   });
 
@@ -482,7 +482,7 @@ void main() {
     // No docked column; the compact plan stays in the parent page while the
     // sheet is closed.
     expect(find.byType(Inspector), findsNothing);
-    expect(find.text('WORK PLAN'), findsOneWidget);
+    expect(find.text('Work plan'), findsOneWidget);
     expect(find.text('1 of 2 done'), findsOneWidget);
 
     await tester.tap(
@@ -491,7 +491,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Sheet), findsOneWidget);
     expect(find.byType(Inspector), findsOneWidget);
-    expect(find.text('WORK PLAN'), findsNWidgets(2));
+    expect(find.text('Work plan'), findsNWidgets(2));
     expect(find.text('First step'), findsNWidgets(2));
     expect(tester.takeException(), isNull);
 
@@ -500,7 +500,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(Sheet), findsNothing);
-    expect(find.text('WORK PLAN'), findsOneWidget);
+    expect(find.text('Work plan'), findsOneWidget);
   });
 
   testWidgets('keyboard return jumps to the selected task and unfolds it', (
@@ -605,7 +605,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(state.width, InspectorWidth.docked);
     expect(state.tab, InspectorTab.overview);
-    expect(find.text('SUBAGENTS'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
     expect(find.text('One'), findsOneWidget);
     expect(find.text('1 running'), findsOneWidget);
   });
@@ -657,7 +657,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Sheet), findsOneWidget);
     expect(state.tab, InspectorTab.overview);
-    expect(find.text('SUBAGENTS'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
     // The count is now in the panel, still once.
     expect(find.text('2 running'), findsOneWidget);
   });
@@ -690,7 +690,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Sheet), findsOneWidget);
     expect(state.tab, InspectorTab.overview);
-    expect(find.text('SUBAGENTS'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
     // The panel shows the count itself, so the parent page stays empty and
     // the count appears once only.
     expect(find.text('1 running'), findsOneWidget);

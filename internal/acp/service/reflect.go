@@ -20,6 +20,17 @@ var (
 	errReflectionStopped          = errors.New("reflection stopped before it was saved")
 )
 
+// reflectionCanceled is the error a cancelled or timed-out reflection returns.
+// It is checked after the provider call too: a provider that ignores its
+// context can still return a successful reply after a Stop or the inference
+// deadline, and that reply must not be committed.
+func reflectionCanceled(ctxErr error) error {
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
+		return fmt.Errorf("reflection timed out: %w", ctxErr)
+	}
+	return ctxErr
+}
+
 // Reflect runs one explicit reflection on the session: it claims the session's
 // run slot (one run at a time, via runTurn), builds the evidence snapshot from
 // the active branch of the active generation, makes one tool-free provider
@@ -73,6 +84,12 @@ func (s *Session) Reflect(ctx context.Context) (acpwire.ReflectResult, error) {
 				}
 				return err
 			}
+			// The provider can ignore its context and return a result after
+			// a Stop or the inference deadline: a cancelled or timed-out run
+			// must not commit even when the reply looks valid.
+			if ctxErr := callCtx.Err(); ctxErr != nil {
+				return reflectionCanceled(ctxErr)
+			}
 			if len(msg.ToolCalls) > 0 {
 				return errors.New("reflection rejected: the model returned a tool call")
 			}
@@ -82,6 +99,15 @@ func (s *Session) Reflect(ctx context.Context) (acpwire.ReflectResult, error) {
 			}
 			if s.state.LeafID() != branch || s.state.Generation().ID != gen.ID {
 				return errReflectionStale
+			}
+			// Stop wins until the durable commit boundary: re-check after
+			// validation so a stop that landed while validating does not
+			// commit an entry.
+			if ctxErr := runCtx.Err(); ctxErr != nil {
+				return reflectionCanceled(ctxErr)
+			}
+			if s.closed.Load() {
+				return errSessionClosed
 			}
 			body := reflection.Render(ev, lessons, prefs)
 			candidate := session.ReflectionCandidate{

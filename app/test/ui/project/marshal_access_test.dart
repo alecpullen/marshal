@@ -61,7 +61,7 @@ void main() {
       ),
     );
 
-    expect(find.text('WHAT MARSHAL MAY DO HERE'), findsOneWidget);
+    expect(find.text('What Marshal may do here'), findsOneWidget);
     for (final (_, label) in marshalAccessFields) {
       expect(find.text(label), findsOneWidget);
     }

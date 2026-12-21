@@ -208,7 +208,7 @@ void main() {
       ),
     );
 
-    expect(find.text('PULL REQUESTS'), findsOneWidget);
+    expect(find.text('Pull requests'), findsOneWidget);
     expect(find.byType(PrCard), findsNWidgets(2));
     expect(find.text('Quiet capture mode'), findsOneWidget);
     expect(find.text('Fix flaky calendar test'), findsOneWidget);
@@ -577,7 +577,7 @@ void main() {
     );
     await tester.pumpWidget(show(overview));
 
-    expect(find.text('ACTIVITY'), findsOneWidget);
+    expect(find.text('Activity'), findsOneWidget);
     // The event's kind is worded for a person, and the detail and the age sit
     // beside it.
     expect(find.text('Agent spawn'), findsOneWidget);

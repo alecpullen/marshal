@@ -65,12 +65,14 @@ Map<String, Object?> queueStatus(
   int held = 0,
   int? free,
   List<Map<String, Object?>> next = const [],
+  bool paused = false,
 }) => {
   'lanes': lanes,
   'held': held,
   'free': free ?? (lanes - held < 0 ? 0 : lanes - held),
   'next': next,
   'items': items,
+  'paused': paused,
 };
 
 /// The command answer the bridge gives for one item.
@@ -208,6 +210,7 @@ FactoryQueueStatus _emptyQueueStatus() => FactoryQueueStatus(
   free: 2,
   next: const [],
   items: const [],
+  paused: false,
 );
 
 FactoryQueueStatus _queueState(

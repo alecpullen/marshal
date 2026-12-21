@@ -37,8 +37,11 @@ const (
 	factoryCIRepairMaxLogBytes = 512 << 10
 	// factoryCIRepairMaxLines bounds the line scan.
 	factoryCIRepairMaxLines = 20000
-	// factoryCIRepairMaxLine bounds one scanned line. A longer line is a log the
-	// classifier cannot reason about and falls back.
+	// factoryCIRepairMaxLine bounds one scanned line. A longer structural line
+	// (a test failure, footer, package boundary or annotation) is a log the
+	// classifier cannot trust and falls back; a longer non-structural test-body or
+	// command line is skipped after it is checked for an unsupported failure
+	// class.
 	factoryCIRepairMaxLine = 4096
 	// factoryCIRepairMaxPairsPerCheck bounds the pairs kept for one check.
 	factoryCIRepairMaxPairsPerCheck = 8
@@ -63,7 +66,7 @@ const (
 // complete, unambiguous Go test failure block. Any uncertainty answers false so
 // the caller keeps the existing reviewer path.
 func factoryDirectCIFailures(ci FactoryCI, expected []FactoryCheckKey, head string) ([]factoryCIFailure, bool) {
-	if head == "" || !ci.Complete || ci.HeadSHA == "" || ci.HeadSHA != head || len(expected) == 0 {
+	if head == "" || len(head) > factoryCIRepairMaxHead || strings.ContainsAny(head, " \t\r\n") || !ci.Complete || ci.HeadSHA == "" || ci.HeadSHA != head || len(expected) == 0 {
 		return nil, false
 	}
 	required := make(map[FactoryCheckKey]bool, len(expected))
@@ -104,6 +107,12 @@ func factoryDirectCIFailures(ci FactoryCI, expected []FactoryCheckKey, head stri
 		case "success":
 		case "failure":
 			if c.Key.Kind != "check_run" || c.Key.AppID <= 0 || c.ID == "" {
+				return nil, false
+			}
+			if c.Key.Name == "" || len(c.Key.Name) > factoryCIRepairMaxCheckName || len(c.ID) > factoryCIRepairMaxRunID {
+				// Enforce the same bounds validateFactoryDirectCIRepair
+				// rejects: an out-of-bounds check falls back to the reviewer
+				// instead of wedging store.Update on every tick.
 				return nil, false
 			}
 			failed = append(failed, c)
@@ -154,16 +163,47 @@ func factoryParseGoTestLog(log string) ([]factoryCITestPair, bool, bool) {
 		return nil, false, false
 	}
 	var (
-		pairs     []factoryCITestPair
-		pending   []string
-		truncated bool
+		pairs        []factoryCITestPair
+		pending      []string
+		truncated    bool
+		inGoEnvGroup bool
 	)
 	for _, raw := range lines {
-		if len(raw) > factoryCIRepairMaxLine {
-			return nil, false, false
-		}
 		line := factorySanitizeGoLogLine(raw)
 		if line == "" {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "##[group]") {
+			// actions/setup-go prints the whole `go env` output inside a
+			// group, including GOPROXY='https://proxy.golang.org,direct'.
+			// It is ordinary job output, never failure evidence.
+			if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(trimmed, "##[group]")), "go env") {
+				inGoEnvGroup = true
+			}
+			continue
+		}
+		if inGoEnvGroup {
+			if strings.HasPrefix(trimmed, "##[endgroup]") {
+				inGoEnvGroup = false
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "GOPROXY=") {
+			continue
+		}
+		if len(line) > factoryCIRepairMaxLine {
+			// An overlong test-body or command line is not structural: it is
+			// still checked for an unsupported failure class, and skipped
+			// when it carries none. A structural line (a test failure, footer,
+			// package boundary or annotation) that is overlong is a log the
+			// classifier cannot trust, so it falls back.
+			if factoryGoLogLineStructural(line) {
+				return nil, false, false
+			}
+			if factoryGoLogLineUnsupported(line) {
+				return nil, false, false
+			}
 			continue
 		}
 		if factoryGoLogStepExitAnnotation(line) {
@@ -180,9 +220,6 @@ func factoryParseGoTestLog(log string) ([]factoryCITestPair, bool, bool) {
 			return nil, false, false
 		}
 		if name, indent, ok := factoryGoFailTestLine(line); ok {
-			if !factoryValidGoTestName(name) {
-				return nil, false, false
-			}
 			if indent > 0 {
 				// A nested subtest is only associated when a parent failure for it
 				// is already in the block; otherwise it is quoted or truncated.
@@ -196,6 +233,16 @@ func factoryParseGoTestLog(log string) ([]factoryCITestPair, bool, bool) {
 				if !parent {
 					return nil, false, false
 				}
+				if !factoryValidGoTestName(name) {
+					// A nested name we cannot keep (an unusual symbol, or
+					// more than the bounded depth) keeps the valid parent
+					// already in the block, and marks the result truncated
+					// rather than discarding the parent failure.
+					truncated = true
+					continue
+				}
+			} else if !factoryValidGoTestName(name) {
+				return nil, false, false
 			}
 			pending = append(pending, name)
 			continue
@@ -248,6 +295,9 @@ func factoryCITestPairPresent(pairs []factoryCITestPair, pair factoryCITestPair)
 // matching happens on a clean line and no control byte can reach an identifier.
 func factorySanitizeGoLogLine(s string) string {
 	s = strings.TrimSuffix(s, "\r")
+	// A UTF-8 BOM at the start of the retained log would otherwise sit in
+	// front of the first line's timestamp and defeat timestamp stripping.
+	s = strings.TrimPrefix(s, "\ufeff")
 	s = factoryStripGoLogTimestamp(s)
 	s = strings.ToValidUTF8(s, "\uFFFD")
 	var b strings.Builder
@@ -255,8 +305,27 @@ func factorySanitizeGoLogLine(s string) string {
 	for n := 0; n < len(s); {
 		ch := s[n]
 		if ch == 0x1b {
+			// OSC: ESC ']' payload terminated by BEL or ST. The payload may
+			// hold anything, including spaces and newlines, and must never
+			// leak into the cleaned line (an OSC 8 hyperlink, for example).
+			if n+1 < len(s) && s[n+1] == ']' {
+				m := n + 2
+				for m < len(s) {
+					if s[m] == 0x07 {
+						m++
+						break
+					}
+					if s[m] == 0x1b && m+1 < len(s) && s[m+1] == '\\' {
+						m += 2
+						break
+					}
+					m++
+				}
+				n = m
+				continue
+			}
 			// CSI: ESC '[' parameters finals
-			if n+1 < len(s) && (s[n+1] == '[' || s[n+1] == ']') {
+			if n+1 < len(s) && s[n+1] == '[' {
 				m := n + 2
 				for m < len(s) && s[m] >= 0x20 && s[m] <= 0x3f {
 					m++
@@ -374,34 +443,33 @@ func factoryGoDurationToken(s string) bool {
 // failure footer with the package to associate; bad is an unsupported footer
 // class (build/setup failure).
 func factoryGoFailFooter(line string) (pkg string, ok, bad bool) {
-	if !strings.HasPrefix(line, "FAIL") {
-		return "", false, false
-	}
-	if strings.HasPrefix(line, "FAIL:") || strings.HasPrefix(line, "FAIL ") && !strings.HasPrefix(line, "FAIL\t") && len(strings.Fields(line)) != 2 && len(strings.Fields(line)) != 3 {
-		return "", false, false
-	}
 	if strings.Contains(line, "[build failed]") || strings.Contains(line, "[setup failed]") {
 		return "", false, true
 	}
-	fields := strings.Fields(line)
-	if len(fields) < 2 || fields[0] != "FAIL" {
+	if !strings.HasPrefix(line, "FAIL\t") {
+		// A Go test package summary footer is tab-separated: "FAIL\tpkg\tdur".
+		// A space-separated "FAIL pkg" is prose or a shell comment, not a
+		// footer, and a bare "FAIL" ends a block without naming a package.
 		return "", false, false
 	}
-	if len(fields) == 2 {
-		return fields[1], true, false
+	fields := strings.Split(line, "\t")
+	if len(fields) != 3 || fields[1] == "" {
+		return "", false, false
 	}
-	if len(fields) == 3 {
-		if !factoryGoDurationToken("(" + fields[2] + ")") {
-			return "", false, false
-		}
-		return fields[1], true, false
+	if !factoryGoDurationToken("(" + fields[2] + ")") {
+		return "", false, false
 	}
-	return "", false, false
+	return fields[1], true, false
 }
 
-// factoryGoPackageBoundary reports a line that ends one package's block without
-// a failure: an "ok" summary or a "[no test files]" line.
+// factoryGoPackageBoundary reports a column-0 line that ends one package's block
+// without a failure: an "ok" summary or a "[no test files]" line. An indented
+// "ok pkg" or "? pkg" is quoted test output inside a test body, not a package
+// boundary.
 func factoryGoPackageBoundary(line string) bool {
+	if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+		return false
+	}
 	fields := strings.Fields(line)
 	if len(fields) < 2 {
 		return false
@@ -410,6 +478,51 @@ func factoryGoPackageBoundary(line string) bool {
 		return factoryValidGoPackage(fields[1])
 	}
 	return fields[0] == "?" && factoryValidGoPackage(fields[1])
+}
+
+// factoryGoCompilerHeader reports a column-0 Go compiler package header:
+// "# <pkg>" or "# <pkg> [<pkg>.test]". The package token must be a valid
+// import path, so an indented "# ..." in a test diff or an echoed workflow
+// shell comment "# comment" is never read as a build failure.
+func factoryGoCompilerHeader(line string) bool {
+	if !strings.HasPrefix(line, "# ") {
+		return false
+	}
+	fields := strings.Fields(strings.TrimSpace(line[len("# "):]))
+	if len(fields) == 0 || !factoryValidGoPackage(fields[0]) {
+		return false
+	}
+	if len(fields) == 1 {
+		return true
+	}
+	if len(fields) != 2 || !strings.HasPrefix(fields[1], "[") || !strings.HasSuffix(fields[1], "]") {
+		return false
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(fields[1], "["), "]")
+	if !strings.HasSuffix(inner, ".test") {
+		return false
+	}
+	return factoryValidGoPackage(strings.TrimSuffix(inner, ".test"))
+}
+
+// factoryGoLogLineStructural reports whether line is a structural line the Go
+// test-log classifier reads: a test failure, a package footer, a package
+// boundary, a compiler header or a runner annotation. An overlong line that is
+// structural falls back; an overlong test body or command echo does not.
+func factoryGoLogLineStructural(line string) bool {
+	if _, _, ok := factoryGoFailTestLine(line); ok {
+		return true
+	}
+	if _, ok, bad := factoryGoFailFooter(line); ok || bad {
+		return true
+	}
+	if factoryGoPackageBoundary(line) {
+		return true
+	}
+	if factoryGoLogStepExitAnnotation(line) {
+		return true
+	}
+	return factoryGoCompilerHeader(line)
 }
 
 // factoryGoLogStepExitAnnotation reports the GitHub Actions runner's terminal
@@ -441,14 +554,17 @@ func factoryGoLogStepExitAnnotation(line string) bool {
 // trace, a timeout, cancellation, a runner error, or a dependency or network
 // failure.
 func factoryGoLogLineUnsupported(line string) bool {
+	if factoryGoCompilerHeader(line) {
+		// "# pkg" at column 0 is a compiler's package header for a build
+		// failure; an indented "# ..." in a diff or a shell comment is not.
+		return true
+	}
 	trimmed := strings.TrimSpace(line)
 	switch {
 	case strings.HasPrefix(trimmed, "panic:"),
 		strings.HasPrefix(trimmed, "fatal error:"),
 		strings.HasPrefix(trimmed, "goroutine "),
-		strings.HasPrefix(trimmed, "##[error]"),
-		strings.HasPrefix(trimmed, "# "):
-		// "# pkg" is a compiler's package header for a build failure.
+		strings.HasPrefix(trimmed, "##[error]"):
 		return true
 	case strings.HasPrefix(trimmed, "go: "):
 		// "go: downloading ..." is ordinary progress output; every other go:
@@ -471,13 +587,35 @@ func factoryGoLogLineUnsupported(line string) bool {
 		"connection reset by peer",
 		"temporary failure in name resolution",
 		"server misbehaving",
-		"proxy.golang.org",
 		"signal: killed",
 		"Process completed with exit code",
 		"The operation was canceled",
 	} {
 		if strings.Contains(line, marker) {
 			return true
+		}
+	}
+	if strings.Contains(line, "proxy.golang.org") {
+		// actions/setup-go prints GOPROXY='https://proxy.golang.org,direct'
+		// in `go env` output on every job run; that is ordinary job output.
+		// Only an error fetching from the proxy is a module failure.
+		if strings.Contains(trimmed, "GOPROXY=") {
+			return false
+		}
+		for _, marker := range []string{
+			`Get "`,
+			"dial tcp",
+			"lookup ",
+			"no such host",
+			"i/o timeout",
+			"connection refused",
+			"connection reset by peer",
+			"temporary failure in name resolution",
+			"server misbehaving",
+		} {
+			if strings.Contains(line, marker) {
+				return true
+			}
 		}
 	}
 	return false
@@ -493,7 +631,7 @@ func factoryValidGoTestName(name string) bool {
 	if len(parts) > factoryCIRepairMaxSegments {
 		return false
 	}
-	for _, part := range parts {
+	for idx, part := range parts {
 		if part == "" {
 			return false
 		}
@@ -501,7 +639,11 @@ func factoryValidGoTestName(name string) bool {
 			ch := part[n]
 			switch {
 			case ch >= 'A' && ch <= 'Z', ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
-			case ch == '_' || ch == '-' || ch == '.':
+			case ch == '_':
+			case idx > 0 && (ch == '-' || ch == '.'):
+			case idx > 0 && strings.IndexByte(":,=#()'+", ch) >= 0:
+				// Go's testing package preserves these in t.Run subtest names
+				// (table-driven tests use ":=", "#01", "(a=b)" and so on).
 			default:
 				return false
 			}
@@ -567,7 +709,14 @@ func factoryDirectCIRepairEvidence(i FactoryItem, r FactoryRound, observed Facto
 	if !ok || len(failures) == 0 {
 		return nil, false
 	}
-	return factoryDirectCIRepairPayload(r, *observed.CI, failures), true
+	p := factoryDirectCIRepairPayload(r, *observed.CI, failures)
+	if p == nil || validateFactoryDirectCIRepair(*p) != nil {
+		// Never return a payload the validator would refuse on store.Update:
+		// that would wedge the item on every scheduler tick. Fall back to the
+		// existing reviewer path instead.
+		return nil, false
+	}
+	return p, true
 }
 
 // factoryDirectCIRepairPayload builds the compact evidence payload from the
@@ -726,8 +875,8 @@ func (c *FactoryController) withdrawDirectCIRepairEffect(item FactoryItem, e Fac
 			if n := len(dst.Rounds); n > 0 && dst.Rounds[n-1].ImplementEffectID == last.ID && dst.Rounds[n-1].HeadSHA == "" {
 				dst.Rounds = dst.Rounds[:n-1]
 			}
-			dst.State = "checking"
 		}
+		dst.State = "checking"
 		return nil
 	})
 }
@@ -783,12 +932,12 @@ func factorySafeCheckURL(raw string) string {
 		return ""
 	}
 	for _, r := range raw {
-		if r < 0x21 || r == 0x7f || unicode.IsSpace(r) {
+		if r < 0x21 || r == 0x7f || unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return ""
 		}
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 		return ""
 	}
 	return raw
@@ -814,7 +963,7 @@ func validateFactoryDirectCIRepair(p FactoryDirectCIRepair) error {
 		if c.RunID == "" || len(c.RunID) > factoryCIRepairMaxRunID {
 			return fmt.Errorf("invalid direct CI repair run id")
 		}
-		if len(c.URL) > factoryCIRepairMaxURLLength {
+		if len(c.URL) > factoryCIRepairMaxURLLength || (c.URL != "" && factorySafeCheckURL(c.URL) == "") {
 			return fmt.Errorf("invalid direct CI repair check url")
 		}
 		if len(c.Pairs) == 0 || len(c.Pairs) > factoryCIRepairMaxPairsPerCheck {
@@ -836,8 +985,13 @@ func factoryValidGoPackage(pkg string) bool {
 	if len(pkg) < 2 || len(pkg) > factoryCIRepairMaxPackage {
 		return false
 	}
-	if !strings.ContainsAny(pkg, "/.") || strings.HasPrefix(pkg, ".") || strings.HasSuffix(pkg, "/") || strings.Contains(pkg, "//") {
+	if !strings.ContainsAny(pkg, "/.") || strings.HasPrefix(pkg, ".") || strings.HasPrefix(pkg, "/") || strings.HasSuffix(pkg, "/") || strings.HasSuffix(pkg, ".") || strings.Contains(pkg, "//") {
 		return false
+	}
+	for _, seg := range strings.Split(pkg, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
 	}
 	for n := 0; n < len(pkg); n++ {
 		ch := pkg[n]

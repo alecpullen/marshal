@@ -1,57 +1,40 @@
 package contract
 
-// The plan usage each provider on a host reports (subscription usage design U4,
-// plan 2 decisions 4 and 5): what turns are spending against a subscription —
-// a five-hour window, a week, a monthly allowance — instead of against tokens.
-// The daemon asks its agents for it and answers it at GET /api/models/usage.
+// The plan-usage route (web/bridge/models.go): what each configured model
+// provider reports of its subscription's limits. The types mirror
+// acpwire's, because the route passes the agent's answer through
+// unwritten.
 
-// ProviderUsageList is GET /api/models/usage's answer: one entry per provider
-// that reported a reading on this host, in provider-name order. A provider with
-// no reading is absent rather than present with an empty meter.
-type ProviderUsageList struct {
+// ProviderUsageAnswer is GET /api/models/usage's answer: one entry per
+// configured provider that reports plan usage.
+type ProviderUsageAnswer struct {
 	Providers []ProviderUsage `json:"providers"`
 }
 
-// ProviderUsage is one provider's newest reading on this host, how old it is,
-// and the sentence of the attempt that failed beside the last good reading.
+// ProviderUsage is one provider's plan usage: its plan, the windows it
+// reported, its balances, the age and source of the reading, and the sentence
+// its last poll failed with.
 type ProviderUsage struct {
-	Provider string `json:"provider"`
-	// Plan names the subscription, when the provider names one.
-	Plan string `json:"plan,omitempty"`
-	// Windows are the limits the plan counts against, each used as a fraction
-	// from 0 (nothing spent) to 1 (full).
-	Windows []UsageWindow `json:"windows,omitempty"`
-	// Balances are the credit the plan holds, each in its own currency.
-	Balances []UsageBalance `json:"balances,omitempty"`
-	// ObservedAt is when the reading was made, RFC 3339.
-	ObservedAt string `json:"observedAt,omitempty"`
-	// Source is where the reading came from: "response" for one a provider's
-	// own answer carried, "poll" for one its endpoint was asked for.
-	Source string `json:"source,omitempty"`
-	// AgeSeconds is how old the reading was when this answer was built, so a
-	// client shows a stale reading as stale instead of as current. It is
-	// measured here rather than sent by the agent: the bridge is the party
-	// that knows when its own holdings were last refilled.
-	AgeSeconds int64 `json:"ageSeconds"`
-	// Error is the sentence of the newest attempt that failed, if it did. The
-	// reading beside it is still the last one that succeeded.
-	Error string `json:"error,omitempty"`
+	Provider   string         `json:"provider"`
+	Plan       string         `json:"plan,omitempty"`
+	Windows    []UsageWindow  `json:"windows,omitempty"`
+	Balances   []UsageBalance `json:"balances,omitempty"`
+	ObservedAt string         `json:"observedAt,omitempty"`
+	Source     string         `json:"source,omitempty"`
+	Error      string         `json:"error,omitempty"`
 }
 
-// UsageWindow is one limit's consumption. Used is stored as used rather than
-// remaining because Codex reports used and Ollama Cloud reports remaining, and
-// one direction keeps every comparison simple.
+// UsageWindow is one limit's consumption in a plan usage reading. Limited is
+// present only when the provider reported a status: true is its rate-limited.
 type UsageWindow struct {
-	Label string `json:"label"`
-	// Used runs from 0 (nothing spent) to 1 (the window is full).
-	Used float64 `json:"used"`
-	// ResetAt is when the window resets, RFC 3339, when the provider says.
-	ResetAt string `json:"resetsAt,omitempty"`
+	Label   string  `json:"label"`
+	Used    float64 `json:"used"`
+	ResetAt string  `json:"resetsAt,omitempty"`
+	Limited *bool   `json:"limited,omitempty"`
 }
 
-// UsageBalance is one balance a reading reports. Allowance is a pointer because
-// "nothing left" and "out of an amount the provider did not report" are
-// different answers.
+// UsageBalance is one balance in a plan usage reading. Allowance is a pointer
+// because "out of nothing" and "out of an amount we do not know" differ.
 type UsageBalance struct {
 	Label     string   `json:"label"`
 	Remaining float64  `json:"remaining"`

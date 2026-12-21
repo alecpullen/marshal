@@ -62,7 +62,7 @@ void main() {
           1,
         );
         expect(
-          find.descendant(of: rack, matching: find.text('LANES')),
+          find.descendant(of: rack, matching: find.text('Lanes')),
           findsNothing,
         );
         expect(
@@ -83,7 +83,7 @@ void main() {
 
         expect(reported.last['rack'], isFalse);
         expect(
-          find.descendant(of: rack, matching: find.text('LANES')),
+          find.descendant(of: rack, matching: find.text('Lanes')),
           findsOneWidget,
         );
         // The parked sessions are one line, closed.
@@ -107,14 +107,14 @@ void main() {
         );
 
         expect(
-          find.descendant(of: rack, matching: find.text('LANES')),
+          find.descendant(of: rack, matching: find.text('Lanes')),
           findsOneWidget,
         );
         await tester.ensureVisible(find.text(summary));
         await tester.tap(find.text(summary));
         await tester.pump();
         expect(
-          find.descendant(of: rack, matching: find.text('LANES')),
+          find.descendant(of: rack, matching: find.text('Lanes')),
           findsNothing,
         );
       });

@@ -290,7 +290,12 @@ type Runner struct {
 	// Sleep backs the reconnect wait loop's backoff. Nil means a ctx-aware
 	// time.Sleep; tests substitute an instant (or clock-advancing) fake so
 	// reconnect behaviour can be exercised without real waiting.
-	Sleep                func(ctx context.Context, d time.Duration) error
+	Sleep func(ctx context.Context, d time.Duration) error
+	// CapacityMaxWait is the total time a model call waits out a provider's
+	// capacity, overload or rate-limit answer before it gives up. Zero uses
+	// DefaultCapacityMaxWait; a negative value turns the wait off, so such an
+	// answer is retried like any other failure.
+	CapacityMaxWait      time.Duration
 	MaxToolIterations    int
 	MaxRetries           int
 	MaxTurnContextTokens int
@@ -992,6 +997,7 @@ func (r *Runner) copyReloadable(other *Runner) {
 	r.ProjectID = other.ProjectID
 	r.Now = other.Now
 	r.Sleep = other.Sleep
+	r.CapacityMaxWait = other.CapacityMaxWait
 	r.MaxToolIterations = other.MaxToolIterations
 	r.MaxRetries = other.MaxRetries
 	r.MaxTurnContextTokens = other.MaxTurnContextTokens
@@ -3160,6 +3166,10 @@ func (r *Runner) ChatOnce(ctx context.Context, req schema.ChatRequest) (schema.C
 			return schema.ChatMessage{}, errStreamInterrupted
 		case schema.ChatEventDone:
 			resp.Content += event.Delta
+			// Surface complete native tool calls so the caller can reject a
+			// tool-call reply as a whole (Reflect does): dropping them
+			// would make a tool call look like an empty answer.
+			resp.ToolCalls = append(resp.ToolCalls, event.ToolCalls...)
 		}
 	}
 	return resp, nil

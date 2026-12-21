@@ -256,7 +256,7 @@ func validateRoot(raw string) (string, error) {
 }
 
 func validateProfileFields(p Profile) error {
-	if !printableBounded(p.Version, 128) || !printableBounded(p.Model, 256) {
+	if !printableBounded(p.Version, maxEngineVersionBytes) || !printableBounded(p.Model, maxSampleTextBytes) {
 		return errorWith(CodeInvalidRequest)
 	}
 	if !validProviderName(p.Provider) {
@@ -272,7 +272,7 @@ func validateProfileFields(p Profile) error {
 }
 
 func validProviderName(name string) bool {
-	if name == "" || len(name) > 64 || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") ||
+	if name == "" || len(name) > maxProviderBytes || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") ||
 		strings.Contains(name, "..") {
 		return false
 	}

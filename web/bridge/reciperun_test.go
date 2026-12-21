@@ -384,6 +384,35 @@ func TestLastJSONBlock(t *testing.T) {
 	}
 }
 
+func TestLastJSONBlockTagsAndNewlines(t *testing.T) {
+	for name, text := range map[string]string{
+		"upper tag":        "```JSON\n{\"a\":1}\n```",
+		"space after tag":  "```json  \n{\"a\":1}\n```",
+		"space before tag": "``` json\n{\"a\":1}\n```",
+		"tabs around tag":  "```\tjson\t\n{\"a\":1}\n```",
+		"crlf newlines":    "```json\r\n{\"a\":1}\r\n```",
+		"crlf no tag gap":  "```JSON\r\n{\"a\":1}\r\n```",
+	} {
+		if got, ok := lastJSONBlock(text); !ok || got != `{"a":1}` {
+			t.Errorf("%s: got %q, %v", name, got, ok)
+		}
+	}
+	for name, text := range map[string]string{
+		"jsonl fence":      "```jsonl\n{\"a\":1}\n```",
+		"javascript fence": "```javascript\n{\"a\":1}\n```",
+		"json suffix":      "```jsonx\n{\"a\":1}\n```",
+		"no newline after": "```json{\"a\":1}```",
+	} {
+		if got, ok := lastJSONBlock(text); ok {
+			t.Errorf("%s: matched %q", name, got)
+		}
+	}
+	// A trailing unterminated fence still falls back to the complete one before it.
+	if got, ok := lastJSONBlock("```json\n{\"a\":1}\n```\ntext\n```JSON\n{\"b\":2}"); !ok || got != `{"a":1}` {
+		t.Errorf("unterminated tail = %q, %v", got, ok)
+	}
+}
+
 func TestRecipeRunRoute(t *testing.T) {
 	f, agentOf := recipeFleet(t, nil)
 	s := NewServer(f)
@@ -409,6 +438,7 @@ func TestRecipeRunRoute(t *testing.T) {
 		"unknown recipe":   {"/api/recipes/nope/run", map[string]any{"project": root}, http.StatusNotFound},
 		"no project":       {"/api/recipes/summarize-changes/run", map[string]any{"inputs": map[string]string{"since": "x"}}, http.StatusBadRequest},
 		"relative project": {"/api/recipes/summarize-changes/run", map[string]any{"project": "rel", "inputs": map[string]string{"since": "x"}}, http.StatusBadRequest},
+		"unknown repo":     {"/api/recipes/summarize-changes/run", map[string]any{"repoId": "nope", "inputs": map[string]string{"since": "x"}}, http.StatusBadRequest},
 	} {
 		if rec := doReq(t, s, http.MethodPost, tc.path, tc.body, nil); rec.Code != tc.want {
 			t.Errorf("%s: %d %s, want %d", name, rec.Code, rec.Body.String(), tc.want)

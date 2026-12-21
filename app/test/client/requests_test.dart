@@ -521,6 +521,22 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     ),
   );
 
+  await r.call(
+    'factoryRoutes',
+    () => c.factoryRoutes(
+      const FactoryRouteChangeRequest(
+        requestID: 'request-1',
+        routes: FactoryRouteSet(reviewer: {'model': 'provider/model'}),
+        reason: 'reason',
+      ),
+    ),
+  );
+  await r.call(
+    'pauseFactory',
+    () => c.pauseFactory(reason: 'reason', by: 'person'),
+  );
+  await r.call('resumeFactory', () => c.resumeFactory(reason: 'reason'));
+
   // Schedules, recipes and watches.
   await r.call('schedules', c.schedules);
   await r.call(
@@ -692,7 +708,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('deleteCredential', () => c.deleteCredential('cred-1'));
   await r.call('models', c.models);
   await r.call('providerTemplates', c.providerTemplates);
-  await r.call('providerUsage', c.providerUsage);
+  await r.call('planUsage', c.planUsage);
   await r.call(
     'createProvider',
     () => c.createProvider(

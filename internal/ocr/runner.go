@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -176,8 +177,11 @@ func (r *Runner) retainAndCompare(ctx context.Context, req Request, inv *invocat
 		}
 		// Retain this session even when the previous one cannot be compared:
 		// one bad retained artifact must not stop new sessions being kept
-		// (factory OCR D6). A failed retention never changes the review.
-		_ = req.History.Retain(req.Scope, inv.ocrHomeDir, inv.root, res.SessionID)
+		// (factory OCR D6). A failed retention never changes the review,
+		// but it is logged so a broken scope is not silently invisible.
+		if err := req.History.Retain(req.Scope, inv.ocrHomeDir, inv.root, res.SessionID); err != nil {
+			slog.Default().Warn("ocr: retain history session failed", "code", CodeOf(err), "err", err)
+		}
 		return
 	}
 	if restored.SessionID == "" {
@@ -205,8 +209,11 @@ func (r *Runner) retainAndCompare(ctx context.Context, req Request, inv *invocat
 		res.Comparison = DecodeComparison(raw, restored.SessionID, res.SessionID, *res, req.Profile.SecretRef)
 	}
 	// Retain this session for the next repair round. A failed retention
-	// never changes the review.
-	_ = req.History.Retain(req.Scope, inv.ocrHomeDir, inv.root, res.SessionID)
+	// never changes the review, but it is logged so a broken scope is not
+	// silently invisible.
+	if err := req.History.Retain(req.Scope, inv.ocrHomeDir, inv.root, res.SessionID); err != nil {
+		slog.Default().Warn("ocr: retain history session failed", "code", CodeOf(err), "err", err)
+	}
 }
 
 // runComparison invokes `ocr session compare --json` in the same isolated

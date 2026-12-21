@@ -188,11 +188,18 @@ const FactoryHoldDaemonUpdate = "daemon_update"
 // design U6, plan 4 decision 2). The item holds no lane while it waits.
 const FactoryHoldProviderLimit = "provider_limit"
 
+// FactoryHoldPaused is the hold a person's pause puts on an item: the host's
+// factory is halted and admits no new step until a person resumes it.
+const FactoryHoldPaused = "paused"
+
 // FactoryHold says why a factory item's next step has not started.
 type FactoryHold struct {
-	// Reason is a closed vocabulary: FactoryHoldDaemonUpdate or
-	// FactoryHoldProviderLimit.
+	// Reason is a closed vocabulary: FactoryHoldDaemonUpdate,
+	// FactoryHoldProviderLimit or FactoryHoldPaused.
 	Reason string `json:"reason"`
+	// Detail carries the person's words about a pause. Reason is a closed
+	// vocabulary and cannot, so a person's reason and name go here.
+	Detail string `json:"detail,omitempty"`
 	// Step is the kind of the journalled effect that waits (publish, implement,
 	// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
 	Step string `json:"step"`
@@ -347,6 +354,10 @@ type FactoryHealth struct {
 	// is sent again when the pause lifts. Only pauses still in force are
 	// served, and none at all is omitted.
 	ProviderPauses []FactoryProviderPause `json:"providerPauses,omitempty"`
+	// Pause is a person's halt of the host's factory, or nil when it is not
+	// paused. It carries who set it and why, which the closed Scheduler
+	// vocabulary cannot.
+	Pause *FactoryPause `json:"pause,omitempty"`
 	// ProviderHolds are the model providers a fresh plan reading holds the
 	// factory off before any turn fails: a window of their subscription is at
 	// or above the host's threshold, so no worker turn starts on them until it

@@ -146,6 +146,22 @@ type factoryRequestEntry struct {
 // one previous journal is kept. A crash at any point leaves one complete
 // journal under the name the store opens. A request whose record compaction
 // removed answers the item at its current version.
+
+// factoryArchiveAfter is how long a finished item stays in the hot list: a
+// closed or discarded item whose last write is older than this before the
+// store's clock is archived, and List leaves it out. It is computed when read,
+// so nothing is journalled and no file format changes (spec D2).
+const factoryArchiveAfter = 24 * time.Hour
+
+// factoryArchived reports whether an item is archived: finished, and last
+// written more than factoryArchiveAfter before now.
+func factoryArchived(i FactoryItem, now time.Time) bool {
+	if i.State != "closed" && i.State != "discarded" {
+		return false
+	}
+	return now.Sub(i.UpdatedAt) > factoryArchiveAfter
+}
+
 type FactoryStore struct {
 	mu       sync.Mutex
 	dir      string
@@ -201,6 +217,25 @@ type FactoryStore struct {
 	// compactFloor overrides the 64 MiB size below which compaction is not
 	// worth it, for a test that cannot write a journal that large.
 	compactFloor int64
+	// now is the store's clock, which the hot list's archive cutoff is
+	// measured from. It defaults to time.Now, and a test sets it.
+	now func() time.Time
+	// submissionSizes counts each submission's members that were not
+	// discarded, kept up to date on replay and on every append, so a read
+	// counts them without copying an item (spec D3).
+	submissionSizes map[string]int
+	// listCalls and listAllCalls count the hot and full list reads, so a test
+	// can prove an item read does not list the journal.
+	listCalls, listAllCalls int
+}
+
+// clock is the store's time, defaulting to the wall clock for a store a test
+// built without one.
+func (s *FactoryStore) clock() time.Time {
+	if s.now == nil {
+		return time.Now()
+	}
+	return s.now()
 }
 
 // attachLiveSink installs the one live-change sink a store serves. Repeated
@@ -538,7 +573,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 	if e != nil {
 		return nil, e
 	}
-	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, itemSeq: map[string]uint64{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor}
+	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, itemSeq: map[string]uint64{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor, now: time.Now, submissionSizes: map[string]int{}}
 	if s.rename == nil {
 		s.rename = os.Rename
 	}
@@ -1076,6 +1111,17 @@ func (s *FactoryStore) replay() (int64, error) {
 		live += n
 	}
 	s.live = nil
+	// The submission index is derived here, over the items replay has just
+	// read, exactly as factorySubmissionSizes counts them: members that were
+	// not discarded.
+	sizes := make(map[string]int, len(s.submissionSizes))
+	for _, i := range s.items {
+		if i.Submission == nil || i.State == "discarded" {
+			continue
+		}
+		sizes[i.Submission.ID]++
+	}
+	s.submissionSizes = sizes
 	return live, nil
 }
 
@@ -1297,28 +1343,66 @@ func (s *FactoryStore) Get(id string) (FactoryItem, error) {
 	return factoryCopy(i), nil
 }
 
-// GetWithJournal answers one item together with every item the journal holds,
-// as copies, read under one lock.
+// GetWithSizes answers one item together with a copy of the submission-size
+// index, read under one lock.
 //
 // A reader that must count the item's submission needs both, and reading them
 // in two calls would let the count describe a journal the item had already
-// left. One lock, one copy of each, so the two always agree.
-func (s *FactoryStore) GetWithJournal(id string) (FactoryItem, []FactoryItem, error) {
+// left. One lock, one copy of the index, so the two always agree, and no item
+// is copied, so an item read never lists the journal.
+func (s *FactoryStore) GetWithSizes(id string) (FactoryItem, map[string]int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	found, ok := s.items[id]
 	if !ok {
 		return FactoryItem{}, nil, ErrFactoryNotFound
 	}
-	all := make([]FactoryItem, 0, len(s.items))
-	for _, stored := range s.items {
-		all = append(all, factoryCopy(stored))
+	sizes := make(map[string]int, len(s.submissionSizes))
+	for submission, n := range s.submissionSizes {
+		sizes[submission] = n
 	}
-	return factoryCopy(found), all, nil
+	return factoryCopy(found), sizes, nil
 }
+
+// SubmissionSizes returns a copy of the index of each submission's members
+// that were not discarded: the same count factorySubmissionSizes answers over
+// the whole journal, with no item copied to count it.
+func (s *FactoryStore) SubmissionSizes() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]int, len(s.submissionSizes))
+	for id, n := range s.submissionSizes {
+		out[id] = n
+	}
+	return out
+}
+
+// List returns the live items: every item the journal holds except an
+// archived one, sorted by ID. A closed or discarded item is archived once
+// its last write is more than factoryArchiveAfter old, so it is left out of
+// the hot list and answered by ListAll() or Get(id) (spec D2).
 func (s *FactoryStore) List() []FactoryItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.listCalls++
+	now := s.clock()
+	out := make([]FactoryItem, 0, len(s.items))
+	for _, i := range s.items {
+		if factoryArchived(i, now) {
+			continue
+		}
+		out = append(out, factoryCopy(i))
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
+	return out
+}
+
+// ListAll returns every item the journal holds, archived ones included,
+// sorted by ID: the list List() answered before the hot set existed.
+func (s *FactoryStore) ListAll() []FactoryItem {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listAllCalls++
 	out := make([]FactoryItem, 0, len(s.items))
 	for _, i := range s.items {
 		out = append(out, factoryCopy(i))
@@ -2877,7 +2961,20 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	// append order is the only order a cursor can name.
 	s.itemSeq[i.ID] = p.Sequence
 	s.lastAt = i.UpdatedAt
+	old, had := s.items[i.ID]
 	s.items[i.ID] = factoryCopy(i)
+	// The index moves with the item: the previous version's contribution is
+	// taken back and this one's added, exactly as a count over the journal
+	// would answer.
+	if had && old.Submission != nil && old.State != "discarded" {
+		s.submissionSizes[old.Submission.ID]--
+		if s.submissionSizes[old.Submission.ID] <= 0 {
+			delete(s.submissionSizes, old.Submission.ID)
+		}
+	}
+	if i.Submission != nil && i.State != "discarded" {
+		s.submissionSizes[i.Submission.ID]++
+	}
 	s.requests[request] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: at, Length: int64(len(line))}
 	s.enqueueLive(i.ID, i.Version)
 	return factoryCopy(i), nil

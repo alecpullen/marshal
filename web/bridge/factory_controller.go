@@ -4358,6 +4358,11 @@ type FactoryController struct {
 	// after: a test drives the five-minute threshold without sleeping and
 	// the loop's poll delay stays what the loop waits on.
 	passWatchAfter func(time.Duration) <-chan time.Time
+	// retireSweptAt is the bridge time of the last retirement pass that read
+	// the whole journal. Every ten minutes the retire pass reads ListAll
+	// instead of the hot list, so an archived item that still holds a
+	// checkout is retired eventually (spec D2).
+	retireSweptAt time.Time
 	// obsMu guards obs and tickObs: the scheduler and the ready monitor both
 	// observe items. See factory_forge_errors.go.
 	obsMu sync.Mutex

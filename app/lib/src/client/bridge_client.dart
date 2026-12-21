@@ -1986,11 +1986,18 @@ class BridgeClient {
   /// [FactoryItemList.unchanged], with no items: the caller keeps what it has.
   /// A bridge that predates the summary view answers the whole records, which
   /// read the same way.
-  Future<FactoryItemList> factoryItemSummaries({String? etag}) async {
+  ///
+  /// [includeClosed] asks for the closed items the bridge archives after a
+  /// day, which the default list leaves out (spec D3): the views that show
+  /// done or history items ask with it.
+  Future<FactoryItemList> factoryItemSummaries({
+    String? etag,
+    bool includeClosed = false,
+  }) async {
     final response = await _transport.send(
       Request(
         path: '/api/factory/items',
-        query: const {'view': 'summary'},
+        query: {'view': 'summary', if (includeClosed) 'include': 'closed'},
         headers: {'If-None-Match': ?etag},
       ),
     );

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -2045,5 +2046,210 @@ func TestFactoryRoutesHTTPRejectsAnInvalidRoute(t *testing.T) {
 	}
 	if string(saved.Approvals[0].Config.ReviewerRouting) != `{"model":"test/model"}` {
 		t.Fatalf("a refused route moved the reviewer: %s", saved.Approvals[0].Config.ReviewerRouting)
+	}
+}
+
+// hotSetClose moves one item to state at time at through the store, so a test
+// can set the item's state and last write without the whole controller.
+func hotSetClose(t *testing.T, s *FactoryStore, item FactoryItem, state string, at time.Time, mutate func(*FactoryItem)) FactoryItem {
+	t.Helper()
+	got, err := s.Update(item.ID, "hot-"+state+"-"+strconv.FormatUint(item.Version, 10), item.Version, json.RawMessage(`{"kind":"hot"}`), func(i *FactoryItem) error {
+		i.State = state
+		if mutate != nil {
+			mutate(i)
+		}
+		return nil
+	}, at)
+	if err != nil {
+		t.Fatalf("set %s to %s: %v", item.ID, state, err)
+	}
+	return got
+}
+
+// TestItemReadDoesNotListJournal pins spec D3: a GET of one item answers by id
+// and copies no list of the journal.
+func TestItemReadDoesNotListJournal(t *testing.T) {
+	f := discardHTTPFixture(t)
+	item := f.created(t, f.handoff("read-one", f.root))
+	f.store.listCalls, f.store.listAllCalls = 0, 0
+	rec := doReq(t, f.srv, http.MethodGet, "/api/factory/items/"+item.ID, nil, f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("read item: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if f.store.listCalls != 0 || f.store.listAllCalls != 0 {
+		t.Fatalf("an item read listed the journal: %d List, %d ListAll", f.store.listCalls, f.store.listAllCalls)
+	}
+}
+
+// TestListRouteOmitsArchivedByDefault pins spec D2: an item closed more than a
+// day ago is left out of the default list, and include=closed answers it.
+func TestListRouteOmitsArchivedByDefault(t *testing.T) {
+	f := discardHTTPFixture(t)
+	archived := f.created(t, f.handoff("create-archived", f.root))
+	live := f.created(t, f.handoff("create-live", f.root))
+	at := time.Now().UTC()
+	hotSetClose(t, f.store, archived, "closed", at, nil)
+	f.store.now = func() time.Time { return at.Add(25 * time.Hour) }
+
+	list := func(path string) []FactoryItem {
+		t.Helper()
+		rec := doReq(t, f.srv, http.MethodGet, path, nil, f.headers())
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status %d, body %s", path, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Items []FactoryItem `json:"items"`
+		}
+		decodeBody(t, rec, &body)
+		return body.Items
+	}
+	same := func(items []FactoryItem, want ...string) bool {
+		t.Helper()
+		got := hotSetIDs(items)
+		if len(got) != len(want) {
+			return false
+		}
+		for _, id := range want {
+			found := false
+			for _, gotID := range got {
+				if gotID == id {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	}
+	if items := list("/api/factory/items"); !same(items, live.ID) {
+		t.Fatalf("default list = %v, want %s", hotSetIDs(items), live.ID)
+	}
+	if items := list("/api/factory/items?include=closed"); !same(items, archived.ID, live.ID) {
+		t.Fatalf("include=closed = %v, want both items", hotSetIDs(items))
+	}
+	// include may repeat or be comma-separated, and an unknown value is
+	// refused as invalid input.
+	if items := list("/api/factory/items?include=discarded&include=closed"); !same(items, archived.ID, live.ID) {
+		t.Fatalf("repeated include = %v, want both items", hotSetIDs(items))
+	}
+	if items := list("/api/factory/items?include=discarded,closed"); !same(items, archived.ID, live.ID) {
+		t.Fatalf("comma-separated include = %v, want both items", hotSetIDs(items))
+	}
+	rec := doReq(t, f.srv, http.MethodGet, "/api/factory/items?include=everything", nil, f.headers())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown include: status %d, body %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestListRouteIncludeClosed pins the closed page of the summary view too: the
+// archived closed item is history, so state=closed answers it.
+func TestListRouteIncludeClosed(t *testing.T) {
+	f := discardHTTPFixture(t)
+	archived := f.created(t, f.handoff("create-archived", f.root))
+	at := time.Now().UTC()
+	hotSetClose(t, f.store, archived, "closed", at, nil)
+	f.store.now = func() time.Time { return at.Add(25 * time.Hour) }
+
+	rec := doReq(t, f.srv, http.MethodGet, "/api/factory/items?view=summary&state=closed", nil, f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("closed summary: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Items []FactoryItemSummary `json:"items"`
+	}
+	decodeBody(t, rec, &body)
+	if len(body.Items) != 1 || body.Items[0].ID != archived.ID {
+		t.Fatalf("closed summary = %+v, want %s", body.Items, archived.ID)
+	}
+}
+
+// TestNeedOnArchivedItemResolves pins spec D3: a need on an item that merged
+// and closed more than a day ago still resolves as satisfied.
+func TestNeedOnArchivedItemResolves(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	at := time.Now().UTC()
+	needed, err := f.store.Create(factoryReq(), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := hotSetClose(t, f.store, needed, "closed", at, func(i *FactoryItem) {
+		i.PRs = []FactoryPR{{Number: 1, State: "merged", HeadRef: "feature", BaseRef: "main"}}
+	})
+	dependentReq := factoryReq()
+	dependentReq.RequestID = "dependent"
+	dependent, err := f.store.Create(dependentReq, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependent = hotSetClose(t, f.store, dependent, "queued", at, func(i *FactoryItem) {
+		i.Needs = []string{merged.ID}
+	})
+	f.store.now = func() time.Time { return at.Add(25 * time.Hour) }
+
+	concrete, ok := f.api.(*factoryAPI)
+	if !ok {
+		t.Fatalf("factory API is %T", f.api)
+	}
+	queue := concrete.controller.newQueueContext()
+	if _, ok := queue.byID[merged.ID]; ok {
+		t.Fatal("the archived item is still in the hot snapshot")
+	}
+	met, failed, waiting := factoryNeedsMet(queue.needView(), dependent)
+	if !met || len(failed) != 0 || len(waiting) != 0 {
+		t.Fatalf("needs met = %v, failed %v, waiting %v; want satisfied", met, failed, waiting)
+	}
+}
+
+// TestRetireSweepsArchivedEveryTenMinutes pins spec D2: the retirement pass
+// keeps reading the hot list, and every ten minutes runs once over the whole
+// journal so an archived item that still holds a checkout is retired.
+func TestRetireSweepsArchivedEveryTenMinutes(t *testing.T) {
+	r := newRetireRig(t)
+	r.clock.advance(25 * time.Hour)
+	// A sweep has just run: inside the ten minutes the pass reads the hot list,
+	// which leaves the archived item out.
+	r.c.retireSweptAt = r.clock.at
+	r.tick()
+	if _, err := os.Stat(r.tree); err != nil {
+		t.Fatalf("an archived checkout was reclaimed inside the ten minutes: %v", err)
+	}
+	r.clock.advance(5 * time.Minute)
+	r.tick()
+	if _, err := os.Stat(r.tree); err != nil {
+		t.Fatalf("an archived checkout was reclaimed after five minutes: %v", err)
+	}
+	r.clock.advance(5 * time.Minute)
+	r.tick()
+	if _, err := os.Stat(r.tree); !os.IsNotExist(err) {
+		t.Fatalf("the archived checkout was not reclaimed after ten minutes: %v", err)
+	}
+	if n := len(r.retireEffects()); n == 0 {
+		t.Fatal("the sweep over the whole journal journalled no retirement")
+	}
+}
+
+// TestMCPFactoryListIncludeClosed pins spec D3: factory_list gains an
+// includeClosed flag that answers an archived closed item.
+func TestMCPFactoryListIncludeClosed(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	item := f.createDraft(t, f.clientID, f.handoff("create-archived"))
+	at := time.Now().UTC()
+	closed := hotSetClose(t, f.store, item, "closed", at, nil)
+	f.store.now = func() time.Time { return at.Add(25 * time.Hour) }
+
+	defaultList := factoryToolOK(t, f.srv, f.token, factoryToolList, map[string]any{"projectId": f.projectID})
+	if items, _ := defaultList["items"].([]any); len(items) != 0 {
+		t.Fatalf("the default list returned %v, want no archived item", items)
+	}
+	include := factoryToolOK(t, f.srv, f.token, factoryToolList, map[string]any{"projectId": f.projectID, "includeClosed": true})
+	items, _ := include["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("includeClosed returned %v, want the archived item", include)
+	}
+	got, _ := items[0].(map[string]any)
+	if got["itemId"] != closed.ID {
+		t.Fatalf("includeClosed answered %v, want %s", got, closed.ID)
 	}
 }

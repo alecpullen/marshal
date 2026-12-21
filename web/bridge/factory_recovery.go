@@ -93,7 +93,10 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 		return ErrFactoryUnavailable
 	}
 	var errs []error
-	for _, item := range c.store.List() {
+	// Recovery visits every item at start-up, archived ones included (spec D3):
+	// an unfinished item closed more than a day ago still needs its effects
+	// reconciled.
+	for _, item := range c.store.ListAll() {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

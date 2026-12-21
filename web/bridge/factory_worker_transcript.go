@@ -120,7 +120,10 @@ func (f *Fleet) retiredWorkerForTranscript(id string) (Agent, bool) {
 	if f.factory == nil || f.factory.store == nil {
 		return Agent{}, false
 	}
-	for _, item := range f.factory.store.List() {
+	// A retired worker's item is usually closed, and an item closed more than
+	// a day ago is archived and left out of the hot list: read the whole
+	// journal so a retired worker's transcript still reads (spec D3).
+	for _, item := range f.factory.store.ListAll() {
 		for _, w := range item.Workers {
 			if w.AgentID != id && (w.SessionID == "" || w.SessionID != id) {
 				continue

@@ -1710,6 +1710,7 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\n", effect.ExpectedBase, effect.ExpectedHead)
 		b.WriteString(factoryReviewerVerifyPrompt)
+		b.WriteString(factoryReviewerVisualPrompt)
 	} else if effect.Kind == "describe" {
 		b.WriteString("Make no commits and change no files; describe the whole change only.\n")
 	} else {

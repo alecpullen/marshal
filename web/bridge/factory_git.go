@@ -1223,7 +1223,18 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		}
 		return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
 	}
-	if _, err := g.git(ctx, a.Project, factoryGitArgs("rebase", "--onto", newBase, oldBase)...); err != nil {
+	// A branch that already merged its base has a merge commit after it.
+	// Rebasing linearizes that merge and replays the base branch's own
+	// commits on top of themselves, which conflict; the branch takes the
+	// new base by a merge, as a branch off its base does.
+	merges, err := g.git(ctx, a.Project, factoryGitArgs("rev-list", "--merges", "--count", oldBase+"..HEAD")...)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("factory: restack could not read whether the checkout merged %s: %v", factorySeedShortSHA(oldBase), err)
+	}
+	if merges != "0" {
+		return "", "", nil, g.restackMerged(ctx, a.Project, oldBase, newBase)
+	}
+	if err := g.rebaseOnto(ctx, a.Project, newBase, oldBase); err != nil {
 		// Cleanup runs on a detached context: a cancelled restack must still
 		// abort, or .git/rebase-merge stays behind and wedges the checkout.
 		// NUL-separated, so a path that holds a space or a non-ASCII byte is
@@ -1233,38 +1244,99 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		_, _ = g.git(abortCtx, a.Project, "rebase", "--abort")
 		cancel()
 		if ctx.Err() != nil {
-			return "", "", nil, err
+			return "", "", nil, &factoryRestackRebaseFailed{Err: err}
 		}
 		paths := factoryPathList(unmerged)
 		if len(paths) == 0 {
-			return "", "", nil, err
+			// A rebase that left nothing unmerged was aborted: if the
+			// checkout is still clean on the item's own branch at the head
+			// read before the rebase, nothing was rewritten and the branch
+			// takes the new base by a merge as a branch off its base does.
+			// A checkout that moved, is dirty or cannot be read stays
+			// uncertain.
+			if after, _, afterBranch, afterDirty, stateErr := g.state(ctx, a.Project); stateErr == nil &&
+				afterBranch == item.Branch && !afterDirty && after == head {
+				return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
+			}
+			return "", "", nil, &factoryRestackRebaseFailed{Err: err}
 		}
 		return "", "", paths, nil
 	}
 	head, tree, branch, dirty, err = g.state(ctx, a.Project)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, &factoryRestackRebaseFailed{Err: err}
 	}
 	if branch != item.Branch || dirty || head == oldBase {
-		return "", "", nil, fmt.Errorf("factory: restack did not produce a clean rebased branch")
+		return "", "", nil, &factoryRestackRebaseFailed{Err: fmt.Errorf("factory: restack did not produce a clean rebased branch")}
 	}
 	return head, tree, nil, nil
 }
 
 // factoryRestackOffBase is Restack's answer when the checkout does not descend
 // from the base the restack replays from, and so has nothing of its own to
-// replay from there. It changed nothing, and it is not a failure to read: the
-// journal names a base the branch never merged, which is the implementer's merge
-// to make, exactly as a rebase git could not apply is. Paths are the files a
-// merge of the new base into the branch would conflict in; none means it merges
-// cleanly.
+// replay from there — or when the branch has merged that base, so a rebase
+// would replay the base's own commits. It changed nothing, and it is not a
+// failure to read: the journal names a base the branch never merged, which is
+// the implementer's merge to make, exactly as a rebase git could not apply is.
+// Paths are the files a merge of the new base into the branch would conflict
+// in; none means it merges cleanly.
 type factoryRestackOffBase struct {
 	OldBase string
 	Paths   []string
+	// Merged marks a branch that stands on OldBase but already merged it: a
+	// rebase would linearize the merge and replay the base's own commits, so
+	// the branch takes the new base by a merge as an off-base one does.
+	Merged bool
 }
 
 func (e *factoryRestackOffBase) Error() string {
+	if e.Merged {
+		return fmt.Sprintf("factory: the branch has merged %s and cannot be rebased", factorySeedShortSHA(e.OldBase))
+	}
 	return fmt.Sprintf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(e.OldBase))
+}
+
+// factoryRestackRebaseFailed is Restack's answer when the rebase ran and the
+// checkout cannot be proven unchanged — its head moved, the tree is dirty,
+// the abort left nothing unmerged and the state cannot be read, or the
+// committed result is not clean. The outcome is uncertain, and the error
+// carries the bounded, masked tail of git's stderr, so the decision says why.
+type factoryRestackRebaseFailed struct {
+	Err error
+}
+
+func (e *factoryRestackRebaseFailed) Error() string {
+	if e.Err == nil {
+		return "factory: the restack rebase failed"
+	}
+	return e.Err.Error()
+}
+
+func (e *factoryRestackRebaseFailed) Unwrap() error { return e.Err }
+
+// Is reports a failed rebase as the uncertain outcome it is, so a peer host's
+// receipt says uncertain while the origin's effect still wraps it as one.
+func (e *factoryRestackRebaseFailed) Is(target error) bool { return target == ErrFactoryUncertain }
+
+// factoryRestackStderrLimit bounds the tail of git's stderr a failed restack
+// carries into its error, so the decision says why and a noisy rebase cannot
+// grow the item.
+const factoryRestackStderrLimit = 1024
+
+// rebaseOnto replays the item's own commits onto newBase. A failure carries
+// a bounded, masked tail of git's stderr, so the decision text says why the
+// rebase stopped ("could not apply …", "untracked working tree files would be
+// overwritten", …).
+func (g *factoryGit) rebaseOnto(ctx context.Context, dir, newBase, oldBase string) error {
+	args := append([]string{"--no-replace-objects"}, factoryGitArgs("rebase", "--onto", newBase, oldBase)...)
+	detail, err := g.fleet.git.runCtxStderr(ctx, dir, Credential{}, factoryRestackStderrLimit, args...)
+	if err == nil {
+		return nil
+	}
+	if detail = tailsanitize(factoryMaskError(detail), factoryRestackStderrLimit); detail != "" {
+		return fmt.Errorf("%w: %s", err, detail)
+	}
+	return err
 }
 
 // restackOffBase answers why a restack whose branch is off oldBase can go on
@@ -1273,11 +1345,22 @@ func (e *factoryRestackOffBase) Error() string {
 // has nothing to merge and keeps the plain refusal, as does a merge git could
 // not be asked about.
 func (g *factoryGit) restackOffBase(ctx context.Context, dir, oldBase, newBase string) error {
+	return g.restackByMerge(ctx, dir, oldBase, newBase, false)
+}
+
+// restackMerged answers a restack whose branch already merged the base it
+// stands on: it answers it as it answers a branch off its base, because the
+// branch takes the new base by a merge either way.
+func (g *factoryGit) restackMerged(ctx context.Context, dir, oldBase, newBase string) error {
+	return g.restackByMerge(ctx, dir, oldBase, newBase, true)
+}
+
+func (g *factoryGit) restackByMerge(ctx context.Context, dir, oldBase, newBase string, merged bool) error {
 	refused := fmt.Errorf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(oldBase))
 	if _, err := g.git(ctx, dir, "merge-base", "--is-ancestor", newBase, "HEAD"); err == nil || !isGitExit(err, 1) {
 		return refused
 	}
-	off := &factoryRestackOffBase{OldBase: oldBase}
+	off := &factoryRestackOffBase{OldBase: oldBase, Merged: merged}
 	out, err := g.raw(ctx, dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", newBase)
 	switch {
 	case err == nil:

@@ -270,7 +270,7 @@ func TestAnthropicStreamingToolUseAccumulation(t *testing.T) {
 		t.Fatalf("Chat: %v", err)
 	}
 
-	ev, _ := recvEvent(t, events)
+	ev, _ := recvNonProgress(t, events)
 	if ev.Type != schema.ChatEventDone {
 		t.Fatalf("event = %+v, want Done", ev)
 	}
@@ -375,7 +375,7 @@ func TestAnthropicStreamingEOFDuringToolArgumentsIsInterrupted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Chat: %v", err)
 	}
-	ev, ok := recvEvent(t, events)
+	ev, ok := recvNonProgress(t, events)
 	if !ok || ev.Type != schema.ChatEventInterrupted {
 		t.Fatalf("event = %+v ok=%v, want Interrupted", ev, ok)
 	}

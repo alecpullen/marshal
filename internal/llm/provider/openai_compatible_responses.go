@@ -614,6 +614,11 @@ func streamResponsesEvents(providerName string, body io.ReadCloser, capture *wir
 		case "response.function_call_arguments.delta":
 			if buf := buffers[ev.OutputIndex]; buf != nil {
 				buf.arguments.WriteString(ev.Delta)
+				events <- schema.ChatEvent{
+					Type:         schema.ChatEventProgress,
+					ToolName:     buf.name,
+					ToolArgBytes: buf.arguments.Len(),
+				}
 			}
 		case "response.output_item.done":
 			if ev.Item != nil && ev.Item.Type == "reasoning" {

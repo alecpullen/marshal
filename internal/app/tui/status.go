@@ -5,7 +5,6 @@ import (
 	"image/color"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -412,15 +411,12 @@ func (m Model) statusLeftSegments() []statusSeg {
 		segs = append(segs, statusSeg{text: dimStyle().Render(fmt.Sprintf("±%d %s", n, word)), priority: 4})
 	}
 
-	// Subscription quota from an OAuth-backed provider. Rendered as
-	// percent-used plus a reset countdown, matching the spike's finding
-	// that the endpoint reports percent-of-window rather than a
-	// remaining-request count. Priority 2 keeps it beside the context
-	// counter: both are consumable budgets that drop together on narrow
-	// terminals.
-	if q := st.Quota; q != nil {
+	// The active provider's shortest plan-usage window. Priority 2 keeps it
+	// beside the context counter: both are consumable budgets that drop
+	// together on narrow terminals.
+	if seg := usageSegment(m.usage, m.now()); seg != "" {
 		segs = append(segs, statusSeg{
-			text:     dimStyle().Render(quotaSegment(q)),
+			text:     dimStyle().Render(seg),
 			priority: 2,
 		})
 	}
@@ -652,25 +648,6 @@ func (m Model) noticeVisible() bool {
 // footerHints snapshots the mode flags the hint cluster needs. This is
 // the FooterHints construction that used to live in the dedicated
 // footer row (deleted in the hairline-gutter redesign).
-// quotaSegment renders the footer's quota text: "⚡ 50% 4h7m" for the
-// primary window, with the plan tier appended when the provider reports one.
-// The secondary window is deliberately omitted here — it is a 7-day budget
-// that rarely moves, and the footer is the scarcest space in the UI; the
-// /agents roster shows both.
-func quotaSegment(q *acpwire.Quota) string {
-	if q == nil {
-		return ""
-	}
-	seg := fmt.Sprintf("⚡ %d%%", q.PrimaryUsedPercent)
-	if q.PrimaryResetAfterMs > 0 {
-		seg += " " + strutil.CompactDuration(time.Duration(q.PrimaryResetAfterMs)*time.Millisecond)
-	}
-	if q.PlanType != "" {
-		seg += " " + q.PlanType
-	}
-	return seg
-}
-
 func (m Model) footerHints() help.FooterHints {
 	st := m.sess.Status()
 	p := m.sess.Pending()

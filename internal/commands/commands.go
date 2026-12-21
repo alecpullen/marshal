@@ -456,6 +456,12 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 			TUIOnly:     true,
 		},
 		{
+			Name:        "usage",
+			Description: "Show plan usage for the active provider, and the other providers that report it",
+			Group:       groupSettings,
+			TUIOnly:     true,
+		},
+		{
 			Name:        "memory",
 			Description: "Open memory browser",
 			Group:       groupSettings,

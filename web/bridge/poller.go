@@ -29,21 +29,30 @@ func (f *Fleet) StartPoller(interval time.Duration) {
 		f.backfillPulls()
 		t := time.NewTicker(interval)
 		defer t.Stop()
-		for {
-			select {
-			case <-f.done:
-				return
-			case <-t.C:
-				ctx, cancel := context.WithTimeout(context.Background(), interval)
-				f.pollOnce(ctx)
-				cancel()
-			}
-		}
+		f.startPollerWithTick(t.C, interval)
 	}()
 	// The pull request observer keeps its own cadence: a record whose checks
 	// are still running is read every 30s, and one whose checks have settled
 	// every 5 minutes.
 	f.startPullsObserver()
+}
+
+// startPollerWithTick polls once per tick until the fleet closes. Its root
+// context comes from f.done, so an in-flight poll is cancelled at shutdown
+// rather than blocking until its timeout expires.
+func (f *Fleet) startPollerWithTick(ticks <-chan time.Time, timeout time.Duration) {
+	rootCtx, rootCancel := f.autoContext()
+	defer rootCancel()
+	for {
+		select {
+		case <-rootCtx.Done():
+			return
+		case <-ticks:
+			ctx, cancel := context.WithTimeout(rootCtx, timeout)
+			f.pollOnce(ctx)
+			cancel()
+		}
+	}
 }
 
 // pollOnce checks every watching repo. One repo's failure never stops

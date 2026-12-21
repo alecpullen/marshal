@@ -248,6 +248,11 @@ before its next `publish`, or at once when it is waiting for CI or at ready.
   contribute the target branch's head.
 - The item's own commits (those after its old base) are rebased onto the new
   base.
+- A branch that already merged its base — one of the item's own commits is a
+  merge commit — is not rebased: a rebase would linearize the merge and
+  replay the base branch's own commits. Like a branch off its base, it takes
+  the new base by a merge: the implementer merges it and the prompt names the
+  paths a merge would conflict in, or the merge is clean when there are none.
 - A clean rebase is published with a lease on the old remote head, and the
   item returns to waiting for CI. When the rebased commits have the same patch
   ids as before (`git patch-id --stable`), the last review is carried to the new
@@ -262,6 +267,13 @@ before its next `publish`, or at once when it is waiting for CI or at ready.
   the published one anyway, the publish is sent with the same lease the restack
   uses, on exactly the head the item published, and a remote that moved is
   refused.
+- A rebase that exits non-zero is aborted. When it left no unmerged path and
+  the checkout is clean on the item's branch at the head read before the
+  rebase, the restack did not run: the item takes the new base by a merge as
+  above, with the paths `merge-tree` finds, not an uncertain effect. Only a
+  checkout that moved or is dirty, or cannot be read, stays uncertain. The
+  restack's error carries a bounded, masked tail of git's stderr so the
+  decision says why it stopped.
 - A ready item that is restacked first returns its PR to draft through the
   existing `set_draft`.
 

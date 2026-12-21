@@ -38,6 +38,11 @@ func TestPathLeasesOverlapGlob(t *testing.T) {
 		{"a glob in a prefix covers a nested directory prefix", []string{"web/*/**"}, []string{"web/bridge/sub/**"}, true},
 		{"a glob in a prefix covers a nested file", []string{"web/*/**"}, []string{"web/bridge/sub/x.go"}, true},
 		{"a glob in a prefix misses another top directory", []string{"web/*/**"}, []string{"app/lib/sub/**"}, false},
+		{"a glob in a middle prefix segment covers a nested directory prefix", []string{"web/*/sub/**"}, []string{"web/bridge/sub/**"}, true},
+		{"a glob in a middle prefix segment covers a nested file", []string{"web/*/sub/**"}, []string{"web/bridge/sub/x.go"}, true},
+		{"a glob in a middle prefix segment misses a sibling directory", []string{"web/*/sub/**"}, []string{"web/bridge/other/**"}, false},
+		{"a leading glob segment in a prefix covers a literal top directory", []string{"*/bridge/**"}, []string{"web/bridge/**"}, true},
+		{"a leading glob segment in a prefix misses another literal directory", []string{"*/bridge/**"}, []string{"app/lib/**"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := factoryPathsOverlap(tc.a, tc.b); got != tc.want {
@@ -47,6 +52,40 @@ func TestPathLeasesOverlapGlob(t *testing.T) {
 				t.Fatalf("factoryPathsOverlap(%v, %v) = %v, want %v (the check is symmetric)", tc.b, tc.a, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestPathLeasesOverlapMidDoubleWildcardConservative: a mid-path "**"
+// cannot be shown disjoint whatever it is compared with, so overlap answers
+// true rather than letting overlapping work through.
+func TestPathLeasesOverlapMidDoubleWildcardConservative(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		a, b []string
+	}{
+		{"a mid-path ** against a sibling file", []string{"web/**/x.go"}, []string{"web/bridge/sub/y.go"}},
+		{"a mid-path ** against an unrelated tree", []string{"web/**/x.go"}, []string{"app/lib/sub/y.go"}},
+		{"a mid-path ** prefix against a deeper tree", []string{"web/**/x/**"}, []string{"web/bridge/sub/y.go"}},
+		{"a mid-path ** in both patterns", []string{"web/**/x.go"}, []string{"web/**/y.go"}},
+		{"a bare leading ** against a file", []string{"**/x.go"}, []string{"app/lib/sub/y.go"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !factoryPathsOverlap(tc.a, tc.b) {
+				t.Fatalf("factoryPathsOverlap(%v, %v) = false, want true (conservative)", tc.a, tc.b)
+			}
+			if !factoryPathsOverlap(tc.b, tc.a) {
+				t.Fatalf("factoryPathsOverlap(%v, %v) = false, want true (the check is symmetric)", tc.b, tc.a)
+			}
+		})
+	}
+	// The pattern-level entry stays conservative too when a caller hands it an
+	// unnormalized mid-path "**" directly.
+	if !factoryPathPatternsOverlap("web/**/x.go", "app/lib/sub/y.go") {
+		t.Fatal("factoryPathPatternsOverlap answered disjoint for a mid-path **")
+	}
+	// A trailing "/**" is still a directory prefix and can be shown disjoint.
+	if factoryPathPatternsOverlap("web/**", "app/lib/**") {
+		t.Fatal("factoryPathPatternsOverlap overlapped two disjoint trailing prefixes")
 	}
 }
 

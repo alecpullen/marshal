@@ -105,6 +105,11 @@ func factoryPathPatternsOverlap(p, q string) bool {
 	if p == q {
 		return true
 	}
+	if factoryPathHasMidDoubleWildcard(p) || factoryPathHasMidDoubleWildcard(q) {
+		// A "**" that is not a trailing directory prefix cannot be compared
+		// segment by segment; treat the pair as overlapping conservatively.
+		return true
+	}
 	if prefix, ok := factoryPathPrefix(p); ok {
 		return factoryPathMatchesUnder(q, prefix)
 	}
@@ -164,6 +169,11 @@ func factoryPathPrefixesOverlap(a, b string) bool {
 	if a == "" || b == "" {
 		return true
 	}
+	if factoryPathHasDoubleWildcard(a) || factoryPathHasDoubleWildcard(b) {
+		// A prefix cannot be compared segment by segment if it still holds a
+		// "**" segment, so the pair overlaps conservatively.
+		return true
+	}
 	as, bs := strings.Split(a, "/"), strings.Split(b, "/")
 	if len(as) > len(bs) {
 		as, bs = bs, as
@@ -196,6 +206,32 @@ func factoryPathSegmentsOverlap(a, b string) bool {
 // factorySegmentIsGlob reports whether a path segment holds a wildcard.
 func factorySegmentIsGlob(segment string) bool {
 	return strings.ContainsAny(segment, "*?[")
+}
+
+// factoryPathHasMidDoubleWildcard reports whether a pattern holds a "**"
+// segment before its last one. A trailing "/**" is a directory prefix;
+// a "**" anywhere else cannot be matched segment by segment, so overlap
+// treats it conservatively rather than guessing.
+func factoryPathHasMidDoubleWildcard(pattern string) bool {
+	segments := strings.Split(pattern, "/")
+	for n, segment := range segments {
+		if segment == "**" && n != len(segments)-1 {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryPathHasDoubleWildcard reports whether a pattern or directory prefix
+// holds any "**" segment. A prefix never legitimately holds one, so a caller
+// that passes one gets the conservative answer.
+func factoryPathHasDoubleWildcard(pattern string) bool {
+	for _, segment := range strings.Split(pattern, "/") {
+		if segment == "**" {
+			return true
+		}
+	}
+	return false
 }
 
 // factoryItemPathLeases returns the normalized path set an item is leased on:

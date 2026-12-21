@@ -1234,7 +1234,7 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 	if merges != "0" {
 		return "", "", nil, g.restackMerged(ctx, a.Project, oldBase, newBase)
 	}
-	if _, err := g.git(ctx, a.Project, factoryGitArgs("rebase", "--onto", newBase, oldBase)...); err != nil {
+	if err := g.rebaseOnto(ctx, a.Project, newBase, oldBase); err != nil {
 		// Cleanup runs on a detached context: a cancelled restack must still
 		// abort, or .git/rebase-merge stays behind and wedges the checkout.
 		// NUL-separated, so a path that holds a space or a non-ASCII byte is
@@ -1248,6 +1248,16 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		}
 		paths := factoryPathList(unmerged)
 		if len(paths) == 0 {
+			// A rebase that left nothing unmerged was aborted: if the
+			// checkout is still clean on the item's own branch at the head
+			// read before the rebase, nothing was rewritten and the branch
+			// takes the new base by a merge as a branch off its base does.
+			// A checkout that moved, is dirty or cannot be read stays
+			// uncertain.
+			if after, _, afterBranch, afterDirty, stateErr := g.state(ctx, a.Project); stateErr == nil &&
+				afterBranch == item.Branch && !afterDirty && after == head {
+				return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
+			}
 			return "", "", nil, err
 		}
 		return "", "", paths, nil
@@ -1284,6 +1294,27 @@ func (e *factoryRestackOffBase) Error() string {
 		return fmt.Sprintf("factory: the branch has merged %s and cannot be rebased", factorySeedShortSHA(e.OldBase))
 	}
 	return fmt.Sprintf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(e.OldBase))
+}
+
+// factoryRestackStderrLimit bounds the tail of git's stderr a failed restack
+// carries into its error, so the decision says why and a noisy rebase cannot
+// grow the item.
+const factoryRestackStderrLimit = 1024
+
+// rebaseOnto replays the item's own commits onto newBase. A failure carries
+// a bounded, masked tail of git's stderr, so the decision text says why the
+// rebase stopped ("could not apply …", "untracked working tree files would be
+// overwritten", …).
+func (g *factoryGit) rebaseOnto(ctx context.Context, dir, newBase, oldBase string) error {
+	args := append([]string{"--no-replace-objects"}, factoryGitArgs("rebase", "--onto", newBase, oldBase)...)
+	detail, err := g.fleet.git.runCtxStderr(ctx, dir, Credential{}, factoryRestackStderrLimit, args...)
+	if err == nil {
+		return nil
+	}
+	if detail = tailsanitize(factoryMaskError(detail), factoryRestackStderrLimit); detail != "" {
+		return fmt.Errorf("%w: %s", err, detail)
+	}
+	return err
 }
 
 // restackOffBase answers why a restack whose branch is off oldBase can go on

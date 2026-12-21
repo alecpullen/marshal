@@ -97,6 +97,26 @@ class TrippedWatch {
   String toString() => 'TrippedWatch($host/$name, $agent)';
 }
 
+/// One agent a watch may be started on, as the host reports it at
+/// `GET /api/agents`: its id, what to call it, and the id and state.
+@immutable
+class WatchAgentChoice {
+  const WatchAgentChoice({
+    required this.id,
+    required this.label,
+    required this.detail,
+  });
+
+  final String id;
+
+  /// What the picker calls it: the agent's title, else its name, else its id.
+  final String label;
+
+  /// Its id and lifecycle state, so two agents with the same title can be
+  /// told apart.
+  final String detail;
+}
+
 /// The roles and presets a Studio watch's reroute may name, as the models
 /// config reports them (F7 decision 4). Both are empty when the bridge could
 /// not answer, which the form reads as "no reroute available".
@@ -105,6 +125,7 @@ class WatchChoices {
   const WatchChoices({
     this.slots = const ['default', 'fast', 'reviewer'],
     this.models = const [],
+    this.agents = const [],
   });
 
   /// The global model slots a reroute may change.
@@ -114,7 +135,14 @@ class WatchChoices {
   /// refs: the host's discovery cache unioned with the refs its config names.
   final List<ModelChoice> models;
 
+  /// The host's live agents a watch may be started on, sorted by id.
+  final List<WatchAgentChoice> agents;
+
   bool get isEmpty => slots.isEmpty && models.isEmpty;
+
+  /// Whether a reroute can be offered. The slots are always listed, so the
+  /// models are what say whether the bridge could answer at all.
+  bool get hasModels => models.isNotEmpty;
 }
 
 /// The Watches section of Automations (F7 decision 4): what is watched, on
@@ -163,6 +191,11 @@ class WatchesModel extends SectionModel<WatchInfo> {
   @override
   bool isNew(WatchInfo watch) => false;
 
+  /// A watch's detail follows its row: a stop, an undo or a live reload
+  /// changes what the detail shows without reopening it.
+  @override
+  bool get followsRows => true;
+
   @override
   Future<WatchInfo> persist(WatchInfo watch) =>
       throw StateError('a watch is started by an agent, not edited here');
@@ -192,8 +225,11 @@ class WatchesModel extends SectionModel<WatchInfo> {
   /// (web/bridge/contract/watches.go), which the bridge fills in while it
   /// still holds the record; a trip whose record is gone carries none, and
   /// the screen says so instead of offering the button.
-  Future<void> undoReroute(String rerouteID) =>
-      _requireBridge().undoReroute(rerouteID);
+  Future<void> undoReroute(String rerouteID) async {
+    await _requireBridge().undoReroute(rerouteID);
+    onWrote?.call();
+    await load();
+  }
 
   /// POST /api/watches: starts a watch, then reads the list again so the new
   /// row is the bridge's own report of it rather than what this model guessed.
@@ -211,17 +247,44 @@ class WatchesModel extends SectionModel<WatchInfo> {
   /// `agentId`, which is what the route's path takes.
   Future<void> stop(WatchInfo watch) async {
     await _requireBridge().stopWatch(watch.agentID, watch.id);
+    onWrote?.call();
     await load();
   }
 
-  /// The slots and models a Studio watch's reroute may name, read once for the
-  /// form. A bridge that cannot answer leaves the models empty, and the form
-  /// says the reroute is unavailable rather than inventing choices.
+  /// The slots, models and agents a watch may name, read once for the form.
+  /// Models and agents are read independently: one failing leaves the other's
+  /// choices, and the form says the reroute is unavailable rather than
+  /// inventing choices.
   Future<WatchChoices> choices() async {
     final bridge = _bridge;
     if (bridge == null) return const WatchChoices();
-    final config = await bridge.models();
-    return WatchChoices(models: modelChoicesOf(config));
+    var models = const <ModelChoice>[];
+    try {
+      models = modelChoicesOf(await bridge.models());
+    } catch (_) {
+      // The reroute is optional, so a failed model read leaves it empty.
+    }
+    var agents = const <WatchAgentChoice>[];
+    try {
+      agents = [for (final agent in await bridge.agents()) _agentChoice(agent)]
+        ..sort((a, b) => a.id.compareTo(b.id));
+    } catch (_) {
+      // A failed agent read leaves the picker with Studio and a typed id.
+    }
+    return WatchChoices(models: models, agents: agents);
+  }
+
+  static WatchAgentChoice _agentChoice(AgentStatus agent) {
+    final title = (agent.title ?? '').trim();
+    final name = (agent.name ?? '').trim();
+    final label = title.isNotEmpty
+        ? title
+        : (name.isNotEmpty ? name : agent.id);
+    return WatchAgentChoice(
+      id: agent.id,
+      label: label,
+      detail: '${agent.id} · ${agent.status.wire}',
+    );
   }
 
   /// What a watch does when it trips, in the words the row and the detail

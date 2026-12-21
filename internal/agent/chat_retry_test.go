@@ -990,3 +990,108 @@ func TestSteeringRealProviderFailureKeepsItsCause(t *testing.T) {
 		t.Fatal("salvageable text from the failed attempt was discarded")
 	}
 }
+
+func capacityRunner(t *testing.T, p provider.Provider) (*Runner, *[]time.Duration) {
+	t.Helper()
+	r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), newTestState(t), "test-model")
+	r.MaxRetries = 2
+	var sleeps []time.Duration
+	r.Sleep = func(ctx context.Context, d time.Duration) error {
+		sleeps = append(sleeps, d)
+		return ctx.Err()
+	}
+	return r, &sleeps
+}
+
+func TestCapacityErrorsWaitOnALongScheduleWithoutUsingAttempts(t *testing.T) {
+	capacity := &provider.StreamError{Provider: "p", Code: "capacity", Message: "The model is temporarily at capacity."}
+	p := &failNThenSucceedProvider{failures: 5, err: capacity}
+	r, sleeps := capacityRunner(t, p)
+	if _, err := r.chatWithRetry(context.Background(), p, "test-model", []schema.ChatMessage{{Role: schema.RoleUser, Content: "hi"}}, nil); err != nil {
+		t.Fatalf("a capacity blip that clears must not fail the call: %v", err)
+	}
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 60 * time.Second}
+	if len(*sleeps) != len(want) {
+		t.Fatalf("slept %v, want %v", *sleeps, want)
+	}
+	for i := range want {
+		if (*sleeps)[i] != want[i] {
+			t.Fatalf("slept %v, want %v", *sleeps, want)
+		}
+	}
+}
+
+func TestCapacityRetryAfterIsHonouredAndClamped(t *testing.T) {
+	r, _ := capacityRunner(t, nil)
+	for _, tc := range []struct{ in, want time.Duration }{
+		{in: 20 * time.Second, want: 20 * time.Second},
+		{in: time.Second, want: 3 * time.Second},
+		{in: time.Hour, want: 2 * time.Minute},
+	} {
+		d, ok := r.nextCapacityDelay(&provider.ProviderError{Provider: "p", StatusCode: 429, RetryAfter: tc.in}, 0, 0)
+		if !ok || d != tc.want {
+			t.Errorf("Retry-After %s: got %s ok=%v, want %s", tc.in, d, ok, tc.want)
+		}
+	}
+}
+
+func TestCapacityBudgetExhaustionFailsWithTheProviderError(t *testing.T) {
+	capacity := &provider.ProviderError{Provider: "p", StatusCode: 529, Body: "overloaded"}
+	p := &failNThenSucceedProvider{failures: 1000, err: capacity}
+	r, sleeps := capacityRunner(t, p)
+	r.CapacityMaxWait = 30 * time.Second
+	_, err := r.chatWithRetry(context.Background(), p, "test-model", []schema.ChatMessage{{Role: schema.RoleUser, Content: "hi"}}, nil)
+	var pe *provider.ProviderError
+	if !errors.As(err, &pe) {
+		t.Fatalf("err = %v, want the provider's error", err)
+	}
+	var total time.Duration
+	for _, d := range *sleeps {
+		total += d
+	}
+	if total > 30*time.Second || len(*sleeps) == 0 {
+		t.Fatalf("slept %v (total %s), want waits within the 30s budget", *sleeps, total)
+	}
+}
+
+func TestNonCapacityErrorsKeepTheShortLadder(t *testing.T) {
+	p := &failNThenSucceedProvider{failures: 1000, err: errors.New("upstream exploded")}
+	r, sleeps := capacityRunner(t, p)
+	_, _ = r.chatWithRetry(context.Background(), p, "test-model", []schema.ChatMessage{{Role: schema.RoleUser, Content: "hi"}}, nil)
+	if len(*sleeps) != 2 || (*sleeps)[0] != 50*time.Millisecond || (*sleeps)[1] != 100*time.Millisecond {
+		t.Fatalf("slept %v, want the 50ms/100ms ladder", *sleeps)
+	}
+	if isCapacityError(&provider.ProviderError{StatusCode: 500}) || isCapacityError(&provider.StreamError{Message: "bad schema"}) {
+		t.Fatal("a plain failure was classified as capacity")
+	}
+	if !isCapacityError(&provider.StreamError{Type: "overloaded_error"}) || !isCapacityError(&provider.ProviderError{StatusCode: 503}) {
+		t.Fatal("overload not classified as capacity")
+	}
+}
+
+// failNThenSucceedProvider fails its first `failures` chats with err, then answers.
+type failNThenSucceedProvider struct {
+	calls    int
+	failures int
+	err      error
+}
+
+func (p *failNThenSucceedProvider) Name() string { return "fail-then-succeed" }
+func (p *failNThenSucceedProvider) Models(ctx context.Context) ([]schema.ModelInfo, error) {
+	return nil, nil
+}
+func (p *failNThenSucceedProvider) Capabilities(ctx context.Context) schema.ProviderCapabilities {
+	return schema.ProviderCapabilities{}
+}
+func (p *failNThenSucceedProvider) Chat(ctx context.Context, req schema.ChatRequest) (<-chan schema.ChatEvent, error) {
+	p.calls++
+	ch := make(chan schema.ChatEvent, 2)
+	if p.calls <= p.failures {
+		ch <- schema.ChatEvent{Type: schema.ChatEventError, Err: p.err}
+	} else {
+		ch <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: "ok"}
+		ch <- schema.ChatEvent{Type: schema.ChatEventDone}
+	}
+	close(ch)
+	return ch, nil
+}

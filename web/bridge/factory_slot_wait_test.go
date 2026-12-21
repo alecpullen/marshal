@@ -23,6 +23,10 @@ type slotEffects struct {
 // slotFree answers the controller's own check.
 func (f *slotEffects) slotFree() bool { return f.pool.available() > 0 }
 
+// slotsAvailable is the counted check the controller prefers: the pool's free
+// slots now, and the controller subtracts the dispatches still in flight.
+func (f *slotEffects) slotsAvailable() int { return f.pool.available() }
+
 // Execute claims a slot for the lane effects, as Fleet.spawn and the fleet's
 // resume do: a spawn or a resume is what takes a slot, and it takes one without
 // waiting, because a pass has nobody to wait for.
@@ -257,6 +261,15 @@ type raceSlotEffects struct {
 
 // slotFree answers the controller's own check.
 func (f *raceSlotEffects) slotFree() bool { return f.armed }
+
+// slotsAvailable mirrors slotFree while the race is armed: the pass's check
+// sees one free slot, which the claim that follows then loses.
+func (f *raceSlotEffects) slotsAvailable() int {
+	if f.armed {
+		return 1
+	}
+	return f.pool.available()
+}
 
 // Execute loses the race once, then behaves like the plain double: the next
 // claim is a real one, against the pool.

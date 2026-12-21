@@ -3,6 +3,7 @@ package provider
 import (
 	"io"
 	"net/http"
+	"time"
 )
 
 // HTTPError reads up to 4096 bytes of the response body and returns a
@@ -11,5 +12,6 @@ import (
 // is identical across backends.
 func HTTPError(name string, resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return &ProviderError{Provider: name, StatusCode: resp.StatusCode, Body: string(body)}
+	return &ProviderError{Provider: name, StatusCode: resp.StatusCode, Body: string(body),
+		RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
 }

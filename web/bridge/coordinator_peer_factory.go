@@ -236,16 +236,19 @@ func (s *Server) coordinatorPeerFactoryCall(ctx context.Context, op string, req 
 	result, runErr := s.coordinatorPeerFactoryRun(ctx, op, grant, req)
 	if runErr != nil {
 		// The detail stays with this host's operator: the origin reads only
-		// the code, and the paths and repository URLs never leave here.
+		// the code and, for a restack, the classification its decision
+		// needs — the branch's base and merge-tree paths, or git's masked
+		// stderr tail. Repository URLs never leave here.
 		slog.Default().Warn("webbridge: a peer factory operation was refused",
 			"operation", op, "item", req.ItemID, "effect", req.EffectID, "err", runErr)
 		state, failure := contract.CoordinatorPeerFactoryRefused, coordinatorPeerFactoryFailureCode(runErr)
 		if errors.Is(runErr, ErrFactoryUncertain) {
 			state = contract.CoordinatorPeerFactoryUncertain
 		}
+		detail := coordinatorPeerFactoryRestackFailure(op, runErr)
 		updated, uerr := svc.store.UpdateReceipt(req.Origin, req.ItemID, req.EffectID, op, func(r *coordinatorPeerFactoryReceiptRecord) bool {
 			r.Receipt.State, r.Receipt.Failure = state, failure
-			r.Receipt.Result = nil
+			r.Receipt.Result = detail
 			return true
 		})
 		if uerr != nil {

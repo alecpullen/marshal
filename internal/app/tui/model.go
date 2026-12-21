@@ -176,6 +176,13 @@ type Model struct {
 	// the composer exists, so New seeds the textarea and m.pastes from it
 	// once they do, and drops it then (see draft.go).
 	pendingDraft *Draft
+	// usage is the active provider's newest plan usage reading, and
+	// usageProvider names the provider it is for. usageGen numbers the
+	// providers the session has been on, so an answer for one it has since
+	// left is dropped rather than drawn.
+	usage         *acpwire.ProviderUsage
+	usageProvider string
+	usageGen      uint64
 	// approvalEdit is the isolated editor for one pending approval's command
 	// or JSON arguments, or nil while no edit is open. It owns its own
 	// textarea, so editing a decision never shares text, cursor, placeholder
@@ -810,6 +817,12 @@ func (m *Model) applyNewConfig(cfg config.Config) {
 	// rebase's, which this path has never surfaced.
 	_ = m.sess.ApplyConfig(m.ctx, cfg)
 	m.configViewsChanged(cfg)
+	// A config that moved the active provider is a provider change: the ask
+	// clears the old provider's reading and numbers the new one. It is only
+	// queued here; Update's epilogue serves it.
+	if m.sess.Status().ActiveRoute.Provider != m.usageProvider {
+		m.enqueueUsage()
+	}
 }
 
 // configViewsChanged resets what the TUI caches from the config, and reloads
@@ -1094,7 +1107,7 @@ func (m *Model) openAgentsRoster(arg string) {
 		arg,
 		runNowDispatch,
 	)
-	roster.SetQuota(m.sess.Status().Quota)
+	roster.SetUsage(m.usage)
 	// The roster writes the project config, so it obeys the same block the
 	// settings browser does: with runtime work in flight, an agent edit stays
 	// in memory and says why instead of writing a file that would be reverted.
@@ -1424,6 +1437,9 @@ func (m Model) Init() tea.Cmd {
 	// ±N files is right from the first frame instead of waiting for a turn
 	// to end.
 	cmds = append(cmds, refreshSheetCmd(m.ctx, m.sess, acpwire.SheetRefresh{Rebase: true}))
+	// The first ask for the active provider's plan usage travels the same
+	// tick path as every later one, at zero delay.
+	cmds = append(cmds, usageTickCmd(0))
 	if cmd := pumpChanged(m.sess.Changed()); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -2053,6 +2069,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// and the queue's next entry starts from Update's epilogue.
 		cmd := m.handleCallDone(msg)
 		return m, cmd
+	case usageTickMsg:
+		return m, tea.Batch(m.askUsage(), usageTickCmd(usageRefreshInterval))
+	case usageMsg:
+		return m, m.handleUsage(msg.gen, msg.reading)
 	case settings.ChangedMsg:
 		st := m.sess.Status()
 		if msg.BlockedReason != "" {
@@ -8193,6 +8213,86 @@ func statusBarStyle() lipgloss.Style {
 }
 func browserGlyphStyle() lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(theme.Current().AccentTertiary)
+}
+
+// askUsage enqueues an ask for the active provider's plan usage. A provider
+// change clears the reading the previous provider left and numbers the new
+// one, so an answer that arrives for the provider the session has left is
+// dropped. The queue is served by Update's epilogue, so a caller inside a
+// handler needs nothing back from here.
+func (m *Model) askUsage() tea.Cmd {
+	if !m.enqueueUsage() {
+		return nil
+	}
+	return m.serveCalls()
+}
+
+// enqueueUsage clears or numbers the provider and enqueues the ask for it,
+// returning whether an ask was queued. It does not serve the queue: a caller
+// inside a handler leaves that to Update's epilogue, so an ask queued there
+// is never started with its command dropped.
+func (m *Model) enqueueUsage() bool {
+	provider := m.sess.Status().ActiveRoute.Provider
+	if provider != m.usageProvider {
+		m.usageProvider = provider
+		m.usage = nil
+		m.usageGen++
+		// An open roster drew the old provider's windows: clear them now
+		// rather than on the answer that may never come.
+		m.syncRosterUsage()
+	}
+	if provider == "" {
+		return false
+	}
+	gen := m.usageGen
+	m.enqueueCall(func(mm *Model) callRun {
+		host := mm.host
+		return func(ctx context.Context) callOutcome {
+			res, err := host.ProviderUsage(ctx, provider)
+			return func(mm *Model) tea.Cmd {
+				return func() tea.Msg {
+					return usageMsg{gen: gen, reading: usageReadingOf(res, provider, err)}
+				}
+			}
+		}
+	})
+	return true
+}
+
+// usageReadingOf picks the asked provider's entry out of the answer. A failed
+// call answers nothing, and so does an answer with no entry for the
+// provider: the model keeps the reading it holds.
+func usageReadingOf(res acpwire.ProviderUsageResult, provider string, err error) *acpwire.ProviderUsage {
+	if err != nil {
+		return nil
+	}
+	for i := range res.Providers {
+		if res.Providers[i].Provider == provider {
+			return &res.Providers[i]
+		}
+	}
+	return nil
+}
+
+// handleUsage files one answer: an answer for a provider the session has
+// left (its generation superseded) is dropped, and so is an answer that
+// carried no reading, which leaves the last one in place.
+func (m *Model) handleUsage(gen uint64, reading *acpwire.ProviderUsage) tea.Cmd {
+	if gen != m.usageGen || reading == nil {
+		return nil
+	}
+	m.usage = reading
+	m.syncRosterUsage()
+	return nil
+}
+
+// syncRosterUsage pushes the model's reading into an open agents roster, the
+// way Update pushes SetSaveBlocked: the roster draws m.usage when it opens,
+// so a reading filed while it is open must reach it here.
+func (m *Model) syncRosterUsage() {
+	if roster, ok := m.dock.Panel().(*agents.Panel); ok {
+		roster.SetUsage(m.usage)
+	}
 }
 
 // flags packs boolean/len state into a single uint64 for the hash.

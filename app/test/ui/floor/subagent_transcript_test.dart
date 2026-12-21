@@ -353,7 +353,7 @@ void main() {
     expect(find.text('local · ag-impl'), findsOneWidget);
     // Its plan is the compact four-row window around the active step, and
     // its children are the roster the worker reports.
-    expect(find.text('WORK PLAN'), findsOneWidget);
+    expect(find.text('Work plan'), findsOneWidget);
     expect(find.text('7 of 9 done'), findsOneWidget);
     expect(find.text('Step 6'), findsOneWidget);
     expect(find.text('Step 7'), findsOneWidget);
@@ -362,7 +362,7 @@ void main() {
     expect(find.text('Step 5'), findsNothing);
     expect(find.text('In progress'), findsOneWidget);
     expect(find.widgetWithText(Btn, 'View all 9 steps'), findsOneWidget);
-    expect(find.text('SUBAGENTS'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
     expect(find.text('scout'), findsOneWidget);
     expect(find.text('#7'), findsOneWidget);
     // The shared transcript is under the overview, and the modal's own
@@ -458,7 +458,7 @@ void main() {
       find.descendant(of: modal, matching: find.byType(RunningBar)),
       findsOneWidget,
     );
-    expect(find.text('WORK PLAN'), findsOneWidget);
+    expect(find.text('Work plan'), findsOneWidget);
 
     // The work finished: the item left the implementing stage.
     final finished = factoryItem(
@@ -497,7 +497,7 @@ void main() {
       reason: 'the modal read the worker again',
     );
     // Its recorded plan and words stay drawn after it finishes.
-    expect(find.text('WORK PLAN'), findsOneWidget);
+    expect(find.text('Work plan'), findsOneWidget);
     expect(find.text('The worker’s last words.'), findsOneWidget);
   });
 }

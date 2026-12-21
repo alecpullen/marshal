@@ -111,6 +111,38 @@ func TestRecipeLegacyModesAndExplicitSaveAreCanonical(t *testing.T) {
 	}
 }
 
+// TestRecipePutReturnsTheCanonicalStoredRecipe checks that the save response
+// carries the recipe as stored: a legacy mode spelling is translated once at
+// save time and the reply shows the canonical pair.
+func TestRecipePutReturnsTheCanonicalStoredRecipe(t *testing.T) {
+	f := testFleet(t)
+	f.audit = NewAuditLog(t.TempDir())
+	s := NewServer(f)
+
+	body := Recipe{Title: "Look at it", Kind: RecipePrompt, Mode: "edit", Prompt: "Look at {{what}}.",
+		Inputs: []RecipeInput{{Name: "what", Required: true}}}
+	rec := doReq(t, s, http.MethodPut, "/api/recipes/legacy-mode", body, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put = %d %s", rec.Code, rec.Body.String())
+	}
+	var got Recipe
+	decodeBody(t, rec, &got)
+	if got.Mode != "ask" || got.Auto != nil || got.Diagnostic != "" {
+		t.Errorf("put reply = mode %q auto %v diagnostic %q, want ask with no auto", got.Mode, got.Auto, got.Diagnostic)
+	}
+
+	body = Recipe{Kind: RecipePrompt, Mode: "auto", Prompt: "Go."}
+	rec = doReq(t, s, http.MethodPut, "/api/recipes/auto-mode", body, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put auto = %d %s", rec.Code, rec.Body.String())
+	}
+	got = Recipe{}
+	decodeBody(t, rec, &got)
+	if got.Mode != "act" || got.Auto == nil || !*got.Auto {
+		t.Errorf("put auto reply = mode %q auto %v, want act + auto true", got.Mode, got.Auto)
+	}
+}
+
 // TestRecipeInvalidStoredModeIsVisible checks that List reports a stored recipe
 // whose mode cannot be read instead of hiding it or promoting it to Act.
 func TestRecipeInvalidStoredModeIsVisible(t *testing.T) {

@@ -72,10 +72,11 @@ var factoryProviderTurnSteps = map[string]bool{
 type factoryPlanUsage struct {
 	// reading answers one provider's newest reading and whether it is fresh.
 	reading func(provider string) (contract.ProviderUsage, bool)
-	// list answers every reading this host holds, with each one's age. It never
-	// asks the agents for a new one: a health read is not a reason to spend a
+	// list answers every reading this host holds. Each reading carries the time
+	// it was observed, and an old one is not acted on. It never asks the
+	// agents for a new one: a health read is not a reason to spend a
 	// provider's quota.
-	list func() contract.ProviderUsageList
+	list func() contract.ProviderUsageAnswer
 	// refresh asks the host's agents for new readings. The holder rations the
 	// ask to one a minute per host (planusage.go, plan 2 decision 3), so a
 	// caller needs no memory of its own.
@@ -167,6 +168,11 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind string) (factoryPro
 	if role == "" {
 		return factoryProviderHold{}, false
 	}
+	if role == "implementer" {
+		if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
+			return c.poolProviderHeld(i, routes, kind, seam, float64(percent)/100)
+		}
+	}
 	provider := factoryRouteProvider(i, role)
 	if provider == "" {
 		return factoryProviderHold{}, false
@@ -184,6 +190,52 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind string) (factoryPro
 	}
 	hold.step = kind
 	return hold, true
+}
+
+// poolProviderHeld holds a pooled implementer step only when every route of its
+// approved pool is unavailable — at its plan threshold or paused — so an open
+// overflow route lets the turn start rather than waiting on a full primary.
+func (c *FactoryController) poolProviderHeld(i FactoryItem, routes []FactoryProviderPoolRoute, kind string, seam factoryPlanUsage, threshold float64) (factoryProviderHold, bool) {
+	now := c.now()
+	paused := map[string]bool{}
+	c.obsMu.Lock()
+	for _, route := range routes {
+		profile := factoryPoolRouteProfile(route)
+		if profile == "" {
+			continue
+		}
+		if p := c.obs.providers[profile]; p != nil && now.Before(p.until) {
+			paused[profile] = true
+		}
+	}
+	c.obsMu.Unlock()
+	var best factoryProviderHold
+	found := false
+	for _, route := range routes {
+		profile := factoryPoolRouteProfile(route)
+		if profile == "" {
+			continue
+		}
+		if paused[profile] {
+			continue
+		}
+		usage, fresh := seam.reading(profile)
+		if !fresh {
+			return factoryProviderHold{}, false
+		}
+		hold, ok := factoryProviderWindow(usage, profile, threshold, now)
+		if !ok {
+			return factoryProviderHold{}, false
+		}
+		if !found || (!hold.until.IsZero() && (best.until.IsZero() || hold.until.Before(best.until))) {
+			best, found = hold, true
+		}
+	}
+	if !found {
+		return factoryProviderHold{}, false
+	}
+	best.step = kind
+	return best, true
 }
 
 // factoryProviderWindow answers the window of a fresh reading that is at or
@@ -310,10 +362,13 @@ func (c *FactoryController) providerHolds() []FactoryProviderHold {
 	now := c.now()
 	// A reading older than the holder's freshness window is not acted on
 	// (decision 5), so it is not reported as a hold either.
-	fresh := int64(planUsageFresh / time.Second)
 	var out []FactoryProviderHold
 	for _, usage := range seam.list().Providers {
-		if usage.Provider == "" || usage.AgeSeconds >= fresh {
+		if usage.Provider == "" {
+			continue
+		}
+		observed, err := time.Parse(time.RFC3339, usage.ObservedAt)
+		if err != nil || now.Sub(observed) >= planUsageFresh {
 			continue
 		}
 		hold, ok := factoryProviderWindow(usage, usage.Provider, threshold, now)

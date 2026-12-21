@@ -73,6 +73,8 @@ class SupervisorPanel extends StatefulWidget {
     this.onApproveProposal,
     this.preview,
     this.canApprove,
+    this.blockerDetail,
+    this.workerDetail,
     this.memory,
   });
 
@@ -157,6 +159,26 @@ class SupervisorPanel extends StatefulWidget {
   /// The tab and row focus kept across a place change that disposes the
   /// panel. Null starts on [initialView] with this panel's own row nodes.
   final SupervisorPanelMemory? memory;
+
+  /// One blocked item's detail, drawn through the Work route when a caller
+  /// supplies it (plan 08-conversation-cards task 2). Null leaves the
+  /// panel's own rows, so a default caller is unchanged.
+  final Widget Function(
+    BuildContext context,
+    MarshalWork work,
+    MarshalWorkItem item,
+  )?
+  blockerDetail;
+
+  /// One item's worker detail, drawn through the Work route when a caller
+  /// supplies it and the item names a worker. Null leaves the panel's own
+  /// rows, so a default caller is unchanged.
+  final Widget Function(
+    BuildContext context,
+    MarshalWork work,
+    MarshalWorkItem item,
+  )?
+  workerDetail;
 
   @override
   State<SupervisorPanel> createState() => _SupervisorPanelState();
@@ -533,6 +555,12 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
         onApproveProposal: widget.onApproveProposal,
         preview: widget.preview,
         canApprove: widget.canApprove,
+        blockerDetail: widget.blockerDetail == null
+            ? null
+            : (context, item) => widget.blockerDetail!(context, work, item),
+        workerDetail: widget.workerDetail == null
+            ? null
+            : (context, item) => widget.workerDetail!(context, work, item),
         onRetryAssignment: (id) => unawaited(widget.model.retryAssignment(id)),
         onRetry: widget.onRetry,
       );

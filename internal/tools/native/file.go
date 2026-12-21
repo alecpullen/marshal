@@ -1170,7 +1170,8 @@ func (t *toolSet) fileWriteTool() registry.Tool {
 			"Prefer this over file.edit when writing a whole new file or replacing most of a file's content; " +
 			"use file.edit for targeted edits. " +
 			"Never write files via shell.run redirection or heredocs — those bypass diff review and rollback. " +
-			"Always read before overwriting an existing file.",
+			"Always read before overwriting an existing file. " +
+			"For a new file longer than about 300 lines, write it in parts: file.write with the first part, then file.edit to add the rest.",
 		Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":` +
 			t.pathDescription("file path relative to the workspace") +
 			`},"content":{"type":"string","description":"exact file content to write"}},"required":["path","content"],"additionalProperties":false}`),

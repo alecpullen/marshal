@@ -14,6 +14,7 @@ const (
 	MethodEndWait      = "session/end_wait"
 	MethodExitAnalysis = "session/exit_analysis"
 	MethodPostmortem   = "session/postmortem"
+	MethodReflect      = "session/reflect"
 	MethodSessionNew   = "session/new"
 	MethodSessionClose = "session/close"
 	MethodSessionList  = "session/list"
@@ -72,6 +73,11 @@ type ExitAnalysisParams struct {
 // PostmortemResult is session/postmortem's result: the report's path.
 type PostmortemResult struct {
 	Path string `json:"path"`
+}
+
+// ReflectResult is session/reflect's result: the advisory entry's display text.
+type ReflectResult struct {
+	Text string `json:"text"`
 }
 
 // NewSessionParams is session/new's params when it replaces a session: the

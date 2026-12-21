@@ -535,7 +535,7 @@ void main() {
     expect(refusal, findsOneWidget);
     final at = tester.getTopLeft(refusal).dy;
     expect(at, greaterThan(tester.getTopLeft(inSheet(find.text('URL'))).dy));
-    expect(at, lessThan(tester.getTopLeft(inSheet(find.text('EVENTS'))).dy));
+    expect(at, lessThan(tester.getTopLeft(inSheet(find.text('Events'))).dy));
   });
 
   testWidgets('an event refusal is drawn beside the events', (tester) async {
@@ -568,7 +568,7 @@ void main() {
     expect(refusal, findsOneWidget);
     // Under the events it names, above the note that follows them.
     final at = tester.getTopLeft(refusal).dy;
-    expect(at, greaterThan(tester.getTopLeft(inSheet(find.text('EVENTS'))).dy));
+    expect(at, greaterThan(tester.getTopLeft(inSheet(find.text('Events'))).dy));
     expect(
       at,
       lessThan(

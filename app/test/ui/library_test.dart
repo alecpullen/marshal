@@ -159,7 +159,7 @@ void main() {
     await model.load();
 
     await pump(tester, MemoryTab(model: model));
-    expect(find.text('SUGGESTED PROMOTIONS'), findsOneWidget);
+    expect(find.text('Suggested promotions'), findsOneWidget);
     await tester.tap(find.text('Promote'));
     await tester.pumpAndSettle();
 

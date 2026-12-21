@@ -113,6 +113,9 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/factory/host-settings` | factoryHostSettings | the lanes and the host's slot limit, with the ETag |
 | PUT | `/api/factory/host-settings` | putFactoryHostSettings | `If-Match` carries the ETag |
 | GET | `/api/factory/hosts/capacity` | factoryHostCapacities | each host's last capacity report, for the Floor's group by host |
+| POST | `/api/factory/pause` | pauseFactory | halts the host's factory; no new step is admitted until a person resumes it |
+| POST | `/api/factory/resume` | resumeFactory | ends the pause, and answers the settings state |
+| POST | `/api/factory/routes` | factoryRoutes | re-points the named model routes on the work in flight, one outcome per item |
 | GET | `/api/factory/queue` | factoryQueue | the lanes, and why each order waits |
 | GET | `/api/factory/defaults` | factoryDefaults | what a draft inherits, including the host-advertised verification profiles |
 | GET | `/api/factory/settings-version` | factorySettingsVersion |  |
@@ -156,7 +159,7 @@ issues, and so does a route the client issues that has no row.
 | PUT | `/api/models/providers/X/key` | setProviderKey |  |
 | PUT | `/api/models/routing` | setRouting |  |
 | GET | `/api/models/templates` | providerTemplates | the agent's provider catalog, read on the control session; a method-not-found answers an empty list |
-| GET | `/api/models/usage` | providerUsage |  |
+| GET | `/api/models/usage` | planUsage |  |
 | GET | `/api/network` | networkHosts |  |
 | POST | `/api/network/decisions` | networkDecision |  |
 | GET | `/api/network/pending` | networkPending |  |

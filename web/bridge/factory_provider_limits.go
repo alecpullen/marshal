@@ -38,6 +38,17 @@ import (
 // failed turn and the provider, and the status must be 429 or the body must
 // name a rate, usage or quota limit. A transport break, a crash or any other
 // failure carries none of that, and stays on the uncertain path.
+//
+// A provider that reports its limit inside the response (an SSE error chunk,
+// an error object in a 200 body) has no HTTP status; the agent renders that as
+//
+//	server error: turn failed: provider "<name>" returned stream error (code "<code>", type "<type>"): <message>
+//
+// (provider.StreamError), and it is a limit when the code, type or message
+// names a rate, usage or quota limit or says the model is at capacity or
+// overloaded. Older agents dropped the provider's name and answered a bare
+// "turn failed: <message>"; that is read only for the same phrases, and the
+// provider is then taken from the item's implementer route, never guessed.
 const (
 	// factoryProviderPauseMin is the first pause a provider limit asks for
 	// when the provider names no time: long enough that a burst of turns does
@@ -62,6 +73,29 @@ const (
 // factoryProviderTurnFailure matches the agent's rendering of a turn its
 // provider refused: the provider's name, the HTTP status and the body.
 var factoryProviderTurnFailure = regexp.MustCompile(`(?s)turn failed: provider "([^"\s]+)" returned HTTP (\d{3}): ?(.*)`)
+
+// factoryProviderStreamFailure matches the rendering of a provider's in-stream
+// error (internal/llm/provider.StreamError): an SSE error chunk or an error
+// object in a 200 body, which has no HTTP status. The parenthesised code and
+// type are optional.
+var factoryProviderStreamFailure = regexp.MustCompile(`(?s)turn failed: provider "([^"\s]+)" returned stream error(?: \(([^)]*)\))?: ?(.*)`)
+
+// factoryBareTurnFailure matches a turn failure that names no provider: the
+// rendering older agents gave an in-stream provider error, which dropped the
+// provider's name.
+var factoryBareTurnFailure = regexp.MustCompile(`(?s)turn failed: ?(.*)`)
+
+// factoryProviderCapacityMarkers are the phrases of a provider that is full
+// rather than limiting an account: matched in an in-stream error, in the bare
+// legacy form, and in the body of an HTTP error that is not a 429.
+var factoryProviderCapacityMarkers = []string{
+	"at capacity",
+	"over capacity",
+	"overloaded",
+	"temporarily unavailable",
+	"server busy",
+	"server_busy",
+}
 
 // factoryProviderLimitMarkers are the phrases a provider's body uses for a
 // limit when it is not sent as a 429.
@@ -122,9 +156,27 @@ func factoryProviderLimitOf(err error) *FactoryProviderLimitedError {
 
 // factoryProviderLimitText reads the agent's turn-failure message: the
 // provider and any wait it named, and whether the failure is a limit.
+//
+// A bare "turn failed: ..." that names no provider is read only when it says
+// the model is at capacity or limiting the caller; the provider it returns is
+// then empty, and the caller derives it from the item's route
+// (factoryResolveProviderLimit) rather than guessing.
 func factoryProviderLimitText(message string) (string, time.Duration, bool) {
+	if m := factoryProviderStreamFailure.FindStringSubmatch(message); m != nil {
+		text := strings.ToLower(m[2] + " " + m[3])
+		if factoryHasMarker(text, factoryProviderLimitMarkers) || factoryHasMarker(text, factoryProviderCapacityMarkers) {
+			return m[1], factoryProviderRetryAfterIn(m[3]), true
+		}
+		return "", 0, false
+	}
 	m := factoryProviderTurnFailure.FindStringSubmatch(message)
 	if m == nil {
+		if b := factoryBareTurnFailure.FindStringSubmatch(message); b != nil && !strings.Contains(b[1], "provider \"") {
+			text := strings.ToLower(b[1])
+			if factoryHasMarker(text, factoryProviderLimitMarkers) || factoryHasMarker(text, factoryProviderCapacityMarkers) {
+				return "", factoryProviderRetryAfterIn(b[1]), true
+			}
+		}
 		return "", 0, false
 	}
 	status, err := strconv.Atoi(m[2])
@@ -134,17 +186,39 @@ func factoryProviderLimitText(message string) (string, time.Duration, bool) {
 	body := strings.ToLower(m[3])
 	limited := status == 429
 	if !limited && status >= 400 {
-		for _, marker := range factoryProviderLimitMarkers {
-			if strings.Contains(body, marker) {
-				limited = true
-				break
-			}
-		}
+		limited = factoryHasMarker(body, factoryProviderLimitMarkers) || (status >= 500 && factoryHasMarker(body, factoryProviderCapacityMarkers))
 	}
 	if !limited {
 		return "", 0, false
 	}
 	return m[1], factoryProviderRetryAfterIn(m[3]), true
+}
+
+// factoryHasMarker reports whether lowered text contains any marker.
+func factoryHasMarker(text string, markers []string) bool {
+	for _, marker := range markers {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryResolveProviderLimit names the provider of a classified limit that
+// the agent's message left unnamed, from the item's implementer route. A limit
+// whose provider cannot be derived is not classified: the turn stays on the
+// uncertain path rather than pausing a provider the factory guessed.
+func factoryResolveProviderLimit(limited *FactoryProviderLimitedError, item FactoryItem) *FactoryProviderLimitedError {
+	if limited == nil || limited.Provider != "" {
+		return limited
+	}
+	provider := factoryRouteProvider(item, "implementer")
+	if provider == "" {
+		return nil
+	}
+	resolved := *limited
+	resolved.Provider = provider
+	return &resolved
 }
 
 // factoryProviderRetryAfterIn is the wait a provider's body names, or zero.
@@ -293,6 +367,9 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 		return "", time.Time{}, false
 	}
 	now := c.now()
+	if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
+		return c.poolProviderWait(routes, now)
+	}
 	c.obsMu.Lock()
 	defer c.obsMu.Unlock()
 	if provider, ok := c.obs.providerItems[i.ID]; ok {
@@ -311,6 +388,54 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 	return "", time.Time{}, false
 }
 
+// poolProviderWait reports whether every route of the item's approved pool is
+// unavailable, and for a timed pause the earliest lifting one: a pooled item
+// fails over to a healthy overflow route instead of waiting on the paused one.
+func (c *FactoryController) poolProviderWait(routes []FactoryProviderPoolRoute, now time.Time) (string, time.Time, bool) {
+	paused := map[string]time.Time{}
+	c.obsMu.Lock()
+	for _, route := range routes {
+		profile := factoryPoolRouteProfile(route)
+		if profile == "" {
+			continue
+		}
+		if p := c.obs.providers[profile]; p != nil && now.Before(p.until) {
+			paused[profile] = p.until
+		}
+	}
+	c.obsMu.Unlock()
+	seam := c.planUsageSeam()
+	percent := c.factoryProviderLimitPercent()
+	threshold := float64(percent) / 100
+	planHeld := percent < factoryProviderLimitMaxPercent && seam.reading != nil
+	var earliest time.Time
+	provider := ""
+	for _, route := range routes {
+		profile := factoryPoolRouteProfile(route)
+		if profile == "" {
+			continue
+		}
+		if until, ok := paused[profile]; ok {
+			if provider == "" || until.Before(earliest) {
+				provider, earliest = profile, until
+			}
+			continue
+		}
+		if planHeld {
+			if usage, fresh := seam.reading(profile); fresh {
+				if _, ok := factoryProviderWindow(usage, profile, threshold, now); ok {
+					continue
+				}
+			}
+		}
+		return "", time.Time{}, false
+	}
+	if provider == "" {
+		return "", time.Time{}, false
+	}
+	return provider, earliest, true
+}
+
 // factoryProviderHold reports whether the scheduler is holding the item back
 // for a paused provider right now, and which and until when. It is providerWait
 // read the way the scheduler acts on it: only a step the pause really holds
@@ -325,7 +450,7 @@ func (c *FactoryController) factoryProviderHold(i FactoryItem) (string, time.Tim
 		switch {
 		case e.Delegated != nil && e.Delegated.State == factoryDelegatedPrepared:
 			// A continuation is sent when the pause lifts.
-		case e.Status == "prepared" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review"):
+		case e.Status == "prepared" && factoryProviderTurnSteps[e.Kind]:
 		case e.Status == "prepared" || e.Status == "dispatched":
 			return "", time.Time{}, false
 		}
@@ -451,7 +576,11 @@ func factorySettleProviderLimited(dst *FactoryItem, msg string, now time.Time) {
 	if factorySettleParkedTurn(dst, last, msg, now, false) {
 		return
 	}
-	dst.Effects[len(dst.Effects)-1].Status = "prepared"
+	fallback := &dst.Effects[len(dst.Effects)-1]
+	fallback.Status = "prepared"
+	// Release the limited route's reservation so the next admission selects
+	// from the approved pool again instead of reusing the saturated route.
+	fallback.PoolRoute = nil
 }
 
 // factorySettleParkedTurn settles the item's last effect as stopped by a
@@ -540,7 +669,12 @@ func factoryProviderLimitedDispatch(item FactoryItem, e FactoryEffect) (string, 
 			continue
 		}
 		if provider, ok := factoryLegacyProviderLimit(h.Message); ok {
-			return provider, true
+			if provider == "" {
+				provider = factoryRouteProvider(item, "implementer")
+			}
+			if provider != "" {
+				return provider, true
+			}
 		}
 	}
 	return "", false

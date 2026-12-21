@@ -85,6 +85,7 @@ void main() {
       'lanes': 1,
       'held': 1,
       'free': 0,
+      'paused': false,
       'next': <Object?>[],
       'items': [
         {

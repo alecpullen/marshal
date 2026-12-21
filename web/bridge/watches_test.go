@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -472,6 +474,97 @@ func listedWatch(t *testing.T, s *Server, id string) map[string]json.RawMessage 
 	}
 	t.Fatalf("watch %s not listed: %v", id, rows)
 	return nil
+}
+
+func TestApplyRerouteConcurrentFireRunsOnce(t *testing.T) {
+	h := newRoutingHarness(t)
+	h.startRerouteWatch()
+
+	const fires = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < fires; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			h.f.applyReroute("w1", "disk", RerouteRule{Slot: "fast", Model: "test/fast"})
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if n := len(h.ctl.calls("config/set_routing")); n != 1 {
+		t.Fatalf("set_routing sent %d times, want 1", n)
+	}
+	if n := len(rerouteDeltas(h.f)); n != 1 {
+		t.Fatalf("recorded %d reroutes, want 1", n)
+	}
+}
+
+func TestRestoreWatchRerouteDoesNotResurrectDeletedRule(t *testing.T) {
+	h := newRoutingHarness(t)
+	h.startRerouteWatch()
+	claimed, ok, err := h.f.ws.SpendWatchReroute("w1")
+	if err != nil || !ok {
+		t.Fatalf("SpendWatchReroute = ok %v, err %v", ok, err)
+	}
+	if err := h.f.ws.DeleteWatchRule("w1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.f.ws.RestoreWatchReroute("w1", claimed); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.f.ws.WatchRule("w1"); ok {
+		t.Fatal("RestoreWatchReroute resurrected a deleted watch rule")
+	}
+}
+
+func TestRerouteSlotCancelsOnFleetClose(t *testing.T) {
+	h := newRoutingHarness(t)
+	h.startRerouteWatch()
+
+	blocked := make(chan struct{})
+	release := make(chan struct{})
+	h.mu.Lock()
+	h.ctl.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method == "config/get" {
+			close(blocked)
+			<-release
+		}
+		return nil, nil, false
+	}
+	h.mu.Unlock()
+
+	errs := make(chan error, 1)
+	go func() {
+		errs <- h.f.rerouteSlot("w1", "disk", RerouteRule{Slot: "fast", Model: "test/fast"})
+	}()
+	select {
+	case <-blocked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("rerouteSlot never sent config/get")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		h.f.Close()
+		close(closed)
+	}()
+	select {
+	case err := <-errs:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("rerouteSlot err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("rerouteSlot did not cancel on fleet close")
+	}
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fleet close did not finish")
+	}
 }
 
 func TestWatchesListMergesTheStoredTripActions(t *testing.T) {

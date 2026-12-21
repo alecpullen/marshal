@@ -206,3 +206,149 @@ func TestApprovalHostPreferenceRules(t *testing.T) {
 		t.Fatalf("an any-preferring draft's legacy HostID = %q, want local", got)
 	}
 }
+
+// unobserved keeps one item's forge read from happening until the clock moves a
+// day, so its remembered lane want stands unrenewed across the next placement
+// pass without the item being derived again.
+func (r *hostLaneRig) unobserved(id string) {
+	r.t.Helper()
+	r.c.obsMu.Lock()
+	defer r.c.obsMu.Unlock()
+	if r.c.obs.failing == nil {
+		r.c.obs.failing = map[string]*factoryObserveFailing{}
+	}
+	r.c.obs.failing[id] = &factoryObserveFailing{since: r.clock.at, count: 1, next: r.clock.at.Add(24 * time.Hour)}
+}
+
+// TestPlacementPrefersHostWithoutPriorityWaiters is the first repair: a free
+// lane a higher-priority waiter claims is not immediately claimable, so an
+// unpinned item places and spawns on the eligible host whose free lane no
+// waiter has reserved (multi-host factory design H5).
+func TestPlacementPrefersHostWithoutPriorityWaiters(t *testing.T) {
+	r := newHostLaneRig(t, map[string]int{"local": 1, "box": 1})
+	root := t.TempDir()
+	r.report("local", 1, []string{root}, nil, "local-inst")
+	r.report("box", 1, []string{root}, nil, "box-inst")
+
+	// The local host's only lane is held while a higher-priority started item
+	// is refused it and remembers its want; the want reserves that lane once
+	// the holder gives it back.
+	holder := r.place(scheduleFixture(t, r.c, r.s, "holder", r.clock.advance(time.Minute), scheduleUncertain), factoryHostLocal)
+	urgent := r.place(scheduleFixture(t, r.c, r.s, "urgent", r.clock.advance(time.Minute), scheduleWaitingOnCI), factoryHostLocal)
+	urgent = r.priority(urgent, "urgent")
+	r.f.observation = finishedChecks(r.clock.at)
+	r.tick()
+	r.unobserved(urgent.ID)
+	r.release(holder.ID)
+	r.f.observation = FactoryObservation{BaseSHA: "base"}
+
+	item := r.approve(r.draft("item", root, factoryHostAny, nil, true, ""))
+	r.refresh()
+	r.tick()
+	got := r.get(item.ID)
+	if got.Placement == nil || got.Placement.Name != "box" || got.Placement.InstanceID != "box-inst" {
+		t.Fatalf("placement = %+v, want box (box-inst): local's free lane is reserved by a higher-priority waiter", got.Placement)
+	}
+	if count := r.placeEvents(item.ID, "box-inst"); count != 1 {
+		t.Fatalf("the item has %d place records, want 1", count)
+	}
+	if !r.spawned(item.ID) {
+		t.Fatalf("the item did not prepare its spawn on box: %+v", got.Effects)
+	}
+}
+
+// TestPlacementDeferredWhenGatedByPartnerOrLane is the second repair: an
+// unpinned item whose first spawn a not-alongside partner or a priority lane
+// waiter holds back keeps no placement on the gated pass, and spawns on the
+// eligible host that opens first, recording its placement with the prepared
+// spawn effect (multi-host factory design H5).
+func TestPlacementDeferredWhenGatedByPartnerOrLane(t *testing.T) {
+	t.Run("partner", func(t *testing.T) {
+		r := newHostLaneRig(t, map[string]int{"local": 1, "box": 1})
+		root := t.TempDir()
+		r.report("local", 1, []string{root}, nil, "local-inst")
+		r.report("box", 1, []string{root}, nil, "box-inst")
+		r.refresh()
+
+		partner := r.place(scheduleFixture(t, r.c, r.s, "partner", r.clock.advance(time.Minute), scheduleUncertain), factoryHostLocal)
+		item := r.approve(r.draft("item", root, factoryHostAny, nil, true, ""))
+		item = r.shape(item.ID, "not-alongside", func(dst *FactoryItem) {
+			dst.NotAlongside = []string{partner.ID}
+		})
+		r.tick()
+		got := r.get(item.ID)
+		if got.Placement != nil {
+			t.Fatalf("the gated item was placed on %+v before its partner gave its lane back", got.Placement)
+		}
+		if r.spawned(item.ID) {
+			t.Fatalf("the gated item prepared a spawn behind its partner: %+v", got.Effects)
+		}
+		if count := r.placeEvents(item.ID, ""); count != 0 {
+			t.Fatalf("the gated item has %d place records, want 0", count)
+		}
+
+		// The partner gives its lane back: the local host opens first and the
+		// item spawns there, its placement recorded with the spawn effect.
+		r.release(partner.ID)
+		r.tick()
+		got = r.get(item.ID)
+		if got.Placement == nil || got.Placement.Name != factoryHostLocal || got.Placement.InstanceID != "local-inst" {
+			t.Fatalf("after the partner gave its lane back, placement = %+v, want local (local-inst)", got.Placement)
+		}
+		if count := r.placeEvents(item.ID, "local-inst"); count != 1 {
+			t.Fatalf("the spawned item has %d place records, want 1", count)
+		}
+		if !r.spawned(item.ID) {
+			t.Fatalf("the item did not prepare its spawn with its placement: %+v", got.Effects)
+		}
+	})
+
+	t.Run("lane waiter", func(t *testing.T) {
+		r := newHostLaneRig(t, map[string]int{"local": 1, "box": 1})
+		root := t.TempDir()
+		r.report("local", 1, []string{root}, nil, "local-inst")
+		r.report("box", 0, []string{root}, nil, "box-inst")
+		r.refresh()
+
+		// The local host's only lane is held while a higher-priority started
+		// item is refused it and remembers its want; box has no lane yet.
+		holder := r.place(scheduleFixture(t, r.c, r.s, "holder", r.clock.advance(time.Minute), scheduleUncertain), factoryHostLocal)
+		urgent := r.place(scheduleFixture(t, r.c, r.s, "urgent", r.clock.advance(time.Minute), scheduleWaitingOnCI), factoryHostLocal)
+		urgent = r.priority(urgent, "urgent")
+		r.f.observation = finishedChecks(r.clock.at)
+		r.tick()
+		r.unobserved(urgent.ID)
+		r.release(holder.ID)
+		r.f.observation = FactoryObservation{BaseSHA: "base"}
+
+		item := r.approve(r.draft("item", root, factoryHostAny, nil, true, ""))
+		r.tick()
+		got := r.get(item.ID)
+		if got.Placement != nil {
+			t.Fatalf("the gated item was placed on %+v while a higher-priority waiter claimed its lane", got.Placement)
+		}
+		if r.spawned(item.ID) {
+			t.Fatalf("the gated item prepared a spawn behind the lane waiter: %+v", got.Effects)
+		}
+		if count := r.placeEvents(item.ID, ""); count != 0 {
+			t.Fatalf("the gated item has %d place records, want 0", count)
+		}
+
+		// Box opens: it is the eligible host whose lane the item can claim now
+		// (local's free lane is still reserved), so the item spawns there and
+		// its placement is recorded with the spawn effect.
+		r.report("box", 1, []string{root}, nil, "box-inst")
+		r.refresh()
+		r.tick()
+		got = r.get(item.ID)
+		if got.Placement == nil || got.Placement.Name != "box" || got.Placement.InstanceID != "box-inst" {
+			t.Fatalf("once box opened, placement = %+v, want box (box-inst)", got.Placement)
+		}
+		if count := r.placeEvents(item.ID, "box-inst"); count != 1 {
+			t.Fatalf("the spawned item has %d place records, want 1", count)
+		}
+		if !r.spawned(item.ID) {
+			t.Fatalf("the item did not prepare its spawn with its placement: %+v", got.Effects)
+		}
+	})
+}

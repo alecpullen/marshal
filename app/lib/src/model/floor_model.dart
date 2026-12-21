@@ -7,6 +7,7 @@ import 'factory_priority.dart';
 import 'hosts_model.dart' show HostDrain, HostDrainControl;
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
+import 'model_choices.dart' show RouteRole, RouteSpec;
 import 'plan_progress.dart' show PlanTaskProgress;
 import 'provider_words.dart';
 import 'queue_graph_layout.dart';
@@ -33,6 +34,7 @@ class FloorOrderSummary {
     required this.dag,
     this.held = false,
     this.hold,
+    this.pauseWords,
     this.handover = false,
     this.workerAsk,
     this.priority = const PriorityInfo.normal(),
@@ -74,6 +76,11 @@ class FloorOrderSummary {
   /// plan window with the provider and the time it resets (subscription usage
   /// plan 4 decision 7).
   final FactoryHold? hold;
+
+  /// Who paused the host and why, when this item's next step is held by that
+  /// pause. It replaces the card's activity line; an item with a decision of
+  /// its own is not reported held, so its question stays on the card.
+  final String? pauseWords;
 
   /// The request the order's worker agent is parked on when the queue says the
   /// order waits on a person and the order holds no decision: a tool approval
@@ -1020,6 +1027,9 @@ class FloorModel {
     this.spend,
     this.departed = const {},
     this.unreadable = const [],
+    this.paused = false,
+    this.pausedBy = '',
+    this.pausedReason = '',
   });
 
   final Map<Stage, List<FloorOrderSummary>> byStage;
@@ -1110,6 +1120,61 @@ class FloorModel {
   /// open on one when it ended reads how it ended here instead of showing the
   /// work it had.
   final Map<(String, String), FactoryItem> departed;
+
+  /// The route each role is on for the order the floor has selected, or for the
+  /// first one in flight when nothing is selected: what a bulk model change
+  /// starts from (factory-model-routes).
+  ///
+  /// It is one order's routes, not the floor's, because routes are the item's
+  /// own: a floor whose items were approved at different times holds several,
+  /// and a sheet that invented a single answer would pre-fill a route no item
+  /// runs on. A role no approval names is empty, which the sheet reads as
+  /// "inherits one".
+  Map<RouteRole, RouteSpec> get routesInForce =>
+      routesOf((selectedOrder ?? allOrders.firstOrNull)?.item);
+
+  /// How many work items a bulk model change reaches: every order on the floor
+  /// that has not ended, which is what [allOrders] holds.
+  int get changeableItems => allOrders.length;
+
+  /// Whether a person has halted this host's factory (factory-pause): no new
+  /// step is admitted, work already in flight settles, and only a person
+  /// resumes it.
+  final bool paused;
+
+  /// Who halted it, or '' when the bridge recorded no name. The bridge records
+  /// "operator" for a pause nobody signed, so an empty value here is a bridge
+  /// that said nothing.
+  final String pausedBy;
+
+  /// Why they halted it, in their own words, or '' when they gave none.
+  final String pausedReason;
+
+  /// The pause in one line for a person: who halted the factory and why, in the
+  /// same words the bridge gives an item it holds.
+  String? get pauseWords {
+    if (!paused) return null;
+    final by = pausedBy.trim().isEmpty ? 'operator' : pausedBy.trim();
+    final why = pausedReason.trim();
+    return why.isEmpty ? 'Paused by $by' : 'Paused by $by: $why';
+  }
+}
+
+/// The route each role runs on for [item]: the newest approval's configuration,
+/// or the draft's before anything is approved.
+///
+/// It is the same order the sheet states as "now", so what a person is shown
+/// as the route in force is what they are moving away from.
+Map<RouteRole, RouteSpec> routesOf(FactoryItem? item) {
+  if (item == null) return const {};
+  final config = item.approvals.isEmpty
+      ? item.draft.config
+      : item.approvals.last.config;
+  return {
+    RouteRole.implementer: RouteSpec.of(config.implementerRouting),
+    RouteRole.reviewer: RouteSpec.of(config.reviewerRouting),
+    RouteRole.followUpReviewer: RouteSpec.of(config.followUpReviewerRouting),
+  };
 }
 
 /// Says how the order [code] left the floor, in the words the work item's strip
@@ -1199,6 +1264,7 @@ FloorModel buildFloorModel({
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
   Set<(String, String)> heldItems = const {},
+  Map<(String, String), String> pausedItems = const {},
   Set<String> handoverHosts = const {},
   Map<(String, String), FactoryHold> holds = const {},
   List<FloorUnreadableRow> unreadable = const [],
@@ -1207,6 +1273,9 @@ FloorModel buildFloorModel({
   Map<String, int> hostLanes = const {},
   Map<String, DateTime> hostUnreachable = const {},
   DateTime? now,
+  bool paused = false,
+  String pausedBy = '',
+  String pausedReason = '',
 }) {
   final activeItems = [
     for (final entry in items)
@@ -1301,6 +1370,7 @@ FloorModel buildFloorModel({
         entry.item,
         held: heldItems.contains((entry.host, entry.item.id)),
         hold: holds[(entry.host, entry.item.id)],
+        pauseWords: pausedItems[(entry.host, entry.item.id)],
         handover: handoverHosts.contains(entry.host),
         // A wait reason is the queue's own rule for an id, read from the host
         // that served the queue: an item on another host, or a Floor with no
@@ -1396,6 +1466,9 @@ FloorModel buildFloorModel({
     readyPullCount: readyPullCount,
     health: List<HealthRow>.unmodifiable(health),
     spend: spend,
+    paused: paused,
+    pausedBy: pausedBy,
+    pausedReason: pausedReason,
     departed: {
       for (final entry in items)
         if (isHistoricalItem(entry.item))
@@ -1971,6 +2044,7 @@ FloorOrderSummary _summarize(
   FactoryItem item, {
   required bool held,
   FactoryHold? hold,
+  String? pauseWords,
   bool handover = false,
   QueueRow? wait,
   FactoryItemStatus? itemStatus,
@@ -1978,8 +2052,9 @@ FloorOrderSummary _summarize(
 }) {
   final stage = stageOf(item);
   final waiting = wait?.waiting ?? itemStatus?.waitingOn;
-  final status = statusOfItem(item, held: held, waiting: waiting);
-  final dag = buildItemDag(item, held: held, waiting: waiting);
+  final paused = pauseWords?.trim().isNotEmpty ?? false;
+  final status = statusOfItem(item, held: held || paused, waiting: waiting);
+  final dag = buildItemDag(item, held: held || paused, waiting: waiting);
   final doneSteps = dag.nodes
       .where((node) => node.status == ThreadStatus.ready)
       .length;
@@ -1999,23 +2074,27 @@ FloorOrderSummary _summarize(
     doneSteps: doneSteps,
     totalSteps: totalSteps,
     progressLabel: progressLabel,
-    summaryLabel: _summaryLabel(
-      item,
-      stage,
-      status,
-      held,
-      wait == null ? null : _queueReason(wait, title),
-      hold,
-    ),
-    summaryStatus:
-        stage == Stage.checks &&
-            item.decision == null &&
-            ChecksProgress.of(item).hasFailure
+    summaryLabel: paused
+        ? pauseWords!.trim()
+        : _summaryLabel(
+            item,
+            stage,
+            status,
+            held,
+            wait == null ? null : _queueReason(wait, title),
+            hold,
+          ),
+    summaryStatus: paused
+        ? ThreadStatus.idle
+        : stage == Stage.checks &&
+              item.decision == null &&
+              ChecksProgress.of(item).hasFailure
         ? ThreadStatus.failed
         : status,
     dag: dag,
     held: held,
     hold: hold,
+    pauseWords: paused ? pauseWords!.trim() : null,
     handover: handover,
     workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
     priority: _priorityOf(

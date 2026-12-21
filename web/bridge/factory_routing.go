@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // factoryRouteSelection reports which of the two routes a retry command
@@ -378,6 +380,66 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 	return nil
 }
 
+// factoryValidateRoute applies the route rules to one role's route, naming the
+// role and the field at fault in every refusal. optional makes an empty route
+// acceptable: the role states no route of its own and inherits.
+//
+// It reads the same model catalog factoryValidateRoutes does and checks the
+// model through factoryValidateRouteModel, so the configuration rules and the
+// bulk route change cannot disagree about what a route may name.
+func (a *factoryAPI) factoryValidateRoute(ctx context.Context, role, field string, route json.RawMessage, optional bool) error {
+	if optional && len(route) == 0 {
+		return nil
+	}
+	modelConfig, err := a.factoryModelConfigFor(ctx)
+	if err != nil {
+		return err
+	}
+	var read factoryRouteRead
+	if len(route) == 0 || json.Unmarshal(route, &read) != nil {
+		return factoryConfigRefusal(field, "explicit "+role+" model required", nil)
+	}
+	model := strings.TrimSpace(read.Model)
+	if model == "" {
+		if read.Profile == "" {
+			return factoryConfigRefusal(field, "explicit "+role+" model required", nil)
+		}
+		// The preset-era route: the profile's model is the configuration's
+		// default, which is what the profile's preset resolves to.
+		model = modelConfig.Models.Default
+		if model == "" {
+			return factoryConfigRefusal(field, "explicit "+role+" model required", nil)
+		}
+	}
+	return factoryValidateRouteModel(modelConfig, field, role, model, strings.TrimSpace(read.Thinking), false)
+}
+
+// factoryValidateRouteSelection validates only the routes a request names, and
+// names them by the fields the request carried them in.
+//
+// A route no request field names is not validated: it is not changing, and a
+// route the approval already holds is the retry path's to check.
+func (a *factoryAPI) factoryValidateRouteSelection(ctx context.Context, sel factoryRouteSelection) error {
+	for _, spec := range []struct {
+		role  string
+		field string
+		route json.RawMessage
+		named bool
+	}{
+		{"implementer", "routes.implementer", sel.implementer, sel.hasImplementer},
+		{"reviewer", "routes.reviewer", sel.reviewer, sel.hasReviewer},
+		{"follow-up reviewer", "routes.followUpReviewer", sel.followUpReviewer, sel.hasFollowUpReviewer},
+	} {
+		if !spec.named {
+			continue
+		}
+		if err := a.factoryValidateRoute(ctx, spec.role, spec.field, spec.route, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // factoryModelConfigFor reads the model catalog the route rules validate
 // against: the configured providers and their credentials, the flat model slots
 // and the discovered model list.
@@ -501,24 +563,65 @@ func (a *factoryAPI) ValidateRoutes(ctx context.Context, c FactoryConfig) error 
 // reading it as "unchanged" would make the client's intent ambiguous.
 func factoryRouteSelectionOf(c FactoryCommand) (factoryRouteSelection, error) {
 	sel := factoryRouteSelection{}
-	if c.ImplementerRouting != nil {
-		if bytes.Equal(bytes.TrimSpace(c.ImplementerRouting), []byte("null")) {
-			return sel, fmt.Errorf("%w: implementerRouting must be a routing object, not null", errFactoryInput)
-		}
-		sel.implementer, sel.hasImplementer = c.ImplementerRouting, true
+	route, has, err := factoryRouteField("implementerRouting", c.ImplementerRouting)
+	if err != nil {
+		return factoryRouteSelection{}, err
 	}
-	if c.ReviewerRouting != nil {
-		if bytes.Equal(bytes.TrimSpace(c.ReviewerRouting), []byte("null")) {
-			return sel, fmt.Errorf("%w: reviewerRouting must be a routing object, not null", errFactoryInput)
-		}
-		sel.reviewer, sel.hasReviewer = c.ReviewerRouting, true
+	sel.implementer, sel.hasImplementer = route, has
+	route, has, err = factoryRouteField("reviewerRouting", c.ReviewerRouting)
+	if err != nil {
+		return factoryRouteSelection{}, err
 	}
-	if c.FollowUpReviewerRouting != nil {
-		if bytes.Equal(bytes.TrimSpace(c.FollowUpReviewerRouting), []byte("null")) {
-			return sel, fmt.Errorf("%w: followUpReviewerRouting must be a routing object, not null", errFactoryInput)
-		}
-		sel.followUpReviewer, sel.hasFollowUpReviewer = c.FollowUpReviewerRouting, true
+	sel.reviewer, sel.hasReviewer = route, has
+	route, has, err = factoryRouteField("followUpReviewerRouting", c.FollowUpReviewerRouting)
+	if err != nil {
+		return factoryRouteSelection{}, err
 	}
+	sel.followUpReviewer, sel.hasFollowUpReviewer = route, has
+	return sel, nil
+}
+
+// factoryRouteField reads one named routing field of a request.
+//
+// A field that is absent leaves its route alone. A field that is present
+// with the JSON value null is invalid input: null is not a route, and
+// reading it as "unchanged" would make the client's intent ambiguous. name is
+// the field as the caller's request spells it, so the refusal names the field
+// the person can fix.
+func factoryRouteField(name string, raw json.RawMessage) (json.RawMessage, bool, error) {
+	if raw == nil {
+		return nil, false, nil
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, false, fmt.Errorf("%w: %s must be a routing object, not null", errFactoryInput, name)
+	}
+	return raw, true, nil
+}
+
+// named reports whether the selection names at least one role.
+func (s factoryRouteSelection) named() bool {
+	return s.hasImplementer || s.hasReviewer || s.hasFollowUpReviewer
+}
+
+// factoryRouteSetSelectionOf reads the routes a bulk change names, under the
+// field labels the bulk request spells them with.
+func factoryRouteSetSelectionOf(s contract.FactoryRouteSet) (factoryRouteSelection, error) {
+	sel := factoryRouteSelection{}
+	route, has, err := factoryRouteField("routes.implementer", s.Implementer)
+	if err != nil {
+		return factoryRouteSelection{}, err
+	}
+	sel.implementer, sel.hasImplementer = route, has
+	route, has, err = factoryRouteField("routes.reviewer", s.Reviewer)
+	if err != nil {
+		return factoryRouteSelection{}, err
+	}
+	sel.reviewer, sel.hasReviewer = route, has
+	route, has, err = factoryRouteField("routes.followUpReviewer", s.FollowUpReviewer)
+	if err != nil {
+		return factoryRouteSelection{}, err
+	}
+	sel.followUpReviewer, sel.hasFollowUpReviewer = route, has
 	return sel, nil
 }
 
@@ -549,7 +652,7 @@ func factoryRouteCandidate(item FactoryItem, cmd FactoryCommand) (FactoryConfig,
 	if err != nil {
 		return FactoryConfig{}, false, err
 	}
-	if !sel.hasImplementer && !sel.hasReviewer && !sel.hasFollowUpReviewer {
+	if !sel.named() {
 		return FactoryConfig{}, false, nil
 	}
 	base := FactoryConfig{}
@@ -577,7 +680,15 @@ func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, now time.Time) (F
 	if err != nil {
 		return FactoryApproval{}, false, err
 	}
-	if !sel.hasImplementer && !sel.hasReviewer && !sel.hasFollowUpReviewer {
+	return factoryRouteApproval(i, sel, now)
+}
+
+// factoryRouteApproval returns the approval a route change appends for a
+// selection, and whether one is appended at all: a change that re-states the
+// routes in force appends nothing. A retry, set_route and the bulk route change
+// all reach it, so they cannot disagree about what a route change carries.
+func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Time) (FactoryApproval, bool, error) {
+	if !sel.named() {
 		return FactoryApproval{}, false, nil
 	}
 	if len(i.Approvals) == 0 {
@@ -690,7 +801,7 @@ func factoryApplySetRoute(i *FactoryItem, c FactoryCommand, p *factoryPrincipal,
 	if err != nil {
 		return err
 	}
-	if !sel.hasImplementer && !sel.hasReviewer && !sel.hasFollowUpReviewer {
+	if !sel.named() {
 		return fmt.Errorf("%w: set_route names no route; give implementerRouting, reviewerRouting or followUpReviewerRouting", errFactoryInput)
 	}
 	appended, err := factoryAppendRouteOnlyApproval(i, c, true, now)
@@ -770,6 +881,34 @@ func factoryLatestWorkApproval(i FactoryItem) FactoryApproval {
 		n--
 	}
 	return i.Approvals[n]
+}
+
+// factoryRouteRoleChanges names each role whose route moved, in implementer,
+// reviewer, follow-up reviewer order.
+//
+// The result's roles are JSON keys, the journal message's are prose, so the two
+// iterate their own role tables; the test that pins them asserts they report
+// the same set of moved roles rather than that one is built from the other.
+func factoryRouteRoleChanges(before, after FactoryConfig) []contract.FactoryRouteRoleChange {
+	out := []contract.FactoryRouteRoleChange{}
+	for _, r := range []struct {
+		role      string
+		old, next json.RawMessage
+	}{
+		{"implementer", before.ImplementerRouting, after.ImplementerRouting},
+		{"reviewer", before.ReviewerRouting, after.ReviewerRouting},
+		{"followUpReviewer", before.FollowUpReviewerRouting, after.FollowUpReviewerRouting},
+	} {
+		if bytes.Equal(r.old, r.next) {
+			continue
+		}
+		out = append(out, contract.FactoryRouteRoleChange{
+			Role: r.role,
+			From: factoryRouteLabel(r.old),
+			To:   factoryRouteLabel(r.next),
+		})
+	}
+	return out
 }
 
 // factoryRouteChangeMessage names the old and the new profile of every role

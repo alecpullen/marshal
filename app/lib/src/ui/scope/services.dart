@@ -15,7 +15,7 @@ import '../../model/overview_model.dart' show FleetAudit, FleetUsage;
 import '../../model/parked_transcript_store.dart';
 import '../../model/place.dart';
 import '../../model/place_host.dart' show OwnerRead;
-import '../../model/plan_usage_model.dart';
+import '../../model/provider_usage_model.dart';
 import '../../model/project_model.dart';
 import '../../model/pulls_model.dart';
 import '../../model/queue_model.dart';
@@ -110,7 +110,7 @@ class AttentionServices {
   final InboxModel inbox;
   final PullsModel? pulls;
   final SignalsStore? signals;
-  final PlanUsageModel? plans;
+  final ProviderUsageModel? plans;
   final Future<void> Function(String host, String agentID, String answer)?
   answerRunFor;
   final RunModel Function(String host, String agentID)? runFor;

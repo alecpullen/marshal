@@ -87,7 +87,7 @@ void main() {
 
     // The block is on the Plan tab, which the item opens at. `Label` is the
     // one uppercase text in the design system (§3).
-    expect(find.text('BUILDS ON'), findsOneWidget);
+    expect(find.text('Builds on'), findsOneWidget);
     final rows = buildsOnRows(tester);
     expect([for (final row in rows) row.name], ['The base', 'The other base']);
     // Each need's own state, read from the item it names.

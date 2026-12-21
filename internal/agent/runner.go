@@ -290,7 +290,12 @@ type Runner struct {
 	// Sleep backs the reconnect wait loop's backoff. Nil means a ctx-aware
 	// time.Sleep; tests substitute an instant (or clock-advancing) fake so
 	// reconnect behaviour can be exercised without real waiting.
-	Sleep                func(ctx context.Context, d time.Duration) error
+	Sleep func(ctx context.Context, d time.Duration) error
+	// CapacityMaxWait is the total time a model call waits out a provider's
+	// capacity, overload or rate-limit answer before it gives up. Zero uses
+	// DefaultCapacityMaxWait; a negative value turns the wait off, so such an
+	// answer is retried like any other failure.
+	CapacityMaxWait      time.Duration
 	MaxToolIterations    int
 	MaxRetries           int
 	MaxTurnContextTokens int
@@ -992,6 +997,7 @@ func (r *Runner) copyReloadable(other *Runner) {
 	r.ProjectID = other.ProjectID
 	r.Now = other.Now
 	r.Sleep = other.Sleep
+	r.CapacityMaxWait = other.CapacityMaxWait
 	r.MaxToolIterations = other.MaxToolIterations
 	r.MaxRetries = other.MaxRetries
 	r.MaxTurnContextTokens = other.MaxTurnContextTokens
@@ -3125,6 +3131,45 @@ func (r *Runner) Chat(ctx context.Context, messages []schema.ChatMessage) (schem
 			return schema.ChatMessage{}, errStreamInterrupted
 		case schema.ChatEventDone:
 			resp.Content += event.Delta
+		}
+	}
+	return resp, nil
+}
+
+// ChatOnce makes one tool-free provider call: one schema.ChatRequest to the
+// runner's provider with r.Model, Stream false, Tools nil and MaxTokens from
+// req, returning the assembled assistant text. It adds no routing slot and no
+// agent tool dispatch.
+func (r *Runner) ChatOnce(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error) {
+	events, err := r.Provider.Chat(ctx, schema.ChatRequest{
+		Model:          r.Model,
+		Messages:       req.Messages,
+		Stream:         false,
+		MaxTokens:      req.MaxTokens,
+		ResponseFormat: req.ResponseFormat,
+		Tools:          nil,
+	})
+	if err != nil {
+		return schema.ChatMessage{}, err
+	}
+	var resp schema.ChatMessage
+	for event := range events {
+		switch event.Type {
+		case schema.ChatEventDelta:
+			resp.Content += event.Delta
+		case schema.ChatEventError:
+			return schema.ChatMessage{}, event.Err
+		case schema.ChatEventInterrupted:
+			if event.Err != nil {
+				return schema.ChatMessage{}, event.Err
+			}
+			return schema.ChatMessage{}, errStreamInterrupted
+		case schema.ChatEventDone:
+			resp.Content += event.Delta
+			// Surface complete native tool calls so the caller can reject a
+			// tool-call reply as a whole (Reflect does): dropping them
+			// would make a tool call look like an empty answer.
+			resp.ToolCalls = append(resp.ToolCalls, event.ToolCalls...)
 		}
 	}
 	return resp, nil

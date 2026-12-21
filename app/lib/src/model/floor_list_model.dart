@@ -159,6 +159,7 @@ class FloorHealthLine {
     required this.lanes,
     required this.lostRecent,
     this.lostRecentKnown = false,
+    this.idleSlots = 0,
   });
 
   /// The scheduler's word: "running", "waiting" or "stopped", or "unknown"
@@ -168,6 +169,12 @@ class FloorHealthLine {
 
   final int lanesBusy;
   final int lanes;
+
+  /// How many agent slots sit idle while no queued item is eligible to start
+  /// on them, as the bridge counted them (idle-slot backfill D3). Zero when
+  /// capacity has an eligible item, and when the bridge omitted it: the line
+  /// then names no idle slot rather than guessing one.
+  final int idleSlots;
 
   /// Items whose current span is lost.
   final int lostNow;
@@ -344,13 +351,15 @@ List<FloorListGroup> floorListGroups(
 /// queue's lane count and how many an item holds now, and [lostRecent] is the
 /// lost time a caller has already summed from the item timelines;
 /// [lostRecentKnown] says whether that sum covered every item, because a sum
-/// that left some out is not the answer.
+/// that left some out is not the answer. [idleSlots] is how many agent slots
+/// the bridge says sit idle with no queued item eligible to take them.
 FloorHealthLine floorHealthLine({
   String? scheduler,
   List<FloorOrderSummary> orders = const [],
   Map<(String, String), FactoryItemStatus> statuses = const {},
   int lanes = 0,
   int held = 0,
+  int idleSlots = 0,
   Duration lostRecent = Duration.zero,
   bool lostRecentKnown = false,
 }) {
@@ -362,6 +371,7 @@ FloorHealthLine floorHealthLine({
     lostNow: orders.where(_isLostNow).length,
     lanesBusy: held,
     lanes: lanes,
+    idleSlots: idleSlots,
     lostRecent: lostRecent,
     lostRecentKnown: lostRecentKnown,
   );
@@ -472,6 +482,16 @@ FloorWaitGroup? _waitGroupOf(
   bool includeEarlierMerges = false,
 }) {
   bool finishedRow() => mergedToday || includeEarlierMerges;
+  // A pause holds the item's next step until a person resumes the factory, so
+  // the move is the person's. It lists under Waiting on you, where a folded
+  // queue would hide the pause. An item with a decision or a worker's request
+  // keeps the group those put it in.
+  if (!merged &&
+      order.pauseWords != null &&
+      order.item.decision == null &&
+      order.workerAsk == null) {
+    return FloorWaitGroup.you;
+  }
   final waiting = (status?.waitingOn ?? '').trim();
   if (waiting.isEmpty) {
     // No status: the thread's own status says who has the move, and the row
@@ -618,6 +638,13 @@ String _nowLine(
   Map<String, String> titles,
 ) {
   final item = order.item;
+  // A pause holds the item's next step, and the bridge's words say who paused
+  // it and why. That replaces what the item was doing, but a decision or a
+  // worker's request the person must answer keeps its own question.
+  final paused = order.pauseWords;
+  if (paused != null && item.decision == null && order.workerAsk == null) {
+    return paused;
+  }
   switch (group) {
     case FloorWaitGroup.ready:
       final need = _unmergedNeedOf(item);

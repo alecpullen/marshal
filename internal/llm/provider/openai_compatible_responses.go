@@ -462,14 +462,14 @@ func (p *OpenAICompatible) responsesChat(ctx context.Context, req schema.ChatReq
 	events := make(chan schema.ChatEvent)
 	capture := newWireCapture(p.name)
 	if req.Stream {
-		go streamResponsesEvents(capture.wrap(resp.Body), capture, events)
+		go streamResponsesEvents(p.name, capture.wrap(resp.Body), capture, events)
 	} else {
-		go readResponsesResponse(capture.wrap(resp.Body), events)
+		go readResponsesResponse(p.name, capture.wrap(resp.Body), events)
 	}
 	return events, nil
 }
 
-func readResponsesResponse(body io.ReadCloser, events chan<- schema.ChatEvent) {
+func readResponsesResponse(providerName string, body io.ReadCloser, events chan<- schema.ChatEvent) {
 	defer close(events)
 	defer body.Close()
 
@@ -479,7 +479,7 @@ func readResponsesResponse(body io.ReadCloser, events chan<- schema.ChatEvent) {
 		return
 	}
 	if parsed.Error != nil {
-		events <- schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(parsed.Error.Message)}
+		events <- schema.ChatEvent{Type: schema.ChatEventError, Err: newStreamError(providerName, parsed.Error)}
 		return
 	}
 
@@ -557,7 +557,7 @@ type responsesToolBuffer struct {
 }
 
 // streamResponsesEvents consumes the Responses API SSE stream.
-func streamResponsesEvents(body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
+func streamResponsesEvents(providerName string, body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
 	defer close(events)
 	defer body.Close()
 
@@ -614,6 +614,11 @@ func streamResponsesEvents(body io.ReadCloser, capture *wireCapture, events chan
 		case "response.function_call_arguments.delta":
 			if buf := buffers[ev.OutputIndex]; buf != nil {
 				buf.arguments.WriteString(ev.Delta)
+				events <- schema.ChatEvent{
+					Type:         schema.ChatEventProgress,
+					ToolName:     buf.name,
+					ToolArgBytes: buf.arguments.Len(),
+				}
 			}
 		case "response.output_item.done":
 			if ev.Item != nil && ev.Item.Type == "reasoning" {
@@ -661,16 +666,21 @@ func streamResponsesEvents(body io.ReadCloser, capture *wireCapture, events chan
 			}
 		case "response.failed", "error":
 			msg := ev.Message
-			if msg == "" && ev.Error != nil {
-				msg = ev.Error.Message
+			wire := ev.Error
+			if wire == nil && ev.Response != nil {
+				wire = ev.Response.Error
 			}
-			if msg == "" && ev.Response != nil && ev.Response.Error != nil {
-				msg = ev.Response.Error.Message
+			if msg == "" && wire != nil {
+				msg = wire.Message
 			}
 			if msg == "" {
 				msg = "stream error event: " + ev.Type
 			}
-			events <- schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(msg)}
+			serr := &StreamError{Provider: providerName, Message: msg}
+			if wire != nil {
+				serr.Code, serr.Type = wire.codeString(), wire.Type
+			}
+			events <- schema.ChatEvent{Type: schema.ChatEventError, Err: serr}
 			return
 		case "response.created", "response.queued", "response.in_progress",
 			"response.content_part.added", "response.content_part.done",

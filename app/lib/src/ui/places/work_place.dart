@@ -301,6 +301,13 @@ class WorkPlace extends StatelessWidget {
     final queueHost = _floorQueueHost(store);
     final queue = queueHost == null ? null : queueFor(queueHost);
 
+    // The host's pause (factory-pause): the queue carries the flag and the
+    // health record carries who set it and why, so a floor that read neither
+    // reports no pause rather than inventing one.
+    final pause = queueHost == null
+        ? null
+        : services.factory.factory?.healthOf(queueHost)?.pause;
+
     // The factory's own troubles, above the assembly line (legibility spec D8).
     // They belong to the hosts this Floor is showing, in the store's host
     // order; when more than one is shown each row says which host it is about,
@@ -366,6 +373,7 @@ class WorkPlace extends StatelessWidget {
         health: health,
         now: store.now,
         heldItems: services.factory.factory?.heldItems ?? const {},
+        pausedItems: services.factory.factory?.pausedItems ?? const {},
         // The hosts whose restart is a hand-over: the items they hold say the
         // restart will not interrupt their worker (fast restart, R3/R8).
         handoverHosts: {
@@ -384,6 +392,9 @@ class WorkPlace extends StatelessWidget {
         // knew it so: the rack says why the host's items wait (multi-host
         // factory design H7, H9).
         hostUnreachable: services.factory.factory?.hostUnreachable ?? const {},
+        paused: (queue?.paused ?? false) || pause != null,
+        pausedBy: pause?.by ?? '',
+        pausedReason: pause?.reason ?? '',
       );
       final (state, detail) = _floorState(
         context,
@@ -412,6 +423,7 @@ class WorkPlace extends StatelessWidget {
       return FloorScreen(
         model: floorModel,
         now: store.now,
+        usage: services.attention.plans,
         showQueue: floorView == FloorView.queue,
         showTimeline: floorView == FloorView.timeline,
         initialQueueView: floorQueueView,
@@ -440,6 +452,7 @@ class WorkPlace extends StatelessWidget {
           statuses: statuses,
           lanes: queue?.lanes ?? 0,
           held: queue?.held ?? 0,
+          idleSlots: queue?.idleSlots ?? 0,
           lostRecent: lostRecent ?? Duration.zero,
           lostRecentKnown: lostRecent != null,
         ),
@@ -500,6 +513,33 @@ class WorkPlace extends StatelessWidget {
         onApproveTogether: queue == null || services.factory.factory == null
             ? null
             : (submissionID) => openApproveTogether(queue.host, submissionID),
+        // Changing the models on the work in flight (factory-model-routes) is a
+        // host's own operation, so it is offered only when the floor reads one
+        // host's queue and has a factory to send it with.
+        onChangeModels: queue == null || services.factory.factory == null
+            ? null
+            : (roles) =>
+                  services.factory.factory!.repointRoutes(queue.host, roles: roles),
+        readModels: queue == null
+            ? null
+            : () => retryModelChoices(
+                  services.attention.inbox.client(queue.host),
+                ),
+        // Pausing is the host's decision, so it goes to the host whose queue
+        // this floor reads, and the queue is read again afterwards: its flag is
+        // what the banner is drawn from (factory-pause).
+        onPause: queue == null || services.factory.factory == null
+            ? null
+            : (reason) async {
+                await services.factory.factory!.pause(queue.host, reason: reason);
+                await queue.refresh();
+              },
+        onResume: queue == null || services.factory.factory == null
+            ? null
+            : (reason) async {
+                await services.factory.factory!.resume(queue.host, reason: reason);
+                await queue.refresh();
+              },
         onNewWorkOrder:
             (services.compose.newWorkFor != null ||
                 services.factory.handoffFor != null)

@@ -609,7 +609,7 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// (factory_provider_usage.go, subscription usage plan 4).
 	c.SetPlanUsage(factoryPlanUsage{
 		reading: f.PlanUsageReading,
-		list: func() contract.ProviderUsageList {
+		list: func() contract.ProviderUsageAnswer {
 			return f.planUsage.list(f.now())
 		},
 		refresh: f.RefreshPlanUsage,
@@ -756,7 +756,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		// runs in a container and is wired to egress. Every other agent is
 		// a host process.
 		if a.Workspace == nil {
-			child := &Child{MarshalBin: marshalBin}
+			child := &Child{MarshalBin: marshalBin, Owner: "agent " + a.ID}
 			// A host agent is socket-served unless the fleet is set to pipes
 			// (fast restart, R1): its control channel is a socket of its own
 			// under the state directory, so a re-executed daemon reattaches to
@@ -796,7 +796,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		// environment (buildRunArgs, decision 3), and the host side of that
 		// socket sits beside the control socket's (decision 6).
 		tr := newContainerTransport(cfg)
-		return &Child{Transport: tr, Containerized: true, ViewerSocket: tr.viewerSocketPath()}, nil
+		return &Child{Transport: tr, Containerized: true, ViewerSocket: tr.viewerSocketPath(), Owner: "agent " + a.ID}, nil
 	}
 	return f
 }
@@ -2072,6 +2072,10 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	a.SourceKind = src.kind
 	a.SourceRef = src.ref
 	a.ReadOnly = src.readOnly
+	// The trusted OCR worker binding is persisted with the agent so a
+	// restored, resumed or freshly recovered reviewer re-establishes it on
+	// its agent host (factory OCR D2).
+	a.OCRWorker = cloneOCRWorker(opts.OCRWorker)
 
 	t0 := time.Now()
 
@@ -2483,6 +2487,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	// nothing, and on a project child it is what tells the fleet's session
 	// from a client's (P4 D10 decision 1).
 	rt.reg.TrackFleet(out.SessionID, agentCwd)
+	rt.reg.setOCRWorker(out.SessionID, a.OCRWorker)
 	// The agent reports this session's runs from other connections from here
 	// on (P5 F5, plan 4c). An older agent without the method is left as it
 	// was: following never fails a spawn.
@@ -3464,6 +3469,7 @@ func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) e
 	if cerr != nil {
 		return fmt.Errorf("resolve cwd for agent %s: %w", a.ID, cerr)
 	}
+	ocrWorker := f.factoryOCRWorkerBindingForAgent(a)
 	if rt.project != nil {
 		// The session is mapped before it is loaded, so the load's replay
 		// reaches the live state under the agent's id (P4 D10 decision 4). A
@@ -3472,7 +3478,7 @@ func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) e
 		rt.sessionID = a.SessionID
 		f.sessionAgent[a.SessionID] = a.ID
 		f.mu.Unlock()
-		if err := rt.reg.LoadFleetRouted(ctx, cwd, a.SessionID, f.factoryRestoreRoute(a)); err != nil {
+		if err := rt.reg.LoadFleetRoutedOCR(ctx, cwd, a.SessionID, f.factoryRestoreRoute(a), ocrWorker); err != nil {
 			f.mu.Lock()
 			delete(f.sessionAgent, a.SessionID)
 			rt.sessionID = ""
@@ -3483,7 +3489,7 @@ func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) e
 		// this child never heard the follow the last one did (P5 4c).
 		f.followAgentSession(ctx, rt, a.SessionID)
 	} else {
-		if err := rt.reg.LoadRouted(ctx, cwd, a.SessionID, f.factoryRestoreRoute(a)); err != nil {
+		if err := rt.reg.LoadRoutedOCR(ctx, cwd, a.SessionID, f.factoryRestoreRoute(a), ocrWorker); err != nil {
 			return fmt.Errorf("restore session %s for agent %s: %w", a.SessionID, a.ID, err)
 		}
 		f.mu.Lock()

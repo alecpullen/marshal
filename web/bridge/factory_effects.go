@@ -4,12 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 )
 
 var ErrFactoryInvalidResult = errors.New("factory worker result invalid")
+
+// ErrFactoryTurnEndedNoReport marks a collection of a turn the journal proves
+// ended — it is the session's last turn and nothing is running — whose workspace
+// left no new final report behind. The collection proved the turn ended without a
+// report, so the controller settles the step through the bounded stall
+// re-dispatch rather than leaving it dispatched as a collection that proved
+// nothing (factoryNoNewReport) does. It still wraps ErrFactoryInvalidResult, so
+// every other caller classifies it as before.
+var ErrFactoryTurnEndedNoReport = fmt.Errorf("%w: the turn ended without a report", ErrFactoryInvalidResult)
 var ErrFactoryWorkerFailed = errors.New("factory worker turn failed")
 var ErrFactoryRefused = errors.New("factory effect refused before dispatch")
 var ErrFactoryUncertain = errors.New("factory effect outcome uncertain")
@@ -915,7 +925,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			// merge the implementer makes, as it does for a rebase git could not
 			// apply, and the paths a merge would conflict in are named for it.
 			out.BaseSHA = newBase
-			out.Error = factoryRestackOffBaseReason(newBase, offBase.OldBase, offBase.Paths)
+			if offBase.Merged {
+				out.Error = factoryRestackMergedReason(newBase, offBase.Paths)
+			} else {
+				out.Error = factoryRestackOffBaseReason(newBase, offBase.OldBase, offBase.Paths)
+			}
 			out.Confirmed = true
 			return out, nil
 		}
@@ -1352,6 +1366,38 @@ func factoryResumeFailure(err error) error {
 // fleet behind it has no slots to run out of, and answers yes.
 func (f *factoryEffects) slotFree() bool {
 	return f.fleet == nil || f.fleet.slots.available() > 0
+}
+
+// slotsAvailable is slotFree's counted form: the host's free agent slots now,
+// or no limit at all for an adapter with no fleet behind it.
+func (f *factoryEffects) slotsAvailable() int {
+	if f.fleet == nil {
+		return math.MaxInt
+	}
+	return f.fleet.slots.available()
+}
+
+// slotCapacity answers how many agent slots the host has free now and how many it
+// has in all: the seam the backfill pass reads to leave the host's
+// reserveSlotsForPriority slots free for higher-priority work. An adapter with no
+// fleet behind it reports one free slot and no limit, as an unbounded pool does.
+func (f *factoryEffects) slotCapacity() (free, limit int) {
+	if f == nil || f.fleet == nil {
+		return 1, 0
+	}
+	limit, free = f.fleet.slots.capacity()
+	return free, limit
+}
+
+// drainAdmissionOpen answers whether a drain holds admission for a new step now:
+// it is the phase the bridge's own drain gate refuses on, asked without naming
+// an effect. The backfill pass reads it before journalling anything, so a drain
+// leaves no prepared backfill step holding a lane.
+func (f *factoryEffects) drainAdmissionOpen() bool {
+	if f == nil || f.fleet == nil {
+		return true
+	}
+	return f.fleet.drainOwners().admissionClosed(intakeSurfaceFactory) == nil
 }
 
 // setError records a failed read on the observation, keeping the error beside

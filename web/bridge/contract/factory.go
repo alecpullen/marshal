@@ -341,6 +341,13 @@ type FactoryConfig struct {
 	// the item out. It is omitted when nil, so a configuration written
 	// before early start existed keeps its bytes.
 	EarlyStart *bool `json:"earlyStart,omitempty"`
+	// Touches are the repository-relative paths and globs the item declares it
+	// edits: exact paths, a directory prefix ("dir/**"), and path.Match
+	// segments. Two not-alongside items with non-empty path sets run
+	// concurrently unless their sets overlap (path-scoped conflict leases D1).
+	// It is normalized where a draft is made and omitted when empty, so a
+	// configuration written before touches existed keeps its bytes.
+	Touches []string `json:"touches,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -2268,6 +2275,20 @@ type FactoryHostSettings struct {
 	// when absent, so a host settings file written before the field keeps its
 	// bytes.
 	StackedEarlyStart *bool `json:"stackedEarlyStart,omitempty"`
+	// ReserveSlotsForPriority is how many agent slots the backfill pass leaves
+	// free for higher-priority work: an approved item with no dependencies
+	// starts on idle capacity only while more than this many slots are free.
+	// Absent (0) keeps every slot available for backfill. It is omitted when
+	// zero, so a host that never wrote it keeps the bytes it had.
+	ReserveSlotsForPriority int `json:"reserveSlotsForPriority,omitempty"`
+
+	// Paused is a person's halt of the host's factory: no new step is prepared
+	// into dispatch while it is set, and work already in flight settles
+	// normally. PausedAt, PausedBy and PausedReason record the decision.
+	Paused       bool   `json:"paused,omitempty"`
+	PausedAt     string `json:"pausedAt,omitempty"`
+	PausedBy     string `json:"pausedBy,omitempty"`
+	PausedReason string `json:"pausedReason,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical
@@ -2335,6 +2356,11 @@ type FactoryHostSettingsState struct {
 //
 // Free is the lanes less the lanes an item holds now, never below zero.
 //
+// IdleSlots is how many of the host's agent slots sit idle while nothing in
+// the queue can take them: capacity is free and no queued item is eligible for
+// the backfill lane (idle-slot backfill spec D3). It is omitted when zero, so
+// a queue with no idle capacity keeps the bytes it had.
+//
 // Next is the claim order: the items that would take the next freed lanes, in
 // the order the scheduler hands them out, each with the step it would run
 // there. It is computed with the scheduler's own comparator over the items the
@@ -2345,9 +2371,17 @@ type FactoryQueueStatus struct {
 	Held  int `json:"held"`
 	// Free is how many lanes are free right now: Lanes less Held, never
 	// below zero.
-	Free  int                 `json:"free"`
-	Next  []FactoryQueueNext  `json:"next"`
-	Items []FactoryQueueEntry `json:"items"`
+	Free int `json:"free"`
+	// IdleSlots is how many agent slots are free while no queued item is
+	// eligible to start on them: capacity a person reading the Floor's
+	// health line can see is unused (idle-slot backfill spec D3).
+	IdleSlots int                 `json:"idleSlots,omitempty"`
+	Next      []FactoryQueueNext  `json:"next"`
+	Items     []FactoryQueueEntry `json:"items"`
+	// Paused is true while a person has halted the host's factory. Lanes is
+	// deliberately unchanged: pausing does not pretend the host has fewer
+	// lanes, it just admits no new step.
+	Paused bool `json:"paused"`
 }
 
 // FactoryQueueNext is one item in the queue's claim order: the item that would
@@ -2400,6 +2434,12 @@ type FactoryQueueEntry struct {
 	Lane    bool     `json:"lane"`
 	Waiting string   `json:"waiting,omitempty"` // lane | disk | need | not_alongside | target | provider | slot | host | ci | person
 	On      []string `json:"on,omitempty"`      // the items a need or not_alongside wait names
+	// OnPaths are the path patterns a not_alongside wait's leases conflict
+	// on (path-scoped conflict leases D1): the patterns from either item
+	// that overlap, sorted. It is omitted for every other wait, for a
+	// not-alongside wait that falls back to item-level serialization, and
+	// when the pair shares no path pattern.
+	OnPaths []string `json:"onPaths,omitempty"`
 	// Lacks names what each host lacks when the item is placed on no host: a
 	// host wait names every eligible candidate host and what it lacks
 	// (multi-host factory design H5, decision 3). It is omitted for every

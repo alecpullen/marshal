@@ -450,9 +450,9 @@ func (p *OpenAICompatible) chat(ctx context.Context, req schema.ChatRequest) (<-
 	events := make(chan schema.ChatEvent)
 	capture := newWireCapture(p.name)
 	if req.Stream {
-		go streamChatEvents(ctx, capture.wrap(resp.Body), capture, events)
+		go streamChatEvents(ctx, p.name, capture.wrap(resp.Body), capture, events)
 	} else {
-		go readChatResponse(ctx, capture.wrap(resp.Body), events)
+		go readChatResponse(ctx, p.name, capture.wrap(resp.Body), events)
 	}
 	return events, nil
 }
@@ -714,7 +714,7 @@ func nextToolCallIndex(buffers map[int]*streamingToolCallBuffer) int {
 	return next
 }
 
-func streamChatEvents(ctx context.Context, body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
+func streamChatEvents(ctx context.Context, providerName string, body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
 	defer close(events)
 	defer body.Close()
 
@@ -732,6 +732,9 @@ func streamChatEvents(ctx context.Context, body io.ReadCloser, capture *wireCapt
 	for dec.Next() {
 		data := strings.TrimSpace(dec.Event().Data)
 		if data == "" {
+			if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventProgress}) {
+				return
+			}
 			continue
 		}
 		if data == "[DONE]" {
@@ -746,7 +749,7 @@ func streamChatEvents(ctx context.Context, body io.ReadCloser, capture *wireCapt
 			return
 		}
 		if chunk.Error != nil {
-			sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(chunk.Error.Message)})
+			sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: newStreamError(providerName, chunk.Error)})
 			return
 		}
 		recognized := false
@@ -757,6 +760,11 @@ func streamChatEvents(ctx context.Context, body io.ReadCloser, capture *wireCapt
 		if len(chunk.Choices) == 0 {
 			if !recognized {
 				capture.annotate("[unrecognized-chunk]", data)
+			}
+			if chunk.Usage != nil {
+				if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventProgress}) {
+					return
+				}
 			}
 			continue
 		}
@@ -816,6 +824,13 @@ func streamChatEvents(ctx context.Context, body io.ReadCloser, capture *wireCapt
 			}
 			wireIndex[call.Index] = slot
 			buf.append(call)
+			if !sendEvent(ctx, events, schema.ChatEvent{
+				Type:         schema.ChatEventProgress,
+				ToolName:     buf.name,
+				ToolArgBytes: buf.argument.Len(),
+			}) {
+				return
+			}
 		}
 		if choice.FinishReason != "" {
 			recognized = true
@@ -864,7 +879,7 @@ func streamChatEvents(ctx context.Context, body io.ReadCloser, capture *wireCapt
 	})
 }
 
-func readChatResponse(ctx context.Context, body io.ReadCloser, events chan<- schema.ChatEvent) {
+func readChatResponse(ctx context.Context, providerName string, body io.ReadCloser, events chan<- schema.ChatEvent) {
 	defer close(events)
 	defer body.Close()
 
@@ -874,7 +889,7 @@ func readChatResponse(ctx context.Context, body io.ReadCloser, events chan<- sch
 		return
 	}
 	if parsed.Error != nil {
-		sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(parsed.Error.Message)})
+		sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: newStreamError(providerName, parsed.Error)})
 		return
 	}
 	if len(parsed.Choices) == 0 {

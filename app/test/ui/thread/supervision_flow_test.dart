@@ -414,7 +414,7 @@ void main() {
     expect(find.byType(Sheet), findsOneWidget);
     expect(find.text('Inspector'), findsOneWidget);
     // The sheet's expanded plan, and the compact strip's window behind it.
-    expect(find.text('WORK PLAN'), findsNWidgets(2));
+    expect(find.text('Work plan'), findsNWidgets(2));
     expect(find.text('Stale plan · 32m'), findsNWidgets(2));
 
     // The long task wraps in the expanded plan rather than truncating.
@@ -713,7 +713,7 @@ void main() {
     await pumpRegistered(tester, 'session supervision · missing data');
 
     // No plan, roster, route, context or attached state is invented.
-    expect(find.text('WORK PLAN'), findsNothing);
+    expect(find.text('Work plan'), findsNothing);
     expect(find.text('No subagents in this session.'), findsOneWidget);
     expect(find.text('Route'), findsNothing);
     expect(find.text('Context'), findsNothing);

@@ -4282,11 +4282,17 @@ func (s *State) LogToolCall(event registry.AuditEvent) {
 	// ledger stays a one-line summary, while auditLog retains the full
 	// event for inspection.
 	entry := db.ToolAuditEntry{
-		Seq:     len(s.toolAuditThisTurn) + 1,
-		Tool:    event.ToolName,
-		Summary: ledgerSummaryFor(event),
-		Ok:      event.Error == "" && event.Approval != registry.ApprovalDenied,
-		Tokens:  estimateAuditTokens(event),
+		Seq:          len(s.toolAuditThisTurn) + 1,
+		Tool:         event.ToolName,
+		Summary:      ledgerSummaryFor(event),
+		Ok:           event.Error == "" && event.Approval != registry.ApprovalDenied,
+		Tokens:       estimateAuditTokens(event),
+		Failed:       event.Error != "",
+		Verification: verificationLabel(event),
+	}
+	if event.CommandExitCode != nil {
+		code := *event.CommandExitCode
+		entry.ExitCode = &code
 	}
 	if event.ToolName == "agent.run" {
 		entry.Content = strutil.Truncate(event.ResultContent, subagentReportCap, false)

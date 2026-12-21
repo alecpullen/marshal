@@ -26,6 +26,9 @@ type Message struct {
 	// ImagesJSON is the JSON array of image refs the message carried; ""
 	// means none. It is stored and returned raw: the session parses it.
 	ImagesJSON string
+	// ReflectionJSON is the message's validated ReflectionCandidate, when
+	// ContentType is "reflection". Empty for every other message.
+	ReflectionJSON string
 }
 
 type Session struct {
@@ -342,7 +345,7 @@ WITH RECURSIVE chain(id, parent_id) AS (
      WHERE m.session_id = ?
 )
 SELECT m.id, m.role, m.content, m.content_type, m.reasoning, m.think_duration_ms,
-       m.created_at, m.final, m.parent_id, m.step_seq, m.images_json
+       m.created_at, m.final, m.parent_id, m.step_seq, m.images_json, m.reflection_json
   FROM messages m
   JOIN chain c ON m.id = c.id
  ORDER BY m.id ASC`
@@ -358,7 +361,7 @@ func scanMessage(rows *sql.Rows) (Message, error) {
 	var final sql.NullInt64
 	var parentID sql.NullInt64
 	var stepSeq sql.NullInt64
-	if err := rows.Scan(&m.ID, &m.Role, &m.Content, &contentType, &reasoning, &thinkDurationMs, &created, &final, &parentID, &stepSeq, &m.ImagesJSON); err != nil {
+	if err := rows.Scan(&m.ID, &m.Role, &m.Content, &contentType, &reasoning, &thinkDurationMs, &created, &final, &parentID, &stepSeq, &m.ImagesJSON, &m.ReflectionJSON); err != nil {
 		return Message{}, fmt.Errorf("scan message: %w", err)
 	}
 	if contentType.Valid {
@@ -437,7 +440,7 @@ func (db *DB) ListBranches(sessionID string) ([]int64, error) {
 // GetMessages returns all messages for a session in chronological order.
 func (db *DB) GetMessages(sessionID string) ([]Message, error) {
 	rows, err := db.sqlDB.Query(
-		`SELECT id, role, content, content_type, reasoning, think_duration_ms, created_at, final, parent_id, step_seq, images_json
+		`SELECT id, role, content, content_type, reasoning, think_duration_ms, created_at, final, parent_id, step_seq, images_json, reflection_json
 		 FROM messages
 		 WHERE session_id = ?
 		 ORDER BY id ASC`,

@@ -82,7 +82,7 @@ func (h *planUsageHolder) endAsk() {
 // record merges one agent's answer into the holdings. A reading wins when it
 // was observed later than the one held, so the newest reading per provider wins
 // whichever agent reported it (decisions 1 and 2).
-func (h *planUsageHolder) record(agent string, answer contract.ProviderUsageList) {
+func (h *planUsageHolder) record(agent string, answer contract.ProviderUsageAnswer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.readings == nil {
@@ -106,7 +106,6 @@ func (h *planUsageHolder) record(agent string, answer contract.ProviderUsageList
 		if err != nil {
 			continue
 		}
-		entry.AgeSeconds = 0
 		if held, ok := h.readings[entry.Provider]; ok && !observed.After(held.observed) {
 			switch {
 			case entry.Error != "":
@@ -146,9 +145,8 @@ func (h *planUsageHolder) fail(agent string, err error) {
 	}
 }
 
-// list answers the holdings, in provider-name order, with each reading's age
-// measured as of now.
-func (h *planUsageHolder) list(now time.Time) contract.ProviderUsageList {
+// list answers the holdings, in provider-name order.
+func (h *planUsageHolder) list(now time.Time) contract.ProviderUsageAnswer {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	names := make([]string, 0, len(h.readings))
@@ -156,9 +154,9 @@ func (h *planUsageHolder) list(now time.Time) contract.ProviderUsageList {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	out := contract.ProviderUsageList{Providers: make([]contract.ProviderUsage, 0, len(names))}
+	out := contract.ProviderUsageAnswer{Providers: make([]contract.ProviderUsage, 0, len(names))}
 	for _, name := range names {
-		out.Providers = append(out.Providers, h.usageAt(name, now))
+		out.Providers = append(out.Providers, h.readings[name].usage)
 	}
 	return out
 }
@@ -172,19 +170,7 @@ func (h *planUsageHolder) reading(provider string, now time.Time) (contract.Prov
 	if !ok {
 		return contract.ProviderUsage{}, false
 	}
-	return h.usageAt(provider, now), now.Sub(held.observed) < planUsageFresh
-}
-
-// usageAt is one held reading as of now. The caller holds h.mu.
-func (h *planUsageHolder) usageAt(provider string, now time.Time) contract.ProviderUsage {
-	held := h.readings[provider]
-	usage := held.usage
-	age := now.Sub(held.observed)
-	if age < 0 {
-		age = 0
-	}
-	usage.AgeSeconds = int64(age / time.Second)
-	return usage
+	return held.usage, now.Sub(held.observed) < planUsageFresh
 }
 
 // bridgeInitializeParams is what the bridge declares in initialize on every
@@ -261,7 +247,7 @@ func (f *Fleet) askPlanUsage(ctx context.Context, agent string, ask func(context
 		f.planUsage.fail(agent, err)
 		return
 	}
-	var answer contract.ProviderUsageList
+	var answer contract.ProviderUsageAnswer
 	if err := json.Unmarshal(raw, &answer); err != nil {
 		f.planUsage.fail(agent, fmt.Errorf("decode config/provider_usage: %w", err))
 		return
@@ -322,7 +308,7 @@ func firstSession(sessions map[string]sessionInfo) (string, bool) {
 // PlanUsage answers what this host's agents have reported, asking them first
 // when the holdings are older than a minute (decision 4). It is GET
 // /api/models/usage's whole answer.
-func (f *Fleet) PlanUsage(ctx context.Context) contract.ProviderUsageList {
+func (f *Fleet) PlanUsage(ctx context.Context) contract.ProviderUsageAnswer {
 	f.RefreshPlanUsage(ctx)
 	return f.planUsage.list(f.now())
 }

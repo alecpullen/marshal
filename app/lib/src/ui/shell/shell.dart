@@ -56,7 +56,6 @@ import '../kit/kit.dart';
 import '../marshal/supervisor_panel.dart' show SupervisorPanelMemory;
 import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
-import '../shared/plan_usage.dart' show PlanUsageScope;
 import '../pulls/fix_control.dart';
 import '../pulls/pulls_place.dart';
 export '../places/work_place.dart'
@@ -1679,13 +1678,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           if (_place.kind == PlaceKind.overview &&
               widget.services.attention.signals != null)
             widget.services.attention.signals!,
-          // The Overview's warnings are read out of the plan readings, and the
-          // readings arrive after the first build: without this the place would
-          // draw the list it was built with and never see a warning appear or
-          // clear (subscription usage design decision 4).
-          if (_place.kind == PlaceKind.overview &&
-              widget.services.attention.plans != null)
-            widget.services.attention.plans!,
         ]),
         builder: (context, _) {
           final store = widget.services.fleet.store;
@@ -1742,6 +1734,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             onHostScope: (host) {
               if (host == _scope) return;
               _scope = host;
+              widget.services.attention.plans?.setHostScope(host ?? '');
               _rereadReports();
             },
           );
@@ -2249,7 +2242,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       );
     }
     if (place.kind == PlaceKind.overview) {
-      final plans = widget.services.attention.plans;
       final overview = Overview(
         overview: buildOverview(
           widget.services.fleet.store,
@@ -2265,9 +2257,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         automations: widget.services.attention.signals?.tripped ?? const [],
         manyHosts: widget.services.attention.signals?.manyHosts ?? false,
         pulls: widget.services.attention.pulls?.views ?? const [],
-        // The windows near a limit come from the plan readings, not from the
-        // bridge's attention feed (subscription usage design decision 4).
-        planWarnings: plans?.warnings ?? const [],
         state: _state(widget.services.fleet.store),
         onSelect: navigation.go,
         onAnswer: widget.services.attention.inbox.answer,
@@ -2278,15 +2267,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // repository when none is (agent-first Studio, task 2).
         onNewWork: widget.services.compose.newWorkFor == null ? null : _newWork,
       );
-      // Opening the Overview is what keeps the readings live: it is the one
-      // place that warns about every host, so it watches all of them.
-      return PlanUsageScope(
-        model: plans,
-        hosts: {
-          for (final host in widget.services.fleet.store.hosts) host.name,
-        },
-        child: overview,
-      );
+      return overview;
     }
     if (place.kind == PlaceKind.inbox) {
       return Inbox(

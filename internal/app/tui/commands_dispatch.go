@@ -546,9 +546,12 @@ func init() {
 				return m, nil
 			}
 			sess := m.sess
-			return m.startSessionRun("Cannot start reflection", false, func(ctx context.Context) error {
-				_, err := sess.Reflect(ctx)
-				return err
+			return m.startSessionRunSummary("Cannot start reflection", false, func(ctx context.Context) (string, error) {
+				res, err := sess.Reflect(ctx)
+				if err != nil {
+					return "", err
+				}
+				return res.SuggestionSummary, nil
 			})
 		},
 		"connect": func(m *Model, _ []string) (tea.Model, tea.Cmd) {

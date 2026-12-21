@@ -16,3 +16,11 @@ type DeletedMsg struct {
 
 // ClosedMsg is emitted when the user dismisses the browser with Esc.
 type ClosedMsg struct{}
+
+// SuggestionActionMsg is emitted after a suggestion action so the parent model
+// can note the receipt. Text is the suggestion's lesson first line.
+type SuggestionActionMsg struct {
+	Action string
+	Text   string
+	Err    error
+}

@@ -914,8 +914,7 @@ void main() {
         'studio',
         health(
           scheduler: 'stuck',
-          lastError:
-              'the factory pass has been stuck for 15m0s; it restarted itself 2 times this hour, so a person must look: see /tmp/stuck.txt',
+          lastError: 'the factory pass has been stuck for 15m0s; it restarted itself 2 times this hour, so a person must look: see /tmp/stuck.txt',
         ),
         now,
       );

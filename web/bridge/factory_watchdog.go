@@ -87,40 +87,74 @@ func (c *FactoryController) SetSelfRestart(fn func(reason string)) {
 // the cap it reports scheduler: "stuck" so a person is told.
 func (c *FactoryController) restartStuckPass(start time.Time) {
 	now := c.now()
-	if factoryLockedRead(&c.healthMu, func() bool { return c.health.restartAsked }) {
+	if !factoryLockedRead(&c.healthMu, func() bool {
+		// The pass the watcher was started for must still be the running one:
+		// a stale watcher would otherwise restart a pass that already
+		// returned, or mark the next pass as already restarted.
+		return !c.health.restartAsked && c.health.passStartedAt.Equal(start)
+	}) {
+		return
+	}
+	if c.stuckDir == "" {
 		return
 	}
 	ran := now.Sub(start)
 	path := filepath.Join(c.stuckDir, "restarts.json")
 	ledger := loadRestartLedger(path)
 	if n := ledger.within(now, time.Hour); n >= factoryPassRestartCap {
-		c.reportRestartCap(now, ran, n)
+		c.reportRestartCap(now, ran, n, start)
 		return
 	}
+	persisted := ledger.within(now, time.Hour)
 	ledger.At = append(ledger.At, now)
 	if err := saveRestartLedger(path, ledger); err != nil {
 		slog.Default().Warn("webbridge: could not record the stuck-pass restart", "err", err)
-		c.reportRestartCap(now, ran, ledger.within(now, time.Hour))
+		// The failed write persisted nothing, so report only the restarts
+		// the ledger held before the append.
+		c.reportRestartCap(now, ran, persisted, start)
 		return
 	}
-	factoryLocked(&c.healthMu, func() { c.health.restartAsked = true })
+	// Writing the ledger touches the disk, which a pass that ran for 15
+	// minutes may return during. Check the pass again under the lock, and
+	// mark the restart asked only for the pass this watcher watched: a stale
+	// watcher must not silence the next pass's watchdog.
+	if !factoryLockedRead(&c.healthMu, func() bool {
+		if !c.health.passStartedAt.Equal(start) {
+			return false
+		}
+		c.health.restartAsked = true
+		return true
+	}) {
+		return
+	}
 	if c.selfRestart != nil {
 		c.selfRestart(fmt.Sprintf("the factory pass was stuck for %s", ran.Round(time.Minute)))
 	}
 }
 
 // reportRestartCap marks the scheduler stuck and names the newest dump so a
-// person knows what to look at.
-func (c *FactoryController) reportRestartCap(now time.Time, ran time.Duration, n int) {
+// person knows what to look at. It does nothing when the pass that began at
+// start has already returned, so a stale watcher does not report the new pass
+// as stuck.
+func (c *FactoryController) reportRestartCap(now time.Time, ran time.Duration, n int, start time.Time) {
 	dump := factoryLockedRead(&c.healthMu, func() string { return c.health.stuckDump })
 	message := fmt.Sprintf("the factory pass has been stuck for %s; it restarted itself %d times this hour, so a person must look: see %s", ran.Round(time.Minute), n, dump)
-	factoryLocked(&c.healthMu, func() {
+	reported := factoryLockedRead(&c.healthMu, func() bool {
+		if !c.health.passStartedAt.Equal(start) {
+			// Another pass began under the watchdog between the wake and the
+			// read: that one's own watchdog speaks for it.
+			return false
+		}
 		c.health.stuck = true
 		c.health.lastError = message
 		c.health.lastErrorAt = now
 		c.health.restartAsked = true
 		c.health.failures = max(c.health.failures, 1)
+		return true
 	})
+	if !reported {
+		return
+	}
 	slog.Default().Error("webbridge: the factory pass is stuck past the self-restart cap", "for", ran.Round(time.Minute).String(), "restarts", n, "dump", dump)
 }
 

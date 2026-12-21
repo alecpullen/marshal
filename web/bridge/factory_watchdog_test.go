@@ -371,3 +371,42 @@ func TestNoSelfRestartSeamOnlyReports(t *testing.T) {
 		t.Fatalf("%d restarts recorded past the cap, want %d", got, factoryPassRestartCap)
 	}
 }
+
+// A watcher whose pass already returned must not restart the next pass or mark
+// it as already restarted.
+func TestStaleWatcherDoesNotRestartTheNextPass(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := newResilienceClock()
+	c := NewFactoryController(s, &loopEffects{store: s}, clock.now)
+	c.passWatchAfter = func(time.Duration) <-chan time.Time { return make(chan time.Time) }
+	reasons := make(chan string, 2)
+	c.SetSelfRestart(func(r string) { reasons <- r })
+
+	endFirst := c.beginPass()
+	firstStart := factoryLockedRead(&c.healthMu, func() time.Time { return c.health.passStartedAt })
+	endFirst()
+	// The next pass begins at a later time than the one that returned.
+	clock.advance(time.Minute)
+
+	end := c.beginPass()
+	defer end()
+	clock.advance(factoryPassRestartAfter)
+
+	c.restartStuckPass(firstStart)
+
+	if factoryLockedRead(&c.healthMu, func() bool { return c.health.restartAsked }) {
+		t.Fatal("a stale watcher marked the next pass as already restarted")
+	}
+	if got := len(loadRestartLedger(filepath.Join(c.stuckDir, "restarts.json")).At); got != 0 {
+		t.Fatalf("a stale watcher recorded %d restarts, want 0", got)
+	}
+	select {
+	case r := <-reasons:
+		t.Fatalf("a stale watcher asked for a restart: %s", r)
+	case <-time.After(20 * time.Millisecond):
+	}
+}

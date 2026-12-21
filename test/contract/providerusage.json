@@ -1,5 +1,5 @@
 {
-  "ProviderUsageList": {
+  "ProviderUsageAnswer": {
     "providers": [
       {
         "provider": "codex",
@@ -12,8 +12,7 @@
           }
         ],
         "observedAt": "2026-12-13T10:00:00Z",
-        "source": "response",
-        "ageSeconds": 90
+        "source": "response"
       },
       {
         "provider": "ollama-cloud",
@@ -21,7 +20,8 @@
           {
             "label": "month",
             "used": 0.28,
-            "resetsAt": "2026-10-15T09:30:00Z"
+            "resetsAt": "2026-10-15T09:30:00Z",
+            "limited": true
           }
         ],
         "balances": [
@@ -34,7 +34,6 @@
         ],
         "observedAt": "2026-12-13T09:59:00Z",
         "source": "poll",
-        "ageSeconds": 150,
         "error": "provider \"ollama-cloud\": balance endpoint answered 503"
       }
     ]
@@ -49,8 +48,7 @@
       }
     ],
     "observedAt": "2026-12-13T10:00:00Z",
-    "source": "response",
-    "ageSeconds": 90
+    "source": "response"
   },
   "UsageWindow": {
     "label": "5 hours",

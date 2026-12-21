@@ -215,6 +215,30 @@ func TestModelsTemplatesWithoutTheMethodIsEmpty(t *testing.T) {
 	}
 }
 
+// TestModelsUsageProxiesToConfigProviderUsage pins the route: the call
+// addresses the control session (a settings method without a sessionId is
+// refused with invalid params), and the answer's body arrives unchanged.
+func TestModelsUsageProxiesToConfigProviderUsage(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	agent.results["config/provider_usage"] = map[string]any{
+		"providers": []map[string]any{{
+			"provider":   "opencode-go",
+			"windows":    []map[string]any{{"label": "5 hours", "used": 0.61}},
+			"observedAt": "2026-12-20T10:00:00Z",
+		}},
+	}
+
+	rec := doReq(t, s, http.MethodGet, "/api/models/usage", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"provider":"opencode-go"`) {
+		t.Fatalf("usage: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := agent.calls("config/provider_usage"); len(got) != 1 {
+		t.Fatalf("config/provider_usage sent %d times, want once", len(got))
+	} else if !strings.Contains(got[0], `"sessionId":"s-1"`) {
+		t.Errorf("params = %s, want the control session's id", got[0])
+	}
+}
+
 func TestSpawnForwardsRoutingToSessionNew(t *testing.T) {
 	f, _, agentOf := agentFleet(t)
 	s := NewServer(f)

@@ -1187,6 +1187,13 @@
     "body": []
   },
   {
+    "method": "planUsage",
+    "http": "GET",
+    "path": "/api/models/usage",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "plugins",
     "http": "GET",
     "path": "/api/library/plugins",
@@ -1299,13 +1306,6 @@
     "method": "providerTemplates",
     "http": "GET",
     "path": "/api/models/templates",
-    "query": [],
-    "body": []
-  },
-  {
-    "method": "providerUsage",
-    "http": "GET",
-    "path": "/api/models/usage",
     "query": [],
     "body": []
   },

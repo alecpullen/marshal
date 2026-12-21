@@ -609,7 +609,7 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// (factory_provider_usage.go, subscription usage plan 4).
 	c.SetPlanUsage(factoryPlanUsage{
 		reading: f.PlanUsageReading,
-		list: func() contract.ProviderUsageList {
+		list: func() contract.ProviderUsageAnswer {
 			return f.planUsage.list(f.now())
 		},
 		refresh: f.RefreshPlanUsage,

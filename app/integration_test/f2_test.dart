@@ -8,6 +8,7 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../test/model/support.dart';
 import '../test/support/fake_bridge.dart';
+import '../test/support/fake_services.dart';
 
 /// F2's end-to-end flow on a device: the fixture bridge serves one agent
 /// parked on an approval, the app answers it from the Inbox, and the agent
@@ -61,8 +62,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inbox,
+          services: fakeServices(store: fixture.store, inbox: inbox),
           initialPlace: const Place(PlaceKind.inbox),
         ),
       ),

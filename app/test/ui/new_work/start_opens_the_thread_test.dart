@@ -13,6 +13,7 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
+import '../../support/fake_services.dart';
 
 /// A one-step transcript, distinct per session, so a test can say which
 /// thread the app is showing from what is on screen.
@@ -129,13 +130,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
@@ -206,13 +209,15 @@ void main() {
         EmberApp(
           brightness: Brightness.light,
           home: Studio(
-            store: fixture.store,
-            inbox: inboxModel,
-            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-            newWorkFor: (host, root) => NewWorkModel.forProject(
-              project('/home/u/marshal'),
-              fixture.clientFor('local'),
-              host: 'local',
+            services: fakeServices(
+              store: fixture.store,
+              inbox: inboxModel,
+              threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+              newWorkFor: (host, root) => NewWorkModel.forProject(
+                project('/home/u/marshal'),
+                fixture.clientFor('local'),
+                host: 'local',
+              ),
             ),
             initialPlace: const Place(
               PlaceKind.thread,
@@ -297,13 +302,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
@@ -381,13 +388,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
@@ -450,13 +459,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
@@ -537,13 +548,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
@@ -649,26 +662,28 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          // Both hosts answer with a project, so the dialog may start on
-          // either (spec D10, P8 plan 2 decision 6).
-          newWorkFor: (host, root) => NewWorkModel.forHosts(
-            host: host,
-            routes: {
-              'local': NewWorkRoutes.forProject(
-                project('/home/u/marshal'),
-                fixture.clientFor('local'),
-              ),
-              'studio': NewWorkRoutes.forProject(
-                project('/home/u/studio'),
-                fixture.clientFor('studio'),
-              ),
-            },
-            project: host == 'studio'
-                ? project('/home/u/studio')
-                : project('/home/u/marshal'),
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            // Both hosts answer with a project, so the dialog may start on
+            // either (spec D10, P8 plan 2 decision 6).
+            newWorkFor: (host, root) => NewWorkModel.forHosts(
+              host: host,
+              routes: {
+                'local': NewWorkRoutes.forProject(
+                  project('/home/u/marshal'),
+                  fixture.clientFor('local'),
+                ),
+                'studio': NewWorkRoutes.forProject(
+                  project('/home/u/studio'),
+                  fixture.clientFor('studio'),
+                ),
+              },
+              project: host == 'studio'
+                  ? project('/home/u/studio')
+                  : project('/home/u/marshal'),
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),

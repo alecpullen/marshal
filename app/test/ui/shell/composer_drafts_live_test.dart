@@ -12,6 +12,7 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart'
     show FixtureHost, ModelFixture, agent, project;
+import '../../support/fake_services.dart';
 
 /// A composer whose routes only answer what the Drafts menu needs: it starts
 /// nothing and reads no session.
@@ -102,10 +103,12 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inbox,
-          newWorkFor: (host, root) => _newWork(),
-          draftsFor: (host, root) => drafts(),
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inbox,
+            newWorkFor: (host, root) => _newWork(),
+            draftsFor: (host, root) => drafts(),
+          ),
           initialPlace: Place.conversation(host: 'local', id: '/home/u/alpha'),
         ),
       ),

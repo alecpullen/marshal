@@ -80,8 +80,11 @@ func TestDecodeRange(t *testing.T) {
 	})
 
 	t.Run("engine version and provider share the bridge bounds", func(t *testing.T) {
-		version := strings.Repeat("v", maxEngineVersionBytes+16)
-		provider := strings.Repeat("p", maxProviderBytes+16)
+		// A host profile and result at the exact shared bounds (128 engine
+		// version, 64 provider) are valid: profile validation accepts them
+		// and the result sanitizer must not clip them.
+		version := strings.Repeat("v", maxEngineVersionBytes)
+		provider := strings.Repeat("p", maxProviderBytes)
 		raw := strings.ReplaceAll(
 			string(loadFixture(t, "complete_zero.json")),
 			`"provider": "local"`,
@@ -95,15 +98,22 @@ func TestDecodeRange(t *testing.T) {
 		req := testRequest()
 		req.Profile.Version = version
 		req.Profile.Provider = provider
+		req.Profile.Endpoint = "http://127.0.0.1:11434"
+		if err := validateProfileFields(req.Profile); err != nil {
+			t.Fatalf("a profile at the shared bounds is invalid: %v", err)
+		}
 		res, err := DecodeRange([]byte(raw), req, 0)
 		if err != nil {
 			t.Fatalf("DecodeRange: %v", err)
 		}
-		if len(res.EngineVersion) != maxEngineVersionBytes {
-			t.Fatalf("engineVersion clipped to %d bytes, want %d", len(res.EngineVersion), maxEngineVersionBytes)
+		if res.EngineVersion != version {
+			t.Fatalf("engineVersion clipped to %d bytes, want the full %d", len(res.EngineVersion), maxEngineVersionBytes)
 		}
-		if len(res.Provider) != maxProviderBytes {
-			t.Fatalf("provider clipped to %d bytes, want %d", len(res.Provider), maxProviderBytes)
+		if res.Provider != provider {
+			t.Fatalf("provider clipped to %d bytes, want the full %d", len(res.Provider), maxProviderBytes)
+		}
+		if res.Truncated {
+			t.Fatal("a result at the aligned bound was marked truncated")
 		}
 		if maxEngineVersionBytes != 128 || maxProviderBytes != 64 {
 			t.Fatalf("host bounds %d/%d disagree with the bridge's 128/64",

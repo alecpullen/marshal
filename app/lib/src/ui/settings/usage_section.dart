@@ -68,11 +68,7 @@ class UsageSection extends StatelessWidget {
 /// Loading, empty and error are `StateMessage`s in place of the rows. A group
 /// with nothing to report draws no row, never an empty meter.
 class _Plans extends StatelessWidget {
-  const _Plans({
-    required this.plans,
-    required this.host,
-    required this.model,
-  });
+  const _Plans({required this.plans, required this.host, required this.model});
 
   final ProviderUsageModel plans;
   final String host;
@@ -83,10 +79,7 @@ class _Plans extends StatelessWidget {
     return AnimatedBuilder(
       animation: plans,
       builder: (context, _) {
-        final rows = planUsageRows(
-          [?plans.usageFor(host)],
-          plans.now,
-        );
+        final rows = planUsageRows([?plans.usageFor(host)], plans.now);
         final List<Widget> body;
         if (rows.isNotEmpty) {
           body = [

@@ -339,16 +339,13 @@ String _groupingNoun(String by) => by == 'item' ? 'work item' : by;
 /// §2.6): one row per provider and host, the fullest window in the value
 /// column, and the window's reset, the reading's age and the provider's
 /// error sentence in the detail.
-List<UsageRow> planUsageRows(
-  Iterable<HostPlanUsage> hosts,
-  DateTime now,
-) => [
+List<UsageRow> planUsageRows(Iterable<HostPlanUsage> hosts, DateTime now) => [
   for (final host in hosts)
     for (final provider in host.answer?.providers ?? const <ProviderUsage>[])
-      if (_fullestWindow(provider) case final window when
-          window != null ||
-          (provider.error ?? '').isNotEmpty ||
-          (host.error ?? '').isNotEmpty)
+      if (_fullestWindow(provider) case final window
+          when window != null ||
+              (provider.error ?? '').isNotEmpty ||
+              (host.error ?? '').isNotEmpty)
         _planRow(host, provider, window, now),
 ];
 

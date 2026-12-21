@@ -229,18 +229,14 @@ class UsageMenu extends StatelessWidget {
         label: label,
         value: value,
         fraction: share,
-        tooltip: window.limited
-            ? '$label: $value, limited'
-            : '$label: $value',
+        tooltip: window.limited ? '$label: $value, limited' : '$label: $value',
       );
     }
     return Meter(
       label: label,
       value: value,
       fraction: share,
-      tooltip: window.limited
-          ? '$label: $value, limited'
-          : '$label: $value',
+      tooltip: window.limited ? '$label: $value, limited' : '$label: $value',
     );
   }
 }

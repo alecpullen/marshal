@@ -269,10 +269,7 @@ void main() {
       final model = ConnectionsModel(BridgeClient(fake), host: host);
       addTearDown(model.dispose);
       await model.load();
-      await pump(
-        tester,
-        ConnectionsSection(model: model, state: state),
-      );
+      await pump(tester, ConnectionsSection(model: model, state: state));
       await tester.tap(find.text('Add provider'));
       await tester.pumpAndSettle();
       return (model, fake);
@@ -649,10 +646,7 @@ void main() {
       addTearDown(studioModel.dispose);
       await localModel.load();
       await studioModel.load();
-      await pump(
-        tester,
-        ConnectionsSection(model: studioModel),
-      );
+      await pump(tester, ConnectionsSection(model: studioModel));
       await tester.tap(find.text('Add provider'));
       await tester.pumpAndSettle();
       expect(find.text('On studio'), findsOneWidget);

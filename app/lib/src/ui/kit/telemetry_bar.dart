@@ -265,7 +265,8 @@ class _UsageIndicator extends StatelessWidget {
   Widget build(BuildContext context) {
     final share = usage.fraction.clamp(0.0, 1.0);
     final value = '${(share * 100).round()}%';
-    final tooltip = 'Plan usage: $value${usage.fault ? ', near the limit' : ''}';
+    final tooltip =
+        'Plan usage: $value${usage.fault ? ', near the limit' : ''}';
     final meter = usage.fault
         ? Meter.fault(
             label: '⚡',
@@ -273,12 +274,7 @@ class _UsageIndicator extends StatelessWidget {
             fraction: share,
             tooltip: tooltip,
           )
-        : Meter(
-            label: '⚡',
-            value: value,
-            fraction: share,
-            tooltip: tooltip,
-          );
+        : Meter(label: '⚡', value: value, fraction: share, tooltip: tooltip);
     return SizedBox(
       width: MediaQuery.textScalerOf(context).scale(Space.s32 * 4),
       child: Press(

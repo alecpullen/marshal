@@ -102,9 +102,7 @@ void main() {
       tester,
       SizedBox(
         width: 1000,
-        child: buildBar(
-          usage: TelemetryUsage(fraction: 0.61, onTap: () {}),
-        ),
+        child: buildBar(usage: TelemetryUsage(fraction: 0.61, onTap: () {})),
       ),
       width: 1100,
     );

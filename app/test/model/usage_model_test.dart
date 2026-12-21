@@ -66,16 +66,12 @@ void main() {
   test('a provider whose poll failed keeps its row with the error sentence '
       'in the detail', () {
     final hosts = [
-      _hostReading(
-        'local',
-        [
-          ProviderUsage(
-            provider: 'opencode-go',
-            error: 'the balance endpoint answered 403',
-          ),
-        ],
-        error: 'the host did not answer',
-      ),
+      _hostReading('local', [
+        ProviderUsage(
+          provider: 'opencode-go',
+          error: 'the balance endpoint answered 403',
+        ),
+      ], error: 'the host did not answer'),
     ];
 
     final rows = planUsageRows(hosts, now);
@@ -85,7 +81,10 @@ void main() {
     expect(rows.single.value, '');
     expect(
       rows.single.facts,
-      contains(('Error', 'the balance endpoint answered 403 · the host did not answer')),
+      contains((
+        'Error',
+        'the balance endpoint answered 403 · the host did not answer',
+      )),
     );
   });
 }

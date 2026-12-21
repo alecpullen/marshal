@@ -652,48 +652,46 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
-Widget _overview({
-  StateKind? state,
-  List<HostSetup> setups = const [],
-}) => Overview(
-  overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
-  now: shellNow,
-  hosts: shellHosts,
-  pulls: [
-    _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-    _pull(
-      number: 132,
-      title: 'Fix flaky calendar test',
-      group: PullGroup.failing,
-      checkSummary: '1 failing: unit',
-      checks: const [
-        PullCheckView('build', PullCheckState.passed),
-        PullCheckView('unit', PullCheckState.failed),
+Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
+    Overview(
+      overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
+      now: shellNow,
+      hosts: shellHosts,
+      pulls: [
+        _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
+        _pull(
+          number: 132,
+          title: 'Fix flaky calendar test',
+          group: PullGroup.failing,
+          checkSummary: '1 failing: unit',
+          checks: const [
+            PullCheckView('build', PullCheckState.passed),
+            PullCheckView('unit', PullCheckState.failed),
+          ],
+        ),
       ],
-    ),
-  ],
-  automations: [
-    TrippedWatch(
-      host: 'local',
-      name: 'the gate',
-      agent: 'Agent a-1',
-      action: 'Reroutes default to local/deepseek',
-      age: '4m',
-    ),
-    TrippedWatch(
-      host: 'studio',
-      name: 'the queue',
-      agent: 'studio',
-      action: 'Notifies you',
-      age: '12m',
-    ),
-  ],
-  manyHosts: true,
-  state: state,
-  onRetry: () {},
-  onSelect: (_) {},
-  onAnswer: (_, _, {reply, answers}) {},
-);
+      automations: [
+        TrippedWatch(
+          host: 'local',
+          name: 'the gate',
+          agent: 'Agent a-1',
+          action: 'Reroutes default to local/deepseek',
+          age: '4m',
+        ),
+        TrippedWatch(
+          host: 'studio',
+          name: 'the queue',
+          agent: 'studio',
+          action: 'Notifies you',
+          age: '12m',
+        ),
+      ],
+      manyHosts: true,
+      state: state,
+      onRetry: () {},
+      onSelect: (_) {},
+      onAnswer: (_, _, {reply, answers}) {},
+    );
 
 /// The schedules the Automations fixture lists: one that ran, one paused.
 SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
@@ -2101,82 +2099,85 @@ ProviderUsageModel _plans() =>
 /// its own, and states_test allows a case to show only the state it is
 /// registered for. The stale rendering is drawn by the `ready` case, which is
 /// the one every gauntlet pumps first.
-ProviderUsageModel _edgePlans({bool stale = true}) => ProviderUsageModel.fixture(
-  hosts: [
-    HostPlanUsage(
-      host: 'local',
-      answer: contract.ProviderUsageAnswer(
-        providers: [
-          contract.ProviderUsage(
-            provider: 'ollama-cloud',
-            observedAt: _planTime(
-              shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
-            ),
-            source: 'poll',
-            windows: [
-              contract.UsageWindow(
-                label: '5 hours',
-                used: .72,
-                resetAt: _planTime(shellNow.add(const Duration(hours: 2))),
+ProviderUsageModel _edgePlans({bool stale = true}) =>
+    ProviderUsageModel.fixture(
+      hosts: [
+        HostPlanUsage(
+          host: 'local',
+          answer: contract.ProviderUsageAnswer(
+            providers: [
+              contract.ProviderUsage(
+                provider: 'ollama-cloud',
+                observedAt: _planTime(
+                  shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
+                ),
+                source: 'poll',
+                windows: [
+                  contract.UsageWindow(
+                    label: '5 hours',
+                    used: .72,
+                    resetAt: _planTime(shellNow.add(const Duration(hours: 2))),
+                  ),
+                ],
+              ),
+              contract.ProviderUsage(
+                provider: 'chatgpt',
+                plan: 'plus',
+                observedAt: _planTime(
+                  shellNow.subtract(const Duration(minutes: 2)),
+                ),
+                source: 'response',
+                windows: [
+                  contract.UsageWindow(
+                    label: '5 hours',
+                    used: .94,
+                    resetAt: _planTime(
+                      shellNow.add(const Duration(minutes: 41)),
+                    ),
+                  ),
+                ],
+                error:
+                    'the balance endpoint answered 429: you have reached your session '
+                    'usage limit',
+              ),
+              // A provider the bridge names and reports nothing about, and which the
+              // local host has a row for: it must draw no meter at all.
+              contract.ProviderUsage(
+                provider: 'local',
+                observedAt: _planTime(
+                  shellNow.subtract(const Duration(minutes: 1)),
+                ),
+                source: 'poll',
+              ),
+              contract.ProviderUsage(
+                provider: 'ollama-cloud-pro',
+                plan: 'a plan name long enough that it has to be cut where it is drawn',
+                observedAt: _planTime(
+                  shellNow.subtract(const Duration(minutes: 3)),
+                ),
+                source: 'poll',
+                windows: [
+                  contract.UsageWindow(
+                    label: 'month',
+                    used: .34,
+                    resetAt: _planTime(shellNow.add(const Duration(days: 19))),
+                  ),
+                ],
+                balances: [
+                  contract.UsageBalance(
+                    label: 'included',
+                    remaining: 66,
+                    allowance: 100,
+                    currency: 'USD',
+                  ),
+                ],
               ),
             ],
           ),
-          contract.ProviderUsage(
-            provider: 'chatgpt',
-            plan: 'plus',
-            observedAt: _planTime(
-              shellNow.subtract(const Duration(minutes: 2)),
-            ),
-            source: 'response',
-            windows: [
-              contract.UsageWindow(
-                label: '5 hours',
-                used: .94,
-                resetAt: _planTime(shellNow.add(const Duration(minutes: 41))),
-              ),
-            ],
-            error:
-                'the balance endpoint answered 429: you have reached your session '
-                'usage limit',
-          ),
-          // A provider the bridge names and reports nothing about, and which the
-          // local host has a row for: it must draw no meter at all.
-          contract.ProviderUsage(
-            provider: 'local',
-            observedAt: _planTime(
-              shellNow.subtract(const Duration(minutes: 1)),
-            ),
-            source: 'poll',
-          ),
-          contract.ProviderUsage(
-            provider: 'ollama-cloud-pro',
-            plan: 'a plan name long enough that it has to be cut where it is drawn',
-            observedAt: _planTime(
-              shellNow.subtract(const Duration(minutes: 3)),
-            ),
-            source: 'poll',
-            windows: [
-              contract.UsageWindow(
-                label: 'month',
-                used: .34,
-                resetAt: _planTime(shellNow.add(const Duration(days: 19))),
-              ),
-            ],
-            balances: [
-              contract.UsageBalance(
-                label: 'included',
-                remaining: 66,
-                allowance: 100,
-                currency: 'USD',
-              ),
-            ],
-          ),
-        ],
-      ),
-    ),
-  ],
-  now: () => shellNow,
-);
+        ),
+      ],
+      now: () => shellNow,
+    );
 
 /// The plan-usage model for one Floor usage state: loading, empty (no provider
 /// reports a window), stale, error, or the host unavailable.
@@ -2642,10 +2643,8 @@ Widget _settings({
           ),
         ),
       ),
-      SettingsSectionKind.connections: (state) => ConnectionsSection(
-        model: connections,
-        state: state,
-      ),
+      SettingsSectionKind.connections: (state) =>
+          ConnectionsSection(model: connections, state: state),
       SettingsSectionKind.models: (state) => ModelsSection(
         model: models,
         state: state,
@@ -3070,8 +3069,7 @@ final screens = <ScreenCase>[
     ready: () => _floorScreen(usage: _plans()),
     states: {
       for (final kind in requiredStates)
-        kind: () =>
-            _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
+        kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
     },
   ),
   // The Floor's Timeline view (floor-attention D8): every item's last twelve

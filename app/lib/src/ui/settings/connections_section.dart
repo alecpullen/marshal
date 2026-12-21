@@ -110,9 +110,7 @@ class ConnectionsSection extends StatelessWidget {
           : null,
       group: (connection) =>
           connection.isProvider ? 'Model providers' : 'Repositories',
-      header: [
-        if (attention > 0) _AttentionNote(attention),
-      ],
+      header: [if (attention > 0) _AttentionNote(attention)],
       row: (connection, onTap) => RowItem(
         name: connection.name,
         description: connection.description,

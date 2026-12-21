@@ -128,11 +128,7 @@ class ProviderUsageModel extends ChangeNotifier {
   List<HostPlanUsage> get hosts => [
     for (final host in _scopeHosts)
       if (_answers.containsKey(host) || _errors.containsKey(host))
-        HostPlanUsage(
-          host: host,
-          answer: _answers[host],
-          error: _errors[host],
-        ),
+        HostPlanUsage(host: host, answer: _answers[host], error: _errors[host]),
   ];
 
   /// Whether an answer has arrived at least once.
@@ -179,7 +175,8 @@ class ProviderUsageModel extends ChangeNotifier {
         for (final window in provider.windows ?? const <UsageWindow>[]) {
           if (fraction == null || window.used > fraction) {
             fraction = window.used;
-            fault = (window.limited ?? false) || window.used >= planUsageFaultAt;
+            fault =
+                (window.limited ?? false) || window.used >= planUsageFaultAt;
           }
         }
       }
@@ -193,9 +190,7 @@ class ProviderUsageModel extends ChangeNotifier {
   Future<void> read() async {
     if (_disposed) return;
     final hosts = _scopeHosts;
-    final answers = await Future.wait([
-      for (final host in hosts) _read(host),
-    ]);
+    final answers = await Future.wait([for (final host in hosts) _read(host)]);
     if (_disposed) return;
     var answered = false;
     var failed = '';
@@ -239,11 +234,7 @@ class ProviderUsageModel extends ChangeNotifier {
   /// when this host has neither.
   HostPlanUsage? usageFor(String host) =>
       _answers.containsKey(host) || _errors.containsKey(host)
-      ? HostPlanUsage(
-          host: host,
-          answer: _answers[host],
-          error: _errors[host],
-        )
+      ? HostPlanUsage(host: host, answer: _answers[host], error: _errors[host])
       : null;
 
   /// How old [host]'s newest reading is, in words: "4m". Null when it has no
@@ -300,7 +291,9 @@ class ProviderUsageModel extends ChangeNotifier {
 String planResetWords(DateTime at, DateTime now) {
   final local = at.toLocal();
   final today =
-      local.year == now.year && local.month == now.month && local.day == now.day;
+      local.year == now.year &&
+      local.month == now.month &&
+      local.day == now.day;
   if (today) return _clock(local);
   return '${local.day} ${_months[local.month - 1]} ${_clock(local)}';
 }
@@ -346,4 +339,3 @@ String? planObservedAge(String? observedAt, DateTime now) {
   if (now.difference(parsed).inMinutes < 1) return null;
   return relativeAge(parsed, now);
 }
-

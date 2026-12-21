@@ -1363,12 +1363,8 @@ class _GalleryState extends State<Gallery> {
           UsageMenuRow(
             provider: 'ollama-cloud',
             age: '12m',
-            windows: [
-              UsageMenuWindow(label: 'month', fraction: 0.28),
-            ],
-            balances: [
-              UsageMenuBalance(label: 'included', remaining: 72.5),
-            ],
+            windows: [UsageMenuWindow(label: 'month', fraction: 0.28)],
+            balances: [UsageMenuBalance(label: 'included', remaining: 72.5)],
             error: 'the balance endpoint answered 429',
           ),
         ],

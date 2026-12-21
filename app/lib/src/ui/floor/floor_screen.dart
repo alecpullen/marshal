@@ -497,8 +497,7 @@ class _FloorScreenState extends State<FloorScreen> {
                 ),
             ],
             balances: [
-              for (final balance
-                  in provider.balances ?? const <UsageBalance>[])
+              for (final balance in provider.balances ?? const <UsageBalance>[])
                 UsageMenuBalance(
                   label: balance.label,
                   remaining: balance.remaining,

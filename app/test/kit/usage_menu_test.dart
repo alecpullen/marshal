@@ -108,10 +108,7 @@ void main() {
         .widgetList<StateMessage>(find.byType(StateMessage))
         .map((message) => message.kind);
     expect(messages, [StateKind.empty]);
-    expect(
-      find.text('No provider reports plan usage.'),
-      findsOneWidget,
-    );
+    expect(find.text('No provider reports plan usage.'), findsOneWidget);
   });
 
   testWidgets('an error draws the sentence and offers a retry', (tester) async {

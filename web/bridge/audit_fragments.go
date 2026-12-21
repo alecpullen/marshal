@@ -235,7 +235,7 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/library/skills/drafts/apply":    {Fragment: "applied a skill draft"},
 	"POST /api/library/skills/drafts/dismiss":  {Fragment: "dismissed a skill draft"},
 	"POST /api/library/skills/drafts/revert":   {Fragment: "reverted a skill draft"},
-	"POST /api/library/skills/type":           {Fragment: "set a skill's type"},
+	"POST /api/library/skills/type":            {Fragment: "set a skill's type"},
 	"POST /api/library/skills/type/undo":       {Fragment: "undid a skill's type"},
 	"POST /api/library/plugins/scan":           {Fragment: "scanned a plugin install"},
 	"POST /api/library/plugins/confirm":        {Fragment: "installed a plugin"},

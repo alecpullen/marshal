@@ -14,11 +14,11 @@ const excerptWindow = 2
 // GatherResult is what the bounded inspection gathered: the captured
 // excerpts, the exact counts and, when a step failed, which step.
 type GatherResult struct {
-	Files      []FileCitation
-	Searches   int
-	FilesRead  int
-	Bytes      int
-	Failed     string
+	Files     []FileCitation
+	Searches  int
+	FilesRead int
+	Bytes     int
+	Failed    string
 }
 
 // Gather runs the bounded inspection: at most MaxSearches searches, at most

@@ -28,11 +28,11 @@ type LearnParams struct {
 // failed, when one did.
 type LearnResult struct {
 	Drafts          []SkillDraft `json:"drafts,omitempty"`
-	Manual          bool       `json:"manual,omitempty"`
-	Searches        int        `json:"searches,omitempty"`
-	Files           int        `json:"files,omitempty"`
-	Bytes           int        `json:"bytes,omitempty"`
-	RetrievalFailed string     `json:"retrievalFailed,omitempty"`
+	Manual          bool         `json:"manual,omitempty"`
+	Searches        int          `json:"searches,omitempty"`
+	Files           int          `json:"files,omitempty"`
+	Bytes           int          `json:"bytes,omitempty"`
+	RetrievalFailed string       `json:"retrievalFailed,omitempty"`
 }
 
 // LearnManualParams names the manual path's input: a template for a new

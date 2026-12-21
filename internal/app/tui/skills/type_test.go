@@ -15,18 +15,18 @@ type typeStubSvc struct {
 	entries []acpwire.SkillEntry
 }
 
-func (s *typeStubSvc) Config() config.Config        { return config.Default() }
+func (s *typeStubSvc) Config() config.Config         { return config.Default() }
 func (s *typeStubSvc) Status() acpwire.SessionStatus { return acpwire.SessionStatus{} }
 func (s *typeStubSvc) Skills(context.Context) ([]acpwire.SkillEntry, error) {
 	return s.entries, nil
 }
-func (s *typeStubSvc) LoadSkill(context.Context, string, string) (string, error)     { return "", nil }
-func (s *typeStubSvc) InstallSkill(context.Context, string, string) (string, error)  { return "", nil }
-func (s *typeStubSvc) RemoveSkill(context.Context, string, string) error             { return nil }
-func (s *typeStubSvc) SetSkillAutoload(context.Context, string, bool) error           { return nil }
-func (s *typeStubSvc) SetSkillPreferShared(context.Context, string, bool) error        { return nil }
-func (s *typeStubSvc) SetSkillGate(context.Context, bool) error                        { return nil }
-func (s *typeStubSvc) ClearSkillGateDecision(context.Context, string) error            { return nil }
+func (s *typeStubSvc) LoadSkill(context.Context, string, string) (string, error)    { return "", nil }
+func (s *typeStubSvc) InstallSkill(context.Context, string, string) (string, error) { return "", nil }
+func (s *typeStubSvc) RemoveSkill(context.Context, string, string) error            { return nil }
+func (s *typeStubSvc) SetSkillAutoload(context.Context, string, bool) error         { return nil }
+func (s *typeStubSvc) SetSkillPreferShared(context.Context, string, bool) error     { return nil }
+func (s *typeStubSvc) SetSkillGate(context.Context, bool) error                     { return nil }
+func (s *typeStubSvc) ClearSkillGateDecision(context.Context, string) error         { return nil }
 func (s *typeStubSvc) SetSkillType(context.Context, acpwire.SkillTypeParams) (acpwire.SkillTypeResult, error) {
 	return acpwire.SkillTypeResult{Type: "checklist", TypeLabel: "Checklist", CanUndo: true}, nil
 }

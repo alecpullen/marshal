@@ -39,9 +39,9 @@ var skillTypes = []string{
 
 // Panel is the drafts panel one /learn run opens.
 type Panel struct {
-	svc  Service
-	res  acpwire.LearnResult
-	list *settings.FieldList
+	svc   Service
+	res   acpwire.LearnResult
+	list  *settings.FieldList
 	stack []*settings.Frame
 
 	status string

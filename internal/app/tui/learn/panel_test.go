@@ -48,13 +48,13 @@ func pendingDraft() acpwire.SkillDraft {
 		ID: 1, Revision: 2, Status: "pending", Kind: "new",
 		Type: "troubleshooting", TypeLabel: "Troubleshooting",
 		Purpose: "Fix a build", Rationale: "the turn showed it",
-		Turns: []acpwire.SkillDraftCitation{{Ref: "T1", Text: "the turn text", Available: true}},
-		Files: []acpwire.SkillDraftCitation{{Path: "internal/build.go", StartLine: 1, EndLine: 3, Text: "package build", Stale: true}},
-		Content: "+++\nname = \"fix-build\"\n+++\n\nBody.\n",
+		Turns:       []acpwire.SkillDraftCitation{{Ref: "T1", Text: "the turn text", Available: true}},
+		Files:       []acpwire.SkillDraftCitation{{Path: "internal/build.go", StartLine: 1, EndLine: 3, Text: "package build", Stale: true}},
+		Content:     "+++\nname = \"fix-build\"\n+++\n\nBody.\n",
 		TargetScope: "project", TargetSource: "fix-build.md",
 		TargetPath: "/repo/.marshal/skills/fix-build.md",
-		Shadowing: "builtin copy brainstorming currently wins",
-		Stale: true, StaleReason: "internal/build.go changed since it was captured",
+		Shadowing:  "builtin copy brainstorming currently wins",
+		Stale:      true, StaleReason: "internal/build.go changed since it was captured",
 	}
 }
 

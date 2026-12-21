@@ -9,11 +9,11 @@ import (
 // fakeLearner scripts a bounded repository view. Search returns matches by
 // pattern (or err by pattern); ReadFile returns excerpts by path (or err).
 type fakeLearner struct {
-	matches  map[string][]Match
+	matches   map[string][]Match
 	searchErr map[string]error
-	reads    map[string]FileExcerpt
-	readErr  map[string]error
-	searches int
+	reads     map[string]FileExcerpt
+	readErr   map[string]error
+	searches  int
 }
 
 func (f *fakeLearner) Search(pattern string, limit int) ([]Match, error) {

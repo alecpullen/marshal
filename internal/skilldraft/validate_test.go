@@ -145,9 +145,9 @@ func TestValidateIsOneErrorOnWholesaleFailure(t *testing.T) {
 	ev := baseDraftEvidence()
 	four := proposalReply(newProposal(nil), newProposal(nil), newProposal(nil), newProposal(nil))
 	cases := map[string]string{
-		"four proposals": four,
-		"malformed JSON": `{"drafts":[`,
-		"non-JSON reply": "Here is a skill I thought of.",
+		"four proposals":  four,
+		"malformed JSON":  `{"drafts":[`,
+		"non-JSON reply":  "Here is a skill I thought of.",
 		"oversized reply": strings.Repeat("x", MaxResponseBytes+1),
 	}
 	for name, reply := range cases {

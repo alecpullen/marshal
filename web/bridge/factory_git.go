@@ -1244,7 +1244,7 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		_, _ = g.git(abortCtx, a.Project, "rebase", "--abort")
 		cancel()
 		if ctx.Err() != nil {
-			return "", "", nil, err
+			return "", "", nil, &factoryRestackRebaseFailed{Err: err}
 		}
 		paths := factoryPathList(unmerged)
 		if len(paths) == 0 {
@@ -1258,16 +1258,16 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 				afterBranch == item.Branch && !afterDirty && after == head {
 				return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
 			}
-			return "", "", nil, err
+			return "", "", nil, &factoryRestackRebaseFailed{Err: err}
 		}
 		return "", "", paths, nil
 	}
 	head, tree, branch, dirty, err = g.state(ctx, a.Project)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, &factoryRestackRebaseFailed{Err: err}
 	}
 	if branch != item.Branch || dirty || head == oldBase {
-		return "", "", nil, fmt.Errorf("factory: restack did not produce a clean rebased branch")
+		return "", "", nil, &factoryRestackRebaseFailed{Err: fmt.Errorf("factory: restack did not produce a clean rebased branch")}
 	}
 	return head, tree, nil, nil
 }
@@ -1295,6 +1295,28 @@ func (e *factoryRestackOffBase) Error() string {
 	}
 	return fmt.Sprintf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(e.OldBase))
 }
+
+// factoryRestackRebaseFailed is Restack's answer when the rebase ran and the
+// checkout cannot be proven unchanged — its head moved, the tree is dirty,
+// the abort left nothing unmerged and the state cannot be read, or the
+// committed result is not clean. The outcome is uncertain, and the error
+// carries the bounded, masked tail of git's stderr, so the decision says why.
+type factoryRestackRebaseFailed struct {
+	Err error
+}
+
+func (e *factoryRestackRebaseFailed) Error() string {
+	if e.Err == nil {
+		return "factory: the restack rebase failed"
+	}
+	return e.Err.Error()
+}
+
+func (e *factoryRestackRebaseFailed) Unwrap() error { return e.Err }
+
+// Is reports a failed rebase as the uncertain outcome it is, so a peer host's
+// receipt says uncertain while the origin's effect still wraps it as one.
+func (e *factoryRestackRebaseFailed) Is(target error) bool { return target == ErrFactoryUncertain }
 
 // factoryRestackStderrLimit bounds the tail of git's stderr a failed restack
 // carries into its error, so the decision says why and a noisy rebase cannot

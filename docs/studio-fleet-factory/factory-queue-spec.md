@@ -273,7 +273,10 @@ before its next `publish`, or at once when it is waiting for CI or at ready.
   above, with the paths `merge-tree` finds, not an uncertain effect. Only a
   checkout that moved or is dirty, or cannot be read, stays uncertain. The
   restack's error carries a bounded, masked tail of git's stderr so the
-  decision says why it stopped.
+  decision says why it stopped. A restack on a peer host carries the same
+  classification in its receipt: the branch's base and the `merge-tree` paths,
+  or the failed rebase's bounded, masked stderr tail, so the origin settles
+  the item as a merge rather than an uncertain effect.
 - A ready item that is restacked first returns its PR to draft through the
   existing `set_draft`.
 

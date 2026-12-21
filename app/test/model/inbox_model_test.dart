@@ -1630,9 +1630,7 @@ void main() {
     final fixture = await ModelFixture.start([
       FixtureHost(
         name: 'local',
-        factoryItems: [
-          factoryItem(id: 'item-plan', state: 'implementing'),
-        ],
+        factoryItems: [factoryItem(id: 'item-plan', state: 'implementing')],
         factoryStatuses: {
           'item-plan': FactoryItemStatus(
             itemID: 'item-plan',
@@ -1640,9 +1638,9 @@ void main() {
             unpushed: 0,
             unpushedKnown: false,
             observedAt: now.toIso8601String(),
-            waitingSince: now.subtract(
-              const Duration(minutes: 12),
-            ).toIso8601String(),
+            waitingSince: now
+                .subtract(const Duration(minutes: 12))
+                .toIso8601String(),
             pendingRevision: FactoryPendingPlanChange(
               id: 'rev-plan',
               version: 3,
@@ -1650,9 +1648,9 @@ void main() {
               baseHash: 'hash-1',
               candidateHash: 'candidate-rev-plan',
               createdBy: 'studio',
-              createdAt: now.subtract(
-                const Duration(minutes: 12),
-              ).toIso8601String(),
+              createdAt: now
+                  .subtract(const Duration(minutes: 12))
+                  .toIso8601String(),
               status: 'proposed',
               assessmentState: 'unavailable',
             ),

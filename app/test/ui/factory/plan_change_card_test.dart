@@ -77,17 +77,16 @@ void main() {
     for (final state in const ['not_requested', 'unavailable', 'failed']) {
       await pumpKit(
         tester,
-        PlanChangeCard(change: change(assessmentState: state), now: now),
+        PlanChangeCard(
+          change: change(assessmentState: state),
+          now: now,
+        ),
       );
       // One line says nothing assessed the change and what the person does
       // instead, in the kit's secondary text role.
       expect(find.text(noAssessmentLine), findsOneWidget, reason: state);
       expect(find.text('Not assessed'), findsNothing, reason: state);
-      expect(
-        find.text('The assessment failed'),
-        findsNothing,
-        reason: state,
-      );
+      expect(find.text('The assessment failed'), findsNothing, reason: state);
     }
     // An assessment that answered keeps its own words, and never says there
     // was none.

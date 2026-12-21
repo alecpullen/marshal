@@ -10038,13 +10038,9 @@ Widget _floorPlanChange({StateKind? state}) {
     state: 'implementing',
     project: '/home/u/marshal',
     repo: 'acme/marshal',
-    proposals: [
-      contract.FactoryRevisionProposal.fromJson(_planChangeProposal),
-    ],
+    proposals: [contract.FactoryRevisionProposal.fromJson(_planChangeProposal)],
   );
-  final statuses = {
-    ('local', item.id): _planChangeStatus(item.id),
-  };
+  final statuses = {('local', item.id): _planChangeStatus(item.id)};
   final model = buildFloorModel(
     items: [(host: 'local', item: item)],
     independentAgents: const [],
@@ -10066,24 +10062,25 @@ Widget _floorPlanChange({StateKind? state}) {
       lanes: 0,
       lostRecent: Duration.zero,
     ),
-    itemBuilder: (
-      order, {
-      required status,
-      required pinned,
-      required twoColumns,
-      required scrollToAsk,
-      required showTitle,
-      required onOpenItem,
-      onTogglePin,
-      onClose,
-    }) => floorItemFor(
-      order,
-      now: shellNow,
-      status: statuses[(order.host, order.item.id)],
-      twoColumns: twoColumns,
-      pinned: pinned,
-      onOpenItem: onOpenItem,
-    ),
+    itemBuilder:
+        (
+          order, {
+          required status,
+          required pinned,
+          required twoColumns,
+          required scrollToAsk,
+          required showTitle,
+          required onOpenItem,
+          onTogglePin,
+          onClose,
+        }) => floorItemFor(
+          order,
+          now: shellNow,
+          status: statuses[(order.host, order.item.id)],
+          twoColumns: twoColumns,
+          pinned: pinned,
+          onOpenItem: onOpenItem,
+        ),
     onRetry: () {},
     onNewWorkOrder: () {},
     onSelectOrder: (_, _) {},

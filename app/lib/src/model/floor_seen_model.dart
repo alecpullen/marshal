@@ -267,6 +267,12 @@ class FloorSeenModel extends ChangeNotifier {
   /// The orders from the look in progress, by item key.
   final Map<String, FloorOrderSummary> _latest = {};
 
+  /// Keys opened while no look was running — a link that opened an item on a
+  /// cold mount, before the first look. The next look stamps them without
+  /// latching: opening an item never draws a pill for the change it was opened
+  /// on.
+  final Set<String> _opened = {};
+
   bool _foreground = true;
 
   /// Whether the document is in front: a look only runs while it is.
@@ -293,6 +299,14 @@ class FloorSeenModel extends ChangeNotifier {
       final key = _key(order.host, order.item.id);
       final current = snapshotOf(order);
       final old = _stamps[key];
+      if (_opened.remove(key)) {
+        // The item was opened on a cold mount, before any look: stamp it
+        // silently, never latching a pill for the change it was opened on.
+        _marks.remove(key);
+        _stamp(key, current, order.item.updatedAt);
+        _latest[key] = order;
+        continue;
+      }
       if (old != null && old.snapshot != current) {
         final at = DateTime.tryParse(order.item.updatedAt) ?? _now();
         final words = describeMoved(old.snapshot, current);
@@ -322,6 +336,7 @@ class FloorSeenModel extends ChangeNotifier {
       final key = _key(order.host, order.item.id);
       final current = snapshotOf(order);
       final old = _stamps[key];
+      _opened.remove(key);
       if (old != null && old.snapshot != current) {
         if (_marks.remove(key) != null) changed = true;
       }
@@ -339,12 +354,19 @@ class FloorSeenModel extends ChangeNotifier {
   }
 
   /// The item was opened: clear its pill and stamp what is current now.
+  ///
+  /// An item opened while no look is running (a link on a cold mount) has no
+  /// order here to stamp: it is remembered so the next look stamps it without
+  /// latching, and opening never draws a pill for the change it opened.
   void markSeen(String host, String itemId) {
     final key = _key(host, itemId);
     final had = _marks.remove(key) != null;
     final order = _latest[key];
     if (order != null) {
+      _opened.remove(key);
       _stamp(key, snapshotOf(order), order.item.updatedAt);
+    } else {
+      _opened.add(key);
     }
     _flush();
     if (had) notifyListeners();

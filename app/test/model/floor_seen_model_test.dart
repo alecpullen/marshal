@@ -419,6 +419,23 @@ void main() {
       expect(notified, 1);
     });
 
+    test('an item opened before the first look is stamped without a mark', () {
+      // A link opened the item on a cold mount: no look has run, so there is
+      // no order to stamp here. The next look stamps it without latching.
+      seen.markSeen('local', 'item-1');
+      seen.beginLook([
+        _summary(
+          stage: Stage.checks,
+          item: factoryItem(state: 'checking', updatedAt: base),
+        ),
+      ]);
+      expect(seen.movedFor('local', 'item-1'), isNull);
+      final stored = jsonDecode(store[floorSeenKey]!) as Map;
+      final entry =
+          jsonDecode(stored[jsonEncode(['local', 'item-1'])] as String) as Map;
+      expect((entry['s'] as String), contains('"stage":"checks"'));
+    });
+
     test('beginLook twice with the same state does not mark', () {
       seen.beginLook([_summary(item: factoryItem(updatedAt: base))]);
       seen.endLook();

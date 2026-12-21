@@ -551,6 +551,22 @@ func init() {
 				return err
 			})
 		},
+		"learn": func(m *Model, args []string) (tea.Model, tea.Cmd) {
+			if m.busy {
+				m.refuseBusyCommand("/learn", "a learning run")
+				return m, nil
+			}
+			sess := m.sess
+			params := acpwire.LearnParams{Topic: strings.TrimSpace(strings.Join(args, " "))}
+			return m.startSessionRun("Cannot start learning", false, func(ctx context.Context) error {
+				res, err := sess.Learn(ctx, params)
+				if err != nil {
+					return err
+				}
+				m.openLearn(res)
+				return nil
+			})
+		},
 		"connect": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
 			m.openConnect("/")
 			m.refreshViewport()

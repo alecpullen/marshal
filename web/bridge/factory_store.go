@@ -1457,6 +1457,11 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if err := factoryValidateProviderBudgets(v.ProviderBudgets); err != nil {
 		return err
 	}
+	// Absent (0) keeps every slot available for backfill. A negative reserve
+	// is not a count of slots any host could keep free.
+	if v.ReserveSlotsForPriority < 0 {
+		return fmt.Errorf("host settings reserve slots for priority %d", v.ReserveSlotsForPriority)
+	}
 	return nil
 }
 
@@ -1695,6 +1700,11 @@ func factoryNormalize(r *FactoryCreate) error {
 	if err := factoryValidatePrePushCheck(c.PrePushCheck); err != nil {
 		return err
 	}
+	touches, err := factoryNormalizeTouches(c.Touches)
+	if err != nil {
+		return factoryInputRefusal("config.touches", err.Error())
+	}
+	c.Touches = touches
 	if c.PrePublishProfile != "" {
 		if c.PrePushCheck != nil {
 			return factoryInputRefusal("config.prePublishProfile", "select either prePushCheck or prePublishProfile, not both")

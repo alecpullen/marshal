@@ -180,6 +180,7 @@ type factoryPoolCapacity struct {
 	Turns    int
 	Reserved int
 	Until    time.Time
+	Held     bool
 }
 
 // factorySelectPoolRoute picks the first route of an ordered approved pool
@@ -193,7 +194,7 @@ func factorySelectPoolRoute(routes []FactoryProviderPoolRoute, capacity map[stri
 			continue
 		}
 		c := capacity[profile]
-		if now.Before(c.Until) {
+		if c.Held || now.Before(c.Until) {
 			continue
 		}
 		// A host edit cannot silently add a destination provider to an
@@ -244,6 +245,10 @@ func (c *FactoryController) factoryPoolWantStands(w factoryLaneWant, i FactoryIt
 func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolRoute, items []FactoryItem, settings FactoryHostSettings, now time.Time) map[string]factoryPoolCapacity {
 	reserved := factoryPoolReservedTurns(items)
 	out := map[string]factoryPoolCapacity{}
+	seam := c.planUsageSeam()
+	percent := c.factoryProviderLimitPercent()
+	threshold := float64(percent) / 100
+	planHeld := percent < factoryProviderLimitMaxPercent && seam.reading != nil
 	factoryLocked(&c.obsMu, func() {
 		for _, route := range routes {
 			profile := factoryPoolRouteProfile(route)
@@ -257,9 +262,29 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 			if until, ok := c.obs.routeCapacityUntil[profile]; ok {
 				cap.Until = until
 			}
+			if p := c.obs.providers[profile]; p != nil && now.Before(p.until) && p.until.After(cap.Until) {
+				cap.Until = p.until
+			}
 			out[profile] = cap
 		}
 	})
+	if planHeld {
+		for profile, cap := range out {
+			usage, fresh := seam.reading(profile)
+			if !fresh {
+				continue
+			}
+			hold, ok := factoryProviderWindow(usage, profile, threshold, now)
+			if !ok {
+				continue
+			}
+			cap.Held = true
+			if !hold.until.IsZero() && hold.until.After(cap.Until) {
+				cap.Until = hold.until
+			}
+			out[profile] = cap
+		}
+	}
 	return out
 }
 

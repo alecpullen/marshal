@@ -47,48 +47,75 @@ func TestRosterRendersModelSlots(t *testing.T) {
 	}
 }
 
-// TestRosterShowsQuotaWhenSet: the roster footer carries both subscription
-// windows, which the status line deliberately does not.
-func TestRosterShowsQuotaWhenSet(t *testing.T) {
+// TestRosterShowsEveryUsageWindow: the roster footer carries every window
+// of the active provider's reading, which the status line deliberately does
+// not.
+func TestRosterShowsEveryUsageWindow(t *testing.T) {
 	cfg := config.Default()
 	p := NewRosterPanel(cfg, nil, "", nil)
-	p.SetQuota(&acpwire.Quota{
-		PlanType:              "plus",
-		PrimaryUsedPercent:    50,
-		PrimaryResetAfterMs:   14845000, // 4h7m
-		SecondaryUsedPercent:  8,
-		SecondaryResetAfterMs: 601645000, // 6d23h
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	p.now = func() time.Time { return now }
+	p.SetUsage(&acpwire.ProviderUsage{
+		Provider: "opencode-go",
+		Plan:     "go",
+		Windows: []acpwire.UsageWindow{
+			{Label: "5 hours", Used: 0.61, ResetAt: now.Add(4*time.Hour + 7*time.Minute).Format(time.RFC3339)},
+			{Label: "week", Used: 0.74, ResetAt: now.Add(3*24*time.Hour + 4*time.Hour).Format(time.RFC3339)},
+			{Label: "month", Used: 0.61, ResetAt: now.Add(20 * 24 * time.Hour).Format(time.RFC3339)},
+		},
 	})
 	view := ansi.Strip(p.View(100, 30))
-	for _, want := range []string{"quota 50%", "4h7m", "8%", "6d23h", "plus"} {
+	for _, want := range []string{"5 hours 61% (4h7m)", "week 74% (3d4h)", "month 61% (20d) go"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("roster view missing %q:\n%s", want, view)
 		}
 	}
 }
 
-// TestRosterOmitsQuotaWhenUnset: providers that report no quota must not
-// render a quota line.
-func TestRosterOmitsQuotaWhenUnset(t *testing.T) {
+// TestRosterOmitsUsageWhenUnset: a provider that reports no plan usage must
+// not render a usage line.
+func TestRosterOmitsUsageWhenUnset(t *testing.T) {
 	cfg := config.Default()
 	p := NewRosterPanel(cfg, nil, "", nil)
 	view := ansi.Strip(p.View(100, 30))
-	if strings.Contains(view, "quota") {
-		t.Fatalf("roster view should not mention quota:\n%s", view)
+	if strings.Contains(view, "⚡") {
+		t.Fatalf("roster view should not mention usage:\n%s", view)
 	}
 }
 
-// TestRosterQuotaClearedByNil: a nil reading hides the line again.
-func TestRosterQuotaClearedByNil(t *testing.T) {
+// TestRosterUsageClearedByNil: a nil reading hides the line again.
+func TestRosterUsageClearedByNil(t *testing.T) {
 	cfg := config.Default()
 	p := NewRosterPanel(cfg, nil, "", nil)
-	p.SetQuota(&acpwire.Quota{PrimaryUsedPercent: 50})
-	if view := ansi.Strip(p.View(100, 30)); !strings.Contains(view, "quota") {
-		t.Fatalf("expected a quota line:\n%s", view)
+	p.SetUsage(&acpwire.ProviderUsage{
+		Provider: "opencode-go",
+		Windows:  []acpwire.UsageWindow{{Label: "5 hours", Used: 0.5}},
+	})
+	if view := ansi.Strip(p.View(100, 30)); !strings.Contains(view, "⚡") {
+		t.Fatalf("expected a usage line:\n%s", view)
 	}
-	p.SetQuota(nil)
-	if view := ansi.Strip(p.View(100, 30)); strings.Contains(view, "quota") {
-		t.Fatalf("quota line should be gone after SetQuota(nil):\n%s", view)
+	p.SetUsage(nil)
+	if view := ansi.Strip(p.View(100, 30)); strings.Contains(view, "⚡") {
+		t.Fatalf("usage line should be gone after SetUsage(nil):\n%s", view)
+	}
+}
+
+// TestRosterUsageLineMarksALimitedWindow: a limited window names the limit.
+func TestRosterUsageLineMarksALimitedWindow(t *testing.T) {
+	cfg := config.Default()
+	p := NewRosterPanel(cfg, nil, "", nil)
+	limited := true
+	p.SetUsage(&acpwire.ProviderUsage{
+		Provider: "opencode-go",
+		Windows: []acpwire.UsageWindow{{
+			Label:   "5 hours",
+			Used:    0.94,
+			Limited: &limited,
+		}},
+	})
+	view := ansi.Strip(p.View(100, 30))
+	if !strings.Contains(view, "5 hours 94% limited") {
+		t.Fatalf("roster view missing the limited marker:\n%s", view)
 	}
 }
 

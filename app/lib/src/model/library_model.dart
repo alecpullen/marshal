@@ -282,8 +282,7 @@ class LearnModel extends SectionModel<SkillDraft> {
 
   /// POST /api/library/skills/drafts/edit: replaces a pending draft's
   /// content or type, keeping the original proposal and citations.
-  @override
-  Future<SkillDraft> edit(
+  Future<SkillDraft> saveEdit(
     SkillDraft draft, {
     String content = '',
     String type = '',

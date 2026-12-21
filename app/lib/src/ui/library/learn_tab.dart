@@ -175,7 +175,7 @@ class _DraftState extends State<_Draft> {
                 onTap: _busy
                     ? null
                     : () => _run(
-                        () => widget.model.edit(
+                        () => widget.model.saveEdit(
                           draft,
                           content: _content.text,
                           type: _type,

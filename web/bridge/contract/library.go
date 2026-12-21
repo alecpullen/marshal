@@ -27,6 +27,99 @@ type SkillList struct {
 	Skills []SkillEntry `json:"skills"`
 }
 
+// SkillDraftCitation names one piece of evidence: a session turn by its
+// reference, or a captured file excerpt by path and 1-based line range.
+type SkillDraftCitation struct {
+	Ref       string `json:"ref,omitempty"`
+	Path      string `json:"path,omitempty"`
+	StartLine int    `json:"startLine,omitempty"`
+	EndLine   int    `json:"endLine,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Available bool   `json:"available,omitempty"`
+	Stale     bool   `json:"stale,omitempty"`
+}
+
+// SkillDraft is one /learn draft as the Studio shows and acts on it.
+type SkillDraft struct {
+	ID                int64                `json:"id"`
+	Revision          int64                `json:"revision"`
+	Status            string               `json:"status"`
+	Kind              string               `json:"kind"`
+	Type              string               `json:"type,omitempty"`
+	TypeLabel         string               `json:"typeLabel,omitempty"`
+	Purpose           string               `json:"purpose,omitempty"`
+	Rationale         string               `json:"rationale,omitempty"`
+	Turns             []SkillDraftCitation `json:"turns,omitempty"`
+	Files             []SkillDraftCitation `json:"files,omitempty"`
+	Original          string               `json:"original,omitempty"`
+	Content           string               `json:"content,omitempty"`
+	TargetScope       string               `json:"targetScope,omitempty"`
+	TargetSource      string               `json:"targetSource,omitempty"`
+	TargetPath        string               `json:"targetPath,omitempty"`
+	Shadowing         string               `json:"shadowing,omitempty"`
+	Stale             bool                 `json:"stale,omitempty"`
+	StaleReason       string               `json:"staleReason,omitempty"`
+	SourceUnavailable bool                 `json:"sourceUnavailable,omitempty"`
+	Error             string               `json:"error,omitempty"`
+	CanRevert         bool                 `json:"canRevert,omitempty"`
+}
+
+// SkillDraftList is GET /api/library/skills/drafts' body.
+type SkillDraftList struct {
+	Drafts []SkillDraft `json:"drafts"`
+}
+
+// SkillDraftManualBody, SkillDraftEditBody, SkillDraftApplyBody and
+// SkillDraftResolveBody are the bodies the draft routes take.
+type SkillDraftManualBody struct {
+	Template string `json:"template,omitempty"`
+	Target   string `json:"target,omitempty"`
+	Scope    string `json:"scope,omitempty"`
+	Project  string `json:"project,omitempty"`
+}
+
+type SkillDraftEditBody struct {
+	ID       int64  `json:"id"`
+	Revision int64  `json:"revision"`
+	Content  string `json:"content,omitempty"`
+	Type     string `json:"type,omitempty"`
+	Scope    string `json:"scope,omitempty"`
+	Project  string `json:"project,omitempty"`
+}
+
+type SkillDraftApplyBody struct {
+	ID         int64  `json:"id"`
+	Revision   int64  `json:"revision"`
+	Content    string `json:"content"`
+	TargetPath string `json:"targetPath,omitempty"`
+	AckStale   bool   `json:"ackStale,omitempty"`
+	Scope      string `json:"scope,omitempty"`
+	Project    string `json:"project,omitempty"`
+}
+
+type SkillDraftResolveBody struct {
+	ID      int64  `json:"id"`
+	Scope   string `json:"scope,omitempty"`
+	Project string `json:"project,omitempty"`
+}
+
+// SkillTypeBody and SkillTypeView are the bodies the skill type routes take
+// and answer.
+type SkillTypeBody struct {
+	Scope   string `json:"scope"`
+	Source  string `json:"source"`
+	Type    string `json:"type"`
+	Project string `json:"project,omitempty"`
+}
+
+type SkillTypeView struct {
+	Scope     string `json:"scope"`
+	Source    string `json:"source"`
+	Type      string `json:"type"`
+	TypeLabel string `json:"typeLabel"`
+	CanUndo   bool   `json:"canUndo,omitempty"`
+}
+
 // SkillStage and SkillConfirm are the bodies the skills routes take. The
 // confirm must name the same scope and project the preview was staged on.
 type SkillStage struct {

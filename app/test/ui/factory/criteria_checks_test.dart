@@ -129,9 +129,9 @@ void main() {
         height: 1800,
       );
       // The acceptance section is distinct from CI checks and review findings.
-      expect(find.text('CHECKS'), findsOneWidget);
-      expect(find.text('ACCEPTANCE'), findsOneWidget);
-      expect(find.text('REVIEW'), findsOneWidget);
+      expect(find.text('Checks'), findsOneWidget);
+      expect(find.text('Acceptance'), findsOneWidget);
+      expect(find.text('Review'), findsOneWidget);
       expect(find.text('The reviewer found nothing.'), findsOneWidget);
       expect(find.text('No check was observed on this head.'), findsOneWidget);
       expect(find.text('Required · Passed'), findsOneWidget);

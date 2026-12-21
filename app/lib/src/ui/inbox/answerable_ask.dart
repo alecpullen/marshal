@@ -164,6 +164,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
               ),
         ],
         AskPlacement.thread => _offered(ask),
+        AskPlacement.detail || AskPlacement.deck => const [],
       };
     }
     if (_many) {

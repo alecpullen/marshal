@@ -13,8 +13,8 @@ class LabelLink {
   final VoidCallback onTap;
 }
 
-/// An uppercase section label (design-system.md §5): the only uppercase
-/// text there is (§3). It may carry a count and one trailing link.
+/// A section label (design-system.md §5): sentence case (§3). It may carry a
+/// count and one trailing link.
 class Label extends StatelessWidget {
   const Label(this.text, {super.key, this.count, this.link});
 
@@ -33,7 +33,7 @@ class Label extends StatelessWidget {
             children: [
               Flexible(
                 child: Text(
-                  text.toUpperCase(),
+                  text,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: e.label.tint(e.muted),

@@ -1256,6 +1256,27 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget _pauseBanner(FloorModel model) {
     final e = Ember.of(context);
     final resume = widget.onResume;
+    final copy = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('The factory is paused', style: e.bodyStrong),
+        const SizedBox(height: Space.s2),
+        Text(
+          model.pauseWords ?? 'Paused by operator',
+          style: e.small.tint(e.muted),
+        ),
+        const SizedBox(height: Space.s2),
+        Text(
+          'Work already running finishes its turn. Nothing new '
+          'starts until you resume it.',
+          style: e.small.tint(e.muted),
+        ),
+      ],
+    );
+    final resumeButton = resume == null
+        ? null
+        : Btn('Resume', onTap: () => unawaited(_openPauseSheet(model)));
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         Space.s16,
@@ -1265,34 +1286,36 @@ class _FloorScreenState extends State<FloorScreen> {
       ),
       child: Box(
         tone: BoxTone.attention,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Column(
+        child: LayoutBuilder(
+          builder: (context, box) {
+            // A narrow banner gives the copy the full width and puts Resume
+            // under it: beside the copy the button squeezes the words into a
+            // tall column that overflows a phone at a doubled text scale
+            // (legibility D10).
+            if (box.maxWidth < Layout.narrow) {
+              return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text('The factory is paused', style: e.bodyStrong),
-                  const SizedBox(height: Space.s2),
-                  Text(
-                    model.pauseWords ?? 'Paused by operator',
-                    style: e.small.tint(e.muted),
-                  ),
-                  const SizedBox(height: Space.s2),
-                  Text(
-                    'Work already running finishes its turn. Nothing new '
-                    'starts until you resume it.',
-                    style: e.small.tint(e.muted),
-                  ),
+                  copy,
+                  if (resumeButton != null) ...[
+                    const SizedBox(height: Space.s8),
+                    Align(alignment: Alignment.centerLeft, child: resumeButton),
+                  ],
                 ],
-              ),
-            ),
-            if (resume != null) ...[
-              const SizedBox(width: Space.s12),
-              Btn('Resume', onTap: () => unawaited(_openPauseSheet(model))),
-            ],
-          ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: copy),
+                if (resumeButton != null) ...[
+                  const SizedBox(width: Space.s12),
+                  resumeButton,
+                ],
+              ],
+            );
+          },
         ),
       ),
     );

@@ -182,8 +182,7 @@ void main() {
     )!;
   }
 
-  /// The uppercase text a [Label] draws.
-  Finder labelText(String text) => find.text(text.toUpperCase());
+  Finder labelText(String text) => find.text(text);
 
   Btn primary(WidgetTester tester, String label) =>
       tester.widget<Btn>(find.widgetWithText(Btn, label));

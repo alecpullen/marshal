@@ -130,7 +130,7 @@ void main() {
 
     expect(find.text('Commands'), findsOneWidget);
     // A section header is drawn with the kit's `Label`, which uppercases it.
-    expect(find.text('CHAT'), findsOneWidget);
+    expect(find.text('Chat'), findsOneWidget);
     expect(find.text('/help'), findsWidgets);
     expect(find.text('Show the commands'), findsOneWidget);
     expect(find.text('Review the diff'), findsOneWidget);

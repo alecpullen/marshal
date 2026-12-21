@@ -625,7 +625,7 @@ void main() {
             : model.tripped,
       ),
     );
-    expect(find.text('AUTOMATIONS'), findsOneWidget);
+    expect(find.text('Automations'), findsOneWidget);
     expect(find.text('the gate'), findsOneWidget);
     expect(
       find.text('Agent a-1 · Reroutes default to local/deepseek'),

@@ -381,8 +381,8 @@ void main() {
     );
 
     // One label per run of neighbours, and each run in one list of its own.
-    expect(find.text('EARLIER'), findsOneWidget);
-    expect(find.text('LATER'), findsOneWidget);
+    expect(find.text('Earlier'), findsOneWidget);
+    expect(find.text('Later'), findsOneWidget);
     expect(find.byType(Rows), findsNWidgets(2));
 
     final firstRun = find.byType(Rows).first;

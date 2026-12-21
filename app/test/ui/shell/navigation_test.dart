@@ -80,7 +80,7 @@ void main() {
     await tester.pump();
     expect(find.byType(NavPanel), findsOneWidget);
     expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
-    expect(find.text('PROJECTS'), findsNothing);
+    expect(find.text('Projects'), findsNothing);
   });
 
   testWidgets('every rail destination is in the expanded panel, labelled', (
@@ -107,7 +107,7 @@ void main() {
     // The host switcher, search and tree come below the places.
     expect(find.text('All hosts'), findsOneWidget);
     expect(find.byType(Field), findsOneWidget);
-    expect(find.text('PROJECTS'), findsOneWidget);
+    expect(find.text('Projects'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('All hosts')).dy,
       greaterThan(tester.getBottomLeft(find.text('Settings')).dy),

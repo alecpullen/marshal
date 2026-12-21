@@ -54,9 +54,9 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(checks(view()));
-    expect(find.text('OPEN CODE REVIEW'), findsNothing);
+    expect(find.text('Open Code Review'), findsNothing);
     // The ordinary verdict is still drawn as it always was.
-    expect(find.text('REVIEW'), findsOneWidget);
+    expect(find.text('Review'), findsOneWidget);
     expect(find.text('The reviewer found nothing.'), findsOneWidget);
   });
 
@@ -66,7 +66,7 @@ void main() {
     await tester.pumpWidget(
       checks(view(ocrRun: factoryOcrRun(state: 'running'))),
     );
-    expect(find.text('OPEN CODE REVIEW'), findsOneWidget);
+    expect(find.text('Open Code Review'), findsOneWidget);
     expect(find.text('Still running: no evidence yet.'), findsOneWidget);
     expect(find.text('Coverage'), findsNothing);
   });
@@ -86,7 +86,7 @@ void main() {
     expect(item.ocr!.clean, isTrue);
 
     await tester.pumpWidget(checks(item));
-    expect(find.text('OPEN CODE REVIEW'), findsOneWidget);
+    expect(find.text('Open Code Review'), findsOneWidget);
     expect(
       find.text('Reviewed every eligible file and commented on nothing.'),
       findsOneWidget,
@@ -391,7 +391,7 @@ void main() {
     await tester.tap(find.text('Name the stage in words'));
     await tester.pumpAndSettle();
     expect(find.text('Add to backlog'), findsOneWidget);
-    expect(find.text('OPEN CODE REVIEW'), findsOneWidget);
+    expect(find.text('Open Code Review'), findsOneWidget);
     expect(find.text('high'), findsOneWidget);
   });
 
@@ -769,7 +769,7 @@ void main() {
     expect(find.textContaining('a.go:12'), findsOneWidget);
     expect(find.textContaining('../escape.go'), findsNothing);
     // The verdict is unchanged and separate above it.
-    expect(find.text('REVIEW'), findsOneWidget);
+    expect(find.text('Review'), findsOneWidget);
     expect(find.text('The reviewer found nothing.'), findsOneWidget);
   });
 

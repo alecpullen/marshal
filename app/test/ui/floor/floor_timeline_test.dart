@@ -163,8 +163,8 @@ void main() {
     // One track for each item, including the one whose span list is empty: a
     // row that waits for its read would move the others underneath a person.
     expect(find.byType(TimeTrack), findsNWidgets(3));
-    expect(find.text('INTAKE LABELS'), findsOneWidget);
-    expect(find.text('OTHER WORK ITEMS'), findsOneWidget);
+    expect(find.text('Intake labels'), findsOneWidget);
+    expect(find.text('Other work items'), findsOneWidget);
 
     // The list is a tab away, and it draws no tracks.
     await tester.tap(find.text('List'));

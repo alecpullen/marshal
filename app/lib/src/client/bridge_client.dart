@@ -1454,6 +1454,50 @@ class BridgeClient {
         query: {if (subagentId != 0) 'subagent': '$subagentId'},
       );
 
+  /// GET /api/sessions/{id}/recall?q=&cursor=: the active project's live
+  /// transcripts and archived generations searched for one literal phrase.
+  /// [cursor] is a previous answer's `nextCursor`.
+  Future<RecallResponse> recall(
+    String sessionId, {
+    String query = '',
+    String? cursor,
+  }) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/recall',
+    RecallResponse.fromJson,
+    query: {
+      'q': query,
+      if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+    },
+  );
+
+  /// POST /api/sessions/{id}/recall/context: the matching turn with one
+  /// eligible neighbour each side, or five more with [loadMore] ("before" or
+  /// "after").
+  Future<RecallContextResponse> recallContext(
+    String sessionId,
+    RecallRef ref, {
+    String? loadMore,
+  }) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/recall/context',
+    RecallContextResponse.fromJson,
+    method: 'POST',
+    body: RecallContextRequest(ref: ref, loadMore: loadMore),
+  );
+
+  /// POST /api/sessions/{id}/recall/quote: the whole new draft text, the
+  /// client's [existingDraft] with the cited turns appended. Quoting never
+  /// sends.
+  Future<RecallQuoteResponse> recallQuote(
+    String sessionId,
+    List<RecallRef> refs,
+    String existingDraft,
+  ) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/recall/quote',
+    RecallQuoteResponse.fromJson,
+    method: 'POST',
+    body: RecallQuoteRequest(refs: refs, existingDraft: existingDraft),
+  );
+
   /// GET /api/events?sessionId=: one session's stream, whose `session/update`
   /// notifications carry its stack patches. The caller starts it.
   EventStream sessionEvents(String sessionId) =>

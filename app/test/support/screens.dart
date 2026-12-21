@@ -111,6 +111,7 @@ import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/preview_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/recall_model.dart';
 import 'package:marshal_app/src/model/terminal_session.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
@@ -191,6 +192,7 @@ import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
+import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -2781,6 +2783,49 @@ const _tailscaleNotTrusted = contract.CallerIdentity(
 /// `states_test.dart` and `overflow_test.dart` then hold them to the design
 /// system without being edited.
 final screens = <ScreenCase>[
+  // The Recall panel (ML-05): each state the panel draws has its own case,
+  // built from a fixture instead of a call, so a screen test pumps it alone.
+  ScreenCase(
+    name: 'recall',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect'), _recallHit(7, 'later decision')],
+      nextCursor: 'cursor-2',
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · opening',
+    ready: () => _recall(),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · partial',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      unavailable: const ['live'],
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · inspection',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      inspection: _recallContext(),
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · quote failed',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      quoteFailure: 'The draft has no room for a quote.',
+    ),
+    states: _recallStates(),
+  ),
   ScreenCase(
     name: 'gallery',
     ready: () => const Gallery(),
@@ -11258,3 +11303,79 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
     onRetry: () {},
   ),
 );
+
+/// The Recall panel's fixture source: none of these run, because every case
+/// seeds the panel's own view state instead of calling a bridge.
+final _recallSource = RecallSource(
+  search: (query, cursor) async => const contract.RecallResponse(total: 0),
+  inspect: (ref, loadMore) async => contract.RecallContextResponse(ref: ref),
+  quote: (refs, existing) async => contract.RecallQuoteResponse(text: existing),
+);
+
+contract.RecallRef _recallRef(int turnSeq) => contract.RecallRef(
+  sessionID: 's-1',
+  generationID: 'g-1',
+  generationSeq: 2,
+  turnSeq: turnSeq,
+  role: 'user',
+  createdAt: '2026-12-21T10:00:00Z',
+);
+
+contract.RecallHit _recallHit(int turnSeq, String match) => contract.RecallHit(
+  ref: _recallRef(turnSeq),
+  snippet: contract.RecallSnippet(
+    before: 'we ',
+    match: match,
+    after: ' again',
+    omittedBefore: true,
+    omittedAfter: true,
+  ),
+  score: 1,
+);
+
+contract.RecallContextResponse _recallContext() =>
+    contract.RecallContextResponse(
+      ref: _recallRef(3),
+      turns: [
+        contract.RecallTurn(ref: _recallRef(2), content: 'before the phrase'),
+        contract.RecallTurn(
+          ref: _recallRef(3),
+          content: 'the matching turn',
+          matched: true,
+        ),
+        contract.RecallTurn(ref: _recallRef(4), content: 'after the phrase'),
+      ],
+      moreBefore: true,
+      moreAfter: true,
+    );
+
+Widget _recall({
+  StateKind? state,
+  String query = '',
+  List<contract.RecallHit> hits = const [],
+  List<String> unavailable = const [],
+  String? nextCursor,
+  bool loading = false,
+  String? failure,
+  contract.RecallContextResponse? inspection,
+  String? quoteFailure,
+}) => RecallPanel(
+  source: _recallSource,
+  draft: () => 'prior text',
+  onQuote: (_) {},
+  fixture: RecallFixture(
+    query: query,
+    hits: hits,
+    unavailable: unavailable,
+    nextCursor: nextCursor,
+    loading: loading,
+    failure: failure,
+    inspection: inspection,
+    quoteFailure: quoteFailure,
+  ),
+  state: state,
+);
+
+Map<StateKind, Widget Function()> _recallStates() => {
+  for (final kind in requiredStates) kind: () => _recall(state: kind),
+};

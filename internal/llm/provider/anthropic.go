@@ -841,6 +841,11 @@ func streamAnthropicChatEvents(providerName string, body io.ReadCloser, capture 
 			case "input_json_delta":
 				if buf := blocks[ev.Index]; buf != nil {
 					buf.args.WriteString(ev.Delta.PartialJSON)
+					events <- schema.ChatEvent{
+						Type:         schema.ChatEventProgress,
+						ToolName:     buf.name,
+						ToolArgBytes: buf.args.Len(),
+					}
 				}
 			default:
 				capture.annotate("[unrecognized-chunk]", data)
@@ -873,7 +878,9 @@ func streamAnthropicChatEvents(providerName string, body io.ReadCloser, capture 
 				}
 			}
 		case "ping":
-			// Known no-op event: nothing to do, nothing to flag.
+			// Known no-op event: nothing to do, nothing to flag. Still a
+			// heartbeat, so the watchdog sees activity.
+			events <- schema.ChatEvent{Type: schema.ChatEventProgress}
 		default:
 			capture.annotate("[unrecognized-chunk]", data)
 		}

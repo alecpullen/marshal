@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,15 @@ var errIdleTimeout = errors.New("stream idle timeout")
 // overrun.
 var errRequestCeiling = errors.New("request ceiling exceeded")
 
+// cutOffWriteNoteMinBytes is the argument-byte threshold above which a
+// cut-off tool call is treated as a large write that should be continued in
+// parts on reconnect.
+const cutOffWriteNoteMinBytes = 8 << 10
+
+// toolProgressLabelInterval throttles the "writing <tool> …" activity label
+// to at most one update per interval.
+const toolProgressLabelInterval = time.Second
+
 // reconnectBackoff returns the delay before the i-th reconnect attempt
 // (0-based): 1s, 2s, 5s, then 10s capped. Long enough to ride out a
 // network blip, short enough that the first retry lands while the
@@ -69,6 +79,16 @@ type chatResult struct {
 	// the runner appends so a later request can replay it. nil when the step
 	// produced none.
 	Reasoning *schema.Reasoning
+	// PartialTool names a tool call whose arguments were still streaming when
+	// the attempt ended. It is never executed; it only tells the reconnect
+	// path that a large write was cut off. nil when no arguments were in
+	// flight.
+	PartialTool *partialToolCall
+}
+
+type partialToolCall struct {
+	Name  string
+	Bytes int
 }
 
 // newReasoning builds the replay value for a completed step; nil when empty.
@@ -230,9 +250,7 @@ func (r *Runner) chatRetryLadder(ctx context.Context, p provider.Provider, model
 		if steeringAbortedAttempt(ctx, err) {
 			return chatResult{}, session.ErrSendNow
 		}
-		if len(res.Text) > len(best.Text) {
-			best = res
-		}
+		recordBestResult(&best, res)
 		if isReconnectEligible(ctx, err) {
 			// A dropped connection is not a request problem: retrying the
 			// normal ladder burns the whole budget in ~150ms, long before a
@@ -421,6 +439,17 @@ func (r *Runner) waitForConnectivity(ctx context.Context, p provider.Provider, m
 	}
 	var res chatResult
 	err := firstErr
+	// A large write cut off mid-stream continues in parts: tell the model
+	// once for this runner step, before the resend loop. The note goes after
+	// the history, which keeps the prompt prefix cache stable, as AGENTS.md
+	// requires. The loop below resends this same messages slice, so the note
+	// is added exactly once.
+	if best != nil && best.PartialTool != nil && best.PartialTool.Bytes >= cutOffWriteNoteMinBytes {
+		messages = append(slices.Clone(messages), schema.ChatMessage{
+			Role:    schema.RoleUser,
+			Content: cutOffWriteNote(*best.PartialTool),
+		})
+	}
 	// giveUp reports the cap and the reason it was reached.
 	giveUp := func() (chatResult, error) {
 		if r.State != nil {
@@ -481,9 +510,7 @@ func (r *Runner) waitForConnectivity(ctx context.Context, p provider.Provider, m
 			}
 			return res, nil
 		}
-		if len(res.Text) > len(best.Text) {
-			*best = res
-		}
+		recordBestResult(best, res)
 		if steeringAbortedAttempt(ctx, err) {
 			return chatResult{}, session.ErrSendNow
 		}
@@ -970,7 +997,8 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 	r.commitSteeringSubmission()
 	// The watchdog starts before the request goes out so it covers
 	// time-to-first-byte, not only streaming. The stream loop stamps
-	// lastEvent on every event, so any delta counts as activity.
+	// lastEvent on every event, including ChatEventProgress for tool-argument
+	// pieces and heartbeats.
 	var lastEvent atomic.Int64
 	lastEvent.Store(r.Now().UnixNano())
 	watchdogDone := make(chan struct{})
@@ -1078,6 +1106,12 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 	var quota *schema.QuotaInfo
 	var toolCalls []schema.ToolCall
 	var finishReason string
+	// partial names the tool call whose arguments were still streaming when
+	// the attempt ended, if any. It is never executed.
+	var partial *partialToolCall
+	// toolProgressLabeledAt throttles the "writing <tool> …" activity label
+	// to at most one update per toolProgressLabelInterval.
+	var toolProgressLabeledAt time.Time
 	// sawDone records a protocol completion event. A stream whose channel
 	// closes without one never completed, whatever the adapter did or did not
 	// emit: the defensive half of the AUD-08 contract.
@@ -1161,6 +1195,18 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 			} else {
 				sb.WriteString(event.Delta)
 			}
+		case schema.ChatEventProgress:
+			if event.ToolName != "" {
+				partial = &partialToolCall{Name: event.ToolName, Bytes: event.ToolArgBytes}
+				if r.State != nil && (toolProgressLabeledAt.IsZero() || r.Now().Sub(toolProgressLabeledAt) >= toolProgressLabelInterval) {
+					r.State.SetActivity(session.Activity{
+						Kind:      session.ActivityTool,
+						Label:     fmt.Sprintf("writing %s … %d KB", event.ToolName, (event.ToolArgBytes+1023)/1024),
+						StartedAt: started,
+					})
+					toolProgressLabeledAt = r.Now()
+				}
+			}
 		case schema.ChatEventError:
 			r.State.SetRequestInspectionOutcome(attemptID, session.InspectionOutcome{
 				Status: inspectionStatusFor(ctx, event.Err),
@@ -1177,7 +1223,7 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 			// SSE chunk aborts the stream (openai_compatible.go:338), and the
 			// deltas before it can amount to a complete, parseable action.
 			// Discarding them turns a recoverable hiccup into a failed turn.
-			return chatResult{Text: sb.String(), ToolCalls: toolCalls, FinishReason: finishReason}, r.classifyStreamError(ctx, model, event.Err)
+			return chatResult{Text: sb.String(), ToolCalls: toolCalls, FinishReason: finishReason, PartialTool: partial}, r.classifyStreamError(ctx, model, event.Err)
 
 		case schema.ChatEventInterrupted:
 			// The adapter saw its stream end before the provider's protocol
@@ -1234,7 +1280,7 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 	// user interruption is never relabelled.
 	if !steeringAbort && !errors.Is(session.CheckSteering(ctx), session.ErrSendNow) {
 		if cause := context.Cause(ctx); errors.Is(cause, errIdleTimeout) || errors.Is(cause, errRequestCeiling) {
-			return chatResult{Text: sb.String(), ToolCalls: toolCalls, FinishReason: finishReason}, r.classifyStreamError(ctx, model, cause)
+			return chatResult{Text: sb.String(), ToolCalls: toolCalls, FinishReason: finishReason, PartialTool: partial}, r.classifyStreamError(ctx, model, cause)
 		}
 	}
 	// A stream whose channel closed with no terminal event is not a
@@ -1316,6 +1362,32 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 		return chatResult{}, session.ErrSendNow
 	}
 	return chatResult{Text: sb.String(), ToolCalls: toolCalls, FinishReason: finishReason, Reasoning: newReasoning(thinkingBuf.String(), reasoningItems)}, nil
+}
+
+// cutOffWriteNote tells the model its previous response was cut off while
+// streaming a large tool call, so it continues the write in parts instead of
+// repeating the whole content in one call.
+func cutOffWriteNote(p partialToolCall) string {
+	return fmt.Sprintf(
+		"Your previous response was cut off while streaming the arguments of `%s` (%d KB). Do not repeat that call whole. Write the file in parts: `file.write` with the first part, then `file.edit` calls that each add one more part.",
+		p.Name, (p.Bytes+1023)/1024)
+}
+
+// recordBestResult keeps res as the best partial response when it carries more
+// text, and preserves the largest partial tool call seen across attempts, so a
+// reconnect after a cut-off write still knows what was in flight even when the
+// cut-off attempt produced no text at all.
+func recordBestResult(best *chatResult, res chatResult) {
+	stale := best.PartialTool
+	if len(res.Text) > len(best.Text) {
+		*best = res
+	}
+	if res.PartialTool != nil && (best.PartialTool == nil || res.PartialTool.Bytes > best.PartialTool.Bytes) {
+		best.PartialTool = res.PartialTool
+	}
+	if best.PartialTool == nil {
+		best.PartialTool = stale
+	}
 }
 
 func (r *Runner) buildToolDefinitions() []schema.ToolDefinition {

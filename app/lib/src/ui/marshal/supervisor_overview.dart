@@ -99,7 +99,6 @@ class _SupervisorCurrentTaskState extends State<SupervisorCurrentTask> {
       );
     }
 
-    final e = Ember.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

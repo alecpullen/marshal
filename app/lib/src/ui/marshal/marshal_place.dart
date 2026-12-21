@@ -14,8 +14,10 @@ import '../../model/marshal_supervisor.dart';
 import '../../model/marshal_work.dart' show MarshalWork, MarshalWorkItem;
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
+import '../../model/session_overview.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
+import '../thread/session_progress.dart';
 import 'marshal_entry.dart';
 import 'reference_picker.dart';
 import 'supervisor_overview.dart' show SupervisorStrip;
@@ -51,8 +53,14 @@ class MarshalPlace extends StatefulWidget {
     this.onStop,
     this.stopping = false,
     this.supervisor,
+    this.snapshot,
     this.inbox,
     this.current,
+    this.overview,
+    this.pending = 0,
+    this.connection,
+    this.waiting,
+    this.session,
     this.factory,
     this.pulls,
     this.audit = const [],
@@ -126,6 +134,11 @@ class MarshalPlace extends StatefulWidget {
   /// the model.
   final MarshalSupervisor? supervisor;
 
+  /// One already-derived snapshot for the compact attention and capacity
+  /// counts when no supervisor model is wired, such as a standalone screen or
+  /// a fixture. Null reads it from [supervisor] alone.
+  final SupervisorSnapshot? snapshot;
+
   /// The fleet's asks, which own an exact answer in the Overview.
   final InboxModel? inbox;
 
@@ -133,6 +146,25 @@ class MarshalPlace extends StatefulWidget {
   /// coordinator's own current plan and investigative agents only while
   /// active. Null draws nothing.
   final Widget? current;
+
+  /// The coordinator's own session projection for the compact progress area
+  /// above the composer while the panel is hidden (supervisor design D1). It
+  /// is the delivered [SessionProgress]'s own projection, never a second read.
+  final SessionOverview? overview;
+
+  /// How many requests wait on the person right now, for the compact area.
+  final int pending;
+
+  /// The words a connection that is not live reports, or null while the
+  /// session's transcript is live.
+  final String? connection;
+
+  /// The session's own reported wait, in words, or null when it reports none.
+  final String? waiting;
+
+  /// The session this compact progress belongs to: another one resets a
+  /// person's plan expansion.
+  final Object? session;
 
   /// The work items, for their priority and PR evidence in the Work view.
   final FactoryStore? factory;
@@ -413,6 +445,41 @@ class _MarshalPlaceState extends State<MarshalPlace> {
     final draft = model.draftId;
     final title =
         task?.name ?? (draft != null ? 'New conversation' : 'Marshal');
+    // An on-screen keyboard leaves a phone only the top of the window: the
+    // header compresses to its title and the panel toggle, so the field and
+    // the compact progress stay above the keyboard (design D1).
+    final tight =
+        MediaQuery.sizeOf(context).width < Layout.narrow &&
+        MediaQuery.viewInsetsOf(context).bottom > 0;
+    if (tight) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(
+          Layout.pageSide,
+          Space.s8,
+          Layout.pageSide,
+          Space.s4,
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.heading,
+              ),
+            ),
+            const SizedBox(width: Space.s8),
+            Tip(
+              message: panelVisible
+                  ? 'Hide the supervisor panel'
+                  : 'Show the supervisor panel',
+              child: Btn('Panel', selected: panelVisible, onTap: _togglePanel),
+            ),
+          ],
+        ),
+      );
+    }
     final chosen = model.chosenTargets;
     final scopeSummary = task != null
         ? (task.scope.isEmpty
@@ -581,17 +648,22 @@ class _MarshalPlaceState extends State<MarshalPlace> {
     );
   }
 
-  /// A compact attention and capacity strip above the composer while the
-  /// panel is hidden: on a phone, or after a wide window hid the panel.
+  /// One compact area above the composer while the panel is hidden: the
+  /// delivered progress strip (design.md D4) with the attention and capacity
+  /// counts (supervisor D1), on a phone or after a wide window hid the panel.
   ///
-  /// With a supervisor snapshot it counts the actionable attention (once per
-  /// distinct request) and the lanes occupied against known; without one it
-  /// reads only the model, as it did before the supervisor.
+  /// With a supervisor snapshot the attention is counted once per distinct
+  /// request and the lanes are the occupied against known; without one it
+  /// reads only the model, as it did before the supervisor. The progress
+  /// strip is the shared [SessionProgress], never a second projection, so it
+  /// never disagrees with the panel's plan. It sits above the composer and
+  /// leaves the transcript's own follow, density and find controls untouched.
   Widget _compactSlot(BuildContext context, {required bool panelVisible}) {
     if (panelVisible) return const SizedBox.shrink();
     final e = Ember.of(context);
-    final snapshot = widget.supervisor?.snapshot;
-    if (snapshot != null) {
+    final snapshot = widget.supervisor?.snapshot ?? widget.snapshot;
+    final overview = widget.overview;
+    if (snapshot != null || overview != null) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(
           Layout.pageSide,
@@ -599,7 +671,26 @@ class _MarshalPlaceState extends State<MarshalPlace> {
           Layout.pageSide,
           0,
         ),
-        child: SupervisorStrip(snapshot: snapshot),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (snapshot != null) SupervisorStrip(snapshot: snapshot),
+            if (snapshot != null && overview != null)
+              const SizedBox(height: Space.s6),
+            if (overview != null)
+              SessionProgress(
+                overview: overview,
+                pending: widget.pending,
+                connection: widget.connection,
+                waiting: widget.waiting,
+                // The compact area is the only surface while the panel is
+                // hidden, so it draws both the plan and the running count.
+                showPlan: true,
+                showCount: true,
+                session: widget.session,
+              ),
+          ],
+        ),
       );
     }
     final model = widget.model;
@@ -793,9 +884,10 @@ class _TaskActions extends StatelessWidget {
         Flexible(
           child: Tip(
             message:
-                'Stops this coordinated task: no further dispatch, its waiting '
-                'submissions withdrawn and the workers it started cancelled. A '
-                'linked thread keeps its own Stop.',
+                'Stops this coordinated task: no further dispatch, its owned '
+                'submissions withdrawn and the workers it started cancelled. '
+                'Linked conversations observed from here are unaffected and '
+                'keep their own Stop.',
             child: Btn(
               stopping ? 'Stopping…' : 'Stop task',
               onTap: stopping ? null : onStop,

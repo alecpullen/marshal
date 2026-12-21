@@ -6642,6 +6642,27 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     final store = _store;
     final view = _view;
     final composer = _composer;
+    final overview = store == null
+        ? null
+        : SessionOverview.fromStack(
+            store,
+            thread: _thread,
+            historical: _model.task?.state == MarshalTaskState.stopped,
+          );
+    final pending =
+        _model.read?.entries
+            .where((entry) => entry.kind == MarshalEntryKind.ask)
+            .length ??
+        0;
+    final connection = switch (store?.status) {
+      null => null,
+      StackStatus.ready => null,
+      StackStatus.loading => 'Connecting to the session…',
+      StackStatus.error =>
+        store?.failure ?? 'The connection to the session was lost.',
+      StackStatus.unsupported => null,
+      StackStatus.gone => null,
+    };
     return AnimatedBuilder(
       animation: _model,
       builder: (context, _) => MarshalPlace(
@@ -6651,6 +6672,10 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         now: widget.now,
         more: widget.more,
         preview: _proposalPreview(),
+        overview: overview,
+        pending: pending,
+        connection: connection,
+        session: store == null ? null : (store.sessionId, store.subagentId),
         // The thread's transcript, when the shell may build one; the screen
         // says which state it is in when it may not.
         transcript: store == null || view == null
@@ -6704,7 +6729,6 @@ class _MarshalRegionState extends State<_MarshalRegion> {
                 task: _model.task,
                 onOpenChild: widget.childThreadFor == null ? null : _openChild,
               ),
-        child: _childPanel(),
         factory: widget.factory,
         pulls: widget.pulls,
         audit: widget.audit,
@@ -6715,6 +6739,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         blockerDetail: _blockerDetail,
         workerDetail: _workerDetail,
         panelMemory: widget.panelMemory,
+        child: _childPanel(),
       ),
     );
   }

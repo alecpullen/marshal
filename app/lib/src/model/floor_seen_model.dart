@@ -295,7 +295,10 @@ class FloorSeenModel extends ChangeNotifier {
       final old = _stamps[key];
       if (old != null && old.snapshot != current) {
         final at = DateTime.tryParse(order.item.updatedAt) ?? _now();
-        final tooltip = describeMoved(old.snapshot, current).join('\n');
+        final words = describeMoved(old.snapshot, current);
+        final tooltip = words.isEmpty
+            ? (order.summaryLabel.isEmpty ? 'Updated' : order.summaryLabel)
+            : words.join('\n');
         final mark = MovedMark(label: _label(at), tooltip: tooltip);
         if (_marks[key]?.label != mark.label ||
             _marks[key]?.tooltip != mark.tooltip) {
@@ -314,17 +317,19 @@ class FloorSeenModel extends ChangeNotifier {
   /// clearing any mark whose item changed again on screen. Never latches.
   void witness(List<FloorOrderSummary> orders) {
     if (!_foreground) return;
+    var changed = false;
     for (final order in orders) {
       final key = _key(order.host, order.item.id);
       final current = snapshotOf(order);
       final old = _stamps[key];
       if (old != null && old.snapshot != current) {
-        _marks.remove(key);
+        if (_marks.remove(key) != null) changed = true;
       }
       _stamp(key, current, order.item.updatedAt);
       _latest[key] = order;
     }
     _flush();
+    if (changed) notifyListeners();
   }
 
   /// The look is over — the Floor left, or the window went behind. Marks

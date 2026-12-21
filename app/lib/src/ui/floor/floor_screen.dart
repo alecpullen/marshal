@@ -622,6 +622,7 @@ class _FloorScreenState extends State<FloorScreen> {
     // notice above the list says so (D10).
     final link = widget.linkedItem;
     if (link == null || widget.missingItem != null) return;
+    widget.seen?.markSeen(link.host, link.id);
     // The newest link wins: an address that names another item while the sheet
     // is open moves the sheet to it, rather than being dropped and then
     // rewritten away when the sheet closes.
@@ -1995,6 +1996,7 @@ class _FloorScreenState extends State<FloorScreen> {
   /// Opens another item in the same surface (D5's needs and needed by): the
   /// selection moves, and the panel or the sheet follows it.
   void _openItemFromItem(String host, String id) {
+    widget.seen?.markSeen(host, id);
     widget.onSelectOrder?.call(host, id);
     _sheetTarget = (host, id);
   }

@@ -26,6 +26,8 @@ class WebSeenWatch implements SeenWatch {
   VoidCallback? _storeChanged;
   VoidCallback? _foregroundChanged;
   bool _attached = false;
+  JSFunction? _onStorage;
+  JSFunction? _onVisibility;
 
   @override
   bool get foreground => web.document.visibilityState != 'hidden';
@@ -48,20 +50,18 @@ class WebSeenWatch implements SeenWatch {
     if (_storeChanged == null && _foregroundChanged == null) return;
     _attached = true;
     try {
-      web.window.addEventListener(
-        'storage',
-        ((web.Event event) {
-          final storage = event as web.StorageEvent;
-          if (storage.key != _storageKey) return;
-          _storeChanged?.call();
-        }).toJS,
-      );
-      web.document.addEventListener(
-        'visibilitychange',
-        ((web.Event event) {
-          _foregroundChanged?.call();
-        }).toJS,
-      );
+      final onStorage = ((web.Event event) {
+        final storage = event as web.StorageEvent;
+        if (storage.key != _storageKey) return;
+        _storeChanged?.call();
+      }).toJS;
+      _onStorage = onStorage;
+      web.window.addEventListener('storage', onStorage);
+      final onVisibility = ((web.Event event) {
+        _foregroundChanged?.call();
+      }).toJS;
+      _onVisibility = onVisibility;
+      web.document.addEventListener('visibilitychange', onVisibility);
     } catch (_) {
       // A browser that refuses the listener keeps a foreground watch with no
       // events: the store's own try/catch contract.
@@ -72,6 +72,22 @@ class WebSeenWatch implements SeenWatch {
   void dispose() {
     _storeChanged = null;
     _foregroundChanged = null;
+    if (!_attached) return;
+    _attached = false;
+    try {
+      final onStorage = _onStorage;
+      if (onStorage != null) {
+        web.window.removeEventListener('storage', onStorage);
+      }
+      final onVisibility = _onVisibility;
+      if (onVisibility != null) {
+        web.document.removeEventListener('visibilitychange', onVisibility);
+      }
+    } catch (_) {
+      // Nothing to remove when the browser refused the listener.
+    }
+    _onStorage = null;
+    _onVisibility = null;
   }
 }
 

@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
-import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
@@ -12,7 +11,6 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import '../../model/support.dart';
 import '../../support/floor_list.dart';
 import '../../support/kit.dart';
-import '../../support/seen.dart';
 
 /// The Floor's "Moved" indicator (spec B.2): a pill on a row whose item
 /// changed while the person was not looking, cleared when it is opened, and

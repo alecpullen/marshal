@@ -200,9 +200,9 @@ const factoryStallRetryLimit = 2
 // bridge either wrapped in a factory sentinel (a synthesis refusal) or raw, as
 // the agent's ACP session/prompt error ("turn failed: <err>") that wraps no
 // factory sentinel, so the agent's own stall wording is what classifies it:
-// silence past the idle bound, the reconnect budget, or failTurn's
-// interrupted response. Generic deadline text is not matched on its own, so an
-// unrelated timeout is not retried as a stall.
+// silence past the idle bound, the reconnect budget, the request ceiling, or
+// failTurn's interrupted response. Generic deadline text is not matched on its
+// own, so an unrelated timeout is not retried as a stall.
 func factoryStreamStalled(err error) (string, bool) {
 	if err == nil {
 		return "", false
@@ -211,6 +211,7 @@ func factoryStreamStalled(err error) (string, bool) {
 	for _, marker := range []string{
 		"no stream activity from",
 		"reconnect budget of",
+		"request ceiling exceeded",
 		"read stream: context deadline exceeded",
 		"the provider's response was interrupted before it finished",
 	} {

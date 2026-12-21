@@ -7650,6 +7650,15 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			}
 		}
 	}
+	if exited, ok := factoryWorkerExited(runErr); ok && exited.TurnID != "" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+		// The request that carried the prompt was lost because the worker's
+		// child process exited, and the restored session shows the turn that
+		// request started: it is collected the way a restarted daemon collects
+		// one, from the recovery pass that runs next. The step stays
+		// dispatched and no decision is raised (factory worker exit, R2).
+		c.Wake()
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closing {
@@ -7802,6 +7811,14 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 				}
 			}
 			runErr = fmt.Errorf("%w: %v", ErrFactoryRefused, runErr)
+		}
+		if exited, ok := factoryWorkerExited(runErr); ok && exited.TurnID == "" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+			// The request that carried the prompt failed because the worker's
+			// child process exited, and the restored session proved the prompt
+			// never ran: the same step is re-dispatched within the bounded
+			// stall budget, charging no repair round and raising no decision
+			// (factory worker exit, R2).
+			return c.settleStreamStalled(dispatched, e, factoryWorkerExitCause, checkpoint)
 		}
 		if stallCause != "" {
 			// The turn's model provider cut its stream off: the same step is

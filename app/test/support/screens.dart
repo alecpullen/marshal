@@ -90,6 +90,7 @@ import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/floor_timeline_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
@@ -9962,9 +9963,11 @@ Widget _floorWith(
   Map<String, bool>? foldOverrides,
   bool pinned = false,
   bool itemBuilder = false,
+  FloorSeenModel? seen,
 }) => FloorScreen(
   model: model,
   now: shellNow,
+  seen: seen,
   groups: floorGroupsOf(model, shellNow),
   foldOverrides: foldOverrides,
   state: state,

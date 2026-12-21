@@ -11541,15 +11541,36 @@ Widget _usageMenuScreen({StateKind? state}) {
   final menu = switch (state) {
     StateKind.loading => const UsageMenu(rows: [], loading: true),
     StateKind.empty => const UsageMenu(rows: []),
-    StateKind.stale => const UsageMenu(rows: rows, stale: true, staleAge: '12m'),
+    StateKind.stale => const UsageMenu(
+      rows: rows,
+      stale: true,
+      staleAge: '12m',
+    ),
     StateKind.error => UsageMenu(
       rows: const [],
       error: 'the host did not answer',
       onRetry: () {},
     ),
-    StateKind.unavailable => const UsageMenu(
-      rows: [],
-      error: 'plan usage is not available on this host',
+    // The two states the popover has no message of its own for: a host that
+    // does not answer or refuses the page takes the whole Floor with it, so
+    // the case draws the kit's message in the popover's frame.
+    StateKind.unavailable => const SizedBox(
+      width: Layout.sidebar,
+      child: Box(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [StateMessage.unavailable(host: 'local')],
+        ),
+      ),
+    ),
+    StateKind.unauthorized => const SizedBox(
+      width: Layout.sidebar,
+      child: Box(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [StateMessage.unauthorized(host: 'local')],
+        ),
+      ),
     ),
     _ => const UsageMenu(rows: rows),
   };

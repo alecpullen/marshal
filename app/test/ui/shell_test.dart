@@ -32,7 +32,7 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
-import 'package:marshal_app/src/model/plan_usage_model.dart';
+import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/route_translation.dart' show StartPlace;
 import 'package:marshal_app/src/model/overview_model.dart'
     show FleetAudit, FleetUsage, HostReading;
@@ -1396,7 +1396,7 @@ void main() {
     expect(right(plus('New')), right(plus('Add a project')));
   });
 
-  testWidgets('the Overview draws a plan warning when its reading arrives', (
+  testWidgets('the Floor shows plan usage and its popover when tapped', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1200, 900);
@@ -1420,8 +1420,9 @@ void main() {
     // The readings the fake bridge does not serve: one provider's week window,
     // inside the plan at first and at 94% after.
     final usage = _UsageTransport();
-    final plans = PlanUsageModel(
-      (_) => BridgeClient(usage),
+    final plans = ProviderUsageModel(
+      clientFor: (_) => BridgeClient(usage),
+      allHosts: () => const ['local'],
       now: () => DateTime.utc(2026, 12, 13, 8),
     );
     addTearDown(plans.dispose);
@@ -1433,33 +1434,27 @@ void main() {
           store: fixture.store,
           inbox: asks,
           plans: plans,
-          initialPlace: const Place.overview(),
+          initialPlace: const Place.floor(),
         ),
       ),
     );
     await settle(tester);
 
-    expect(
-      tester.widget<Overview>(find.byType(Overview)).planWarnings,
-      isEmpty,
-      reason: 'a window well inside the plan warns about nothing',
-    );
+    expect(find.text('⚡'), findsOneWidget);
+    expect(find.text('40%'), findsOneWidget);
 
-    // The reading the Overview warned about arrives after the place is drawn:
-    // no navigation and no other store's event may be needed to see it.
+    // The reading arrives after the place is drawn: no navigation and no other
+    // store's event is needed to see the indicator move.
     usage.hot = true;
-    await tester.runAsync(() => plans.refresh());
+    await tester.runAsync(() => plans.read());
     await tester.pump();
+    expect(find.text('94%'), findsOneWidget);
 
-    final warnings = tester
-        .widget<Overview>(find.byType(Overview))
-        .planWarnings;
-    expect(warnings, hasLength(1));
-    expect(warnings.single.window.label, 'week');
-    expect(
-      find.text('chatgpt is at 94% of its week window on local'),
-      findsOneWidget,
-    );
+    // Tapping the indicator opens the popover, listing the provider's window.
+    await tester.tap(find.text('⚡'));
+    await tester.pump();
+    expect(find.text('chatgpt'), findsOneWidget);
+    expect(find.text('week'), findsOneWidget);
   });
 
   testWidgets(

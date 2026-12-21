@@ -1,8 +1,9 @@
-import '../../model/plan_usage_model.dart';
+import 'dart:async';
+
+import '../../model/provider_usage_model.dart';
 import '../../model/usage_model.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
-import '../shared/plan_usage.dart';
 
 /// Settings' Usage and audit section (F7 decision 7): cost and tokens by
 /// project, role or model over a window, the audit log, and the disk with the
@@ -25,10 +26,10 @@ class UsageSection extends StatelessWidget {
   /// The state the shell knows, when it knows more than the model does.
   final StateKind? state;
 
-  /// The subscription-plan readings (subscription usage design decision 3):
-  /// the *Plans* group above the spend chart. Null draws no group at all,
-  /// which is also what a build with no plan reader shows.
-  final PlanUsageModel? plans;
+  /// The plan-usage readings (usage UI design §2.6): the *Plans* group above
+  /// the spend chart. Null draws no group at all, which is also what a build
+  /// with no plan reader shows.
+  final ProviderUsageModel? plans;
 
   /// The host whose readings the group draws.
   final String? host;
@@ -45,7 +46,8 @@ class UsageSection extends StatelessWidget {
       readOnly: true,
       emptyMessage: 'No spend has been recorded yet.',
       header: [
-        if (plans != null && host != null) _Plans(plans: plans, host: host),
+        if (plans != null && host != null)
+          _Plans(plans: plans, host: host, model: model),
         _SeriesChart(model: model),
       ],
       row: (row, onTap) => RowItem(
@@ -59,38 +61,78 @@ class UsageSection extends StatelessWidget {
   }
 }
 
-/// The *Plans* group above the spend chart (subscription usage design decision
-/// 3): one card per provider that reports usage, with the same meters and lines
-/// Connections draws.
+/// The *Plans* group above the spend chart (usage UI design §2.6): one row per
+/// provider and host, the fullest window in the value column, and the window's
+/// reset, the reading's age and the provider's error in the detail.
 ///
-/// It is absent when no provider reports: a group with nothing in it would be
-/// the empty meter the design forbids.
+/// Loading, empty and error are `StateMessage`s in place of the rows. A group
+/// with nothing to report draws no row, never an empty meter.
 class _Plans extends StatelessWidget {
-  const _Plans({required this.plans, required this.host});
+  const _Plans({required this.plans, required this.host, required this.model});
 
-  final PlanUsageModel plans;
+  final ProviderUsageModel plans;
   final String host;
+  final UsageModel model;
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: plans,
       builder: (context, _) {
-        final readings = plans.on(host);
-        if (readings.every((reading) => !reading.reports)) {
-          return const SizedBox.shrink();
+        final rows = planUsageRows([?plans.usageFor(host)], plans.now);
+        final List<Widget> body;
+        if (rows.isNotEmpty) {
+          body = [
+            Rows([
+              for (final row in rows)
+                RowItem(
+                  name: row.name,
+                  description: row.description,
+                  value: row.value,
+                  onTap: () => _open(context, row),
+                ),
+            ]),
+          ];
+        } else if (plans.error case final error? when error.isNotEmpty) {
+          body = [
+            StateMessage.error(
+              message: error,
+              retry: StateAction(
+                'Try again',
+                onTap: () => unawaited(plans.read()),
+              ),
+            ),
+          ];
+        } else if (!plans.loaded) {
+          body = const [StateMessage.loading(lines: 3)];
+        } else {
+          body = const [
+            StateMessage.empty(message: 'No provider reports plan usage.'),
+          ];
         }
         return Padding(
           padding: const EdgeInsets.only(bottom: Space.s20),
-          child: PlanUsagePlans(
-            readings: readings,
-            now: plans.now,
-            title: 'Plans',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Label('Plans'),
+              const SizedBox(height: Space.s8),
+              ...body,
+            ],
           ),
         );
       },
     );
   }
+
+  void _open(BuildContext context, UsageRow row) => openSectionDetail<UsageRow>(
+    context,
+    model: model,
+    detail: (context, row) => _UsageDetail(model: model, row: row),
+    item: row,
+    title: row.name,
+    readOnly: true,
+  );
 }
 
 /// The window's series as one chart: cost per key, in `fg`, each bar labelled
@@ -199,6 +241,7 @@ class _UsageDetail extends StatelessWidget {
             ]),
           ],
         );
+      case UsageRowKind.plan:
       case UsageRowKind.disk:
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -609,7 +609,7 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// (factory_provider_usage.go, subscription usage plan 4).
 	c.SetPlanUsage(factoryPlanUsage{
 		reading: f.PlanUsageReading,
-		list: func() contract.ProviderUsageList {
+		list: func() contract.ProviderUsageAnswer {
 			return f.planUsage.list(f.now())
 		},
 		refresh: f.RefreshPlanUsage,
@@ -756,7 +756,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		// runs in a container and is wired to egress. Every other agent is
 		// a host process.
 		if a.Workspace == nil {
-			child := &Child{MarshalBin: marshalBin}
+			child := &Child{MarshalBin: marshalBin, Owner: "agent " + a.ID}
 			// A host agent is socket-served unless the fleet is set to pipes
 			// (fast restart, R1): its control channel is a socket of its own
 			// under the state directory, so a re-executed daemon reattaches to
@@ -796,7 +796,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		// environment (buildRunArgs, decision 3), and the host side of that
 		// socket sits beside the control socket's (decision 6).
 		tr := newContainerTransport(cfg)
-		return &Child{Transport: tr, Containerized: true, ViewerSocket: tr.viewerSocketPath()}, nil
+		return &Child{Transport: tr, Containerized: true, ViewerSocket: tr.viewerSocketPath(), Owner: "agent " + a.ID}, nil
 	}
 	return f
 }

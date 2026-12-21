@@ -80,8 +80,8 @@ type Agent struct {
 	// resumed or freshly recovered reviewer re-establishes the same binding
 	// on its agent host. Empty for every other agent.
 	OCRWorker *factoryOCRWorkerBinding `json:"ocrWorker,omitempty"`
-	Project       string `json:"project"`
-	Name          string `json:"name,omitempty"`
+	Project   string                   `json:"project"`
+	Name      string                   `json:"name,omitempty"`
 	// Mode and Auto are the starting interaction defaults this agent was
 	// spawned with, never its current grants. Auto is optional: nil means the
 	// spawn named no Auto, which is not the same as an explicit false.

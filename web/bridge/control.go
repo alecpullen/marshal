@@ -50,7 +50,7 @@ func (f *Fleet) buildControlChild() (*Child, error) {
 	if f.newControl != nil {
 		return f.newControl()
 	}
-	return &Child{MarshalBin: f.marshalBin}, nil
+	return &Child{MarshalBin: f.marshalBin, Owner: "control agent"}, nil
 }
 
 // control returns the control runtime, starting it on first use and

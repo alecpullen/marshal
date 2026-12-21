@@ -88,6 +88,7 @@ export 'tool_row.dart';
 export 'triage_deck.dart';
 export 'tui_attach_btn.dart';
 export 'turn_prompt.dart';
+export 'usage_menu.dart';
 export 'vocabulary.dart';
 export 'why_block.dart';
 export 'worker_rack.dart';

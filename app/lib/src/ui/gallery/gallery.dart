@@ -129,6 +129,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('StateMessage', _states()),
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
+        ..._section('UsageMenu', _usageMenus()),
         ..._section('SuggestionMenu', _suggestions()),
         ..._section('Sheet', [
           Box(child: _sheet(context)),
@@ -1756,6 +1757,39 @@ class _GalleryState extends State<Gallery> {
         anchor: (context, toggle) =>
             Btn('All hosts', icon: Glyphs.chevron_down, onTap: toggle),
       ),
+    ]),
+  ];
+
+  /// The plan-usage popover the floor's usage indicator opens (usage UI
+  /// design §2.6): two providers' windows with one limited, and the loading
+  /// state.
+  List<Widget> _usageMenus() => [
+    _row([
+      UsageMenu(
+        rows: [
+          UsageMenuRow(
+            provider: 'opencode-go',
+            plan: 'Plus',
+            age: '4m',
+            windows: [
+              UsageMenuWindow(
+                label: '5 hours',
+                fraction: 0.61,
+                resetAt: '14:00',
+              ),
+              UsageMenuWindow(label: 'week', fraction: 0.94, limited: true),
+            ],
+          ),
+          UsageMenuRow(
+            provider: 'ollama-cloud',
+            age: '12m',
+            windows: [UsageMenuWindow(label: 'month', fraction: 0.28)],
+            balances: [UsageMenuBalance(label: 'included', remaining: 72.5)],
+            error: 'the balance endpoint answered 429',
+          ),
+        ],
+      ),
+      const UsageMenu(rows: [], loading: true),
     ]),
   ];
 

@@ -72,10 +72,11 @@ var factoryProviderTurnSteps = map[string]bool{
 type factoryPlanUsage struct {
 	// reading answers one provider's newest reading and whether it is fresh.
 	reading func(provider string) (contract.ProviderUsage, bool)
-	// list answers every reading this host holds, with each one's age. It never
-	// asks the agents for a new one: a health read is not a reason to spend a
+	// list answers every reading this host holds. Each reading carries the time
+	// it was observed, and an old one is not acted on. It never asks the
+	// agents for a new one: a health read is not a reason to spend a
 	// provider's quota.
-	list func() contract.ProviderUsageList
+	list func() contract.ProviderUsageAnswer
 	// refresh asks the host's agents for new readings. The holder rations the
 	// ask to one a minute per host (planusage.go, plan 2 decision 3), so a
 	// caller needs no memory of its own.
@@ -310,10 +311,13 @@ func (c *FactoryController) providerHolds() []FactoryProviderHold {
 	now := c.now()
 	// A reading older than the holder's freshness window is not acted on
 	// (decision 5), so it is not reported as a hold either.
-	fresh := int64(planUsageFresh / time.Second)
 	var out []FactoryProviderHold
 	for _, usage := range seam.list().Providers {
-		if usage.Provider == "" || usage.AgeSeconds >= fresh {
+		if usage.Provider == "" {
+			continue
+		}
+		observed, err := time.Parse(time.RFC3339, usage.ObservedAt)
+		if err != nil || now.Sub(observed) >= planUsageFresh {
 			continue
 		}
 		hold, ok := factoryProviderWindow(usage, usage.Provider, threshold, now)

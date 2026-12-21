@@ -10466,6 +10466,7 @@ class FactoryConfig {
     this.ocr,
     this.implementerPool,
     this.earlyStart,
+    this.touches,
   });
 
   final String repoID;
@@ -10530,6 +10531,13 @@ class FactoryConfig {
   /// the item out. It is omitted when nil, so a configuration written
   /// before early start existed keeps its bytes.
   final bool? earlyStart;
+  /// Touches are the repository-relative paths and globs the item declares it
+  /// edits: exact paths, a directory prefix ("dir/**"), and path.Match
+  /// segments. Two not-alongside items with non-empty path sets run
+  /// concurrently unless their sets overlap (path-scoped conflict leases D1).
+  /// It is normalized where a draft is made and omitted when empty, so a
+  /// configuration written before touches existed keeps its bytes.
+  final List<String>? touches;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -10572,6 +10580,10 @@ class FactoryConfig {
       ),
       implementerPool: json['implementerPool'] as String?,
       earlyStart: json['earlyStart'] as bool?,
+      touches: _listOrNull(
+        json['touches'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -10620,6 +10632,9 @@ class FactoryConfig {
     }
     if (earlyStart != null) {
       json['earlyStart'] = earlyStart;
+    }
+    if (touches != null) {
+      json['touches'] = touches!;
     }
     return json;
   }
@@ -16507,6 +16522,7 @@ class FactoryQueueEntry {
     required this.lane,
     this.waiting,
     this.on,
+    this.onPaths,
     this.lacks,
     this.provider,
     this.until,
@@ -16524,6 +16540,12 @@ class FactoryQueueEntry {
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
+  /// OnPaths are the path patterns a not_alongside wait's leases conflict
+  /// on (path-scoped conflict leases D1): the patterns from either item
+  /// that overlap, sorted. It is omitted for every other wait, for a
+  /// not-alongside wait that falls back to item-level serialization, and
+  /// when the pair shares no path pattern.
+  final List<String>? onPaths;
   /// Lacks names what each host lacks when the item is placed on no host: a
   /// host wait names every eligible candidate host and what it lacks
   /// (multi-host factory design H5, decision 3). It is omitted for every
@@ -16559,6 +16581,10 @@ class FactoryQueueEntry {
         json['on'],
         (value) => value as String,
       ),
+      onPaths: _listOrNull(
+        json['onPaths'],
+        (value) => value as String,
+      ),
       lacks: _mapOrNull(
         json['lacks'],
         (value) => _list(value, (value) => value as String),
@@ -16591,6 +16617,9 @@ class FactoryQueueEntry {
     }
     if (on != null) {
       json['on'] = on!;
+    }
+    if (onPaths != null) {
+      json['onPaths'] = onPaths!;
     }
     if (lacks != null) {
       json['lacks'] = lacks!;
@@ -26585,18 +26614,17 @@ class DiscoveryReport {
   }
 }
 
-/// ProviderUsageList is GET /api/models/usage's answer: one entry per provider
-/// that reported a reading on this host, in provider-name order. A provider with
-/// no reading is absent rather than present with an empty meter.
-class ProviderUsageList {
-  const ProviderUsageList({
+/// ProviderUsageAnswer is GET /api/models/usage's answer: one entry per
+/// configured provider that reports plan usage.
+class ProviderUsageAnswer {
+  const ProviderUsageAnswer({
     required this.providers,
   });
 
   final List<ProviderUsage> providers;
 
-  factory ProviderUsageList.fromJson(Map<String, dynamic> json) {
-    return ProviderUsageList(
+  factory ProviderUsageAnswer.fromJson(Map<String, dynamic> json) {
+    return ProviderUsageAnswer(
       providers: _list(
         json['providers'],
         (value) => _object(value, ProviderUsage.fromJson),
@@ -26613,8 +26641,9 @@ class ProviderUsageList {
   }
 }
 
-/// ProviderUsage is one provider's newest reading on this host, how old it is,
-/// and the sentence of the attempt that failed beside the last good reading.
+/// ProviderUsage is one provider's plan usage: its plan, the windows it
+/// reported, its balances, the age and source of the reading, and the sentence
+/// its last poll failed with.
 class ProviderUsage {
   const ProviderUsage({
     required this.provider,
@@ -26623,30 +26652,15 @@ class ProviderUsage {
     this.balances,
     this.observedAt,
     this.source,
-    required this.ageSeconds,
     this.error,
   });
 
   final String provider;
-  /// Plan names the subscription, when the provider names one.
   final String? plan;
-  /// Windows are the limits the plan counts against, each used as a fraction
-  /// from 0 (nothing spent) to 1 (full).
   final List<UsageWindow>? windows;
-  /// Balances are the credit the plan holds, each in its own currency.
   final List<UsageBalance>? balances;
-  /// ObservedAt is when the reading was made, RFC 3339.
   final String? observedAt;
-  /// Source is where the reading came from: "response" for one a provider's
-  /// own answer carried, "poll" for one its endpoint was asked for.
   final String? source;
-  /// AgeSeconds is how old the reading was when this answer was built, so a
-  /// client shows a stale reading as stale instead of as current. It is
-  /// measured here rather than sent by the agent: the bridge is the party
-  /// that knows when its own holdings were last refilled.
-  final int ageSeconds;
-  /// Error is the sentence of the newest attempt that failed, if it did. The
-  /// reading beside it is still the last one that succeeded.
   final String? error;
 
   factory ProviderUsage.fromJson(Map<String, dynamic> json) {
@@ -26663,7 +26677,6 @@ class ProviderUsage {
       ),
       observedAt: json['observedAt'] as String?,
       source: json['source'] as String?,
-      ageSeconds: (json['ageSeconds'] as num).toInt(),
       error: json['error'] as String?,
     );
   }
@@ -26690,7 +26703,6 @@ class ProviderUsage {
     if (source != null) {
       json['source'] = source;
     }
-    json['ageSeconds'] = ageSeconds;
     if (error != null) {
       json['error'] = error;
     }
@@ -26698,27 +26710,27 @@ class ProviderUsage {
   }
 }
 
-/// UsageWindow is one limit's consumption. Used is stored as used rather than
-/// remaining because Codex reports used and Ollama Cloud reports remaining, and
-/// one direction keeps every comparison simple.
+/// UsageWindow is one limit's consumption in a plan usage reading. Limited is
+/// present only when the provider reported a status: true is its rate-limited.
 class UsageWindow {
   const UsageWindow({
     required this.label,
     required this.used,
     this.resetAt,
+    this.limited,
   });
 
   final String label;
-  /// Used runs from 0 (nothing spent) to 1 (the window is full).
   final double used;
-  /// ResetAt is when the window resets, RFC 3339, when the provider says.
   final String? resetAt;
+  final bool? limited;
 
   factory UsageWindow.fromJson(Map<String, dynamic> json) {
     return UsageWindow(
       label: json['label'] as String,
       used: (json['used'] as num).toDouble(),
       resetAt: json['resetsAt'] as String?,
+      limited: json['limited'] as bool?,
     );
   }
 
@@ -26729,13 +26741,15 @@ class UsageWindow {
     if (resetAt != null) {
       json['resetsAt'] = resetAt;
     }
+    if (limited != null) {
+      json['limited'] = limited;
+    }
     return json;
   }
 }
 
-/// UsageBalance is one balance a reading reports. Allowance is a pointer because
-/// "nothing left" and "out of an amount the provider did not report" are
-/// different answers.
+/// UsageBalance is one balance in a plan usage reading. Allowance is a pointer
+/// because "out of nothing" and "out of an amount we do not know" differ.
 class UsageBalance {
   const UsageBalance({
     required this.label,

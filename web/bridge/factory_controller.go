@@ -5435,6 +5435,9 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			status.Held++
 		}
 		entry.Waiting, entry.On = queue.waiting(i)
+		if entry.Waiting == "not_alongside" {
+			entry.OnPaths = queue.notAlongsidePaths(i)
+		}
 		if entry.Waiting == factoryWaitHost {
 			entry.Lacks = queue.hostLacks(i)
 		}
@@ -5585,7 +5588,10 @@ func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 		if other.ID == itemID || !factoryNotAlongsidePartner(self, other) {
 			continue
 		}
-		if factoryHoldsNotAlongsideLane(other) {
+		if !factoryHoldsNotAlongsideLane(other) {
+			continue
+		}
+		if factoryPathLeasesConflict(self, other) {
 			return other.ID
 		}
 	}
@@ -5593,8 +5599,8 @@ func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 }
 
 // factoryNotAlongsideLaneHolders is every item joined to itemID by a
-// not-alongside edge that holds its not-alongside lane now, in the journal's
-// order, or nil when none does.
+// not-alongside edge that holds its not-alongside lane now and whose path
+// leases overlap this item's, in the journal's order, or nil when none does.
 func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []string {
 	if c == nil || c.store == nil {
 		return nil
@@ -5605,7 +5611,7 @@ func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []stri
 	}
 	var held []string
 	for _, other := range c.store.List() {
-		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) {
+		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) && factoryPathLeasesConflict(self, other) {
 			held = append(held, other.ID)
 		}
 	}
@@ -7650,6 +7656,15 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			}
 		}
 	}
+	if exited, ok := factoryWorkerExited(runErr); ok && exited.TurnID != "" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+		// The request that carried the prompt was lost because the worker's
+		// child process exited, and the restored session shows the turn that
+		// request started: it is collected the way a restarted daemon collects
+		// one, from the recovery pass that runs next. The step stays
+		// dispatched and no decision is raised (factory worker exit, R2).
+		c.Wake()
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closing {
@@ -7802,6 +7817,14 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 				}
 			}
 			runErr = fmt.Errorf("%w: %v", ErrFactoryRefused, runErr)
+		}
+		if exited, ok := factoryWorkerExited(runErr); ok && exited.TurnID == "" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+			// The request that carried the prompt failed because the worker's
+			// child process exited, and the restored session proved the prompt
+			// never ran: the same step is re-dispatched within the bounded
+			// stall budget, charging no repair round and raising no decision
+			// (factory worker exit, R2).
+			return c.settleStreamStalled(dispatched, e, factoryWorkerExitCause, checkpoint)
 		}
 		if stallCause != "" {
 			// The turn's model provider cut its stream off: the same step is

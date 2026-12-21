@@ -1003,6 +1003,13 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			item = latest
 		}
 	}
+	// A stored check holds only the last 4 KB of its log and the ref naming
+	// the blob with the whole log; the prompt's round-causes section hydrates
+	// the newest round's checks from that blob so the worker sees the full log
+	// (design D3).
+	if w.fleet.factory != nil && w.fleet.factory.store != nil {
+		item = w.fleet.factory.store.HydrateCheckLogs(item)
+	}
 	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff)
 	if err != nil {
 		return result, err

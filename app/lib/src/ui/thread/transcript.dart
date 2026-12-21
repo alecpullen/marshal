@@ -398,6 +398,12 @@ class Transcript extends StatefulWidget {
   /// as it was: no accessory, no extra row and no folded content changed.
   final Widget? Function(String nodeId)? accessory;
 
+  /// The node id an accessory is asked for at the handoff boundary: the
+  /// boundary above the conversation, where evidence that belongs to no single
+  /// message — the current handoff, a typed reference attached to the
+  /// destination — is drawn once (plan 08-conversation-cards task 1 step 10).
+  static const String handoffBoundaryNodeId = 'handoff-boundary';
+
   @override
   State<Transcript> createState() => _TranscriptState();
 }
@@ -976,8 +982,10 @@ class _TranscriptState extends State<Transcript> {
     // A person who is not at the live end keeps the row they are reading
     // whatever the layout does to the rows above it (design.md D4).
     if (!following && _rows.isNotEmpty) _keepAnchorSoon();
+    final boundary = widget.accessory?.call(Transcript.handoffBoundaryNodeId);
     return Column(
       children: [
+        ?boundary,
         if (handoff != null)
           _HandoffHeader(
             handoff: handoff,

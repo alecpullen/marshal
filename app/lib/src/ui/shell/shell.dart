@@ -26,7 +26,13 @@ import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/marshal_supervisor.dart';
 import '../../model/marshal_blocker.dart' show buildMarshalBlocker;
-import '../../model/marshal_work.dart' show MarshalWork, MarshalWorkItem;
+import '../../model/marshal_work.dart'
+    show
+        MarshalReadiness,
+        MarshalSubmissionLink,
+        MarshalWork,
+        MarshalWorkItem,
+        MarshalWorkWorker;
 import '../../model/model_choices.dart';
 import '../../model/new_project_model.dart';
 import '../../model/new_work_model.dart';
@@ -6055,6 +6061,11 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   MarshalCards _cards = MarshalCards.empty;
   int _cardsSeq = 0;
 
+  /// The transcript node each attached reference was shown beside: the node a
+  /// card's *Discuss* attached it at. A reference attached with no message
+  /// (Ask Marshal, the picker) is shown once at the handoff boundary.
+  final _referenceNodes = <String, String>{};
+
   /// Resolves the conversation cards from what the app already holds: the
   /// completed `factory_submit_plans` calls the transcript carries, as
   /// lookup hints validated against the fresh authorized factory read on its
@@ -6080,10 +6091,41 @@ class _MarshalRegionState extends State<_MarshalRegion> {
           toolName: tool.name,
           output: call.output,
           failed: call.failed ?? false,
+          // The call's own answer time, not the item's last change: a receipt
+          // is dated when the call answered.
+          at: call.at == null
+              ? null
+              : DateTime.fromMillisecondsSinceEpoch(call.at!, isUtc: true),
         );
         if (submit != null) submits.add(submit);
       }
     }
+    // Explicit typed references attached to this conversation, shown once at
+    // the message they were attached at — or at the handoff boundary when
+    // they were attached with no message.
+    final references = <MarshalCardReference>[];
+    for (final reference in _model.references) {
+      references.add(
+        MarshalCardReference(
+          nodeId:
+              _referenceNodes[reference.key] ??
+              Transcript.handoffBoundaryNodeId,
+          reference: reference,
+        ),
+      );
+    }
+    // The current handoff, shown once at the handoff boundary.
+    final handoff = _model.handoff;
+    final handoffs = <MarshalCardHandoff>[
+      if (handoff != null)
+        MarshalCardHandoff(
+          nodeId: Transcript.handoffBoundaryNodeId,
+          handoff: handoff,
+        ),
+    ];
+    // Verified submission links: a typed submission reference resolved to the
+    // proven daemon from the snapshot's own scope entries.
+    final links = _linkedSubmissions(snapshot.scope);
     final factory = widget.factory;
     final fresh = factory?.items() ?? const [];
     unawaited(
@@ -6092,7 +6134,10 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         scope: snapshot.scope,
         fresh: fresh,
         identityOf: widget.identityOf,
+        references: references,
+        handoffs: handoffs,
         submits: submits,
+        links: links,
         observedAt: widget.now,
       ).then(
         (cards) {
@@ -6120,12 +6165,42 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     );
   }
 
+  /// The submissions this conversation attached explicitly: a typed identity
+  /// resolved to the proven daemon from the snapshot's scope entries.
+  Iterable<MarshalSubmissionLink> _linkedSubmissions(MarshalScope scope) sync* {
+    for (final reference in _model.references) {
+      if (reference.kind != MarshalReferenceKind.submission) continue;
+      final projectId = reference.projectId.trim();
+      final id = reference.resourceId.trim();
+      if (projectId.isEmpty || id.isEmpty) continue;
+      final host = reference.host.trim();
+      for (final entry in scope.entries) {
+        if (entry.projectId != projectId) continue;
+        if (host.isNotEmpty && entry.host != host) continue;
+        yield MarshalSubmissionLink(
+          instance: entry.instance,
+          projectId: projectId,
+          id: id,
+        );
+        break;
+      }
+    }
+  }
+
   /// Adds one card as a removable reference to the coordinator's draft, and
   /// sends nothing: the same route the panel's *Discuss with Marshal* uses.
   void _discussCard(MarshalCard card) {
     final reference = _referenceOfCard(card);
     if (reference == null || !reference.isValid) return;
-    if (_model.attachReference(reference)) setState(() {});
+    if (_model.attachReference(reference)) {
+      if (card.key.nodeId.isNotEmpty) {
+        _referenceNodes[reference.key] = card.key.nodeId;
+      }
+      setState(() {});
+      // The reference is shown once at the message it was attached at: the
+      // mesh is resolved again from the evidence now attached.
+      _resolveCards();
+    }
   }
 
   /// The typed reference one card names, built from the identities the card
@@ -6594,9 +6669,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         itemId: item.id,
         itemTitle: item.title,
         projectRoot: item.projectRoot,
-        availability: worker.parked
-            ? MarshalWorkerAvailability.parked
-            : MarshalWorkerAvailability.live,
+        availability: _workerAvailability(item, worker),
         stale: worker.stale,
       ),
       factory: widget.factory,
@@ -6608,6 +6681,28 @@ class _MarshalRegionState extends State<_MarshalRegion> {
           ? null
           : (worker) => widget.onDiscuss!(item),
     );
+  }
+
+  /// Where a worker's transcript can be read now, from the item's own
+  /// evidence rather than treating "not parked" as running: durable completion
+  /// says it finished, a failed stop state says it failed, and a parked or
+  /// stale worker is never live.
+  MarshalWorkerAvailability _workerAvailability(
+    MarshalWorkItem item,
+    MarshalWorkWorker worker,
+  ) {
+    final stop = (item.completion?.stopState ?? '').trim().toLowerCase();
+    if (stop == 'failed') return MarshalWorkerAvailability.failed;
+    if (item.completed ||
+        item.readiness == MarshalReadiness.completed ||
+        item.state == 'closed') {
+      return MarshalWorkerAvailability.finished;
+    }
+    if (worker.parked) return MarshalWorkerAvailability.parked;
+    if (!worker.stale && item.readiness == MarshalReadiness.workerStarted) {
+      return MarshalWorkerAvailability.live;
+    }
+    return MarshalWorkerAvailability.unknown;
   }
 }
 

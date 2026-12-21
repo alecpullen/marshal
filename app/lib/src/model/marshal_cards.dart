@@ -1157,15 +1157,20 @@ List<_Record>? _resolveSubmission(
     final members = store.members(instance, projectId, id);
     return _completeSubmission(members) ? members : null;
   }
-  final found = <_Record>[];
+  // No project named: the membership is resolved only when exactly one
+  // scope project on that daemon holds it. Two projects that both hold the
+  // id are ambiguous and never merged into one submission.
+  final found = <String, List<_Record>>{};
   for (final entry in owners.scope.entries) {
     if (entry.instance != instance) continue;
-    final members = store.members(instance, entry.projectId, id);
+    final key = entry.projectId;
+    if (found.containsKey(key)) continue;
+    final members = store.members(instance, key, id);
     if (members.isEmpty) continue;
     if (!_completeSubmission(members)) return null;
-    found.addAll(members);
+    found[key] = members;
   }
-  return found.isEmpty ? null : found;
+  return found.length == 1 ? found.values.single : null;
 }
 
 /// Whether a submission's membership covers positions 1..size with no
@@ -1173,14 +1178,20 @@ List<_Record>? _resolveSubmission(
 bool _completeSubmission(List<_Record> members) {
   if (members.isEmpty) return false;
   final positions = <int>{};
+  int? size;
   for (final member in members) {
     final ref = member.item.submission;
     if (ref == null) return false;
-    if (ref.position < 1) return false;
+    if (ref.size < 1) return false;
+    if (size != null && ref.size != size) return false;
+    size = ref.size;
+    if (ref.position < 1 || ref.position > ref.size) return false;
     if (!positions.add(ref.position)) return false;
   }
-  final size = members.first.item.submission?.size ?? 0;
-  if (size > 0 && positions.length != size) return false;
+  if (size == null || positions.length != size) return false;
+  for (var i = 1; i <= size; i++) {
+    if (!positions.contains(i)) return false;
+  }
   return true;
 }
 

@@ -708,6 +708,106 @@ void main() {
     },
   );
 
+  test('a membership with a gap or out-of-range position is refused', () async {
+    // Positions {1, 3} with size 2: unique and two-long, yet a gap.
+    final gapOne = itemOf(
+      id: 'wo-1',
+      version: 1,
+      submission: submissionOf('sub-1', position: 1, size: 2),
+    );
+    final gapThree = itemOf(
+      id: 'wo-3',
+      version: 1,
+      submission: submissionOf('sub-1', position: 3, size: 2),
+    );
+    final gapped = await buildMarshalCards(
+      taskId: 't-1',
+      scope: scopeOf(),
+      fresh: [gapOne, gapThree],
+      links: const [
+        MarshalSubmissionLink(instance: 'd-a', projectId: 'p-a', id: 'sub-1'),
+      ],
+      observedAt: now,
+    );
+    expect(gapped.cards, isEmpty);
+
+    // A position beyond the declared size is refused as well.
+    final beyond = itemOf(
+      id: 'wo-2',
+      version: 1,
+      submission: submissionOf('sub-1', position: 2, size: 1),
+    );
+    final outOfRange = await buildMarshalCards(
+      taskId: 't-1',
+      scope: scopeOf(),
+      fresh: [beyond],
+      links: const [
+        MarshalSubmissionLink(instance: 'd-a', projectId: 'p-a', id: 'sub-1'),
+      ],
+      observedAt: now,
+    );
+    expect(outOfRange.cards, isEmpty);
+
+    // A declared size of zero is not a complete membership either.
+    final zero = itemOf(
+      id: 'wo-1',
+      version: 1,
+      submission: submissionOf('sub-1', position: 1, size: 0),
+    );
+    final noSize = await buildMarshalCards(
+      taskId: 't-1',
+      scope: scopeOf(),
+      fresh: [zero],
+      links: const [
+        MarshalSubmissionLink(instance: 'd-a', projectId: 'p-a', id: 'sub-1'),
+      ],
+      observedAt: now,
+    );
+    expect(noSize.cards, isEmpty);
+  });
+
+  test(
+    'one submission id on two scope projects is ambiguous and refused',
+    () async {
+      final onA = itemOf(
+        id: 'wo-1',
+        project: '/home/u/alpha',
+        version: 1,
+        submission: submissionOf('sub-1', position: 1, size: 1),
+      );
+      final onB = itemOf(
+        id: 'wo-1',
+        project: '/home/u/beta',
+        version: 1,
+        submission: submissionOf('sub-1', position: 1, size: 1),
+      );
+      final cards = await buildMarshalCards(
+        taskId: 't-1',
+        scope: scopeOf(
+          entries: [
+            entryOf(),
+            entryOf(projectId: 'p-b', projectRoot: '/home/u/beta'),
+          ],
+        ),
+        fresh: [onA, onB],
+        // No project named: two projects hold the id, so it is never merged
+        // into one card.
+        references: const [
+          MarshalCardReference(
+            nodeId: 'n-1',
+            reference: MarshalReference(
+              kind: MarshalReferenceKind.submission,
+              host: 'alpha',
+              resourceId: 'sub-1',
+            ),
+          ),
+        ],
+        observedAt: now,
+      );
+      expect(cards.cards, isEmpty);
+    },
+  );
+
   test('a historical receipt and current state stay separate cards', () async {
     final item = itemOf(
       id: 'wo-1',

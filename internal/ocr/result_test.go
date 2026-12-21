@@ -79,6 +79,38 @@ func TestDecodeRange(t *testing.T) {
 		}
 	})
 
+	t.Run("engine version and provider share the bridge bounds", func(t *testing.T) {
+		version := strings.Repeat("v", maxEngineVersionBytes+16)
+		provider := strings.Repeat("p", maxProviderBytes+16)
+		raw := strings.ReplaceAll(
+			string(loadFixture(t, "complete_zero.json")),
+			`"provider": "local"`,
+			fmt.Sprintf(`"provider": %q`, provider),
+		)
+		raw = strings.Replace(raw,
+			`"ocr_version": "1.0.0"`,
+			fmt.Sprintf(`"ocr_version": %q`, version),
+			1,
+		)
+		req := testRequest()
+		req.Profile.Version = version
+		req.Profile.Provider = provider
+		res, err := DecodeRange([]byte(raw), req, 0)
+		if err != nil {
+			t.Fatalf("DecodeRange: %v", err)
+		}
+		if len(res.EngineVersion) != maxEngineVersionBytes {
+			t.Fatalf("engineVersion clipped to %d bytes, want %d", len(res.EngineVersion), maxEngineVersionBytes)
+		}
+		if len(res.Provider) != maxProviderBytes {
+			t.Fatalf("provider clipped to %d bytes, want %d", len(res.Provider), maxProviderBytes)
+		}
+		if maxEngineVersionBytes != 128 || maxProviderBytes != 64 {
+			t.Fatalf("host bounds %d/%d disagree with the bridge's 128/64",
+				maxEngineVersionBytes, maxProviderBytes)
+		}
+	})
+
 	t.Run("complete with multiple findings", func(t *testing.T) {
 		res, err := DecodeRange(loadFixture(t, "complete_multiple.json"), testRequest(), 0)
 		if err != nil {

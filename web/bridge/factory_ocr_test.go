@@ -803,13 +803,17 @@ func TestFactoryOCREvidenceHardening(t *testing.T) {
 
 	t.Run("host-length outputs align with the bridge bounds", func(t *testing.T) {
 		base := factoryOCRTestKey("review-1")
-		model := strings.Repeat("m", 200)
-		version := strings.Repeat("v", 100)
-		runID := strings.Repeat("r", 200)
-		category := strings.Repeat("c", 100)
+		// Use exactly the host's bounds (128 engine version, 64 provider,
+		// 256 model, 256 run id, 128 category): a host result at its bound
+		// must never be clipped by the bridge.
+		model := strings.Repeat("m", factoryOCRMaxModelBytes)
+		version := strings.Repeat("v", factoryOCRMaxVersionBytes)
+		provider := strings.Repeat("p", factoryOCRMaxProviderBytes)
+		runID := strings.Repeat("r", factoryOCRMaxRunIDBytes)
+		category := strings.Repeat("c", factoryOCRMaxCategoryBytes)
 		wire := map[string]any{
 			"state": "complete", "runId": runID,
-			"engineVersion": version, "provider": "local", "model": model,
+			"engineVersion": version, "provider": provider, "model": model,
 			"coverage": map[string]any{"selected": 1, "completed": 1, "completedPaths": []string{"a.go"}},
 			"findings": []map[string]any{
 				{"id": "f1", "severity": "high", "category": category, "path": "a.go", "explanation": "a defect"},
@@ -823,7 +827,7 @@ func TestFactoryOCREvidenceHardening(t *testing.T) {
 		if run.State != factoryOCRStateComplete || run.Truncated {
 			t.Fatalf("decoded run state=%s truncated=%v, want complete and clean", run.State, run.Truncated)
 		}
-		if run.Model != model || run.EngineVersion != version || run.RunID != runID {
+		if run.Model != model || run.EngineVersion != version || run.Provider != provider || run.RunID != runID {
 			t.Fatalf("host-length identity was clipped: %+v", run)
 		}
 		if len(run.Findings) != 1 || run.Findings[0].Category != category {

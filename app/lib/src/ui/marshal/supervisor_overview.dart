@@ -3,9 +3,11 @@ import '../../model/inbox_model.dart';
 import '../../model/marshal_model.dart';
 import '../../model/marshal_supervisor.dart';
 import '../../model/place.dart';
+import '../../model/session_overview.dart';
 import '../../model/stack_store.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
+import '../thread/work_plan.dart';
 
 /// The reserved current-task slot above the Overview's sections (supervisor
 /// design D2): the coordinator's own current plan and investigative agents
@@ -16,6 +18,7 @@ class SupervisorCurrentTask extends StatefulWidget {
     super.key,
     required this.store,
     required this.task,
+    this.onOpenChild,
   });
 
   /// The open task's transcript, already authorized for this conversation.
@@ -24,11 +27,17 @@ class SupervisorCurrentTask extends StatefulWidget {
   /// The open task, or null before a task exists.
   final MarshalTask? task;
 
+  /// Opens one investigative child, when the roster names it drillable. Null
+  /// leaves the rows plain facts rather than controls that go nowhere.
+  final void Function(int subagentId)? onOpenChild;
+
   @override
   State<SupervisorCurrentTask> createState() => _SupervisorCurrentTaskState();
 }
 
 class _SupervisorCurrentTaskState extends State<SupervisorCurrentTask> {
+  /// Whether a person reopened completed work. It belongs to the task that was
+  /// opened, never another: switching task or host resets it.
   bool _reopened = false;
 
   @override
@@ -43,6 +52,9 @@ class _SupervisorCurrentTaskState extends State<SupervisorCurrentTask> {
     if (old.store != widget.store) {
       old.store.removeListener(_changed);
       widget.store.addListener(_changed);
+    }
+    if (old.store != widget.store || old.task?.id != widget.task?.id) {
+      _reopened = false;
     }
   }
 
@@ -60,21 +72,24 @@ class _SupervisorCurrentTaskState extends State<SupervisorCurrentTask> {
   Widget build(BuildContext context) {
     final task = widget.task;
     if (task == null) return const SizedBox.shrink();
-    final e = Ember.of(context);
-    WirePlan? plan;
-    for (final node in widget.store.nodes) {
-      final candidate = node.plan;
-      if (candidate != null) plan = candidate;
-    }
-    final agents = [
-      for (final node in widget.store.nodes)
-        if ((node.tool?.subagentID ?? 0) > 0) node,
-    ];
+
+    // The shared projection the inspector already draws (plan 09 task 1): the
+    // same [SessionOverview] and [WorkPlan] render this slot, so the two can
+    // never disagree about a plan step, the stale signal or a child.
+    final overview = SessionOverview.fromStack(
+      widget.store,
+      historical: task.state != MarshalTaskState.open,
+    );
+    final children = overview.children;
+    final hasPlan = overview.total > 0;
+    if (!hasPlan && children.isEmpty) return const SizedBox.shrink();
+
     final active = task.state == MarshalTaskState.open;
-    final completed =
-        plan != null &&
-        (plan.cleared == true || (plan.total > 0 && plan.done >= plan.total));
-    if (!active && !_reopened && (plan != null || agents.isNotEmpty)) {
+    final completed = hasPlan && overview.done >= overview.total;
+    // Only active work sits above Needs you; completed work, and a terminal
+    // task, fold behind a reopen link a person chooses explicitly.
+    final collapsed = !active || completed;
+    if (collapsed && !_reopened) {
       return Align(
         alignment: Alignment.centerLeft,
         child: Btn(
@@ -83,11 +98,12 @@ class _SupervisorCurrentTaskState extends State<SupervisorCurrentTask> {
         ),
       );
     }
-    if (plan == null && agents.isEmpty) return const SizedBox.shrink();
+
+    final e = Ember.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!active && _reopened) ...[
+        if (collapsed && _reopened) ...[
           Align(
             alignment: Alignment.centerLeft,
             child: Btn(
@@ -97,35 +113,61 @@ class _SupervisorCurrentTaskState extends State<SupervisorCurrentTask> {
           ),
           const SizedBox(height: Space.s8),
         ],
-        if (plan != null) ...[
-          Label('Current plan', count: plan.total),
+        if (hasPlan) ...[
+          Label('Current plan', count: overview.total),
           const SizedBox(height: Space.s8),
-          Text(
-            [
-              '${plan.done} of ${plan.total}',
-              if (plan.activeText != null && plan.activeText!.isNotEmpty)
-                plan.activeText!,
-              if (completed) 'completed',
-            ].join(' · '),
-            style: e.small.tint(e.muted),
+          WorkPlan(
+            overview: overview,
+            session: (widget.store.sessionId, widget.store.subagentId),
           ),
           const SizedBox(height: Space.s12),
         ],
-        if (agents.isNotEmpty) ...[
-          Label('Investigative agents', count: agents.length),
+        if (children.isNotEmpty) ...[
+          Label('Investigative agents', count: children.length),
           const SizedBox(height: Space.s8),
           Rows([
-            for (final node in agents)
+            for (final child in children)
               RowItem(
-                name: node.tool!.display.isEmpty
-                    ? node.tool!.name
-                    : node.tool!.display,
-                description: 'Subagent #${node.tool!.subagentID}',
+                name: child.label,
+                description: _childWords(child),
+                onTap: child.drillable && widget.onOpenChild != null
+                    ? () => widget.onOpenChild!(child.id)
+                    : null,
               ),
           ]),
         ],
       ],
     );
+  }
+
+  /// One investigative child's own identity, actual status and latest
+  /// evidence. It is drawn from the shared projection, never counted as a
+  /// Factory lane or guessed from the parent's message.
+  static String _childWords(SessionChild child) => [
+    'Subagent #${child.id}',
+    _statusWords(child.status),
+    if (child.headline.trim().isNotEmpty) child.headline.trim(),
+  ].join(' · ');
+
+  /// The status as the roster reported it, in words: a status this build does
+  /// not know is shown as reported rather than treated as running.
+  static String _statusWords(String status) {
+    final value = status.trim();
+    switch (value) {
+      case 'running':
+        return 'Running';
+      case 'done':
+        return 'Done';
+      case 'failed':
+        return 'Failed';
+      case 'needs_you':
+      case 'needsYou':
+        return 'Needs you';
+      case '':
+      case 'unknown':
+        return 'Status unknown';
+    }
+    return '${value[0].toUpperCase()}${value.substring(1)}';
   }
 }
 

@@ -3524,6 +3524,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       panelMemory: _marshalPanelMemory(place, host),
       threadStore: widget.threadStore,
       composerFor: widget.composerFor,
+      childStoreFor: widget.subagentStore,
+      childThreadFor: widget.childThreadFor,
       navigation: navigation,
       now: widget.store.now,
       more: _marshalMoreReferences,
@@ -5925,6 +5927,8 @@ class _MarshalRegion extends StatefulWidget {
     this.supervisorFor,
     this.threadStore,
     this.composerFor,
+    this.childStoreFor,
+    this.childThreadFor,
     this.about,
     this.reference,
     this.canApprove,
@@ -6015,6 +6019,16 @@ class _MarshalRegion extends StatefulWidget {
   final ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
   composerFor;
 
+  /// Builds one investigative child's own store, by its id. Null leaves the
+  /// child reading the parent's transcript.
+  final StackStore Function(model.ThreadRef thread, int subagentId)?
+  childStoreFor;
+
+  /// Builds one investigative child's model, with its label, actual state and
+  /// its own labelled controls. Null leaves the child unselectable rather than
+  /// drawing a panel that cannot steer it.
+  final ChildThreadBuilder? childThreadFor;
+
   final DateTime? now;
 
   @override
@@ -6038,6 +6052,85 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   ComposerModel? _composer;
   ThreadViewState? _view;
   String? _sessionId;
+
+  /// The open task's thread reference, rebuilt with the session: what an
+  /// investigative child builds its own store and model from.
+  model.ThreadRef? _thread;
+
+  /// The one investigative child selected from the current-task slot
+  /// (supervisor design D3): its id, its own model and view and the store it
+  /// owns. Null leaves the coordinator's conversation alone.
+  int? _childId;
+  ChildThreadModel? _childModel;
+  StackStore? _childOwnedStore;
+  ThreadViewState? _childView;
+
+  /// Selects one investigative child from the current-task slot. Only the
+  /// roster's drillable children reach here, and one at a time: a second
+  /// selection releases the first child's own store, model and view first.
+  void _openChild(int id) {
+    final parent = _store;
+    final thread = _thread;
+    final build = widget.childThreadFor;
+    if (parent == null || thread == null || build == null) return;
+    if (_childId == id) return;
+    _releaseChild();
+    final owned = widget.childStoreFor?.call(thread, id);
+    final store = owned ?? parent;
+    owned?.start();
+    final view = ThreadViewState()
+      ..density = _view?.density ?? Density.comfortable;
+    setState(() {
+      _childId = id;
+      _childOwnedStore = owned;
+      _childView = view;
+      _childModel = build(thread, id, parent, store);
+    });
+  }
+
+  /// Closes the investigative child beside the coordinator's conversation.
+  void _closeChild() {
+    if (_childId == null) return;
+    setState(_releaseChild);
+  }
+
+  /// Releases the child's own store, model and view. The parent's store is
+  /// borrowed, never disposed here.
+  void _releaseChild() {
+    _childModel?.dispose();
+    _childOwnedStore
+      ?..stop()
+      ..dispose();
+    _childView?.dispose();
+    _childId = null;
+    _childModel = null;
+    _childOwnedStore = null;
+    _childView = null;
+  }
+
+  /// The delivered [ChildPanel] for the selected investigative child, or null
+  /// when none is selected: its own plan, transcript and labelled controls,
+  /// with Expand opening its routed page and Close returning to Marshal.
+  Widget? _childPanel() {
+    final child = _childModel;
+    final thread = _thread;
+    final id = _childId;
+    final view = _childView;
+    if (child == null || thread == null || id == null || view == null) {
+      return null;
+    }
+    return ChildPanel(
+      key: ValueKey('marshal-child/${thread.host}/${thread.id}/$id'),
+      child: child,
+      thread: thread,
+      view: view,
+      now: widget.now,
+      onExpand: () => widget.navigation.go(
+        Place.withSubagent(host: thread.host, id: thread.id, subagent: id),
+      ),
+      onClose: _closeChild,
+    );
+  }
 
   /// The conversation cards resolved for the open task's transcript
   /// (plan 08-conversation-cards task 2): each keyed to the transcript
@@ -6382,6 +6475,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   void dispose() {
     _supervisor?.removeListener(_supervisorMoved);
     _supervisor?.dispose();
+    _releaseChild();
     _releaseSession();
     _model.dispose();
     super.dispose();
@@ -6411,12 +6505,15 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     if (id == _sessionId) return;
     _releaseAfterFrame?.call();
     _releaseAfterFrame = null;
+    // Another task never inherits the child selected in the one it replaced.
+    _releaseChild();
     final previousStore = _store;
     final previousComposer = _composer;
     _store = null;
     _composer = null;
     _view = null;
     _sessionId = id;
+    _thread = null;
     final current = task;
     if (current != null) {
       _view = _model.viewFor(MarshalModel.viewKeyForTask(current.id));
@@ -6430,6 +6527,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         headline: '',
         lastActive: current.updatedAt,
       );
+      _thread = thread;
       final buildStore = widget.threadStore;
       final store = buildStore?.call(thread);
       if (store != null) {
@@ -6597,10 +6695,16 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         inbox: widget.inbox,
         // The reserved current-task slot: the open task's own plan and
         // investigative agents from its already-authorized transcript, never
-        // an invented task.
+        // an invented task. Selecting a drillable child opens the delivered
+        // child panel beside the coordinator's conversation (supervisor D3).
         current: store == null
             ? null
-            : SupervisorCurrentTask(store: store, task: _model.task),
+            : SupervisorCurrentTask(
+                store: store,
+                task: _model.task,
+                onOpenChild: widget.childThreadFor == null ? null : _openChild,
+              ),
+        child: _childPanel(),
         factory: widget.factory,
         pulls: widget.pulls,
         audit: widget.audit,

@@ -44,6 +44,7 @@ class MarshalPlace extends StatefulWidget {
     this.now,
     this.transcript,
     this.composer,
+    this.child,
     this.more,
     this.onOpen,
     this.onRetry,
@@ -87,6 +88,12 @@ class MarshalPlace extends StatefulWidget {
   /// The open task's composer, built by the shell: the thread's composer,
   /// driving the coordinator session. Null when no task is open.
   final Widget? composer;
+
+  /// One investigative child selected from the coordinator's current-task slot
+  /// (supervisor design D3): the delivered child panel with its own labelled
+  /// controls and transcript. Null leaves the coordinator conversation alone,
+  /// which is the ordinary case.
+  final Widget? child;
 
   /// Further already-authorized references the screen read from other
   /// sources: the host's pending intake submissions and the pull requests'
@@ -341,7 +348,16 @@ class _MarshalPlaceState extends State<MarshalPlace> {
                 child: Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: Layout.reading),
-                    child: _conversation(context),
+                    child: widget.child == null
+                        ? _conversation(context)
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(flex: 3, child: _conversation(context)),
+                              const Hairline(),
+                              Expanded(flex: 2, child: widget.child!),
+                            ],
+                          ),
                   ),
                 ),
               ),

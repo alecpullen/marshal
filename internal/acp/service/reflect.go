@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
@@ -92,10 +93,14 @@ func (s *Session) Reflect(ctx context.Context) (acpwire.ReflectResult, error) {
 				Lessons:     lessons,
 				Preferences: prefs,
 			}
-			if _, err := s.state.AddReflection(body, candidate); err != nil {
+			_, suggestionOutcomes, err := s.state.AddReflectionQueued(body, candidate, s.projectID, os.Getenv("MARSHAL_WORKSPACE"))
+			if err != nil {
 				return err
 			}
-			result = acpwire.ReflectResult{Text: body}
+			result = acpwire.ReflectResult{
+				Text:              body,
+				SuggestionSummary: db.SuggestionSummary(suggestionOutcomes),
+			}
 			return nil
 		},
 	})

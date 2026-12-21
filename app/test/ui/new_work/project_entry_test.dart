@@ -14,13 +14,13 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
-import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart' show Sidebar;
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
 import '../../support/fake_services.dart';
+import '../../support/studio_app.dart';
 
 /// The project entry (agent-first Studio, task 2): a sidebar project selection
 /// opens that project's *conversation* — the thread read there last when the
@@ -138,24 +138,22 @@ void main() {
     addTearDown(inboxModel.dispose);
 
     await tester.pumpWidget(
-      EmberApp(
+      studioRouted(
         brightness: Brightness.light,
-        home: Studio(
-          services: fakeServices(
-            store: fixture.store,
-            inbox: inboxModel,
-            memory: memory,
-            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-            projectFor: (host, root) => board(root),
-            newWorkFor: (host, root) => NewWorkModel.forProject(
-              project(root),
-              fixture.clientFor(host),
-              host: host,
-            ),
+        services: fakeServices(
+          store: fixture.store,
+          inbox: inboxModel,
+          memory: memory,
+          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+          projectFor: (host, root) => board(root),
+          newWorkFor: (host, root) => NewWorkModel.forProject(
+            project(root),
+            fixture.clientFor(host),
+            host: host,
           ),
-          startPage: startPage,
-          initialPlace: initialPlace ?? const Place.overview(),
         ),
+        startPage: startPage,
+        initialPlace: initialPlace ?? const Place.overview(),
       ),
     );
     await settleIo(tester);
@@ -395,9 +393,9 @@ void main() {
     // Back delivers the address of the place before the conversation.
     await tester.binding.handlePushRoute('/overview');
     await tester.pump();
-    // The app around the Studio answers a named route first and has none for
-    // a Studio path; the screen still opens the place the address names.
-    expect(tester.takeException(), isA<FlutterError>());
+    // The router answers the path itself; the screen opens the place the
+    // address names (architecture.md §3).
+    expect(tester.takeException(), isNull);
 
     expect(find.byType(Overview), findsOneWidget);
     expect(find.byType(ProjectComposer), findsNothing);

@@ -19,6 +19,7 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
 import '../../support/fake_services.dart';
+import '../../support/studio_app.dart';
 
 /// A parent's transcript with two children the roster lists: 7 and 8 are both
 /// live, and the band still carries the running cards the older Studio reads.
@@ -315,65 +316,63 @@ void main() {
     addTearDown(inboxModel.dispose);
 
     await tester.pumpWidget(
-      EmberApp(
+      studioRouted(
         brightness: Brightness.light,
-        home: Studio(
-          services: fakeServices(
-            store: f.store,
-            inbox: inboxModel,
-            threadStore: (thread) =>
-                StackStore.seeded(parent?.call() ?? _parent()),
-            subagentStore: (thread, subagentId) =>
-                StackStore.seeded(_child(subagentId)),
-            // The child's own commands go through the host's real client, so a
-            // test reads the route each one was sent to.
-            childThreadFor: (thread, subagentId, parent, child) =>
-                ChildThreadModel(
-                  sessionId: thread.id,
-                  subagentId: subagentId,
-                  parent: parent,
-                  store: child,
-                  steer: (message, requestId) => f
-                      .clientFor(thread.host)
-                      .steerSubagent(
-                        thread.id,
-                        subagentId,
-                        SubagentSteerRequest(
-                          requestID: requestId,
-                          message: message,
-                        ),
-                      ),
-                  cancel: () => f
-                      .clientFor(thread.host)
-                      .cancelSubagent(thread.id, subagentId),
-                ),
-            composerFor: (thread, view) => ComposerModel.forSession(
-              f.clientFor(thread.host),
-              thread.id,
-              view: view,
-            ),
-            inspectorFor: (host, thread, subagentId) {
-              final models = ThreadInspectorModels(
-                f.clientFor(host),
-                agentId: thread.id,
+        services: fakeServices(
+          store: f.store,
+          inbox: inboxModel,
+          threadStore: (thread) =>
+              StackStore.seeded(parent?.call() ?? _parent()),
+          subagentStore: (thread, subagentId) =>
+              StackStore.seeded(_child(subagentId)),
+          // The child's own commands go through the host's real client, so a
+          // test reads the route each one was sent to.
+          childThreadFor: (thread, subagentId, parent, child) =>
+              ChildThreadModel(
                 sessionId: thread.id,
-                root: thread.project,
                 subagentId: subagentId,
-              );
-              return ThreadInspector(
-                state: InspectorState(),
-                body: (tab) => inspectorBody(models, tab),
-                start: models.start,
-                dispose: models.dispose,
-              );
-            },
+                parent: parent,
+                store: child,
+                steer: (message, requestId) => f
+                    .clientFor(thread.host)
+                    .steerSubagent(
+                      thread.id,
+                      subagentId,
+                      SubagentSteerRequest(
+                        requestID: requestId,
+                        message: message,
+                      ),
+                    ),
+                cancel: () => f
+                    .clientFor(thread.host)
+                    .cancelSubagent(thread.id, subagentId),
+              ),
+          composerFor: (thread, view) => ComposerModel.forSession(
+            f.clientFor(thread.host),
+            thread.id,
+            view: view,
           ),
-          initialPlace: const Place.floor(),
-          // The page's own address, so a place this test opens writes the
-          // route the browser and Back read.
-          startPage: const StartPlace(
-            Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          ),
+          inspectorFor: (host, thread, subagentId) {
+            final models = ThreadInspectorModels(
+              f.clientFor(host),
+              agentId: thread.id,
+              sessionId: thread.id,
+              root: thread.project,
+              subagentId: subagentId,
+            );
+            return ThreadInspector(
+              state: InspectorState(),
+              body: (tab) => inspectorBody(models, tab),
+              start: models.start,
+              dispose: models.dispose,
+            );
+          },
+        ),
+        initialPlace: const Place.floor(),
+        // The page's own address, so a place this test opens writes the
+        // route the browser and Back read.
+        startPage: const StartPlace(
+          Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );

@@ -10,6 +10,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # The Studio's web URL strategy (architecture.md §3): path URLs on the web.
+  flutter_web_plugins:
+    sdk: flutter
   tray_manager: ^0.5.3
   launch_at_startup: ^0.5.1
   material_ui: ^1.11.0

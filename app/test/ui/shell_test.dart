@@ -57,6 +57,7 @@ import '../support/fake_bridge.dart';
 import '../support/kit.dart';
 import '../support/screens.dart';
 import '../support/fake_services.dart';
+import '../support/studio_app.dart';
 
 /// The shell's rules (F2 decision 1 and §4): a row opens its place, the
 /// narrow layout reaches the same navigation through the app bar, a place a
@@ -191,6 +192,7 @@ Future<void> _sendQuietDelta(WidgetTester tester, ModelFixture fixture) async {
 Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
   WidgetTester tester, {
   StartPlace? startPage,
+  bool routed = false,
 }) async {
   tester.view.physicalSize = const Size(1440, 900);
   tester.view.devicePixelRatio = 1;
@@ -221,27 +223,36 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
   await tester.runAsync(() => factory.refresh('local'));
   final asks = inbox.InboxModel(fixture.store, client: fixture.clientFor);
   addTearDown(asks.dispose);
+  final services = fakeServices(
+    store: fixture.store,
+    inbox: asks,
+    factory: factory,
+    // Pinned, so the item is the docked panel these tests follow
+    // (floor-attention D6).
+    readPreference: (key) => switch (key) {
+      floorPinnedPreference => 'true',
+      floorFoldedPreference => floorFoldedValue(const {
+        'rack': false,
+        'rack:parked': false,
+      }),
+      _ => null,
+    },
+  );
   final studio = Studio(
-    services: fakeServices(
-      store: fixture.store,
-      inbox: asks,
-      factory: factory,
-      // Pinned, so the item is the docked panel these tests follow
-      // (floor-attention D6).
-      readPreference: (key) => switch (key) {
-        floorPinnedPreference => 'true',
-        floorFoldedPreference => floorFoldedValue(const {
-          'rack': false,
-          'rack:parked': false,
-        }),
-        _ => null,
-      },
-    ),
+    services: services,
     initialPlace: const Place.floor(),
     startPage: startPage,
   );
 
-  await tester.pumpWidget(EmberApp(brightness: Brightness.light, home: studio));
+  await tester.pumpWidget(
+    routed
+        ? studioRouted(
+            services: services,
+            initialPlace: const Place.floor(),
+            startPage: startPage,
+          )
+        : EmberApp(brightness: Brightness.light, home: studio),
+  );
   await settle(tester);
   await tester.runAsync(() async {
     await eventually(
@@ -2882,7 +2893,13 @@ void main() {
       () => messenger.setMockMethodCallHandler(SystemChannels.navigation, null),
     );
 
-    await _pumpQuietStudio(tester, startPage: const StartPlace(Place.floor()));
+    // The address is the router's, so the screen is pumped under it
+    // (architecture.md §3).
+    await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+      routed: true,
+    );
     calls.clear();
 
     await tester.tap(

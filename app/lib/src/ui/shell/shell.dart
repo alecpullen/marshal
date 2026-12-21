@@ -2,8 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb, setEquals;
-import 'package:flutter/services.dart'
-    show Clipboard, ClipboardData, SystemNavigator;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
@@ -96,6 +95,8 @@ import '../pulls/fix_control.dart';
 import '../pulls/merge_control.dart';
 import '../pulls/send_back_control.dart';
 import '../pulls/pulls_place.dart';
+import '../routing/router.dart';
+import '../routing/routes.dart';
 import '../scope/studio_scope.dart';
 import '../sections/unsaved_guard.dart';
 import '../new_work/project_composer.dart';
@@ -1657,54 +1658,75 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    // A page with an address keeps one history entry per place the person
-    // opens, so Back walks them rather than leaving the Studio, and the
-    // address's own arrivals are this screen's to open (F8 decision 2).
-    //
-    // Only a page that was handed the address it opened at does either: a
-    // test, and a window the tray opened, have none to keep, and must not
-    // touch the platform's navigation at all.
-    if (widget.startPage != null) {
-      unawaited(SystemNavigator.selectMultiEntryHistory());
-    }
     // The app is watched on every platform: a phone is put down and picked up
     // again, and a desktop window is minimised, and what the background
-    // dropped has to be dialled again (native apps 3, task 2). It is
-    // registered outside the `startPage` guard above because the lifecycle is
-    // the app's, not a page's.
+    // dropped has to be dialled again (native apps 3, task 2).
     WidgetsBinding.instance.addObserver(this);
     // A host the fleet stops listing keeps no queue here: the store notifies
     // precisely when the registry adds or drops a host, so this is where the
     // cache is pruned rather than only on a screen-wide re-read.
     widget.services.fleet.store.addListener(_pruneQueues);
-    _followPage();
+    _adoptStartPage();
     _reread();
   }
 
-  /// Opens the place the page's own address names, and writes that place back
-  /// as this build's path for it (F8 decision 2), so a reload and Back land on
-  /// it.
+  /// Follows the place the router gives this screen (architecture.md §3): a
+  /// Back, a Forward, a reload or a link each rebuilds the screen with the
+  /// place its address names.
+  @override
+  void didUpdateWidget(Studio oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.initialPlace;
+    if (next == oldWidget.initialPlace) return;
+    if (next == _place) {
+      _written = next;
+      return;
+    }
+    if (!_unsaved.hasUnsavedEdits) {
+      _adoptPlace(next);
+      return;
+    }
+    unawaited(_adoptRouted(next));
+  }
+
+  /// Opens the place the page's own address named when the screen started, and
+  /// keeps the one line to show when the link was written for a Studio this
+  /// build no longer has (F8 decision 2).
   ///
-  /// The entry the page opened on is always replaced: a hash written for the
-  /// Svelte Studio, and a bare `/` that names the overview only by being the
-  /// root, are both addresses this screen would not be given on the way back —
-  /// `/` is the root route, which the surrounding app answers itself — so the
-  /// address must name the place the way this build writes it.
-  ///
-  /// A screen that was handed a place — a test, the tray — is left alone: only
-  /// a page that named no place is followed.
-  void _followPage() {
+  /// A screen that was handed a place — a test, the tray — is followed the
+  /// same way; the router owns the history either way (architecture.md §3).
+  void _adoptStartPage() {
     final page = widget.startPage;
     if (page == null) return;
     _place = page.place;
-    // The address names this place once it is written below, so the first
-    // navigation after it is a push rather than a second write of the same.
     _written = page.place;
     _notice = page.notice;
-    SystemNavigator.routeInformationUpdated(
-      uri: Uri.parse(formatPlace(page.place)),
-      replace: true,
-    );
+    _floorSelection = page.place.floorItem;
+  }
+
+  /// Makes [next] the place on screen without asking the guard: the address
+  /// already names it.
+  void _adoptPlace(Place next) {
+    _written = next;
+    setState(() {
+      _notice = null;
+      _place = next;
+      _floorSelection = next.floorItem;
+    });
+  }
+
+  /// Moves to the place a router navigation arrived at, asking the unsaved
+  /// guard first; a person who keeps editing stays put, and the address is put
+  /// back to the place still on screen.
+  Future<void> _adoptRouted(Place next) async {
+    if (!await _mayLeave()) {
+      if (!mounted) return;
+      _written = _place;
+      openLocation(context, locationOf(_place), replace: true);
+      return;
+    }
+    if (!mounted) return;
+    _adoptPlace(next);
   }
 
   @override
@@ -2501,47 +2523,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// returns to the place before it (F8 decision 2). A push, not a replace:
   /// the place a person opens is a page they can go back from.
   ///
-  /// A place the address already names is not written again, and a screen the
-  /// page handed no address writes nothing at all — a test and the tray's
-  /// window have no page to name.
+  /// A place the address already names is not written again, and a screen
+  /// outside a router — a test that pumps the Studio directly — writes
+  /// nothing.
   void _writeAddress(Place place, {bool replace = false}) {
-    if (widget.startPage == null) return;
     if (!replace && _written == place) return;
     _written = place;
-    SystemNavigator.routeInformationUpdated(
-      uri: Uri.parse(formatPlace(place)),
-      replace: replace,
-    );
-  }
-
-  /// Opens the place the address has arrived at: Back, Forward and a reload
-  /// all come through here, so each lands on the place the address names
-  /// (F8 decision 2).
-  ///
-  /// The address names it already, so nothing is written back. A place with an
-  /// unsaved edit asks first, through the guard a click asks; a person who
-  /// keeps editing stays put, and the address that moved on is put back to the
-  /// place still on screen, replacing the entry that arrived.
-  @override
-  Future<bool> didPushRouteInformation(
-    RouteInformation routeInformation,
-  ) async {
-    // The whole address is read, not just its path: a place carries its
-    // inspector keys in the query and a link written for the old Studio in the
-    // fragment, and both are how the entry names what it opens.
-    final uri = routeInformation.uri;
-    final place = startPlace(
-      path: uri.hasQuery ? '${uri.path}?${uri.query}' : uri.path,
-      hash: uri.fragment.isEmpty ? '' : '#${uri.fragment}',
-    ).place;
-    if (place != _place && !await _mayLeave()) {
-      _writeAddress(_place, replace: true);
-      return true;
-    }
-    if (!mounted) return true;
-    _written = place;
-    _go(place);
-    return true;
+    openLocation(context, locationOf(place), replace: replace);
   }
 
   /// Whether the place on screen may be left: yes when nothing is being

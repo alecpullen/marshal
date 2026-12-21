@@ -20,6 +20,7 @@ import '../../support/fake_bridge.dart';
 import '../../support/screens.dart'
     show screens, supervisionChildSnapshot, supervisionNow, supervisionSnapshot;
 import '../../support/fake_services.dart';
+import '../../support/studio_app.dart';
 
 /// Session supervision acceptance (supervision plan 09): the approved laptop
 /// layout and narrow screens, driven over a real stack fixture and a real
@@ -157,66 +158,64 @@ void main() {
     addTearDown(inboxModel.dispose);
 
     await tester.pumpWidget(
-      EmberApp(
+      studioRouted(
         brightness: Brightness.light,
-        home: Studio(
-          services: fakeServices(
-            store: f.store,
-            inbox: inboxModel,
-            // Each place opens its own store from the same real fixture, the
-            // way the shell builds one per place.
-            threadStore: (thread) => StackStore.seeded(supervisionSnapshot()),
-            subagentStore: (thread, subagentId) =>
-                StackStore.seeded(supervisionChildSnapshot(id: subagentId)),
-            childThreadFor: (thread, subagentId, parent, child) =>
-                ChildThreadModel(
-                  sessionId: thread.id,
-                  subagentId: subagentId,
-                  parent: parent,
-                  store: child,
-                  // The child's own commands go through the host's real client,
-                  // so a test reads the route each one was sent to.
-                  steer: (message, requestId) => f
-                      .clientFor(thread.host)
-                      .steerSubagent(
-                        thread.id,
-                        subagentId,
-                        SubagentSteerRequest(
-                          requestID: requestId,
-                          message: message,
-                        ),
-                      ),
-                  cancel: () => f
-                      .clientFor(thread.host)
-                      .cancelSubagent(thread.id, subagentId),
-                ),
-            composerFor: (thread, view) => ComposerModel.forSession(
-              f.clientFor(thread.host),
-              thread.id,
-              view: view,
-            ),
-            inspectorFor: (host, thread, subagentId) {
-              final models = ThreadInspectorModels(
-                f.clientFor(host),
-                agentId: thread.id,
+        services: fakeServices(
+          store: f.store,
+          inbox: inboxModel,
+          // Each place opens its own store from the same real fixture, the
+          // way the shell builds one per place.
+          threadStore: (thread) => StackStore.seeded(supervisionSnapshot()),
+          subagentStore: (thread, subagentId) =>
+              StackStore.seeded(supervisionChildSnapshot(id: subagentId)),
+          childThreadFor: (thread, subagentId, parent, child) =>
+              ChildThreadModel(
                 sessionId: thread.id,
-                root: thread.project,
                 subagentId: subagentId,
-              );
-              return ThreadInspector(
-                state: InspectorState(),
-                body: (tab) => inspectorBody(models, tab),
-                start: models.start,
-                dispose: models.dispose,
-              );
-            },
+                parent: parent,
+                store: child,
+                // The child's own commands go through the host's real client,
+                // so a test reads the route each one was sent to.
+                steer: (message, requestId) => f
+                    .clientFor(thread.host)
+                    .steerSubagent(
+                      thread.id,
+                      subagentId,
+                      SubagentSteerRequest(
+                        requestID: requestId,
+                        message: message,
+                      ),
+                    ),
+                cancel: () => f
+                    .clientFor(thread.host)
+                    .cancelSubagent(thread.id, subagentId),
+              ),
+          composerFor: (thread, view) => ComposerModel.forSession(
+            f.clientFor(thread.host),
+            thread.id,
+            view: view,
           ),
-          initialPlace: const Place.floor(),
-          // The page's own address, so a place this test opens writes the
-          // route the browser and Back read.
-          startPage: const StartPlace(
-            Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          ),
+          inspectorFor: (host, thread, subagentId) {
+            final models = ThreadInspectorModels(
+              f.clientFor(host),
+              agentId: thread.id,
+              sessionId: thread.id,
+              root: thread.project,
+              subagentId: subagentId,
+            );
+            return ThreadInspector(
+              state: InspectorState(),
+              body: (tab) => inspectorBody(models, tab),
+              start: models.start,
+              dispose: models.dispose,
+            );
+          },
+        ),
+        initialPlace: const Place.floor(),
+        // The page's own address, so a place this test opens writes the
+        // route the browser and Back read.
+        startPage: const StartPlace(
+          Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );

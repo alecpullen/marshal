@@ -836,6 +836,114 @@ class BridgeClient {
     ),
   );
 
+  /// GET /api/library/skills/drafts: the session's /learn drafts, pending
+  /// and resolved, with each citation recomputed now.
+  Future<List<SkillDraft>> skillDrafts({
+    String scope = 'global',
+    String? project,
+  }) async {
+    final body = await _objectOf(
+      '/api/library/skills/drafts',
+      SkillDraftList.fromJson,
+      query: {'scope': scope, 'project': ?project},
+    );
+    return body.drafts;
+  }
+
+  /// POST /api/library/skills/drafts/manual: creates one pending draft with
+  /// no model call, from a named template or as a refinement of one skill.
+  Future<SkillDraft> manualSkillDraft(
+    SkillDraftManualBody body,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/drafts/manual',
+        body: body,
+      ),
+    );
+    return SkillDraft.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/drafts/edit: replaces a pending draft's content
+  /// or type when its revision still matches.
+  Future<SkillDraft> editSkillDraft(SkillDraftEditBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/drafts/edit',
+        body: body,
+      ),
+    );
+    return SkillDraft.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/drafts/apply: writes a pending draft's reviewed
+  /// content into the trusted project's skill store after the person confirms
+  /// the displayed content and destination.
+  Future<SkillDraft> applySkillDraft(SkillDraftApplyBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/drafts/apply',
+        body: body,
+      ),
+    );
+    return SkillDraft.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/drafts/dismiss: marks a pending draft dismissed.
+  Future<SkillDraft> dismissSkillDraft(SkillDraftResolveBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/drafts/dismiss',
+        body: body,
+      ),
+    );
+    return SkillDraft.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/drafts/revert: removes an applied new-skill
+  /// file or restores the bytes a refinement replaced, while the target
+  /// still matches what ML-04 wrote.
+  Future<SkillDraft> revertSkillDraft(SkillDraftResolveBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/drafts/revert',
+        body: body,
+      ),
+    );
+    return SkillDraft.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/type: writes a Marshal-managed copy's optional
+  /// type into its skill file.
+  Future<SkillTypeView> setSkillType(SkillTypeBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/type',
+        body: body,
+      ),
+    );
+    return SkillTypeView.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/type/undo: restores the type the last change
+  /// replaced, while the stored type still equals what it set.
+  Future<SkillTypeView> undoSkillType(SkillTypeBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/type/undo',
+        body: body,
+      ),
+    );
+    return SkillTypeView.fromJson(_object(response));
+  }
+
   /// GET /api/library/plugins: the installed plugins of [scope].
   Future<List<PluginEntry>> plugins({
     required String scope,

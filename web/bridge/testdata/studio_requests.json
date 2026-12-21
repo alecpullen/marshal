@@ -770,6 +770,17 @@
     ]
   },
   {
+    "method": "factoryRoutes",
+    "http": "POST",
+    "path": "/api/factory/routes",
+    "query": [],
+    "body": [
+      "reason",
+      "requestId",
+      "routes"
+    ]
+  },
+  {
     "method": "factorySetPriority",
     "http": "POST",
     "path": "/api/factory/priority",
@@ -1152,6 +1163,16 @@
     "body": []
   },
   {
+    "method": "pauseFactory",
+    "http": "POST",
+    "path": "/api/factory/pause",
+    "query": [],
+    "body": [
+      "by",
+      "reason"
+    ]
+  },
+  {
     "method": "pending",
     "http": "GET",
     "path": "/api/pending",
@@ -1162,6 +1183,13 @@
     "method": "planSnapshot",
     "http": "GET",
     "path": "/api/agents/agent-1/plan/snapshots/snapshot-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "planUsage",
+    "http": "GET",
+    "path": "/api/models/usage",
     "query": [],
     "body": []
   },
@@ -1278,13 +1306,6 @@
     "method": "providerTemplates",
     "http": "GET",
     "path": "/api/models/templates",
-    "query": [],
-    "body": []
-  },
-  {
-    "method": "providerUsage",
-    "http": "GET",
-    "path": "/api/models/usage",
     "query": [],
     "body": []
   },
@@ -1543,6 +1564,15 @@
     "path": "/api/agents/agent-1/resume",
     "query": [],
     "body": []
+  },
+  {
+    "method": "resumeFactory",
+    "http": "POST",
+    "path": "/api/factory/resume",
+    "query": [],
+    "body": [
+      "reason"
+    ]
   },
   {
     "method": "retryCoordinatorAssignment",

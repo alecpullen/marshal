@@ -203,16 +203,56 @@ void main() {
     expect(find.byType(AskCard), findsOneWidget);
     final askTop = tester.getTopLeft(find.byType(AskCard)).dy;
     expect(askTop, lessThan(tester.getTopLeft(find.byType(StageStrip)).dy));
-    expect(
-      askTop,
-      lessThan(tester.getTopLeft(find.text(nowLabel.toUpperCase())).dy),
-    );
+    expect(askTop, lessThan(tester.getTopLeft(find.text(nowLabel)).dy));
     // One column puts the latest activity last (D10's item 7), not between the
     // header and the ask: every item with history would otherwise open on its
     // history rather than on the reason it was opened.
-    final activity = find.text(latestActivityLabel.toUpperCase());
+    final activity = find.text(latestActivityLabel);
     expect(activity, findsOneWidget);
     expect(askTop, lessThan(tester.getTopLeft(activity).dy));
+  });
+
+  testWidgets(
+    'the pending decision\u2019s question is asked once on the item',
+    (tester) async {
+      await pumpKit(
+        tester,
+        view([item(decision: question())]),
+        width: 1000,
+        height: 2000,
+      );
+
+      // The ask card above asks the pending decision's question, so the item's
+      // own header names the wait rather than printing the question twice.
+      expect(
+        find.text('Should the capture branch keep the old shim?'),
+        findsOneWidget,
+      );
+      expect(find.text('Waiting on you'), findsOneWidget);
+    },
+  );
+
+  testWidgets('a pending decision whose ask card is not drawn keeps its '
+      'question', (tester) async {
+    // The host read no asks on the view: no ask card is drawn, so the item's
+    // header keeps the decision's question rather than leaving it unsaid.
+    await pumpKit(
+      tester,
+      FloorItemView(
+        order: orderOf([item(decision: question())], 'wo-answer'),
+        status: FloorWaitGroup.you,
+        now: now,
+        pinned: false,
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    expect(find.byType(AskCard), findsNothing);
+    expect(
+      find.text('Should the capture branch keep the old shim?'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('scrollToAsk brings the ask into view', (tester) async {
@@ -252,7 +292,7 @@ void main() {
       height: 2000,
     );
 
-    final activity = find.text(latestActivityLabel.toUpperCase());
+    final activity = find.text(latestActivityLabel);
     expect(activity, findsOneWidget);
     // The activity is a column of its own on wide layouts (D5): it starts to
     // the right of the item's own content.
@@ -263,7 +303,7 @@ void main() {
     // And in one column it is not: the same content, stacked.
     await pumpKit(tester, view([item()]), width: 1000, height: 2000);
     expect(
-      tester.getTopLeft(find.text(latestActivityLabel.toUpperCase())).dx,
+      tester.getTopLeft(find.text(latestActivityLabel)).dx,
       closeTo(tester.getTopLeft(find.byType(StageStrip)).dx, 1),
     );
   });
@@ -294,7 +334,7 @@ void main() {
   ) async {
     await pumpKit(tester, view([item()]), width: 1000, height: 2000);
     // Nothing is drawn, not a placeholder: the read that fills it is plan 5's.
-    expect(find.text('LAST 12 HOURS'), findsNothing);
+    expect(find.text('Last 12 hours'), findsNothing);
     expect(find.byType(TimeTrack), findsNothing);
 
     await pumpKit(
@@ -318,7 +358,7 @@ void main() {
       width: 1000,
       height: 2000,
     );
-    expect(find.text('LAST 12 HOURS'), findsOneWidget);
+    expect(find.text('Last 12 hours'), findsOneWidget);
     expect(find.byType(TimeTrack), findsOneWidget);
     expect(find.text('2h 10m working'), findsOneWidget);
   });
@@ -338,7 +378,7 @@ void main() {
       height: 2000,
     );
 
-    expect(find.text('NEEDS'), findsOneWidget);
+    expect(find.text('Needs'), findsOneWidget);
     await tester.tap(find.text('Seed the capture branch'));
     await tester.pump();
     expect(opened, [('strix', 'wo-need')]);
@@ -361,7 +401,7 @@ void main() {
       height: 2000,
     );
 
-    expect(find.text('NEEDED BY'), findsOneWidget);
+    expect(find.text('Needed by'), findsOneWidget);
     await tester.tap(find.text('Restack the capture branch'));
     await tester.pump();
     expect(opened, [('strix', 'wo-dependent')]);
@@ -376,7 +416,7 @@ void main() {
       height: 2000,
     );
 
-    expect(find.text('PRIORITY'), findsOneWidget);
+    expect(find.text('Priority'), findsOneWidget);
     await tester.tap(find.text('Normal'));
     await tester.pump();
     await tester.tap(find.text('High'));

@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import '../../model/age.dart';
 import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
 import '../../model/marshal_model.dart' show MarshalAssignmentState;
+import '../../model/marshal_proposal.dart';
 import '../../model/marshal_supervisor.dart' show SupervisorAssignment;
 import '../../model/marshal_work.dart';
 import '../../model/place.dart';
@@ -9,6 +12,7 @@ import '../../model/queue_graph_layout.dart'
     show QueueGraphItem, layoutQueueGraph;
 import '../../model/work_item_model.dart' show Stage;
 import '../kit/kit.dart';
+import 'proposal_review.dart';
 
 /// The supervisor's Work view (supervisor design D2): this conversation's
 /// owned assignments, observed links and verified submissions, drawn apart from
@@ -33,6 +37,9 @@ class WorkPanel extends StatefulWidget {
     this.onRetryAssignment,
     this.onRetry,
     this.initialItem,
+    this.onApproveProposal,
+    this.preview,
+    this.canApprove,
   });
 
   /// The one Work projection for the scope.
@@ -62,6 +69,23 @@ class WorkPanel extends StatefulWidget {
   /// The item whose detail opens first, or null for the list.
   final MarshalWorkItem? initialItem;
 
+  /// Confirms one reviewed proposal: the shell opens the approval for
+  /// exactly that set, and nothing wider. Null leaves approval off the
+  /// review, which then names no action.
+  final void Function(MarshalProposal proposal, MarshalReviewedSet set)?
+  onApproveProposal;
+
+  /// The coordinator's preview of work it has yet to submit, when it wrote
+  /// one: discussion material, drawn apart from the stored drafts.
+  final MarshalProposalPreview? preview;
+
+  /// Whether the operator may approve work on [host] in one project, read
+  /// again from the project's Marshal access when a review opens (design D4,
+  /// plan 06-proposals task 1 step 9). Null leaves the bridge the
+  /// authority: a build that wires no access read offers the approval rather
+  /// than claiming a denial nobody read.
+  final Future<bool> Function(String host, String projectRoot)? canApprove;
+
   @override
   State<WorkPanel> createState() => _WorkPanelState();
 }
@@ -82,9 +106,21 @@ class _WorkPanelState extends State<WorkPanel> {
   /// when the projection itself reports no limit.
   bool _gone = false;
 
+  /// The submission whose proposal review is open, by its key, or null for
+  /// the list and the item's detail. One review at a time: a review holds
+  /// nothing open in the factory, so it never competes with the one detail
+  /// the panel holds.
+  String? _reviewing;
+
   /// The item the factory is holding open, as its host alias and id: one hold
   /// at a time, always released by a matching close.
   (String, String)? _held;
+
+  /// Whether the operator may approve the reviewed work, as the project's
+  /// Marshal access read answered it for the open review (design D4, plan
+  /// 06-proposals task 1 step 9). True until a read says no: a build that
+  /// wires no access read leaves the bridge the authority.
+  bool _canApprove = true;
 
   final _scroll = ScrollController();
 
@@ -107,6 +143,13 @@ class _WorkPanelState extends State<WorkPanel> {
   @override
   void didUpdateWidget(WorkPanel old) {
     super.didUpdateWidget(old);
+    final reviewing = _reviewing;
+    if (reviewing != null) {
+      final held = _submissionOfKey(widget.work, reviewing);
+      // The submission and its verified membership are gone from the read, so
+      // there is nothing left to review and the list is what shows.
+      if (held == null || !held.verified) _reviewing = null;
+    }
     final selected = _selected;
     if (selected == null) return;
     final current = _itemOfKey(
@@ -122,6 +165,77 @@ class _WorkPanelState extends State<WorkPanel> {
     if (current != null && !identical(current, selected)) {
       _selected = current;
     }
+  }
+
+  /// One submission in the projection, by its key: owner, project and its own
+  /// id. A bare id is not an identity, so the key is what finds it.
+  MarshalSubmission? _submissionOfKey(MarshalWork work, String key) {
+    for (final submission in work.submissions) {
+      if (submission.key == key) return submission;
+    }
+    return null;
+  }
+
+  /// One submission resolved into the set this conversation reviews, from
+  /// what the read already holds: its verified membership, the detail
+  /// records the factory keeps for its items, and the read's own limits.
+  ///
+  /// A partial, limited or cached snapshot disables the approval, and so does
+  /// a submission this conversation did not verify.
+  MarshalProposal? _proposalOf(MarshalSubmission submission) {
+    final work = widget.work;
+    return resolveSubmissionProposal(
+      work: work,
+      submission: submission,
+      store: widget.factory,
+      host: widget.host,
+      partial: work.partial || work.limited || work.cachedOnly,
+      canApprove: _canApprove,
+      preview: widget.preview?.text ?? '',
+      now: _now,
+    );
+  }
+
+  /// Opens the review of one submission's proposal: the one review at a
+  /// time, over the list and any item's detail.
+  ///
+  /// The operator's permission to approve the work is read again here, from
+  /// the project's Marshal access, so a grant revoked before the review opens
+  /// disables its approval with the reason (plan 06-proposals task 1 step 9).
+  void _openReview(MarshalSubmission submission) {
+    _release();
+    setState(() {
+      _selected = null;
+      _gone = false;
+      _reviewing = submission.key;
+      _canApprove = true;
+    });
+    unawaited(_readPermission(submission));
+  }
+
+  /// Reads whether the operator may approve work on the submission's host and
+  /// project, and keeps the answer for the open review. A read that fails is
+  /// not a denial: the bridge remains the authority.
+  Future<void> _readPermission(MarshalSubmission submission) async {
+    final read = widget.canApprove;
+    if (read == null) return;
+    final host = submission.host.trim().isEmpty
+        ? widget.host
+        : submission.host.trim();
+    bool allowed;
+    try {
+      allowed = await read(host, submission.projectRoot);
+    } catch (_) {
+      return;
+    }
+    if (!mounted || _reviewing != submission.key) return;
+    if (allowed == _canApprove) return;
+    setState(() => _canApprove = allowed);
+  }
+
+  /// Returns from the review to the list.
+  void _closeReview() {
+    setState(() => _reviewing = null);
   }
 
   @override
@@ -216,6 +330,25 @@ class _WorkPanelState extends State<WorkPanel> {
 
   @override
   Widget build(BuildContext context) {
+    final reviewing = _reviewing;
+    if (reviewing != null) {
+      final submission = _submissionOfKey(widget.work, reviewing);
+      final proposal = submission == null ? null : _proposalOf(submission);
+      // A submission the read no longer holds, or one this conversation did
+      // not verify, has nothing to review: the list is what shows.
+      if (proposal != null) {
+        return ProposalReview(
+          proposal: proposal,
+          preview: widget.preview,
+          now: _now,
+          onBack: _closeReview,
+          onOpen: widget.onOpen,
+          onApprove: widget.onApproveProposal == null
+              ? null
+              : (set) => widget.onApproveProposal!(proposal, set),
+        );
+      }
+    }
     final selected = _selected;
     if (selected != null) return _detailView(context, selected);
     return ListView(
@@ -456,6 +589,20 @@ class _WorkPanelState extends State<WorkPanel> {
               }),
             ),
           ]),
+          if (submission.verified)
+            if (_proposalOf(submission) case final proposal?
+                when proposal.steps.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s4),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Btn(
+                    'Review the ${proposal.steps.length} '
+                    '${proposal.steps.length == 1 ? 'step' : 'steps'}',
+                    onTap: () => _openReview(submission),
+                  ),
+                ),
+              ),
           if (expanded) ...[
             const SizedBox(height: Space.s8),
             if (shown.isEmpty)

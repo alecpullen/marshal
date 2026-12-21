@@ -2,11 +2,10 @@ import 'dart:async';
 
 import '../../model/connections_model.dart';
 import '../../model/fleet_store.dart' show describeFailure;
-import '../../model/plan_usage_model.dart';
+import '../../model/provider_usage_model.dart';
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
-import '../shared/plan_usage.dart';
 import 'connection_forms.dart';
 import 'webhook_setup.dart';
 
@@ -24,8 +23,6 @@ class ConnectionsSection extends StatelessWidget {
     super.key,
     required this.model,
     this.state,
-    this.plans,
-    this.host,
     this.onChanged,
   });
 
@@ -33,14 +30,6 @@ class ConnectionsSection extends StatelessWidget {
 
   /// The state the shell knows, when it knows more than the model does.
   final StateKind? state;
-
-  /// The subscription-plan readings, when this build has any (subscription
-  /// usage design U5): a provider that reports usage draws its windows under
-  /// its own detail. Null draws none, and reads nothing.
-  final PlanUsageModel? plans;
-
-  /// The host [model] reads, which is the one [plans] is asked about.
-  final String? host;
 
   /// Called when the host holds a provider the setup sheet created, so the
   /// shell reads this host's Models and routing rows again: the same host's
@@ -57,9 +46,8 @@ class ConnectionsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     // Listening here, not only in the page, so the note above the rows is
     // drawn again when a fix removes the last thing it counted.
-    final listen = Listenable.merge([model, ?plans]);
     return AnimatedBuilder(
-      animation: listen,
+      animation: model,
       builder: (context, _) => _page(context),
     );
   }
@@ -70,7 +58,7 @@ class ConnectionsSection extends StatelessWidget {
     final result = await showProviderSheet(
       context,
       model,
-      host: host ?? model.host,
+      host: model.host,
       enabled: _canAddProvider,
       onChanged: onChanged,
     );
@@ -122,20 +110,7 @@ class ConnectionsSection extends StatelessWidget {
           : null,
       group: (connection) =>
           connection.isProvider ? 'Model providers' : 'Repositories',
-      header: [
-        if (attention > 0) _AttentionNote(attention),
-        if (plans != null && host != null) ...[
-          if (attention > 0) const SizedBox(height: Space.s16),
-          _Plans(
-            plans: plans!,
-            host: host!,
-            providers: [
-              for (final connection in model.items)
-                if (connection.isProvider) connection,
-            ],
-          ),
-        ],
-      ],
+      header: [if (attention > 0) _AttentionNote(attention)],
       row: (connection, onTap) => RowItem(
         name: connection.name,
         description: connection.description,
@@ -168,40 +143,78 @@ class ConnectionsSection extends StatelessWidget {
       'A repository Marshal can read issues from and push branches to';
 }
 
-/// The subscription plans this host's providers report (subscription usage
-/// design decision 2): one card per provider that reports usage, with a meter
-/// per window and a line per balance, above the connections they belong to.
-///
-/// The cards follow the section's own provider order, so scanning the group is
-/// scanning the rows below it. A reading whose provider has no row here — the
-/// config could not be read, or the provider has since been renamed — is still
-/// what this host reports, so it is drawn after them rather than dropped.
-///
-/// A provider that reports nothing draws nothing, so a host with no plan reader
-/// shows no group at all rather than an empty meter.
-class _Plans extends StatelessWidget {
-  const _Plans({
-    required this.plans,
-    required this.host,
-    required this.providers,
-  });
+/// One model provider's plan usage, in its detail (usage UI design §2.6): a
+/// `Meter` per window (`Meter.fault` when the window is limited or at 90% or
+/// more), each window's reset time, a line per balance, the reading's age and
+/// the sentence its last read failed with.
+class _PlanUsage extends StatelessWidget {
+  const _PlanUsage({required this.connection, required this.now});
 
-  final PlanUsageModel plans;
-  final String host;
-
-  /// The providers the section lists, in the order its rows read them.
-  final List<Connection> providers;
+  final Connection connection;
+  final DateTime now;
 
   @override
   Widget build(BuildContext context) {
-    final held = {
-      for (final reading in plans.on(host)) reading.provider: reading,
-    };
-    final ordered = <PlanReading>[
-      for (final provider in providers) ?held.remove(provider.id),
-      ...held.values,
-    ];
-    return PlanUsagePlans(readings: ordered, now: plans.now, title: 'Plans');
+    final e = Ember.of(context);
+    final age = connection.usageAge;
+    final sentence = connection.usageError;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final window in connection.windows) ...[
+          _windowMeter(window),
+          if (planWindowReset(window, now) case final reset?) ...[
+            const SizedBox(height: Space.s2),
+            Text('Resets $reset', style: e.small.tint(e.muted)),
+          ],
+          const SizedBox(height: Space.s8),
+        ],
+        for (final balance in connection.balances) ...[
+          Text(_balanceWords(balance), style: e.monoSmall.tint(e.muted)),
+          const SizedBox(height: Space.s4),
+        ],
+        if (age != null && age.isNotEmpty)
+          Text('Read $age ago', style: e.small.tint(e.muted)),
+        if (sentence != null && sentence.isNotEmpty) ...[
+          const SizedBox(height: Space.s4),
+          Text('The last read failed: $sentence', style: e.small.tint(e.err)),
+        ],
+      ],
+    );
+  }
+
+  Widget _windowMeter(UsageWindow window) {
+    final share = window.used.clamp(0.0, 1.0);
+    final value = '${(share * 100).round()}%';
+    final tip = '${window.label}: $value';
+    if (window.limited == true || share >= 0.9) {
+      return Meter.fault(
+        label: window.label,
+        value: value,
+        fraction: share,
+        tooltip: tip,
+      );
+    }
+    return Meter(
+      label: window.label,
+      value: value,
+      fraction: share,
+      tooltip: tip,
+    );
+  }
+
+  static String _balanceWords(UsageBalance balance) {
+    final rounded = balance.remaining == balance.remaining.roundToDouble()
+        ? balance.remaining.toStringAsFixed(0)
+        : balance.remaining.toStringAsFixed(2);
+    final code = (balance.currency ?? '').toUpperCase();
+    final money = code.isEmpty || code == 'USD'
+        ? '\$$rounded'
+        : '$rounded $code';
+    final name = balance.label.isEmpty
+        ? 'Balance'
+        : '${balance.label[0].toUpperCase()}${balance.label.substring(1)}';
+    return '$name $money';
   }
 }
 
@@ -363,7 +376,7 @@ class _ForgeDetailState extends State<_ForgeDetail> {
               CredentialForm(
                 model: widget.model,
                 repoID: connection.id,
-                onDone: () => setState(() => _addingCredential = false),
+                onDone: (_) => setState(() => _addingCredential = false),
                 onCancel: () => setState(() => _addingCredential = false),
               ),
             ],
@@ -507,6 +520,12 @@ class _ProviderDetailState extends State<_ProviderDetail> {
           children: [
             for (final (term, meaning) in connection.facts)
               _Fact(term, meaning),
+            if (connection.windows.isNotEmpty ||
+                connection.balances.isNotEmpty ||
+                (connection.usageError ?? '').isNotEmpty) ...[
+              const SizedBox(height: Space.s12),
+              _PlanUsage(connection: connection, now: widget.model.now),
+            ],
             const SizedBox(height: Space.s4),
             if (probe != null)
               _ProbeAnswer(

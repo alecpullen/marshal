@@ -27,6 +27,7 @@ func reading(provider, label string, used float64, resetsIn time.Duration, now t
 			Used:    used,
 			ResetAt: now.Add(resetsIn).UTC().Format(time.RFC3339),
 		}},
+		ObservedAt: now.UTC().Format(time.RFC3339),
 	}
 }
 
@@ -80,12 +81,11 @@ func (s *planUsageStub) seam() factoryPlanUsage {
 			r, ok := s.readings[provider]
 			return r, ok && s.fresh[provider]
 		},
-		list: func() contract.ProviderUsageList {
+		list: func() contract.ProviderUsageAnswer {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			out := contract.ProviderUsageList{}
+			out := contract.ProviderUsageAnswer{}
 			for _, r := range s.readings {
-				r.AgeSeconds = 5
 				out.Providers = append(out.Providers, r)
 			}
 			return out

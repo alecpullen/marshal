@@ -37,6 +37,13 @@ const (
 	maxSampleTextBytes = 256
 	maxCategoryBytes   = 128
 	maxPathBytes       = 4096
+	maxFindingIDBytes  = 64
+	// maxEngineVersionBytes and maxProviderBytes match the configured-profile
+	// bounds (validateProfileFields, validProviderName) and the bridge's
+	// factoryOCRMaxVersionBytes / factoryOCRMaxProviderBytes, so a valid host
+	// result is never clipped past a bound the bridge accepts.
+	maxEngineVersionBytes = 128
+	maxProviderBytes      = 64
 )
 
 // Code is a typed failure/reason code. Errors returned by this package carry
@@ -411,8 +418,8 @@ func DecodeRange(raw []byte, expected Request, exitCode int) (Result, error) {
 	res := Result{
 		State:         state,
 		RunID:         runID,
-		EngineVersion: sanitizeWithSecret(m.Execution.OCRVersion, secret, maxSampleTextBytes),
-		Provider:      sanitizeWithSecret(m.Execution.Provider, secret, maxSampleTextBytes),
+		EngineVersion: sanitizeWithSecret(m.Execution.OCRVersion, secret, maxEngineVersionBytes),
+		Provider:      sanitizeWithSecret(m.Execution.Provider, secret, maxProviderBytes),
 		Model:         sanitizeWithSecret(m.Execution.Model, secret, maxSampleTextBytes),
 		SessionID:     sanitizeWithSecret(env.SessionID, secret, maxSampleTextBytes),
 		Coverage:      cov,
@@ -715,8 +722,14 @@ func decodeFindings(res Result, runID string, m *rawManifest, comments []rawComm
 		}
 		evidenceUsed += len(explanation)
 
+		// An evidence id is at most 64 bytes so the bridge never has to clip
+		// it (which would collide two findings or falsely look truncated).
+		// The index suffix keeps distinct findings distinct after the prefix
+		// is trimmed on a rune boundary.
+		suffix := fmt.Sprintf(":%d", i+1)
+		id := truncateUTF8(runID, maxFindingIDBytes-len(suffix)) + suffix
 		res.Findings = append(res.Findings, Finding{
-			ID:          fmt.Sprintf("%s:%d", runID, i+1),
+			ID:          id,
 			Severity:    parseSeverity(c.Severity),
 			Category:    sanitizeWithSecret(c.Category, secret, maxCategoryBytes),
 			Path:        c.Path,

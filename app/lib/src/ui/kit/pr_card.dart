@@ -357,8 +357,10 @@ class PrCard extends StatelessWidget {
             onTap: pull.sending ? null : actions.merge,
           ),
       ] else if (pull.state == PrState.failing) ...[
-        Row(
-          mainAxisSize: MainAxisSize.min,
+        Wrap(
+          spacing: Space.s2,
+          runSpacing: Space.s8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Tip(
               message: pull.sending
@@ -371,8 +373,7 @@ class PrCard extends StatelessWidget {
                 onTap: pull.sending ? null : actions.fix,
               ),
             ),
-            if (actions.fixChoices.isNotEmpty) ...[
-              const SizedBox(width: Space.s2),
+            if (actions.fixChoices.isNotEmpty)
               Menu(
                 choices: actions.fixChoices,
                 anchor: (context, toggle) => IconBtn(
@@ -381,7 +382,6 @@ class PrCard extends StatelessWidget {
                   onTap: pull.sending ? null : toggle,
                 ),
               ),
-            ],
           ],
         ),
         Btn('Full log', onTap: actions.fullLog),

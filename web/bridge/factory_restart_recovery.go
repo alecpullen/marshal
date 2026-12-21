@@ -44,6 +44,14 @@ func (c *FactoryController) recoverRestartCasualty(item FactoryItem, e FactoryEf
 	case e.Kind == "implement":
 		saved, err := c.attestRestartCasualty(item, e, boot)
 		return saved, true, err
+	case e.Kind == "describe":
+		saved, err := c.reprepareRestartCasualty(item, e, boot,
+			"the description runs again for the same head")
+		return saved, true, err
+	case e.Kind == "park":
+		saved, err := c.reprepareRestartCasualty(item, e, boot,
+			"parking the worker is idempotent and runs again")
+		return saved, true, err
 	case factoryRestartForgeKinds[e.Kind]:
 		// One reconcile, as a person's own does: the effect only reads the
 		// forge, and settles from what it finds there.

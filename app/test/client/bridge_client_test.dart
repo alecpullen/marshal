@@ -524,7 +524,7 @@ void main() {
     expect(fake.requests.single.uri, '/api/budgets');
   });
 
-  test('providerUsage reads the plan usage route', () async {
+  test('planUsage reads the plan usage route', () async {
     fake.reply(
       'GET',
       '/api/models/usage',
@@ -534,15 +534,16 @@ void main() {
             '{"providers":[{"provider":"codex","plan":"plus",'
             '"windows":[{"label":"5 hours","used":0.5,'
             '"resetsAt":"2026-12-13T12:00:00Z"}],'
-            '"observedAt":"2026-12-13T10:00:00Z","source":"response",'
-            '"ageSeconds":90},'
-            '{"provider":"ollama-cloud","balances":[{"label":"included",'
+            '"observedAt":"2026-12-13T10:00:00Z","source":"response"},'
+            '{"provider":"ollama-cloud","windows":[{"label":"month",'
+            '"used":0.28,"limited":true}],'
+            '"balances":[{"label":"included",'
             '"remaining":72.5,"allowance":100,"currency":"USD"}],'
-            '"ageSeconds":150,"error":"the endpoint answered 503"}]}',
+            '"error":"the endpoint answered 503"}]}',
       ),
     );
 
-    final usage = await client.providerUsage();
+    final usage = await client.planUsage();
 
     expect(usage.providers.map((entry) => entry.provider), [
       'codex',
@@ -550,13 +551,15 @@ void main() {
     ]);
     final codex = usage.providers.first;
     expect(codex.plan, 'plus');
-    expect(codex.ageSeconds, 90);
+    expect(codex.observedAt, '2026-12-13T10:00:00Z');
     expect(codex.windows!.single.label, '5 hours');
     expect(codex.windows!.single.used, 0.5);
+    expect(codex.windows!.single.limited, isNull);
     expect(codex.balances, isNull);
     // The failed poll keeps its last good reading in view, with the error
     // beside it, so a client shows a stale number rather than an empty meter.
     final ollama = usage.providers.last;
+    expect(ollama.windows!.single.limited, isTrue);
     expect(ollama.balances!.single.remaining, 72.5);
     expect(ollama.balances!.single.allowance, 100);
     expect(ollama.error, 'the endpoint answered 503');
@@ -1607,7 +1610,7 @@ void main() {
       const FakeReply(
         200,
         body:
-            '{"lanes":2,"held":1,"free":1,"next":['
+            '{"lanes":2,"held":1,"free":1,"paused":false,"next":['
             '{"itemId":"item-1","step":"resume_reviewer","started":true,'
             '"effectivePriority":"high"}],"items":['
             '{"itemId":"item-1","rank":"a0","lane":true},'

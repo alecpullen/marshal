@@ -143,6 +143,7 @@ func TestWireConstantsMatchTheSession(t *testing.T) {
 		{acpwire.ContentTypeSkillBody, session.ContentTypeSkillBody},
 		{acpwire.ContentTypeNarration, session.ContentTypeNarration},
 		{acpwire.ContentTypeCompaction, session.ContentTypeCompaction},
+		{acpwire.ContentTypeReflection, session.ContentTypeReflection},
 		{acpwire.ContentTypeSubagentReport, session.ContentTypeSubagentReport},
 		{acpwire.ContentTypeSubagentNotice, session.ContentTypeSubagentNotice},
 		{acpwire.ContentTypeWatchReport, session.ContentTypeWatchReport},

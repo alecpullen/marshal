@@ -12,10 +12,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"regexp"
+	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // maxFrameBytes bounds one inbound JSON-RPC frame from the child. A long
@@ -164,6 +169,12 @@ type Child struct {
 	// Nil keeps the pipe transport, which is also the fallback on a platform
 	// where the peer's process ID cannot be read.
 	Socket *SocketServeOptions
+
+	// Owner labels who this child serves — "agent <id>", "project <root>" or
+	// "control agent" — so a WARN line about a process that exited says
+	// whose process it was. It is a label for the log only; nothing routes
+	// on it.
+	Owner string
 
 	// OnRestart is invoked after each unexpected exit, once the
 	// replacement process has spawned. Intended for session resume.
@@ -481,6 +492,15 @@ func (c *Child) Request(ctx context.Context, method string, params any) (json.Ra
 		c.pendMu.Lock()
 		delete(c.pending, id)
 		c.pendMu.Unlock()
+		// Tell the child to end the request it can no longer answer, so a
+		// cancelled or stopped turn does not keep an agent (or its OCR
+		// subprocess) running. The waiter is gone, so this is best-effort
+		// and runs on its own goroutine: a child busy in a handler must
+		// never block the caller's return, and a stopped child's write
+		// error is ignored.
+		go func(id int) {
+			_ = c.Notify(cancelRequestMethod, map[string]any{"id": id})
+		}(id)
 		return nil, ctx.Err()
 	}
 }
@@ -639,7 +659,12 @@ func (c *Child) supervise() {
 		// generation's process, and only Wait releases it. Skipping this
 		// — on a timeout, an error, or a stop — leaves the child a zombie
 		// for the daemon's lifetime, unreachable by any later generation.
-		_ = tr.Wait()
+		//
+		// Wait's error is kept rather than discarded: it is the exit status
+		// or signal the WARN line below names, and without it the daemon's
+		// log says only that the process was respawned (factory worker
+		// exit, R1).
+		waitErr := tr.Wait()
 
 		// The generation is not over until its output has closed too:
 		// Wait closed the read end when it reaped a local process (so the
@@ -654,18 +679,25 @@ func (c *Child) supervise() {
 
 		c.mu.Lock()
 		stopping := c.stopping
+		gen := c.gen
 		c.mu.Unlock()
 		if stopping {
+			// A stop the bridge asked for is not an unexpected exit:
+			// nothing about it is logged here.
 			c.failPending(errStopped)
 			return
 		}
 
+		c.logChildExit(waitErr, gen)
 		c.failPending(errors.New("bridge: child exited"))
 		time.Sleep(restartBackoff)
 		if err := c.spawn(); err != nil {
 			// Respawn failure leaves the Child without a live process;
 			// requests keep failing fast and no further restart is
-			// attempted.
+			// attempted. It is logged the same way, so a child that never
+			// comes back is found in the log rather than by the gap.
+			slog.Default().Warn("webbridge: child respawn failed",
+				"owner", c.ownerLabel(), "generation", gen, "err", err)
 			c.failPending(fmt.Errorf("bridge: respawn: %w", err))
 			return
 		}
@@ -684,6 +716,117 @@ func (c *Child) supervise() {
 			c.OnRestart()
 		}
 	}
+}
+
+// childStderrTailBytes is how much of a dead child's stderr a WARN line
+// carries: enough to see why it died, and no more.
+const childStderrTailBytes = 2 << 10
+
+// childStderrMask replaces a credential-shaped value in child output.
+const childStderrMask = "[REDACTED]"
+
+var (
+	// childStderrBearer is a Bearer token, whatever its shape.
+	childStderrBearer = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	// childStderrUserinfo is a URL's userinfo: a password echoed in a remote.
+	childStderrUserinfo = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@`)
+	// childStderrAssignment is the value of an assignment to a name that says
+	// it is a credential: "API_KEY=…", "token=…", "authorization: …".
+	childStderrAssignment = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password|passwd|authorization|credential)[A-Za-z0-9_-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"']+)`)
+)
+
+// childStderrCredentialName reports whether an environment variable's name is
+// one whose value is a credential, so its value is masked wherever the child
+// echoed it.
+func childStderrCredentialName(name string) bool {
+	upper := strings.ToUpper(name)
+	if upper == "AUTHORIZATION" {
+		return true
+	}
+	for _, suffix := range []string{"_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD", "_CREDENTIAL"} {
+		if strings.HasSuffix(upper, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// logChildExit logs one WARN line about a child process that exited on its
+// own, before its pending requests are failed and a replacement is spawned:
+// whose process it was, which generation, how it exited and a bounded, masked
+// tail of its stderr, so the next occurrence is diagnosable and the line
+// carries no secret (factory worker exit, R1).
+func (c *Child) logChildExit(waitErr error, gen uint64) {
+	slog.Default().Warn("webbridge: child exited unexpectedly",
+		"owner", c.ownerLabel(), "generation", gen,
+		"status", exitStatus(waitErr), "stderr", c.childStderrTail())
+}
+
+// ownerLabel is who this child serves, as a WARN line names it.
+func (c *Child) ownerLabel() string {
+	if c.Owner == "" {
+		return "unknown owner"
+	}
+	return c.Owner
+}
+
+// childStderrTail prepares a dead child's stderr for a WARN line. Every value
+// the child's own environment holds under a credential's name is masked, then
+// the credential-shaped values a program can print; the text is then cut to
+// its last childStderrTailBytes on a rune boundary, with control bytes
+// replaced so a terminal escape never reaches the log.
+//
+// Masking runs before the cut: a value the cut would have left half in the
+// clear is masked whole.
+func (c *Child) childStderrTail() string {
+	c.mu.Lock()
+	env := c.Env
+	c.mu.Unlock()
+	if env == nil {
+		env = os.Environ()
+	}
+	// The longest values first, so a value that contains another is masked
+	// whole.
+	var values []string
+	for _, entry := range env {
+		name, value, ok := strings.Cut(entry, "=")
+		if ok && len(value) >= 8 && childStderrCredentialName(name) {
+			values = append(values, value)
+		}
+	}
+	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	s := c.StderrLog()
+	for _, v := range values {
+		s = strings.ReplaceAll(s, v, childStderrMask)
+	}
+	s = childStderrBearer.ReplaceAllString(s, "${1}"+childStderrMask)
+	s = childStderrUserinfo.ReplaceAllString(s, "${1}"+childStderrMask+"@")
+	s = childStderrAssignment.ReplaceAllStringFunc(s, func(match string) string {
+		sub := childStderrAssignment.FindStringSubmatch(match)
+		if sub[2] == childStderrMask || sub[2] == "Bearer" || sub[2] == "bearer" {
+			// The scheme's own token follows and the bearer pattern
+			// already masked it, and nothing else is masked twice.
+			return match
+		}
+		return sub[1] + childStderrMask
+	})
+	if len(s) > childStderrTailBytes {
+		s = s[len(s)-childStderrTailBytes:]
+		// Drop a broken leading rune, so the tail starts at a rune boundary.
+		for len(s) > 0 && !utf8.RuneStart(s[0]) {
+			s = s[1:]
+		}
+	}
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return ' '
+		case r < 0x20 || r == 0x7f:
+			return -1
+		default:
+			return r
+		}
+	}, s)
 }
 
 // failPending delivers err to every pending request and clears the

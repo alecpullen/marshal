@@ -83,10 +83,37 @@ type responsesReasoning struct {
 	Summary string `json:"summary,omitempty"`
 }
 
-// responsesText carries req.ResponseFormat through as text.format
-// (json_schema passthrough); nil when unset.
+// responsesTextFormat is the Responses API's flat text.format shape: for a
+// strict json_schema, name, strict and schema sit directly on format rather
+// than nested under a json_schema object. The nested shape is the Chat
+// Completions one, and the Responses API rejects it with HTTP 400.
+type responsesTextFormat struct {
+	Type   string          `json:"type"`
+	Name   string          `json:"name,omitempty"`
+	Strict bool            `json:"strict,omitempty"`
+	Schema json.RawMessage `json:"schema,omitempty"`
+}
+
+// responsesTextFormatOf converts a chat request's ResponseFormat into the
+// flat shape text.format carries. A json_object or text format sends its type
+// alone.
+func responsesTextFormatOf(rf *schema.ResponseFormat) *responsesTextFormat {
+	if rf == nil {
+		return nil
+	}
+	out := &responsesTextFormat{Type: rf.Type}
+	if rf.Type == "json_schema" && rf.JSONSchema != nil {
+		out.Name = rf.JSONSchema.Name
+		out.Strict = rf.JSONSchema.Strict
+		out.Schema = rf.JSONSchema.Schema
+	}
+	return out
+}
+
+// responsesText carries the flattened response format through as text.format;
+// nil when unset.
 type responsesText struct {
-	Format *schema.ResponseFormat `json:"format,omitempty"`
+	Format *responsesTextFormat `json:"format,omitempty"`
 }
 
 type responsesRequestBody struct {
@@ -370,8 +397,8 @@ func buildResponsesRequestBodyWithSystemRole(ctx context.Context, req schema.Cha
 	}
 
 	var text *responsesText
-	if req.ResponseFormat != nil {
-		text = &responsesText{Format: req.ResponseFormat}
+	if format := responsesTextFormatOf(req.ResponseFormat); format != nil {
+		text = &responsesText{Format: format}
 	}
 
 	// req.Stop is intentionally dropped: the Responses API has no stop
@@ -435,14 +462,14 @@ func (p *OpenAICompatible) responsesChat(ctx context.Context, req schema.ChatReq
 	events := make(chan schema.ChatEvent)
 	capture := newWireCapture(p.name)
 	if req.Stream {
-		go streamResponsesEvents(capture.wrap(resp.Body), capture, events)
+		go streamResponsesEvents(p.name, capture.wrap(resp.Body), capture, events)
 	} else {
-		go readResponsesResponse(capture.wrap(resp.Body), events)
+		go readResponsesResponse(p.name, capture.wrap(resp.Body), events)
 	}
 	return events, nil
 }
 
-func readResponsesResponse(body io.ReadCloser, events chan<- schema.ChatEvent) {
+func readResponsesResponse(providerName string, body io.ReadCloser, events chan<- schema.ChatEvent) {
 	defer close(events)
 	defer body.Close()
 
@@ -452,7 +479,7 @@ func readResponsesResponse(body io.ReadCloser, events chan<- schema.ChatEvent) {
 		return
 	}
 	if parsed.Error != nil {
-		events <- schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(parsed.Error.Message)}
+		events <- schema.ChatEvent{Type: schema.ChatEventError, Err: newStreamError(providerName, parsed.Error)}
 		return
 	}
 
@@ -530,7 +557,7 @@ type responsesToolBuffer struct {
 }
 
 // streamResponsesEvents consumes the Responses API SSE stream.
-func streamResponsesEvents(body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
+func streamResponsesEvents(providerName string, body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
 	defer close(events)
 	defer body.Close()
 
@@ -634,16 +661,21 @@ func streamResponsesEvents(body io.ReadCloser, capture *wireCapture, events chan
 			}
 		case "response.failed", "error":
 			msg := ev.Message
-			if msg == "" && ev.Error != nil {
-				msg = ev.Error.Message
+			wire := ev.Error
+			if wire == nil && ev.Response != nil {
+				wire = ev.Response.Error
 			}
-			if msg == "" && ev.Response != nil && ev.Response.Error != nil {
-				msg = ev.Response.Error.Message
+			if msg == "" && wire != nil {
+				msg = wire.Message
 			}
 			if msg == "" {
 				msg = "stream error event: " + ev.Type
 			}
-			events <- schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(msg)}
+			serr := &StreamError{Provider: providerName, Message: msg}
+			if wire != nil {
+				serr.Code, serr.Type = wire.codeString(), wire.Type
+			}
+			events <- schema.ChatEvent{Type: schema.ChatEventError, Err: serr}
 			return
 		case "response.created", "response.queued", "response.in_progress",
 			"response.content_part.added", "response.content_part.done",

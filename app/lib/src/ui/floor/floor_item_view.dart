@@ -3,7 +3,7 @@ import 'dart:async';
 import '../../model/factory_priority.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
-import '../../model/inbox_model.dart' as model show Ask;
+import '../../model/inbox_model.dart' as model show Ask, AskKind;
 import '../../model/model_choices.dart';
 import '../../model/work_item_model.dart';
 import '../factory/activity_block.dart';
@@ -115,6 +115,7 @@ class FloorItemView extends StatefulWidget {
     this.onAnswer,
     this.onAccept,
     this.onAdoptHead,
+    this.onSoftStart,
     this.onStopWorker,
     this.onStop,
     this.onDeliveryChoice,
@@ -203,6 +204,7 @@ class FloorItemView extends StatefulWidget {
   final Future<void> Function(String answer)? onAnswer;
   final Future<void> Function(String reason)? onAccept;
   final Future<void> Function(String reason)? onAdoptHead;
+  final Future<void> Function()? onSoftStart;
   final Future<void> Function()? onStopWorker;
 
   /// Stops the item: the ask's own Stop, which the page wires the same way.
@@ -385,6 +387,17 @@ class _FloorItemViewState extends State<FloorItemView> {
       else if (unreachable != null && placed.isNotEmpty)
         'Unreachable since ${exactTimeLabel(unreachable)}: its items wait',
     ].join(' · ');
+    // The ask card above already asks the pending decision's question, so an
+    // item whose ask card is drawn names the wait here rather than printing
+    // the question twice. A host that read no ask card for it keeps the
+    // question here, so it is never left unsaid.
+    final decisionQuestion = widget.order.item.decision?.question.trim() ?? '';
+    final decisionAsked =
+        widget.itemView?.asks.any(
+          (ask) => ask.kind == model.AskKind.decision,
+        ) ??
+        false;
+    final decisionLine = decisionAsked ? '' : decisionQuestion;
     return [
       // D5's header: the status word in its colour, the title, and the
       // programme line under it. In a sheet the title is the sheet's own, so
@@ -407,6 +420,15 @@ class _FloorItemViewState extends State<FloorItemView> {
                     style: e.strong,
                   ),
                 ],
+                if (decisionLine.isNotEmpty) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(
+                    decisionLine,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.body,
+                  ),
+                ],
                 if (programme.isNotEmpty) ...[
                   const SizedBox(height: Space.s4),
                   Text(
@@ -425,6 +447,26 @@ class _FloorItemViewState extends State<FloorItemView> {
                     style: e.small.tint(
                       widget.order.hostLoss != null ? e.err : e.muted,
                     ),
+                  ),
+                ],
+                if ((widget.itemView?.blockingQueuedLabel ?? '')
+                    .isNotEmpty) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(
+                    widget.itemView!.blockingQueuedLabel,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.small.tint(e.warn),
+                  ),
+                ],
+                if (widget.onSoftStart != null &&
+                    (widget.itemView?.canSoftStart ?? false)) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(
+                    softStartNote,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.small.tint(e.muted),
                   ),
                 ],
               ],
@@ -718,6 +760,17 @@ class _FloorItemViewState extends State<FloorItemView> {
           )
         : child;
     final actions = <Widget>[
+      if (widget.onSoftStart != null &&
+          (widget.itemView?.canSoftStart ?? false))
+        sized(
+          Tip(
+            message: softStartTip,
+            child: Btn(
+              softStartLabel,
+              onTap: () => unawaited(widget.onSoftStart!()),
+            ),
+          ),
+        ),
       if (widget.onOpenTranscript != null)
         sized(Btn('Open transcript', onTap: widget.onOpenTranscript)),
       if (widget.attachCommand != null && widget.onAttachTui != null)

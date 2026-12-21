@@ -115,7 +115,7 @@ void main() {
 
     // The plan is drawn in the recorded stack's words, with the completed
     // count and its segmented progress.
-    expect(find.text('WORK PLAN'), findsOneWidget);
+    expect(find.text('Work plan'), findsOneWidget);
     expect(find.text('3 of 3 done'), findsOneWidget);
     expect(find.byType(Segments), findsOneWidget);
     // A fully completed list folds to one expandable summary: no row and no
@@ -217,13 +217,13 @@ void main() {
     await pumpParked(tester, store);
 
     // The snapshot holds no band: no plan is invented for it.
-    expect(find.text('WORK PLAN'), findsNothing);
+    expect(find.text('Work plan'), findsNothing);
     expect(find.textContaining('done'), findsNothing);
     expect(find.byType(Segments), findsNothing);
     // Its transcript and the Session facts are still drawn.
     expect(find.text('The worker’s last words.'), findsOneWidget);
-    expect(find.text('SUBAGENTS'), findsOneWidget);
-    expect(find.text('SESSION'), findsOneWidget);
+    expect(find.text('Subagents'), findsOneWidget);
+    expect(find.text('Session'), findsOneWidget);
     expect(find.text('Transcript'), findsOneWidget);
     expect(find.text('Parked'), findsOneWidget);
     store.dispose();
@@ -399,7 +399,7 @@ void main() {
     await pumpParked(tester, missing);
     expect(find.text('The saved transcript is not available'), findsOneWidget);
     expect(find.textContaining('does not know this worker'), findsOneWidget);
-    expect(find.text('WORK PLAN'), findsNothing);
+    expect(find.text('Work plan'), findsNothing);
     expect(missing.overview, isNull);
     missing.dispose();
 
@@ -429,7 +429,7 @@ void main() {
       find.textContaining('The worker ran in a container.'),
       findsOneWidget,
     );
-    expect(find.text('WORK PLAN'), findsNothing);
+    expect(find.text('Work plan'), findsNothing);
     expect(unreadable.overview, isNull);
     unreadable.dispose();
     expect(tester.takeException(), isNull);

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"marshal/web/bridge/contract"
@@ -312,13 +313,22 @@ func factoryRerunPending(rr FactoryCheckRerun, c FactoryCheck, conf FactoryConfi
 	return true
 }
 
+// factoryConfirmStepUnavailable is step's answer when the failed checks owe
+// confirmation but this pass cannot perform it: the forge offers no re-run or
+// fresh run, the request was deferred, or the fresh run cannot be asked for.
+// It is never read as "no confirmation is owed": a caller that takes a
+// shortcut only when confirmation is not owed skips the shortcut instead.
+const factoryConfirmStepUnavailable = "unavailable"
+
 // factoryRoundConfirmFailedCI decides what to do about the failed checks on the
 // round's head before the item is sent back for them (design D6). wait means the
 // item waits for a re-run's, a fresh run's or the target branch's result; step
 // is the confirmation step the pass derives — "rerun" for a check whose run is
 // on the target as it is now, and "freshrun" for one whose run merged an
 // older target, which is never re-run in place (design D6, fresh-ci-run).
-// Neither means the item is sent back as before.
+// factoryConfirmStepUnavailable means confirmation is owed but cannot be
+// performed now, which is not the same as owing none; neither means the item is
+// sent back as before.
 //
 // The target branch's head the factory read is recorded on the round, so the
 // repair this pass opens, and the round it costs, can say whether the failing
@@ -395,7 +405,7 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	}
 	if fresh {
 		if !observed.CheckFreshRunnable {
-			return false, ""
+			return false, factoryConfirmStepUnavailable
 		}
 		if factoryRoundChecksRunning(*r) {
 			i.State = "checking"
@@ -403,12 +413,12 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 			return true, ""
 		}
 		if factoryRerunDeferredOut(*i) {
-			return false, ""
+			return false, factoryConfirmStepUnavailable
 		}
 		return false, "freshrun"
 	}
 	if !observed.CheckReRunnable {
-		return false, ""
+		return false, factoryConfirmStepUnavailable
 	}
 	// The forge refuses to re-run a workflow that is still running, so the
 	// failed check is re-run once the run's other jobs have finished. A forge
@@ -419,7 +429,7 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 		return true, ""
 	}
 	if factoryRerunDeferredOut(*i) {
-		return false, ""
+		return false, factoryConfirmStepUnavailable
 	}
 	return false, "rerun"
 }
@@ -2050,6 +2060,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			} else {
 				kind = "implement"
 				role = "implementer"
+				if last.DirectCIRepair != nil {
+					// A direct CI repair spawned a fresh implementer on a
+					// new route: the evidence rides the spawn to the
+					// implementation its new worker opens, so the repair is
+					// still validated and still consumes the one shortcut.
+					directCI = last.DirectCIRepair
+				}
 			}
 		case "seed":
 			if last.Outcome != nil && last.Outcome.Error != "" && factoryWorker(i, "implementer") == nil {
@@ -2234,29 +2251,30 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					kind = "review"
 					role = "reviewer"
 				}
+			} else if last.Kind == "resume" && last.DirectCIRepair != nil {
+				// The dedicated repair resume is bound to the source head,
+				// approval and route it was opened on (direct CI repair D2).
+				// It is evaluated before the route-changed rule below: a
+				// route-only approval revision after the repair resume must
+				// never spawn an unvalidated round two that drops the payload
+				// and leaks the raw failure log. The continuation revalidates
+				// that evidence, and the item returns to the park boundary for
+				// a fresh routing decision when the evidence moved or the
+				// implementer route changed.
+				if len(i.Approvals) > 0 && !factoryImplementerRouteChanged(i) {
+					conf := i.Approvals[len(i.Approvals)-1].Config
+					if payload, ok := factoryDirectCIRepairContinue(i, *last, observed, conf); ok {
+						kind = "implement"
+						role = "implementer"
+						directCI = payload
+						break
+					}
+				}
+				kind = "park"
+				role = "implementer"
 			} else if last.Kind == "resume" && len(i.Approvals) > 0 && last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
 				kind = "spawn"
 				role = "implementer"
-			} else if last.Kind == "resume" && last.DirectCIRepair != nil {
-				// The dedicated repair resume is bound to the source head and
-				// approval it was opened on (direct CI repair D2). Its
-				// continuation revalidates that evidence: a CI rerun, a moved
-				// head or a superseded approval answers no, and the item returns
-				// to the park boundary for a fresh routing decision rather than
-				// spending the shortcut on stale evidence.
-				conf := i.Approvals[len(i.Approvals)-1].Config
-				if payload, ok := factoryDirectCIRepairContinue(i, *last, observed, conf); ok {
-					kind = "implement"
-					role = "implementer"
-					directCI = payload
-				} else if !factoryRevisionCurrent(i, last.DirectCIRepair.ApprovalRevision) {
-					// A superseded approval uses the existing revision flow.
-					kind = "implement"
-					role = "implementer"
-				} else {
-					kind = "park"
-					role = "implementer"
-				}
 			} else if to := factoryParkedResumeTo(i); last.Kind == "resume" && to != "" {
 				// The resume followed the park that handed this item to the
 				// person, so it continues into the step the wait interrupted
@@ -2294,11 +2312,20 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				role = factoryStepRole(kind)
 				break
 			}
-			if last.ResumeTo == "" && last.WorkerRole == "implementer" && factoryParkedWaiting(i, *last) {
+			if last.ResumeTo == "" && last.WorkerRole == "implementer" && factoryParkedWaiting(i, *last) && !factoryRoundAwaitsReview(i) {
 				// A legacy parked_waiting park whose ResumeTo was left empty
 				// (for example, parked on no_progress, not_converging, or
 				// exhausted before parkWaiting simulated a retry grant) is a
 				// wait park, never a post-publish park waiting for CI/review.
+				//
+				// A park whose newest round published a head no review has
+				// read is not one of those: parkWaiting records an empty
+				// ResumeTo there too, because the step after a publish waits
+				// on the round's checks and derives nothing from the empty
+				// observation factoryResumeTo passes. That park joins the
+				// ordinary post-publish rule below — read the checks, then the
+				// reviewer — rather than opening a round with nothing to
+				// repair.
 				if len(i.Rounds) > 0 {
 					r := i.Rounds[len(i.Rounds)-1]
 					if r.Review != nil && r.Review.Outcome == "complete" && factoryRevisionCurrent(i, r.ApprovalRevision) && factoryRoundReviewClears(i, r) && factoryRoundCIState(i, r) == "passed" {
@@ -2384,17 +2411,34 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						factoryRecordPendingConflict(&i, conflictTarget, now)
 					}
 					if ciState == "failed" {
-						// A clear Go test failure on this head is the approved
-						// implementer's to repair before a review is commissioned
-						// (direct CI repair D2): derive the ordinary implement step
-						// through its usual gates, carrying the compact evidence.
-						// Only one direct repair is consumed per approval revision,
-						// and any uncertainty keeps the existing reviewer path.
-						if payload, ok := factoryDirectCIRepairFor(i, *r, observed, conf); ok {
-							kind = "implement"
-							role = "implementer"
-							directCI = payload
-							break
+						// The failed checks join the same target wait the
+						// reviewer's park boundary uses: a failure the target
+						// branch's head also has waits on the target, and a
+						// re-run or stale run keeps the existing reviewer
+						// confirmation path instead of spending the
+						// one-per-approval direct repair allowance. Only
+						// evidence that owes no confirmation takes the direct
+						// CI repair shortcut; confirmation this pass cannot
+						// perform now (an unavailable forge capability or a
+						// deferred request) is not "not owed" either, and keeps
+						// the existing reviewer path.
+						wait, step := factoryRoundConfirmFailedCI(&i, r, observed, now)
+						if wait {
+							return i, nil, nil
+						}
+						if step == "" {
+							// A clear Go test failure on this head is the approved
+							// implementer's to repair before a review is commissioned
+							// (direct CI repair D2): derive the ordinary implement step
+							// through its usual gates, carrying the compact evidence.
+							// Only one direct repair is consumed per approval revision,
+							// and any uncertainty keeps the existing reviewer path.
+							if payload, ok := factoryDirectCIRepairFor(i, *r, observed, conf); ok {
+								kind = "implement"
+								role = "implementer"
+								directCI = payload
+								break
+							}
 						}
 					}
 					kind = "spawn"
@@ -2547,7 +2591,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						if wait {
 							return i, nil, nil
 						}
-						if step != "" {
+						if step != "" && step != factoryConfirmStepUnavailable {
 							kind, role = step, ""
 						}
 					}
@@ -2596,7 +2640,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			kind = "park"
 			role = "reviewer"
 		case "describe":
-			if last.Outcome != nil && last.Outcome.Error != "" {
+			if last.Outcome != nil && (last.Outcome.Error != "" || (last.Outcome.Report != nil && last.Outcome.Report.Outcome != "complete")) {
+				// A describe turn that failed, returned an invalid report or
+				// asked needs_input did not finish describing: continue
+				// describe once the person answers instead of parking.
 				kind = "describe"
 				role = "implementer"
 			} else {
@@ -2823,6 +2870,12 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			return i, nil, fmt.Errorf("factory: unsupported completed effect %q", last.Kind)
 		}
 	}
+	if kind == "implement" && !prePushRepair && factoryPrePushRepairBefore(i, len(i.Effects)) != nil {
+		// A parked pre-push failure resumed into implement: this turn answers
+		// the check that failed before anything was pushed, so it continues the
+		// round it is already in rather than opening a new one.
+		prePushRepair = true
+	}
 	if kind == "implement" {
 		// continuesRound is set when this turn is the newest round's own work
 		// continued rather than a new round opened (design D2). The rules that
@@ -2901,7 +2954,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// already seen.
 			reviews := factoryApprovalReviews(i)
 			if factoryReviewsNotConverging(reviews) && !factoryGrantIsAfter(i, reviews[len(reviews)-1].Round.FinishedAt) {
-				factoryDecision(&i, "not_converging", factoryNotConvergingReason(reviews), now)
+				factoryDecision(&i, "not_converging", factoryNotConvergingReason(i, reviews), now)
 				return i, nil, nil
 			}
 		}
@@ -3033,10 +3086,21 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// (spec §3.3).
 	if kind == "implement" || kind == "publish" || kind == "seed" || kind == "restack" || kind == "update" || kind == "describe" {
 		if w := factoryWorker(i, "implementer"); w != nil && w.Parked {
-			if kind == "describe" {
-				resumeTo = "describe"
+			if kind == "implement" && directCI != nil && factoryImplementerRouteChanged(i) {
+				// The parked implementer stands on a route the latest
+				// approval no longer carries: resuming it would reopen the
+				// old worker on the old route, so the direct CI repair is
+				// prepared on a fresh implementer spawned on the new route
+				// instead. The compact evidence rides the spawn to the
+				// implementation it opens, so the repair is never unvalidated
+				// and no raw check log reaches the implementer's prompt.
+				kind, role, round = "spawn", "implementer", 0
+			} else {
+				if kind == "describe" {
+					resumeTo = "describe"
+				}
+				kind, role, round = "resume", "implementer", 0
 			}
-			kind, role, round = "resume", "implementer", 0
 		}
 	}
 	if kind == "review" {
@@ -3074,7 +3138,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		i.Effects[len(i.Effects)-1].ResumeTo = resumeTo
 		e.ResumeTo = resumeTo
 	}
-	if directCI != nil && (kind == "implement" || kind == "resume") {
+	if directCI != nil && (kind == "implement" || kind == "resume" || kind == "spawn") {
 		// The compact evidence rides the dedicated repair resume, when the
 		// implementer is parked, and the implementation that consumes the
 		// shortcut (direct CI repair D2). It is copied so the effect and the
@@ -3215,6 +3279,17 @@ func factoryRoundRepairsNothing(i FactoryItem, round int) bool {
 	return !factoryRoundCausesOf(i, round, len(i.Effects)).any()
 }
 
+// factoryRoundAwaitsReview reports whether the item's newest round published a
+// head that no review has read yet: the post-publish join (its checks, then a
+// reviewer) is still owed for it.
+func factoryRoundAwaitsReview(i FactoryItem) bool {
+	if len(i.Rounds) == 0 {
+		return false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	return r.HeadSHA != "" && r.Review == nil && r.FinishedAt.IsZero()
+}
+
 // factoryNothingToRepairReason says, in words for the person, that the round has
 // nothing to repair and what they can do instead: check the item again, which
 // re-reads its pull request and checks, or stop it.
@@ -3256,12 +3331,17 @@ func factoryRoundReviewRepeat(i FactoryItem, r FactoryRound) bool {
 // fixed the earlier finding with this id. A missing or false answer leaves the
 // earlier finding unfixed, so the round is sent back.
 func factoryFindingAnswerFixed(answers []FindingAnswer, id string) bool {
+	found := false
 	for _, answer := range answers {
-		if answer.ID == id {
-			return answer.Fixed
+		if answer.ID != id {
+			continue
+		}
+		found = true
+		if !answer.Fixed {
+			return false
 		}
 	}
-	return false
+	return found
 }
 
 // factoryRoundReviewSendsBack reports whether the round's review sends the item
@@ -3288,9 +3368,44 @@ func factoryRoundReviewSendsBack(i FactoryItem, r FactoryRound) bool {
 	return false
 }
 
+// factoryUnfixedEarlierFindings is every earlier finding the round's review still
+// owes an answer for and did not answer fixed: a repeat review that returned
+// findings nil and answered an earlier finding with fixed false is still a review
+// that sends the item back. An earlier finding the review reported again directly
+// is already counted there, so it is left out of this list.
+func factoryUnfixedEarlierFindings(i FactoryItem, r FactoryRound) []factoryEarlierFinding {
+	if r.Review == nil {
+		return nil
+	}
+	required := factoryRoundRequiredAnswers(i, r)
+	if len(required) == 0 {
+		return nil
+	}
+	var out []factoryEarlierFinding
+	for _, earlier := range required {
+		if factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
+			continue
+		}
+		duplicated := false
+		for _, f := range r.Review.Findings {
+			if f.Path == earlier.Finding.Path && f.Line == earlier.Finding.Line &&
+				strings.EqualFold(strings.TrimSpace(f.Title), strings.TrimSpace(earlier.Finding.Title)) {
+				duplicated = true
+				break
+			}
+		}
+		if duplicated {
+			continue
+		}
+		out = append(out, earlier)
+	}
+	return out
+}
+
 // factoryRoundReviewSendBackCount counts the findings of the round's review that
 // send the item back (design D5): the count the not-converging rule reads, so a
 // should-fix finding outside the repair does not read as an unanswered finding.
+// An earlier finding the review answered fixed false counts as one too.
 func factoryRoundReviewSendBackCount(i FactoryItem, r FactoryRound) int {
 	if r.Review == nil {
 		return 0
@@ -3302,6 +3417,7 @@ func factoryRoundReviewSendBackCount(i FactoryItem, r FactoryRound) int {
 			n++
 		}
 	}
+	n += len(factoryUnfixedEarlierFindings(i, r))
 	return n
 }
 
@@ -3382,7 +3498,7 @@ func factoryGrantIsAfter(i FactoryItem, finished time.Time) bool {
 // factoryNotConvergingReason states the stop: the count of findings a repair has
 // to answer in every review the rule read, oldest first, and the findings the
 // newest of them left open, shortened to one line each.
-func factoryNotConvergingReason(reviews []factoryReviewed) string {
+func factoryNotConvergingReason(i FactoryItem, reviews []factoryReviewed) string {
 	counts := make([]string, 0, len(reviews))
 	for _, r := range reviews {
 		counts = append(counts, fmt.Sprint(r.Count))
@@ -3395,6 +3511,13 @@ func factoryNotConvergingReason(reviews []factoryReviewed) string {
 			continue
 		}
 		title := factoryReviewWords(f.Title)
+		if title == "" {
+			continue
+		}
+		open = append(open, truncateRunes(title, factoryConvergenceTitleLimit))
+	}
+	for _, earlier := range factoryUnfixedEarlierFindings(i, last.Round) {
+		title := factoryReviewWords(earlier.Finding.Title)
 		if title == "" {
 			continue
 		}
@@ -3657,6 +3780,12 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	}
 	e.Status = "completed"
 	o := factoryCopy(outcome)
+	// factoryCopy round-trips through JSON, and the bridge-internal carriers are
+	// never on the wire: they are kept here so a completed outcome still names
+	// the iteration, stack conflict or dirty paths it was produced with.
+	o.Continuation = outcome.Continuation
+	o.StackConflict = outcome.StackConflict
+	o.ReviewerDirtyPaths = outcome.ReviewerDirtyPaths
 	e.Outcome = &o
 	if strings.TrimSpace(o.Error) == "" {
 		// A turn that completed cleanly has no transport stall left to name:
@@ -4228,7 +4357,12 @@ type FactoryController struct {
 	queueContextHook func()
 	wake             chan struct{}
 	readyWake        chan struct{}
-	after            func(time.Duration) <-chan time.Time
+	// completionProgress records that a pass moved a reviewed merge batch. A
+	// batch sends one reviewed merge per pass, so the pass that follows one is
+	// due at once rather than after the poll delay: Run reads and clears this
+	// after each pass.
+	completionProgress atomic.Bool
+	after              func(time.Duration) <-chan time.Time
 	// passWatchAfter is how the stuck-pass watchdog waits between looks
 	// (factory_health.go). It is a seam of its own rather than the loop's
 	// after: a test drives the five-minute threshold without sleeping and
@@ -4243,6 +4377,11 @@ type FactoryController struct {
 	// under it, so a health read cannot hold a lock the tick waits on.
 	healthMu sync.Mutex
 	health   factorySchedulerHealth
+	// pause is the host's pause as the last tick read it. It is a read-through
+	// mirror of the durable setting, not a second source of truth: the gate
+	// must not read the settings file while it holds mu, and Health reads
+	// memory only. Nil means not paused.
+	pause atomic.Pointer[contract.FactoryPause]
 	// tickObs holds the observations the running tick has already made, by item
 	// id, so one tick reads each item once. It is nil outside a tick.
 	tickObs map[string]factoryObservedResult
@@ -4373,6 +4512,10 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 		}
 	}
 	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, pendingSlots: map[string]struct{}{}, tickWait: factoryTickWaitsDispatched, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	// Health, the queue and the admission gate all read this mirror. A pause
+	// survives a restart, so the replacement must report it before its first
+	// tick — and before an HTTP or MCP pause measures an idempotent repeat.
+	c.refreshPause()
 	if store != nil {
 		store.hostKnown = func(name string) bool {
 			if name == factoryHostLocal {
@@ -4659,6 +4802,13 @@ func (c *FactoryController) RequestRepair(itemID, requestID, reason string) (Fac
 				ID: requestID, Reason: reason, AdditionalRounds: 1, At: now,
 			})
 			granted = true
+		} else if strings.TrimSpace(reason) != "" {
+			// The allowance is not spent, so no round is bought: the grant
+			// carries the person's instruction to the next step without adding
+			// a round, and factoryRetryReasonSection delivers it.
+			dst.Grants = append(dst.Grants, FactoryGrant{
+				ID: requestID, Reason: reason, AdditionalRounds: 0, At: now,
+			})
 		}
 		dst.Decision = nil
 		dst.State = "repairing"
@@ -4866,7 +5016,7 @@ func (c *FactoryController) Quiesce() error {
 				// decision.
 				break
 			}
-			if factoryCollectableTurn(item.Effects[len(item.Effects)-1]) {
+			if factoryShutdownCollectableTurn(item.Effects[len(item.Effects)-1]) {
 				// A worker turn the next image can collect stays dispatched:
 				// the agent kept the turn running across the restart, and the
 				// next boot collects its outcome from the turn the journal
@@ -4928,6 +5078,7 @@ func (c *FactoryController) Run(ctx context.Context) error {
 				return runCtx.Err()
 			}
 		}
+		progress := c.completionProgress.Swap(false)
 		delay := c.pollDelay()
 		if failed {
 			failures++
@@ -4939,6 +5090,17 @@ func (c *FactoryController) Run(ctx context.Context) error {
 			failures = 0
 			if readyPass {
 				c.recordGoodPass()
+			}
+			if progress {
+				// A reviewed merge batch moved in this pass. A batch sends one
+				// reviewed merge per pass, so its next entry is one pass away,
+				// not one poll delay away: the loop takes it at once instead
+				// of pacing a reviewed batch at one merge per poll interval.
+				// A forge rate-limit pause still holds it back, because that
+				// pause holds the forge and not the scheduler.
+				if until := c.forgePauseDelay(); until < delay {
+					delay = until
+				}
 			}
 		}
 		select {
@@ -5111,6 +5273,24 @@ func (c *FactoryController) pollDelay() time.Duration {
 	}
 	return delay
 }
+
+// forgePauseDelay is how long a forge rate limit still holds the loop back:
+// nothing reaches the forge before the pause lifts, capped at the one minute
+// the loop keeps for what does not need the forge. A pause that has lifted is
+// no wait at all.
+func (c *FactoryController) forgePauseDelay() time.Duration {
+	c.obsMu.Lock()
+	pause := c.obs.pauseUntil
+	c.obsMu.Unlock()
+	until := pause.Sub(c.now())
+	if until <= 0 {
+		return 0
+	}
+	if until > time.Minute {
+		return time.Minute
+	}
+	return until
+}
 func (c *FactoryController) internalUpdate(i FactoryItem, tag string, mutate func(*FactoryItem) error) (FactoryItem, error) {
 	raw, _ := json.Marshal(map[string]any{"internal": tag, "version": i.Version})
 	saved, err := c.store.Update(i.ID, fmt.Sprintf("internal-%s-%s-%d", i.ID, tag, i.Version), i.Version, raw, mutate, c.now())
@@ -5232,7 +5412,7 @@ func (c *FactoryController) factoryLanesNow() int {
 // call, exactly as the scheduler derives it, so the answer can never drift from
 // the work the controller would dispatch next.
 func (c *FactoryController) Queue() FactoryQueueStatus {
-	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Items: []FactoryQueueEntry{}, Next: []FactoryQueueNext{}}
+	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Paused: c.factoryPause() != nil, Items: []FactoryQueueEntry{}, Next: []FactoryQueueNext{}}
 	if c == nil || c.store == nil {
 		return status
 	}
@@ -5406,9 +5586,9 @@ func factoryNamesItem(ids []string, id string) bool {
 }
 
 // factoryNotAlongsideLaneHeld is the item joined to itemID by a not-alongside
-// edge that holds a lane now, or "" when none does. Not-alongside items never
-// hold lanes together (spec §4.2), so a partner holding one is the reason this
-// item's spawn or resume cannot start yet.
+// edge that holds its not-alongside lane now, or "" when none does. Not-alongside
+// items never mutate together (spec §4.2, D1), so a partner holding one is the
+// reason this item's spawn or resume cannot start yet.
 func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 	if c == nil || c.store == nil {
 		return ""
@@ -5421,7 +5601,7 @@ func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 		if other.ID == itemID || !factoryNotAlongsidePartner(self, other) {
 			continue
 		}
-		if factoryHoldsLane(other) {
+		if factoryHoldsNotAlongsideLane(other) {
 			return other.ID
 		}
 	}
@@ -5429,8 +5609,8 @@ func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 }
 
 // factoryNotAlongsideLaneHolders is every item joined to itemID by a
-// not-alongside edge that holds a lane now, in the journal's order, or nil
-// when none does.
+// not-alongside edge that holds its not-alongside lane now, in the journal's
+// order, or nil when none does.
 func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []string {
 	if c == nil || c.store == nil {
 		return nil
@@ -5441,7 +5621,7 @@ func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []stri
 	}
 	var held []string
 	for _, other := range c.store.List() {
-		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsLane(other) {
+		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) {
 			held = append(held, other.ID)
 		}
 	}
@@ -5462,6 +5642,10 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if !c.isReady() {
 		return nil
 	}
+	// Read the host's pause once for this pass, before anything is prepared.
+	// The mirror is what the admission gate and a health read consult; the
+	// store is read here and nowhere on the dispatch path.
+	c.refreshPause()
 	// Each host's capacity report is read on the home's scheduling cadence
 	// before anything is placed on a host (multi-host factory design H5,
 	// decision 1). Only a configured multi-host factory reads one; with one
@@ -6338,7 +6522,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// need that has since failed or closed must still stop that spawn, so
 		// the question is raised instead of the prepared effect dispatched.
 		view := c.factoryNeedView()
-		met, failed, _ := factoryNeedsMet(view, i)
+		met, failed, _ := factoryNeedsStart(c.factoryHostSettingsNow(), view, i)
 		if !met {
 			if len(failed) > 0 && i.Decision == nil {
 				reason := factoryNeedFailedReason(view, failed[0])
@@ -6356,7 +6540,9 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 					return err
 				}
 			}
-			return nil
+			if len(failed) > 0 || !factorySoftStarted(i) {
+				return nil
+			}
 		}
 		if i.Stack == nil && factoryStackNeverMade(i) {
 			// The base is fixed once, before anything runs on the item
@@ -6891,6 +7077,13 @@ func (c *FactoryController) releasePendingSlot(id string) {
 // dispatches it. Nothing is written, so the journal never records a dispatch that
 // did not start.
 func (c *FactoryController) reserveDispatch(item FactoryItem, e FactoryEffect, what string) (func(), error) {
+	// One consultation, at the only point an effect becomes dispatched. A
+	// refusal leaves the effect prepared and writes nothing, so the journal
+	// never records a dispatch that did not start — the same shape a drain
+	// leaves behind.
+	if c.factoryPause() != nil {
+		return nil, errFactoryPaused
+	}
 	seam := c.drain()
 	if seam == nil {
 		return func() {}, nil
@@ -7533,6 +7726,15 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			}
 		}
 	}
+	if exited, ok := factoryWorkerExited(runErr); ok && exited.TurnID != "" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+		// The request that carried the prompt was lost because the worker's
+		// child process exited, and the restored session shows the turn that
+		// request started: it is collected the way a restarted daemon collects
+		// one, from the recovery pass that runs next. The step stays
+		// dispatched and no decision is raised (factory worker exit, R2).
+		c.Wake()
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.Wake()
@@ -7589,6 +7791,23 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 				})
 				return nil
 			}
+		}
+		if factoryTransientReportFailure(runErr) && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+			// The turn finished and its report could not be read for a
+			// transient reason: the work is committed in the checkout, so the
+			// report is the factory's to ask for again rather than a person's
+			// to clear. The retry is the existing one — the worker is parked
+			// and the derivation resumes it into the same step — and it is
+			// bounded per step. Only once that budget is spent is the decision
+			// raised, and it says how many automatic attempts were made.
+			attempts, retried, err := c.retryTransientReport(dispatched, e, runErr)
+			if err != nil {
+				return err
+			}
+			if retried {
+				return nil
+			}
+			runErr = fmt.Errorf("%w: the report was retried automatically %d time(s) before this", runErr, attempts)
 		}
 		if e.Kind == "publish" && errors.Is(runErr, errFactoryPublishRetry) {
 			if factoryPublishRetryCount(dispatched, e.ID) < factoryRepeatedFailureLimit-1 && dispatched.State != "stopping" {
@@ -7652,7 +7871,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// on overflow when it did nothing (factory_provider_pool_schedule.go).
 			return c.settleProviderCapacity(dispatched, e, capacity)
 		}
-		if limited := factoryProviderLimitOf(runErr); limited != nil && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+		if limited := factoryResolveProviderLimit(factoryProviderLimitOf(runErr), dispatched); limited != nil && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
 			// The worker's model provider refused the turn with a rate, usage
 			// or quota limit. The turn ended, so its outcome is not uncertain,
 			// and every item on that provider would stop the same way: the
@@ -7669,6 +7888,14 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 				}
 			}
 			runErr = fmt.Errorf("%w: %v", ErrFactoryRefused, runErr)
+		}
+		if exited, ok := factoryWorkerExited(runErr); ok && exited.TurnID == "" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+			// The request that carried the prompt failed because the worker's
+			// child process exited, and the restored session proved the prompt
+			// never ran: the same step is re-dispatched within the bounded
+			// stall budget, charging no repair round and raising no decision
+			// (factory worker exit, R2).
+			return c.settleStreamStalled(dispatched, e, factoryWorkerExitCause, checkpoint)
 		}
 		if stallCause != "" {
 			// The turn's model provider cut its stream off: the same step is
@@ -7828,6 +8055,158 @@ func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffec
 		c.Wake()
 	}
 	return err
+}
+
+// factoryTransientReportRetries bounds how many times one finished worker
+// turn's report is retried automatically after the synthesis failed in a way
+// another attempt can answer: a cut or interrupted stream, one attempt's
+// timeout, a provider rate limit, a control call that never answered. The work
+// is finished and committed, so the read of its report is the factory's to
+// retry; a person is asked only once the budget is spent.
+const factoryTransientReportRetries = 3
+
+// factoryReportRetryEvent is the history event one automatic report retry
+// journals. It is counted the way the publish retry is counted, from the
+// journal itself, so no new field is added and an older journal keeps its
+// bytes.
+const factoryReportRetryEvent = "report_retry"
+
+// errFactoryReportRetryUnapplied aborts the journal write of an automatic
+// report retry that no longer applies: nothing is written, so the decision the
+// caller raises next writes over the version this turn read.
+var errFactoryReportRetryUnapplied = errors.New("factory: the automatic report retry no longer applies")
+
+// factoryReportSynthesisErrorText reports whether an effect's outcome error is
+// a finished worker turn's report the synthesis could not read for a transient
+// reason. A report the controller itself rejected is never one: another call
+// would only transcribe the same turn differently, not honestly.
+func factoryReportSynthesisErrorText(text string) bool {
+	if text == "" || strings.Contains(text, ErrFactoryInvalidResult.Error()) {
+		return false
+	}
+	if !strings.Contains(text, ErrFactoryUncertain.Error()) {
+		return false
+	}
+	return strings.Contains(text, "report synthesis:")
+}
+
+// factoryTransientReportFailure reports whether err is a finished worker turn's
+// report that could not be read for a transient reason, so asking again — and,
+// when the item's own route keeps failing, asking another route — may answer.
+func factoryTransientReportFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrFactoryInvalidResult) || errors.Is(err, ErrFactoryRefused) {
+		return false
+	}
+	if !errors.Is(err, ErrFactoryUncertain) {
+		return false
+	}
+	return factoryReportSynthesisErrorText(err.Error())
+}
+
+// factoryReportRetryCount is how many automatic report retries the journal
+// already records for this round's step: each retry leaves the step it retried
+// completed with the transient report error, so the item's own effects are the
+// count and no field of its own is needed.
+func factoryReportRetryCount(item FactoryItem, kind string, round int) int {
+	count := 0
+	for _, e := range item.Effects {
+		if e.Kind != kind || e.Round != round || e.Outcome == nil {
+			continue
+		}
+		if factoryReportSynthesisErrorText(e.Outcome.Error) {
+			count++
+		}
+	}
+	return count
+}
+
+// factoryRetryTransientReport journals the automatic report retry of step.
+//
+// The step is completed as one whose report could not be read, and the worker
+// is parked with the step the item resumes into: the derivation that follows
+// derives the resume that reloads the worker's saved session and then the same
+// step again, which is the retry a person's own retry command already
+// derives. No round, grant or decision is spent, and a step whose budget is
+// spent, or whose worker is already parked, is left to the caller's decision.
+func factoryRetryTransientReport(dst *FactoryItem, step FactoryEffect, w FactoryWorker, cause error, now time.Time) (attempts int, retried bool, err error) {
+	if len(dst.Effects) == 0 {
+		return 0, false, ErrFactoryConflict
+	}
+	last := &dst.Effects[len(dst.Effects)-1]
+	if last.ID != step.ID || last.Kind != step.Kind || last.Status != "dispatched" {
+		return 0, false, ErrFactoryConflict
+	}
+	attempts = factoryReportRetryCount(*dst, step.Kind, step.Round)
+	if attempts >= factoryTransientReportRetries {
+		// The budget is spent: the caller raises the decision, which names
+		// how many automatic attempts were made.
+		return attempts, false, nil
+	}
+	for n := range dst.Workers {
+		if dst.Workers[n].AgentID == w.AgentID && dst.Workers[n].Parked {
+			// The worker is already parked: there is no park to journal and
+			// no saved session to reload, so nothing here retries the report.
+			return attempts, false, nil
+		}
+	}
+	last.Status = "completed"
+	last.Outcome = &FactoryOutcome{EffectID: last.ID, Error: cause.Error()}
+	parked := w
+	e := factoryNext(dst, "park", w.Role, 0, now)
+	park := &dst.Effects[len(dst.Effects)-1]
+	park.Worker = &parked
+	park.ResumeTo = step.Kind
+	if dst.Decision != nil && dst.Decision.Kind == "recovery" {
+		dst.Decision = nil
+	}
+	dst.State = factoryStateAfterRecovery(step)
+	dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryReportRetryEvent, EffectID: e.ID,
+		Message: fmt.Sprintf("the %s turn's report could not be read: %s; the parked worker resumes into it (attempt %d of %d)", step.Kind, cause.Error(), attempts+1, factoryTransientReportRetries)})
+	return attempts, true, nil
+}
+
+// retryTransientReport applies the automatic report retry to the journal. It
+// answers with the automatic attempts the journal already recorded for the step
+// and whether the retry was journalled; a conflict leaves the item to the
+// caller's decision, as an item that moved on has nothing for this turn to
+// retry.
+func (c *FactoryController) retryTransientReport(item FactoryItem, e FactoryEffect, cause error) (int, bool, error) {
+	attempts := factoryReportRetryCount(item, e.Kind, e.Round)
+	if e.Worker == nil || attempts >= factoryTransientReportRetries {
+		// Nothing is written when there is no retry to journal: the decision
+		// the caller raises after this reads the journal exactly as it stands.
+		return attempts, false, nil
+	}
+	for _, w := range item.Workers {
+		if w.AgentID == e.Worker.AgentID && w.Parked {
+			return attempts, false, nil
+		}
+	}
+	_, err := c.internalUpdate(item, factoryReportRetryEvent, func(dst *FactoryItem) error {
+		got, applied, uerr := factoryRetryTransientReport(dst, e, *e.Worker, cause, c.now())
+		attempts = got
+		if uerr != nil {
+			return uerr
+		}
+		if !applied {
+			// The retry no longer applies to the journal as it stands: the
+			// write is refused rather than made with no change, so the
+			// caller's decision writes over the version this turn read.
+			return errFactoryReportRetryUnapplied
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrFactoryConflict) || errors.Is(err, errFactoryReportRetryUnapplied) {
+			return attempts, false, nil
+		}
+		return attempts, false, err
+	}
+	c.Wake()
+	return attempts, true, nil
 }
 
 // settleNotStarted returns a dispatched effect to the step the scheduler
@@ -8358,9 +8737,11 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 	case "set_priority":
 		return factoryApplySetPriority(i, c, p, items, now)
 	case "set_edges":
-		return factoryApplySetEdges(i, c, view)
+		return factoryApplySetEdges(i, c, view, now)
 	case "drop_need":
 		return factoryApplyDropNeed(i, c, now)
+	case "soft_start":
+		return factoryApplySoftStart(i, p, view, items, now)
 	case "accept":
 		return factoryApplyAcceptance(i, c, p, now)
 	case "retry":

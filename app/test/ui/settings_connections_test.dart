@@ -269,10 +269,7 @@ void main() {
       final model = ConnectionsModel(BridgeClient(fake), host: host);
       addTearDown(model.dispose);
       await model.load();
-      await pump(
-        tester,
-        ConnectionsSection(model: model, host: host, state: state),
-      );
+      await pump(tester, ConnectionsSection(model: model, state: state));
       await tester.tap(find.text('Add provider'));
       await tester.pumpAndSettle();
       return (model, fake);
@@ -367,7 +364,7 @@ void main() {
 
         await tester.tap(find.text('Close'));
         await tester.pumpAndSettle();
-        expect(find.text('MODEL PROVIDERS'), findsOneWidget);
+        expect(find.text('Model providers'), findsOneWidget);
         expect(find.text('ollama'), findsOneWidget);
       },
     );
@@ -649,10 +646,7 @@ void main() {
       addTearDown(studioModel.dispose);
       await localModel.load();
       await studioModel.load();
-      await pump(
-        tester,
-        ConnectionsSection(model: studioModel, host: 'studio'),
-      );
+      await pump(tester, ConnectionsSection(model: studioModel));
       await tester.tap(find.text('Add provider'));
       await tester.pumpAndSettle();
       expect(find.text('On studio'), findsOneWidget);
@@ -696,7 +690,6 @@ void main() {
             valueListenable: host,
             builder: (context, name, _) => ConnectionsSection(
               model: name == 'local' ? localModel : studioModel,
-              host: name,
             ),
           ),
         ),
@@ -738,7 +731,7 @@ void main() {
       await model.load();
       await pump(
         tester,
-        ConnectionsSection(model: model, host: 'local', state: StateKind.stale),
+        ConnectionsSection(model: model, state: StateKind.stale),
       );
       expect(find.text('local'), findsOneWidget);
       expect(
@@ -756,7 +749,7 @@ void main() {
         models: ModelsConfig.fromJson(modelsBody()),
       );
       addTearDown(fixture.dispose);
-      await pump(tester, ConnectionsSection(model: fixture, host: 'local'));
+      await pump(tester, ConnectionsSection(model: fixture));
       expect(
         tester.widget<Btn>(find.widgetWithText(Btn, 'Add provider')).onTap,
         isNull,
@@ -773,7 +766,7 @@ void main() {
       final model = ConnectionsModel(BridgeClient(fake), host: 'local');
       addTearDown(model.dispose);
       await model.load();
-      await pump(tester, ConnectionsSection(model: model, host: 'local'));
+      await pump(tester, ConnectionsSection(model: model));
       return (fake, model);
     }
 
@@ -794,7 +787,7 @@ void main() {
         find.text('1 connection needs you. Open it to fix it.'),
         findsOneWidget,
       );
-      expect(find.text('REPOSITORIES'), findsOneWidget);
+      expect(find.text('Repositories'), findsOneWidget);
     });
 
     testWidgets('connecting a repository registers it and lists it', (
@@ -984,6 +977,50 @@ void main() {
       // The detail reads what is true now, and the row no longer needs you.
       expect(find.text('Change credential'), findsOneWidget);
       expect(find.textContaining('needs you'), findsNothing);
+    });
+
+    testWidgets('a new credential can be made while a repository is being '
+        'connected', (tester) async {
+      // A credential was once made only in a repository's detail, so a token
+      // for a repository that was not connected yet became a secret with no
+      // credential naming it: the connect sheet's list never showed it.
+      final (bridge, _) = await open(tester);
+      await tester.tap(find.text('Connect a repository').first);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byType(EditableText).first,
+        'https://git.example.com/acme/widgets.git',
+      );
+      await tester.pump();
+      await tester.tap(find.text('None yet'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('A new credential'));
+      await tester.pumpAndSettle();
+
+      // The credential is stored before the repository exists, so no repo was
+      // registered with it yet, and the name follows the repository's id.
+      await tester.enterText(find.widgetWithText(Field, 'Token'), 'tok_1');
+      await tester.pump();
+      await tester.tap(find.text('Save credential'));
+      await tester.pumpAndSettle();
+
+      expect(bridge.order, [
+        'PUT /api/secrets/git/acme-widgets-token',
+        'POST /api/credentials',
+      ]);
+      expect(
+        bridge.sent('POST', '/api/credentials').single['id'],
+        'acme-widgets-token',
+      );
+      expect(find.text('acme-widgets-token'), findsOneWidget);
+
+      await tester.tap(find.text('Connect the repository'));
+      await tester.pumpAndSettle();
+
+      final repo = bridge.sent('POST', '/api/repos').single;
+      expect(repo['id'], 'acme-widgets');
+      expect(repo['credRef'], 'acme-widgets-token');
     });
 
     testWidgets('a token just attached asks the forge again', (tester) async {
@@ -1219,7 +1256,7 @@ void main() {
 
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
-      expect(find.text('MODEL PROVIDERS'), findsOneWidget);
+      expect(find.text('Model providers'), findsOneWidget);
       expect(find.text('lmstudio'), findsOneWidget);
       expect(find.textContaining('sk-1'), findsNothing);
     });

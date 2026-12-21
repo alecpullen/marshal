@@ -456,6 +456,12 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 			TUIOnly:     true,
 		},
 		{
+			Name:        "usage",
+			Description: "Show plan usage for the active provider, and the other providers that report it",
+			Group:       groupSettings,
+			TUIOnly:     true,
+		},
+		{
 			Name:        "memory",
 			Description: "Open memory browser",
 			Group:       groupSettings,
@@ -871,6 +877,12 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 				}
 				return Text("Exported to " + path)
 			},
+		},
+		{
+			Name:        "reflect",
+			Description: "Review recent completed turns for a durable lesson (advisory only; sends selected evidence to the configured model, which may be remote)",
+			Group:       groupWorkflow,
+			TUIOnly:     true,
 		},
 		{
 			Name:        "postmortem",

@@ -35,6 +35,9 @@ type factoryQueueContext struct {
 	lanesTaken bool
 	lanes      int
 
+	hostSettingsTaken bool
+	hostSettingsValue FactoryHostSettings
+
 	hostLanesTaken bool
 	lanesByHost    map[string]int
 	heldByHost     map[string]int
@@ -57,6 +60,10 @@ type factoryQueueContext struct {
 
 	claimTaken bool
 	claimants  []factoryLaneClaimant
+
+	blockedTaken bool
+	blockedCount map[string]int
+	blockedIDs   map[string][]string
 }
 
 // newQueueContext builds the context for a read of the journal as it stands now.
@@ -103,6 +110,79 @@ func (q *factoryQueueContext) item(id string) (FactoryItem, bool) {
 	return i, ok
 }
 
+// factoryBlockedQueuedIDCap bounds the ids a status names beside the count:
+// the count is always the whole number, and a client that wants the whole list of
+// a very wide subtree reads the queue itself.
+const factoryBlockedQueuedIDCap = 200
+
+// blockedQueued answers how many distinct queued items transitively need id and
+// the ids themselves, sorted and bounded (blast radius design D1). The count is
+// derived once per read from the journal snapshot, and it walks only queued
+// dependents: a closed or non-queued item is never counted and never carries
+// the walk past itself.
+func (q *factoryQueueContext) blockedQueued(id string) (int, []string) {
+	if q == nil {
+		return 0, nil
+	}
+	if !q.blockedTaken {
+		q.blockedTaken = true
+		q.blockedCount, q.blockedIDs = factoryBlockedQueuedCounts(q.items)
+	}
+	return q.blockedCount[id], q.blockedIDs[id]
+}
+
+// factoryBlockedQueuedCounts derives each item's queued dependents from the
+// needs graph: the items whose transitive needs include it, counted and named
+// over queued items alone. The walk is cycle-safe and never counts closed or
+// stopped items.
+func factoryBlockedQueuedCounts(items []FactoryItem) (map[string]int, map[string][]string) {
+	byID := make(map[string]FactoryItem, len(items))
+	dependents := make(map[string][]string, len(items))
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	for _, item := range items {
+		for _, need := range item.Needs {
+			dependents[need] = append(dependents[need], item.ID)
+		}
+	}
+	counts := make(map[string]int, len(items))
+	ids := make(map[string][]string, len(items))
+	for _, root := range items {
+		seen := map[string]bool{root.ID: true}
+		queue := []string{root.ID}
+		var blocked []string
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for _, depID := range dependents[cur] {
+				if seen[depID] {
+					continue
+				}
+				seen[depID] = true
+				dep, ok := byID[depID]
+				if !ok || dep.State != "queued" {
+					// A closed, stopped or otherwise non-queued dependent is
+					// never counted and never carries the walk past itself.
+					continue
+				}
+				blocked = append(blocked, depID)
+				queue = append(queue, depID)
+			}
+		}
+		if len(blocked) == 0 {
+			continue
+		}
+		sort.Strings(blocked)
+		counts[root.ID] = len(blocked)
+		if len(blocked) > factoryBlockedQueuedIDCap {
+			blocked = blocked[:factoryBlockedQueuedIDCap]
+		}
+		ids[root.ID] = blocked
+	}
+	return counts, ids
+}
+
 // itemsFunc is the journal view the admitted actions are probed against: the
 // same snapshot every other question of this read is answered from.
 func (q *factoryQueueContext) itemsFunc() factoryItems {
@@ -127,6 +207,24 @@ func (q *factoryQueueContext) lanesNow() int {
 		q.lanes = q.c.factoryLanesNow()
 	}
 	return q.lanes
+}
+
+// hostSettings is the host settings the read's early-start gate uses, read
+// once per read and defaulting when the read has no controller. It is a store
+// read and a JSON decode, so a read with many queued items asks it once, the
+// way lanesNow asks the host's lanes once.
+func (q *factoryQueueContext) hostSettings() FactoryHostSettings {
+	if q == nil {
+		return factoryDefaultHostSettings
+	}
+	if !q.hostSettingsTaken {
+		q.hostSettingsTaken = true
+		q.hostSettingsValue = factoryDefaultHostSettings
+		if q.c != nil {
+			q.hostSettingsValue = q.c.factoryHostSettingsNow()
+		}
+	}
+	return q.hostSettingsValue
 }
 
 // diskAllowsSpawn is the host's disk gate, measured once per read: it is a
@@ -528,10 +626,16 @@ func (q *factoryQueueContext) laneClaimant(i FactoryItem) (factoryLaneClaimant, 
 	if !ok {
 		return factoryLaneClaimant{}, false
 	}
-	// A queued item starts only when every need is met (spec §4.1).
+	// A queued item starts only when every need may start it (stacked early
+	// start D1): merged, or published Round 1 cleanly unless the item opted out.
 	if i.State == "queued" && len(i.Needs) > 0 {
-		if met, _, _ := factoryNeedsMet(q.needView(), i); !met {
-			return factoryLaneClaimant{}, false
+		if met, failed, _ := factoryNeedsStart(q.hostSettings(), q.needView(), i); !met {
+			// A soft-started item may start on its need's published head
+			// while the need is unmerged; a failed need still blocks it,
+			// exactly as the scheduler's queued gate reads it.
+			if len(failed) > 0 || !factorySoftStarted(i) {
+				return factoryLaneClaimant{}, false
+			}
 		}
 	}
 	// Not-alongside items never hold lanes together (spec §4.2): a partner
@@ -614,8 +718,46 @@ func (q *factoryQueueContext) laneWaitersAhead(self FactoryItem) int {
 	})
 }
 
+// factoryNotAlongsideStates are the states in which an item is actively mutating
+// or executing a worker turn, so holds its not-alongside lane (spec D1).
+var factoryNotAlongsideStates = map[string]bool{
+	"preparing": true, "implementing": true, "repairing": true, "reviewing": true,
+}
+
+// factoryNotAlongsideEffectKinds are the effect kinds that mutate or execute a
+// worker turn: in flight, they keep the not-alongside lane held even from a
+// wait-only state (spec D1). resume starts or continues a worker turn, so it is
+// here with the lane and turn effects that start one.
+var factoryNotAlongsideEffectKinds = map[string]bool{
+	"spawn": true, "resume": true, "seed": true, "implement": true,
+	"restack": true, "publish": true, "review": true, "describe": true,
+}
+
+// factoryNotAlongsideEffectStatuses are the statuses that mean an effect is
+// still in flight.
+var factoryNotAlongsideEffectStatuses = map[string]bool{
+	"prepared": true, "dispatched": true, "uncertain": true,
+}
+
+// factoryHoldsNotAlongsideLane reports whether the item holds its not-alongside
+// lane: only while it is actively mutating or executing a worker turn, or while
+// a mutating effect is in flight (spec D1). A wait-only state — checking,
+// ready, needs_input, stopped or closed — releases the lane when no mutating
+// effect is in flight, so a peer may start and run beside it.
+func factoryHoldsNotAlongsideLane(i FactoryItem) bool {
+	if factoryNotAlongsideStates[i.State] {
+		return true
+	}
+	for _, e := range i.Effects {
+		if factoryNotAlongsideEffectKinds[e.Kind] && factoryNotAlongsideEffectStatuses[e.Status] {
+			return true
+		}
+	}
+	return false
+}
+
 // notAlongsideLaneHeld is the item joined to itemID by a not-alongside edge that
-// holds a lane now, or "" when none does.
+// holds its not-alongside lane now, or "" when none does.
 func (q *factoryQueueContext) notAlongsideLaneHeld(itemID string) string {
 	self, found := q.item(itemID)
 	if !found {
@@ -625,7 +767,7 @@ func (q *factoryQueueContext) notAlongsideLaneHeld(itemID string) string {
 		if other.ID == itemID || !factoryNotAlongsidePartner(self, other) {
 			continue
 		}
-		if q.lanesH[other.ID] {
+		if factoryHoldsNotAlongsideLane(other) {
 			return other.ID
 		}
 	}
@@ -633,7 +775,8 @@ func (q *factoryQueueContext) notAlongsideLaneHeld(itemID string) string {
 }
 
 // notAlongsideLaneHolders is every item joined to itemID by a not-alongside edge
-// that holds a lane now, in the journal's order, or nil when none does.
+// that holds its not-alongside lane now, in the journal's order, or nil when none
+// does.
 func (q *factoryQueueContext) notAlongsideLaneHolders(itemID string) []string {
 	self, found := q.item(itemID)
 	if !found {
@@ -641,7 +784,7 @@ func (q *factoryQueueContext) notAlongsideLaneHolders(itemID string) []string {
 	}
 	var held []string
 	for _, other := range q.items {
-		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && q.lanesH[other.ID] {
+		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) {
 			held = append(held, other.ID)
 		}
 	}
@@ -730,19 +873,24 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 	if q.c != nil && q.c.factoryWorkerAsking(i) != nil {
 		return "person", nil
 	}
-	// A queued item starts only when every need is met, which is the gate the
-	// scheduler itself applies before it derives anything (spec §4.1). The
-	// needs still waiting are the ones named: a failed one is a question for
-	// the person, which the decision above reports.
+	// A queued item starts only when every need may start it, which is the
+	// gate the scheduler itself applies before it derives anything (stacked
+	// early start D1). The needs still waiting are the ones named: a failed
+	// one is a question for the person, which the decision above reports.
 	if i.State == "queued" && len(i.Needs) > 0 {
-		if met, failed, waiting := factoryNeedsMet(q.needView(), i); !met {
-			if len(waiting) == 0 {
-				// Nothing is still on its way, so the needs the person answers
-				// are the failed ones, and they are named: the queue never
-				// reports `need` without saying which (spec §7.1).
-				return "need", failed
+		if met, failed, waiting := factoryNeedsStart(q.hostSettings(), q.needView(), i); !met {
+			// A soft-started item may start on its need's published head
+			// while the need is unmerged; a failed need still blocks it,
+			// exactly as the scheduler's queued gate reads it.
+			if len(failed) > 0 || !factorySoftStarted(i) {
+				if len(waiting) == 0 {
+					// Nothing is still on its way, so the needs the person answers
+					// are the failed ones, and they are named: the queue never
+					// reports `need` without saying which (spec §7.1).
+					return "need", failed
+				}
+				return "need", waiting
 			}
-			return "need", waiting
 		}
 	}
 	if on := q.notAlongsideBlocked(i); len(on) > 0 {

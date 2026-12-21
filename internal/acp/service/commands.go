@@ -5,11 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/commands"
 )
+
+// serviceCommandNames are the TUI-only commands the session's service runs
+// itself so a wire client (Studio) can offer them: Commands reports them as
+// CommandKindHeadless and Command runs them through the service method instead
+// of a registry handler. Kept beside Commands and Command and pinned by a
+// test, as headlessCommandNames is kept beside headlessCommands
+// (internal/acp/mcpauth.go:21-47).
+var serviceCommandNames = map[string]bool{"reflect": true}
 
 // maxActionResults bounds how many results' row actions a session keeps. A
 // person drills through one panel at a time, so the newest sixteen results are
@@ -34,6 +43,11 @@ func (s *Session) Commands() []acpwire.CommandInfo {
 	out := make([]acpwire.CommandInfo, len(cmds))
 	for i, c := range cmds {
 		out[i] = commands.Info(c)
+		if serviceCommandNames[strings.ToLower(c.Name)] {
+			// A command the service runs itself is headless-capable over
+			// the wire even though its registry entry is TUIOnly.
+			out[i].Kind = acpwire.CommandKindHeadless
+		}
 	}
 	return out
 }
@@ -51,6 +65,10 @@ func (s *Session) Command(ctx context.Context, name string, args []string) (acpw
 	cmd, ok := s.cmds.Lookup(name)
 	if !ok {
 		return acpwire.CommandResult{}, fmt.Errorf("inproc: no command /%s", name)
+	}
+	if serviceCommandNames[strings.ToLower(strings.TrimSpace(name))] {
+		res, err := s.Reflect(ctx)
+		return acpwire.CommandResult{Text: res.Text}, err
 	}
 	if cmd.Handler == nil {
 		return acpwire.CommandResult{}, nil

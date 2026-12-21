@@ -7,6 +7,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart'
     show BridgeUnreachable, Request, Response, Transport;
 import 'package:marshal_app/src/model/connections_model.dart';
+import 'package:marshal_app/src/model/provider_usage_model.dart';
 
 import '../support/fake_bridge.dart';
 import '../support/sockets.dart';
@@ -365,6 +366,89 @@ void main() {
       );
       // The list was still read to check, and the host did not hold it.
       expect(transport.readAgain, isTrue);
+    });
+  });
+
+  group('a provider\'s plan reading', () {
+    final now = DateTime.utc(2026, 12, 20, 10, 5);
+
+    /// A models document with opencode-go configured beside the local provider.
+    ModelsConfig planConfig() {
+      final json = jsonDecode(_modelsJson()) as Map<String, dynamic>;
+      (json['providers'] as Map<String, dynamic>)['opencode-go'] = {
+        'type': 'opencode-go',
+        'baseUrl': 'https://opencode.ai',
+        'toolCalling': true,
+        'hasKey': true,
+        'keySource': 'config',
+      };
+      return ModelsConfig.fromJson(json);
+    }
+
+    test('a provider with two windows fills its connection\'s windows', () {
+      final usage = ProviderUsageModel.fixture(
+        hosts: [
+          HostPlanUsage(
+            host: 'local',
+            answer: ProviderUsageAnswer(
+              providers: [
+                ProviderUsage(
+                  provider: 'opencode-go',
+                  plan: 'Pro',
+                  observedAt: now
+                      .subtract(const Duration(minutes: 4))
+                      .toIso8601String(),
+                  windows: [
+                    UsageWindow(label: '5 hours', used: .61),
+                    UsageWindow(label: 'week', used: .94),
+                  ],
+                  balances: [
+                    UsageBalance(
+                      label: 'included',
+                      remaining: 72.5,
+                      currency: 'USD',
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+        now: () => now,
+      );
+      addTearDown(usage.dispose);
+      final model = ConnectionsModel.fixture(
+        host: 'local',
+        models: planConfig(),
+        usage: usage,
+      );
+      addTearDown(model.dispose);
+
+      final row = model.items.firstWhere((c) => c.id == 'opencode-go');
+      expect(row.windows, hasLength(2));
+      expect(row.windows[0].label, '5 hours');
+      expect(row.windows[1].label, 'week');
+      expect(row.balances, hasLength(1));
+      expect(row.balances.single.remaining, 72.5);
+      expect(row.usageAge, '4m');
+    });
+
+    test('a provider with no reading leaves an empty list rather than '
+        'removing the connection', () {
+      final usage = ProviderUsageModel.fixture(now: () => now);
+      addTearDown(usage.dispose);
+      final model = ConnectionsModel.fixture(
+        host: 'local',
+        models: planConfig(),
+        usage: usage,
+      );
+      addTearDown(model.dispose);
+
+      final row = model.items.firstWhere((c) => c.id == 'opencode-go');
+      expect(row.windows, isEmpty);
+      expect(row.balances, isEmpty);
+      expect(row.usageAge, isNull);
+      expect(row.usageError, isNull);
     });
   });
 }

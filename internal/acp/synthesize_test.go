@@ -6,10 +6,14 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"marshal/internal/acpclient/rpc"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
+	"marshal/internal/llm/pricing"
 	"marshal/internal/llm/provider"
+	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 	"marshal/web/bridge/contract"
 )
@@ -42,6 +46,8 @@ type synthStubProvider struct {
 	answer string
 	// model records the model the handler asked for.
 	model string
+	// usage is reported on the done event when non-nil.
+	usage *schema.TokenUsage
 }
 
 func (p *synthStubProvider) Name() string { return "stub" }
@@ -54,8 +60,35 @@ func (p *synthStubProvider) Chat(_ context.Context, req schema.ChatRequest) (<-c
 	p.model = req.Model
 	ch := make(chan schema.ChatEvent, 2)
 	ch <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: p.answer}
-	ch <- schema.ChatEvent{Type: schema.ChatEventDone}
+	ch <- schema.ChatEvent{Type: schema.ChatEventDone, Usage: p.usage}
 	close(ch)
+	return ch, nil
+}
+
+// synthBlockProvider blocks in Chat until its context ends, so a test can
+// cancel an in-flight synthesis call.
+type synthBlockProvider struct {
+	started chan struct{}
+	ended   chan struct{}
+}
+
+func (p *synthBlockProvider) Name() string { return "block" }
+
+func (p *synthBlockProvider) Models(context.Context) ([]schema.ModelInfo, error) { return nil, nil }
+
+func (p *synthBlockProvider) Capabilities(context.Context) schema.ProviderCapabilities {
+	return schema.ProviderCapabilities{StructuredOutput: true}
+}
+
+func (p *synthBlockProvider) Chat(ctx context.Context, _ schema.ChatRequest) (<-chan schema.ChatEvent, error) {
+	close(p.started)
+	ch := make(chan schema.ChatEvent)
+	go func() {
+		defer close(ch)
+		<-ctx.Done()
+		close(p.ended)
+		ch <- schema.ChatEvent{Type: schema.ChatEventError, Err: ctx.Err()}
+	}()
 	return ch, nil
 }
 
@@ -513,5 +546,90 @@ func TestOCRAttribution(t *testing.T) {
 				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestHostSynthesizeReportAppliesPricingOverride pins that the host prices a
+// synthesis call with the [models.overrides.<ref>.pricing] entry the user
+// configured, rather than the built-in table or an unpriced zero.
+func TestHostSynthesizeReportAppliesPricingOverride(t *testing.T) {
+	cfg := synthTestConfig("ollama/default-model")
+	cfg.Models.Overrides["ollama/big-model"] = routing.ModelOverride{
+		Pricing: &pricing.ModelPricing{InputPerMTokCents: 1000, OutputPerMTokCents: 2000},
+	}
+	r := &SynthesizeReporter{
+		home: t.TempDir(),
+		load: func() (config.Config, error) { return cfg, nil },
+		buildProvider: func(name string, pc config.ProviderConfig, dataDir string, margin int, sessionID string) (provider.Provider, error) {
+			return &synthStubProvider{
+				caps:   schema.ProviderCapabilities{StructuredOutput: true, ToolCalling: true},
+				answer: synthTestComplete,
+				usage:  &schema.TokenUsage{PromptTokens: 1_000_000, CompletionTokens: 1_000_000},
+			}, nil
+		},
+	}
+	res := synthCall(t, r, acpwire.SynthesizeReportParams{
+		Role:         acpwire.SynthesizeRoleImplementer,
+		FinalMessage: "Added the guard.",
+		Routing:      &acpwire.SynthesizeRouting{Model: "ollama/big-model", Role: "implementer"},
+	})
+	if res.Usage == nil || !res.Usage.Priced {
+		t.Fatalf("usage = %+v, want the pricing override applied", res.Usage)
+	}
+	if res.Usage.CostMicroUSD != 30_000_000 {
+		t.Fatalf("CostMicroUSD = %d, want 30000000 from the override", res.Usage.CostMicroUSD)
+	}
+}
+
+// TestHostSynthesizeReportCancelsOnCancelRequest pins that a $/cancel_request
+// ends an in-flight host/synthesize_report call: a superseded turn's
+// transcription does not keep a model answering.
+func TestHostSynthesizeReportCancelsOnCancelRequest(t *testing.T) {
+	prov := &synthBlockProvider{started: make(chan struct{}), ended: make(chan struct{})}
+	r := &SynthesizeReporter{
+		home: t.TempDir(),
+		load: func() (config.Config, error) { return synthTestConfig("ollama/default-model"), nil },
+		buildProvider: func(name string, pc config.ProviderConfig, dataDir string, margin int, sessionID string) (provider.Provider, error) {
+			return prov, nil
+		},
+	}
+	client := startTestAgent(t, func(srv *Server) {
+		srv.Handle(acpwire.MethodHostSynthesizeReport, r.SynthesizeReport)
+	})
+	conn := rpc.NewConn(client, rpc.Handlers{})
+	defer conn.Close()
+
+	raw, err := json.Marshal(acpwire.SynthesizeReportParams{
+		Role:         acpwire.SynthesizeRoleImplementer,
+		FinalMessage: "Added the guard.",
+	})
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	callDone := make(chan error, 1)
+	go func() {
+		callDone <- conn.Call(ctx, acpwire.MethodHostSynthesizeReport, json.RawMessage(raw), nil)
+	}()
+
+	select {
+	case <-prov.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("synthesis never reached the provider")
+	}
+	cancel()
+
+	select {
+	case <-prov.ended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the cancelled synthesis call was not ended")
+	}
+	select {
+	case err := <-callDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Call = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the cancelled call did not return")
 	}
 }

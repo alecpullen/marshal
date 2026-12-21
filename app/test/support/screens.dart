@@ -86,6 +86,8 @@ import 'package:marshal_app/src/model/fleet_recovery.dart'
         TurnState;
 import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/factory_priority.dart';
+import 'package:marshal_app/src/model/factory_store.dart'
+    show RouteChangeRefusal, RouteChangeReport;
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
@@ -129,7 +131,7 @@ import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/usage_model.dart';
 import 'package:marshal_app/src/model/audit_log_model.dart';
-import 'package:marshal_app/src/model/plan_usage_model.dart';
+import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
 import 'package:marshal_app/src/model/agents_model.dart';
@@ -205,6 +207,7 @@ import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart'
     show RecoveryChoice;
+import 'package:marshal_app/src/ui/factory/route_change_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
@@ -649,55 +652,49 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
-Widget _overview({
-  StateKind? state,
-  List<HostSetup> setups = const [],
-  List<PlanWarning> planWarnings = const [],
-}) => Overview(
-  overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
-  now: shellNow,
-  hosts: shellHosts,
-  // The warning each window at or above 90% raises, as the usage model hands
-  // them to the Overview (subscription usage design decision 4). They come
-  // from the readings, never from the bridge's attention feed.
-  planWarnings: planWarnings,
-  pulls: [
-    _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-    _pull(
-      number: 132,
-      title: 'Fix flaky calendar test',
-      group: PullGroup.failing,
-      checkSummary: '1 failing: unit',
-      checks: const [
-        PullCheckView('build', PullCheckState.passed),
-        PullCheckView('unit', PullCheckState.failed),
+Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
+    Overview(
+      overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
+      now: shellNow,
+      hosts: shellHosts,
+      pulls: [
+        _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
+        _pull(
+          number: 132,
+          title: 'Fix flaky calendar test',
+          group: PullGroup.failing,
+          checkSummary: '1 failing: unit',
+          checks: const [
+            PullCheckView('build', PullCheckState.passed),
+            PullCheckView('unit', PullCheckState.failed),
+          ],
+        ),
       ],
-    ),
-  ],
-  automations: [
-    TrippedWatch(
-      host: 'local',
-      name: 'the gate',
-      agent: 'Agent a-1',
-      action: 'Reroutes default to local/deepseek',
-      age: '4m',
-    ),
-    TrippedWatch(
-      host: 'studio',
-      name: 'the queue',
-      agent: 'studio',
-      action: 'Notifies you',
-      age: '12m',
-    ),
-  ],
-  manyHosts: true,
-  state: state,
-  onRetry: () {},
-  onSelect: (_) {},
-  onAnswer: (_, _, {reply, answers}) {},
-);
+      automations: [
+        TrippedWatch(
+          host: 'local',
+          name: 'the gate',
+          agent: 'Agent a-1',
+          action: 'Reroutes default to local/deepseek',
+          age: '4m',
+        ),
+        TrippedWatch(
+          host: 'studio',
+          name: 'the queue',
+          agent: 'studio',
+          action: 'Notifies you',
+          age: '12m',
+        ),
+      ],
+      manyHosts: true,
+      state: state,
+      onRetry: () {},
+      onSelect: (_) {},
+      onAnswer: (_, _, {reply, answers}) {},
+    );
 
-/// The schedules the Automations fixture lists: one that ran, one paused.
+/// The schedules the Automations fixture lists: one that ran on a project, one
+/// paused on a registered repo, and one the bridge cannot run.
 SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
   Schedule(
     id: 's-1',
@@ -705,8 +702,11 @@ SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
     recipe: 'gate',
     project: '/home/u/marshal',
     cron: '0 3 * * *',
+    timezone: 'Australia/Sydney',
     enabled: true,
+    nextRun: '2026-11-18T03:00:00Z',
     lastRun: '2026-11-17T03:00:00Z',
+    lastRunAgent: 'a-1',
     lastResult: 'passed',
     ownerID: 'owner-1',
   ),
@@ -714,30 +714,61 @@ SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
     id: 's-2',
     name: 'weekly review',
     recipe: 'review',
+    repoID: 'acme/widgets',
+    ref: 'main',
     cron: '0 9 * * 1',
     enabled: false,
+    ownerID: 'owner-1',
+  ),
+  Schedule(
+    id: 's-3',
+    name: 'broken gate',
+    recipe: 'gate',
+    project: '/home/u/marshal',
+    cron: '0 3 * * *',
+    enabled: true,
+    diagnostic: 'The recipe "gate" is not stored.',
     ownerID: 'owner-1',
   ),
 ]);
 
 /// The recipes the Automations fixture lists: one of the bridge's, one of the
 /// user's.
-RecipesModel _recipesFixture() => RecipesModel.fixture(const [
-  Recipe(
-    name: 'gate',
-    title: 'The gate',
-    kind: 'prompt',
-    prompt: 'Run the gate on {{ branch }}',
-    builtin: true,
-  ),
-  Recipe(
-    name: 'nightly-gate',
-    title: 'Nightly gate',
-    kind: 'prompt',
-    prompt: 'Run the gate',
-    builtin: false,
-  ),
-]);
+RecipesModel _recipesFixture() => RecipesModel.fixture(
+  const [
+    Recipe(
+      name: 'gate',
+      title: 'The gate',
+      description: 'Run the gate on a pull request',
+      kind: 'prompt',
+      mode: 'ask',
+      prompt: 'Run the gate on {{ branch }}',
+      inputs: [RecipeInput(name: 'branch', label: 'Branch', required: true)],
+      limits: RecipeLimits(maxMinutes: 30),
+      output: 'none',
+      builtin: true,
+    ),
+    Recipe(
+      name: 'nightly-gate',
+      title: 'Nightly gate',
+      kind: 'prompt',
+      mode: 'act',
+      auto: false,
+      prompt: 'Run the gate',
+      limits: RecipeLimits(maxUSD: 2.5),
+      builtin: false,
+    ),
+  ],
+  projects: const ['/home/u/marshal'],
+  repos: const [
+    Repo(
+      id: 'acme/widgets',
+      url: 'https://example.com/acme/widgets.git',
+      ownerID: 'owner-1',
+      forge: 'github',
+    ),
+  ],
+);
 
 /// The watches the Automations fixture lists: one that tripped with a
 /// reroute, and one watching quietly from the bridge's own session.
@@ -878,8 +909,14 @@ Widget _automations({StateKind? state, int tab = 1}) {
   final recipes = _recipesFixture();
   return AutomationsPlace(
     bots: (tabs, state) => BotsTab(model: bots, tabs: tabs, state: state),
-    schedules: (tabs, state) =>
-        SchedulesTab(model: schedules, tabs: tabs, state: state),
+    schedules: (tabs, state) => SchedulesTab(
+      model: schedules,
+      tabs: tabs,
+      state: state,
+      projects: const ['/home/u/marshal'],
+      recipes: recipes,
+      onOpenAgent: (_) {},
+    ),
     watches: (tabs, state) =>
         WatchesTab(model: watches, tabs: tabs, state: state),
     recipes: (tabs, state) =>
@@ -1985,92 +2022,97 @@ final _auditRefusedRecords = <contract.AuditRecord>[
   ..._auditRecords,
 ];
 
-/// The subscription-plan readings the Connections, Usage and Overview fixtures
-/// draw (subscription usage design U5).
+/// The plan readings the Connections, Usage and Floor fixtures draw (usage UI
+/// design §2.6).
 ///
 /// Three shapes the readers actually report: a legacy Ollama plan (two windows
 /// and no balance), a current one (a balance out of an allowance, and the month
 /// window it is spent from), and Codex's two windows. Every reading is taken
 /// four minutes ago, so it is old enough to show its age and too fresh to be
 /// stale.
-List<PlanReading> _planReadings() => [
-  PlanReading(
+String _planTime(DateTime at) => at.toUtc().toIso8601String();
+
+List<HostPlanUsage> _planHosts({bool stale = false}) => [
+  HostPlanUsage(
     host: 'local',
-    provider: 'ollama-cloud',
-    windows: [
-      PlanWindow(
-        label: '5 hours',
-        used: .72,
-        resetAt: shellNow.add(const Duration(hours: 2, minutes: 18)),
-      ),
-      PlanWindow(
-        label: 'week',
-        used: .31,
-        resetAt: shellNow.add(const Duration(days: 3)),
-      ),
-    ],
-    observedAt: shellNow.subtract(const Duration(minutes: 4)),
-    source: 'poll',
-  ),
-  PlanReading(
-    host: 'local',
-    provider: 'ollama-cloud-pro',
-    plan: 'pro',
-    windows: [
-      PlanWindow(
-        label: 'month',
-        used: .275,
-        resetAt: shellNow.add(const Duration(days: 19)),
-      ),
-    ],
-    balances: [
-      PlanBalance(
-        label: 'included',
-        remaining: 72.5,
-        allowance: 100,
-        currency: 'USD',
-      ),
-      PlanBalance(label: 'purchased', remaining: 25, currency: 'USD'),
-    ],
-    observedAt: shellNow.subtract(const Duration(minutes: 4)),
-    source: 'poll',
-  ),
-  PlanReading(
-    host: 'local',
-    provider: 'chatgpt',
-    plan: 'plus',
-    windows: [
-      PlanWindow(
-        label: '5 hours',
-        used: .94,
-        resetAt: shellNow.add(const Duration(minutes: 41)),
-      ),
-      PlanWindow(
-        label: 'week',
-        used: .5,
-        resetAt: shellNow.add(const Duration(days: 2)),
-      ),
-    ],
-    observedAt: shellNow.subtract(const Duration(minutes: 2)),
-    source: 'response',
+    answer: contract.ProviderUsageAnswer(
+      providers: [
+        contract.ProviderUsage(
+          provider: 'ollama-cloud',
+          observedAt: _planTime(
+            shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
+          ),
+          source: 'poll',
+          windows: [
+            contract.UsageWindow(
+              label: '5 hours',
+              used: .72,
+              resetAt: _planTime(
+                shellNow.add(const Duration(hours: 2, minutes: 18)),
+              ),
+            ),
+            contract.UsageWindow(
+              label: 'week',
+              used: .31,
+              resetAt: _planTime(shellNow.add(const Duration(days: 3))),
+            ),
+          ],
+        ),
+        contract.ProviderUsage(
+          provider: 'ollama-cloud-pro',
+          plan: 'pro',
+          observedAt: _planTime(shellNow.subtract(const Duration(minutes: 4))),
+          source: 'poll',
+          windows: [
+            contract.UsageWindow(
+              label: 'month',
+              used: .275,
+              resetAt: _planTime(shellNow.add(const Duration(days: 19))),
+            ),
+          ],
+          balances: [
+            contract.UsageBalance(
+              label: 'included',
+              remaining: 72.5,
+              allowance: 100,
+              currency: 'USD',
+            ),
+            contract.UsageBalance(
+              label: 'purchased',
+              remaining: 25,
+              currency: 'USD',
+            ),
+          ],
+        ),
+        contract.ProviderUsage(
+          provider: 'chatgpt',
+          plan: 'plus',
+          observedAt: _planTime(shellNow.subtract(const Duration(minutes: 2))),
+          source: 'response',
+          windows: [
+            contract.UsageWindow(
+              label: '5 hours',
+              used: .94,
+              resetAt: _planTime(shellNow.add(const Duration(minutes: 41))),
+            ),
+            contract.UsageWindow(
+              label: 'week',
+              used: .5,
+              resetAt: _planTime(shellNow.add(const Duration(days: 2))),
+            ),
+          ],
+        ),
+      ],
+    ),
   ),
 ];
 
 /// The plan readings as the sections hold them, with the clock pinned to
 /// [shellNow] so an age and a reset read the same on every run.
-PlanUsageModel _plans() =>
-    PlanUsageModel.fixture(readings: _planReadings(), now: () => shellNow);
+ProviderUsageModel _plans() =>
+    ProviderUsageModel.fixture(hosts: _planHosts(), now: () => shellNow);
 
-/// The windows at or above 90%, as the Overview warns about them (decision 4).
-/// One, out of the fixture's three readers: Codex's five-hour window at 94% —
-/// the legacy plan's session window sits at 72 and reports no warning.
-List<PlanWarning> _planWarnings() => [
-  for (final reading in _plans().readings)
-    for (final window in reading.nearLimit)
-      PlanWarning(reading: reading, window: window),
-];
-
-/// The readings at the edges decision 2 names, for the screen cases that draw
+/// The readings at the edges the design names, for the screen cases that draw
 /// them: one old enough to be stale, one whose last attempt failed while its
 /// numbers stand, a provider that reports nothing at all (which draws nothing),
 /// and a plan name long enough to test the header's pill where it is narrowest.
@@ -2079,83 +2121,137 @@ List<PlanWarning> _planWarnings() => [
 /// its own, and states_test allows a case to show only the state it is
 /// registered for. The stale rendering is drawn by the `ready` case, which is
 /// the one every gauntlet pumps first.
-PlanUsageModel _edgePlans({bool stale = true}) => PlanUsageModel.fixture(
-  readings: [
-    PlanReading(
-      host: 'local',
-      provider: 'ollama-cloud',
-      windows: [
-        PlanWindow(
-          label: '5 hours',
-          used: .72,
-          resetAt: shellNow.add(const Duration(hours: 2)),
+ProviderUsageModel _edgePlans({bool stale = true}) =>
+    ProviderUsageModel.fixture(
+      hosts: [
+        HostPlanUsage(
+          host: 'local',
+          answer: contract.ProviderUsageAnswer(
+            providers: [
+              contract.ProviderUsage(
+                provider: 'ollama-cloud',
+                observedAt: _planTime(
+                  shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
+                ),
+                source: 'poll',
+                windows: [
+                  contract.UsageWindow(
+                    label: '5 hours',
+                    used: .72,
+                    resetAt: _planTime(shellNow.add(const Duration(hours: 2))),
+                  ),
+                ],
+              ),
+              contract.ProviderUsage(
+                provider: 'chatgpt',
+                plan: 'plus',
+                observedAt: _planTime(
+                  shellNow.subtract(const Duration(minutes: 2)),
+                ),
+                source: 'response',
+                windows: [
+                  contract.UsageWindow(
+                    label: '5 hours',
+                    used: .94,
+                    resetAt: _planTime(
+                      shellNow.add(const Duration(minutes: 41)),
+                    ),
+                  ),
+                ],
+                error:
+                    'the balance endpoint answered 429: you have reached your session '
+                    'usage limit',
+              ),
+              // A provider the bridge names and reports nothing about, and which the
+              // local host has a row for: it must draw no meter at all.
+              contract.ProviderUsage(
+                provider: 'local',
+                observedAt: _planTime(
+                  shellNow.subtract(const Duration(minutes: 1)),
+                ),
+                source: 'poll',
+              ),
+              contract.ProviderUsage(
+                provider: 'ollama-cloud-pro',
+                plan: 'a plan name long enough that it has to be cut where it is drawn',
+                observedAt: _planTime(
+                  shellNow.subtract(const Duration(minutes: 3)),
+                ),
+                source: 'poll',
+                windows: [
+                  contract.UsageWindow(
+                    label: 'month',
+                    used: .34,
+                    resetAt: _planTime(shellNow.add(const Duration(days: 19))),
+                  ),
+                ],
+                balances: [
+                  contract.UsageBalance(
+                    label: 'included',
+                    remaining: 66,
+                    allowance: 100,
+                    currency: 'USD',
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
-      // Twelve minutes: past the ten the design marks a reading stale at.
-      observedAt: shellNow.subtract(Duration(minutes: stale ? 12 : 4)),
-      source: 'poll',
-    ),
-    PlanReading(
-      host: 'local',
-      provider: 'chatgpt',
-      plan: 'plus',
-      windows: [
-        PlanWindow(
-          label: '5 hours',
-          used: .94,
-          resetAt: shellNow.add(const Duration(minutes: 41)),
+      now: () => shellNow,
+    );
+
+/// The plan-usage model for one Floor usage state: loading, empty (no provider
+/// reports a window), stale, error, or the host unavailable.
+ProviderUsageModel _floorUsageFixture(StateKind state) => switch (state) {
+  StateKind.loading => ProviderUsageModel.fixture(now: () => shellNow),
+  StateKind.empty => ProviderUsageModel.fixture(
+    hosts: [
+      HostPlanUsage(
+        host: 'local',
+        answer: contract.ProviderUsageAnswer(
+          providers: [contract.ProviderUsage(provider: 'local')],
         ),
-      ],
-      observedAt: shellNow.subtract(const Duration(minutes: 2)),
-      source: 'response',
-      error:
-          'the balance endpoint answered 429: you have reached your session '
-          'usage limit',
-    ),
-    // A provider the bridge names and reports nothing about, and which the
-    // local host has a row for: it must draw no meter at all.
-    PlanReading(
-      host: 'local',
-      provider: 'local',
-      observedAt: shellNow.subtract(const Duration(minutes: 1)),
-      source: 'poll',
-    ),
-    PlanReading(
-      host: 'local',
-      provider: 'ollama-cloud-pro',
-      plan: 'a plan name long enough that it has to be cut where it is drawn',
-      windows: [
-        PlanWindow(
-          label: 'month',
-          used: .34,
-          resetAt: shellNow.add(const Duration(days: 19)),
-        ),
-      ],
-      balances: [
-        PlanBalance(
-          label: 'included',
-          remaining: 66,
-          allowance: 100,
-          currency: 'USD',
-        ),
-      ],
-      observedAt: shellNow.subtract(const Duration(minutes: 3)),
-      source: 'poll',
-    ),
-  ],
-  now: () => shellNow,
-);
+      ),
+    ],
+    now: () => shellNow,
+  ),
+  StateKind.stale => ProviderUsageModel.fixture(
+    hosts: _planHosts(stale: true),
+    now: () => shellNow,
+  ),
+  StateKind.error => ProviderUsageModel.fixture(
+    hosts: const [
+      HostPlanUsage(
+        host: 'local',
+        answer: null,
+        error: 'the host did not answer',
+      ),
+    ],
+    now: () => shellNow,
+  ),
+  _ => ProviderUsageModel.fixture(
+    hosts: const [
+      HostPlanUsage(
+        host: 'local',
+        answer: null,
+        error: 'Host "local" is not available',
+      ),
+    ],
+    now: () => shellNow,
+  ),
+};
 
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
 ///
-/// [plans] is the subscription-plan readings the Connections and Usage
-/// sections draw (subscription usage design U5): null is a build with no plan
-/// reader, which must draw no meter at all.
+/// [plans] is the plan-usage readings the Connections and Usage sections draw
+/// (usage UI design §2.6): null is a build with no plan reader, which must
+/// draw no meter at all.
 Widget _settings({
   int section = 0,
   StateKind? state,
-  PlanUsageModel? plans,
+  ProviderUsageModel? plans,
   contract.CallerIdentity? identity = _signedInAsAlice,
   AuditLogModel? auditLog,
   ModelsConfig modelsConfig = _settingsModels,
@@ -2311,6 +2407,7 @@ Widget _settings({
         error: 'gitea credential unavailable',
       ),
     },
+    usage: plans,
   );
   final models = ModelsModel.fixture(modelsConfig);
   final environments = EnvironmentsModel.fixture(
@@ -2568,12 +2665,8 @@ Widget _settings({
           ),
         ),
       ),
-      SettingsSectionKind.connections: (state) => ConnectionsSection(
-        model: connections,
-        state: state,
-        host: 'local',
-        plans: plans,
-      ),
+      SettingsSectionKind.connections: (state) =>
+          ConnectionsSection(model: connections, state: state),
       SettingsSectionKind.models: (state) => ModelsSection(
         model: models,
         state: state,
@@ -2933,17 +3026,6 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _overview(state: kind),
     },
   ),
-  // A plan window at or above 90% (subscription usage design decision 4): the
-  // warning names the provider, the host and the reset, and opens that host's
-  // Connections section.
-  ScreenCase(
-    name: 'overview · a plan near its limit',
-    ready: () => _overview(planWarnings: _planWarnings()),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _overview(state: kind, planWarnings: _planWarnings()),
-    },
-  ),
   // A first run (first-run plan, task 3): the "Getting set up" card, on a new
   // host, on a host with a provider and no default, and on two hosts in
   // different states.
@@ -2999,6 +3081,17 @@ final screens = <ScreenCase>[
     ready: () => _floorScreen(),
     states: {
       for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
+  // The Floor's plan-usage indicator and popover (usage UI design §2.6): the
+  // indicator shows the fullest window across the hosts in scope, and the
+  // popover lists each provider's windows, resets, ages and errors.
+  ScreenCase(
+    name: 'factory floor · plan usage',
+    ready: () => _floorScreen(usage: _plans()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
     },
   ),
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
@@ -3335,6 +3428,23 @@ final screens = <ScreenCase>[
         kind: () => _floorPassStuck(state: kind),
     },
   ),
+  // A host a person has halted (factory-pause): the standing banner naming who
+  // and why, the resume control it carries, and the work a paused host holds.
+  ScreenCase(
+    name: 'floor · factory paused',
+    ready: () => _floorPaused(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorPaused(state: kind),
+    },
+  ),
+  // The same floor with the host running, where the pause control is offered.
+  ScreenCase(
+    name: 'floor · factory running',
+    ready: () => _floorRunning(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorRunning(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'edges sheet',
     ready: () => _edgesSheet(),
@@ -3420,6 +3530,25 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _approveTogetherSheet(state: kind),
+    },
+  ),
+  // Changing the models on work already in flight (factory-model-routes): the
+  // sheet a person opens, with its confirm disabled until a role moves, and
+  // the same sheet once the bridge answered with one item refused.
+  ScreenCase(
+    name: 'change models',
+    ready: () => _changeModelsSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _changeModelsSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'change models · a refusal',
+    ready: () => _changeModelsResult(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _changeModelsResult(state: kind),
     },
   ),
   ScreenCase(
@@ -4782,6 +4911,66 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // Session supervision (supervision plan 09): the real stack fixture in the
+  // laptop layout, the plan opened for review, a child split beside its
+  // parent, a parked transcript's report, missing evidence, an Inspect failure
+  // and the attention variants. They share one filter for scripts/ui-shots.sh.
+  _supervisionCase(
+    'session supervision · overview',
+    (state) => _supervisionScreen(state),
+  ),
+  _supervisionCase(
+    'session supervision · expanded plan',
+    (state) => _supervisionScreen(
+      state,
+      inspector: InspectorState(
+        width: InspectorWidth.expanded,
+        tab: InspectorTab.overview,
+      ),
+    ),
+  ),
+  _supervisionCase(
+    'session supervision · split #10',
+    (state) => _supervisionScreen(
+      state,
+      overview: false,
+      side: _supervisionSidePanel(),
+    ),
+  ),
+  _supervisionCase(
+    'session supervision · historical report',
+    (state) => _supervisionScreen(
+      state,
+      snapshot: supervisionSnapshot(historical: true),
+      thread: supervisionThreadRef(closed: true),
+    ),
+  ),
+  _supervisionCase(
+    'session supervision · missing data',
+    (state) =>
+        _supervisionScreen(state, snapshot: supervisionSnapshot(missing: true)),
+  ),
+  _supervisionCase(
+    'session supervision · Inspect failure',
+    (state) => _supervisionScreen(
+      state,
+      snapshot: supervisionSnapshot(attention: true),
+      thread: supervisionThreadRef(
+        kind: model.ThreadKind.session,
+        headline: 'A terminal is attached',
+      ),
+      inspector: _inspectorState(tab: InspectorTab.inspect),
+      inspectorBody: (_) => InspectTab(model: _StaleInspectModel()),
+    ),
+  ),
+  _supervisionCase(
+    'session supervision · attention',
+    (state) => _supervisionScreen(
+      state,
+      snapshot: supervisionSnapshot(attention: true),
+      asks: [_supervisionAsk()],
+    ),
+  ),
   ScreenCase(
     name: 'thread with a review head',
     ready: () => _threadScreen(pull: _threadPull()),
@@ -5505,26 +5694,535 @@ model.ThreadRef get _sessionThreadRef => model.ThreadRef(
 Widget _threadScreen({
   StateKind? state,
   InspectorState? inspector,
+  Widget Function(InspectorTab tab)? inspectorBody,
   PullView? pull,
   model.ThreadRef? thread,
   StackStore? store,
+  ThreadViewState? view,
   Widget? composer,
   List<model.Ask> asks = const [],
   bool held = false,
   String holdBy = '',
+  Widget? side,
+  void Function(int subagentId)? onOpenSubagent,
+  DateTime? now,
 }) => ThreadScreen(
   thread: thread ?? _threadRef,
   store: store ?? StackStore.seeded(_threadSnapshot()),
-  view: ThreadViewState(),
+  view: view ?? ThreadViewState(),
   inspector: inspector,
+  inspectorBody: inspectorBody,
   pull: pull,
   state: state,
   composer: composer,
   asks: asks,
   held: held,
   holdBy: holdBy,
-  now: _threadNow,
+  side: side,
+  onOpenSubagent: onOpenSubagent,
+  now: now ?? _threadNow,
 );
+
+/// The clock the session supervision fixtures are read against.
+final supervisionNow = DateTime.utc(2026, 12, 18, 10);
+
+/// The thread the session supervision screens draw: an agent conversation
+/// with five subagents, or — for the terminal-attached fixture — an ordinary
+/// session whose headline is what is attached to it.
+model.ThreadRef supervisionThreadRef({
+  bool closed = false,
+  model.ThreadKind kind = model.ThreadKind.agent,
+  String headline = 'Wiring the supervision overview',
+}) => model.ThreadRef(
+  host: 'local',
+  id: 'a-1',
+  project: '/home/u/marshal',
+  title: kind == model.ThreadKind.session
+      ? 'Fix the login bug'
+      : 'Ship session supervision',
+  kind: kind,
+  status: closed ? model.ThreadStatus.idle : model.ThreadStatus.running,
+  headline: headline,
+  lastActive: DateTime.utc(2026, 12, 18, 9, 58),
+  closed: closed,
+);
+
+/// The five running subagents the supervision fixture reports, by their
+/// assignment, in the roster's order.
+const _supervisionLabels = [
+  'HTTP',
+  'Controller',
+  'Lifecycle',
+  'Recovery',
+  'Studio UI',
+];
+
+/// What each of the five subagents is doing now.
+const _supervisionHeadlines = [
+  'Checking the session routes',
+  'Wiring the supervision panel',
+  'Reading the lifecycle state',
+  'Retrying the failed read',
+  'Building the supervision sheet',
+];
+
+/// The snapshot warning the supervision fixture reports twice: the rollback
+/// loss stays on the notice's first line when both occurrences collapse.
+const _supervisionSnapshotWarning =
+    'snapshot not recorded for workspace /home/u/marshal (post-edit): '
+    'no snapshot store was configured\n'
+    'Rollback protection failed: the worktree cannot be undone\n'
+    'recover: check the snapshot store';
+
+/// The real stack fixture the session supervision screens draw: one of nine
+/// steps complete, the second in progress, a stale plan 32m old, five running
+/// subagents #6–10 (HTTP, controller, lifecycle, recovery and Studio UI), one
+/// concurrent job, 38k of 1M context, a steering message and two snapshot
+/// warnings.
+///
+/// [attention] adds a failed child and one waiting on a person, [historical]
+/// retains a completion report, and [missing] drops the plan, the roster, the
+/// route and the context, so missing evidence stays unknown.
+StackSnapshot supervisionSnapshot({
+  bool attention = false,
+  bool historical = false,
+  bool missing = false,
+}) => StackSnapshot(
+  sessionID: 'a-1',
+  rev: 9,
+  roots: const ['turn:1'],
+  nodes: [
+    WireNode(
+      id: 'turn:1',
+      kind: 'turn',
+      children: [
+        'msg:1',
+        'step:1',
+        'step:2',
+        if (!missing)
+          for (var i = 6; i <= 10; i++) 'tool:launch:$i',
+        'msg:steer',
+        'msg:warn:1',
+        'msg:warn:2',
+        if (historical) 'completion:8',
+        if (attention) 'completion:11',
+      ],
+    ),
+    const WireNode(
+      id: 'msg:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        content: 'Clean up the test fixtures and wire session supervision.',
+      ),
+    ),
+    const WireNode(
+      id: 'step:1',
+      kind: 'step',
+      parent: 'turn:1',
+      children: ['tool:r1', 'tool:r2'],
+      step: WireStep(
+        headline: 'Mapped the fixtures and who reads them',
+        startedAt: 1000,
+        endedAt: 42000,
+      ),
+    ),
+    const WireNode(
+      id: 'step:2',
+      kind: 'step',
+      parent: 'turn:1',
+      live: true,
+      step: WireStep(
+        headline: 'Removed the fixtures nobody reads',
+        startedAt: 42000,
+      ),
+    ),
+    const WireNode(
+      id: 'tool:r1',
+      kind: 'tool',
+      parent: 'step:1',
+      tool: WireTool(
+        name: 'file.read',
+        display: 'Read file',
+        verb: 'read',
+        calls: [
+          WireCall(
+            callID: 'r1',
+            target: 'internal/acp/stack.go',
+            summaryLine: '148 lines',
+          ),
+        ],
+      ),
+    ),
+    const WireNode(
+      id: 'tool:r2',
+      kind: 'tool',
+      parent: 'step:1',
+      tool: WireTool(
+        name: 'file.read',
+        display: 'Read file',
+        verb: 'read',
+        calls: [
+          WireCall(
+            callID: 'r2',
+            target: 'internal/viewmodel/band.go',
+            summaryLine: '96 lines',
+          ),
+        ],
+      ),
+    ),
+    if (!missing)
+      for (var i = 6; i <= 10; i++)
+        WireNode(
+          id: 'tool:launch:$i',
+          kind: 'tool',
+          parent: 'turn:1',
+          tool: WireTool(
+            name: 'agent.run',
+            display: 'Subagent',
+            verb: 'ran',
+            subagentID: i,
+            calls: [
+              WireCall(
+                callID: 'c$i',
+                target: _supervisionLabels[i - 6],
+                summaryLine: 'started as subagent $i',
+              ),
+            ],
+          ),
+        ),
+    const WireNode(
+      id: 'msg:steer',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        contentType: 'steering',
+        content: 'Keep the five agents listed while the plan stays open.',
+      ),
+    ),
+    const WireNode(
+      id: 'msg:warn:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'system',
+        content: _supervisionSnapshotWarning,
+      ),
+    ),
+    const WireNode(
+      id: 'msg:warn:2',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'system',
+        content: _supervisionSnapshotWarning,
+      ),
+    ),
+    if (historical)
+      const WireNode(
+        id: 'completion:8',
+        kind: 'completion',
+        parent: 'turn:1',
+        completion: WireCompletion(
+          source: 'subagent',
+          id: 'sub-8',
+          subagentID: 8,
+          label: 'Lifecycle',
+          outcome: 'done',
+          durationMs: 42000,
+          report: 'Reviewed the lifecycle transitions.',
+        ),
+      ),
+    if (attention)
+      const WireNode(
+        id: 'completion:11',
+        kind: 'completion',
+        parent: 'turn:1',
+        completion: WireCompletion(
+          source: 'subagent',
+          id: 'sub-11',
+          subagentID: 11,
+          label: 'Review',
+          outcome: 'failed',
+          failed: true,
+          error: 'The gate failed: go test ./app/...',
+        ),
+      ),
+    if (!missing)
+      WireNode(
+        id: 'band',
+        kind: 'band',
+        band: WireBand(
+          done: 1,
+          total: 9,
+          stale: true,
+          staleAgeMs: 32 * 60 * 1000,
+          staleSince: DateTime.utc(2026, 12, 18, 9, 28).millisecondsSinceEpoch,
+          estimatedTokens: 38000,
+          maxTokens: 1000000,
+          model: 'glm-5.3',
+          provider: 'ollama-cloud',
+          tasks: [
+            const WireTask(
+              id: 't1',
+              content: 'Map the fixtures and their readers',
+              status: 'completed',
+              ref: 'tool:r1',
+              startedAt: 1000,
+              completedAt: 42000,
+              workMs: 41000,
+            ),
+            const WireTask(
+              id: 't2',
+              content: 'Remove the fixtures nobody reads',
+              status: 'in_progress',
+              ref: 'step:2',
+              startedAt: 42000,
+              workMs: 48000,
+            ),
+            for (var i = 3; i <= 9; i++)
+              WireTask(
+                id: 't$i',
+                content: i == 7
+                    ? 'Update the fixtures the gate named and write down '
+                          'what changed'
+                    : 'Follow-up step $i',
+                status: 'pending',
+              ),
+          ],
+          entities: [
+            const WireBandEntity(
+              ref: 'job-9',
+              label: 'Build',
+              detail: 'make check',
+            ),
+            for (var i = 6; i <= 10; i++)
+              WireBandEntity(
+                ref: 'sub:$i',
+                label: '#$i ${_supervisionLabels[i - 6]}',
+                detail: _supervisionHeadlines[i - 6],
+              ),
+          ],
+          children: [
+            for (var i = 6; i <= 10; i++)
+              WireChildSummary(
+                id: i,
+                status: 'running',
+                label: _supervisionLabels[i - 6],
+                headline: _supervisionHeadlines[i - 6],
+                model: 'glm-5.3',
+                provider: 'ollama-cloud',
+                drillable: true,
+              ),
+            if (attention) ...[
+              const WireChildSummary(
+                id: 11,
+                status: 'failed',
+                label: 'Review',
+                headline: 'The gate failed',
+                drillable: true,
+              ),
+              const WireChildSummary(
+                id: 12,
+                status: 'needs_you',
+                label: 'Docs',
+                headline: 'Waiting for an answer',
+                drillable: true,
+              ),
+            ],
+          ],
+        ),
+      ),
+  ],
+);
+
+/// The child's own transcript for #10 (Studio UI) beside its parent: its own
+/// work plan, its own narration and a live step.
+StackSnapshot supervisionChildSnapshot({int id = 10}) => StackSnapshot(
+  sessionID: 'a-1',
+  subagentID: id,
+  rev: 3,
+  roots: const ['turn:10'],
+  nodes: [
+    const WireNode(
+      id: 'turn:10',
+      kind: 'turn',
+      children: ['msg:10', 'step:10'],
+    ),
+    const WireNode(
+      id: 'msg:10',
+      kind: 'message',
+      parent: 'turn:10',
+      message: WireMessage(
+        role: 'user',
+        content: 'Build the supervision sheet for narrow windows.',
+      ),
+    ),
+    const WireNode(
+      id: 'step:10',
+      kind: 'step',
+      parent: 'turn:10',
+      live: true,
+      step: WireStep(
+        headline: 'Building the supervision sheet',
+        startedAt: 1000,
+      ),
+    ),
+    const WireNode(
+      id: 'band',
+      kind: 'band',
+      band: WireBand(
+        done: 1,
+        total: 3,
+        tasks: [
+          WireTask(
+            id: 's1',
+            content: 'Read the design tokens',
+            status: 'completed',
+          ),
+          WireTask(
+            id: 's2',
+            content: 'Draw the Overview panel',
+            status: 'in_progress',
+          ),
+          WireTask(
+            id: 's3',
+            content: 'Check the narrow sheet',
+            status: 'pending',
+          ),
+        ],
+      ),
+    ),
+  ],
+);
+
+/// One registration under the “session supervision” filter: the ready variant
+/// and the §7 states every registered screen handles.
+ScreenCase _supervisionCase(
+  String name,
+  Widget Function(StateKind? state) build,
+) => ScreenCase(
+  name: name,
+  ready: () => build(null),
+  states: {for (final kind in requiredStates) kind: () => build(kind)},
+);
+
+/// One session supervision screen: the real stack fixture under its thread
+/// screen, with the running agent's composer and the inspector on Overview
+/// unless [overview] is false.
+Widget _supervisionScreen(
+  StateKind? state, {
+  StackSnapshot? snapshot,
+  model.ThreadRef? thread,
+  InspectorState? inspector,
+  bool overview = true,
+  Widget Function(InspectorTab tab)? inspectorBody,
+  Widget? side,
+  List<model.Ask> asks = const [],
+}) {
+  final view = ThreadViewState();
+  return _threadScreen(
+    state: state,
+    thread: thread ?? supervisionThreadRef(),
+    store: StackStore.seeded(snapshot ?? supervisionSnapshot()),
+    view: view,
+    inspector:
+        inspector ??
+        (overview ? _inspectorState(tab: InspectorTab.overview) : null),
+    inspectorBody: inspectorBody,
+    composer: ThreadComposer(
+      model: ComposerModel.fixture(view: view, running: true),
+      view: view,
+    ),
+    side: side,
+    asks: asks,
+    now: supervisionNow,
+  );
+}
+
+/// The child #10 read beside its parent: its own plan, messages and the two
+/// controls that name `#10 · Studio UI`.
+Widget _supervisionSidePanel() {
+  final parent = StackStore.seeded(supervisionSnapshot());
+  final store = StackStore.seeded(supervisionChildSnapshot());
+  final child = ChildThreadModel(
+    sessionId: 'a-1',
+    subagentId: 10,
+    parent: parent,
+    store: store,
+    steer: (message, requestId) async =>
+        SubagentSteerResult(requestID: requestId, status: 'accepted'),
+    cancel: () async => const SubagentCancelResult(cancelled: true),
+  );
+  return ChildPanel(
+    child: child,
+    thread: supervisionThreadRef(),
+    view: ThreadViewState(),
+    now: supervisionNow,
+  );
+}
+
+/// One approval waiting on the person, pinned to the second step: the compact
+/// strip says it needs action before the current work.
+model.Ask _supervisionAsk() => model.Ask(
+  host: 'local',
+  id: 'call-10',
+  kind: model.AskKind.approval,
+  thread: supervisionThreadRef(),
+  title: 'Approve shell.run?',
+  body: 'go test ./app/...',
+  actions: const [
+    model.AskAction('Approve once', primary: true),
+    model.AskAction('Deny'),
+  ],
+  since: DateTime.utc(2026, 12, 18, 9, 57),
+  source: AskSource.fleet,
+  scope: AskScope.everyone,
+  step: 'step:2',
+);
+
+/// An Inspect model whose last good detail stays on screen while the later
+/// read failed: the failure stays inside Inspect, with the retry and the failed
+/// read's technical details (supervision D1, plan 02).
+class _StaleInspectModel extends InspectModel {
+  _StaleInspectModel()
+    : super.seeded(
+        facts: const InspectFacts(
+          title: 'Read internal/acp/stack.go',
+          kind: 'tool',
+          actor: 'agent',
+          why: 'Check the supervision projection',
+          took: '120 ms',
+          sandbox: 'restricted · network isolated',
+          approval: 'auto · read-only',
+          callId: 'call_6c11d0',
+          output: 'Read 148 lines.',
+          arguments: '{\n  "path": "internal/acp/stack.go"\n}',
+        ),
+      );
+
+  @override
+  String? get nodeId => 'tool:r1';
+
+  @override
+  bool get loading => false;
+
+  @override
+  String? get error => 'the bridge faulted while reading the step';
+
+  @override
+  bool get stale => true;
+
+  @override
+  String? get staleAge => '4m';
+
+  @override
+  String? get technical =>
+      'HTTP 502\ncode: bridge_faulted\n'
+      'the bridge faulted while reading the step';
+}
 
 /// The clock the thread's asks are read against, so a registered ask is
 /// waiting rather than future-dated.
@@ -8462,6 +9160,10 @@ FloorModel _floorModel({
   List<HealthRow> health = const [],
   List<contract.FactoryQueueNext>? queueNext,
   int? queueFree,
+  bool paused = false,
+  String pausedBy = '',
+  String pausedReason = '',
+  Map<(String, String), String> pausedItems = const {},
 }) {
   final planItem = factoryItem(
     id: 'wo-15',
@@ -8814,6 +9516,10 @@ FloorModel _floorModel({
     ),
     selectedItemId: multiPrItem.id,
     health: health,
+    paused: paused,
+    pausedBy: pausedBy,
+    pausedReason: pausedReason,
+    pausedItems: pausedItems,
   );
   assert(floor.rack.length == 4);
   return floor;
@@ -9291,8 +9997,8 @@ Widget _workerAskPanel({required bool question}) {
   );
 }
 
-Widget _floorScreen({StateKind? state}) =>
-    _floorWith(_floorModel(), state: state);
+Widget _floorScreen({StateKind? state, ProviderUsageModel? usage}) =>
+    _floorWith(_floorModel(), state: state, usage: usage);
 
 /// The Floor with one item the Studio could not decode (self-resolving stops
 /// 8): a readable running item beside a row that says it cannot be read.
@@ -9393,9 +10099,12 @@ Widget _floorWith(
   Map<String, bool>? foldOverrides,
   bool pinned = false,
   bool itemBuilder = false,
+  ProviderUsageModel? usage,
+  bool pauseWired = false,
 }) => FloorScreen(
   model: model,
   now: shellNow,
+  usage: usage,
   groups: floorGroupsOf(model, shellNow),
   foldOverrides: foldOverrides,
   state: state,
@@ -9421,6 +10130,10 @@ Widget _floorWith(
   onCloseOrder: () {},
   onRetry: () {},
   onNewWorkOrder: () {},
+  // A paused floor offers resuming, and an unpaused one pausing; a fixture that
+  // is about the pause wires both so the controls are drawn.
+  onPause: pauseWired ? (_) async {} : null,
+  onResume: pauseWired ? (_) async {} : null,
   onSelectOrder: (_, _) {},
   onSelectProject: (_) {},
   onSelectHost: (_) {},
@@ -9603,6 +10316,27 @@ Widget _floorTimeline({StateKind? state}) {
     onRetry: () {},
   );
 }
+
+/// The Floor while a person has halted the factory (factory-pause): the banner
+/// naming who and why, the resume control beside it, and the work-starting
+/// action of a paused host.
+Widget _floorPaused({StateKind? state}) => _floorWith(
+  _floorModel(
+    paused: true,
+    pausedBy: 'operator',
+    pausedReason: 'the forge is rate limiting',
+    pausedItems: const {
+      ('studio-box', 'wo-12'): 'Paused by operator: the forge is rate limiting',
+    },
+  ),
+  state: state,
+  pauseWired: true,
+);
+
+/// The Floor reading a host that is not paused, where the pause control is what
+/// a person reaches for.
+Widget _floorRunning({StateKind? state}) =>
+    _floorWith(_floorModel(), state: state, pauseWired: true);
 
 /// The children an implementer reports, as its card lists them: a failed child
 /// first, one that finished and was merged, and two still running with the
@@ -10688,4 +11422,73 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
     staleAge: state == StateKind.stale ? '3m' : null,
     onRetry: () {},
   ),
+);
+
+/// The change-models sheet as a person opens it (factory-model-routes): the
+/// routes the floor's orders run on now, three of them in flight, and the
+/// primary action disabled because no role has moved yet.
+Widget _changeModelsSheet({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: RouteChangeSheet(
+    current: const {
+      RouteRole.implementer: RouteSpec(model: 'local/qwen3-coder'),
+      RouteRole.reviewer: RouteSpec(
+        model: 'local/qwen3-small',
+        thinking: 'high',
+      ),
+      RouteRole.followUpReviewer: RouteSpec(),
+    },
+    itemCount: 3,
+    models: const [
+      ModelChoice(
+        ref: 'local/qwen3-coder',
+        provider: 'local',
+        model: 'qwen3-coder',
+        contextWindow: 131072,
+      ),
+      ModelChoice(
+        ref: 'local/qwen3-small',
+        provider: 'local',
+        model: 'qwen3-small',
+        contextWindow: 32768,
+      ),
+    ],
+    onSubmit: (roles) async => _routeChangeReport(),
+    state: state,
+  ),
+);
+
+/// The same sheet once the change answered: three work items moved and one
+/// refused, in the bridge's own words.
+Widget _changeModelsResult({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: RouteChangeSheet(
+    current: const {
+      RouteRole.implementer: RouteSpec(model: 'local/qwen3-coder'),
+      RouteRole.reviewer: RouteSpec(model: 'local/qwen3-small'),
+      RouteRole.followUpReviewer: RouteSpec(),
+    },
+    itemCount: 4,
+    models: const [],
+    onSubmit: (roles) async => _routeChangeReport(),
+    report: _routeChangeReport(),
+    state: state,
+  ),
+);
+
+/// What a bulk model change answered: three items moved, one refused on its
+/// own with the sentence the bridge gives an unsettled step.
+RouteChangeReport _routeChangeReport() => const RouteChangeReport(
+  changed: 3,
+  unchanged: 0,
+  skipped: 0,
+  refused: 1,
+  refusals: [
+    RouteChangeRefusal(
+      itemID: 'wo-17',
+      reason:
+          'the implement step effect-9 is uncertain, so its outcome is not '
+          'settled; check the item again before you retry it',
+    ),
+  ],
 );

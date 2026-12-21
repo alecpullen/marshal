@@ -12,9 +12,8 @@ import '../../support/screens.dart' show shellNavFor;
 /// its URL, back returns to the place before it, and a path naming no place
 /// opens the start page.
 void main() {
-  Widget buildPlace(BuildContext context, Place place) => Text(
-    '${placeTitle(place, shellNavFor(place))} ${locationOf(place)}',
-  );
+  Widget buildPlace(BuildContext context, Place place) =>
+      Text('${placeTitle(place, shellNavFor(place))} ${locationOf(place)}');
 
   /// One router, pumped as the app pumps it.
   Future<void> pumpRouter(WidgetTester tester, GoRouter router) async {

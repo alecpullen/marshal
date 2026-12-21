@@ -140,7 +140,6 @@ StateKind queueFailureState({
   };
 }
 
-
 /// The Factory Floor: its orders, lanes, timeline and the item surface.
 ///
 /// Everything the place reads from the Studio is a constructor argument; the
@@ -242,9 +241,7 @@ class WorkPlace extends StatelessWidget {
     final allItems = [
       if (services.factory.factory != null)
         for (final host in store.hosts)
-          for (final item in services.factory.factory!.items(
-            host: host.name,
-          ))
+          for (final item in services.factory.factory!.items(host: host.name))
             (host: host.name, item: item),
     ];
     // What the Floor draws, which the host filter narrows and the project filter
@@ -261,9 +258,7 @@ class WorkPlace extends StatelessWidget {
       if (services.factory.factory != null)
         for (final host in store.hosts)
           if (hostFilter == null || host.name == hostFilter)
-            for (final item in services.factory.factory!.unreadable(
-              host.name,
-            ))
+            for (final item in services.factory.factory!.unreadable(host.name))
               FloorUnreadableRow(
                 host: host.name,
                 id: item.id,
@@ -300,10 +295,7 @@ class WorkPlace extends StatelessWidget {
       for (final entry in items)
         (entry.host, entry.item.id): ?planTaskProgressOf(
           entry.item,
-          services.factory.factory?.progressOf(
-            entry.host,
-            entry.item.id,
-          ),
+          services.factory.factory?.progressOf(entry.host, entry.item.id),
         ),
     };
     final queueHost = _floorQueueHost(store);
@@ -325,8 +317,7 @@ class WorkPlace extends StatelessWidget {
           drain: drainOf(name),
           // The Factory's own workers, so the restart row offers to pause only
           // the turns a yield stops (fast restart, R5).
-          workerAgents:
-              services.factory.factory?.workerAgentIds ?? const {},
+          workerAgents: services.factory.factory?.workerAgentIds ?? const {},
         ))
           healthHosts.length > 1
               ? HealthRow(
@@ -349,8 +340,10 @@ class WorkPlace extends StatelessWidget {
       // queue priority D2), so the model reads it before the list is built.
       final statuses = {
         for (final entry in items)
-          (entry.host, entry.item.id): ?services.factory.factory
-              ?.statusOf(entry.host, entry.item.id),
+          (entry.host, entry.item.id): ?services.factory.factory?.statusOf(
+            entry.host,
+            entry.item.id,
+          ),
       };
       final floorModel = buildFloorModel(
         items: items,
@@ -385,14 +378,12 @@ class WorkPlace extends StatelessWidget {
         // The lanes the home stores per host and each host's last capacity
         // report: the Floor's rack groups by host when the factory runs
         // more than one (multi-host factory design H9, decision 1).
-        hostCapacities:
-            services.factory.factory?.hostCapacities ?? const [],
+        hostCapacities: services.factory.factory?.hostCapacities ?? const [],
         hostLanes: services.factory.factory?.hostLanes ?? const {},
         // Each host the home last reported unreachable, with when it last
         // knew it so: the rack says why the host's items wait (multi-host
         // factory design H7, H9).
-        hostUnreachable:
-            services.factory.factory?.hostUnreachable ?? const {},
+        hostUnreachable: services.factory.factory?.hostUnreachable ?? const {},
       );
       final (state, detail) = _floorState(
         context,
@@ -506,11 +497,9 @@ class WorkPlace extends StatelessWidget {
             : (itemID) => unawaited(queue.moveToBottom(itemID)),
         queueMoveFailure: queue?.moveFailure,
         onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
-        onApproveTogether:
-            queue == null || services.factory.factory == null
+        onApproveTogether: queue == null || services.factory.factory == null
             ? null
-            : (submissionID) =>
-                  openApproveTogether(queue.host, submissionID),
+            : (submissionID) => openApproveTogether(queue.host, submissionID),
         onNewWorkOrder:
             (services.compose.newWorkFor != null ||
                 services.factory.handoffFor != null)
@@ -728,7 +717,11 @@ class WorkPlace extends StatelessWidget {
   /// the first answer, empty when there is nothing to trace, stale when a
   /// refresh failed over an older answer, unavailable when the host serves no
   /// timeline route at all, and error when the first read failed.
-  StateKind? _floorTimelineState(BuildContext context, FloorModel model, DateTime now) {
+  StateKind? _floorTimelineState(
+    BuildContext context,
+    FloorModel model,
+    DateTime now,
+  ) {
     final factory = StudioScope.of(context).factory.factory;
     final orders = floorTimelineOrders(model.timelineOrders, floorRange, now);
     if (factory == null || orders.isEmpty) return null;
@@ -760,7 +753,11 @@ class WorkPlace extends StatelessWidget {
 
   /// The Timeline view's words: the first read that failed, in the bridge's
   /// own words, or null when nothing failed.
-  String? _floorTimelineDetail(BuildContext context, FloorModel model, DateTime now) {
+  String? _floorTimelineDetail(
+    BuildContext context,
+    FloorModel model,
+    DateTime now,
+  ) {
     final factory = StudioScope.of(context).factory.factory;
     if (factory == null) return null;
     for (final order in floorTimelineOrders(
@@ -999,7 +996,10 @@ class WorkPlace extends StatelessWidget {
     final factory = StudioScope.of(context).factory.factory;
     await Sheet.showLive<void>(
       context,
-      listenable: Listenable.merge([StudioScope.of(context).fleet.store, ?factory]),
+      listenable: Listenable.merge([
+        StudioScope.of(context).fleet.store,
+        ?factory,
+      ]),
       build: (sheetContext) {
         final thread = resolve();
         return buildTranscriptModalSheet(
@@ -1063,8 +1063,15 @@ class WorkPlace extends StatelessWidget {
 
   /// What a session called one of its children, or "Subagent {id}" when it
   /// named none. The popup is titled by the same words the card's row shows.
-  String _subagentLabelOf(BuildContext context, String host, String agentId, int subagentId) {
-    for (final agent in StudioScope.of(context).fleet.store.agents(host: host)) {
+  String _subagentLabelOf(
+    BuildContext context,
+    String host,
+    String agentId,
+    int subagentId,
+  ) {
+    for (final agent in StudioScope.of(
+      context,
+    ).fleet.store.agents(host: host)) {
       if (agent.id != agentId) continue;
       final children = agent.subagents;
       if (children == null) continue;
@@ -1184,7 +1191,6 @@ class WorkPlace extends StatelessWidget {
   void _hideFloorTimelines(BuildContext context) {
     StudioScope.of(context).factory.factory?.hideAllTimelines();
   }
-
 }
 
 class FloorItemHost extends StatefulWidget {
@@ -1858,4 +1864,3 @@ class _TranscriptModalBodyState extends State<TranscriptModalBody> {
     );
   }
 }
-

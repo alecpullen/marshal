@@ -115,7 +115,8 @@ class WorkItemPlace extends StatefulWidget {
     model.ThreadRef thread,
     StackStore Function(model.ThreadRef) build,
     ThreadViewState view,
-  )? threadPlaceFor;
+  )?
+  threadPlaceFor;
 
   @override
   State<WorkItemPlace> createState() => _WorkItemPlaceState();
@@ -645,4 +646,3 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     );
   }
 }
-

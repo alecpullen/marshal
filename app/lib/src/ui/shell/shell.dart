@@ -52,11 +52,7 @@ import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart'
-    show
-        WorkItemView,
-        isHistoricalItem,
-        retryModelChoices,
-        threadOfItem;
+    show WorkItemView, isHistoricalItem, retryModelChoices, threadOfItem;
 import '../floor/floor_item_view.dart';
 import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
@@ -431,9 +427,8 @@ class _ShellState extends State<Shell> {
                 onTogglePanel: _togglePanel,
                 title: placeTitle(widget.place, widget.nav),
                 onNew: widget.onNew,
-                onNeedsYou: () => _leave(
-                  () => widget.onSelect(const Place(PlaceKind.inbox)),
-                ),
+                onNeedsYou: () =>
+                    _leave(() => widget.onSelect(const Place(PlaceKind.inbox))),
               ),
               Expanded(
                 child: _panel
@@ -795,9 +790,6 @@ class _ShellState extends State<Shell> {
   }
 }
 
-
-
-
 /// The Studio: what the fleet holds, drawn at one place.
 ///
 /// It is the one place that reads the stores, and it hands the shell data
@@ -1045,8 +1037,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// listener mid-build, and a rebuild never starts a second one.
   final _queueReads = <String>{};
 
-
-
   /// [host]'s queue, or null when this build wires none. The first read is
   /// kicked once per host.
   QueueModel? _queueFor(String host) {
@@ -1102,8 +1092,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       setState(() {});
     });
   }
-
-
 
   /// Opens the approve-together sheet over one host's drafts (queue spec
   /// §5.3): every draft, or the group an ask named.
@@ -2044,11 +2032,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     );
     _openMarshalAbout(host: host, text: text, reference: reference);
   }
-
-
-
-
-
 
   /// Remembers the thread a thread place shows, and its project, so selecting
   /// that project again resumes it (agent-first Studio, task 2).
@@ -3442,17 +3425,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     });
     navigation.go(Place(PlaceKind.thread, host: host, id: run.agentID));
   }
-
-
-
-
-
-
-
-
-
-
-
 
   Future<void> _openFloorNewWorkOrder(
     PlaceNavigation navigation,

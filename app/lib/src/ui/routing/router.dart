@@ -24,7 +24,11 @@ GoRouter studioRouter({
 /// Opens [location] on the Studio's router, pushing a history entry unless
 /// [replace] asks to replace the current one. A screen outside a router — a
 /// test that pumps the Studio directly — writes nothing (architecture.md §3).
-void openLocation(BuildContext context, String location, {bool replace = false}) {
+void openLocation(
+  BuildContext context,
+  String location, {
+  bool replace = false,
+}) {
   final router = GoRouter.maybeOf(context);
   if (router == null) return;
   if (replace) {

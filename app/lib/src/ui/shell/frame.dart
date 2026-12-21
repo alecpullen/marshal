@@ -154,11 +154,7 @@ class ShellAppBar extends StatelessWidget {
                   IconBtn(Glyphs.plus, tooltip: 'New', onTap: onNew),
                   const SizedBox(width: Space.s6),
                 ],
-                IconBtn(
-                  Glyphs.tray,
-                  tooltip: 'Needs you',
-                  onTap: onNeedsYou,
-                ),
+                IconBtn(Glyphs.tray, tooltip: 'Needs you', onTap: onNeedsYou),
               ],
             ),
           ),

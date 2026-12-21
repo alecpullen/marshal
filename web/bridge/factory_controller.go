@@ -4194,6 +4194,11 @@ type FactoryController struct {
 	// in one pass (or one pass and the next) cannot oversubscribe a host
 	// with fewer slots than concurrent spawns.
 	pendingSlots map[string]struct{}
+	// tickWait makes tick wait for the effects it dispatched to settle before
+	// it returns. It is a test seam: production leaves it false so a pass is
+	// never held up by slow checkout or forge work, and a single-tick unit
+	// test turns it on so it can read settled state after one pass.
+	tickWait bool
 	// collectors counts the collections a recovery pass handed to a background
 	// goroutine (fast restart, R2 decision 6). Quiesce waits for them for a
 	// bounded time and logs the ones still running by item and effect, so a
@@ -4330,6 +4335,11 @@ type FactoryController struct {
 	hostTunnel func(hostID string) (since time.Time, down bool)
 }
 
+// factoryTickWaitsDispatched is the test seam tickWait copies at construction:
+// production leaves it false, and a package test turns it on in init so every
+// single-tick unit test waits for the effects its pass dispatched.
+var factoryTickWaitsDispatched bool
+
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {
 	if now == nil {
 		now = time.Now
@@ -4362,7 +4372,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			order = factoryHostOrderAppend(order, id)
 		}
 	}
-	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, pendingSlots: map[string]struct{}{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, pendingSlots: map[string]struct{}{}, tickWait: factoryTickWaitsDispatched, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
 	if store != nil {
 		store.hostKnown = func(name string) bool {
 			if name == factoryHostLocal {
@@ -7032,7 +7042,18 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		release()
 		return nil
 	}
-	done := make(chan error, 1)
+	// A turn's host work and a profile pre-publish push already ran off the
+	// scheduler pass before the async dispatch: a single-dispatch unit test
+	// read them in flight, and it still does. Every other effect was
+	// synchronous, so a test's direct dispatch waits for it to settle and
+	// hands back the error, as dispatch did before. Production never enables
+	// the seam, so dispatch stays non-blocking for every kind.
+	wasAsync := e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review" || e.Kind == "verify_criteria" ||
+		(factoryPrePushPush(e.Kind) && factoryPrePublishProfileSelected(dispatched))
+	var done chan error
+	if c.tickWait && !wasAsync {
+		done = make(chan error, 1)
+	}
 	execCtx, cancel := context.WithCancel(ctx)
 	c.execCancels[e.ID] = cancel
 	c.active.Add(1)
@@ -7051,28 +7072,25 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 			c.afterAdmission(execCtx)
 		}
 		if execCtx.Err() != nil {
-			done <- nil
+			if done != nil {
+				done <- nil
+			}
 			return
 		}
-		done <- c.finishDispatch(execCtx, dispatched, e)
+		err := c.finishDispatch(execCtx, dispatched, e)
+		if done != nil {
+			done <- err
+		}
 	}()
 	c.mu.Unlock()
-	if e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review" || e.Kind == "verify_criteria" {
-		// A describe turn and an acceptance evaluation (five minutes at
-		// most) are bounded host work and must not hold the scheduler pass
-		// open: the effect is dispatched and durable, so eligible unrelated
-		// items keep progressing while they run (design D4, D7).
-		return nil
+	if done != nil {
+		return <-done
 	}
-	// A profile pre-publish check is slow host work and must not hold the
-	// scheduler pass open: the item's effect is already dispatched and durable,
-	// so the pass goes on and eligible unrelated items keep progressing. The
-	// goroutine wakes the controller when the check and push settle. A legacy
-	// command configuration keeps its synchronous dispatch unchanged.
-	if factoryPrePushPush(e.Kind) && factoryPrePublishProfileSelected(dispatched) {
-		return nil
-	}
-	return <-done
+	// Every effect is dispatched asynchronously and durable: the pass goes on so
+	// eligible unrelated items keep progressing while slow checkout, park and
+	// forge work runs. The goroutine wakes the controller when the effect
+	// settles (factory async dispatch design).
+	return nil
 }
 
 // advanceDelegated runs the one continuation a settled delegated turn takes.
@@ -7517,6 +7535,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.Wake()
 	if c.closing {
 		return nil
 	}

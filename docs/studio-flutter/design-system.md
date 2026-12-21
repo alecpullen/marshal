@@ -42,7 +42,7 @@ other file contains a colour value.
 | Token | Dark | Light | Use |
 |---|---|---|---|
 | `bg` | `#0C0D10` | `#F7F4EE` | Ground canvas (DAG floor, app root) |
-| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: navigation panel, telemetry bar, worker rack, item panel |
+| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: navigation panel, top bar, worker rack, item panel |
 | `card` | `#181B23` | `#FFFFFF` | Selectable objects: list rows, DAG nodes, rack slots |
 | `border` | `#262B36` | `#DDD6CA` | Every 1px border and hairline |
 | `fg` | `#ECE9E4` | `#1E1B18` | Primary text and neutral data marks |
@@ -915,14 +915,28 @@ What it must not be used for:
 `Layout.telemetryBar` became `Layout.topBar`, still 48. One `TopBar` sits
 above every Studio page: the page's title, optional subtitle, flexible extras
 and fixed facts, at most one primary action first among its actions, and the
-shell's leading, search and status chrome. The shell hands its chrome to the
-pages through `TopBarScope` (`Layout.narrow`'s value, read with
-`TopBarScope.maybeOf`), so `PageBody`, `FloorScreen` and `ThreadHeader`
-take the bar from the scope instead of drawing a heading of their own; with no
-scope above them — the gallery, the kit's own tests — they draw exactly what
-they drew before. The sidebar's search field left the sidebar: the shell owns
-the one `Field.search` once, and `⌘K` focuses it on every place, Settings
-included.
+shell's leading, search and status chrome. `TopBar` and `TopBarBuilder` also
+take `TelemetryUsage? usage`, the plan-usage indicator landed on main by the
+unified usage-tracking plan (this parameter is beyond the plan's Contracts and
+is recorded here): the kit's own `TelemetryUsage`, drawn beside the facts and
+before the actions in the wide row and after the facts in the compact bar's
+second-row `Wrap`, with a fault drawn in `err`; null draws none. The shell
+hands its chrome to the pages through `TopBarScope` (`Layout.narrow`'s value,
+read with `TopBarScope.maybeOf`), so `PageBody`, `FloorScreen` and
+`ThreadHeader` take the bar from the scope instead of drawing a heading of
+their own; with no scope above them — the gallery, the kit's own tests — they
+draw exactly what they drew before. The sidebar's search field left the
+sidebar: the shell owns the one `Field.search` once, and `⌘K` focuses it on
+every place, Settings included.
+
+`docs/provider-usage/usage-ui-design.md`, which the plan's Task 1 would amend,
+is not in this repository (its only copy is the factory's plan-inputs
+snapshot): Task 1's amendment to that file is therefore skipped, and the
+`usage` parameter above is how the usage-tracking plan's indicator is
+recorded here. The shell's bar appends the place-level `New` only when the
+page supplies no primary `Btn` labelled `New` of its own, so the Overview's,
+the Project page's and a `PageBody` page's `New` are not doubled; the Floor's
+distinct `New work item` stays beside the place-level `New`.
 
 What it must not be used for:
 

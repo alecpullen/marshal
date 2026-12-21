@@ -4,7 +4,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import '../support/kit.dart';
 
 void main() {
-  void _noop() {}
+  void noop() {}
 
   Widget buildBar({
     VoidCallback? onHostTap,
@@ -39,7 +39,7 @@ void main() {
       ),
       Pill('All projects'),
     ],
-    actions: [Btn.primary('New work item', onTap: onAction ?? _noop)],
+    actions: [Btn.primary('New work item', onTap: onAction ?? noop)],
   );
 
   for (final width in [390.0, 800.0, 1440.0]) {
@@ -137,7 +137,7 @@ void main() {
             width: 60,
             height: 28,
           ),
-          actions: [Btn.primary('New', onTap: _noop)],
+          actions: [Btn.primary('New', onTap: noop)],
         ),
       ),
       width: 964,
@@ -161,8 +161,8 @@ void main() {
         child: TopBar(
           title: 'Floor',
           actions: [
-            Btn.primary('One', onTap: _noop),
-            Btn.primary('Two', onTap: _noop),
+            Btn.primary('One', onTap: noop),
+            Btn.primary('Two', onTap: noop),
           ],
         ),
       ),
@@ -179,8 +179,8 @@ void main() {
         child: TopBar(
           title: 'Floor',
           actions: [
-            Btn('Plain', onTap: _noop),
-            Btn.primary('Primary', onTap: _noop),
+            Btn('Plain', onTap: noop),
+            Btn.primary('Primary', onTap: noop),
           ],
         ),
       ),
@@ -353,7 +353,7 @@ void main() {
                 subtitle: '3 active',
                 extras: const [RunningPill(count: 2)],
                 facts: const [Pill('All')],
-                actions: [Btn.primary('New item', onTap: _noop)],
+                actions: [Btn.primary('New item', onTap: noop)],
               ),
             ),
           ),

@@ -13,7 +13,8 @@ import 'surface.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
-/// The plan usage the bar's indicator draws (usage UI design §2.6).
+/// The plan usage the bar's indicator draws (the unified usage-tracking plan,
+/// design-system.md §10).
 ///
 /// It is the kit's own shape rather than the model's, so the kit never imports
 /// `model/`: the caller maps the fullest window across the hosts in scope onto
@@ -129,7 +130,7 @@ class TopBar extends StatelessWidget {
   /// The shell's chrome: the usage indicator (wide), Needs you (compact).
   final Widget? status;
 
-  /// The plan usage indicator beside the spend meter (usage UI design §2.6).
+  /// The plan usage indicator beside the spend meter (design-system.md §10).
   /// Null draws none: a host with no reader has no indicator at all.
   final TelemetryUsage? usage;
 
@@ -172,10 +173,10 @@ class TopBar extends StatelessWidget {
   /// The wide row: the page's header takes the room the rest leaves, as an
   /// `Expanded` would. When the row cannot hold everything — the window is a
   /// little wider than `Layout.narrow` with the panel open, or the text is
-  /// scaled up — the shell's search, then the actions and then the facts give
-  /// way in that order, each laid out at its own width but drawn not at all,
-  /// so the title stays and no row overflows. The header's own extras give
-  /// way inside it first (`_SequentialHeader`).
+  /// scaled up — the shell's search, then the actions, then the usage
+  /// indicator and then the facts give way in that order, each laid out at its
+  /// own width but drawn not at all, so the title stays and no row overflows.
+  /// The header's own extras give way inside it first (`_SequentialHeader`).
   Widget _wide(Ember e) {
     final children = <Widget>[];
     if (leading != null) children.add(leading!);

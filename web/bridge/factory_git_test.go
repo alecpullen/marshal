@@ -653,3 +653,123 @@ func TestRestackHaveRejectsInvalidSHA(t *testing.T) {
 		}
 	}
 }
+
+// restackImplementer is the worker whose checkout the dependent's restack runs
+// in.
+func restackImplementer() FactoryWorker {
+	return FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+}
+
+// mergeAdvancedBase rewrites the dependent's branch into the shape an
+// implementer leaves after resolving an earlier conflict by merging its base:
+// base → own commit → merge of an advanced base → own commit. It answers the
+// base the branch was cut from and the branch's head.
+func mergeAdvancedBase(t *testing.T, f *restackFixture) (oldBase, head string) {
+	t.Helper()
+	oldBase = f.needAt
+	// An advanced base the branch merges: the need moves a line the dependent
+	// did not touch, so it cannot conflict with the dependent's own work.
+	moved := f.onNeedBranch(func() { setLine(t, f.work, "line 12 need", "line 12 need moved") })
+	gitText(t, f.depWork, "fetch", "origin", f.need.Branch)
+	gitText(t, f.depWork, "merge", "--no-ff", "--no-edit", "-m", "Merge "+moved+" into "+f.dep.Branch, moved)
+	// A second own commit after the merge.
+	setLine(t, f.depWork, "line 5", "line 5 dependent after the merge")
+	gitText(t, f.depWork, "add", "-A")
+	gitText(t, f.depWork, "commit", "-m", "the dependent's own work after the merge")
+	gitText(t, f.depWork, "push", "origin", f.dep.Branch)
+	return oldBase, gitText(t, f.depWork, "rev-parse", "HEAD")
+}
+
+// TestRestackMergedBranchTakesTheMergePath is the acceptance branch shape: a
+// branch cut from its base with its own commit, then a merge of an advanced
+// base, then its own commit, restacked onto a newer base that conflicts with
+// its own commit. It is not rebased: the merge path names the dependent's own
+// conflict path, not a path the base changed, and leaves the branch as it was.
+func TestRestackMergedBranchTakesTheMergePath(t *testing.T) {
+	ctx := context.Background()
+	f := newRestackFixture(t)
+	g := newFactoryGit(f.fleet)
+	worker := restackImplementer()
+
+	oldBase, depHead := mergeAdvancedBase(t, f)
+	newBase := f.repairNeed(func() { setLine(t, f.work, "line 10", "line 10 need") })
+
+	_, _, conflicts, err := g.Restack(ctx, f.dep, worker, oldBase, newBase)
+	var off *factoryRestackOffBase
+	if !errors.As(err, &off) {
+		t.Fatalf("restack of a branch that merged its base = %v (conflicts %q), want the merge path", err, conflicts)
+	}
+	if !off.Merged || off.OldBase != oldBase {
+		t.Fatalf("the merge path is %+v, want a merged branch off %s", off, oldBase)
+	}
+	if len(off.Paths) != 1 || off.Paths[0] != "f.txt" {
+		t.Fatalf("the merge conflicts in %v, want only the dependent's own file", off.Paths)
+	}
+	if got := gitText(t, f.depWork, "rev-parse", "HEAD"); got != depHead {
+		t.Fatalf("the restack rewrote the branch to %s, want it left at %s", got, depHead)
+	}
+}
+
+// TestRestackLinearBranchStillRebases proves a branch with no merge commit in
+// its own commits is still rebased onto the new base.
+func TestRestackLinearBranchStillRebases(t *testing.T) {
+	ctx := context.Background()
+	f := newRestackFixture(t)
+	g := newFactoryGit(f.fleet)
+	worker := restackImplementer()
+
+	newBase := f.onNeedBranch(func() { setLine(t, f.work, "line 18", "line 18 need") })
+	head, _, conflicts, err := g.Restack(ctx, f.dep, worker, f.needAt, newBase)
+	if err != nil || len(conflicts) != 0 {
+		t.Fatalf("a linear branch restack = head %q conflicts %q err %v, want a clean rebase", head, conflicts, err)
+	}
+	if parents := strings.Fields(gitText(t, f.depWork, "rev-list", "--parents", "-n", "1", head)); len(parents) != 2 || parents[1] != newBase {
+		t.Fatalf("the rebased head %s has parents %v, want %s alone", head, parents, newBase)
+	}
+}
+
+// TestFactoryRestackMergedBranchGoesToTheImplementer is the live loop: a branch
+// that merged an advanced base is restacked onto a newer base that conflicts
+// with its own commit. The restack settles as the conflict the implementer must
+// merge, naming the dependent's own path, never uncertain and never rebased.
+func TestFactoryRestackMergedBranchGoesToTheImplementer(t *testing.T) {
+	f := newRestackFixture(t)
+	mergeAdvancedBase(t, f)
+	newHead := f.repairNeed(func() { setLine(t, f.work, "line 10", "line 10 need") })
+
+	item := f.restacked()
+	last := f.lastEffect(item)
+	if last.Kind != "restack" || last.Status != "completed" || last.Outcome == nil || last.Outcome.BaseSHA != newHead || !last.Outcome.Confirmed {
+		t.Fatalf("the restack is %+v, want a definite conflict naming %s", last, newHead)
+	}
+	if !strings.Contains(last.Outcome.Error, "f.txt") {
+		t.Fatalf("the conflict does not name the dependent's file: %q", last.Outcome.Error)
+	}
+	if item.Decision != nil {
+		t.Fatalf("a merged branch's restack raised a decision: %+v", item.Decision)
+	}
+	if !factoryHistoryHas(item, "restack_conflict") {
+		t.Fatalf("no restack_conflict event: %+v", item.History)
+	}
+	for _, ev := range item.History {
+		if ev.Kind == "recovery" {
+			t.Fatalf("the restack was journalled uncertain: %+v", ev)
+		}
+	}
+	item = f.schedule()
+	e := f.lastEffect(item)
+	if e.Kind != "implement" || e.WorkerRole != "implementer" {
+		t.Fatalf("derived %+v (decision %+v), want the implementer's merge", e, item.Decision)
+	}
+	prompt, err := BuildFactoryPrompt(item, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"git merge " + newHead, "f.txt", "conflicts in", "never rebase"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("the repair's prompt lacks %q:\n%s", want, prompt)
+		}
+	}
+}
+
+

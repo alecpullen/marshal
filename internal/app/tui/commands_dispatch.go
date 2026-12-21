@@ -13,6 +13,7 @@ import (
 	"marshal/internal/app/tui/docpanel"
 	"marshal/internal/app/tui/doctorpanel"
 	"marshal/internal/app/tui/plugins"
+	"marshal/internal/app/tui/recall"
 	"marshal/internal/app/tui/skills"
 	"marshal/internal/interaction"
 )
@@ -245,6 +246,11 @@ func (m *Model) applyNewSession(name string, oldCount int, sess acpclient.Sessio
 	// A replacement session restarts its watch-resume sequence, so the model's
 	// mark restarts with it.
 	m.watchResumeSeq = 0
+	// The Recall panel's view state belongs to one session: the replacement's
+	// different ID resets it, while a reconnect to the same ID keeps it.
+	if m.recallPanel != nil {
+		m.recallPanel.SetSession(m.sess)
+	}
 
 	// Drop per-message UI state that belongs to the old session.
 	m.viewStack = nil
@@ -353,6 +359,18 @@ func init() {
 		},
 		"skills": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
 			m.dock.Open(skills.NewPanel(m.sess, m.sess.Status().Trusted))
+			m.refreshViewport()
+			return m, nil
+		},
+		"recall": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
+			if m.recallPanel == nil {
+				m.recallPanel = recall.New(m.sess, m.applyRecallQuote)
+			} else {
+				// A reconnect to the same session keeps the panel's view
+				// state; a different session resets it.
+				m.recallPanel.SetSession(m.sess)
+			}
+			m.dock.Open(m.recallPanel)
 			m.refreshViewport()
 			return m, nil
 		},

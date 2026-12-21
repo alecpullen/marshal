@@ -521,6 +521,22 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     ),
   );
 
+  await r.call(
+    'factoryRoutes',
+    () => c.factoryRoutes(
+      const FactoryRouteChangeRequest(
+        requestID: 'request-1',
+        routes: FactoryRouteSet(reviewer: {'model': 'provider/model'}),
+        reason: 'reason',
+      ),
+    ),
+  );
+  await r.call(
+    'pauseFactory',
+    () => c.pauseFactory(reason: 'reason', by: 'person'),
+  );
+  await r.call('resumeFactory', () => c.resumeFactory(reason: 'reason'));
+
   // Schedules, recipes and watches.
   await r.call('schedules', c.schedules);
   await r.call(

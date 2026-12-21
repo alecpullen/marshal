@@ -349,7 +349,7 @@ func (p *OpenAICodex) post(ctx context.Context, req schema.ChatRequest, token st
 func (p *OpenAICodex) stream(body io.ReadCloser, capture *wireCapture, out chan<- schema.ChatEvent, quota *schema.QuotaInfo) {
 	defer close(out)
 	inner := make(chan schema.ChatEvent)
-	go streamResponsesEvents(body, capture, inner)
+	go streamResponsesEvents(p.name, body, capture, inner)
 	for ev := range inner {
 		if ev.Type == schema.ChatEventDone && quota != nil {
 			ev.Quota = quota

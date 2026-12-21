@@ -486,6 +486,7 @@ class BotsModel extends SectionModel<Bot> {
       summary: summary,
     );
     _replaceDraft(edited);
+    onWrote?.call();
     return edited;
   }
 

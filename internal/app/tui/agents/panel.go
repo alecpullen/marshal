@@ -6,6 +6,7 @@ package agents
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -63,10 +64,12 @@ type Panel struct {
 	// agent's edit frame.
 	deleteArmed bool
 
-	// quota is the session's latest subscription quota reading, when the
-	// active provider reports one (OAuth-backed providers). nil hides the
-	// quota line entirely.
-	quota *acpwire.Quota
+	// usage is the active provider's newest plan usage reading, when there
+	// is one. A nil reading hides the footer's usage line entirely.
+	usage *acpwire.ProviderUsage
+	// now is the clock the footer's countdowns are drawn from. Nil means
+	// time.Now, and the tests set it rather than sleeping.
+	now func() time.Time
 
 	// saveBlocked records why project config writes are currently blocked
 	// (empty clears it). While it is set the panel keeps the user's edits in
@@ -81,10 +84,10 @@ type Panel struct {
 // decision.
 func (p *Panel) SetSaveBlocked(reason string) { p.saveBlocked = reason }
 
-// SetQuota supplies the session's latest subscription quota reading. A nil
-// value hides the quota line, which is the normal case for providers that
-// report none.
-func (p *Panel) SetQuota(q *acpwire.Quota) { p.quota = q }
+// SetUsage supplies the active provider's newest plan usage reading. A nil
+// value hides the footer's usage line, which is the normal case for a
+// provider that reports no plan.
+func (p *Panel) SetUsage(u *acpwire.ProviderUsage) { p.usage = u }
 
 var _ dock.Panel = (*Panel)(nil)
 
@@ -726,8 +729,8 @@ func (p *Panel) View(width, maxHeight int) string {
 	}
 	body += listView
 	footer := fmt.Sprintf("%d entries", len(settings.FieldListRows(l)))
-	if q := p.quota; q != nil {
-		footer += " · " + quotaLine(q)
+	if line := usageLine(p.usage, p.clock()); line != "" {
+		footer += " · " + line
 	}
 
 	content := body
@@ -748,22 +751,48 @@ func (p *Panel) View(width, maxHeight int) string {
 	}.Render(content, panelWidth+2, panelHeight, theme.Current())
 }
 
-// quotaLine renders both subscription windows for the roster footer:
-// "quota 50% (4h7m) · 8% (6d23h) plus". The footer is the only place both
-// windows are shown — the status line carries the primary window alone,
-// because it is the one that actually runs out mid-session.
-func quotaLine(q *acpwire.Quota) string {
-	if q == nil {
+// clock is the panel's clock: the tests' when they set one, time.Now
+// otherwise.
+func (p *Panel) clock() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+// usageLine renders every window of the active provider's reading for the
+// roster footer: "5 hours 61% (4h7m) · week 74% (3d 4h) · month 61% · plus".
+// The footer is the one place every window is shown — the status line
+// carries the shortest window alone. A reading with no window is "".
+func usageLine(u *acpwire.ProviderUsage, now time.Time) string {
+	if u == nil || len(u.Windows) == 0 {
 		return ""
 	}
-	line := fmt.Sprintf("quota %d%% (%s) · %d%% (%s)",
-		q.PrimaryUsedPercent,
-		strutil.CompactDuration(time.Duration(q.PrimaryResetAfterMs)*time.Millisecond),
-		q.SecondaryUsedPercent,
-		strutil.CompactDuration(time.Duration(q.SecondaryResetAfterMs)*time.Millisecond),
-	)
-	if q.PlanType != "" {
-		line += " " + q.PlanType
+	parts := make([]string, 0, len(u.Windows))
+	for _, w := range u.Windows {
+		parts = append(parts, windowLine(w, now))
+	}
+	line := "⚡ " + strings.Join(parts, " · ")
+	if u.Plan != "" {
+		line += " " + u.Plan
+	}
+	return line
+}
+
+// windowLine renders one window: "5 hours 61% (4h7m)", with " limited"
+// after the percent when the window reported its limit used up, and no
+// parenthesised time when it reported no reset.
+func windowLine(w acpwire.UsageWindow, now time.Time) string {
+	line := fmt.Sprintf("%s %d%%", w.Label, int(math.Round(w.Used*100)))
+	if w.Limited != nil && *w.Limited {
+		line += " limited"
+	}
+	if w.ResetAt != "" {
+		if reset, err := time.Parse(time.RFC3339, w.ResetAt); err == nil && !reset.IsZero() {
+			if left := reset.Sub(now); left > 0 {
+				line += " (" + strutil.CompactDuration(left) + ")"
+			}
+		}
 	}
 	return line
 }

@@ -472,6 +472,16 @@ FloorWaitGroup? _waitGroupOf(
   bool includeEarlierMerges = false,
 }) {
   bool finishedRow() => mergedToday || includeEarlierMerges;
+  // A pause holds the item's next step until a person resumes the factory, so
+  // the move is the person's. It lists under Waiting on you, where a folded
+  // queue would hide the pause. An item with a decision or a worker's request
+  // keeps the group those put it in.
+  if (!merged &&
+      order.pauseWords != null &&
+      order.item.decision == null &&
+      order.workerAsk == null) {
+    return FloorWaitGroup.you;
+  }
   final waiting = (status?.waitingOn ?? '').trim();
   if (waiting.isEmpty) {
     // No status: the thread's own status says who has the move, and the row
@@ -618,6 +628,13 @@ String _nowLine(
   Map<String, String> titles,
 ) {
   final item = order.item;
+  // A pause holds the item's next step, and the bridge's words say who paused
+  // it and why. That replaces what the item was doing, but a decision or a
+  // worker's request the person must answer keeps its own question.
+  final paused = order.pauseWords;
+  if (paused != null && item.decision == null && order.workerAsk == null) {
+    return paused;
+  }
   switch (group) {
     case FloorWaitGroup.ready:
       final need = _unmergedNeedOf(item);

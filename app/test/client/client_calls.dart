@@ -176,9 +176,16 @@ const Map<String, String> clientCalls = {
   'factoryRefreshSources':
       'requests only: the Studio\'s create sheet sends no source reference, '
       'so the fixture\'s draft records no file for a refresh to re-read',
+  'factoryRoutes':
+      'requests only: a bulk route change re-points in-flight items the '
+      'fixture does not hold',
   'factorySetPriority':
       'requests only: no screen sets priority until the Studio surfaces land',
   'factorySettingsVersion': 'live/hosts_projects_test.dart',
+  'pauseFactory':
+      'requests only: a pause would halt the host the other live checks use',
+  'resumeFactory':
+      'requests only: resuming needs a pause the live fixture never sets',
   'factoryStatuses':
       'requests only: statuses need a worker or a retained checkout the '
       'fixture never starts',

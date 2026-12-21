@@ -311,7 +311,7 @@ func (f *Fleet) EditReviewDraft(id string, findings []DraftFinding, summary stri
 			return ReviewDraft{}, fmt.Errorf("%w: line cannot be negative", errInvalidDraft)
 		}
 	}
-	return f.reviewDrafts().update(id, func(d *ReviewDraft) error {
+	d, err := f.reviewDrafts().update(id, func(d *ReviewDraft) error {
 		if d.Status != draftStatusDraft {
 			return errDraftSettled
 		}
@@ -319,6 +319,12 @@ func (f *Fleet) EditReviewDraft(id string, findings []DraftFinding, summary stri
 		d.Summary = summary
 		return nil
 	})
+	if err == nil {
+		f.emitAutomation("review_draft", d.ID, d.AgentID, d.Status,
+			fmt.Sprintf("Review updated: PR #%d", d.Number),
+			fmt.Sprintf("The review of PR #%d (%s) now has %d finding(s).", d.Number, d.Title, len(d.Findings)))
+	}
+	return d, err
 }
 
 // DiscardReviewDraft marks a draft discarded.
@@ -332,6 +338,9 @@ func (f *Fleet) DiscardReviewDraft(id string) (ReviewDraft, error) {
 	})
 	if err == nil {
 		f.auditf(AuditEvent{Event: AuditReviewDiscarded, OwnerID: DefaultOwnerID, RepoID: d.RepoID, Detail: "pr " + strconv.Itoa(d.Number)})
+		f.emitAutomation("review_draft", d.ID, d.AgentID, d.Status,
+			fmt.Sprintf("Review discarded: PR #%d", d.Number),
+			fmt.Sprintf("The review of PR #%d (%s) was discarded.", d.Number, d.Title))
 	}
 	return d, err
 }
@@ -429,6 +438,9 @@ func (f *Fleet) PostReviewDraft(ctx context.Context, id string) (ReviewDraft, er
 		return d, fmt.Errorf("review posted but recording it failed: %w", err)
 	}
 	f.auditf(AuditEvent{Event: AuditReviewPosted, OwnerID: DefaultOwnerID, RepoID: d.RepoID, Detail: "pr " + strconv.Itoa(d.Number)})
+	f.emitAutomation("review_draft", d.ID, d.AgentID, d.Status,
+		fmt.Sprintf("Review posted: PR #%d", d.Number),
+		fmt.Sprintf("The review of PR #%d (%s) was posted.", d.Number, d.Title))
 	return d, nil
 }
 

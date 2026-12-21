@@ -100,6 +100,7 @@ func (c *FactoryController) Health() FactoryHealth {
 	if !h.passStartedAt.IsZero() {
 		started := h.passStartedAt
 		out.PassStartedAt = &started
+		out.PassWork = h.passWork
 	}
 	switch {
 	case h.stopped:

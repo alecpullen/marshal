@@ -6,13 +6,13 @@ import '../support/kit.dart';
 void main() {
   final e = tokens();
 
-  testWidgets('uppercase, in the label role, muted', (tester) async {
+  testWidgets('sentence case, in the label role, muted', (tester) async {
     await pumpKit(
       tester,
       const SizedBox(width: 400, child: Label('Needs you')),
     );
-    expect(find.text('NEEDS YOU'), findsOneWidget);
-    final style = styleOf(tester, 'NEEDS YOU');
+    expect(find.text('Needs you'), findsOneWidget);
+    final style = styleOf(tester, 'Needs you');
     expect(style.fontSize, e.label.fontSize);
     expect(style.fontWeight, e.label.fontWeight);
     expect(style.letterSpacing, e.label.letterSpacing);
@@ -42,7 +42,7 @@ void main() {
     );
     expect(
       tester.getCenter(find.text('Open inbox')).dx,
-      greaterThan(tester.getCenter(find.text('NEEDS YOU')).dx),
+      greaterThan(tester.getCenter(find.text('Needs you')).dx),
     );
     await tester.tap(find.text('Open inbox'));
     expect(opened, 1);

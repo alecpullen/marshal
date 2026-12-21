@@ -280,6 +280,23 @@ func TestBuildHistoryMessagesSkipsSalvagedAnswers(t *testing.T) {
 	}
 }
 
+func TestBuildHistoryMessagesSkipsReflection(t *testing.T) {
+	prior := []session.Message{
+		{Role: session.RoleUser, Content: "question", ContentType: session.ContentTypePlain},
+		{Role: session.RoleAssistant, Content: "answer", ContentType: session.ContentTypeMarkdown, Final: true},
+		{Role: session.RoleSystem, Content: "Reflection body", ContentType: session.ContentTypeReflection},
+	}
+	msgs := buildHistoryMessages(prior, defaultHistoryBudgetTokens, session.GenerationInfo{}, nil, "")
+	if len(msgs) != 2 {
+		t.Fatalf("got %d messages, want 2 (user + final answer): %+v", len(msgs), msgs)
+	}
+	for _, m := range msgs {
+		if strings.Contains(m.Content, "Reflection body") {
+			t.Fatalf("reflection body leaked into history: %+v", m)
+		}
+	}
+}
+
 func TestBuildHistoryMessagesReplaysReviewSummary(t *testing.T) {
 	prior := []session.Message{
 		{Role: session.RoleAssistant, Content: "review summary", ContentType: session.ContentTypeMarkdown, Final: true},

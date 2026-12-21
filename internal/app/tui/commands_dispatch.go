@@ -290,6 +290,23 @@ func (m *Model) applyNewSession(name string, oldCount int, sess acpclient.Sessio
 
 func init() {
 	tuiCommandEffects = map[string]func(m *Model, args []string) (tea.Model, tea.Cmd){
+		"usage": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
+			m.enqueueCall(func(mm *Model) callRun {
+				host := mm.host
+				return func(ctx context.Context) callOutcome {
+					res, err := host.ProviderUsage(ctx, "")
+					return func(mm *Model) tea.Cmd {
+						// Read the provider and clock when the answer
+						// arrives, not when the command was typed: the
+						// call may have waited behind other work.
+						active := mm.sess.Status().ActiveRoute.Provider
+						mm.note(usageReport(active, res, err, mm.now()))
+						return nil
+					}
+				}
+			})
+			return m, nil
+		},
 		"exit": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
 			return m, m.beginEnd(&endIntent{kind: acpwire.EndIntentExit})
 		},
@@ -556,6 +573,17 @@ func init() {
 			params := acpwire.ReviewParams{Focus: focus, Model: model, Range: reviewRange, Base: base}
 			return m.startSessionRun("Cannot start review", false, func(ctx context.Context) error {
 				return sess.Review(ctx, params)
+			})
+		},
+		"reflect": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
+			if m.busy {
+				m.refuseBusyCommand("/reflect", "a reflection")
+				return m, nil
+			}
+			sess := m.sess
+			return m.startSessionRun("Cannot start reflection", false, func(ctx context.Context) error {
+				_, err := sess.Reflect(ctx)
+				return err
 			})
 		},
 		"connect": func(m *Model, _ []string) (tea.Model, tea.Cmd) {

@@ -111,6 +111,10 @@ type sessionInfo struct {
 	// followedRun is the followed run in flight; "" for none. Not
 	// serialized.
 	followedRun string
+	// ocrWorker is the trusted OCR worker binding a factory reviewer
+	// session serves (factory OCR D2), re-sent on resume after a reconnect
+	// or restart. Nil for every other session. Serialized by r.mu.
+	ocrWorker *factoryOCRWorkerBinding
 }
 
 // DaemonSession is contract.DaemonSession; see that declaration.
@@ -267,6 +271,11 @@ type sessionParams struct {
 	// Routing is the session's model routing, forwarded as it was approved.
 	// session/load applies it in place of the one the session recorded.
 	Routing json.RawMessage `json:"routing,omitempty"`
+	// OCRWorker is the trusted control metadata a factory reviewer session
+	// binds for the driver-only session/ocr_review call (factory OCR D2).
+	// It is re-sent on load and resume so a restored reviewer keeps the
+	// binding its spawn gave it; nil omits it for every other session.
+	OCRWorker *factoryOCRWorkerBinding `json:"ocrWorker,omitempty"`
 }
 
 // New creates a session (session/new), or resumes an existing one when
@@ -306,10 +315,17 @@ func (r *Registry) Load(ctx context.Context, cwd AgentPath, id string) error {
 // applies in place of the one it recorded for the session. A nil or null route
 // names none.
 func (r *Registry) LoadRouted(ctx context.Context, cwd AgentPath, id string, route json.RawMessage) error {
-	if _, err := r.child.Request(ctx, "session/load", sessionParams{Cwd: cwd, SessionID: id, MCPServers: &[]json.RawMessage{}, Routing: factoryUnsetRoute(route)}); err != nil {
+	return r.LoadRoutedOCR(ctx, cwd, id, route, nil)
+}
+
+// LoadRoutedOCR is LoadRouted that also carries the trusted OCR worker
+// binding a reviewer session keeps across restore and resume (factory OCR D2).
+func (r *Registry) LoadRoutedOCR(ctx context.Context, cwd AgentPath, id string, route json.RawMessage, worker *factoryOCRWorkerBinding) error {
+	if _, err := r.child.Request(ctx, "session/load", sessionParams{Cwd: cwd, SessionID: id, MCPServers: &[]json.RawMessage{}, Routing: factoryUnsetRoute(route), OCRWorker: cloneOCRWorker(worker)}); err != nil {
 		return err
 	}
 	r.track(id, cwd)
+	r.setOCRWorker(id, worker)
 	r.pickupTurnAfterLoad(id)
 	return nil
 }
@@ -347,12 +363,44 @@ func (r *Registry) LoadFleet(ctx context.Context, cwd AgentPath, id string) erro
 // LoadFleetRouted is LoadFleet that also names the session's routing, as
 // LoadRouted does.
 func (r *Registry) LoadFleetRouted(ctx context.Context, cwd AgentPath, id string, route json.RawMessage) error {
-	if _, err := r.child.Request(ctx, "session/load", sessionParams{Cwd: cwd, SessionID: id, MCPServers: &[]json.RawMessage{}, Routing: factoryUnsetRoute(route)}); err != nil {
+	return r.LoadFleetRoutedOCR(ctx, cwd, id, route, nil)
+}
+
+// LoadFleetRoutedOCR is LoadFleetRouted that also carries the trusted OCR
+// worker binding a reviewer session keeps across restore and resume.
+func (r *Registry) LoadFleetRoutedOCR(ctx context.Context, cwd AgentPath, id string, route json.RawMessage, worker *factoryOCRWorkerBinding) error {
+	if _, err := r.child.Request(ctx, "session/load", sessionParams{Cwd: cwd, SessionID: id, MCPServers: &[]json.RawMessage{}, Routing: factoryUnsetRoute(route), OCRWorker: cloneOCRWorker(worker)}); err != nil {
 		return err
 	}
 	r.TrackFleet(id, cwd)
+	r.setOCRWorker(id, worker)
 	r.pickupTurnAfterLoad(id)
 	return nil
+}
+
+// setOCRWorker records the trusted OCR worker binding a tracked session
+// serves, so resumeAll re-sends it when a reconnect or restart resumes the
+// session. Nil clears it.
+func (r *Registry) setOCRWorker(id string, worker *factoryOCRWorkerBinding) {
+	if id == "" {
+		return
+	}
+	copied := cloneOCRWorker(worker)
+	r.mu.Lock()
+	if info, ok := r.sessions[id]; ok {
+		info.ocrWorker = copied
+	}
+	r.mu.Unlock()
+}
+
+// cloneOCRWorker copies a trusted OCR worker binding, answering nil for an
+// absent or incomplete one.
+func cloneOCRWorker(worker *factoryOCRWorkerBinding) *factoryOCRWorkerBinding {
+	if worker == nil || worker.Project == "" || worker.Worker == "" {
+		return nil
+	}
+	copied := *worker
+	return &copied
 }
 
 // track registers a session with a fresh cancel context so pending
@@ -2016,11 +2064,13 @@ func (r *Registry) resumeAll() {
 	cwds := make(map[string]AgentPath, len(r.sessions))
 	fleets := make(map[string]bool, len(r.sessions))
 	followAsked := make(map[string]bool, len(r.sessions))
+	workers := make(map[string]*factoryOCRWorkerBinding, len(r.sessions))
 	for id, info := range r.sessions {
 		ids = append(ids, id)
 		cwds[id] = info.Cwd
 		fleets[id] = info.fleet
 		followAsked[id] = info.followAsked
+		workers[id] = info.ocrWorker
 		// Both kinds of turn in flight were interrupted by the restart.
 		info.Busy = false
 		info.busySince = time.Time{}
@@ -2040,7 +2090,7 @@ func (r *Registry) resumeAll() {
 		// The mark is per session (P4 D10 decision 1): a client's session
 		// keeps the registry-wide one, a fleet agent's omits it.
 		trust := r.ClientTrust && !fleets[id]
-		_, _ = r.child.Request(ctx, "session/resume", sessionParams{Cwd: cwds[id], SessionID: id, MCPServers: &[]json.RawMessage{}, ClientTrust: trust})
+		_, _ = r.child.Request(ctx, "session/resume", sessionParams{Cwd: cwds[id], SessionID: id, MCPServers: &[]json.RawMessage{}, ClientTrust: trust, OCRWorker: workers[id]})
 		if followAsked[id] {
 			// The follow lived in the process that just died: ask the
 			// replacement for the same reports (P5 F5, plan 4c). A failure is

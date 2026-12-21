@@ -622,6 +622,12 @@ type Session interface {
 	// ACP: session/exit_analysis (exists).
 	RunExitAnalysis(ctx context.Context, goal string) error
 
+	// Reflect runs one explicit reflection on the session and returns the
+	// advisory entry's text.
+	//
+	// ACP: session/reflect (exists).
+	Reflect(ctx context.Context) (acpwire.ReflectResult, error)
+
 	// Postmortem writes the session's postmortem report and returns the path
 	// it wrote.
 	//

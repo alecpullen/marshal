@@ -4,12 +4,14 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart' show BridgeFailure;
 import 'fleet_store.dart' show describeFailure;
+import 'provider_usage_model.dart';
 import 'section_model.dart';
 
 // The create-only profile the setup sheet builds is the contract's own type,
 // and a screen reads it from here rather than reaching into client/ (which ui/
 // never does — test/boundary_test.dart).
-export '../client/contract.g.dart' show ProviderCreate;
+export '../client/contract.g.dart'
+    show ProviderCreate, UsageBalance, UsageWindow;
 
 /// What a forge credential lets Marshal do, worked out from its kind
 /// (F7 decision 7). An ssh credential pushes; it cannot open a pull request or
@@ -236,7 +238,25 @@ class Connection {
     this.permits,
     this.credentialID,
     this.needsAttention = false,
+    this.windows = const [],
+    this.balances = const [],
+    this.usageAge,
+    this.usageError,
   });
+
+  /// The plan windows this provider reported, when it is a model provider with
+  /// a usage reader (usage UI design §2.6). Empty draws no meter.
+  final List<UsageWindow> windows;
+
+  /// The plan balances this provider reported.
+  final List<UsageBalance> balances;
+
+  /// How old this provider's reading is, in words: "4m". Null when it is not
+  /// yet a minute old, or there is no reading.
+  final String? usageAge;
+
+  /// The sentence this provider's last poll failed with, when it did.
+  final String? usageError;
 
   final ConnectionKind kind;
 
@@ -377,11 +397,18 @@ class ProbeAnswer {
 /// to and what each credential permits, and the model providers with their
 /// health and a probe.
 class ConnectionsModel extends SectionModel<Connection> {
-  ConnectionsModel(this._client, {this.host = ''});
+  ConnectionsModel(this._client, {this.host = '', ProviderUsageModel? usage})
+    // ignore: prefer_initializing_formals
+    : _usage = usage {
+    _usage?.addListener(_usageChanged);
+  }
 
   /// The host this model is bound to: its client is that host's, so every write
   /// and probe reaches that host alone. Empty for a model built without one.
   final String host;
+
+  /// The plan-usage readings the provider rows draw (usage UI design §2.6).
+  final ProviderUsageModel? _usage;
 
   /// A model already holding [connections], for a test or the gallery.
   ConnectionsModel.fixture({
@@ -391,13 +418,31 @@ class ConnectionsModel extends SectionModel<Connection> {
     ModelsConfig? models,
     Map<String, ProbeResult> probes = const {},
     Map<String, ForgeCapabilityReport> capabilities = const {},
-  }) : _client = null {
+    ProviderUsageModel? usage,
+  }) : _client = null,
+       // ignore: prefer_initializing_formals
+       _usage = usage {
     _repos = repos;
     _credentials = {for (final one in credentials) one.id: one};
     _config = models;
     _probes.addAll(probes);
     _capabilities.addAll(capabilities);
     replaceItems(_connections());
+  }
+
+  void _usageChanged() {
+    if (isDisposed) return;
+    replaceItems(_connections());
+  }
+
+  /// What a reset time and a reading's age are measured against: the usage
+  /// model's clock when one is wired, so a test pins both.
+  DateTime get now => _usage?.now ?? DateTime.now();
+
+  @override
+  void dispose() {
+    _usage?.removeListener(_usageChanged);
+    super.dispose();
   }
 
   final BridgeClient? _client;
@@ -951,6 +996,7 @@ class ConnectionsModel extends SectionModel<Connection> {
       for (final name in names) {
         final provider = config.providers[name]!;
         final probe = _probes[name];
+        final reading = _readingOf(name);
         rows.add(
           Connection(
             kind: ConnectionKind.provider,
@@ -959,6 +1005,10 @@ class ConnectionsModel extends SectionModel<Connection> {
             description: '${provider.type} · ${provider.baseURL}',
             value: _health(name, provider),
             needsAttention: probe?.error?.isNotEmpty ?? false,
+            windows: reading?.windows ?? const [],
+            balances: reading?.balances ?? const [],
+            usageAge: _usage?.ageOf(host),
+            usageError: _usageError(host, reading),
             facts: [
               ('Type', provider.type),
               ('Base URL', provider.baseURL),
@@ -978,5 +1028,25 @@ class ConnectionsModel extends SectionModel<Connection> {
       }
     }
     return rows;
+  }
+
+  /// The plan reading [name] reported on this host, or null when it has none.
+  ProviderUsage? _readingOf(String name) {
+    for (final provider
+        in _usage?.answerFor(host)?.providers ?? const <ProviderUsage>[]) {
+      if (provider.provider == name) return provider;
+    }
+    return null;
+  }
+
+  /// The failure sentence beside [name]'s last good reading: its own poll, or
+  /// the host's read when that failed.
+  String? _usageError(String host, ProviderUsage? reading) {
+    final error = [
+      if ((reading?.error ?? '').isNotEmpty) reading!.error!,
+      if ((_usage?.usageFor(host)?.error ?? '').isNotEmpty)
+        _usage!.usageFor(host)!.error!,
+    ].join(' · ');
+    return error.isEmpty ? null : error;
   }
 }

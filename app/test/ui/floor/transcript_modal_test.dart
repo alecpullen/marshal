@@ -226,7 +226,7 @@ void main() {
       ),
     );
 
-    expect(find.text('WORK PLAN'), findsOneWidget);
+    expect(find.text('Work plan'), findsOneWidget);
     expect(find.text('7 of 9 done'), findsOneWidget);
     expect(find.byType(Segments), findsOneWidget);
     // The four-row window around the active step, and the way to all nine.
@@ -325,7 +325,7 @@ void main() {
       );
 
       expect(find.byType(Sheet), findsOneWidget);
-      expect(find.text('WORK PLAN'), findsOneWidget);
+      expect(find.text('Work plan'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   }

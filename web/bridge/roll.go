@@ -56,6 +56,10 @@ const (
 	rollWaitingViewer  = "a viewer is typing"
 	rollWaitingStep    = "waiting for its step"
 	rollWaitingItsTurn = "waiting its turn"
+	// rollWaitingCollecting is why a factory worker whose item is collecting a
+	// turn that ended without a report has not rolled: the item is not at a step
+	// boundary yet, and the collection settles the step first.
+	rollWaitingCollecting = "collecting a turn that has ended"
 	// rollWaitingDrain is why nothing rolls while a drain owns the agents'
 	// lifetimes (RollStaleAgents refuses then).
 	rollWaitingDrain = "a daemon update is in flight"
@@ -284,6 +288,16 @@ func (f *Fleet) staleAgents() []staleAgent {
 	return out
 }
 
+// factoryCollectingItem reports whether the fleet's factory journal says item
+// id is collecting a turn that ended without a report (factoryCollectingTurn).
+// It reads the journal through the fleet's factory seam, so the roll loop never
+// reaches the controller itself; a fleet with no controller, or an item it does
+// not know, answers false.
+func (f *Fleet) factoryCollectingItem(id string) bool {
+	item, ok := f.factoryItem(id)
+	return ok && factoryCollectingTurn(item) != ""
+}
+
 // rollWaiting is why a stale agent has not rolled yet, or "" when nothing
 // holds it (fast restart, R4 decisions 2 and 3). It reads only the bridge's own
 // state, so a status read can ask it without a request to the agent.
@@ -302,7 +316,11 @@ func (f *Fleet) rollWaiting(a Agent, rt *agentRuntime, now time.Time) string {
 	}
 	if a.FactoryItemID != "" {
 		// A factory worker moves at its item's step boundary, which the
-		// controller journals.
+		// controller journals. While the item is collecting a turn whose worker
+		// reports no turn running, the collection settles the step first.
+		if f.factoryCollectingItem(a.FactoryItemID) {
+			return rollWaitingCollecting
+		}
 		return rollWaitingStep
 	}
 	return ""

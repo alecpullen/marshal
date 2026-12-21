@@ -313,13 +313,22 @@ func factoryRerunPending(rr FactoryCheckRerun, c FactoryCheck, conf FactoryConfi
 	return true
 }
 
+// factoryConfirmStepUnavailable is step's answer when the failed checks owe
+// confirmation but this pass cannot perform it: the forge offers no re-run or
+// fresh run, the request was deferred, or the fresh run cannot be asked for.
+// It is never read as "no confirmation is owed": a caller that takes a
+// shortcut only when confirmation is not owed skips the shortcut instead.
+const factoryConfirmStepUnavailable = "unavailable"
+
 // factoryRoundConfirmFailedCI decides what to do about the failed checks on the
 // round's head before the item is sent back for them (design D6). wait means the
 // item waits for a re-run's, a fresh run's or the target branch's result; step
 // is the confirmation step the pass derives — "rerun" for a check whose run is
 // on the target as it is now, and "freshrun" for one whose run merged an
 // older target, which is never re-run in place (design D6, fresh-ci-run).
-// Neither means the item is sent back as before.
+// factoryConfirmStepUnavailable means confirmation is owed but cannot be
+// performed now, which is not the same as owing none; neither means the item is
+// sent back as before.
 //
 // The target branch's head the factory read is recorded on the round, so the
 // repair this pass opens, and the round it costs, can say whether the failing
@@ -396,7 +405,7 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	}
 	if fresh {
 		if !observed.CheckFreshRunnable {
-			return false, ""
+			return false, factoryConfirmStepUnavailable
 		}
 		if factoryRoundChecksRunning(*r) {
 			i.State = "checking"
@@ -404,12 +413,12 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 			return true, ""
 		}
 		if factoryRerunDeferredOut(*i) {
-			return false, ""
+			return false, factoryConfirmStepUnavailable
 		}
 		return false, "freshrun"
 	}
 	if !observed.CheckReRunnable {
-		return false, ""
+		return false, factoryConfirmStepUnavailable
 	}
 	// The forge refuses to re-run a workflow that is still running, so the
 	// failed check is re-run once the run's other jobs have finished. A forge
@@ -420,7 +429,7 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 		return true, ""
 	}
 	if factoryRerunDeferredOut(*i) {
-		return false, ""
+		return false, factoryConfirmStepUnavailable
 	}
 	return false, "rerun"
 }
@@ -2051,6 +2060,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			} else {
 				kind = "implement"
 				role = "implementer"
+				if last.DirectCIRepair != nil {
+					// A direct CI repair spawned a fresh implementer on a
+					// new route: the evidence rides the spawn to the
+					// implementation its new worker opens, so the repair is
+					// still validated and still consumes the one shortcut.
+					directCI = last.DirectCIRepair
+				}
 			}
 		case "seed":
 			if last.Outcome != nil && last.Outcome.Error != "" && factoryWorker(i, "implementer") == nil {
@@ -2235,29 +2251,30 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					kind = "review"
 					role = "reviewer"
 				}
+			} else if last.Kind == "resume" && last.DirectCIRepair != nil {
+				// The dedicated repair resume is bound to the source head,
+				// approval and route it was opened on (direct CI repair D2).
+				// It is evaluated before the route-changed rule below: a
+				// route-only approval revision after the repair resume must
+				// never spawn an unvalidated round two that drops the payload
+				// and leaks the raw failure log. The continuation revalidates
+				// that evidence, and the item returns to the park boundary for
+				// a fresh routing decision when the evidence moved or the
+				// implementer route changed.
+				if len(i.Approvals) > 0 && !factoryImplementerRouteChanged(i) {
+					conf := i.Approvals[len(i.Approvals)-1].Config
+					if payload, ok := factoryDirectCIRepairContinue(i, *last, observed, conf); ok {
+						kind = "implement"
+						role = "implementer"
+						directCI = payload
+						break
+					}
+				}
+				kind = "park"
+				role = "implementer"
 			} else if last.Kind == "resume" && len(i.Approvals) > 0 && last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
 				kind = "spawn"
 				role = "implementer"
-			} else if last.Kind == "resume" && last.DirectCIRepair != nil {
-				// The dedicated repair resume is bound to the source head and
-				// approval it was opened on (direct CI repair D2). Its
-				// continuation revalidates that evidence: a CI rerun, a moved
-				// head or a superseded approval answers no, and the item returns
-				// to the park boundary for a fresh routing decision rather than
-				// spending the shortcut on stale evidence.
-				conf := i.Approvals[len(i.Approvals)-1].Config
-				if payload, ok := factoryDirectCIRepairContinue(i, *last, observed, conf); ok {
-					kind = "implement"
-					role = "implementer"
-					directCI = payload
-				} else if !factoryRevisionCurrent(i, last.DirectCIRepair.ApprovalRevision) {
-					// A superseded approval uses the existing revision flow.
-					kind = "implement"
-					role = "implementer"
-				} else {
-					kind = "park"
-					role = "implementer"
-				}
 			} else if to := factoryParkedResumeTo(i); last.Kind == "resume" && to != "" {
 				// The resume followed the park that handed this item to the
 				// person, so it continues into the step the wait interrupted
@@ -2394,17 +2411,34 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						factoryRecordPendingConflict(&i, conflictTarget, now)
 					}
 					if ciState == "failed" {
-						// A clear Go test failure on this head is the approved
-						// implementer's to repair before a review is commissioned
-						// (direct CI repair D2): derive the ordinary implement step
-						// through its usual gates, carrying the compact evidence.
-						// Only one direct repair is consumed per approval revision,
-						// and any uncertainty keeps the existing reviewer path.
-						if payload, ok := factoryDirectCIRepairFor(i, *r, observed, conf); ok {
-							kind = "implement"
-							role = "implementer"
-							directCI = payload
-							break
+						// The failed checks join the same target wait the
+						// reviewer's park boundary uses: a failure the target
+						// branch's head also has waits on the target, and a
+						// re-run or stale run keeps the existing reviewer
+						// confirmation path instead of spending the
+						// one-per-approval direct repair allowance. Only
+						// evidence that owes no confirmation takes the direct
+						// CI repair shortcut; confirmation this pass cannot
+						// perform now (an unavailable forge capability or a
+						// deferred request) is not "not owed" either, and keeps
+						// the existing reviewer path.
+						wait, step := factoryRoundConfirmFailedCI(&i, r, observed, now)
+						if wait {
+							return i, nil, nil
+						}
+						if step == "" {
+							// A clear Go test failure on this head is the approved
+							// implementer's to repair before a review is commissioned
+							// (direct CI repair D2): derive the ordinary implement step
+							// through its usual gates, carrying the compact evidence.
+							// Only one direct repair is consumed per approval revision,
+							// and any uncertainty keeps the existing reviewer path.
+							if payload, ok := factoryDirectCIRepairFor(i, *r, observed, conf); ok {
+								kind = "implement"
+								role = "implementer"
+								directCI = payload
+								break
+							}
 						}
 					}
 					kind = "spawn"
@@ -2557,7 +2591,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						if wait {
 							return i, nil, nil
 						}
-						if step != "" {
+						if step != "" && step != factoryConfirmStepUnavailable {
 							kind, role = step, ""
 						}
 					}
@@ -3052,10 +3086,21 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// (spec §3.3).
 	if kind == "implement" || kind == "publish" || kind == "seed" || kind == "restack" || kind == "update" || kind == "describe" {
 		if w := factoryWorker(i, "implementer"); w != nil && w.Parked {
-			if kind == "describe" {
-				resumeTo = "describe"
+			if kind == "implement" && directCI != nil && factoryImplementerRouteChanged(i) {
+				// The parked implementer stands on a route the latest
+				// approval no longer carries: resuming it would reopen the
+				// old worker on the old route, so the direct CI repair is
+				// prepared on a fresh implementer spawned on the new route
+				// instead. The compact evidence rides the spawn to the
+				// implementation it opens, so the repair is never unvalidated
+				// and no raw check log reaches the implementer's prompt.
+				kind, role, round = "spawn", "implementer", 0
+			} else {
+				if kind == "describe" {
+					resumeTo = "describe"
+				}
+				kind, role, round = "resume", "implementer", 0
 			}
-			kind, role, round = "resume", "implementer", 0
 		}
 	}
 	if kind == "review" {
@@ -3093,7 +3138,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		i.Effects[len(i.Effects)-1].ResumeTo = resumeTo
 		e.ResumeTo = resumeTo
 	}
-	if directCI != nil && (kind == "implement" || kind == "resume") {
+	if directCI != nil && (kind == "implement" || kind == "resume" || kind == "spawn") {
 		// The compact evidence rides the dedicated repair resume, when the
 		// implementer is parked, and the implementation that consumes the
 		// shortcut (direct CI repair D2). It is copied so the effect and the
@@ -4321,6 +4366,11 @@ type FactoryController struct {
 	// under it, so a health read cannot hold a lock the tick waits on.
 	healthMu sync.Mutex
 	health   factorySchedulerHealth
+	// pause is the host's pause as the last tick read it. It is a read-through
+	// mirror of the durable setting, not a second source of truth: the gate
+	// must not read the settings file while it holds mu, and Health reads
+	// memory only. Nil means not paused.
+	pause atomic.Pointer[contract.FactoryPause]
 	// tickObs holds the observations the running tick has already made, by item
 	// id, so one tick reads each item once. It is nil outside a tick.
 	tickObs map[string]factoryObservedResult
@@ -4446,6 +4496,10 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 		}
 	}
 	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	// Health, the queue and the admission gate all read this mirror. A pause
+	// survives a restart, so the replacement must report it before its first
+	// tick — and before an HTTP or MCP pause measures an idempotent repeat.
+	c.refreshPause()
 	if store != nil {
 		store.hostKnown = func(name string) bool {
 			if name == factoryHostLocal {
@@ -5146,7 +5200,7 @@ func (c *FactoryController) monitorReadyOnce(ctx context.Context) {
 		if err != nil && o.Error == "" {
 			o.Error = err.Error()
 		}
-		next, _, err := AdvanceFactory(i, o, c.now())
+		next, _, err := advanceFactory(c.factoryNeedView(), i, o, c.now())
 		if err != nil || reflect.DeepEqual(next, i) {
 			continue
 		}
@@ -5342,7 +5396,7 @@ func (c *FactoryController) factoryLanesNow() int {
 // call, exactly as the scheduler derives it, so the answer can never drift from
 // the work the controller would dispatch next.
 func (c *FactoryController) Queue() FactoryQueueStatus {
-	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Items: []FactoryQueueEntry{}, Next: []FactoryQueueNext{}}
+	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Paused: c.factoryPause() != nil, Items: []FactoryQueueEntry{}, Next: []FactoryQueueNext{}}
 	if c == nil || c.store == nil {
 		return status
 	}
@@ -5572,6 +5626,10 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if !c.isReady() {
 		return nil
 	}
+	// Read the host's pause once for this pass, before anything is prepared.
+	// The mirror is what the admission gate and a health read consult; the
+	// store is read here and nowhere on the dispatch path.
+	c.refreshPause()
 	// Each host's capacity report is read on the home's scheduling cadence
 	// before anything is placed on a host (multi-host factory design H5,
 	// decision 1). Only a configured multi-host factory reads one; with one
@@ -5644,6 +5702,11 @@ func (c *FactoryController) tick(ctx context.Context) error {
 		factoryLocked(&c.obsMu, func() { c.tickObs = nil })
 	}()
 	items := c.store.List()
+	// The forge and git reads this pass will need are made up front, a few items
+	// at a time, so one busy forge round-trip does not hold the whole factory
+	// behind it. The closure and scheduler passes below still run in their
+	// deterministic order and read what this filled in.
+	c.prefetchTickObservations(ctx, items)
 	// Observe closure even while a turn is dispatched or a stage is prepared.
 	// Persist stopping before cancellation so completion cannot restart stages.
 	for _, item := range items {
@@ -5744,8 +5807,14 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// journal is written first — prepared, then dispatched — and the prompt is
 	// last, so a crash between the two writes is visible to the recovery path
 	// instead of leaving a prompt that ran unrecorded.
-	if dispatched, err := c.advanceDelegated(ctx, items); err != nil || dispatched {
+	if dispatched, err := c.advanceDelegated(ctx, items); err != nil {
 		return err
+	} else if dispatched {
+		// A dispatched continuation spends only its own item: it is in flight,
+		// which factoryScheduleOrder excludes anyway. The journal moved under the
+		// snapshot this pass read, so the rest of the factory is still
+		// scheduled and its finished checkouts retired from a fresh list.
+		items = c.store.List()
 	}
 	// Every item the factory owns is visited, in the order of spec §3.2. An
 	// item whose own effect is in flight, or which waits for a lane, is
@@ -5978,6 +6047,143 @@ func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) facto
 		c.tickObs[i.ID] = r
 	}
 	return r
+}
+
+// factoryObserveConcurrency is the most forge and git observations one tick
+// makes at the same time: one item's read is slow, but a busy host must not
+// send the whole factory's reads at the forge at once.
+const factoryObserveConcurrency = 4
+
+// prefetchTickObservations reads the forge and git observations this pass will
+// need, at most factoryObserveConcurrency at a time, into c.tickObs. The
+// closure and scheduler passes then read in their deterministic order from what
+// this filled in, without another forge round-trip. Results are stored under
+// obsMu inside observeFor, never by a worker directly, so the journal and the
+// tick's cache are untouched from more than one goroutine. A read that runs
+// into a rate limit stops the remaining reads: the pause is recorded by
+// observeFor and the next worker that looks sees it.
+func (c *FactoryController) prefetchTickObservations(ctx context.Context, items []FactoryItem) {
+	targets := c.factoryTickObserveTargets(items)
+	if len(targets) == 0 {
+		return
+	}
+	// An item held for the forge (a recorded pause, a failure backoff, a person
+	// wait read recently) would only answer skipped: it is not spent a worker.
+	now := c.now()
+	filtered := targets[:0]
+	c.obsMu.Lock()
+	for _, item := range targets {
+		if c.observationHeldLocked(item, now) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	c.obsMu.Unlock()
+	targets = filtered
+	if len(targets) == 0 {
+		return
+	}
+	if len(targets) == 1 {
+		// One target needs no worker: the read runs inline, with no goroutine
+		// overhead and nothing to wait for.
+		if ctx.Err() == nil && !c.observationPaused() {
+			c.observeFor(ctx, targets[0])
+		}
+		return
+	}
+	workers := factoryObserveConcurrency
+	if len(targets) < workers {
+		workers = len(targets)
+	}
+	queue := make(chan FactoryItem, len(targets))
+	for _, item := range targets {
+		queue <- item
+	}
+	close(queue)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for item := range queue {
+				// A rate limit another worker just recorded, or the tick's
+				// context ending, stops the remaining reads at once instead
+				// of sending them at a forge that asked for time.
+				if ctx.Err() != nil || c.observationPaused() {
+					return
+				}
+				c.observeFor(ctx, item)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// factoryTickObserveTargets is the items the tick prefetches an observation
+// for, once per item id: every owned item that reaches the forge and either
+// carries a pull request, which the closure pass observes, or reaches
+// observeFor in scheduleItem without returning early.
+func (c *FactoryController) factoryTickObserveTargets(items []FactoryItem) []FactoryItem {
+	seen := make(map[string]bool, len(items))
+	targets := make([]FactoryItem, 0, len(items))
+	for _, item := range items {
+		if !factoryOwnsState(item.State) || item.State == "stopping" || !factoryUsesForge(item) {
+			continue
+		}
+		if seen[item.ID] {
+			continue
+		}
+		seen[item.ID] = true
+		if len(item.PRs) > 0 || c.willObserveInSchedule(item) {
+			targets = append(targets, item)
+		}
+	}
+	return targets
+}
+
+// willObserveInSchedule reports whether scheduleItem reaches observeFor for
+// the item: it returns before that point for an item whose own effect is in
+// flight, on an unreachable host, revision-paused, holding a prepared effect,
+// waiting on an unmet need, or held for a paused or full provider. A prefetch
+// on an item that returns early would spend a forge call the scheduler then
+// never reads.
+func (c *FactoryController) willObserveInSchedule(i FactoryItem) bool {
+	if factoryEffectInFlight(i) {
+		return false
+	}
+	if host := factoryPlacedHost(i); host != "" {
+		if _, unreachable := c.hostUnreachable(host); unreachable {
+			return false
+		}
+	}
+	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) {
+		return false
+	}
+	if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "prepared" && i.State != "stopping" {
+		return false
+	}
+	if i.State == "queued" && len(i.Needs) > 0 {
+		if met, _, _ := factoryNeedsMet(c.factoryNeedView(), i); !met {
+			return false
+		}
+	}
+	if i.State != "stopping" && i.Decision == nil {
+		if _, _, waiting := c.providerWait(i); waiting {
+			return false
+		}
+		if _, held := c.providerLimitWait(i); held {
+			return false
+		}
+	}
+	return true
+}
+
+// observationPaused reports whether the forge asked for time: a rate limit a
+// prefetch worker recorded stops the others before their next read.
+func (c *FactoryController) observationPaused() bool {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	return c.now().Before(c.obs.pauseUntil)
 }
 
 // observationHeldLocked says an observation should not be made now. c.obsMu is
@@ -6822,6 +7028,13 @@ func (c *FactoryController) factorySlotFree() bool {
 // dispatches it. Nothing is written, so the journal never records a dispatch that
 // did not start.
 func (c *FactoryController) reserveDispatch(item FactoryItem, e FactoryEffect, what string) (func(), error) {
+	// One consultation, at the only point an effect becomes dispatched. A
+	// refusal leaves the effect prepared and writes nothing, so the journal
+	// never records a dispatch that did not start — the same shape a drain
+	// leaves behind.
+	if c.factoryPause() != nil {
+		return nil, errFactoryPaused
+	}
 	seam := c.drain()
 	if seam == nil {
 		return func() {}, nil
@@ -7437,6 +7650,15 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			}
 		}
 	}
+	if exited, ok := factoryWorkerExited(runErr); ok && exited.TurnID != "" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+		// The request that carried the prompt was lost because the worker's
+		// child process exited, and the restored session shows the turn that
+		// request started: it is collected the way a restarted daemon collects
+		// one, from the recovery pass that runs next. The step stays
+		// dispatched and no decision is raised (factory worker exit, R2).
+		c.Wake()
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closing {
@@ -7572,7 +7794,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// on overflow when it did nothing (factory_provider_pool_schedule.go).
 			return c.settleProviderCapacity(dispatched, e, capacity)
 		}
-		if limited := factoryProviderLimitOf(runErr); limited != nil && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+		if limited := factoryResolveProviderLimit(factoryProviderLimitOf(runErr), dispatched); limited != nil && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
 			// The worker's model provider refused the turn with a rate, usage
 			// or quota limit. The turn ended, so its outcome is not uncertain,
 			// and every item on that provider would stop the same way: the
@@ -7589,6 +7811,14 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 				}
 			}
 			runErr = fmt.Errorf("%w: %v", ErrFactoryRefused, runErr)
+		}
+		if exited, ok := factoryWorkerExited(runErr); ok && exited.TurnID == "" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") {
+			// The request that carried the prompt failed because the worker's
+			// child process exited, and the restored session proved the prompt
+			// never ran: the same step is re-dispatched within the bounded
+			// stall budget, charging no repair round and raising no decision
+			// (factory worker exit, R2).
+			return c.settleStreamStalled(dispatched, e, factoryWorkerExitCause, checkpoint)
 		}
 		if stallCause != "" {
 			// The turn's model provider cut its stream off: the same step is

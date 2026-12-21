@@ -46,8 +46,13 @@ func (s *Server) recipePut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	stored, err := s.fleet.recipes.Get(rec.Name)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	s.fleet.auditf(AuditEvent{Event: AuditRecipeSaved, OwnerID: DefaultOwnerID, Detail: rec.Name})
-	writeJSON(w, http.StatusOK, rec)
+	writeJSON(w, http.StatusOK, stored)
 }
 
 func (s *Server) recipeDelete(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +105,9 @@ func (s *Server) recipeRun(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+	} else if _, ok := s.fleet.ws.Repo(body.RepoID); !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown repo: " + body.RepoID})
+		return
 	}
 	id, err := s.fleet.RunRecipe(r.Context(), r.PathValue("name"), RecipeRunRequest{
 		Project: body.Project, RepoID: body.RepoID, Ref: body.Ref, Inputs: body.Inputs, Origin: OriginUI,

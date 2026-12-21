@@ -82,6 +82,7 @@ var ContainerViewerMethods = []string{
 	"session/recall",
 	"session/recall_context",
 	"session/recall_quote",
+	"session/reflect",
 	"session/review",
 	"session/rollback",
 	"session/sdd_answer",

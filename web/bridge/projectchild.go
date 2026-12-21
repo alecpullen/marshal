@@ -176,6 +176,7 @@ func (f *Fleet) projectChildForRoot(root, socket string) (*Child, error) {
 		Args:       []string{"--viewers", "unix://" + socket},
 		Dir:        root,
 		Socket:     f.socketOptions(root),
+		Owner:      "project " + root,
 	}, nil
 }
 

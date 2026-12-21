@@ -69,6 +69,7 @@ void main() {
           },
         ],
         'items': [entry('item-1', 'a0'), entry('item-2', 'a1')],
+        'paused': false,
       });
       fixture.bridges['local']!.reply(
         'POST',

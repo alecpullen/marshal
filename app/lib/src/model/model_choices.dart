@@ -110,6 +110,31 @@ class RouteSpec {
   String toString() => 'RouteSpec($label)';
 }
 
+/// The three factory roles whose model route one change can name
+/// (factory-model-routes). Each is a pass the factory runs on an item, in the
+/// order the bridge reports them.
+enum RouteRole {
+  implementer('implementer', 'Implementer'),
+  reviewer('reviewer', 'Reviewer'),
+  followUpReviewer('followUpReviewer', 'Follow-up reviewer');
+
+  const RouteRole(this.wire, this.label);
+
+  /// The name the bridge's request and its per-item answer use.
+  final String wire;
+
+  /// The role as a person reads it (design-system.md §8: sentence case).
+  final String label;
+
+  /// The role [wire] names, or null for a name this build does not know.
+  static RouteRole? ofWire(String wire) {
+    for (final role in RouteRole.values) {
+      if (role.wire == wire) return role;
+    }
+    return null;
+  }
+}
+
 /// The thinking levels offered for a model that advertises none of its own:
 /// the whole ladder, so a person can still ask for what the model may honour.
 const defaultThinkingLevels = [

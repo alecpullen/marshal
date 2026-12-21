@@ -23,6 +23,8 @@ import 'package:marshal_app/src/ui/shell/shell.dart' show Studio;
 import '../../model/support.dart'
     show FixtureHost, ModelFixture, agent, factoryItem, project;
 
+import '../../support/fake_services.dart';
+
 /// Task 5 of the agent-first Studio plan: Marshal's destination.
 ///
 /// The cases are the ones the plan names — two tasks with independent drafts
@@ -2325,12 +2327,14 @@ void main() {
         EmberApp(
           brightness: Brightness.light,
           home: Studio(
-            store: fixture.store,
-            inbox: inbox,
-            pulls: pulls,
-            factory: factory,
-            threadStore: (_) => store,
-            marshalFor: (_) => model,
+            services: fakeServices(
+              store: fixture.store,
+              inbox: inbox,
+              pulls: pulls,
+              factory: factory,
+              threadStore: (_) => store,
+              marshalFor: (_) => model,
+            ),
             initialPlace: const Place.marshal(host: 'local', id: 'a'),
           ),
         ),

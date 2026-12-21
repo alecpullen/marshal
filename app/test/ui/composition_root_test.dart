@@ -22,6 +22,7 @@ import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
 import '../model/support.dart';
 import '../support/fake_bridge.dart';
+import '../support/fake_services.dart';
 
 /// A transport that answers nothing: the settings proof asks which reader the
 /// composition root wired, not what a daemon says through it.
@@ -123,23 +124,25 @@ void main() {
     return EmberApp(
       brightness: Brightness.light,
       home: Studio(
-        store: fixture.store,
-        inbox: inbox,
-        memory: memory,
-        initialPlace: place,
-        newWorkFor: (host, root) => NewWorkModel.forProject(
-          project(root),
-          fixture.clientFor(host),
-          host: host,
-        ),
-        threadStore: (thread) => StackStore.seeded(
-          contract.StackSnapshot(
-            sessionID: thread.id,
-            rev: 0,
-            roots: const [],
-            nodes: const [],
+        services: fakeServices(
+          store: fixture.store,
+          inbox: inbox,
+          memory: memory,
+          newWorkFor: (host, root) => NewWorkModel.forProject(
+            project(root),
+            fixture.clientFor(host),
+            host: host,
+          ),
+          threadStore: (thread) => StackStore.seeded(
+            contract.StackSnapshot(
+              sessionID: thread.id,
+              rev: 0,
+              roots: const [],
+              nodes: const [],
+            ),
           ),
         ),
+        initialPlace: place,
       ),
     );
   }

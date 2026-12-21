@@ -9,6 +9,7 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
+import '../../support/fake_services.dart';
 
 /// A one-step transcript, so the thread place draws its header rather than a
 /// loading state.
@@ -91,13 +92,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          composerFor: (thread, view) => ComposerModel.forSession(
-            fixture.clientFor(thread.host),
-            thread.id,
-            view: view,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            composerFor: (thread, view) => ComposerModel.forSession(
+              fixture.clientFor(thread.host),
+              thread.id,
+              view: view,
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),

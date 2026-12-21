@@ -14,12 +14,12 @@ import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/route_translation.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
-import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/reference_picker.dart';
-import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
 import '../../support/pulls.dart';
+import '../../support/fake_services.dart';
+import '../../support/studio_app.dart';
 
 /// *Ask Marshal* opens the conversation on the **item's** host
 /// (factory-manager design D10), not on whichever host the sidebar's scope
@@ -161,9 +161,9 @@ void main() {
     addTearDown(inbox.dispose);
 
     await tester.pumpWidget(
-      EmberApp(
+      studioRouted(
         brightness: Brightness.light,
-        home: Studio(
+        services: fakeServices(
           store: fixture.store,
           inbox: inbox,
           pulls: pulls,
@@ -196,9 +196,10 @@ void main() {
           },
           // The session may read the item's project, so the action is offered.
           canAskMarshal: (host, root) async => true,
-          // An address, so the navigation writes the place it opens.
-          startPage: const StartPlace(Place.floor()),
         ),
+        initialPlace: const Place.floor(),
+        // An address, so the navigation writes the place it opens.
+        startPage: const StartPlace(Place.floor()),
       ),
     );
     await settle(tester);

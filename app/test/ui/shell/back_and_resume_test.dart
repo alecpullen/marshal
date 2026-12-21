@@ -8,6 +8,8 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
+import '../../support/fake_services.dart';
+
 /// Native apps 3, task 2: a phone that is used every day.
 ///
 /// Android's back gesture goes back inside the Studio before it leaves the app,
@@ -47,11 +49,13 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: store,
-          inbox: inbox,
+          services: fakeServices(
+            store: store,
+            inbox: inbox,
+            read: read,
+            onResumed: onResumed,
+          ),
           initialPlace: place,
-          read: read,
-          onResumed: onResumed,
         ),
       ),
     );

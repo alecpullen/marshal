@@ -1,0 +1,105 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/routing/router.dart';
+import 'package:marshal_app/src/ui/routing/routes.dart';
+import 'package:marshal_app/src/ui/shell/placeholder.dart';
+
+import '../../support/screens.dart' show shellNavFor;
+
+/// The Studio's router (architecture.md §3, §3.3 A4): every place opens from
+/// its URL, back returns to the place before it, and a path naming no place
+/// opens the start page.
+void main() {
+  Widget buildPlace(BuildContext context, Place place) =>
+      Text('${placeTitle(place, shellNavFor(place))} ${locationOf(place)}');
+
+  /// One router, pumped as the app pumps it.
+  Future<void> pumpRouter(WidgetTester tester, GoRouter router) async {
+    await tester.pumpWidget(
+      EmberApp.router(brightness: Brightness.light, routerConfig: router),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  String labelOf(Place place) =>
+      '${placeTitle(place, shellNavFor(place))} ${locationOf(place)}';
+
+  testWidgets('every place opens from its URL', (tester) async {
+    final router = studioRouter(
+      initial: const Place.floor(),
+      buildPlace: buildPlace,
+    );
+    addTearDown(router.dispose);
+    await pumpRouter(tester, router);
+
+    for (final place in <Place>[
+      Place.floor(),
+      Place.overview(),
+      Place(PlaceKind.inbox),
+      Place(PlaceKind.pulls),
+      Place(PlaceKind.automations),
+      Place(PlaceKind.automations, section: 'schedules'),
+      Place(PlaceKind.library),
+      Place(PlaceKind.library, section: 'memory'),
+      Place(PlaceKind.settings),
+      Place(PlaceKind.settings, section: 'general'),
+      Place(PlaceKind.project, id: '/home/u/alpha'),
+      Place(PlaceKind.project, host: 'local', id: '/home/u/alpha'),
+      Place.conversation(),
+      Place.conversation(id: '/home/u/alpha'),
+      Place.conversation(host: 'local', id: '/home/u/alpha'),
+      Place(PlaceKind.thread, host: 'local', id: 'a-1'),
+      Place(PlaceKind.thread, id: 'a-1'),
+      Place.run(id: 'a-1'),
+      Place.run(host: 'local', id: 'a-1'),
+      Place.marshal(),
+      Place.marshal(id: 'a-1'),
+      Place.marshal(host: 'local', id: 'a-1'),
+      Place.marshalDraft('d-1'),
+      Place.marshalDraft('d-1', host: 'strix'),
+      Place.floorWithItem('local', 'wo-1'),
+      Place.floorWithItem('strix', 'wo-1'),
+    ]) {
+      final location = locationOf(place);
+      router.go(location);
+      await tester.pumpAndSettle();
+      expect(find.text(labelOf(place)), findsOneWidget, reason: location);
+    }
+  });
+
+  testWidgets('back returns to the previous place', (tester) async {
+    final router = studioRouter(
+      initial: const Place.floor(),
+      buildPlace: buildPlace,
+    );
+    addTearDown(router.dispose);
+    await pumpRouter(tester, router);
+    expect(find.text(labelOf(const Place.floor())), findsOneWidget);
+
+    router.push('/floor?item=wo-1');
+    await tester.pumpAndSettle();
+    expect(
+      find.text(labelOf(Place.floorWithItem('local', 'wo-1'))),
+      findsOneWidget,
+    );
+
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(find.text(labelOf(const Place.floor())), findsOneWidget);
+  });
+
+  testWidgets('an unknown path opens the start page', (tester) async {
+    final router = studioRouter(
+      initial: const Place.floor(),
+      buildPlace: buildPlace,
+    );
+    addTearDown(router.dispose);
+    await pumpRouter(tester, router);
+
+    router.go('/nothing');
+    await tester.pumpAndSettle();
+    expect(find.text(labelOf(const Place.floor())), findsOneWidget);
+  });
+}

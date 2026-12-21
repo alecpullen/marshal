@@ -7,10 +7,10 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/route_translation.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
-import 'package:marshal_app/src/ui/kit/kit.dart';
-import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
+import '../../support/fake_services.dart';
+import '../../support/studio_app.dart';
 
 /// A subagent's Back goes to the conversation that started it (agent control,
 /// decision 1 as amended): the parent thread's place, with the child's id
@@ -142,17 +142,18 @@ void main() {
 
       final calls = recordNavigation(tester);
       await tester.pumpWidget(
-        EmberApp(
+        studioRouted(
           brightness: Brightness.light,
-          home: Studio(
+          services: fakeServices(
             store: f.store,
             inbox: inboxModel,
             threadStore: (_) => StackStore.seeded(parentSnapshot()),
             subagentStore: (_, _) => StackStore.seeded(childSnapshot()),
             childThreadFor: buildChild,
-            startPage: StartPlace(
-              Place.withSubagent(host: 'local', id: 'a-1', subagent: 7),
-            ),
+          ),
+          initialPlace: const Place.floor(),
+          startPage: StartPlace(
+            Place.withSubagent(host: 'local', id: 'a-1', subagent: 7),
           ),
         ),
       );

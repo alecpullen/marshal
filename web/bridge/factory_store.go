@@ -280,7 +280,7 @@ const (
 	factoryPhaseOrdinary
 )
 
-func factoryCopy[T any](v T) T      { b, _ := json.Marshal(v); var c T; _ = json.Unmarshal(b, &c); return c }
+func factoryCopy[T any](v T) T      { return factoryDeepCopy(v) }
 func factoryDigest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 // factoryScopedRequestID namespaces a client-supplied request identity. The

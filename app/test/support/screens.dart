@@ -101,6 +101,7 @@ import 'package:marshal_app/src/model/library_model.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/marshal_activity.dart';
 import 'package:marshal_app/src/model/marshal_blocker.dart';
+import 'package:marshal_app/src/model/marshal_proposal.dart';
 import 'package:marshal_app/src/model/marshal_supervisor.dart';
 import 'package:marshal_app/src/model/marshal_work.dart';
 import 'package:marshal_app/src/model/models_model.dart';
@@ -179,7 +180,9 @@ import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/inbox/inbox.dart';
 import 'package:marshal_app/src/ui/marshal/activity_panel.dart';
 import 'package:marshal_app/src/ui/marshal/blocker_detail.dart';
+import 'package:marshal_app/src/ui/marshal/marshal_entry.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/ui/marshal/proposal_review.dart';
 import 'package:marshal_app/src/ui/marshal/supervisor_overview.dart';
 import 'package:marshal_app/src/ui/marshal/supervisor_panel.dart';
 import 'package:marshal_app/src/ui/marshal/work_panel.dart';
@@ -3182,6 +3185,78 @@ final screens = <ScreenCase>[
     name: 'marshal · worker detail',
     ready: _workerDetail,
     states: _supervisorStates(),
+  ),
+  // Supervisor acceptance (supervisor plan 10): the four journeys and the
+  // variants the plan names — a partial approval, an offline owner, an observed
+  // link, a stopped conversation and the phone's one sheet — under the
+  // "Marshal supervisor" filter for scripts/ui-shots.sh.
+  _marshalSupervisionCase(
+    'check-in',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.checkIn,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'nine-plan proposal',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.proposal,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'blocked PR with worker',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.blockedWorker,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'empty entry',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.emptyEntry,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'check-in · observed link',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.checkIn,
+      observedLink: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'check-in · stopped conversation',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.checkIn,
+      stoppedConversation: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'nine-plan proposal · partial approval',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.proposal,
+      partialApproval: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'blocked PR with worker · offline owner',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.blockedWorker,
+      offlineOwner: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'nine-plan proposal · sheet',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.proposal,
+      openSheet: true,
+    ),
   ),
   ScreenCase(
     name: 'overview',

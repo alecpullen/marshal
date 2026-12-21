@@ -4739,12 +4739,14 @@ func (c *FactoryController) Item(id string) (FactoryItem, bool) {
 	return i, err == nil
 }
 
-// Items returns every item in the journal.
+// Items returns every item in the journal, archived ones included: the
+// reconciler's adoption pass, the usage owner map and the pull index all
+// resolve work an item holds long after it closed.
 func (c *FactoryController) Items() []FactoryItem {
 	if c == nil || c.store == nil {
 		return nil
 	}
-	return c.store.List()
+	return c.store.ListAll()
 }
 
 // noteNewPulls tells the recorder about each pull request the update added, so

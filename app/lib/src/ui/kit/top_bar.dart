@@ -224,7 +224,7 @@ class TopBar extends StatelessWidget {
     final factStart = children.length;
     children.addAll(facts);
     final usageIndex = usage == null ? -1 : children.length;
-    if (usage != null) children.add(_UsageIndicator(usage!));
+    if (usage != null) children.add(_UsageIndicator(usage));
     final actionStart = children.length;
     children.addAll(actions);
     return _WideRow(
@@ -310,7 +310,7 @@ class TopBar extends StatelessWidget {
                     ),
                   if (!giveWay) ...extras,
                   if (!giveWay) ...facts,
-                  if (usage != null && !giveWay) _UsageIndicator(usage!),
+                  if (usage != null && !giveWay) _UsageIndicator(usage),
                   ...actions,
                 ],
               ),

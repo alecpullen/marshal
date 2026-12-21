@@ -765,7 +765,11 @@ class _FloorScreenState extends State<FloorScreen> {
                       state == StateKind.empty)
               ? _pauseBanner(model)
               : null;
-          final top = banner == null
+          // Below `Layout.narrow` the banner is page content and scrolls with
+          // the rest: the compact bar above it plus a fixed banner, the health
+          // line and the view tabs would exceed a phone at a doubled text scale
+          // and overflow instead of scrolling (legibility spec D8).
+          final top = banner == null || isNarrow
               ? bar
               : Column(
                   mainAxisSize: MainAxisSize.min,
@@ -861,6 +865,10 @@ class _FloorScreenState extends State<FloorScreen> {
           // scrolling (legibility spec D8).
           final listCount = groups.fold(0, (n, group) => n + group.count);
           final header = <Widget>[
+            if (isNarrow && banner != null) ...[
+              banner,
+              const SizedBox(height: Space.s16),
+            ],
             // A link that named an item this host does not have says so, in one
             // line, rather than opening nothing and saying nothing (D10).
             if (widget.missingItem != null) ...[
@@ -1224,8 +1232,8 @@ class _FloorScreenState extends State<FloorScreen> {
   /// a [TopBarScope]. With no scope — the Floor's own widget tests and the
   /// gallery — the screen is the whole window and draws the bar itself.
   ///
-  /// The plan usage indicator opens its popover under the bar (usage UI design
-  /// §2.6).
+  /// The plan usage indicator sits beside the spend meter (usage UI design
+  /// §2.6), and tapping it opens its popover under the bar.
   Widget _bar(
     BuildContext context,
     FloorModel model, {
@@ -1266,27 +1274,24 @@ class _FloorScreenState extends State<FloorScreen> {
     final facts = <Widget>[?_spendMeter(model), ?_filterMenu(model)];
     final actions = <Widget>[if (showPrimaryAction) ?_workOrderAction(model)];
     final scope = TopBarScope.maybeOf(context);
-    final TopBar bar;
-    if (scope != null) {
-      bar = scope.bar(
-        title: title,
-        subtitle: subtitle,
-        extras: extras,
-        facts: facts,
-        actions: actions,
-        usage: usage,
-      );
-    } else {
-      bar = TopBar(
-        compact: MediaQuery.sizeOf(context).width < Layout.narrow,
-        title: title,
-        subtitle: subtitle,
-        extras: extras,
-        facts: facts,
-        actions: actions,
-        usage: usage,
-      );
-    }
+    final bar = scope != null
+        ? scope.bar(
+            title: title,
+            subtitle: subtitle,
+            extras: extras,
+            facts: facts,
+            actions: actions,
+            usage: usage,
+          )
+        : TopBar(
+            compact: MediaQuery.sizeOf(context).width < Layout.narrow,
+            title: title,
+            subtitle: subtitle,
+            extras: extras,
+            facts: facts,
+            actions: actions,
+            usage: usage,
+          );
     if (usageModel == null) return bar;
     return RawMenuAnchor(
       controller: _usageMenu,
@@ -1341,8 +1346,8 @@ class _FloorScreenState extends State<FloorScreen> {
 
   /// The top bar's work-order actions: the primary button that starts one,
   /// and the menu beside it for the actions that are not the one primary —
-  /// approving drafts together, and re-pointing the models on the work already
-  /// in flight.
+  /// approving drafts together, re-pointing the models on the work already in
+  /// flight, and pausing or resuming the factory.
   Widget? _workOrderAction(FloorModel model) {
     final newWork = widget.onNewWorkOrder;
     final approve = widget.onApproveTogether;

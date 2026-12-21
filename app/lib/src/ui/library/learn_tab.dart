@@ -38,17 +38,15 @@ class LearnTab extends StatelessWidget {
         value: _summary(draft),
         onTap: onTap,
       ),
-      detail: (context, draft) =>
-          draft.id == 0 ? _Manual(model: model) : _Draft(model: model, draft: draft),
+      detail: (context, draft) => draft.id == 0
+          ? _Manual(model: model)
+          : _Draft(model: model, draft: draft),
     );
   }
 }
 
 String _summary(SkillDraft draft) {
-  final parts = <String>[
-    draft.status,
-    draft.typeLabel ?? 'Uncategorized',
-  ];
+  final parts = <String>[draft.status, draft.typeLabel ?? 'Uncategorized'];
   if (draft.stale ?? false) parts.add('stale');
   if (draft.sourceUnavailable ?? false) parts.add('source unavailable');
   final shadow = draft.shadowing;

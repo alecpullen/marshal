@@ -36,8 +36,7 @@ const skillTypeLabels = <String, String>{
 };
 
 /// The label a skill's stored type shows with.
-String skillTypeLabel(String type) =>
-    skillTypeLabels[type] ?? 'Uncategorized';
+String skillTypeLabel(String type) => skillTypeLabels[type] ?? 'Uncategorized';
 
 /// The project a section scoped to one opens on: the project last opened on
 /// [host] when that host still lists it, and the host's first otherwise —
@@ -180,13 +179,7 @@ class SkillsModel extends SectionModel<SkillEntry> {
         project: project,
       ),
     );
-    store(
-      _typed(
-        skill,
-        updated.type,
-        updated.typeLabel,
-      ),
-    );
+    store(_typed(skill, updated.type, updated.typeLabel));
     final key = '${skill.scope}|${skill.source}';
     if (updated.canUndo ?? false) {
       _typeUndo[key] = true;
@@ -208,13 +201,7 @@ class SkillsModel extends SectionModel<SkillEntry> {
         project: project,
       ),
     );
-    store(
-      _typed(
-        skill,
-        restored.type,
-        restored.typeLabel,
-      ),
-    );
+    store(_typed(skill, restored.type, restored.typeLabel));
     if (!(restored.canUndo ?? false)) {
       _typeUndo.remove('${skill.scope}|${skill.source}');
     }

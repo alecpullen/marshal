@@ -269,6 +269,62 @@ func TestStopCancelsLearnAndWritesNothing(t *testing.T) {
 	}
 }
 
+// TestLearnStopWinsOverLateProviderSuccess pins that a provider ignoring its
+// context cannot persist a draft after Stop: the late success is discarded,
+// nothing is written and the slot is released for a later run.
+func TestLearnStopWinsOverLateProviderSuccess(t *testing.T) {
+	state, dbConn := newReflectState(t, "s1")
+	ref := strconv.FormatInt(addReflectTurn(t, state, "q", "a"), 10)
+	stub := newReflectStub(learnReply(t, learnNewProposal("fix-build", ref)))
+	stub.block = true
+	stub.ignoreCancel = true
+	_, sess := New(Deps{State: state, LearnDraft: stub.Call})
+
+	type outcome struct {
+		res acpwire.LearnResult
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := sess.Learn(context.Background(), acpwire.LearnParams{})
+		done <- outcome{res: res, err: err}
+	}()
+	stub.waitStarted(t)
+	if err := sess.Stop(context.Background(), "the user stopped it"); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	select {
+	case out := <-done:
+		if out.err == nil {
+			t.Fatal("Learn after Stop = nil error, want cancelled")
+		}
+		if len(out.res.Drafts) != 0 {
+			t.Fatalf("Learn after Stop returned drafts %+v, want none", out.res.Drafts)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Learn did not return after Stop")
+	}
+	rows, err := dbConn.ListSkillDrafts("s1")
+	if err != nil {
+		t.Fatalf("ListSkillDrafts: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("persisted drafts = %d, want 0 after a late provider success", len(rows))
+	}
+
+	stub.setBlock(false)
+	if _, err := sess.Learn(context.Background(), acpwire.LearnParams{}); err != nil {
+		t.Fatalf("a later Learn failed: %v", err)
+	}
+	rows, err = dbConn.ListSkillDrafts("s1")
+	if err != nil {
+		t.Fatalf("ListSkillDrafts: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("persisted drafts = %d, want 1 after a later Learn", len(rows))
+	}
+}
+
 func TestLearnWritesNothingOnTimeout(t *testing.T) {
 	state, dbConn := newReflectState(t, "s1")
 	ref := strconv.FormatInt(addReflectTurn(t, state, "q", "a"), 10)

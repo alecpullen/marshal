@@ -861,9 +861,7 @@ class BridgeClient {
 
   /// POST /api/library/skills/drafts/manual: creates one pending draft with
   /// no model call, from a named template or as a refinement of one skill.
-  Future<SkillDraft> manualSkillDraft(
-    SkillDraftManualBody body,
-  ) async {
+  Future<SkillDraft> manualSkillDraft(SkillDraftManualBody body) async {
     final response = await _send(
       Request(
         method: 'POST',
@@ -931,11 +929,7 @@ class BridgeClient {
   /// type into its skill file.
   Future<SkillTypeView> setSkillType(SkillTypeBody body) async {
     final response = await _send(
-      Request(
-        method: 'POST',
-        path: '/api/library/skills/type',
-        body: body,
-      ),
+      Request(method: 'POST', path: '/api/library/skills/type', body: body),
     );
     return SkillTypeView.fromJson(_object(response));
   }

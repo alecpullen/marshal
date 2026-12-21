@@ -270,10 +270,7 @@ class _InstalledState extends State<_Installed> {
         _Fact(label: 'What it is for', value: widget.skill.description),
         _Fact(label: 'Risk', value: widget.skill.risk),
         _Fact(label: 'Scope', value: widget.skill.scope),
-        _Fact(
-          label: 'Type',
-          value: skillTypeLabel(widget.skill.type ?? ''),
-        ),
+        _Fact(label: 'Type', value: skillTypeLabel(widget.skill.type ?? '')),
         const SizedBox(height: Space.s12),
         _TypeEditor(
           skill: widget.skill,

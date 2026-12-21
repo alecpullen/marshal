@@ -929,11 +929,7 @@ Widget _learn({StateKind? state}) => LearnTab(
       purpose: 'Fix a broken build',
       rationale: 'the turn showed the failure',
       turns: [
-        SkillDraftCitation(
-          ref: '1',
-          text: 'the build failed',
-          available: true,
-        ),
+        SkillDraftCitation(ref: '1', text: 'the build failed', available: true),
       ],
       files: [
         SkillDraftCitation(

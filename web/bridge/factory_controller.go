@@ -4318,6 +4318,17 @@ type FactoryController struct {
 	ready   bool
 	closing bool
 	active  sync.WaitGroup
+	// pendingSlots is the lane effects admitted for dispatch but not yet
+	// settled, keyed by effect id, under mu. A spawn or a resume claims a
+	// slot only when the host has one free beyond these, so two dispatches
+	// in one pass (or one pass and the next) cannot oversubscribe a host
+	// with fewer slots than concurrent spawns.
+	pendingSlots map[string]struct{}
+	// tickWait makes tick wait for the effects it dispatched to settle before
+	// it returns. It is a test seam: production leaves it false so a pass is
+	// never held up by slow checkout or forge work, and a single-tick unit
+	// test turns it on so it can read settled state after one pass.
+	tickWait bool
 	// collectors counts the collections a recovery pass handed to a background
 	// goroutine (fast restart, R2 decision 6). Quiesce waits for them for a
 	// bounded time and logs the ones still running by item and effect, so a
@@ -4464,6 +4475,11 @@ type FactoryController struct {
 	hostTunnel func(hostID string) (since time.Time, down bool)
 }
 
+// factoryTickWaitsDispatched is the test seam tickWait copies at construction:
+// production leaves it false, and a package test turns it on in init so every
+// single-tick unit test waits for the effects its pass dispatched.
+var factoryTickWaitsDispatched bool
+
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {
 	if now == nil {
 		now = time.Now
@@ -4496,7 +4512,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			order = factoryHostOrderAppend(order, id)
 		}
 	}
-	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, pendingSlots: map[string]struct{}{}, tickWait: factoryTickWaitsDispatched, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
 	// Health, the queue and the admission gate all read this mirror. A pause
 	// survives a restart, so the replacement must report it before its first
 	// tick — and before an HTTP or MCP pause measures an idempotent repeat.
@@ -7287,17 +7303,50 @@ type factorySlots interface {
 	slotFree() bool
 }
 
+// factorySlotCounter is the seam an effects adapter offers beside factorySlots
+// when it can count its host's free agent slots: a spawn or a resume is
+// admitted only when more slots are free than the dispatches already admitted
+// and not yet settled hold. An adapter that offers only factorySlots keeps
+// answering slotFree(), with no pending lane dispatch admitted while a pass
+// runs.
+type factorySlotCounter interface {
+	slotsAvailable() int
+}
+
 // factorySlotFree reports whether a spawn or a resume would find an agent slot
-// now. It is the pass's own check, made before the journal holds anything: a
-// step that has no slot stays prepared and unjournalled, so the pass never
-// waits for one and a drain's admission is never taken for a step that is only
-// waiting (factory reliability finding 2).
+// now, counting the lane effects admitted but not yet settled as holding one:
+// the same check the queue and the gate read.
 func (c *FactoryController) factorySlotFree() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.factorySlotFreeLocked()
+}
+
+// factorySlotFreeLocked is factorySlotFree with c.mu held. It is the pass's own
+// check, made before the journal holds anything: a step that has no slot stays
+// prepared and unjournalled, so the pass never waits for one and a drain's
+// admission is never taken for a step that is only waiting (factory
+// reliability finding 2).
+func (c *FactoryController) factorySlotFreeLocked() bool {
 	seam, ok := c.effects.(factorySlots)
 	if !ok {
 		return true
 	}
-	return seam.slotFree()
+	pending := len(c.pendingSlots)
+	if counter, ok := c.effects.(factorySlotCounter); ok {
+		return counter.slotsAvailable() > pending
+	}
+	return seam.slotFree() && pending == 0
+}
+
+// releasePendingSlot forgets an admitted lane effect once it settled (or could
+// not start) and wakes the controller, so the next pass admits the step it made
+// room for immediately.
+func (c *FactoryController) releasePendingSlot(id string) {
+	c.mu.Lock()
+	delete(c.pendingSlots, id)
+	c.mu.Unlock()
+	c.Wake()
 }
 
 // reserveDispatch takes the reservation one effect holds from before the journal
@@ -7345,21 +7394,6 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		// side and never sent (multi-host factory design H7, decision 5).
 		return c.refuseEffectElsewhere(i, e, placed, hostID)
 	}
-	if e.Status == "prepared" && factoryLaneEffects[e.Kind] && !c.factorySlotFree() {
-		// No agent slot is free, so there is nothing to dispatch. A pass must
-		// never wait for one: it dispatches its effects synchronously, and the
-		// workers it started earlier in this same pass are idle until it sends
-		// their prompts, so the slot it waits for is one nothing releases — the
-		// deadlock that stopped the factory on strix and held the daemon's own
-		// restart with it (factory reliability finding 2).
-		//
-		// Nothing is journalled, so the effect stays prepared, holds its lane,
-		// and no drain reservation is taken for a step that will not run. The
-		// wait is remembered so the item's queue entry can say why it waits, and
-		// the first pass after a slot frees dispatches the step.
-		c.noteStepWant(i, i, factoryWaitSlot, e.Kind, e.WorkerRole)
-		return nil
-	}
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
@@ -7367,6 +7401,24 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	}
 	if e.Status != "prepared" {
 		c.mu.Unlock()
+		return nil
+	}
+	if factoryLaneEffects[e.Kind] && !c.factorySlotFreeLocked() {
+		// No agent slot is free, so there is nothing to dispatch. A pass must
+		// never wait for one: it dispatches its effects asynchronously, and
+		// the workers it started earlier in this same pass are idle until it
+		// sends their prompts, so the slot it waits for is one nothing
+		// releases — the deadlock that stopped the factory on strix and held
+		// the daemon's own restart with it (factory reliability finding 2).
+		//
+		// Nothing is journalled, so the effect stays prepared, holds its lane,
+		// and no drain reservation is taken for a step that will not run. The
+		// wait is remembered so the item's queue entry can say why it waits,
+		// and the first pass after a slot frees dispatches the step. The check
+		// is made under c.mu beside the pending slot reservation below, so two
+		// spawns cannot both take the last slot.
+		c.mu.Unlock()
+		c.noteStepWant(i, i, factoryWaitSlot, e.Kind, e.WorkerRole)
 		return nil
 	}
 	// An implementer turn of an approved implementer pool takes the first
@@ -7432,11 +7484,19 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		}
 		return nil
 	})
-	c.mu.Unlock()
 	if err != nil {
+		c.mu.Unlock()
 		release()
 		return err
 	}
+	if factoryLaneEffects[e.Kind] {
+		// The slot is claimed in the same critical section that journalled the
+		// dispatch, so the next spawn in this pass cannot take the slot this
+		// one took. It is released once the effect settles, or when it could
+		// not start at all.
+		c.pendingSlots[e.ID] = struct{}{}
+	}
+	c.mu.Unlock()
 	if n := len(dispatched.Effects); n > 0 && dispatched.Effects[n-1].ID == e.ID {
 		// The effect as the journal holds it now: the append that dispatched
 		// the turn also recorded the route it was admitted on, and the turn
@@ -7449,15 +7509,34 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
+		if factoryLaneEffects[e.Kind] {
+			c.releasePendingSlot(e.ID)
+		}
 		release()
 		return nil
 	}
-	done := make(chan error, 1)
+	// A turn's host work and a profile pre-publish push already ran off the
+	// scheduler pass before the async dispatch: a single-dispatch unit test
+	// read them in flight, and it still does. Every other effect was
+	// synchronous, so a test's direct dispatch waits for it to settle and
+	// hands back the error, as dispatch did before. Production never enables
+	// the seam, so dispatch stays non-blocking for every kind.
+	wasAsync := e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review" || e.Kind == "verify_criteria" ||
+		(factoryPrePushPush(e.Kind) && factoryPrePublishProfileSelected(dispatched))
+	var done chan error
+	if c.tickWait && !wasAsync {
+		done = make(chan error, 1)
+	}
 	execCtx, cancel := context.WithCancel(ctx)
 	c.execCancels[e.ID] = cancel
 	c.active.Add(1)
 	go func() {
 		defer c.active.Done()
+		if factoryLaneEffects[e.Kind] {
+			// The pending slot is released once the effect settled, or when
+			// it could not start at all.
+			defer c.releasePendingSlot(e.ID)
+		}
 		defer func() { c.mu.Lock(); delete(c.execCancels, e.ID); c.mu.Unlock(); cancel() }()
 		// The outcome is the journal's before the reservation is handed back: a
 		// drain waits for the effect's durable record, not for its goroutine.
@@ -7466,28 +7545,25 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 			c.afterAdmission(execCtx)
 		}
 		if execCtx.Err() != nil {
-			done <- nil
+			if done != nil {
+				done <- nil
+			}
 			return
 		}
-		done <- c.finishDispatch(execCtx, dispatched, e)
+		err := c.finishDispatch(execCtx, dispatched, e)
+		if done != nil {
+			done <- err
+		}
 	}()
 	c.mu.Unlock()
-	if e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review" || e.Kind == "verify_criteria" {
-		// A describe turn and an acceptance evaluation (five minutes at
-		// most) are bounded host work and must not hold the scheduler pass
-		// open: the effect is dispatched and durable, so eligible unrelated
-		// items keep progressing while they run (design D4, D7).
-		return nil
+	if done != nil {
+		return <-done
 	}
-	// A profile pre-publish check is slow host work and must not hold the
-	// scheduler pass open: the item's effect is already dispatched and durable,
-	// so the pass goes on and eligible unrelated items keep progressing. The
-	// goroutine wakes the controller when the check and push settle. A legacy
-	// command configuration keeps its synchronous dispatch unchanged.
-	if factoryPrePushPush(e.Kind) && factoryPrePublishProfileSelected(dispatched) {
-		return nil
-	}
-	return <-done
+	// Every effect is dispatched asynchronously and durable: the pass goes on so
+	// eligible unrelated items keep progressing while slow checkout, park and
+	// forge work runs. The goroutine wakes the controller when the effect
+	// settles (factory async dispatch design).
+	return nil
 }
 
 // advanceDelegated runs the one continuation a settled delegated turn takes.
@@ -7941,6 +8017,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.Wake()
 	if c.closing {
 		return nil
 	}

@@ -86,6 +86,15 @@ type Deps struct {
 	// CodeNoRunner without a model call.
 	Reflect func(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error)
 
+	// Suggestions is the project suggestion ledger. Nil means the session
+	// uses its state's project database, which satisfies SuggestionStore.
+	// With neither, every suggestion call refuses with CodeNoDatabase.
+	Suggestions SuggestionStore
+	// SuggestionLessons converts a reviewed suggestion into a host
+	// preference. Nil means New assigns the session itself, which satisfies
+	// SuggestionLessonSource.
+	SuggestionLessons SuggestionLessonSource
+
 	// Swarm, NewPlanRun, PlanPreflight and AuthorPlan are the runtime's
 	// pipeline calls. Each reads the runtime's current orchestrator or
 	// factory, so the same Deps keep working after a swap and a reload.
@@ -236,6 +245,13 @@ type Session struct {
 	// projectID is the project's database ID, for the sheet's turn metrics
 	// and repo counts.
 	projectID int64
+	// suggestions is Deps.Suggestions: the project suggestion ledger. Nil
+	// falls back to the state's own project database.
+	suggestions SuggestionStore
+	// suggestionLessons is the conversion seam a host preference ledger
+	// consumes: Deps.SuggestionLessons, or this session when the runtime
+	// supplied none.
+	suggestionLessons SuggestionLessonSource
 	// headSHA reads a directory's HEAD. Replaceable so the package's tests
 	// can move the workspace mid-read.
 	headSHA func(dir string) string
@@ -393,7 +409,7 @@ var errSessionClosed = &acpwire.Error{
 
 // New builds the host and the session over d.State.
 func New(d Deps) (*Host, *Session) {
-	sess := withExternalAgent(withRecord(newSession(d), d), d)
+	sess := withSuggestionLessons(withExternalAgent(withRecord(newSession(d), d), d), d)
 	h := &Host{deps: d, current: sess}
 	h.usageStore = d.UsageStore
 	if h.usageStore == nil {
@@ -440,8 +456,19 @@ func (h *Host) swap(state *session.State) *Session {
 	}
 	d := h.deps
 	d.State = state
-	sess := withExternalAgent(withRecord(newSession(d), d), d)
+	sess := withSuggestionLessons(withExternalAgent(withRecord(newSession(d), d), d), d)
 	h.current = sess
+	return sess
+}
+
+// withSuggestionLessons gives sess the conversion seam ML-03 consumes: the
+// runtime's SuggestionLessons, or the session itself when none was supplied.
+// Like withRecord it is applied in every construction path, not newSession.
+func withSuggestionLessons(sess *Session, d Deps) *Session {
+	if d.SuggestionLessons == nil {
+		d.SuggestionLessons = sess
+	}
+	sess.suggestionLessons = d.SuggestionLessons
 	return sess
 }
 

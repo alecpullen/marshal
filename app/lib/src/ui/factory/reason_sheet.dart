@@ -106,11 +106,12 @@ class _ReasonSheetState extends State<ReasonSheet> {
           Text(detail, style: e.small.tint(e.muted)),
         ],
         const SizedBox(height: Space.s16),
-        Row(
-          mainAxisSize: MainAxisSize.min,
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             _primary(ready),
-            const SizedBox(width: Space.s8),
             Btn('Cancel', onTap: () => Navigator.maybePop(context)),
           ],
         ),

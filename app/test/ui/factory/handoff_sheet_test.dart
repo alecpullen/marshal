@@ -402,7 +402,7 @@ void main() {
     expect(_action, findsOneWidget);
     expect(find.text('Approve and start'), findsNothing);
     // "Label" is the kit's uppercase section label (§3).
-    expect(find.text('WHAT CREATING THE DRAFT DOES'), findsOneWidget);
+    expect(find.text('What creating the draft does'), findsOneWidget);
     expect(find.textContaining('This creates a factory draft'), findsOneWidget);
     expect(
       find.textContaining(
@@ -753,7 +753,7 @@ void main() {
     await tester.pump();
 
     // The capture's own identity.
-    expect(find.text('THE FROZEN CAPTURE'), findsOneWidget);
+    expect(find.text('The frozen capture'), findsOneWidget);
     expect(find.textContaining('Snapshot snap-1'), findsOneWidget);
     expect(find.textContaining('digest a1b2c3d4'), findsOneWidget);
     expect(find.textContaining('Base commit c0ffee1'), findsOneWidget);
@@ -771,7 +771,7 @@ void main() {
     expect(find.textContaining('Frozen specification.'), findsOneWidget);
     expect(find.textContaining('+++ b/lib/a.dart'), findsOneWidget);
     // Every path the capture refused, with the reason.
-    expect(find.text('NOT CAPTURED'), findsOneWidget);
+    expect(find.text('Not captured'), findsOneWidget);
     expect(find.text('../etc/passwd'), findsOneWidget);
     expect(find.textContaining('outside the project'), findsOneWidget);
     // The consequence names the capture and what a change would need.
@@ -809,12 +809,12 @@ void main() {
     await tester.pumpWidget(_sheet(model));
     await tester.pump();
 
-    expect(find.text('WHAT WILL BE SENT'), findsOneWidget);
+    expect(find.text('What will be sent'), findsOneWidget);
     expect(
       find.textContaining('No capture is bound to this review'),
       findsOneWidget,
     );
-    expect(find.text('THE FROZEN CAPTURE'), findsNothing);
+    expect(find.text('The frozen capture'), findsNothing);
   });
 
   testWidgets('a failed create leaves the sheet open with the failure', (

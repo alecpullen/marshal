@@ -714,7 +714,7 @@ void main() {
     await tester.pump();
     expect(
       tester.getTopLeft(find.text('Current plan')).dy,
-      lessThan(tester.getTopLeft(find.text('NEEDS YOU')).dy),
+      lessThan(tester.getTopLeft(find.text('Needs you')).dy),
       reason: 'the reserved slot sits above every section',
     );
   });

@@ -430,3 +430,171 @@ func TestFactoryDirectCIFailures(t *testing.T) {
 		}
 	})
 }
+
+// TestFactoryDirectCIRealisticActionsLog pins the classifier against a GitHub
+// Actions `go test` job log shaped like a real one: a UTF-8 BOM, setup-go's
+// `go env` group printing GOPROXY, a workflow shell comment, an OSC 8
+// hyperlink, an indented heading and ok line inside a test body, one overlong
+// body line, and real t.Run subtests whose names carry the characters testing
+// preserves.
+func TestFactoryDirectCIRealisticActionsLog(t *testing.T) {
+	key := factoryCIKey("Go tests and vet")
+	expected := []FactoryCheckKey{key}
+	ts := "2026-11-11T00:00:02.0000000Z "
+	lines := []string{
+		"\ufeff2026-11-11T00:00:01.0000000Z ##[group]go env",
+		"2026-11-11T00:00:01.0000000Z GOPROXY='https://proxy.golang.org,direct'",
+		"2026-11-11T00:00:01.0000000Z GOFLAGS=''",
+		"2026-11-11T00:00:01.0000000Z ##[endgroup]",
+		ts + "# workflow shell comment",
+		ts + "\x1b]8;;https://github.com/acme/proj/actions/runs/1\x07checkout\x1b]8;;\x07",
+		ts + "--- FAIL: TestTable (0.00s)",
+		ts + "    main_test.go:10: # heading inside a test body",
+		ts + "    main_test.go:11: ok example.com/other/pkg",
+		ts + "    main_test.go:12: " + strings.Repeat("x", 5000),
+		ts + "    --- FAIL: TestTable/case:with:colons (0.00s)",
+		ts + "    --- FAIL: TestTable/case,with,commas (0.00s)",
+		ts + "    --- FAIL: TestTable/case#01 (0.00s)",
+		ts + "    --- FAIL: TestTable/case(a=b) (0.00s)",
+		ts + "FAIL",
+		ts + "FAIL\texample.com/pkg\t0.010s",
+		ts + "##[error]Process completed with exit code 1.",
+	}
+	ci := FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{
+		factoryCIFailedCheck(key, strings.Join(lines, "\n")),
+	}}
+	failures, ok := factoryDirectCIFailures(ci, expected, "head")
+	if !ok || len(failures) != 1 {
+		t.Fatalf("realistic actions log = %+v ok=%v", failures, ok)
+	}
+	want := []factoryCITestPair{
+		{Package: "example.com/pkg", Test: "TestTable"},
+		{Package: "example.com/pkg", Test: "TestTable/case:with:colons"},
+		{Package: "example.com/pkg", Test: "TestTable/case,with,commas"},
+		{Package: "example.com/pkg", Test: "TestTable/case#01"},
+		{Package: "example.com/pkg", Test: "TestTable/case(a=b)"},
+	}
+	got := failures[0].Pairs
+	if len(got) != len(want) {
+		t.Fatalf("pairs = %+v, want %+v", got, want)
+	}
+	for n := range want {
+		if got[n] != want[n] {
+			t.Fatalf("pair %d = %+v, want %+v", n, got[n], want[n])
+		}
+	}
+
+	// An invalid indented subtest under a valid parent keeps the parent and
+	// marks the result truncated instead of discarding the whole check.
+	t.Run("invalid indented subtest keeps the parent", func(t *testing.T) {
+		log := "--- FAIL: TestFoo (0.00s)\n    --- FAIL: TestFoo/bad$name (0.00s)\nFAIL\nFAIL\texample.com/pkg\t0.010s\n"
+		pairs, truncated, ok := factoryParseGoTestLog(log)
+		if !ok || !truncated {
+			t.Fatalf("invalid subtest = %+v truncated=%v ok=%v", pairs, truncated, ok)
+		}
+		if len(pairs) != 1 || pairs[0] != (factoryCITestPair{Package: "example.com/pkg", Test: "TestFoo"}) {
+			t.Fatalf("invalid subtest pairs = %+v", pairs)
+		}
+	})
+}
+
+// TestFactoryDirectCIRejectUnsupportedLogs pins that the classes the supported
+// path cannot explain stay on the existing reviewer path: a module download
+// error naming the proxy, a column-0 compiler package header, a space-separated
+// FAIL line, escaping package names, and unsafe check URLs.
+func TestFactoryDirectCIRejectUnsupportedLogs(t *testing.T) {
+	key := factoryCIKey("Go tests and vet")
+	expected := []FactoryCheckKey{key}
+
+	rejected := map[string]string{
+		"module download error naming the proxy": "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\texample.com/pkg\t0.010s\ngo: github.com/acme/dep@v1.2.3: Get \"https://proxy.golang.org/github.com/acme/dep/@v/v1.2.3.mod\": dial tcp: i/o timeout\n",
+		"column-zero compiler package header":    "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\texample.com/pkg\t0.010s\n# example.com/pkg [example.com/pkg.test]\n",
+		"space-separated FAIL line":              "--- FAIL: TestA (0.00s)\nFAIL example.com/pkg 0.010s\n",
+		"parent path segment":                    "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\tgithub.com/acme/../pkg\t0.010s\n",
+		"leading slash package":                  "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\t/github.com/acme/pkg\t0.010s\n",
+	}
+	for name, log := range rejected {
+		t.Run(name, func(t *testing.T) {
+			ci := FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{factoryCIFailedCheck(key, log)}}
+			if failures, ok := factoryDirectCIFailures(ci, expected, "head"); ok || len(failures) != 0 {
+				t.Fatalf("%s was accepted: %+v", name, failures)
+			}
+		})
+	}
+
+	t.Run("package paths are bounded", func(t *testing.T) {
+		for _, pkg := range []string{"/github.com/acme/proj", "github.com/acme/proj.", "github.com/acme/../proj", "github.com/acme/./proj"} {
+			if factoryValidGoPackage(pkg) {
+				t.Fatalf("invalid package %q was accepted", pkg)
+			}
+		}
+	})
+
+	t.Run("unsafe check urls are omitted and refused", func(t *testing.T) {
+		for _, raw := range []string{
+			"https://user:pass@github.com/acme/proj/actions/runs/1",
+			"https://github.com/acme/\u202eproj/actions/runs/1",
+			"https://github.com/acme/\u0085proj/actions/runs/1",
+		} {
+			if got := factorySafeCheckURL(raw); got != "" {
+				t.Fatalf("unsafe url %q was kept as %q", raw, got)
+			}
+		}
+		p := FactoryDirectCIRepair{
+			SourceRound: 1, ApprovalRevision: 1, SourceHead: "head",
+			Checks: []FactoryDirectCIRepairCheck{{
+				Key:   FactoryCheckKey{Kind: "check_run", Name: "Go tests and vet", AppID: 101},
+				RunID: "run-1", URL: "https://user:pass@github.com/acme/proj/actions/runs/1",
+				Pairs: []FactoryDirectCIRepairPair{{Package: "github.com/acme/proj/pkg", Test: "TestSomething"}},
+			}},
+		}
+		if err := validateFactoryDirectCIRepair(p); err == nil {
+			t.Fatal("a payload with an unsafe check url was accepted")
+		}
+	})
+}
+
+// TestFactoryDirectCIBoundParity pins that the classifier refuses the same
+// out-of-bounds identifiers the validator refuses, so an overlong name, run ID or
+// head falls back cleanly instead of wedging a store write.
+func TestFactoryDirectCIBoundParity(t *testing.T) {
+	key := factoryCIKey("Go tests and vet")
+	head := "head"
+
+	t.Run("overlong head", func(t *testing.T) {
+		long := strings.Repeat("h", factoryCIRepairMaxHead+1)
+		ci := FactoryCI{HeadSHA: long, Complete: true, Checks: []FactoryCheck{
+			factoryCICheck(key, "run-1", long, "completed", "failure", factoryCIFixture(t, "plain_failure.log")),
+		}}
+		if _, ok := factoryDirectCIFailures(ci, []FactoryCheckKey{key}, long); ok {
+			t.Fatal("an overlong head qualified")
+		}
+	})
+
+	t.Run("head with whitespace", func(t *testing.T) {
+		head := "he ad"
+		ci := FactoryCI{HeadSHA: head, Complete: true, Checks: []FactoryCheck{
+			factoryCICheck(key, "run-1", head, "completed", "failure", factoryCIFixture(t, "plain_failure.log")),
+		}}
+		if _, ok := factoryDirectCIFailures(ci, []FactoryCheckKey{key}, head); ok {
+			t.Fatal("a head with whitespace qualified")
+		}
+	})
+
+	t.Run("overlong required check name", func(t *testing.T) {
+		longKey := FactoryCheckKey{Kind: "check_run", Name: strings.Repeat("n", factoryCIRepairMaxCheckName+1), AppID: 101}
+		check := factoryCICheck(longKey, "run-1", head, "completed", "failure", factoryCIFixture(t, "plain_failure.log"))
+		ci := FactoryCI{HeadSHA: head, Complete: true, Checks: []FactoryCheck{check}}
+		if _, ok := factoryDirectCIFailures(ci, []FactoryCheckKey{longKey}, head); ok {
+			t.Fatal("an overlong required check name qualified")
+		}
+	})
+
+	t.Run("overlong run id", func(t *testing.T) {
+		check := factoryCICheck(key, strings.Repeat("r", factoryCIRepairMaxRunID+1), head, "completed", "failure", factoryCIFixture(t, "plain_failure.log"))
+		ci := FactoryCI{HeadSHA: head, Complete: true, Checks: []FactoryCheck{check}}
+		if _, ok := factoryDirectCIFailures(ci, []FactoryCheckKey{key}, head); ok {
+			t.Fatal("an overlong run id qualified")
+		}
+	})
+}

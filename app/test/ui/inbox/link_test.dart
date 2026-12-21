@@ -71,7 +71,7 @@ void main() {
     );
 
     // The card the link names is marked, above the card itself.
-    expect(find.text('FROM YOUR NOTIFICATION'), findsOneWidget);
+    expect(find.text('From your notification'), findsOneWidget);
     expect(find.text('This decision is still waiting'), findsOneWidget);
     // The ask's own words and its host, not a generic "you have work".
     expect(find.text('On local: git push'), findsOneWidget);

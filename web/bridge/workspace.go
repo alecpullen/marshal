@@ -75,8 +75,13 @@ type Agent struct {
 	// It is empty for the local factory's own workers.
 	FactoryOrigin string `json:"factoryOrigin,omitempty"`
 	FactoryParked bool   `json:"factoryParked,omitempty"`
-	Project       string `json:"project"`
-	Name          string `json:"name,omitempty"`
+	// OCRWorker is the trusted OCR worker binding a factory reviewer
+	// session was spawned with (factory OCR D2), persisted so a restored,
+	// resumed or freshly recovered reviewer re-establishes the same binding
+	// on its agent host. Empty for every other agent.
+	OCRWorker *factoryOCRWorkerBinding `json:"ocrWorker,omitempty"`
+	Project   string                   `json:"project"`
+	Name      string                   `json:"name,omitempty"`
 	// Mode and Auto are the starting interaction defaults this agent was
 	// spawned with, never its current grants. Auto is optional: nil means the
 	// spawn named no Auto, which is not the same as an explicit false.
@@ -2074,6 +2079,45 @@ func (w *Workspace) DeleteWatchRule(watchID string) error {
 	}
 	delete(w.watchRules, watchID)
 	return w.save()
+}
+
+// SpendWatchReroute atomically claims a watch's pending reroute rule,
+// clearing it under the same lock that read it. It reports ok=false when
+// the watch has no rule to spend, so concurrent trip events produce at
+// most one reroute.
+func (w *Workspace) SpendWatchReroute(watchID string) (RerouteRule, bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.watchRules[watchID]
+	if !ok || r.Reroute == nil {
+		return RerouteRule{}, false, nil
+	}
+	claimed := *r.Reroute
+	r.Reroute = nil
+	w.watchRules[watchID] = r
+	return claimed, true, w.save()
+}
+
+// RestoreWatchReroute puts a claimed reroute rule back after its reroute
+// failed. A watch rule deleted while the RPC was in flight is never
+// resurrected, and a newer rule is never overwritten: only a stored rule
+// with no reroute is restored.
+func (w *Workspace) RestoreWatchReroute(watchID string, rule RerouteRule) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r, ok := w.watchRules[watchID]
+	if !ok || r.Reroute != nil {
+		return nil
+	}
+	prior := r
+	cp := rule
+	r.Reroute = &cp
+	w.watchRules[watchID] = r
+	if err := w.save(); err != nil {
+		w.watchRules[watchID] = prior
+		return err
+	}
+	return nil
 }
 
 // PutPull stores one pull request record, keyed by its id. Recording the same

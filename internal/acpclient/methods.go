@@ -91,6 +91,7 @@ var Methods = []Method{
 	{Iface: "Session", Name: "AcceptEnd", ACP: "session/end_accept", Exists: true},
 	{Iface: "Session", Name: "WaitForEnd", ACP: "session/end_wait", Exists: true},
 	{Iface: "Session", Name: "RunExitAnalysis", ACP: "session/exit_analysis", Exists: true},
+	{Iface: "Session", Name: "Reflect", ACP: "session/reflect", Exists: true},
 	{Iface: "Session", Name: "Postmortem", ACP: "session/postmortem", Exists: true},
 	{Iface: "Session", Name: "Close", ACP: "session/close", Exists: true},
 	{Iface: "Session", Name: "AddNote", ACP: "session/note", Exists: true},

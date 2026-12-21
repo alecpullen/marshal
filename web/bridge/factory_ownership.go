@@ -403,8 +403,19 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	// stays uncertain rather than proceeding on unknown settings.
 	approval := item.Approvals[len(item.Approvals)-1]
 	subagents := approval.ImplementerSubagents
+	var ocrWorker *factoryOCRWorkerBinding
 	if previous.Role == "reviewer" {
 		subagents = approval.ReviewerSubagents
+		// A recovered reviewer is bound to the same trusted OCR worker
+		// metadata its spawn bound (factory OCR D2), so session/ocr_review
+		// keeps working on the new session.
+		ocrWorker = cloneOCRWorker(a.OCRWorker)
+		if ocrWorker == nil && approval.Config.OCR != nil && factoryOCRModeActive(approval.Config.OCR.Mode) {
+			ocrWorker = &factoryOCRWorkerBinding{
+				Project: approval.Config.ProjectRoot,
+				Worker:  "reviewer:" + a.FactorySpawnEffectID,
+			}
+		}
 	}
 	var snapshot *FactorySubagentSettings
 	if subagents != (FactorySubagentSettings{}) {
@@ -502,6 +513,12 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		// allows and no other (design D7).
 		params["subagentSettings"] = pinFactorySessionSubagents(*snapshot)
 	}
+	if ocrWorker != nil {
+		params["ocrWorker"] = map[string]any{
+			"project": ocrWorker.Project,
+			"worker":  ocrWorker.Worker,
+		}
+	}
 	raw, err := rt.child.Request(ctx, "session/new", params)
 	if err != nil {
 		return FactoryWorker{}, err
@@ -513,6 +530,10 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		return FactoryWorker{}, fmt.Errorf("%w: fresh session identity unconfirmed", ErrFactoryUncertain)
 	}
 	rt.reg.track(result.SessionID, cwd)
+	rt.reg.setOCRWorker(result.SessionID, ocrWorker)
+	if previous.Role == "reviewer" {
+		a.OCRWorker = cloneOCRWorker(ocrWorker)
+	}
 	a.SessionID = result.SessionID
 	// The worker is running again, as Fleet.Resume records on success: a
 	// worker left marked parked here would be skipped by Observe and refused

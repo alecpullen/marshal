@@ -178,7 +178,7 @@ void main() {
 
     expect(find.text('Parked · not live'), findsOneWidget);
     expect(find.textContaining('Parked worker line'), findsOneWidget);
-    expect(find.text('RECORDED REPORT'), findsOneWidget);
+    expect(find.text('Recorded report'), findsOneWidget);
     expect(find.text('The worker recorded what it changed.'), findsOneWidget);
     expect(liveBuilds, 0);
     expect(parkedBuilds, 1);
@@ -219,7 +219,7 @@ void main() {
 
     expect(find.text('Unreachable — stale'), findsOneWidget);
     expect(find.textContaining('Last stored worker line'), findsOneWidget);
-    expect(find.text('RECORDED REPORT'), findsOneWidget);
+    expect(find.text('Recorded report'), findsOneWidget);
     expect(
       find.text('Recorded evidence while strix is unreachable.'),
       findsOneWidget,
@@ -324,7 +324,7 @@ void main() {
     expect(states, contains(StateKind.unavailable));
     expect(find.byType(Transcript), findsNothing);
     expect(find.text('Integer proof, no transcript.'), findsOneWidget);
-    expect(find.text('RECORDED REPORT'), findsOneWidget);
+    expect(find.text('Recorded report'), findsOneWidget);
   });
 
   testWidgets(

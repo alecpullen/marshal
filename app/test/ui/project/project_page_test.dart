@@ -273,7 +273,7 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(find.text('DISCOVERY REPORT'), findsOneWidget);
+    expect(find.text('Discovery report'), findsOneWidget);
     expect(find.text('forge_metadata'), findsOneWidget);
     expect(find.text('supported'), findsOneWidget);
     expect(model.discovery, isNotNull);
@@ -723,7 +723,7 @@ void main() {
       isTrue,
       reason: 'the tap reached the bridge',
     );
-    expect(find.text('DISCOVERY REPORT'), findsOneWidget);
+    expect(find.text('Discovery report'), findsOneWidget);
     expect(find.text('forge_metadata'), findsOneWidget);
     expect(find.text('supported'), findsOneWidget);
   });
@@ -1674,17 +1674,17 @@ void main() {
 
     // Every row says what it is and where it stands, in the words its own
     // section uses. A section label is uppercase (§5).
-    expect(find.text('SCHEDULES'), findsOneWidget);
+    expect(find.text('Schedules'), findsOneWidget);
     expect(find.text('nightly gate'), findsOneWidget);
     expect(find.text('0 3 * * *'), findsOneWidget);
     expect(find.text('passed'), findsOneWidget);
     expect(find.text('weekly review'), findsOneWidget);
     expect(find.text('Paused'), findsOneWidget);
-    expect(find.text('WATCHES'), findsOneWidget);
+    expect(find.text('Watches'), findsOneWidget);
     expect(find.text('the gate'), findsOneWidget);
     expect(find.text('Tripped'), findsOneWidget);
     // The intake names the repository and the label an issue must carry.
-    expect(find.text('ISSUE INTAKE'), findsOneWidget);
+    expect(find.text('Issue intake'), findsOneWidget);
     expect(find.text('repo-1'), findsOneWidget);
     expect(find.text('Issues labelled studio'), findsOneWidget);
 
@@ -1731,8 +1731,8 @@ void main() {
     await tester.pump();
 
     // A heading with nothing under it is not drawn at all.
-    expect(find.text('SCHEDULES'), findsNothing);
-    expect(find.text('WATCHES'), findsNothing);
-    expect(find.text('ISSUE INTAKE'), findsNothing);
+    expect(find.text('Schedules'), findsNothing);
+    expect(find.text('Watches'), findsNothing);
+    expect(find.text('Issue intake'), findsNothing);
   });
 }

@@ -45,7 +45,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // The card's label is drawn uppercase, as every section label is.
-    expect(find.text('GETTING SET UP'), findsOneWidget);
+    expect(find.text('Getting set up'), findsOneWidget);
     // The host answers, so "did not answer" is not one of its steps.
     expect(find.text('laptop did not answer.'), findsNothing);
     expect(find.text('Connect a model provider.'), findsOneWidget);
@@ -101,7 +101,7 @@ void main() {
     await tester.pumpWidget(_show(_overview()));
     await tester.pumpAndSettle();
 
-    expect(find.text('GETTING SET UP'), findsNothing);
+    expect(find.text('Getting set up'), findsNothing);
     expect(find.text('Connect a model provider.'), findsNothing);
   });
 

@@ -693,7 +693,8 @@ Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
       onAnswer: (_, _, {reply, answers}) {},
     );
 
-/// The schedules the Automations fixture lists: one that ran, one paused.
+/// The schedules the Automations fixture lists: one that ran on a project, one
+/// paused on a registered repo, and one the bridge cannot run.
 SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
   Schedule(
     id: 's-1',
@@ -701,8 +702,11 @@ SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
     recipe: 'gate',
     project: '/home/u/marshal',
     cron: '0 3 * * *',
+    timezone: 'Australia/Sydney',
     enabled: true,
+    nextRun: '2026-11-18T03:00:00Z',
     lastRun: '2026-11-17T03:00:00Z',
+    lastRunAgent: 'a-1',
     lastResult: 'passed',
     ownerID: 'owner-1',
   ),
@@ -710,8 +714,20 @@ SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
     id: 's-2',
     name: 'weekly review',
     recipe: 'review',
+    repoID: 'acme/widgets',
+    ref: 'main',
     cron: '0 9 * * 1',
     enabled: false,
+    ownerID: 'owner-1',
+  ),
+  Schedule(
+    id: 's-3',
+    name: 'broken gate',
+    recipe: 'gate',
+    project: '/home/u/marshal',
+    cron: '0 3 * * *',
+    enabled: true,
+    diagnostic: 'The recipe "gate" is not stored.',
     ownerID: 'owner-1',
   ),
 ]);
@@ -893,8 +909,14 @@ Widget _automations({StateKind? state, int tab = 1}) {
   final recipes = _recipesFixture();
   return AutomationsPlace(
     bots: (tabs, state) => BotsTab(model: bots, tabs: tabs, state: state),
-    schedules: (tabs, state) =>
-        SchedulesTab(model: schedules, tabs: tabs, state: state),
+    schedules: (tabs, state) => SchedulesTab(
+      model: schedules,
+      tabs: tabs,
+      state: state,
+      projects: const ['/home/u/marshal'],
+      recipes: recipes,
+      onOpenAgent: (_) {},
+    ),
     watches: (tabs, state) =>
         WatchesTab(model: watches, tabs: tabs, state: state),
     recipes: (tabs, state) =>

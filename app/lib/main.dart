@@ -1376,6 +1376,15 @@ class _Sections {
     // a place opened before the first read, and a project added while it is
     // open, are both told here.
     store.addListener(_projectsChanged);
+    store.addSchedulesListener(_schedulesChanged);
+  }
+
+  /// A host sent a schedules delta: a schedule was saved or deleted, or a
+  /// scheduled run's result changed. A Schedules tab that has read the list
+  /// reads it again, and one nobody opened pays nothing.
+  void _schedulesChanged(String host) {
+    if (!_automations.holds(host)) return;
+    unawaited(_automations.of(host).schedules.refreshIfLoaded());
   }
 
   final HostRegistry hosts;
@@ -1519,6 +1528,19 @@ class _Sections {
     for (final project in store.projects(host: host)) project.root,
   ];
 
+  /// The projects a new schedule starts on: the one this window was last in
+  /// on [host] first, then the rest the host lists.
+  List<String> _scheduleProjectsOf(String host) {
+    final current = _projectFor(host);
+    final roots = _rootsOf(host);
+    if (current.isEmpty) return roots;
+    return [
+      current,
+      for (final root in roots)
+        if (root != current) root,
+    ];
+  }
+
   /// The projects of [host] a grant can be keyed by: the bridge names each by
   /// an id of its own, and one it has not minted yet cannot be granted.
   List<GrantProject> _grantProjectsOf(String host) => [
@@ -1631,10 +1653,22 @@ class _Sections {
               onOpenAgent: (id) =>
                   _open?.call(Place(PlaceKind.thread, host: host, id: id)),
             ),
-      schedules: (tabs, state) =>
-          SchedulesTab(model: models.schedules, tabs: tabs, state: state),
-      watches: (tabs, state) =>
-          WatchesTab(model: models.watches, tabs: tabs, state: state),
+      schedules: (tabs, state) => SchedulesTab(
+        model: models.schedules,
+        tabs: tabs,
+        state: state,
+        projects: _scheduleProjectsOf(host),
+        recipes: models.recipes,
+        onOpenAgent: (agent) =>
+            _open?.call(Place(PlaceKind.thread, host: host, id: agent)),
+      ),
+      watches: (tabs, state) => WatchesTab(
+        model: models.watches,
+        tabs: tabs,
+        state: state,
+        onOpenAgent: (id) =>
+            _open?.call(Place(PlaceKind.thread, host: host, id: id)),
+      ),
       recipes: (tabs, state) => RecipesTab(
         model: models.recipes,
         tabs: tabs,
@@ -1658,7 +1692,14 @@ class _Sections {
       onNew: (tab, context) async {
         switch (tab) {
           case 1:
-            SchedulesTab.create(context, models.schedules);
+            SchedulesTab.create(
+              context,
+              models.schedules,
+              projects: _scheduleProjectsOf(host),
+              recipes: models.recipes,
+              onOpenAgent: (agent) =>
+                  _open?.call(Place(PlaceKind.thread, host: host, id: agent)),
+            );
           case 2:
             await showWatchForm(context, models.watches);
           case 3:

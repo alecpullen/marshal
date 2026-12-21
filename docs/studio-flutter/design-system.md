@@ -126,23 +126,30 @@ weight or a family directly.
 
 | Role | Size / weight | Use |
 |---|---|---|
-| `display` | 22 / 600 | One headline number on a card |
+| `largeTitle` | 28 / 600 | A phone place's title |
 | `heading` | 20 / 600 | The title of a page |
-| `title` | 15 / 600 | A thread's title; the prompt in the new-work dialog |
+| `cardTitle` | 20 / 600 | The title of a triage deck card |
+| `title` | 16 / 600 | An item's title in the detail pane |
 | `strong` | 14 / 600 | The title of a card or an ask |
-| `reading` | 14 / 400, line height 1.55 | Conversation prose |
-| `body` | 13 / 400 | Default |
-| `bodyStrong` | 13 / 600 | A row's name, an emphasised value |
-| `small` | 12 / 400 | Secondary lines |
-| `caption` | 11 / 500 | Chips, timestamps |
-| `label` | 11 / 600, uppercase, tracking 0.6 | Section labels only |
+| `reading` | 15 / 400, line height 1.5 | Conversation prose, an ask or a cause |
+| `body` | 14 / 400 | Default |
+| `bodyStrong` | 14 / 500 | A row's title, an emphasised value |
+| `small` | 13 / 400 | Secondary lines: state sentences, properties |
+| `caption` | 12 / 500 | Chips, timestamps, ages |
+| `label` | 12 / 600, sentence case | Section labels only |
 | `mono` | 12 / 400, line height 1.45 | Code, commands, paths, diffs |
 | `monoSmall` | 11 / 400 | Counts, durations, short hashes |
+
+Below `Layout.narrow`, `Ember` serves the same roles one step up: `body` and
+`bodyStrong` are 15 and every other role keeps its size. The step is chosen by
+window width in one place (`Ember.of`), so screens keep naming roles and never
+sizes.
 
 Rules:
 
 - Sizes are whole numbers from this table. There are no half sizes.
-- Uppercase is for `label` only.
+- Nothing below 12 px appears on a phone.
+- Labels are sentence case; nothing is uppercase.
 - Numbers that change or line up (counts, durations, sizes, money) are mono.
 - Truncate with an ellipsis; never shrink text to fit and never let it
   overflow its container.
@@ -154,12 +161,15 @@ Rules:
 | Scale | Values |
 |---|---|
 | Spacing | 2, 4, 6, 8, 12, 16, 20, 24, 32 |
-| Radius | 12 panel, 8 control, 2 bar, full for chips and dots |
+| Radius | 12 panel, 8 control, 2 bar, 18 sheet for triage deck cards, full for chips and dots |
 | Border | 1 |
-| Icon | 11 inline, 13 in a button or row, 15 in navigation |
+| Icon | 11 inline, 13 in a button or row, 15 in navigation, 22 in the bottom tab bar |
 | Control height | 28 button and icon button, 30 navigation row and input |
 | Touch target | At least 44 on the narrow layout |
 | Track height | 12 for a `TimeTrack` row; a span in it is at least 4 wide |
+| Stage marker | A `StageMarker` segment is 14 × 4, with a gap of 4 |
+| Property label | 120 wide, the label column of a `PropertyList` |
+| Swipe action | 76 wide, the full height of a `SwipeRow` row |
 
 | Layout | Value |
 |---|---|
@@ -175,6 +185,7 @@ Rules:
 | Reading column | 760 maximum |
 | Page | 1180 maximum; 860 for a single list |
 | Page padding | 24 sides, 20 top |
+| Command palette | 560 wide maximum, at most 60% of the window height |
 | Narrow | below 760: the navigation panel fills the page beneath the app bar |
 | Medium | below 1080: inspector becomes a sheet |
 
@@ -186,6 +197,15 @@ Rules:
   fit at their least width pans inside its own frame itself — by a drag, a
   horizontal wheel or an edge chevron — and is clipped there (§10).
 - Content does not stretch to fill a wide window; it stops at its maximum.
+- **Groups are separated by space and a section label**, not by a bordered
+  box. A list group is not wrapped in a border.
+- **A border marks a whole object**: the detail pane's edge, a deck card, the
+  `WhyBlock` (which takes the tone's border: `attention` or `failing`), a code
+  block. Never a card inside a bordered section.
+- **Fills:** the detail pane and the deck card are `card`; lists sit on `bg`.
+  The selected row is `selected`, and a hovered row is `hover`.
+- **One-fact cards are not allowed.** A fact is a `PropertyList` row or part
+  of the meta line.
 
 ## 5. The kit
 
@@ -203,9 +223,10 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `ChoiceRow` | A setting that inherits, is on or is off | Its name, what it does, the value in force and where that value comes from, then Inherit / On / Off as plain buttons. The current choice is the one the value names; choosing it again changes nothing. Never a two-state toggle for a value that can inherit |
 | `Dot` | A status dot | The five statuses only; tooltip names the status |
 | `RunningBar` | A 2px (`Space.s2`) sweeping activity bar (`kit/running_bar.dart`) | Drawn in `active` exclusively on `Status.running` cards/nodes/rows; stops on reduced motion |
-| `Label` | An uppercase section label | Optional count and one trailing link |
+| `Label` | A section label, sentence case | Optional count and one trailing link |
 | `Tabs` | Underlined text tabs | Views of one object. Never used for navigation between objects |
 | `Segments` | Progress as steps | Done is `ok`, current is the status colour, pending is `border` |
+| `StageMarker` | A work item's stages as short segments | Five 14 × 4 segments, `Space.s4` apart, radius `Radii.bar`. No labels: a tooltip names the stage and round ("Implement · round 1 of 3"). A segment before `current` is `ok`, the one at `current` takes `status`'s colour, the rest are `border` |
 | `StageStrip` | A work item's five stages, the one it is at marked | The stages as a `Segments` bar and as words (Plan, Implement, Checks, Review, Ready: Checks is the wait on CI, between the push and the reviewer); a stage the item left is `muted` and one ahead is `faint`. Never a sixth stage: an item that is ending says so in one word beside it |
 | `Lanes` | A run's tasks by role | One row per task, one column per lane — Implement, Verify, Review, Commit. Every cell is a status dot and its word, never colour alone; a cell with an action opens that role's conversation and one without is a fact |
 | `TaskGraph` | A plan's tasks as a dependency graph | Tasks laid out in dependency layers, left to right, with straight `border` edges and no free dragging. A plan that declares no dependency is drawn as one chain, in order, because that is the work it describes |
@@ -216,11 +237,21 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `CheckStrip` | One block per CI check | Order is the forge's order; tooltip names each check |
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
+| `PropertyList` | A two-column list of facts | The label in `small` `muted` at `labelWidth` (120), the value in `small` `fg` or `mono`. Rows are `Space.s8` apart. A value with `onTap` is `accent` and underlined; a `tone` colours the value |
+| `WorkRow` | One row drawing a work item, an ask or a stopped item | D6. The status dot leads in a `Space.s16` lead; the title is `bodyStrong` on one line, ellipsised; the state sentence is `small` — `err` for `Status.failed`, `fg` for `Status.needsYou`, `muted` otherwise — one line wide and up to two on a phone. Then the `StageMarker` (if any), the where column (`small` `muted`) and the age (`monoSmall` `muted`) at the right. At most two actions, as `Btn`s `Space.s8` apart under the sentence; the first is primary when `AskAction.primary` is set. Padding `Space.s8` vertical and `Space.s12` horizontal, no border, `selected` or `hover` fill, radius `Radii.control`. Narrow: no stage marker, no where column, sentence may wrap to two lines, padding `Space.s12` vertical, touch target at least 44 |
 | `Rows` | A list of name, description, value, and optionally a day's `Spark` or a row-local `trailing` control | Every settings-style list |
 | `RankedList` | A ranked list of work, with a drag handle and Move up/Move down on each row | The only list whose order a person sets. A row is its rank, its title and why it sits there in words; the list never re-sorts itself, and a move is reported to its caller as `from`/`to`. Dragging is never the only way: every row's arrows move it one place, so ranking works without a pointer. A row may name a `group` — a quiet `Label` separates it from a different neighbour's group, while one index space still spans every row — and may carry a `trailing` control, which sits beside the arrows on a wide row and under the title below `Layout.narrow`. Not for a list whose order someone else owns — that is `Rows` |
 | `NavRow` | A row of the sidebar | An icon, a label, an optional count; a project's row has a disclosure chevron instead of an icon. Only threads carry a status, in a `ThreadRow` |
 | `PageBody` | Title, subtitle, actions, content | Every page that is not a thread |
-| `AskCard` | Something waiting on the user | The only way an ask is shown. Primary is the action the caller marks, at most one and first; a question's options are equals, so none of them is. Its optional `detail` sits between the context and the actions: what the answer is read against, when a paragraph cannot carry it (a stopped item's open findings) |
+| `AskCard` | Something waiting on the user | The only way an ask is shown. Primary is the action the caller marks, at most one and first; a question's options are equals, so none of them is. Its optional `detail` sits between the context and the actions: what the answer is read against, when a paragraph cannot carry it (a stopped item's open findings). `AskPlacement.detail` draws with no outer border (the pane is the border), its title in `title` and body in `reading`. `AskPlacement.deck` puts the actions full width and stacked, the primary first and `Sizes.touch` tall; two secondaries may share a row |
+| `WhyBlock` | A stopped or failed item explaining itself | D12. A `card` fill with a one-pixel border: `failing` for `Status.failed`, `attention` for `Status.needsYou`, `border` otherwise; radius `Radii.panel`, padding `Space.s20`. The heading is `bodyStrong` in `err` or `warn`; the sentence is `reading`, with `**bold**` spans for emphasis; the excerpt is `mono` in a `codeBg` block; the actions are `Btn`s |
+| `DetailPane` | The pane the shell shows beside a list on desktop | D8, D10. A `card` fill with a one-pixel `border` on its leading edge only. The header is padded `Space.s20`, with a close `IconBtn` (tooltip "Close") at its top right when `onClose` is set, then a `Hairline`. The body scrolls in a `SingleChildScrollView` padded `Space.s20`, keyed by a `PageStorageKey` of the header's key |
+| `SwipeRow` | A row revealed by a left swipe | D17. At most two trailing actions, each 76 wide and the full row height, filled with its status colour and labelled `onAccent` `caption`; the primary is on the outside. A left swipe snaps open at 40% of the revealed width and closed below it. A right swipe past 60% of the row's width runs `leading`. Each action is also in the row's `Semantics` `customSemanticsActions` |
+| `ActionBar` | The phone's pinned actions | D18. `surface` fill, a `Hairline` on top, padding `Space.s16` plus the bottom safe-area inset. One or two `Btn`s `Sizes.touch` tall; with two, the primary is second and takes about two thirds of the width (flex 2 : 1) |
+| `TabBarBottom` | The phone's bottom navigation | D15. `surface` fill and a `Hairline` on top; one equal slot per tab: an icon (`Sizes.iconTab`, 22) over a `caption` label. The current slot is `accent`, the rest `muted`. A badge is a small `warn` pill with the count at the icon's top right. Height is `Sizes.touch` plus `Space.s8`, plus the bottom inset. Each slot's `Semantics` is `selected:` and `button:` |
+| `TriageCard` | One ask in the triage deck | D20. A `card` fill with a one-pixel border — `attention` for a needs-you ask, `failing` for a failed one — radius `Radii.sheet` (18), padding `Space.s20`. The eyebrow is `caption` in its status colour, with the age in `monoSmall` `muted` at the right; the context is `small` `muted`; the title is `cardTitle`; the body is `reading`; then an optional `detail` and the actions stacked like `AskCard`'s deck placement |
+| `TriageDeck` | One ask at a time with its progress | D19, D20. A header row with "Needs you · $position of $total" in `label` `warn` and one dot per card up to five on the right, the current one a 16 × 4 bar. Then the card, then an optional `next` as a 12-high lip peeking below in `card` with a border. Advancing slides and fades at `Motion.emphasized`, collapsed under Reduce Motion |
+| `CommandPalette` | The searchable list of places, items and actions | R7. A `card`-filled `Surface` (`Layout.palette` = 560 wide) at most 60% of the window tall, with the scrim behind it. A `Field.search` takes the keyboard; results are grouped under their `label`, each row showing the title (`body`), subtitle (`small` `muted`) and shortcut (`mono`). Every word of the query is a case-insensitive substring of the title and subtitle; ↑/↓ move the selection, Enter runs the entry and closes, Escape closes, and no match says "Nothing matches" |
 | `PrCard` | A pull request with its CI | The only way a pull request is shown in a list |
 | `ThreadRow` | A thread in a list | Dot, title, kind icon |
 | `TurnPrompt` | What the user said | Right-aligned, bordered, no fill. A row of the transcript, never a chat bubble |
@@ -231,7 +262,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `OutputBlock` | Output the agent produced | The only filled block: `codeBg`, mono at every density. A capped block says so in words |
 | `LiveRow` | The row work is happening on | One running dot, the headline, the latest line. The only row that moves |
 | `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7) |
-| `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`). `Field.secret` draws what is typed as dots, for a key or a token; it is never for text a person reads, and the keyboard's suggestions never learn its value |
+| `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`). `autofocus` puts the keyboard in the field when it opens. `Field.secret` draws what is typed as dots, for a key or a token; it is never for text a person reads, and the keyboard's suggestions never learn its value |
 | `Menu` | A popover of choices | Each item is a name and one line of explanation |
 | `UsageMenu` | The plan-usage popover the floor's indicator opens | One block per provider: its name, a `Meter` per window (`Meter.fault` when the window is limited or at 90% or more), a line per balance, the reading's age and its error sentence. Loading, empty, stale and error are `StateMessage`s; a stale reading keeps its numbers under the stale marker |
 | `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Its selection stays visible when the list scrolls (eight rows). Empty says `No matches`; still loading says `Loading…`. Not a menu of commands to run from a page — that is `Menu` |
@@ -544,7 +575,17 @@ rebuilds never reaches it:
 - **Keyboard.** Everything reachable by mouse is reachable by keyboard, with
   one visible focus ring in `accent`. Shortcuts are listed in one place and
   shown in tooltips.
-- **Motion.** Running work animates through three subtle, functional cues: the pulsing `Dot`, flowing active `DagCanvas` conduits, and `RunningBar`'s sweeping track. Nothing else animates. Reduced motion stops all three immediately.
+- **Motion.** Running work animates through three subtle, functional cues: the pulsing `Dot`, flowing active `DagCanvas` conduits, and `RunningBar`'s sweeping track. Motion tokens `Motion.fast` (120 ms), `Motion.base` (200 ms), `Motion.emphasized` (300 ms) and the one standard curve (`Curves.easeOutCubic`) cover the rest:
+
+  | Moment | Motion |
+  |---|---|
+  | A group expands or collapses | Size, `base` |
+  | A row is inserted or removed (a new ask, an answered ask leaving) | Fade and size, `base` |
+  | The detail pane changes item | Crossfade, `fast` |
+  | The deck advances | The card slides out and the next rises from the lip, `emphasized` |
+  | An answer is sent | The button shows *sending*, then the row leaves |
+
+  Under Reduce Motion (`MediaQuery.disableAnimationsOf`), `Motion.of` returns `Duration.zero`, so every one of these becomes an immediate change with the same end state; the three running-work cues stop immediately too. A `SwipeRow`'s revealed action snaps with `Motion.base` and `Motion.curve`; under Reduce Motion a drag of any length opens it with no slide.
 - **Selection.** Conversation text can be selected and copied, including
   while it streams.
 - **Pointer.** Anything clickable shows the pointer cursor and a hover fill.

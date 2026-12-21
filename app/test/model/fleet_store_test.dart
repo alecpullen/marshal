@@ -1711,6 +1711,24 @@ void main() {
       reason: 'a schedules delta is what a schedule surface refreshes on',
     );
   });
+
+  test('a schedules delta tells a schedules listener the host', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+    await settle();
+
+    final told = <String>[];
+    void listener(String host) => told.add(host);
+    fixture.store.addSchedulesListener(listener);
+    addTearDown(() => fixture.store.removeSchedulesListener(listener));
+
+    fixture.delta('local', {'kind': 'schedules', 'scheduleId': 's-1'});
+    await settle();
+
+    expect(told, ['local']);
+  });
 }
 
 /// The sentence both decode failures become: what a reader can act on, since

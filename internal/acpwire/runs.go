@@ -164,12 +164,13 @@ type WatchResume struct {
 type RunKind string
 
 const (
-	RunTurn   RunKind = "turn"   // session/prompt, a watch resume included
-	RunReview RunKind = "review" // session/review
-	RunAgent  RunKind = "agent"  // session/agent_run
-	RunSwarm  RunKind = "swarm"  // session/swarm_start
-	RunSDD    RunKind = "sdd"    // session/sdd_start and session/sdd_answer
-	RunAuthor RunKind = "author" // session/sdd_author
+	RunTurn    RunKind = "turn"    // session/prompt, a watch resume included
+	RunReview  RunKind = "review"  // session/review
+	RunAgent   RunKind = "agent"   // session/agent_run
+	RunSwarm   RunKind = "swarm"   // session/swarm_start
+	RunSDD     RunKind = "sdd"     // session/sdd_start and session/sdd_answer
+	RunAuthor  RunKind = "author"  // session/sdd_author
+	RunReflect RunKind = "reflect" // session/reflect
 )
 
 // RunOutcome is how a finished run ended (P4 D4).

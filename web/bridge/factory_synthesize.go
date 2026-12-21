@@ -16,10 +16,18 @@ import (
 // field this forgets is absent from the request, never wrong.
 const factorySynthesizeMethod = "host/synthesize_report"
 
+// factoryHostSynthesizeCeiling mirrors the host's ceiling over one whole
+// host/synthesize_report call (internal/acp hostSynthesizeTimeout): the host
+// asks the provider again inside it, each attempt bounded at 90s.
+const factoryHostSynthesizeCeiling = 5 * time.Minute
+
 // factorySynthesizeTimeout bounds one host/synthesize_report call. It sits just
-// above the host's own 60s bound so a host-side timeout surfaces as the host's
-// error rather than as this caller's deadline hiding it.
-const factorySynthesizeTimeout = 65 * time.Second
+// above the host's own ceiling so a host-side timeout surfaces as the host's
+// error rather than as this caller's deadline hiding it. It was 65s, under the
+// host's old 60s bound; once the host's attempts grew to 90s inside a 5m
+// ceiling, a slow answer was cut here before the host's first attempt could
+// end, and every retry was cut the same way.
+const factorySynthesizeTimeout = factoryHostSynthesizeCeiling + 10*time.Second
 
 // The bounds a synthesis request carries. They are rune counts, so a message a
 // provider tokenized into multi-byte characters is still cut at a character
@@ -1041,7 +1049,7 @@ func factoryResolveOCRDispositions(dispositions []FactoryOCRDisposition, ocr *fa
 			// The synthesis may adjudicate only a supplied evidence id.
 			continue
 		}
-		d.Reason, _ = factoryOCRClipString(d.Reason, factoryOCRMaxReasonBytes)
+		d.Reason, _ = factoryOCRClipString(d.Reason, factoryOCRMaxReasonBytes, false)
 		if d.RunID == "" {
 			d.RunID = runID
 		}
@@ -1106,7 +1114,7 @@ func factoryResolveOCRDispositions(dispositions []FactoryOCRDisposition, ocr *fa
 // never persist an unbounded or multi-line string as the run a disposition
 // attributes its evidence to.
 func factorySynthRunID(raw string) string {
-	clipped, _ := factoryOCRClipString(strings.TrimSpace(raw), factoryOCRMaxRunIDBytes)
+	clipped, _ := factoryOCRClipString(strings.TrimSpace(raw), factoryOCRMaxRunIDBytes, false)
 	return strings.Map(func(r rune) rune {
 		switch r {
 		case '\n', '\t', '\r':

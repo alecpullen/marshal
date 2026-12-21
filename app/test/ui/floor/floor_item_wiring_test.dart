@@ -183,7 +183,7 @@ void main() {
     final panel = find.byType(FloorItemView);
     expect(panel, findsOneWidget);
     expect(
-      find.descendant(of: panel, matching: find.text('NEEDED BY')),
+      find.descendant(of: panel, matching: find.text('Needed by')),
       findsOneWidget,
     );
     final dependent = find.descendant(
@@ -199,7 +199,7 @@ void main() {
     await settle(tester);
     final swapped = find.byType(FloorItemView);
     expect(
-      find.descendant(of: swapped, matching: find.text('NEEDED BY')),
+      find.descendant(of: swapped, matching: find.text('Needed by')),
       findsNothing,
     );
     expect(

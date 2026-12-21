@@ -1,0 +1,171 @@
+import 'package:flutter/widgets.dart';
+
+import '../tokens.dart';
+import 'ask_card.dart';
+import 'btn.dart';
+import 'dot.dart';
+import 'press.dart';
+import 'stage_marker.dart';
+import 'vocabulary.dart';
+
+/// Which list form a [WorkRow] is drawn in (D6).
+enum WorkRowForm {
+  /// Desktop: one line each for the title and the sentence, with the stage
+  /// marker and the where column.
+  wide,
+
+  /// A phone: the sentence may wrap to two lines, and the stage marker and
+  /// the where column are dropped.
+  narrow,
+}
+
+/// One row drawing a work item, an ask or a stopped item in every list
+/// (design-system.md §5, D6).
+///
+/// The status dot leads, the title is `bodyStrong` on one line, and the
+/// state sentence is the bridge's own words (D2) in `small`. A stopped row
+/// colours its sentence `err` and one that needs you `fg`; every other is
+/// `muted`. At most two actions sit under the sentence.
+class WorkRow extends StatelessWidget {
+  const WorkRow({
+    super.key,
+    required this.status,
+    required this.title,
+    required this.sentence,
+    this.stage,
+    this.where,
+    required this.age,
+    this.actions = const [],
+    this.selected = false,
+    this.onTap,
+    this.form = WorkRowForm.wide,
+    this.semanticsLabel,
+  }) : assert(actions.length <= 2, 'A WorkRow shows at most two actions.');
+
+  final Status status;
+
+  /// One line, ellipsised.
+  final String title;
+
+  /// The bridge's words for this row.
+  final String sentence;
+
+  /// The stage marker, hidden in the narrow form.
+  final StageMarker? stage;
+
+  /// Project and host: "marshal · studio-box". Dropped in the narrow form.
+  final String? where;
+
+  /// How long it has waited or run: "6h", "12m".
+  final String age;
+
+  /// The inline actions, at most two.
+  final List<AskAction> actions;
+
+  final bool selected;
+  final VoidCallback? onTap;
+  final WorkRowForm form;
+
+  /// What assistive technology says; the title, the status and the sentence
+  /// when null.
+  final String? semanticsLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final narrow = form == WorkRowForm.narrow;
+    final sentenceInk = switch (status) {
+      Status.failed => e.err,
+      Status.needsYou => e.fg,
+      _ => e.muted,
+    };
+    final where = this.where;
+    final mark = stage;
+
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: e.bodyStrong,
+        ),
+        const SizedBox(height: Space.s2),
+        Text(
+          sentence,
+          maxLines: narrow ? 2 : 1,
+          overflow: TextOverflow.ellipsis,
+          style: e.small.tint(sentenceInk),
+        ),
+        if (actions.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Wrap(
+            spacing: Space.s8,
+            runSpacing: Space.s8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [for (final action in actions) _action(action)],
+          ),
+        ],
+      ],
+    );
+
+    final row = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: Space.s16,
+          child: Padding(
+            padding: const EdgeInsets.only(top: Space.s4),
+            child: Align(alignment: Alignment.topLeft, child: Dot(status)),
+          ),
+        ),
+        Expanded(child: content),
+        if (!narrow && mark != null) ...[
+          const SizedBox(width: Space.s12),
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s6),
+            child: mark,
+          ),
+        ],
+        if (!narrow && where != null) ...[
+          const SizedBox(width: Space.s12),
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s2),
+            child: Text(where, style: e.small.tint(e.muted)),
+          ),
+        ],
+        const SizedBox(width: Space.s12),
+        Padding(
+          padding: const EdgeInsets.only(top: Space.s2),
+          child: Text(age, style: e.monoSmall.tint(e.muted)),
+        ),
+      ],
+    );
+
+    return Semantics(
+      label: semanticsLabel ?? '$title, ${status.word}, $sentence',
+      container: true,
+      child: Press(
+        onTap: onTap,
+        selected: selected,
+        semanticLabel: semanticsLabel ?? '$title, ${status.word}, $sentence',
+        builder: (context, state) => Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: Space.s12,
+            vertical: narrow ? Space.s12 : Space.s8,
+          ),
+          decoration: BoxDecoration(
+            color: selected ? e.selected : (state.hovered ? e.hover : null),
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: row,
+        ),
+      ),
+    );
+  }
+
+  Widget _action(AskAction action) => action.primary
+      ? Btn.primary(action.label, onTap: action.onTap)
+      : Btn(action.label, onTap: action.onTap);
+}

@@ -229,7 +229,7 @@ void main() {
 
     // The group is the submission's title; its drafts are in its order, not
     // the order the caller happened to list them in.
-    expect(find.text('RELIABLE CAPTURE'), findsOneWidget);
+    expect(find.text('Reliable capture'), findsOneWidget);
     final first = tester.getTopLeft(find.text('First plan')).dy;
     final second = tester.getTopLeft(find.text('Second plan')).dy;
     final third = tester.getTopLeft(find.text('Third plan')).dy;
@@ -242,7 +242,7 @@ void main() {
     // The drafts made alone are their own group without a group button; when
     // multiple groups exist the submission offers Approve group, and the sheet
     // footer offers Approve all.
-    expect(find.text('DRAFTS'), findsOneWidget);
+    expect(find.text('Drafts'), findsOneWidget);
     expect(find.text('Approve group'), findsOneWidget);
     expect(find.text('Approve all'), findsOneWidget);
   });

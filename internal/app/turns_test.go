@@ -13,6 +13,7 @@ import (
 	"marshal/internal/agent"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/llm/schema"
 )
 
 // turnState builds a parent session for the turn-call tests.
@@ -256,5 +257,12 @@ func TestBindTurnDepsServesTheRuntime(t *testing.T) {
 	}
 	if d.NewSession == nil {
 		t.Error("bindTurnDeps left NewSession unset")
+	}
+}
+
+func TestReflectOnceWithoutRunnerIsUnavailable(t *testing.T) {
+	rt := &Runtime{}
+	if _, err := rt.ReflectOnce(context.Background(), schema.ChatRequest{}); err == nil {
+		t.Fatal("ReflectOnce() with no runner = nil, want an error")
 	}
 }

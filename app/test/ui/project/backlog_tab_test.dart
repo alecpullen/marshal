@@ -409,7 +409,7 @@ void main() {
 
     // What is open is drawn; what is finished is behind its own label.
     expect(_rows(tester), ['Tidy the docs']);
-    expect(find.text('FINISHED'), findsOneWidget);
+    expect(find.text('Finished'), findsOneWidget);
     expect(find.text('2'), findsWidgets);
 
     await tester.tap(find.text('Show'));

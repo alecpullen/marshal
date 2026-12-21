@@ -95,7 +95,7 @@ void main() {
       ),
     );
 
-    expect(find.text('SERVER SETUP'), findsOneWidget);
+    expect(find.text('Server setup'), findsOneWidget);
     expect(find.text('Proxy login'), findsOneWidget);
     expect(find.textContaining('served behind your proxy'), findsOneWidget);
     expect(
@@ -116,6 +116,6 @@ void main() {
   ) async {
     await pump(tester, ConnectionCheck(hosts: hosts, now: at));
 
-    expect(find.text('SERVER SETUP'), findsNothing);
+    expect(find.text('Server setup'), findsNothing);
   });
 }

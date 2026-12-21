@@ -302,7 +302,13 @@ func (m Model) completionSection() (consoleSection, bool) {
 		if matches[mi].Kind == completionCommand && !strings.HasPrefix(display, "/") {
 			display = "/" + display
 		}
+		if matches[mi].Kind == completionSkill && !strings.HasPrefix(display, ":") {
+			display = ":" + display
+		}
 		row := marker + highlightMatches(display, matches[mi].matchedIdxs)
+		if matches[mi].Kind == completionSkill && matches[mi].Mark != "" {
+			row += " " + mutedStyle().Render(matches[mi].Mark)
+		}
 		if matches[mi].Description != "" {
 			row += "  " + matches[mi].Description
 		}
@@ -313,6 +319,8 @@ func (m Model) completionSection() (consoleSection, bool) {
 		title, hint = "Files", "↑↓ select · ↵ accept · esc dismiss"
 	} else if p == m.setPopup {
 		title, hint = "Settings", "↑↓ select · ↵ accept · esc dismiss"
+	} else if p == m.skillPopup {
+		title, hint = "Skills", "↑↓ select · ↵ insert · esc dismiss"
 	}
 	return consoleSection{
 		label: sectionLabelStyle().Render(title),

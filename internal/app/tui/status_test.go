@@ -20,7 +20,6 @@ import (
 	"marshal/internal/app/tui/theme"
 	"marshal/internal/contextpack"
 	"marshal/internal/interaction"
-	"marshal/internal/llm/schema"
 	"marshal/internal/repo/gitinfo"
 )
 
@@ -74,67 +73,100 @@ func TestStatusLineShowsRouteAndContext(t *testing.T) {
 	}
 }
 
-// TestStatusLineShowsQuota: an OAuth provider's quota reading renders as
-// percent-used plus a reset countdown and the plan tier.
-func TestStatusLineShowsQuota(t *testing.T) {
-	m := newStatusTestModel(t)
-	stateOf(m).SetActiveRoute(session.RouteInfo{Active: true, Model: "gpt-5.6-luna", Provider: "codex"})
-	stateOf(m).SetTurnQuota(&schema.QuotaInfo{
-		PlanType:              "plus",
-		PrimaryUsedPercent:    50,
-		PrimaryResetAfterSecs: 14845, // 4h7m
-		PrimaryWindowMinutes:  300,
-	})
+// statusSegsText joins the left status segments' text, so a test reads what
+// the status line draws without the padding.
+func statusSegsText(m Model) string {
+	segs := m.statusLeftSegments()
+	parts := make([]string, 0, len(segs))
+	for _, seg := range segs {
+		parts = append(parts, seg.text)
+	}
+	return strings.Join(parts, " ")
+}
 
-	line := m.renderStatusLine(120)
-	for _, want := range []string{"⚡ 50%", "4h7m", "plus"} {
-		if !strings.Contains(line, want) {
-			t.Fatalf("status line missing %q:\n%s", want, line)
-		}
+// TestStatusLineShowsUsage: the active provider's reading draws its shortest
+// window on the status line.
+func TestStatusLineShowsUsage(t *testing.T) {
+	m := newStatusTestModel(t)
+	m.usage = &acpwire.ProviderUsage{
+		Provider: "opencode-go",
+		Windows:  []acpwire.UsageWindow{{Label: "week", Used: 0.61}},
+	}
+
+	line := statusSegsText(m)
+	if !strings.Contains(line, "⚡ 61%") {
+		t.Fatalf("status line missing %q:\n%s", "⚡ 61%", line)
 	}
 }
 
-// TestStatusLineOmitsQuotaWhenAbsent: providers that report no quota must
-// not render an empty or zeroed segment.
-func TestStatusLineOmitsQuotaWhenAbsent(t *testing.T) {
+// TestStatusLineOmitsUsageWhenAbsent: a model with no reading draws no
+// usage segment.
+func TestStatusLineOmitsUsageWhenAbsent(t *testing.T) {
 	m := newStatusTestModel(t)
-	stateOf(m).SetActiveRoute(session.RouteInfo{Active: true, Model: "qwen3:8b", Provider: "ollama"})
+	m.usage = nil
 
-	line := m.renderStatusLine(120)
+	line := statusSegsText(m)
 	if strings.Contains(line, "⚡") {
-		t.Fatalf("status line should not show a quota segment:\n%s", line)
+		t.Fatalf("status line should not show a usage segment:\n%s", line)
 	}
 }
 
-// TestStatusLineQuotaClearedByNil: switching to a provider that reports no
-// quota must clear the previous reading rather than leaving it stale.
-func TestStatusLineQuotaClearedByNil(t *testing.T) {
-	m := newStatusTestModel(t)
-	stateOf(m).SetActiveRoute(session.RouteInfo{Active: true, Model: "gpt-5.6-luna", Provider: "codex"})
-	stateOf(m).SetTurnQuota(&schema.QuotaInfo{PrimaryUsedPercent: 50, PrimaryResetAfterSecs: 600})
-	if line := m.renderStatusLine(120); !strings.Contains(line, "⚡") {
-		t.Fatalf("expected a quota segment:\n%s", line)
+// TestUsageSegmentPicksTheShortestWindow: a 5-hour window wins over a week
+// one, whatever order the provider reported them in.
+func TestUsageSegmentPicksTheShortestWindow(t *testing.T) {
+	u := &acpwire.ProviderUsage{
+		Windows: []acpwire.UsageWindow{
+			{Label: "week", Used: 0.74},
+			{Label: "5 hours", Used: 0.94},
+		},
 	}
-
-	stateOf(m).SetTurnQuota(nil)
-	if line := m.renderStatusLine(120); strings.Contains(line, "⚡") {
-		t.Fatalf("quota segment should be gone after SetTurnQuota(nil):\n%s", line)
+	got := usageSegment(u, time.Unix(1000, 0))
+	if got != "⚡ 94%" {
+		t.Fatalf("usageSegment = %q, want %q", got, "⚡ 94%")
 	}
 }
 
-// TestQuotaSegmentOmitsZeroReset: a reading with no reset countdown must not
-// render a "now" placeholder that reads as a real countdown.
-func TestQuotaSegmentOmitsZeroReset(t *testing.T) {
-	got := quotaSegment(&acpwire.Quota{PrimaryUsedPercent: 12})
+// TestUsageSegmentUnknownLabelKeepsProviderOrder: a reading whose labels
+// this build does not know draws the provider's first window.
+func TestUsageSegmentUnknownLabelKeepsProviderOrder(t *testing.T) {
+	u := &acpwire.ProviderUsage{
+		Windows: []acpwire.UsageWindow{
+			{Label: "rolling", Used: 0.12},
+			{Label: "monthly", Used: 0.34},
+		},
+	}
+	got := usageSegment(u, time.Unix(1000, 0))
 	if got != "⚡ 12%" {
-		t.Fatalf("quotaSegment = %q, want %q", got, "⚡ 12%")
+		t.Fatalf("usageSegment = %q, want %q", got, "⚡ 12%")
 	}
 }
 
-// TestQuotaSegmentNilIsEmpty guards the nil path used by the footer.
-func TestQuotaSegmentNilIsEmpty(t *testing.T) {
-	if got := quotaSegment(nil); got != "" {
-		t.Fatalf("quotaSegment(nil) = %q, want empty", got)
+// TestUsageSegmentAppendsLimitedAndStale: a limited window names the limit,
+// and a stale reading swaps its countdown for its age.
+func TestUsageSegmentAppendsLimitedAndStale(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	limited := true
+	u := &acpwire.ProviderUsage{
+		Provider: "opencode-go",
+		Windows: []acpwire.UsageWindow{{
+			Label:   "5 hours",
+			Used:    0.94,
+			ResetAt: now.Add(4*time.Hour + 7*time.Minute).Format(time.RFC3339),
+			Limited: &limited,
+		}},
+	}
+	got := usageSegment(u, now)
+	if !strings.HasPrefix(got, "⚡ 94% limited ") {
+		t.Fatalf("usageSegment = %q, want %q prefix", got, "⚡ 94% limited ")
+	}
+	if !strings.Contains(got, "4h7m") {
+		t.Fatalf("usageSegment = %q, want the countdown 4h7m", got)
+	}
+
+	u.ObservedAt = now.Add(-12 * time.Minute).Format(time.RFC3339)
+	got = usageSegment(u, now)
+	if !strings.Contains(got, "12m ago") {
+		t.Fatalf("usageSegment = %q, want the age 12m ago in place of the countdown", got)
 	}
 }
 

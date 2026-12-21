@@ -291,3 +291,34 @@ func TestStatusLineDropsPromptKeysWhileFramed(t *testing.T) {
 		t.Fatalf("the status border must still close the frame: %q", last)
 	}
 }
+
+// TestSkillPopupIsASkillsConsoleSection pins the ':' menu's section: its title
+// and hint, and the active mark drawn after the name and before the description.
+func TestSkillPopupIsASkillsConsoleSection(t *testing.T) {
+	m := newViewTestModel(t, 80, 24)
+	pop := newCompletionPopup([]completionItem{
+		{Text: "tdd", Description: "test-driven development", Kind: completionSkill, Mark: "active"},
+	})
+	pop.update("td")
+	m.skillPopup = pop
+	section, ok := m.completionSection()
+	if !ok {
+		t.Fatal("expected a console section for the : popup")
+	}
+	if label := stripANSI(section.label); !strings.Contains(label, "Skills") {
+		t.Fatalf("expected Skills label, got %q", label)
+	}
+	if right := stripANSI(section.right); !strings.Contains(right, "↑↓ select · ↵ insert · esc dismiss") {
+		t.Fatalf("expected the insert hint, got %q", right)
+	}
+	row := stripANSI(strings.Join(section.lines, "\n"))
+	if !strings.Contains(row, ":tdd") {
+		t.Fatalf("rows = %q, want the : prefix", row)
+	}
+	name := strings.Index(row, ":tdd")
+	mark := strings.Index(row, "active")
+	desc := strings.Index(row, "test-driven development")
+	if mark < name || desc < mark {
+		t.Fatalf("rows = %q, want the mark after the name and before the description", row)
+	}
+}

@@ -261,7 +261,10 @@ void main() {
       placeRow.left - tester.getTopLeft(panels.at(0)).dx,
     );
     expect(find.text('Back'), findsOneWidget);
-    expect(find.text('SETTINGS'), findsOneWidget);
+    expect(
+      find.descendant(of: panels.at(1), matching: find.text('Settings')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('without a toggle the panel fills its parent', (tester) async {

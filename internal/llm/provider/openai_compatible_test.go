@@ -3501,7 +3501,7 @@ func TestOpenAICompatibleNonStreamingExtractsThinkTags(t *testing.T) {
 func collectResponsesStream(t *testing.T, sse string) []schema.ChatEvent {
 	t.Helper()
 	events := make(chan schema.ChatEvent, 32)
-	go streamResponsesEvents(io.NopCloser(strings.NewReader(sse)), newWireCapture("test"), events)
+	go streamResponsesEvents("test", io.NopCloser(strings.NewReader(sse)), newWireCapture("test"), events)
 	var out []schema.ChatEvent
 	for ev := range events {
 		out = append(out, ev)

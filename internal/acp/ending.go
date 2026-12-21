@@ -166,6 +166,20 @@ func (m *EndManager) Postmortem(ctx context.Context, params json.RawMessage) (an
 	return acpwire.PostmortemResult{Path: path}, nil
 }
 
+// Reflect handles session/reflect: it runs the session's explicit reflection
+// over the session's service.
+func (m *EndManager) Reflect(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.ControlParams
+	if err := decodeParams(params, &p, acpwire.MethodReflect); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return sess.Reflect(ctx)
+}
+
 // CloseSession handles session/close for a marshal client: it ends the
 // conversation, not the runtime, so the runtime stays registered for the
 // embedding or the host's CloseAll (decision 4).
@@ -394,6 +408,7 @@ func registerEnds(srv *Server, ends *EndManager, others map[string]Handler) {
 	srv.Handle(acpwire.MethodEndWait, ends.EndWait)
 	srv.Handle(acpwire.MethodExitAnalysis, ends.ExitAnalysis)
 	srv.Handle(acpwire.MethodPostmortem, ends.Postmortem)
+	srv.Handle(acpwire.MethodReflect, ends.Reflect)
 	srv.Handle(acpwire.MethodSessionClose, marshalOr(srv.marshalClient, ends.CloseSession, others[acpwire.MethodSessionClose]))
 	srv.Handle(acpwire.MethodSessionList, marshalOr(srv.marshalClient, ends.ListSessions, others[acpwire.MethodSessionList]))
 }

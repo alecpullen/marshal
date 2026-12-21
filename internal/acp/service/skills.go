@@ -164,6 +164,7 @@ func (s *Session) Skills(ctx context.Context) ([]acpwire.SkillEntry, error) {
 				LoadBlocked: s.loadBlocked(index, scopedSkillOf(candidate)),
 				Effective:   candidate.Source == resolution.Winner.Source && candidate.SourceName == resolution.Winner.SourceName,
 				Preferred:   preferred[candidate.Skill.Name],
+				Active:      s.state.HasActiveSkill(candidate.Skill.Name),
 			})
 		}
 	}

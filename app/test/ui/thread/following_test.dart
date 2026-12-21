@@ -7,6 +7,7 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/transcript_activity.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/thread/selection_layer.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 
@@ -34,11 +35,23 @@ String _headline(int step) => 'Step number $step mapped the fixtures';
 double _topOf(WidgetTester tester, int step) =>
     tester.getTopLeft(find.text(_headline(step))).dy;
 
+/// Where the row for [nodeId] is drawn on screen, whichever row kind it is.
+double _topOfNode(WidgetTester tester, String nodeId) => tester
+    .getTopLeft(
+      find.byWidgetPredicate(
+        (widget) => widget is SelectableRow && widget.nodeId == nodeId,
+      ),
+    )
+    .dy;
+
 /// The step number a source node id names, or null when it names none.
+/// A tool row belongs to its parent step.
 int? _stepOfNode(String id) {
   final part = id.split(':');
   if (part.length != 2) return null;
-  return part[0] == 'step' ? int.parse(part[1]) : null;
+  if (part[0] == 'step') return int.tryParse(part[1]);
+  if (part[0] == 'tool') return int.tryParse(part[1].split('-').first);
+  return null;
 }
 
 /// A patch that appends [id] as a step of the turn: one event the session
@@ -431,7 +444,7 @@ void main() {
     expect(anchor, isNotNull);
     final step = _stepOfNode(anchor!.nodeId);
     expect(step, isNotNull);
-    final before = _topOf(tester, step!);
+    final before = _topOfNode(tester, anchor.nodeId);
 
     // The group of the step above the top edge opens: the rows above the
     // person move, and what they were reading stays where it is.
@@ -439,14 +452,14 @@ void main() {
       for (final row in flattenRows(store, view)) row.id,
     ]);
     final above = groups.firstWhere(
-      (group) => group.ids.contains('tool:${step - 1}-1'),
+      (group) => group.ids.contains('tool:${step! - 1}-1'),
     );
     expect(above.isGrouped, isTrue);
     view.toggleGroup(above.firstId);
     await tester.pumpAndSettle();
 
     expect(view.groupExpanded(above.firstId), isTrue);
-    expect(_topOf(tester, step), closeTo(before, 0.5));
+    expect(_topOfNode(tester, anchor.nodeId), closeTo(before, 0.5));
 
     store.dispose();
     view.dispose();

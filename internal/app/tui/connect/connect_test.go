@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"charm.land/bubbles/v2/textinput"
@@ -896,6 +897,176 @@ func TestOAuthCopyWaitsForURL(t *testing.T) {
 	_, cmd := m.Update(tea.KeyPressMsg{Code: 'c'})
 	if cmd != nil {
 		t.Fatal("copy should wait until the authorization URL exists")
+	}
+}
+
+// oauthURLTail is the end of longOAuthURL. A page that ends at the URL's end
+// must show it, so a paging bug that hides the suffix fails loudly.
+const oauthURLTail = "&code_challenge=complete"
+
+// longOAuthURL is a subscription sign-in URL of the length a real provider
+// returns: far wider than one panel row at 80 columns. It is only rendered
+// and copied — nothing here dials it.
+var longOAuthURL = "https://auth.openai.com/oauth/authorize?response_type=code" +
+	"&client_id=app_test" +
+	"&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback" +
+	"&scope=openid+profile+email+offline_access" +
+	"&code_challenge=" + strings.Repeat("Q", 43) +
+	"&code_challenge_method=S256" +
+	"&state=" + strings.Repeat("a1", 32) +
+	"&audience=https%3A%2F%2Fapi.openai.com%2Fv1" +
+	oauthURLTail
+
+// newOAuthWizard builds a wizard sitting on the sign-in step, showing url.
+func newOAuthWizard(t *testing.T, url string) *Model {
+	t.Helper()
+	m := newTestWizard(t, Opts{Cfg: config.Default()})
+	m.step = stepOAuthLogin
+	m.picker = nil
+	m.title = "Sign in"
+	m.subtitle = "OpenAI Codex"
+	m.footer = "[Esc] cancel"
+	m.oauthDisplay = &oauthDisplay{}
+	if url != "" {
+		m.oauthDisplay.ShowURL(url)
+	}
+	return m
+}
+
+// oauthURLRows returns the URL rows a rendered panel shows: the content rows
+// between the lead-in line and the copy hint, with the border and the frame's
+// right padding removed.
+func oauthURLRows(view string) []string {
+	var rows []string
+	inURL := false
+	for _, line := range strings.Split(ansi.Strip(view), "\n") {
+		if !strings.HasPrefix(line, "│ ") {
+			continue
+		}
+		row := strings.TrimRight(strings.TrimSuffix(strings.TrimPrefix(line, "│ "), "│"), " ")
+		switch {
+		case strings.Contains(row, "If no browser opened"):
+			inURL = true
+		case !inURL:
+		case row == "",
+			strings.Contains(row, "URL lines"),
+			strings.HasPrefix(row, "[c] Copy"),
+			strings.Contains(row, "Waiting for you"),
+			strings.Contains(row, "Opening your browser"):
+			inURL = false
+		default:
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+// oauthURLCoverage advances pos through want for every row the panel made
+// visible, so the pages read in order must expose the whole URL. A row already
+// consumed by an overlapping last page is ignored rather than counted twice.
+func oauthURLCoverage(t *testing.T, want string, pos int, rows []string) int {
+	t.Helper()
+	for _, row := range rows {
+		switch {
+		case row != "" && strings.HasPrefix(want[pos:], row):
+			pos += len(row)
+		case strings.Contains(want, row):
+			// repeated by the overlapping last page
+		default:
+			t.Fatalf("visible row %q is not part of the sign-in URL", row)
+		}
+	}
+	return pos
+}
+
+// TestOAuthLoginLongURLPagesToTheEnd: the sign-in link is longer than one
+// panel row, and a truncated link is unusable — it cannot be opened, and over
+// SSH no clipboard helper carries it, so the terminal's own selection over the
+// visible link is the only fallback. The whole URL must be reachable by paging.
+func TestOAuthLoginLongURLPagesToTheEnd(t *testing.T) {
+	m := newOAuthWizard(t, longOAuthURL)
+	// The panel is docked, so at an 80×24 frame it gets dock.MaxRows rows.
+	w, h := 80, dock.MaxRows(24)
+
+	covered := 0
+	for pages := 1; ; pages++ {
+		view := m.View(w, h)
+		plain := ansi.Strip(view)
+		if got := lipgloss.Height(view); got > h {
+			t.Fatalf("frame is %d rows tall, want at most %d:\n%s", got, h, plain)
+		}
+		if !strings.Contains(plain, "[c] Copy sign-in link") || !strings.Contains(plain, "[Esc] cancel") {
+			t.Fatalf("copy and cancel instructions are not both visible:\n%s", plain)
+		}
+		rows := oauthURLRows(view)
+		if len(rows) == 0 {
+			t.Fatalf("page %d shows no URL rows:\n%s", pages, plain)
+		}
+		if pages == 1 && !strings.HasPrefix(strings.Join(rows, ""), "https://auth.openai.com/oauth/authorize") {
+			t.Fatalf("first page does not start at the sign-in URL: %v", rows)
+		}
+		covered = oauthURLCoverage(t, longOAuthURL, covered, rows)
+		if strings.HasSuffix(strings.Join(rows, ""), oauthURLTail) {
+			break // the last page is on screen
+		}
+		if pages == 40 {
+			t.Fatal("paging never reached the end of the sign-in URL")
+		}
+		if _, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown}); cmd != nil {
+			t.Fatalf("PgDn returned a command: %T", cmd)
+		}
+	}
+	if covered != len(longOAuthURL) {
+		t.Fatalf("paging exposed %d of %d sign-in URL bytes as text", covered, len(longOAuthURL))
+	}
+
+	// End jumps to the query suffix, which is the part a manual
+	// transcription is most likely to lose.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	if tail := strings.Join(oauthURLRows(m.View(w, h)), ""); !strings.HasSuffix(tail, oauthURLTail) {
+		t.Fatalf("End does not page to the sign-in URL's suffix: %q", tail)
+	}
+	// Home returns to the head of the link, where the provider host is.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	if head := strings.Join(oauthURLRows(m.View(w, h)), ""); !strings.HasPrefix(head, "https://auth.openai.com/oauth/authorize") {
+		t.Fatalf("Home does not page back to the sign-in URL's start: %q", head)
+	}
+}
+
+// TestOAuthLoginURLPagesByWhatTheViewportShows: PgDn moves by the rows the
+// panel can actually show, so a page is never a partial scroll and a resize
+// keeps the offset inside the last page.
+func TestOAuthLoginURLPagesByWhatTheViewportShows(t *testing.T) {
+	m := newOAuthWizard(t, longOAuthURL)
+	rows := dock.MaxRows(24)
+	first := strings.Join(oauthURLRows(m.View(80, rows)), "")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	second := strings.Join(oauthURLRows(m.View(80, rows)), "")
+	if first == second {
+		t.Fatalf("PgDn did not move the sign-in URL viewport: %q", second)
+	}
+	if !strings.HasPrefix(longOAuthURL, first) {
+		t.Fatalf("the first page is not a slice of the sign-in URL: %q", first)
+	}
+	if !strings.HasPrefix(longOAuthURL[len(first):], second) {
+		t.Fatalf("the second page does not continue the sign-in URL: %q / %q", first, second)
+	}
+	if len(second) <= len(first) {
+		t.Fatalf("a later page is shorter (%d → %d); the page was not a full viewport", len(first), len(second))
+	}
+
+	// A much taller panel fits the whole link, so the offset is pulled back
+	// to its start rather than left on a page that no longer exists.
+	view := m.View(80, 60)
+	if r := oauthURLRows(view); len(r) == 0 {
+		t.Fatalf("tall panel shows no URL rows:\n%s", ansi.Strip(view))
+	}
+	paged := strings.Join(oauthURLRows(view), "")
+	if !strings.HasPrefix(longOAuthURL, paged) {
+		t.Fatalf("tall panel does not start the URL: %q", paged)
+	}
+	if got := lipgloss.Height(view); got > 60 {
+		t.Fatalf("frame is %d rows tall at maxHeight 60", got)
 	}
 }
 

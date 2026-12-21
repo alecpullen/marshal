@@ -367,6 +367,9 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 		return "", time.Time{}, false
 	}
 	now := c.now()
+	if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
+		return c.poolProviderWait(routes, now)
+	}
 	c.obsMu.Lock()
 	defer c.obsMu.Unlock()
 	if provider, ok := c.obs.providerItems[i.ID]; ok {
@@ -385,6 +388,54 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 	return "", time.Time{}, false
 }
 
+// poolProviderWait reports whether every route of the item's approved pool is
+// unavailable, and for a timed pause the earliest lifting one: a pooled item
+// fails over to a healthy overflow route instead of waiting on the paused one.
+func (c *FactoryController) poolProviderWait(routes []FactoryProviderPoolRoute, now time.Time) (string, time.Time, bool) {
+	paused := map[string]time.Time{}
+	c.obsMu.Lock()
+	for _, route := range routes {
+		profile := factoryPoolRouteProfile(route)
+		if profile == "" {
+			continue
+		}
+		if p := c.obs.providers[profile]; p != nil && now.Before(p.until) {
+			paused[profile] = p.until
+		}
+	}
+	c.obsMu.Unlock()
+	seam := c.planUsageSeam()
+	percent := c.factoryProviderLimitPercent()
+	threshold := float64(percent) / 100
+	planHeld := percent < factoryProviderLimitMaxPercent && seam.reading != nil
+	var earliest time.Time
+	provider := ""
+	for _, route := range routes {
+		profile := factoryPoolRouteProfile(route)
+		if profile == "" {
+			continue
+		}
+		if until, ok := paused[profile]; ok {
+			if provider == "" || until.Before(earliest) {
+				provider, earliest = profile, until
+			}
+			continue
+		}
+		if planHeld {
+			if usage, fresh := seam.reading(profile); fresh {
+				if _, ok := factoryProviderWindow(usage, profile, threshold, now); ok {
+					continue
+				}
+			}
+		}
+		return "", time.Time{}, false
+	}
+	if provider == "" {
+		return "", time.Time{}, false
+	}
+	return provider, earliest, true
+}
+
 // factoryProviderHold reports whether the scheduler is holding the item back
 // for a paused provider right now, and which and until when. It is providerWait
 // read the way the scheduler acts on it: only a step the pause really holds
@@ -399,7 +450,7 @@ func (c *FactoryController) factoryProviderHold(i FactoryItem) (string, time.Tim
 		switch {
 		case e.Delegated != nil && e.Delegated.State == factoryDelegatedPrepared:
 			// A continuation is sent when the pause lifts.
-		case e.Status == "prepared" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review"):
+		case e.Status == "prepared" && factoryProviderTurnSteps[e.Kind]:
 		case e.Status == "prepared" || e.Status == "dispatched":
 			return "", time.Time{}, false
 		}
@@ -525,7 +576,11 @@ func factorySettleProviderLimited(dst *FactoryItem, msg string, now time.Time) {
 	if factorySettleParkedTurn(dst, last, msg, now, false) {
 		return
 	}
-	dst.Effects[len(dst.Effects)-1].Status = "prepared"
+	fallback := &dst.Effects[len(dst.Effects)-1]
+	fallback.Status = "prepared"
+	// Release the limited route's reservation so the next admission selects
+	// from the approved pool again instead of reusing the saturated route.
+	fallback.PoolRoute = nil
 }
 
 // factorySettleParkedTurn settles the item's last effect as stopped by a

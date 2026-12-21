@@ -129,9 +129,10 @@ func (rt *Runtime) ReflectOnce(ctx context.Context, req schema.ChatRequest) (sch
 
 // LearnDraftOnce is the runtime's tool-free one-shot provider call for
 // /learn's drafting pass, on the session's configured model. It sends req
-// through the runner's Chat with no tools and no working-state tail. A
-// runtime with no runner returns the unavailable error the session reports,
-// without a model call.
+// through the runner's ChatOnce with no tools and no working-state tail;
+// BuildRequest carries MaxTokens from skilldraft.MaxOutputTokens. A runtime
+// with no runner returns the unavailable error the session reports, without
+// a model call.
 func (rt *Runtime) LearnDraftOnce(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error) {
 	rt.mu.Lock()
 	runner := rt.Runner

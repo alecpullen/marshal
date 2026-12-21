@@ -23,6 +23,17 @@ var (
 	errLearnNeedsPersistence = &acpwire.Error{Code: acpwire.CodeNoDatabase, Message: "learning needs a persistent session"}
 )
 
+// learnCanceled is the error a cancelled or timed-out /learn run returns.
+// It is checked after the provider call too: a provider that ignores its
+// context can still return a successful reply after a Stop or the inference
+// deadline, and that reply must not be persisted as a draft.
+func learnCanceled(ctxErr error) error {
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
+		return fmt.Errorf("learning timed out: %w", ctxErr)
+	}
+	return ctxErr
+}
+
 // learnDraftRecord is the opaque body stored in one skill_drafts row: the
 // proposal as generated and its current final content or diff, with its
 // citations, refinement target and the applied record for a safe revert.
@@ -206,12 +217,27 @@ func (s *Session) Learn(ctx context.Context, params acpwire.LearnParams) (acpwir
 				}
 				return err
 			}
+			// The provider can ignore its context and return a result after
+			// a Stop or the inference deadline: a cancelled or timed-out run
+			// must not persist a draft even when the reply looks valid.
+			if ctxErr := callCtx.Err(); ctxErr != nil {
+				return learnCanceled(ctxErr)
+			}
 			if len(msg.ToolCalls) > 0 {
 				return errors.New("learning rejected: the model returned a tool call")
 			}
 			drafts, _, err := skilldraft.Validate(msg.Content, ev)
 			if err != nil {
 				return err
+			}
+			// Stop wins until the durable commit boundary: re-check after
+			// validation so a stop that landed while validating does not
+			// persist a draft.
+			if ctxErr := runCtx.Err(); ctxErr != nil {
+				return learnCanceled(ctxErr)
+			}
+			if s.closed.Load() {
+				return errSessionClosed
 			}
 			for _, d := range drafts {
 				rec := learnDraftRecord{

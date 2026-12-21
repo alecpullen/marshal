@@ -183,8 +183,8 @@ class SkillsModel extends SectionModel<SkillEntry> {
     store(
       _typed(
         skill,
-        updated.type ?? '',
-        updated.typeLabel ?? 'Uncategorized',
+        updated.type,
+        updated.typeLabel,
       ),
     );
     final key = '${skill.scope}|${skill.source}';
@@ -211,8 +211,8 @@ class SkillsModel extends SectionModel<SkillEntry> {
     store(
       _typed(
         skill,
-        restored.type ?? '',
-        restored.typeLabel ?? 'Uncategorized',
+        restored.type,
+        restored.typeLabel,
       ),
     );
     if (!(restored.canUndo ?? false)) {
@@ -295,6 +295,7 @@ class LearnModel extends SectionModel<SkillDraft> {
 
   /// POST /api/library/skills/drafts/edit: replaces a pending draft's
   /// content or type, keeping the original proposal and citations.
+  @override
   Future<SkillDraft> edit(
     SkillDraft draft, {
     String content = '',

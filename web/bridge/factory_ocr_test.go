@@ -13,6 +13,88 @@ import (
 	"marshal/web/bridge/contract"
 )
 
+// TestFactoryOCREvidenceBound covers the bridge's evidence hardening: finding
+// ids stay unique within 64 bytes after deduplication, findings on cache-reused
+// files are never dropped by a completed-path sample, and prompt evidence
+// widens its fence when an explanation carries backticks.
+func TestFactoryOCREvidenceBound(t *testing.T) {
+	t.Run("colliding full-length finding ids stay within 64 bytes", func(t *testing.T) {
+		run := factoryOCRTestComplete("review-1")
+		longID := strings.Repeat("a", factoryOCRMaxIDBytes)
+		run.Findings = []FactoryOCRFinding{
+			{ID: longID, Severity: "high", Category: "bug", Path: "a.go", Explanation: "first"},
+			{ID: longID, Severity: "high", Category: "bug", Path: "a.go", Explanation: "second"},
+		}
+		findings, _ := factoryOCREvidenceFindings(&run)
+		if len(findings) != 2 {
+			t.Fatalf("findings = %d, want 2", len(findings))
+		}
+		if findings[0].ID == findings[1].ID {
+			t.Fatalf("ids collided: %q", findings[0].ID)
+		}
+		for _, f := range findings {
+			if len([]byte(f.ID)) > factoryOCRMaxIDBytes {
+				t.Fatalf("id = %q (%d bytes), want at most %d", f.ID, len(f.ID), factoryOCRMaxIDBytes)
+			}
+		}
+		if !strings.HasSuffix(findings[1].ID, "-2") || len(findings[1].ID) != factoryOCRMaxIDBytes {
+			t.Fatalf("deduplicated id = %q (%d bytes)", findings[1].ID, len(findings[1].ID))
+		}
+	})
+
+	t.Run("findings on cache-reused files are preserved", func(t *testing.T) {
+		base := factoryOCRTestKey("review-1")
+		wire := map[string]any{
+			"state": "complete",
+			"coverage": map[string]any{
+				"selected": 2, "completed": 1, "reused": 1,
+				"completedPaths": []string{"a.go"},
+			},
+			"findings": []map[string]any{
+				{"id": "f1", "severity": "high", "category": "bug", "path": "a.go", "explanation": "completed file"},
+				{"id": "f2", "severity": "high", "category": "bug", "path": "b.go", "explanation": "reused file"},
+			},
+		}
+		raw, _ := json.Marshal(wire)
+		run, err := factoryOCRReviewDecode(base, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.State != factoryOCRStateComplete || run.Truncated {
+			t.Fatalf("decoded run state=%s truncated=%v, want complete/clean", run.State, run.Truncated)
+		}
+		if len(run.Findings) != 2 {
+			t.Fatalf("findings = %+v, want both completed and reused files kept", run.Findings)
+		}
+		paths := map[string]bool{}
+		for _, f := range run.Findings {
+			paths[f.Path] = true
+		}
+		if !paths["a.go"] || !paths["b.go"] {
+			t.Fatalf("kept paths = %v, want a.go and b.go", paths)
+		}
+	})
+
+	t.Run("evidence with backticks widens the fence", func(t *testing.T) {
+		run := factoryOCRTestComplete("review-1")
+		run.Findings[0].Explanation = "replace the ```go fence``` and ```json block```"
+		item, effect := factoryOCRPromptItem(factoryOCRModeAssisted, &run)
+		section := factoryOCREvidenceSection(item, effect)
+		if section == "" {
+			t.Fatal("assisted evidence section is empty")
+		}
+		if !strings.Contains(section, "````json\n") {
+			t.Fatalf("evidence block did not widen its fence:\n%s", section)
+		}
+		if !strings.Contains(section, "\n````\n") {
+			t.Fatalf("evidence block did not close its widened fence:\n%s", section)
+		}
+		if !strings.Contains(section, "```go fence``` and ```json block```") {
+			t.Fatalf("the explanation was dropped:\n%s", section)
+		}
+	})
+}
+
 // factoryOCRRunFixture is one item with a dispatched review effect and one
 // round, the world a shadow OCR run is persisted against.
 func factoryOCRRunFixture(t *testing.T) (*FactoryStore, FactoryItem, *FactoryController, time.Time) {
@@ -422,6 +504,533 @@ func TestFactoryOCRRun(t *testing.T) {
 		}
 		if string(raw) != legacy {
 			t.Fatalf("legacy round replay changed bytes:\n got %s\nwant %s", raw, legacy)
+		}
+	})
+}
+
+// factoryOCRCapturedParams returns the newest captured frame's params for
+// method, decoded into a map.
+func factoryOCRCapturedParams(t *testing.T, tr *captureTransport, method string) map[string]any {
+	t.Helper()
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	for n := len(tr.seen) - 1; n >= 0; n-- {
+		if tr.seen[n].method != method {
+			continue
+		}
+		var params map[string]any
+		if err := json.Unmarshal([]byte(tr.seen[n].params), &params); err != nil {
+			t.Fatalf("decode %s params: %v", method, err)
+		}
+		return params
+	}
+	t.Fatalf("no %s frame captured; got %v", method, tr.seen)
+	return nil
+}
+
+// factoryOCRWorkerParam asserts a lifecycle frame carries the trusted reviewer
+// ocrWorker binding for project and worker.
+func factoryOCRWorkerParam(t *testing.T, method string, params map[string]any, project, worker string) {
+	t.Helper()
+	got, _ := params["ocrWorker"].(map[string]any)
+	if got == nil || got["project"] != project || got["worker"] != worker {
+		t.Fatalf("%s ocrWorker = %v, want project %q and worker %q", method, params["ocrWorker"], project, worker)
+	}
+}
+
+// TestFactoryOCRWorkerRebind proves a reviewer session whose process, connection
+// or session was restored or recreated keeps its trusted ocrWorker binding, so
+// session/ocr_review keeps working after a restart (factory OCR D2).
+func TestFactoryOCRWorkerRebind(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a restored reviewer session keeps ocrWorker on session/load", func(t *testing.T) {
+		root, base, head := ocrShadowRepo(t)
+		fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		agent, ok := fx.fleet.ws.Agent(fx.worker.AgentID)
+		if !ok {
+			t.Fatal("the fixture recorded no agent")
+		}
+		rt := fx.fleet.runtimes[fx.worker.AgentID]
+		if err := fx.fleet.restoreSession(ctx, rt, agent); err != nil {
+			t.Fatalf("restore session: %v", err)
+		}
+		params := factoryOCRCapturedParams(t, fx.tr, "session/load")
+		factoryOCRWorkerParam(t, "session/load", params, "/p", "reviewer:spawn-s1")
+	})
+
+	t.Run("a resumed reviewer session keeps ocrWorker on session/resume", func(t *testing.T) {
+		tr := &captureTransport{results: map[string]json.RawMessage{"session/load": json.RawMessage(`{}`)}}
+		child := &Child{Transport: tr}
+		if err := child.Start(); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		t.Cleanup(child.Stop)
+		reg := NewRegistry(child)
+		ctx, cancel := testContext(t)
+		defer cancel()
+		if err := reg.LoadFleetRoutedOCR(ctx, AgentPath("/w"), "s1", nil,
+			&factoryOCRWorkerBinding{Project: "/p", Worker: "reviewer:spawn-s1"}); err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		reg.resumeAll()
+		params := factoryOCRCapturedParams(t, tr, "session/resume")
+		factoryOCRWorkerParam(t, "session/resume", params, "/p", "reviewer:spawn-s1")
+	})
+
+	t.Run("a freshly recovered reviewer session binds ocrWorker on session/new", func(t *testing.T) {
+		fx := newFactorySubagentWorkerFixture(t)
+		approval := fx.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
+		approval.Config.OCR = ocrShadowConfig()
+		item := fx.item("i-1", approval)
+		previous := fx.recoverableWorker(t, item, "reviewer", FactoryWorker{ApprovalRevision: 1})
+		worker, err := fx.f.ResumeFactoryWorkerFresh(ctx, item, previous)
+		if err != nil {
+			t.Fatalf("fresh resume: %v", err)
+		}
+		fx.mu.Lock()
+		tr := fx.runtimes[worker.AgentID]
+		fx.mu.Unlock()
+		if tr == nil {
+			t.Fatal("the fresh resume recorded no runtime")
+		}
+		params := factoryOCRCapturedParams(t, tr, "session/new")
+		factoryOCRWorkerParam(t, "session/new", params, fx.root, "reviewer:spawn-1")
+		saved, ok := fx.f.ws.Agent(worker.AgentID)
+		if !ok || saved.OCRWorker == nil || saved.OCRWorker.Project != fx.root || saved.OCRWorker.Worker != "reviewer:spawn-1" {
+			t.Fatalf("saved agent ocrWorker = %+v", saved.OCRWorker)
+		}
+	})
+}
+
+// TestFactoryOCRCommandParity proves the MCP authorized command path and the
+// follow-up confirmation enforce the same OCR verification and resolution as the
+// Studio paths: a drifted descriptor conflicts, and an unresolved selection
+// resolves against the host before it is stored.
+func TestFactoryOCRCommandParity(t *testing.T) {
+	ctx := context.Background()
+	d1, d2 := factoryOCRTestDigest('a'), factoryOCRTestDigest('b')
+	principal := func(f *factoryDefaultsFixture) factoryPrincipal {
+		return factoryPrincipal{ClientID: "c1", ProjectID: f.root, Action: factoryCapabilityApproveAndQueue}
+	}
+
+	t.Run("authorized approve refuses a drifted ocr digest", func(t *testing.T) {
+		f := newFactoryDefaultsFixture(t)
+		setFactoryOCRProfiles(f, factoryOCRTestProfile("local", d1, true))
+		req := factoryOCRHandoff(f, "mcp-approve-stale")
+		req.Config.OCR = factoryOCRShadowConfig("local")
+		item := f.created(t, req)
+		setFactoryOCRProfiles(f, factoryOCRTestProfile("local", d2, true))
+		_, err := f.api.CommandAuthorized(ctx, item.ID, FactoryCommand{
+			RequestID: "mcp-approve-stale-cmd", Kind: "approve", ExpectedVersion: item.Version,
+		}, principal(f))
+		if !errors.Is(err, ErrFactoryConflict) {
+			t.Fatalf("authorized approve error = %v, want ErrFactoryConflict", err)
+		}
+		stored, err := f.store.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.State != "draft" || len(stored.Approvals) != 0 {
+			t.Fatalf("a drifted approval changed the item: state=%s approvals=%d", stored.State, len(stored.Approvals))
+		}
+	})
+
+	t.Run("authorized retry refuses a drifted ocr replacement", func(t *testing.T) {
+		f := newFactoryDefaultsFixture(t)
+		setFactoryOCRProfiles(f, factoryOCRTestProfile("local", d1, true))
+		req := factoryOCRHandoff(f, "mcp-retry-stale")
+		req.Config.OCR = factoryOCRShadowConfig("local")
+		item := f.created(t, req)
+		setFactoryOCRProfiles(f, factoryOCRTestProfile("local", d2, true))
+		replacement := factoryOCRHandoff(f, "mcp-retry-stale")
+		replacement.Config.OCR = &FactoryOCRConfig{
+			Mode: "shadow", Profile: "local", Digest: d1,
+			Origin: "http://127.0.0.1:11434", Model: "qwen3-coder", Version: "0.1.0",
+		}
+		_, err := f.api.CommandAuthorized(ctx, item.ID, FactoryCommand{
+			RequestID: "mcp-retry-stale-cmd", Kind: "retry", ExpectedVersion: item.Version,
+			DecisionID: "decision-1", Reason: "continue with ocr", AdditionalRounds: 5,
+			Replacement: &replacement,
+		}, principal(f))
+		if !errors.Is(err, ErrFactoryConflict) {
+			t.Fatalf("authorized retry with a drifted replacement = %v, want ErrFactoryConflict", err)
+		}
+	})
+
+	t.Run("authorized retry resolves an unresolved ocr selection", func(t *testing.T) {
+		f := newFactoryDefaultsFixture(t)
+		setFactoryOCRProfiles(f, factoryOCRTestProfile("local", d1, true))
+		req := factoryOCRHandoff(f, "mcp-retry-resolve")
+		req.Config.OCR = factoryOCRShadowConfig("local")
+		item := f.created(t, req)
+		// A retry is answered only on an item stopped for a decision.
+		var err error
+		item, err = f.store.Update(item.ID, "stopped-decision", item.Version, json.RawMessage(`{"decision":true}`), func(dst *FactoryItem) error {
+			dst.State = "needs_input"
+			dst.Decision = &FactoryDecision{ID: "decision-1", Kind: "worker_failed"}
+			return nil
+		}, time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC))
+		if err != nil {
+			t.Fatal(err)
+		}
+		replacement := factoryOCRHandoff(f, "mcp-retry-resolve")
+		replacement.Config.OCR = &FactoryOCRConfig{Mode: "shadow", Profile: "local"}
+		retried, err := f.api.CommandAuthorized(ctx, item.ID, FactoryCommand{
+			RequestID: "mcp-retry-resolve-cmd", Kind: "retry", ExpectedVersion: item.Version,
+			DecisionID: "decision-1", Reason: "continue with ocr", AdditionalRounds: 5, AdditionalMerges: 5,
+			Replacement: &replacement,
+		}, principal(f))
+		if err != nil {
+			t.Fatalf("authorized retry: %v", err)
+		}
+		if len(retried.Approvals) == 0 {
+			t.Fatal("the retry recorded no approval")
+		}
+		ocr := retried.Approvals[len(retried.Approvals)-1].Config.OCR
+		if ocr == nil || ocr.Mode != "shadow" || ocr.Profile != "local" || ocr.Digest != d1 ||
+			ocr.Origin != "http://127.0.0.1:11434" || ocr.Model != "qwen3-coder" || ocr.Version != "0.1.0" {
+			t.Fatalf("retry approval ocr = %+v, want the resolved host descriptor", ocr)
+		}
+	})
+
+	t.Run("follow-up confirm resolves and verifies the ocr selection", func(t *testing.T) {
+		f := newFactoryDefaultsFixture(t)
+		setFactoryOCRProfiles(f, factoryOCRTestProfile("local", d1, true))
+		req := factoryOCRHandoff(f, "follow-up-source")
+		req.Config.OCR = factoryOCRShadowConfig("local")
+		item := f.created(t, req)
+		item, err := f.api.Command(ctx, item.ID, FactoryCommand{
+			RequestID: "approve-source", Kind: "approve", ExpectedVersion: item.Version,
+		})
+		if err != nil {
+			t.Fatalf("approve source: %v", err)
+		}
+		active := item.Approvals[len(item.Approvals)-1]
+		plan, spec := "revised plan\n", "revised spec"
+		item, err = f.api.Command(ctx, item.ID, FactoryCommand{
+			RequestID: "propose-follow-up", Kind: "revision_propose", ExpectedVersion: item.Version,
+			Revision: &FactoryRevisionCommand{
+				BaseRevision: active.Revision, BaseHash: active.PlanHash,
+				Plan: plan, Spec: spec, CandidateHash: FactoryPlanHash(plan, spec),
+			},
+		})
+		if err != nil {
+			t.Fatalf("propose: %v", err)
+		}
+		p := item.Proposals[len(item.Proposals)-1]
+		item, err = f.api.Command(ctx, item.ID, FactoryCommand{
+			RequestID: "authorize-follow-up", Kind: "revision_authorize", ExpectedVersion: item.Version,
+			Revision: &FactoryRevisionCommand{
+				ProposalID: p.ID, ProposalVersion: p.Version,
+				BaseRevision: p.BaseRevision, BaseHash: p.BaseHash, CandidateHash: p.CandidateHash,
+				Routing: "follow_up", Strategy: "hold",
+			},
+		})
+		if err != nil {
+			t.Fatalf("authorize: %v", err)
+		}
+		p = item.Proposals[len(item.Proposals)-1]
+		if p.Status != "follow_up_pending" {
+			t.Fatalf("proposal status = %q, want follow_up_pending", p.Status)
+		}
+		confirm := func(requestID string, ocr *FactoryOCRConfig) (FactoryItem, error) {
+			followUp := factoryOCRHandoff(f, "follow-up-"+requestID)
+			followUp.Config.OCR = ocr
+			return f.api.Command(ctx, item.ID, FactoryCommand{
+				RequestID: requestID, Kind: "revision_follow_up_confirm", ExpectedVersion: item.Version,
+				Revision: &FactoryRevisionCommand{
+					ProposalID: p.ID, ProposalVersion: p.Version,
+					CandidateHash: p.CandidateHash, FollowUp: &followUp,
+				},
+			})
+		}
+		// A forged descriptor is refused before the follow-up is stored.
+		forged := &FactoryOCRConfig{
+			Mode: "shadow", Profile: "local", Digest: d2,
+			Origin: "http://127.0.0.1:11434", Model: "qwen3-coder", Version: "0.1.0",
+		}
+		if _, err := confirm("confirm-forged", forged); !errors.Is(err, ErrFactoryConflict) {
+			t.Fatalf("follow-up with a forged descriptor = %v, want ErrFactoryConflict", err)
+		}
+		if len(f.store.List()) != 1 {
+			t.Fatalf("the refused follow-up created a draft: %d items", len(f.store.List()))
+		}
+		// A selection that carries only mode and profile resolves against the
+		// host and is stored on the new draft.
+		if _, err := confirm("confirm-resolved", &FactoryOCRConfig{Mode: "shadow", Profile: "local"}); err != nil {
+			t.Fatalf("follow-up resolution: %v", err)
+		}
+		items := f.store.List()
+		if len(items) != 2 {
+			t.Fatalf("items = %d, want the source and one follow-up", len(items))
+		}
+		var created FactoryItem
+		for _, it := range items {
+			if it.ID != item.ID {
+				created = it
+			}
+		}
+		ocr := created.Draft.Config.OCR
+		if ocr == nil || ocr.Mode != "shadow" || ocr.Profile != "local" || ocr.Digest != d1 ||
+			ocr.Origin != "http://127.0.0.1:11434" || ocr.Model != "qwen3-coder" || ocr.Version != "0.1.0" {
+			t.Fatalf("follow-up draft ocr = %+v, want the resolved host descriptor", ocr)
+		}
+	})
+}
+
+// TestFactoryOCREvidenceHardening covers the bridge's evidence hardening:
+// single-line fields collapse line breaks and flag invalid UTF-8, the bridge
+// bounds align with the host's, overlong paths are dropped rather than
+// fabricated, unavailable comparisons skip their buckets, identical run
+// identities are refused, set-aside lands atomically, and the shadow pass
+// cancels, dedupes and surfaces start refusals.
+func TestFactoryOCREvidenceHardening(t *testing.T) {
+	t.Run("single-line fields collapse line breaks and flag invalid UTF-8", func(t *testing.T) {
+		got, changed := factoryOCRClipString("a\nb\tc", 100, false)
+		if got != "a b c" || !changed {
+			t.Fatalf("single-line clip = %q changed=%v, want spaces and changed", got, changed)
+		}
+		got, changed = factoryOCRClipString("a\nb\tc", 100, true)
+		if got != "a\nb\tc" || changed {
+			t.Fatalf("multiline clip = %q changed=%v, want newlines kept", got, changed)
+		}
+		got, changed = factoryOCRClipString("bad\xffutf8", 100, false)
+		if got != "badutf8" || !changed {
+			t.Fatalf("invalid UTF-8 clip = %q changed=%v, want stripped and marked", got, changed)
+		}
+	})
+
+	t.Run("host-length outputs align with the bridge bounds", func(t *testing.T) {
+		base := factoryOCRTestKey("review-1")
+		// Use exactly the host's bounds (128 engine version, 64 provider,
+		// 256 model, 256 run id, 128 category): a host result at its bound
+		// must never be clipped by the bridge.
+		model := strings.Repeat("m", factoryOCRMaxModelBytes)
+		version := strings.Repeat("v", factoryOCRMaxVersionBytes)
+		provider := strings.Repeat("p", factoryOCRMaxProviderBytes)
+		runID := strings.Repeat("r", factoryOCRMaxRunIDBytes)
+		category := strings.Repeat("c", factoryOCRMaxCategoryBytes)
+		wire := map[string]any{
+			"state": "complete", "runId": runID,
+			"engineVersion": version, "provider": provider, "model": model,
+			"coverage": map[string]any{"selected": 1, "completed": 1, "completedPaths": []string{"a.go"}},
+			"findings": []map[string]any{
+				{"id": "f1", "severity": "high", "category": category, "path": "a.go", "explanation": "a defect"},
+			},
+		}
+		raw, _ := json.Marshal(wire)
+		run, err := factoryOCRReviewDecode(base, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.State != factoryOCRStateComplete || run.Truncated {
+			t.Fatalf("decoded run state=%s truncated=%v, want complete and clean", run.State, run.Truncated)
+		}
+		if run.Model != model || run.EngineVersion != version || run.Provider != provider || run.RunID != runID {
+			t.Fatalf("host-length identity was clipped: %+v", run)
+		}
+		if len(run.Findings) != 1 || run.Findings[0].Category != category {
+			t.Fatalf("host-length category was clipped: %+v", run.Findings)
+		}
+	})
+
+	t.Run("an overlong path is dropped and marked truncated", func(t *testing.T) {
+		base := factoryOCRTestKey("review-1")
+		longPath := "a/" + strings.Repeat("x", factoryOCRMaxPathBytes) + ".go"
+		wire := map[string]any{
+			"state": "complete",
+			"coverage": map[string]any{
+				"selected": 1, "completed": 1,
+				"completedPaths": []string{longPath, "a.go"},
+			},
+			"findings": []map[string]any{
+				{"id": "f1", "severity": "high", "category": "bug", "path": longPath, "explanation": "dropped"},
+				{"id": "f2", "severity": "high", "category": "bug", "path": "a.go", "explanation": "kept"},
+			},
+		}
+		raw, _ := json.Marshal(wire)
+		run, err := factoryOCRReviewDecode(base, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.State != factoryOCRStatePartial || !run.Truncated {
+			t.Fatalf("decoded run state=%s truncated=%v, want partial and truncated", run.State, run.Truncated)
+		}
+		if run.Coverage == nil || len(run.Coverage.CompletedPaths) != 1 || run.Coverage.CompletedPaths[0] != "a.go" {
+			t.Fatalf("coverage paths = %+v, want only the real path", run.Coverage)
+		}
+		if len(run.Findings) != 1 || run.Findings[0].Path != "a.go" {
+			t.Fatalf("findings = %+v, want only the real path", run.Findings)
+		}
+	})
+
+	t.Run("unavailable comparisons skip buckets and reject identical identities", func(t *testing.T) {
+		unavailable := &FactoryOCRComparison{
+			State: "unavailable", ReasonCode: "no_session", AfterSessionID: "ocr-session-2",
+			New: []FactoryOCRComparisonFinding{{
+				Path: "a.go", Category: strings.Repeat("c", factoryOCRMaxCategoryBytes+16),
+				Explanation: "never decoded",
+			}},
+		}
+		out, truncated := factoryOCRComparisonSanitize(unavailable, true)
+		if truncated {
+			t.Fatal("an unavailable comparison was marked truncated by its buckets")
+		}
+		if out == nil || out.State != factoryOCRStateUnavailable || len(out.New) != 0 {
+			t.Fatalf("unavailable comparison = %+v", out)
+		}
+		same := &FactoryOCRComparison{
+			State: "available", BeforeSessionID: "ocr-session-2", AfterSessionID: "ocr-session-2",
+			New: []FactoryOCRComparisonFinding{{Path: "a.go", Category: "bug", Explanation: "x"}},
+		}
+		identity := factoryOCRComparisonIdentity(same, "ocr-session-2")
+		if identity == nil || identity.State != factoryOCRStateUnavailable ||
+			identity.ReasonCode != "identity_mismatch" || len(identity.New) != 0 {
+			t.Fatalf("same before/after session identity = %+v, want unavailable", identity)
+		}
+		longPath := "a/" + strings.Repeat("x", factoryOCRMaxPathBytes) + ".go"
+		comparison := &FactoryOCRComparison{
+			State: "available", BeforeSessionID: "ocr-session-1", AfterSessionID: "ocr-session-2",
+			New: []FactoryOCRComparisonFinding{
+				{Path: longPath, Category: "bug", Explanation: "dropped"},
+				{Path: "a.go", Category: "bug", Explanation: "kept"},
+			},
+		}
+		comp, cut := factoryOCRComparisonSanitize(comparison, true)
+		if !cut || len(comp.New) != 1 || comp.New[0].Path != "a.go" {
+			t.Fatalf("overlong comparison path = %+v truncated=%v, want dropped and marked", comp, cut)
+		}
+	})
+
+	t.Run("set-aside lands in one guarded mutation and leaves no running entry", func(t *testing.T) {
+		store, item, controller, _ := factoryOCRRunFixture(t)
+		key := factoryOCRTestKey("review-1")
+		if err := controller.factoryOCRSetAside(item.ID, "review-1", key, factoryOCRStateSkipped, "empty_delta"); err != nil {
+			t.Fatalf("set aside: %v", err)
+		}
+		after, err := store.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Version != item.Version+1 {
+			t.Fatalf("set-aside journal version = %d, want one mutation from %d", after.Version, item.Version)
+		}
+		got := after.Rounds[0].OCRRun
+		if got == nil || got.State != factoryOCRStateSkipped || got.ReasonCode != "empty_delta" ||
+			got.Coverage != nil || len(got.Findings) != 0 || got.Truncated {
+			t.Fatalf("set-aside run = %+v", got)
+		}
+
+		// A refused set-aside leaves the round untouched, never running.
+		store2, item2, controller2, now2 := factoryOCRRunFixture(t)
+		current, err := store2.Get(item2.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stopped, err := store2.Update(item2.ID, "stop-item", current.Version, json.RawMessage(`{"seed":"stop"}`), func(dst *FactoryItem) error {
+			dst.State = "stopping"
+			return nil
+		}, now2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := controller2.factoryOCRSetAside(stopped.ID, "review-1", factoryOCRTestKey("review-1"), factoryOCRStateSkipped, "empty_delta"); !errors.Is(err, ErrFactoryConflict) {
+			t.Fatalf("set aside on a stopping item = %v, want ErrFactoryConflict", err)
+		}
+		unchanged, err := store2.Get(item2.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unchanged.Version != stopped.Version || unchanged.Rounds[0].OCRRun != nil {
+			t.Fatalf("a refused set-aside changed the round: version=%d run=%+v", unchanged.Version, unchanged.Rounds[0].OCRRun)
+		}
+	})
+
+	t.Run("the shadow pass cancels during ancestry and never journals base_unavailable", func(t *testing.T) {
+		root, base, head := ocrShadowRepo(t)
+		fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		now := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
+		current, err := fx.store.Get(fx.item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated, err := fx.store.Update(fx.item.ID, "seed-repair", current.Version, json.RawMessage(`{"seed":"repair"}`), func(dst *FactoryItem) error {
+			dst.Rounds = []FactoryRound{
+				{Number: 1, ApprovalRevision: 1, BaseSHA: base, HeadSHA: base,
+					Review: &FactoryReport{Outcome: "complete", HeadSHA: base, BaseSHA: base}},
+				{Number: 2, ApprovalRevision: 1, BaseSHA: base, HeadSHA: head},
+			}
+			dst.Effects[0].Round = 2
+			dst.Effects[0].ExpectedBase = base
+			dst.Effects[0].ExpectedHead = head
+			return nil
+		}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		fx.fleet.git = &gitRunner{exec: func(string, []string, ...string) ([]byte, error) {
+			cancel()
+			return nil, errors.New("git interrupted")
+		}}
+		rt := fx.fleet.runtimes[fx.worker.AgentID]
+		err = fx.workers.factoryOCRShadowPass(ctx, updated, updated.Effects[0], fx.worker, rt)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled ancestry shadow pass = %v, want context.Canceled", err)
+		}
+		after, err := fx.store.Get(fx.item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := after.Rounds[1].OCRRun; got != nil {
+			t.Fatalf("a cancelled ancestry check journaled %+v, want nothing", got)
+		}
+	})
+
+	t.Run("the shadow pass never launches a duplicate RPC or hides a refused start", func(t *testing.T) {
+		root, base, head := ocrShadowRepo(t)
+		ctx := context.Background()
+
+		fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		want := FactoryOCRRun{
+			EffectID: "review-1", ApprovalRevision: 1, BaseSHA: base, HeadSHA: head,
+			Profile: "local", Digest: factoryOCRTestDigest('a'),
+		}
+		if _, err := fx.controller.factoryOCRRunStart(fx.item.ID, "review-1", want); err != nil {
+			t.Fatalf("seed running run: %v", err)
+		}
+		rt := fx.fleet.runtimes[fx.worker.AgentID]
+		if err := fx.workers.factoryOCRShadowPass(ctx, fx.item, fx.effect, fx.worker, rt); err != nil {
+			t.Fatalf("already recorded shadow pass = %v, want nil", err)
+		}
+		if n := fx.calls("session/ocr_review"); n != 0 {
+			t.Fatalf("an already recorded run launched %d duplicate OCR RPCs", n)
+		}
+
+		// A start refused for another range or state is surfaced, never hidden.
+		fx2 := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		current, err := fx2.store.Get(fx2.item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := want
+		other.Digest = factoryOCRTestDigest('b')
+		other.State = factoryOCRStateSkipped
+		other.ReasonCode = "empty_delta"
+		seeded, err := fx2.store.Update(fx2.item.ID, "seed-other", current.Version, json.RawMessage(`{"seed":"other"}`), func(dst *FactoryItem) error {
+			dst.Rounds[0].OCRRun = &other
+			return nil
+		}, time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt2 := fx2.fleet.runtimes[fx2.worker.AgentID]
+		if err := fx2.workers.factoryOCRShadowPass(ctx, seeded, seeded.Effects[0], fx2.worker, rt2); err == nil {
+			t.Fatal("a refused start was silently discarded")
+		}
+		if n := fx2.calls("session/ocr_review"); n != 0 {
+			t.Fatalf("a refused start still launched %d OCR RPCs", n)
 		}
 	})
 }

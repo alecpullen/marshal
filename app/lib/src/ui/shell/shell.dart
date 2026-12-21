@@ -107,10 +107,10 @@ import '../thread/thread_composer.dart';
 import '../thread/thread_screen.dart';
 import '../thread/transcript.dart' show Transcript;
 import 'new_project_sheet.dart';
+import 'frame.dart';
 import 'host_switcher.dart';
 import 'keys.dart';
 import 'placeholder.dart';
-import 'sidebar.dart';
 
 /// Builds the handoff review for a plan (F6 decision 8), bound to the frozen
 /// capture the review was opened from when the caller has one.
@@ -438,15 +438,32 @@ class _ShellState extends State<Shell> {
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _appBar(),
+              ShellAppBar(
+                panel: _panel,
+                panelTooltip: _panelTooltip,
+                onTogglePanel: _togglePanel,
+                title: placeTitle(widget.place, widget.nav),
+                onNew: widget.onNew,
+                onNeedsYou: () => _leave(
+                  () => widget.onSelect(const Place(PlaceKind.inbox)),
+                ),
+              ),
               Expanded(
                 child: _panel
-                    ? _sidebar(expanded: true, docked: false)
+                    ? _shellSidebar(expanded: true, docked: false)
                     : _content(),
               ),
             ],
           )
-        : _desktop();
+        : ShellDesktop(
+            panel: _panel,
+            sidebar: _shellSidebar(
+              expanded: _panel,
+              docked: true,
+              onToggle: _togglePanel,
+            ),
+            content: _content(),
+          );
     return Actions(
       actions: {
         FocusSearchIntent: CallbackAction<FocusSearchIntent>(
@@ -462,34 +479,6 @@ class _ShellState extends State<Shell> {
         ),
       },
       child: Focus(autofocus: true, child: layout),
-    );
-  }
-
-  /// The wide layout: the one navigation panel, slim or expanded, beside the
-  /// page. The toggle changes the panel in place; there is no second column.
-  Widget _desktop() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _sidebar(expanded: _panel, docked: true, onToggle: _togglePanel),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final media = MediaQuery.of(context);
-              // Docking the expanded panel can make the page narrow enough to
-              // need compact controls and a sheet inspector.
-              return MediaQuery(
-                data: _panel
-                    ? media.copyWith(
-                        size: Size(constraints.maxWidth, media.size.height),
-                      )
-                    : media,
-                child: _content(),
-              );
-            },
-          ),
-        ),
-      ],
     );
   }
 
@@ -515,11 +504,11 @@ class _ShellState extends State<Shell> {
     }
   }
 
-  Widget _sidebar({
+  Widget _shellSidebar({
     required bool expanded,
     required bool docked,
     VoidCallback? onToggle,
-  }) => Sidebar(
+  }) => ShellSidebar(
     nav: widget.nav,
     hosts: widget.hosts,
     place: widget.place,
@@ -644,52 +633,6 @@ class _ShellState extends State<Shell> {
     go();
   }
 
-  /// The bar the narrow layout needs: the way into the navigation, the place
-  /// it is showing, and Needs you one tap away.
-  Widget _appBar() {
-    final e = Ember.of(context);
-    return Column(
-      children: [
-        SizedBox(
-          height: Sizes.touch,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Space.s8),
-            child: Row(
-              children: [
-                IconBtn(
-                  _panel ? Glyphs.xmark : Glyphs.sidebar_left,
-                  tooltip: _panelTooltip,
-                  onTap: _togglePanel,
-                ),
-                const SizedBox(width: Space.s6),
-                Expanded(
-                  child: Text(
-                    placeTitle(widget.place, widget.nav),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.bodyStrong,
-                  ),
-                ),
-                if (widget.onNew != null) ...[
-                  IconBtn(Glyphs.plus, tooltip: 'New', onTap: widget.onNew),
-                  const SizedBox(width: Space.s6),
-                ],
-                IconBtn(
-                  Glyphs.tray,
-                  tooltip: 'Needs you',
-                  onTap: () => _leave(
-                    () => widget.onSelect(const Place(PlaceKind.inbox)),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const Hairline(),
-      ],
-    );
-  }
-
   /// The place's content, or the state that stands in for it (§7).
   Widget _content() {
     final body = _body();
@@ -701,33 +644,10 @@ class _ShellState extends State<Shell> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _noticeLine(notice),
+        ShellNoticeLine(notice: notice, onDismiss: widget.onDismissNotice),
         const Hairline(),
         Expanded(child: body),
       ],
-    );
-  }
-
-  /// The line a link from the old Studio or a TUI handoff confirmation shows.
-  Widget _noticeLine(String notice) {
-    final e = Ember.of(context);
-    final dismiss = widget.onDismissNotice;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Layout.pageSide,
-        Space.s12,
-        Layout.pageSide,
-        Space.s12,
-      ),
-      child: Row(
-        children: [
-          Expanded(child: Text(notice, style: e.small.tint(e.muted))),
-          if (dismiss != null) ...[
-            const SizedBox(width: Space.s8),
-            IconBtn(Glyphs.xmark, tooltip: 'Dismiss', onTap: dismiss),
-          ],
-        ],
-      ),
     );
   }
 

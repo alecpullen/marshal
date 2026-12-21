@@ -364,7 +364,7 @@ func init() {
 		},
 		"recall": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
 			if m.recallPanel == nil {
-				m.recallPanel = recall.New(m.sess, m.applyRecallQuote)
+				m.recallPanel = recall.New(m.sess, m.applyRecallQuote, func() string { return m.input.Value() })
 			} else {
 				// A reconnect to the same session keeps the panel's view
 				// state; a different session resets it.

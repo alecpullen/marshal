@@ -64,6 +64,7 @@ type quoteMsg struct {
 type Model struct {
 	sess  acpclient.Session
 	apply func(text string) error
+	draft func() string
 
 	query textfield.Model
 
@@ -97,9 +98,10 @@ func (m *Model) OwnsMsg(msg tea.Msg) bool {
 }
 
 // New builds the panel for one session. apply writes the unsent composer and
-// reports the error it returned, if any.
-func New(sess acpclient.Session, apply func(text string) error) *Model {
-	m := &Model{sess: sess, apply: apply}
+// reports the error it returned, if any; draft returns the current unsent
+// composer text, which a quote appends to rather than replaces.
+func New(sess acpclient.Session, apply func(text string) error, draft func() string) *Model {
+	m := &Model{sess: sess, apply: apply, draft: draft}
 	m.query = textfield.New()
 	m.query.SetVirtualCursor(true)
 	m.query.Focus()
@@ -393,7 +395,12 @@ func (m *Model) quote() tea.Cmd {
 		return nil
 	}
 	refs := append([]acpwire.RecallRef(nil), m.selected...)
+	// The current unsent draft is read now, before the call returns: the quote
+	// appends to it rather than replacing it.
 	existing := ""
+	if m.draft != nil {
+		existing = m.draft()
+	}
 	m.gen++
 	gen := m.gen
 	m.quoteErr = ""

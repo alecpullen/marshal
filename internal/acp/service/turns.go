@@ -534,6 +534,12 @@ func runOutcome(stopped bool, runCtx context.Context, err error) acpwire.RunOutc
 // The cancel note is the user's stop and nothing else; the failure note is
 // every failed run, worded for the kind that failed.
 func runNote(kind acpwire.RunKind, outcome acpwire.RunOutcome, userStop bool, err error) string {
+	// A reflection reports its status to its caller: no failure or cancel
+	// note is appended to the transcript, so a failed or stopped reflection
+	// leaves the transcript untouched.
+	if kind == acpwire.RunReflect {
+		return ""
+	}
 	switch outcome {
 	case acpwire.RunCancelled:
 		if userStop {

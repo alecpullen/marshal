@@ -21,6 +21,7 @@ import (
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/db"
+	"marshal/internal/llm/schema"
 )
 
 // endFake is the service package's fakeEndService, copied here so these handler
@@ -445,6 +446,78 @@ func TestTheEndCallsReachTheService(t *testing.T) {
 	}
 }
 
+// reflectState builds the persisted session state a reflection test serves.
+func reflectState(t *testing.T) *session.State {
+	t.Helper()
+	dbConn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = dbConn.Close() })
+	if err := dbConn.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	projectID, err := dbConn.GetOrCreateProject("/repo", "repo")
+	if err != nil {
+		t.Fatalf("project: %v", err)
+	}
+	if err := dbConn.CreateSession(controlSession, projectID, "reflect", time.Unix(100, 0)); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	state := session.New(config.Default(), t.TempDir(), time.Unix(100, 0), session.Persistence{
+		DB:        dbConn,
+		SessionID: controlSession,
+		Logger:    logger,
+	})
+	state.SetActiveRoute(session.RouteInfo{Provider: "test", Model: "reflection-model"})
+	state.AddMessage(session.RoleUser, "question", session.ContentTypePlain)
+	state.AddMessageFinal(session.RoleAssistant, "answer", session.ContentTypeMarkdown)
+	return state
+}
+
+// TestReflectGoesThroughTheSessionService pins session/reflect on the wire:
+// the call reaches the session's service, runs one reflection call and returns
+// its rendered entry, which is saved in the transcript.
+func TestReflectGoesThroughTheSessionService(t *testing.T) {
+	state := reflectState(t)
+	calls := 0
+	conn, _ := startEndAgent(t, endSetup{
+		marshal: true,
+		deps: service.Deps{
+			State: state,
+			Reflect: func(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error) {
+				calls++
+				return schema.ChatMessage{Role: schema.RoleAssistant, Content: `{"lessons":[]}`}, nil
+			},
+		},
+	})
+	var res acpwire.ReflectResult
+	if err := conn.Call(context.Background(), acpwire.MethodReflect, acpwire.ControlParams{
+		SessionID: controlSession,
+	}, &res); err != nil {
+		t.Fatalf("session/reflect: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("reflection calls = %d, want 1", calls)
+	}
+	if !strings.Contains(res.Text, "No project lessons or preference candidates found") {
+		t.Fatalf("reflect result = %q, want the no-candidate entry", res.Text)
+	}
+	if !strings.HasSuffix(res.Text, "Advisory only. No knowledge changed.") {
+		t.Fatalf("reflect result = %q, want the advisory line", res.Text)
+	}
+	var saved bool
+	for _, m := range state.Messages() {
+		if m.ContentType == session.ContentTypeReflection && m.Content == res.Text {
+			saved = true
+		}
+	}
+	if !saved {
+		t.Fatal("the reflection entry was not saved in the transcript")
+	}
+}
+
 // TestAMarshalCloseEndsTheConversationAndKeepsTheRuntime pins decision 4: a
 // marshal client's session/close is served by the session's service, so the
 // conversation ends and the runtime stays registered.
@@ -683,6 +756,7 @@ func TestTheEndCallsRefuseBadParams(t *testing.T) {
 		{"end_wait", acpwire.MethodEndWait},
 		{"exit_analysis", acpwire.MethodExitAnalysis},
 		{"postmortem", acpwire.MethodPostmortem},
+		{"reflect", acpwire.MethodReflect},
 		{"close", acpwire.MethodSessionClose},
 		{"list", acpwire.MethodSessionList},
 	}

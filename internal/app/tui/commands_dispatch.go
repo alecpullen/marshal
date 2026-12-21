@@ -557,6 +557,17 @@ func init() {
 				return sess.Review(ctx, params)
 			})
 		},
+		"reflect": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
+			if m.busy {
+				m.refuseBusyCommand("/reflect", "a reflection")
+				return m, nil
+			}
+			sess := m.sess
+			return m.startSessionRun("Cannot start reflection", false, func(ctx context.Context) error {
+				_, err := sess.Reflect(ctx)
+				return err
+			})
+		},
 		"connect": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
 			m.openConnect("/")
 			m.refreshViewport()

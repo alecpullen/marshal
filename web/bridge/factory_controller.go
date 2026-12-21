@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"marshal/web/bridge/contract"
 )
@@ -3437,11 +3438,15 @@ const (
 // factoryReviewed is one complete review of the item's current approval: the
 // round it was recorded on, how many findings a repair has to answer and
 // whether the review is a repeat review (so an outside-repair finding does not
-// count).
+// count). Findings are the review's sending-back findings — the ones a repair
+// has to answer, including the earlier findings it left unfixed — so the
+// convergence rule compares what the newest review still asks for against the
+// earlier reviews rather than reading counts alone.
 type factoryReviewed struct {
-	Round  FactoryRound
-	Count  int
-	Repeat bool
+	Round    FactoryRound
+	Count    int
+	Repeat   bool
+	Findings []ReviewFinding
 }
 
 // factoryApprovalReviews collects the complete reviews of the rounds under the
@@ -3462,9 +3467,148 @@ func factoryApprovalReviews(i FactoryItem) []factoryReviewed {
 		if !factoryRevisionCurrent(i, r.ApprovalRevision) || r.Review == nil || r.Review.Outcome != "complete" {
 			continue
 		}
-		out = append(out, factoryReviewed{Round: r, Count: factoryRoundReviewSendBackCount(i, r), Repeat: factoryRoundReviewRepeat(i, r)})
+		repeat := factoryRoundReviewRepeat(i, r)
+		findings := factoryRoundReviewSendingBackFindings(i, r, repeat)
+		reviewed := factoryReviewed{Round: r, Count: factoryRoundReviewSendBackCount(i, r), Repeat: repeat, Findings: findings}
+		if factoryReviewedDescriptionOnlyAfterConflictMerge(reviewed) {
+			// A review that follows a conflict-merge round carries the stale
+			// description the merge made, not a repair that failed: it does
+			// not count toward the window (design C3).
+			continue
+		}
+		out = append(out, reviewed)
 	}
 	return out
+}
+
+// factoryRoundReviewSendingBackFindings answers the findings of the round's
+// review that send the item back for repair — the ones a repair has to answer,
+// including the earlier findings the review still owes an answer for. The newest
+// review's sending-back findings are what the convergence rule compares against
+// the earlier reviews; a nit or an outside-repair should-fix on a repeat review
+// is not one of them.
+func factoryRoundReviewSendingBackFindings(i FactoryItem, r FactoryRound, repeat bool) []ReviewFinding {
+	if r.Review == nil {
+		return nil
+	}
+	var out []ReviewFinding
+	for _, f := range r.Review.Findings {
+		if factoryFindingSendsBack(f, repeat) {
+			out = append(out, f)
+		}
+	}
+	for _, earlier := range factoryUnfixedEarlierFindings(i, r) {
+		out = append(out, earlier.Finding)
+	}
+	return out
+}
+
+// factoryReviewedFindings answers the sending-back findings of one reviewed
+// review. A reviewed built by a test carries no Findings, so they are derived
+// from its round the way factoryApprovalReviews derives them.
+func factoryReviewedFindings(r factoryReviewed) []ReviewFinding {
+	if len(r.Findings) > 0 {
+		return r.Findings
+	}
+	if r.Round.Review == nil {
+		return nil
+	}
+	var out []ReviewFinding
+	for _, f := range r.Round.Review.Findings {
+		if factoryFindingSendsBack(f, r.Repeat) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// factoryReviewedDescriptionOnlyAfterConflictMerge reports whether the review
+// is one that follows a conflict-merge round (a target merge or a restack
+// repair) and whose findings concern only the pull request description. Such a
+// review reports the description the merge left stale, not a repair that did
+// not land, so it does not count toward the convergence window.
+func factoryReviewedDescriptionOnlyAfterConflictMerge(r factoryReviewed) bool {
+	if !factoryCauseNamed(r.Round.Causes, contract.FactoryRoundCauseConflict) {
+		return false
+	}
+	findings := factoryReviewedFindings(r)
+	if len(findings) == 0 {
+		return false
+	}
+	for _, f := range findings {
+		if !factoryFindingIsDescription(f) {
+			return false
+		}
+	}
+	return true
+}
+
+// factoryFindingIsDescription reports whether a finding is the reviewer's
+// finding about the pull request description: the should-fix finding named
+// "description" the reviewer prompt names (design D7).
+func factoryFindingIsDescription(f ReviewFinding) bool {
+	return strings.EqualFold(factoryReviewWords(f.Title), "description")
+}
+
+// factoryFindingStopWords are the words too common to make two findings read as
+// one, left out of the overlap comparison.
+var factoryFindingStopWords = map[string]bool{
+	"a": true, "an": true, "and": true, "are": true, "as": true, "at": true,
+	"be": true, "by": true, "for": true, "from": true, "in": true, "is": true,
+	"it": true, "of": true, "on": true, "or": true, "that": true, "the": true,
+	"this": true, "to": true, "with": true,
+}
+
+// factoryFindingWords is the set of significant words in a finding's text: lower
+// case, split on anything that is not a letter or a digit, with the stop words
+// and one-letter words left out.
+func factoryFindingWords(s string) map[string]bool {
+	out := map[string]bool{}
+	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if len(w) < 2 || factoryFindingStopWords[w] {
+			continue
+		}
+		out[w] = true
+	}
+	return out
+}
+
+// factoryFindingTextOverlaps reports whether two pieces of finding text overlap:
+// the same text, or word sets that share at least half of their union.
+func factoryFindingTextOverlaps(a, b string) bool {
+	na := strings.ToLower(factoryReviewWords(a))
+	nb := strings.ToLower(factoryReviewWords(b))
+	if na == "" || nb == "" {
+		return false
+	}
+	if na == nb {
+		return true
+	}
+	wa, wb := factoryFindingWords(na), factoryFindingWords(nb)
+	if len(wa) == 0 || len(wb) == 0 {
+		return false
+	}
+	shared := 0
+	for w := range wa {
+		if wb[w] {
+			shared++
+		}
+	}
+	return shared > 0 && shared*2 >= len(wa)+len(wb)-shared
+}
+
+// factoryFindingRepeats reports whether two findings substantially repeat:
+// the same file path and an overlapping title or body.
+func factoryFindingRepeats(a, b ReviewFinding) bool {
+	if strings.TrimSpace(a.Path) != strings.TrimSpace(b.Path) {
+		return false
+	}
+	return factoryFindingTextOverlaps(a.Title, b.Title) ||
+		factoryFindingTextOverlaps(a.Title, b.Body) ||
+		factoryFindingTextOverlaps(a.Body, b.Title) ||
+		factoryFindingTextOverlaps(a.Body, b.Body)
 }
 
 // factoryReviewsNotConverging reports whether the reviews have stopped falling
@@ -3472,18 +3616,55 @@ func factoryApprovalReviews(i FactoryItem) []factoryReviewed {
 // as many findings a repair has to answer as the one before it, and the newest
 // still has one. Counts that are still rising are a repair that is not working,
 // and a newest count of zero blocks nothing — that is plan 1's readiness rule to
-// answer, and not this one.
+// answer, and not this one. A count alone is not enough: the newest review's
+// sending-back findings must also substantially repeat the earlier reviews'
+// findings in the window, so distinct findings are a repair that is changing
+// the code and not one that buys the same repair again.
 func factoryReviewsNotConverging(reviews []factoryReviewed) bool {
-	if len(reviews) < factoryConvergenceWindow {
+	kept := make([]factoryReviewed, 0, len(reviews))
+	for _, r := range reviews {
+		if factoryReviewedDescriptionOnlyAfterConflictMerge(r) {
+			continue
+		}
+		kept = append(kept, r)
+	}
+	if len(kept) < factoryConvergenceWindow {
 		return false
 	}
-	tail := reviews[len(reviews)-factoryConvergenceWindow:]
+	tail := kept[len(kept)-factoryConvergenceWindow:]
 	for n := 1; n < len(tail); n++ {
 		if tail[n].Count < tail[n-1].Count {
 			return false
 		}
 	}
-	return tail[len(tail)-1].Count > 0
+	last := tail[len(tail)-1]
+	if last.Count == 0 {
+		return false
+	}
+	newest := factoryReviewedFindings(last)
+	if len(newest) == 0 {
+		return false
+	}
+	var earlier []ReviewFinding
+	for _, r := range tail[:len(tail)-1] {
+		earlier = append(earlier, factoryReviewedFindings(r)...)
+	}
+	if len(earlier) == 0 {
+		return false
+	}
+	for _, f := range newest {
+		repeats := false
+		for _, g := range earlier {
+			if factoryFindingRepeats(f, g) {
+				repeats = true
+				break
+			}
+		}
+		if !repeats {
+			return false
+		}
+	}
+	return true
 }
 
 // factoryGrantIsAfter reports whether the newest grant of rounds came after

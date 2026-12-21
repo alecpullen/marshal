@@ -909,6 +909,25 @@ void main() {
       expect(rows.single.value, isNull);
     });
 
+    test('floor health reports a stuck scheduler', () {
+      final rows = factoryHealthRows(
+        'studio',
+        health(
+          scheduler: 'stuck',
+          lastError:
+              'the factory pass has been stuck for 15m0s; it restarted itself 2 times this hour, so a person must look: see /tmp/stuck.txt',
+        ),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Scheduler');
+      expect(
+        rows.single.description,
+        contains('is stuck on studio and stopped restarting itself'),
+      );
+      expect(rows.single.description, contains('/tmp/stuck.txt'));
+    });
+
     // A pass that never returns (reliability finding 2): the scheduler is
     // inside one pass, so nothing is being started. The Floor says so once the
     // pass is older than the bridge's own threshold, and not before.

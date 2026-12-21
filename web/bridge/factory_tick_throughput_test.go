@@ -64,10 +64,10 @@ func (f *throughputEffects) ContinuationEvidence(context.Context, FactoryItem, F
 	return factoryContinuationEvidence{}, nil
 }
 
-// delegatedContinuationItem is one item whose newest effect is a dispatched
+// throughputDelegatedItem is one item whose newest effect is a dispatched
 // delegated turn whose children have settled: advanceDelegated prepares and
 // dispatches its continuation on the next tick.
-func delegatedContinuationItem(t *testing.T, s *FactoryStore, now time.Time) FactoryItem {
+func throughputDelegatedItem(t *testing.T, s *FactoryStore, now time.Time) FactoryItem {
 	t.Helper()
 	req := factoryReq()
 	req.Config.TargetBranch = "main"
@@ -116,7 +116,7 @@ func TestTickSchedulesOtherItemsAfterDelegatedContinuation(t *testing.T) {
 	f := &throughputEffects{observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
 	c := NewFactoryController(s, f, func() time.Time { return now })
 	defer c.Quiesce()
-	delegating := delegatedContinuationItem(t, s, now)
+	delegating := throughputDelegatedItem(t, s, now)
 	other := queueItem(t, c, s, "other", now)
 	c.admitAfterRecovery()
 	if err := c.tick(context.Background()); err != nil {

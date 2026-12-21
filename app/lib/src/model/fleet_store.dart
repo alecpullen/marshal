@@ -309,6 +309,19 @@ class FleetStore extends ChangeNotifier {
   /// schedules watches this to tell a newer delta from one already handled.
   int schedulesVersion(String host) => _state(host).schedulesSeq;
 
+  /// The listeners told which host sent a schedules delta, so a section that
+  /// has shown its schedules reads them again instead of watching every
+  /// fleet change for one.
+  final _schedulesListeners = <void Function(String host)>[];
+
+  /// Adds [listener], called with the host a schedules delta arrived for.
+  void addSchedulesListener(void Function(String host) listener) =>
+      _schedulesListeners.add(listener);
+
+  /// Removes [listener].
+  void removeSchedulesListener(void Function(String host) listener) =>
+      _schedulesListeners.remove(listener);
+
   /// Reads one host's snapshot: its agents, projects, inbox and budgets,
   /// and, beside the budgets, the session index.
   ///
@@ -665,6 +678,7 @@ class FleetStore extends ChangeNotifier {
     // here for a change that cannot change the fleet.
     if (kind == DeltaKind.deltaFactoryItem.wire) return;
     final state = _state(host);
+    var schedules = false;
     try {
       switch (kind) {
         case 'inbox':
@@ -706,12 +720,18 @@ class FleetStore extends ChangeNotifier {
           // again; the version says a newer delta arrived while a surface
           // was deciding what to refresh.
           state.schedulesSeq += 1;
+          schedules = true;
         default:
           _applyFleetDelta(host, state, FleetDelta.fromJson(decoded));
       }
     } catch (_) {
       // A frame this build cannot read is not a state change.
       return;
+    }
+    if (schedules) {
+      for (final listener in List.of(_schedulesListeners)) {
+        listener(host);
+      }
     }
     notifyListeners();
   }
@@ -1094,6 +1114,7 @@ class FleetStore extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _schedulesListeners.clear();
     _registry.removeListener(_hostsChanged);
     for (final wiring in _wiring.values) {
       wiring.dispose();

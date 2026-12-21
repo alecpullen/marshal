@@ -12,7 +12,12 @@ export '../client/contract.g.dart'
         PluginEntry,
         PluginScan,
         SkillEntry,
-        SkillPreview;
+        SkillPreview,
+        SuggestionCitation,
+        SuggestionEntry,
+        SuggestionResult,
+        SuggestionSource,
+        SuggestionsResult;
 
 /// The project a section scoped to one opens on: the project last opened on
 /// [host] when that host still lists it, and the host's first otherwise —

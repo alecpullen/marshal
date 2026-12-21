@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/library_model.dart';
 import '../../model/nav_model.dart' show projectName;
+import '../../model/suggestions_model.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
 import '../automations/confirm_action.dart';
 import 'library_place.dart' show LibraryTabs;
+import 'suggestions_section.dart';
 
 /// The Memory tab of Library (F7 decision 5): the project's memories with
 /// their scope, provenance and confidence, and the suggestions to promote one
@@ -21,11 +25,21 @@ class MemoryTab extends StatefulWidget {
     this.projects = const [],
     this.project = '',
     this.modelFor,
+    this.suggestions,
+    this.suggestionsFor,
   });
 
   final MemoryModel model;
   final LibraryTabs? tabs;
   final StateKind? state;
+
+  /// The suggestions to review for the project the tab shows. Null leaves
+  /// the Suggestions section out.
+  final SuggestionsModel? suggestions;
+
+  /// The suggestions model for another project on the same host, or null to
+  /// keep the one the tab was given. It follows [modelFor].
+  final SuggestionsModel? Function(String project)? suggestionsFor;
 
   /// The projects the host lists, in its order: what the tab's project menu
   /// offers. A host that lists none leaves the menu out.
@@ -54,10 +68,32 @@ class _MemoryTabState extends State<MemoryTab> {
   /// person chooses another, so the first read is not made twice.
   late MemoryModel _model = widget.model;
 
+  /// The suggestions model for [_project], built beside the memory model.
+  late SuggestionsModel? _suggestions = widget.suggestions;
+
   /// The suggestion whose promotion is being confirmed.
   MemorySuggestion? _promoting;
   String? _error;
   var _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final suggestions = _suggestions;
+    if (suggestions != null && !suggestions.loaded && !suggestions.loading) {
+      unawaited(suggestions.load());
+    }
+  }
+
+  /// Rebuilds the suggestions model for [project], as [_chooseProject]
+  /// rebuilds the memory model.
+  void _followSuggestions(String project) {
+    final next = widget.suggestionsFor?.call(project) ?? widget.suggestions;
+    _suggestions = next;
+    if (next != null && !next.loaded && !next.loading) {
+      unawaited(next.load());
+    }
+  }
 
   @override
   void didUpdateWidget(MemoryTab oldWidget) {
@@ -70,6 +106,7 @@ class _MemoryTabState extends State<MemoryTab> {
     if (widget.project != oldWidget.project) {
       _project = widget.project;
       _model = widget.model;
+      _followSuggestions(_project);
       _promoting = null;
       _error = null;
       _busy = false;
@@ -119,6 +156,12 @@ class _MemoryTabState extends State<MemoryTab> {
       state: widget.state,
       readOnly: true,
       header: _header(context),
+      footer: [
+        if (_suggestions != null) ...[
+          const SizedBox(height: Space.s32),
+          SuggestionsSection(model: _suggestions!, state: widget.state),
+        ],
+      ],
       emptyMessage:
           'What an agent learns in this project is listed here, with where it '
           'learned it.',
@@ -225,6 +268,7 @@ class _MemoryTabState extends State<MemoryTab> {
     setState(() {
       _project = chosen;
       _model = model;
+      _followSuggestions(chosen);
       _promoting = null;
       _error = null;
       _busy = false;

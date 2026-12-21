@@ -45,6 +45,7 @@ import 'src/model/hosts_model.dart';
 import 'src/model/inbox_model.dart';
 import 'src/model/inspector_state.dart';
 import 'src/model/library_model.dart';
+import 'src/model/suggestions_model.dart';
 import 'src/model/marshal_access_model.dart';
 import 'src/model/marshal_model.dart';
 import 'src/model/models_model.dart';
@@ -1683,6 +1684,8 @@ class _Sections {
               ],
               project: project,
               modelFor: models.memory.of,
+              suggestions: models.suggestions.of(project),
+              suggestionsFor: models.suggestions.of,
             ),
       sessions: (tabs, state) =>
           SessionsTab(model: models.sessions, tabs: tabs, state: state),
@@ -1856,6 +1859,11 @@ class _Library {
         final model = MemoryModel(client, project: project);
         unawaited(model.load());
         return model;
+      }, dispose: (model) => model.dispose()),
+      suggestions = ForProject<SuggestionsModel>((project) {
+        final model = SuggestionsModel(client: client, project: project);
+        unawaited(model.load());
+        return model;
       }, dispose: (model) => model.dispose()) {
     for (final model in <SectionModel<Object>>[
       skills,
@@ -1878,9 +1886,13 @@ class _Library {
   /// Memory is kept per project, so it waits for the host to list one.
   final ForProject<MemoryModel> memory;
 
-  /// Disposes the five models this set built, and nothing that is not its own.
+  /// The project suggestions to review, kept per project as memory is.
+  final ForProject<SuggestionsModel> suggestions;
+
+  /// Disposes the models this set built, and nothing that is not its own.
   void dispose() {
     memory.dispose();
+    suggestions.dispose();
     for (final model in <SectionModel<Object>>[
       skills,
       plugins,

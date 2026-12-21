@@ -339,6 +339,9 @@ type FactoryHealth struct {
 	// pass is not running. It is what the log's stuck-pass warning says, so a
 	// Studio reading health names the same step.
 	PassWork string `json:"passWork,omitempty"`
+	// StuckDump is the newest stack dump a stuck pass left, or empty when
+	// there is none.
+	StuckDump string `json:"stuckDump,omitempty"`
 	// Failures is the run of consecutive passes that failed, or 0 when the
 	// last pass was good.
 	Failures int `json:"failures"`

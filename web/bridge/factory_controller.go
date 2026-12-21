@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"path/filepath"
 	"reflect"
 	"runtime/debug"
 	"sort"
@@ -4358,6 +4359,9 @@ type FactoryController struct {
 	// after: a test drives the five-minute threshold without sleeping and
 	// the loop's poll delay stays what the loop waits on.
 	passWatchAfter func(time.Duration) <-chan time.Time
+	// stuckDir is where a stuck pass writes its goroutine dump
+	// (factory_watchdog.go). It is empty when the controller has no store.
+	stuckDir string
 	// obsMu guards obs and tickObs: the scheduler and the ready monitor both
 	// observe items. See factory_forge_errors.go.
 	obsMu sync.Mutex
@@ -4497,6 +4501,9 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 		}
 	}
 	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	if store != nil {
+		c.stuckDir = filepath.Join(store.dir, "..", "stuck-pass")
+	}
 	// Health, the queue and the admission gate all read this mirror. A pause
 	// survives a restart, so the replacement must report it before its first
 	// tick — and before an HTTP or MCP pause measures an idempotent repeat.

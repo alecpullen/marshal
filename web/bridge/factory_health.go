@@ -36,6 +36,9 @@ type factorySchedulerHealth struct {
 	// pass, or zero when it has not. A pass that stays blocked repeats the
 	// warning no more often than factoryPassStuckRepeat.
 	passWarnedAt time.Time
+	// stuckDump is the newest stack dump a stuck pass left, or empty. It is
+	// kept across passes as the newest dump and is not cleared by beginPass.
+	stuckDump string
 	// lastPassAt is when a pass last completed without failing, or zero when
 	// none has. It is the last good pass and not the last attempt, so a long
 	// outage does not make a stale pass look current.
@@ -88,6 +91,7 @@ func (c *FactoryController) Health() FactoryHealth {
 
 	out := FactoryHealth{
 		LastPassAt:  h.lastPassAt,
+		StuckDump:   h.stuckDump,
 		Failures:    h.failures,
 		LastError:   h.lastError,
 		LastErrorAt: h.lastErrorAt,
@@ -286,24 +290,25 @@ func (c *FactoryController) noteStuckPass(start time.Time) bool {
 	if ran < factoryPassStuckAfter {
 		return false
 	}
-	work, reported := func() (string, bool) {
+	work, reported, first := func() (string, bool, bool) {
 		c.healthMu.Lock()
 		defer c.healthMu.Unlock()
 		if !c.health.passStartedAt.Equal(start) {
 			// Another pass began under the watchdog between the wake and the
 			// read: that one's own watchdog speaks for it.
-			return "", false
+			return "", false, false
 		}
 		if !c.health.passWarnedAt.IsZero() && now.Sub(c.health.passWarnedAt) < factoryPassStuckRepeat {
-			return "", false
+			return "", false, false
 		}
+		first := c.health.passWarnedAt.IsZero()
 		c.health.passWarnedAt = now
 		if c.health.failures < 1 {
 			c.health.failures = 1
 		}
 		c.health.lastError = factoryPassStuckError(ran)
 		c.health.lastErrorAt = now
-		return c.health.passWork, true
+		return c.health.passWork, true, first
 	}()
 	if !reported {
 		return false
@@ -312,6 +317,15 @@ func (c *FactoryController) noteStuckPass(start time.Time) bool {
 	attrs := []any{"for", ran.Round(time.Second).String()}
 	if work != "" {
 		attrs = append(attrs, "doing", work)
+	}
+	if first && c.stuckDir != "" {
+		path, err := writeStuckDump(c.stuckDir, start)
+		if err != nil {
+			slog.Default().Warn("webbridge: could not write the stuck-pass dump", "err", err)
+		} else {
+			factoryLocked(&c.healthMu, func() { c.health.stuckDump = path })
+			attrs = append(attrs, "dump", path)
+		}
 	}
 	slog.Default().Warn("webbridge: factory pass is still running after a pass should have returned", attrs...)
 	return true

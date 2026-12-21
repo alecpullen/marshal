@@ -518,26 +518,34 @@ class WorkPlace extends StatelessWidget {
         // host's queue and has a factory to send it with.
         onChangeModels: queue == null || services.factory.factory == null
             ? null
-            : (roles) =>
-                  services.factory.factory!.repointRoutes(queue.host, roles: roles),
+            : (roles) => services.factory.factory!.repointRoutes(
+                queue.host,
+                roles: roles,
+              ),
         readModels: queue == null
             ? null
             : () => retryModelChoices(
-                  services.attention.inbox.client(queue.host),
-                ),
+                services.attention.inbox.client(queue.host),
+              ),
         // Pausing is the host's decision, so it goes to the host whose queue
         // this floor reads, and the queue is read again afterwards: its flag is
         // what the banner is drawn from (factory-pause).
         onPause: queue == null || services.factory.factory == null
             ? null
             : (reason) async {
-                await services.factory.factory!.pause(queue.host, reason: reason);
+                await services.factory.factory!.pause(
+                  queue.host,
+                  reason: reason,
+                );
                 await queue.refresh();
               },
         onResume: queue == null || services.factory.factory == null
             ? null
             : (reason) async {
-                await services.factory.factory!.resume(queue.host, reason: reason);
+                await services.factory.factory!.resume(
+                  queue.host,
+                  reason: reason,
+                );
                 await queue.refresh();
               },
         onNewWorkOrder:

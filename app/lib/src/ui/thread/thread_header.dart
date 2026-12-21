@@ -133,10 +133,10 @@ class ThreadHeader extends StatelessWidget {
       ),
     );
     final headline = narrow ? null : thread.headline;
-    final actions = _actions(narrow: narrow);
     // Under the shell the bar carries the title, the kind line and the
     // controls, with the shell's own chrome; the headline stands below it.
     final scope = TopBarScope.maybeOf(context);
+    final actions = _actions(narrow: narrow, inBar: scope != null);
     if (scope != null) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -229,7 +229,7 @@ class ThreadHeader extends StatelessWidget {
   /// The thread's controls at the end of its header, or of its bar under the
   /// shell: the running count, the inspector, the detail level, Share and the
   /// overflow menu.
-  List<Widget> _actions({required bool narrow}) => [
+  List<Widget> _actions({required bool narrow, bool inBar = false}) => [
     if (runningCount != null && onShowSubagents != null) ...[
       Tip(
         message: 'Show the subagents',
@@ -239,7 +239,11 @@ class ThreadHeader extends StatelessWidget {
     ],
     if (onInspect != null)
       IconBtn(Glyphs.sidebar_right, tooltip: 'Inspector', onTap: onInspect),
-    if (onDensityChanged != null) ...[
+    // Under the shell's bar on a phone the detail level is an item of the
+    // menu: beside the Inspector and Share the bar's second row would wrap to
+    // two rows, and with the doubled type it pushes the thread's own strip and
+    // composer out of the window (legibility spec D8).
+    if (onDensityChanged != null && !(inBar && narrow)) ...[
       const SizedBox(width: Space.s6),
       Menu(
         choices: [
@@ -269,15 +273,24 @@ class ThreadHeader extends StatelessWidget {
       onTap: onShare,
     ),
     // The menu carries what this thread can do to itself besides Share:
-    // Stop, Hold, a live subagent's Cancel, Delete, and a planning
-    // thread's handoff on the narrow layout. A null callback is omitted.
+    // Stop, Hold, a live subagent's Cancel, Delete, a planning thread's
+    // handoff on the narrow layout and, there in the bar, the detail level.
+    // A null callback is omitted.
     if (onStop != null ||
         onHold != null ||
         onCancelSubagent != null ||
         onDelete != null ||
-        (thread.planning && narrow))
+        (thread.planning && narrow) ||
+        (inBar && narrow && onDensityChanged != null))
       Menu(
         choices: [
+          if (inBar && narrow && onDensityChanged != null)
+            for (final level in Density.values)
+              MenuChoice(
+                level.words,
+                level.about,
+                onSelect: () => onDensityChanged!(level),
+              ),
           if (thread.planning && narrow)
             MenuChoice(
               'Hand to the factory',

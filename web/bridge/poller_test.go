@@ -120,6 +120,53 @@ func TestPollClearsAStaleErrorOnSuccess(t *testing.T) {
 	}
 }
 
+func TestStartPollerCancelsInFlightPollOnClose(t *testing.T) {
+	f := testFleetWithGate(t, gateResult{OK: true})
+	arrived := make(chan struct{})
+	cancelled := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-arrived:
+		default:
+			close(arrived)
+		}
+		<-r.Context().Done()
+		close(cancelled)
+	}))
+	defer srv.Close()
+	registerWatchingRepo(t, f, "r1", "marshal")
+	r, _ := f.ws.Repo("r1")
+	r.APIBase = srv.URL
+	if err := f.ws.PutRepo(r); err != nil {
+		t.Fatal(err)
+	}
+
+	ticks := make(chan time.Time)
+	pollerDone := make(chan struct{})
+	go func() {
+		defer close(pollerDone)
+		f.startPollerWithTick(ticks, 30*time.Second)
+	}()
+	ticks <- time.Now()
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the poll never reached the forge")
+	}
+
+	f.Close()
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("an in-flight poll survived fleet close past its timeout")
+	}
+	select {
+	case <-pollerDone:
+	case <-time.After(time.Second):
+		t.Fatal("the poller did not stop on fleet close")
+	}
+}
+
 func TestPollBacksOffOnRateLimit(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

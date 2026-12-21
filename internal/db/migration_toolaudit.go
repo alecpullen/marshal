@@ -77,6 +77,16 @@ type ToolAuditEntry struct {
 	Ok      bool
 	Tokens  int
 	Content string
+	// ExitCode is the recorded command exit code, when the tool reported one.
+	// It is the structured verdict a reflection outcome reads: Ok is not a
+	// test verdict, and Summary can carry shell arguments.
+	ExitCode *int
+	// Failed records that the tool returned an error.
+	Failed bool
+	// Verification is a safe label identifying a verification-shaped command
+	// call ("test.run", "go test", …), or "" for every other row. It carries
+	// no shell arguments.
+	Verification string
 }
 
 // SaveTurnToolAudit replaces the audit entries for a single
@@ -109,9 +119,17 @@ func (db *DB) SaveTurnToolAudit(sessionID string, messageDBID int64, entries []T
 		if e.Ok {
 			ok = 1
 		}
+		failed := 0
+		if e.Failed {
+			failed = 1
+		}
+		var exitArg sql.NullInt64
+		if e.ExitCode != nil {
+			exitArg = sql.NullInt64{Int64: int64(*e.ExitCode), Valid: true}
+		}
 		if _, err := tx.Exec(
-			`INSERT INTO turn_tool_audit (session_id, message_db_id, seq, tool, summary, ok, tokens, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			sessionID, messageDBID, seq, e.Tool, e.Summary, ok, e.Tokens, e.Content,
+			`INSERT INTO turn_tool_audit (session_id, message_db_id, seq, tool, summary, ok, tokens, content, exit_code, failed, verification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sessionID, messageDBID, seq, e.Tool, e.Summary, ok, e.Tokens, e.Content, exitArg, failed, e.Verification,
 		); err != nil {
 			return fmt.Errorf("insert turn tool audit: %w", err)
 		}
@@ -132,7 +150,7 @@ func (db *DB) LoadTurnToolAudit(sessionID string, messageDBID int64) ([]ToolAudi
 		return nil, nil
 	}
 	rows, err := db.sqlDB.Query(
-		`SELECT seq, tool, summary, ok, tokens, content FROM turn_tool_audit WHERE session_id = ? AND message_db_id = ? ORDER BY seq ASC`,
+		`SELECT seq, tool, summary, ok, tokens, content, exit_code, failed, verification FROM turn_tool_audit WHERE session_id = ? AND message_db_id = ? ORDER BY seq ASC`,
 		sessionID, messageDBID,
 	)
 	if err != nil {
@@ -142,11 +160,17 @@ func (db *DB) LoadTurnToolAudit(sessionID string, messageDBID int64) ([]ToolAudi
 	var out []ToolAuditEntry
 	for rows.Next() {
 		var e ToolAuditEntry
-		var ok int
-		if err := rows.Scan(&e.Seq, &e.Tool, &e.Summary, &ok, &e.Tokens, &e.Content); err != nil {
+		var ok, failed int
+		var exitArg sql.NullInt64
+		if err := rows.Scan(&e.Seq, &e.Tool, &e.Summary, &ok, &e.Tokens, &e.Content, &exitArg, &failed, &e.Verification); err != nil {
 			return nil, fmt.Errorf("scan turn tool audit: %w", err)
 		}
 		e.Ok = ok == 1
+		e.Failed = failed != 0
+		if exitArg.Valid {
+			code := int(exitArg.Int64)
+			e.ExitCode = &code
+		}
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
@@ -163,7 +187,7 @@ func (db *DB) LoadAllTurnToolAudit(sessionID string) (map[int64][]ToolAuditEntry
 		return map[int64][]ToolAuditEntry{}, nil
 	}
 	rows, err := db.sqlDB.Query(
-		`SELECT message_db_id, seq, tool, summary, ok, tokens, content FROM turn_tool_audit WHERE session_id = ? ORDER BY message_db_id ASC, seq ASC`,
+		`SELECT message_db_id, seq, tool, summary, ok, tokens, content, exit_code, failed, verification FROM turn_tool_audit WHERE session_id = ? ORDER BY message_db_id ASC, seq ASC`,
 		sessionID,
 	)
 	if err != nil {
@@ -174,11 +198,17 @@ func (db *DB) LoadAllTurnToolAudit(sessionID string) (map[int64][]ToolAuditEntry
 	for rows.Next() {
 		var msgDB int64
 		var e ToolAuditEntry
-		var ok int
-		if err := rows.Scan(&msgDB, &e.Seq, &e.Tool, &e.Summary, &ok, &e.Tokens, &e.Content); err != nil {
+		var ok, failed int
+		var exitArg sql.NullInt64
+		if err := rows.Scan(&msgDB, &e.Seq, &e.Tool, &e.Summary, &ok, &e.Tokens, &e.Content, &exitArg, &failed, &e.Verification); err != nil {
 			return nil, fmt.Errorf("scan all turn tool audit: %w", err)
 		}
 		e.Ok = ok == 1
+		e.Failed = failed != 0
+		if exitArg.Valid {
+			code := int(exitArg.Int64)
+			e.ExitCode = &code
+		}
 		out[msgDB] = append(out[msgDB], e)
 	}
 	if err := rows.Err(); err != nil {

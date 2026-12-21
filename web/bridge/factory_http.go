@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // FactoryAPI keeps HTTP transport separate from the durable controller.
@@ -755,11 +757,29 @@ func (a *factoryAPI) CommandAuthorized(ctx context.Context, id string, cmd Facto
 			return FactoryItem{}, err
 		}
 		conf := item.Draft.Config
+		if cmd.Kind == "approve" {
+			// The OCR selection the draft froze must still be the profile
+			// the host offers, exactly as the Studio approval checks it.
+			if err := a.factoryVerifyOCRConfig(ctx, item.Draft.Config); err != nil {
+				return FactoryItem{}, err
+			}
+		}
 		if cmd.Kind == "retry" {
-			if err := factoryNormalize(cmd.Replacement); err != nil {
+			// A replacement resolves an unresolved {mode, profile} selection
+			// and verifies a carried descriptor, exactly as the Studio path
+			// does before freezing the pre-publish profile.
+			replacement := *cmd.Replacement
+			replacement.RequestID = cmd.RequestID
+			var err error
+			replacement.Config, err = a.factoryApproveOCRConfig(ctx, replacement.Config)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			if err := factoryNormalize(&replacement); err != nil {
 				return FactoryItem{}, factoryInputError(err)
 			}
-			conf = cmd.Replacement.Config
+			cmd.Replacement = &replacement
+			conf = replacement.Config
 		}
 		if err := a.factoryValidatePrePublish(ctx, conf); err != nil {
 			return FactoryItem{}, err
@@ -1028,10 +1048,29 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if cmd.Revision == nil || cmd.Revision.FollowUp == nil {
 			return FactoryItem{}, fmt.Errorf("%w: revision.followUp required", errFactoryInput)
 		}
-		candidate, err := factoryFollowUpCandidate(*cmd.Revision.FollowUp)
+		revision := *cmd.Revision
+		followUp := *revision.FollowUp
+		// Resolve a selection that carries only {mode, profile} and verify
+		// one that already carries a descriptor, so an unresolved follow-up
+		// succeeds while a stale or forged descriptor is refused before the
+		// follow-up's config is stored in the journal.
+		var ocrErr error
+		if ocr := followUp.Config.OCR; ocr != nil && ocr.Digest == "" && ocr.Origin == "" && ocr.Model == "" && ocr.Version == "" {
+			followUp.Config, ocrErr = a.factoryResolveOCRConfig(ctx, followUp.Config)
+		} else {
+			ocrErr = a.factoryVerifyOCRConfig(ctx, followUp.Config)
+		}
+		if ocrErr != nil {
+			return FactoryItem{}, ocrErr
+		}
+		candidate, err := factoryFollowUpCandidate(followUp)
 		if err != nil {
 			return FactoryItem{}, err
 		}
+		// Store the resolved, normalized follow-up so the created draft keeps
+		// the OCR descriptor verified above.
+		revision.FollowUp = &candidate
+		cmd.Revision = &revision
 		if err := a.preflight(ctx, candidate.Config, cmd.RequestID); err != nil {
 			return FactoryItem{}, err
 		}
@@ -1770,6 +1809,92 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		w.Header().Set("ETag", `"`+etag+`"`)
 		writeJSON(w, 200, controller.factoryHostSettingsState(settings, etag))
+	})
+	// A bulk route change re-points the named model routes on every item in
+	// flight, one durable write per item and one result per item (spec D3). It
+	// is not a transaction: an item that cannot be written is refused on its
+	// own and the rest still change. An invalid route changes nothing, because
+	// validation runs before the first write.
+	s.mux.HandleFunc("POST /api/factory/routes", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var body contract.FactoryRouteChangeRequest
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		result, err := concrete.changeFactoryRoutes(r.Context(), body)
+		if err != nil {
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		writeJSON(w, 200, result)
+	})
+	// A pause is a person's decision about the whole host, held beside the
+	// journal: no new step is prepared into dispatch while it is set, and work
+	// already in flight settles normally. It is not a settings edit, so it takes
+	// no If-Match — two people reaching for the same switch both mean it, and
+	// the last write is the one in force.
+	s.mux.HandleFunc("POST /api/factory/pause", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var body factoryPauseBody
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		state, err := concrete.setFactoryPause(true, body.By, body.Reason)
+		if err != nil {
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		w.Header().Set("ETag", `"`+state.ETag+`"`)
+		writeJSON(w, 200, state)
+	})
+	s.mux.HandleFunc("POST /api/factory/resume", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var body factoryPauseBody
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		state, err := concrete.setFactoryPause(false, "", body.Reason)
+		if err != nil {
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		w.Header().Set("ETag", `"`+state.ETag+`"`)
+		writeJSON(w, 200, state)
+	})
+}
+
+// factoryPauseBody is what the pause and resume routes take. A pause records
+// who set it; a resume needs no name, because it clears the record rather than
+// making one.
+type factoryPauseBody struct {
+	By     string `json:"by,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// auditHostAction records one host-scoped factory decision in the fleet's audit
+// log. A failure is logged rather than returned: the decision is already
+// durable, and a client is not told its pause failed because a log line did.
+func (a *factoryAPI) auditHostAction(event, reason, by string) {
+	if a.fleet == nil {
+		return
+	}
+	a.fleet.auditf(AuditEvent{
+		Event:  event,
+		Origin: "operator",
+		Reason: strings.TrimSpace(reason),
+		Detail: strings.TrimSpace(by),
 	})
 }
 

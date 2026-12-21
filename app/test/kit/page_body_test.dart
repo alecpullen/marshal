@@ -102,6 +102,7 @@ void main() {
                 extras = const [],
                 facts = const [],
                 actions = const [],
+                usage,
               }) {
                 gotTitle = title;
                 gotSubtitle = subtitle;
@@ -114,6 +115,7 @@ void main() {
                   extras: extras,
                   facts: facts,
                   actions: actions,
+                  usage: usage,
                 );
               },
           child: PageBody(

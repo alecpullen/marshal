@@ -161,7 +161,7 @@ void main() {
       expect(find.text('unit'), findsOneWidget);
       expect(find.text('--- FAIL: TestUnit (0.12s)'), findsOneWidget);
       expect(find.text('10m'), findsOneWidget);
-      expect(find.text('NEEDED BY'), findsOneWidget);
+      expect(find.text('Needed by'), findsOneWidget);
       expect(find.text('Update the panel'), findsOneWidget);
       expect(find.text('Run the acceptance'), findsOneWidget);
       expect(find.textContaining('waiting on need'), findsNWidgets(2));

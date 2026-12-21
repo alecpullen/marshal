@@ -32,7 +32,7 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
-import 'package:marshal_app/src/model/plan_usage_model.dart';
+import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/route_translation.dart' show StartPlace;
 import 'package:marshal_app/src/model/overview_model.dart'
     show FleetAudit, FleetUsage, HostReading;
@@ -1003,18 +1003,18 @@ void main() {
     );
 
     // The navigation is behind the app bar's button, not beside the content.
-    expect(find.text('PROJECTS'), findsNothing);
+    expect(find.text('Projects'), findsNothing);
     expect(find.text('Needs you'), findsNothing);
 
     await tester.tap(find.byTooltip('Projects and threads').first);
     await tester.pump();
-    expect(find.text('PROJECTS'), findsOneWidget);
+    expect(find.text('Projects'), findsOneWidget);
 
     // Choosing a place closes the panel and opens it.
     await tester.tap(find.text('Needs you'));
     await tester.pump();
     expect(opened, [const Place(PlaceKind.inbox)]);
-    expect(find.text('PROJECTS'), findsNothing);
+    expect(find.text('Projects'), findsNothing);
   });
 
   testWidgets('planned places say so', (tester) async {
@@ -1144,7 +1144,7 @@ void main() {
         reason: tip,
       );
     }
-    expect(find.text('PROJECTS'), findsNothing);
+    expect(find.text('Projects'), findsNothing);
   });
 
   for (final width in [390.0, 800.0, 1440.0]) {
@@ -1173,7 +1173,7 @@ void main() {
       for (final name in [
         'Marshal',
         'Overview',
-        'PROJECTS',
+        'Projects',
         'Automations',
         'Library',
         'Open Fleet in TUI',
@@ -1193,7 +1193,7 @@ void main() {
         await tester.tap(find.byTooltip('Collapse the navigation'));
         await tester.pump();
         expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
-        expect(row('PROJECTS'), findsNothing);
+        expect(row('Projects'), findsNothing);
       } else {
         expect(sidebar, findsNothing);
       }
@@ -1255,7 +1255,7 @@ void main() {
     expect(rows, isNot(contains('Bump the gate')));
 
     // The tree is still where it is: the search is a popover over the bar.
-    expect(find.text('PROJECTS'), findsOneWidget);
+    expect(find.text('Projects'), findsOneWidget);
   });
 
   testWidgets('Enter opens the first match', (tester) async {
@@ -1299,7 +1299,7 @@ void main() {
 
     // The query is gone, so the list is gone, and nothing was opened.
     expect(opened, isEmpty);
-    expect(find.text('PROJECTS'), findsOneWidget);
+    expect(find.text('Projects'), findsOneWidget);
     expect(
       tester.widgetList<Text>(popoverRows()).map((t) => t.data),
       isNot(contains('Reliable session recovery')),
@@ -1613,11 +1613,11 @@ void main() {
     final edge = left(find.byType(HostSwitcher));
     expect(find.byType(Field), findsNothing);
     expect(left(find.byType(NavRow).first), edge);
-    expect(left(find.text('PROJECTS')), edge + Space.s4);
+    expect(left(find.text('Projects')), edge + Space.s4);
     expect(find.byTooltip('Add a project'), findsOneWidget);
   });
 
-  testWidgets('the Overview draws a plan warning when its reading arrives', (
+  testWidgets('the Floor shows plan usage and its popover when tapped', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1200, 900);
@@ -1641,8 +1641,9 @@ void main() {
     // The readings the fake bridge does not serve: one provider's week window,
     // inside the plan at first and at 94% after.
     final usage = _UsageTransport();
-    final plans = PlanUsageModel(
-      (_) => BridgeClient(usage),
+    final plans = ProviderUsageModel(
+      clientFor: (_) => BridgeClient(usage),
+      allHosts: () => const ['local'],
       now: () => DateTime.utc(2026, 12, 13, 8),
     );
     addTearDown(plans.dispose);
@@ -1654,33 +1655,27 @@ void main() {
           store: fixture.store,
           inbox: asks,
           plans: plans,
-          initialPlace: const Place.overview(),
+          initialPlace: const Place.floor(),
         ),
       ),
     );
     await settle(tester);
 
-    expect(
-      tester.widget<Overview>(find.byType(Overview)).planWarnings,
-      isEmpty,
-      reason: 'a window well inside the plan warns about nothing',
-    );
+    expect(find.text('⚡'), findsOneWidget);
+    expect(find.text('40%'), findsOneWidget);
 
-    // The reading the Overview warned about arrives after the place is drawn:
-    // no navigation and no other store's event may be needed to see it.
+    // The reading arrives after the place is drawn: no navigation and no other
+    // store's event is needed to see the indicator move.
     usage.hot = true;
-    await tester.runAsync(() => plans.refresh());
+    await tester.runAsync(() => plans.read());
     await tester.pump();
+    expect(find.text('94%'), findsOneWidget);
 
-    final warnings = tester
-        .widget<Overview>(find.byType(Overview))
-        .planWarnings;
-    expect(warnings, hasLength(1));
-    expect(warnings.single.window.label, 'week');
-    expect(
-      find.text('chatgpt is at 94% of its week window on local'),
-      findsOneWidget,
-    );
+    // Tapping the indicator opens the popover, listing the provider's window.
+    await tester.tap(find.text('⚡'));
+    await tester.pump();
+    expect(find.text('chatgpt'), findsOneWidget);
+    expect(find.text('week'), findsOneWidget);
   });
 
   testWidgets(

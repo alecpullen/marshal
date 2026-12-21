@@ -67,6 +67,14 @@ enum AskPlacement {
 
   /// Pinned in its own thread: no source line, since you are in it.
   thread,
+
+  /// In the detail pane: no outer border, because the pane is the border. Its
+  /// title is `title` and its body is `reading`.
+  detail,
+
+  /// In the triage deck: the actions are full width and stacked, the primary
+  /// first and `Sizes.touch` tall; two secondaries may share a row.
+  deck,
 }
 
 /// Something waiting on the user (design-system.md §5): the only way an
@@ -129,70 +137,126 @@ class AskCard extends StatelessWidget {
     final e = Ember.of(context);
     final ink = kind.blocking ? e.warn : e.muted;
     final source = placement == AskPlacement.thread ? null : this.source;
+    final inDetail = placement == AskPlacement.detail;
+    final inDeck = placement == AskPlacement.deck;
     final showBody =
         body != null &&
         (placement != AskPlacement.overview || kind == AskKind.decision);
 
-    return Box(
-      tone: kind.blocking ? BoxTone.attention : BoxTone.plain,
-      // Stretched so the meta row below takes the card's width: its wait sits
-      // at the right end rather than reading as part of the source (§5).
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // The wait sits at the right end of the line, and drops to its
-          // own line when the kind and the source leave it no room.
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: Space.s12,
-            runSpacing: Space.s4,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(kind.icon, size: Sizes.iconRow, color: ink),
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // The wait sits at the right end of the line, and drops to its
+        // own line when the kind and the source leave it no room.
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: Space.s12,
+          runSpacing: Space.s4,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(kind.icon, size: Sizes.iconRow, color: ink),
+                const SizedBox(width: Space.s6),
+                Text(kind.word, style: e.caption.tint(ink)),
+                if (source != null) ...[
                   const SizedBox(width: Space.s6),
-                  Text(kind.word, style: e.caption.tint(ink)),
-                  if (source != null) ...[
-                    const SizedBox(width: Space.s6),
-                    Text('·', style: e.caption.tint(e.muted)),
-                    const SizedBox(width: Space.s6),
-                    Flexible(
-                      child: Press(
-                        onTap: onOpenSource,
-                        builder: (context, state) => Text(
-                          source,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: e.small.tint(state.hovered ? e.fg : e.muted),
-                        ),
+                  Text('·', style: e.caption.tint(e.muted)),
+                  const SizedBox(width: Space.s6),
+                  Flexible(
+                    child: Press(
+                      onTap: onOpenSource,
+                      builder: (context, state) => Text(
+                        source,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: e.small.tint(state.hovered ? e.fg : e.muted),
                       ),
                     ),
-                  ],
+                  ),
                 ],
-              ),
-              _since(
-                Text('waiting $waiting', style: e.monoSmall.tint(e.muted)),
-              ),
-            ],
-          ),
-          const SizedBox(height: Space.s8),
-          Text(title, style: kind == AskKind.approval ? e.mono : e.strong),
-          if (showBody) ...[
-            const SizedBox(height: Space.s4),
-            Text(body!, style: e.small.tint(e.muted)),
+              ],
+            ),
+            _since(Text('waiting $waiting', style: e.monoSmall.tint(e.muted))),
           ],
-          if (detail != null) ...[const SizedBox(height: Space.s12), detail!],
-          const SizedBox(height: Space.s12),
+        ),
+        const SizedBox(height: Space.s8),
+        Text(
+          title,
+          style: kind == AskKind.approval
+              ? e.mono
+              : inDetail
+              ? e.title
+              : e.strong,
+        ),
+        if (showBody) ...[
+          const SizedBox(height: Space.s4),
+          Text(body!, style: inDetail ? e.reading : e.small.tint(e.muted)),
+        ],
+        if (detail != null) ...[const SizedBox(height: Space.s12), detail!],
+        const SizedBox(height: Space.s12),
+        if (inDeck)
+          ..._deckActions()
+        else
           Wrap(
             spacing: Space.s8,
             runSpacing: Space.s8,
             children: [for (final action in actions) _action(action)],
           ),
-        ],
-      ),
+      ],
     );
+
+    if (inDetail) return content;
+    return Box(
+      tone: kind.blocking ? BoxTone.attention : BoxTone.plain,
+      // Stretched so the meta row below takes the card's width: its wait sits
+      // at the right end rather than reading as part of the source (§5).
+      child: content,
+    );
+  }
+
+  /// The deck's actions: full width and stacked, the primary first and
+  /// `Sizes.touch` tall; two secondaries may share a row.
+  List<Widget> _deckActions() {
+    final rows = <Widget>[];
+    final rest = <AskAction>[];
+    for (final action in actions) {
+      if (action.primary) {
+        rows.add(_deckAction(action, primary: true));
+      } else {
+        rest.add(action);
+      }
+    }
+    for (var i = 0; i < rest.length; i += 2) {
+      if (i + 1 < rest.length) {
+        rows.add(
+          Row(
+            children: [
+              Expanded(child: _deckAction(rest[i], primary: false)),
+              const SizedBox(width: Space.s8),
+              Expanded(child: _deckAction(rest[i + 1], primary: false)),
+            ],
+          ),
+        );
+      } else {
+        rows.add(_deckAction(rest[i], primary: false));
+      }
+    }
+    return [
+      for (var i = 0; i < rows.length; i++) ...[
+        if (i > 0) const SizedBox(height: Space.s8),
+        rows[i],
+      ],
+    ];
+  }
+
+  Widget _deckAction(AskAction action, {required bool primary}) {
+    final button = primary
+        ? Btn.primary(action.label, expand: true, onTap: action.onTap)
+        : Btn(action.label, expand: true, onTap: action.onTap);
+    final note = action.note;
+    return note == null ? button : Tip(message: note, child: button);
   }
 
   /// One action: primary when the caller marks it, and disabled with its

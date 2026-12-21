@@ -19,6 +19,7 @@ import (
 	"marshal/internal/app/tui/dock"
 	"marshal/internal/app/tui/layout"
 	"marshal/internal/app/tui/mcpauth"
+	"marshal/internal/app/tui/oauthurl"
 	"marshal/internal/app/tui/picker"
 	"marshal/internal/app/tui/probe"
 	"marshal/internal/app/tui/textfield"
@@ -139,6 +140,10 @@ type Model struct {
 	// Every attempt advances it and stopOAuth advances it again, so a late
 	// completion from an abandoned flow can never advance the wizard.
 	oauthGen uint64
+	// oauthPage is the paged viewport over the wrapped sign-in link: the
+	// full link has to be readable when the browser did not open and no
+	// clipboard carries it.
+	oauthPage oauthurl.Body
 }
 
 func New(opts Opts) *Model {
@@ -305,14 +310,15 @@ func (m *Model) View(maxW, maxH int) string {
 		b.WriteString(hintStyle().Render("Waiting for you to finish signing in…"))
 		b.WriteString("\n")
 		// The URL is the fallback when the browser did not open (headless
-		// session, no xdg-open, a sandboxed terminal). Showing it is not
-		// optional: without it the flow is unrecoverable.
+		// session, no xdg-open, a sandboxed terminal). Showing the whole
+		// link is not optional: a truncated one cannot be opened, and when
+		// the copy hotkey's clipboard path reaches nothing — an SSH session
+		// whose terminal ignores OSC 52 — the visible link is the only way
+		// to sign in.
 		if u := m.oauthURL(); u != "" {
 			b.WriteString(mutedStyle().Render("If no browser opened, visit:"))
 			b.WriteString("\n")
-			b.WriteString(mutedStyle().Render(strutil.Truncate(u, pw-2, true)))
-			b.WriteString("\n\n")
-			b.WriteString(hintStyle().Render("[c] Copy sign-in link"))
+			b.WriteString(m.renderOAuthURL(u, pw, maxH))
 		} else {
 			b.WriteString(mutedStyle().Render("Opening your browser…"))
 		}
@@ -351,6 +357,29 @@ func (m *Model) renderRenameInput(pw int) string {
 		line = strutil.Truncate(line, inner, false)
 	}
 	return line
+}
+
+// renderOAuthURL renders the sign-in link wrapped to the panel's cell width and
+// paged inside the rows the panel has left: the frame's border, the title, the
+// subtitle, the waiting line, the lead-in, the copy and cancel hints, the error
+// block and its footer all draw rows of their own.
+func (m *Model) renderOAuthURL(u string, pw, maxH int) string {
+	fixed := 6 // frame border, title, waiting line, lead-in, copy hint, footer
+	if m.subtitle != "" {
+		fixed++
+	}
+	if m.err != "" {
+		fixed += lipgloss.Height(errStyle().Render(m.err))
+	}
+	viewport := max(maxH-fixed, 0)
+	rows, scrollable := m.oauthPage.Render(u, pw-2, viewport)
+	hint := "[c] Copy sign-in link"
+	if scrollable && viewport <= 1 {
+		// A one-row viewport has no room for the position indicator, so the
+		// paging keys ride on the copy hint instead of vanishing.
+		hint += " · PgUp/PgDn"
+	}
+	return strings.Join(append(rows, hintStyle().Render(hint)), "\n")
 }
 
 func (m *Model) renderProbing(pw int) string {
@@ -842,6 +871,9 @@ func (m *Model) enterOAuthLogin() (*Model, tea.Cmd) {
 	m.footer = "[Esc] cancel"
 	m.err = ""
 	m.picker = nil
+	// A new attempt starts at the top of the link: a page left over from an
+	// earlier attempt's URL would hide the link that replaced it.
+	m.oauthPage = oauthurl.Body{}
 
 	// The catalog is the host's, so a wizard built without one never reaches
 	// an OAuth template. Defend the invariant anyway: the rest of this panel
@@ -1008,6 +1040,10 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (*Model, tea.Cmd) {
 		if ks == "esc" {
 			return m, m.cancel()
 		}
+		// PgUp/PgDn/Home/End page the wrapped sign-in link, so the whole
+		// URL can be read and selected in the terminal when no clipboard
+		// carries it (an SSH session whose terminal ignores OSC 52).
+		m.oauthPage.Move(ks)
 		return m, nil
 	case stepBaseURL, stepAPIKey:
 		switch ks {

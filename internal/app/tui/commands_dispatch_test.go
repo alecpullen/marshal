@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"marshal/internal/acp/service"
+	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
@@ -520,5 +522,75 @@ func TestADocActionRunsAgentSide(t *testing.T) {
 	msgs := state.Messages()
 	if len(msgs) == 0 || msgs[len(msgs)-1].Content != "done" {
 		t.Fatalf("last message = %+v, want the action's text", msgs[len(msgs)-1:])
+	}
+}
+
+// reflectSession records the TUI's reflection calls before the wrapped
+// session makes them. Every other method is the wrapped session's.
+type reflectSession struct {
+	acpclient.Session
+	calls  int
+	result acpwire.ReflectResult
+	err    error
+}
+
+func (r *reflectSession) Reflect(ctx context.Context) (acpwire.ReflectResult, error) {
+	r.calls++
+	return r.result, r.err
+}
+
+// Unwrap exposes the adapter this recorder wraps, so stateOf reaches the
+// state behind it.
+func (r *reflectSession) Unwrap() acpclient.Session { return r.Session }
+
+func TestReflectRefusesWhileBusy(t *testing.T) {
+	m := busyCommandModel(t)
+	rec := &reflectSession{Session: m.sess}
+	m.sess = rec
+	m.input.SetValue("")
+	before := len(stateOf(m).Messages())
+
+	updated, cmd := m.dispatchCommand("/reflect")
+	m = asModel(t, updated)
+
+	if cmd != nil {
+		t.Fatalf("a busy /reflect returned a cmd (%T), want nil", cmd)
+	}
+	if rec.calls != 0 {
+		t.Fatalf("a busy /reflect called Reflect %d times, want 0", rec.calls)
+	}
+	msgs := stateOf(m).Messages()
+	if len(msgs) != before+1 {
+		t.Fatalf("a busy /reflect added %d notes, want exactly one", len(msgs)-before)
+	}
+	note := msgs[len(msgs)-1].Content
+	for _, want := range []string{"/reflect", "a reflection", "a turn is running"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("busy refusal missing %q: %q", want, note)
+		}
+	}
+	if got := m.input.Value(); got != "/reflect" {
+		t.Errorf("composer = %q after a busy refusal, want the submitted /reflect", got)
+	}
+}
+
+func TestReflectCallsTheSession(t *testing.T) {
+	state := session.New(config.Default(), t.TempDir(), time.Unix(100, 0), session.Persistence{SessionID: unnamedSessionID})
+	m := testModelWith(t, service.Deps{State: state, Commands: setupCmdReg(t), Auth: newMemAuth()})
+	rec := &reflectSession{
+		Session: m.sess,
+		result:  acpwire.ReflectResult{Text: "Reflection body"},
+	}
+	m.sess = rec
+	m.resize(80, 24)
+
+	updated, cmd := m.dispatchCommand("/reflect")
+	m = asModel(t, updated)
+	if cmd == nil {
+		t.Fatal("/reflect returned no command")
+	}
+	m = settleCalls(t, m, cmd)
+	if rec.calls != 1 {
+		t.Fatalf("Reflect calls = %d, want 1", rec.calls)
 	}
 }

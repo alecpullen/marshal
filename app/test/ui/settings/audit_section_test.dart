@@ -102,7 +102,7 @@ void main() {
     // One line per field: a value where one was recorded.
     await tester.tap(find.text('alice changed something'));
     await tester.pumpAndSettle();
-    expect(find.text('WHAT CHANGED'), findsOneWidget);
+    expect(find.text('What changed'), findsOneWidget);
     expect(find.text('lanes → 16'), findsOneWidget);
     expect(find.text('checkoutGrace → 5m'), findsOneWidget);
     await tester.tap(find.text('Close'));
@@ -111,7 +111,7 @@ void main() {
     // The field's name alone where no value was recorded.
     await tester.tap(find.text('bob changed something'));
     await tester.pumpAndSettle();
-    expect(find.text('WHAT CHANGED'), findsOneWidget);
+    expect(find.text('What changed'), findsOneWidget);
     expect(find.text('maxRounds'), findsOneWidget);
     expect(find.text('attempts'), findsOneWidget);
     expect(find.text('lanes → 16'), findsNothing);
@@ -122,6 +122,6 @@ void main() {
     // A record with no changes draws no block at all.
     await tester.tap(find.text('alice added project widgets'));
     await tester.pumpAndSettle();
-    expect(find.text('WHAT CHANGED'), findsNothing);
+    expect(find.text('What changed'), findsNothing);
   });
 }

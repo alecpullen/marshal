@@ -140,6 +140,11 @@ func runHelperChild(mode string) {
 		}
 		if len(req.ID) == 0 {
 			// Inbound notification: count it and (once) echo the tally.
+			// A $/cancel_request is reported on stderr so a test can read
+			// back the id it named.
+			if req.Method == "$/cancel_request" {
+				fmt.Fprintf(os.Stderr, "helper saw cancel %s\n", string(req.Params))
+			}
 			notifyCount++
 			if notifyCount == 1 {
 				_ = enc.Encode(map[string]any{
@@ -400,6 +405,9 @@ func handleRegistryMode(req *struct {
 			"method":  "session/request_permission",
 			"params":  map[string]any{"sessionId": "s-1", "toolCallId": "tc-1", "toolName": "shell.run"},
 		})
+	case "test/hang":
+		// Never answers: the bridge's Request stays pending until its
+		// context ends and the bridge sends $/cancel_request.
 	case "test/cancel_request":
 		// $/cancel_request for the string-id request above. A trigger may
 		// name another id with params.id, so a test can cancel a request
@@ -1087,6 +1095,40 @@ func TestAChildsCancelEndsItsRequest(t *testing.T) {
 		return strings.Contains(log, `"id":"marshal-out-1"`) &&
 			strings.Contains(log, `"code":-32800`) &&
 			strings.Contains(log, `"message":"request cancelled"`)
+	})
+}
+
+// TestARequestCancelledBeforeItsAnswerTellsTheChild: when a caller's context
+// ends before the child answers, the bridge sends $/cancel_request naming the
+// request's numeric id so the child ends the work instead of running on.
+func TestARequestCancelledBeforeItsAnswerTellsTheChild(t *testing.T) {
+	c := newTestChild(t, "registry")
+	if err := c.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer c.Stop()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Request(ctx, "test/hang", nil)
+		done <- err
+	}()
+	waitFor(t, 3*time.Second, "the hanging request to reach the child", func() bool {
+		return strings.Contains(c.StderrLog(), "helper saw request test/hang")
+	})
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Request = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the cancelled request did not return")
+	}
+	waitFor(t, 3*time.Second, "a $/cancel_request naming the request's id", func() bool {
+		return strings.Contains(c.StderrLog(), `helper saw cancel {"id":0}`)
 	})
 }
 

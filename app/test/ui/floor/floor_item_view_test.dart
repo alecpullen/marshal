@@ -203,14 +203,11 @@ void main() {
     expect(find.byType(AskCard), findsOneWidget);
     final askTop = tester.getTopLeft(find.byType(AskCard)).dy;
     expect(askTop, lessThan(tester.getTopLeft(find.byType(StageStrip)).dy));
-    expect(
-      askTop,
-      lessThan(tester.getTopLeft(find.text(nowLabel.toUpperCase())).dy),
-    );
+    expect(askTop, lessThan(tester.getTopLeft(find.text(nowLabel)).dy));
     // One column puts the latest activity last (D10's item 7), not between the
     // header and the ask: every item with history would otherwise open on its
     // history rather than on the reason it was opened.
-    final activity = find.text(latestActivityLabel.toUpperCase());
+    final activity = find.text(latestActivityLabel);
     expect(activity, findsOneWidget);
     expect(askTop, lessThan(tester.getTopLeft(activity).dy));
   });
@@ -295,7 +292,7 @@ void main() {
       height: 2000,
     );
 
-    final activity = find.text(latestActivityLabel.toUpperCase());
+    final activity = find.text(latestActivityLabel);
     expect(activity, findsOneWidget);
     // The activity is a column of its own on wide layouts (D5): it starts to
     // the right of the item's own content.
@@ -306,7 +303,7 @@ void main() {
     // And in one column it is not: the same content, stacked.
     await pumpKit(tester, view([item()]), width: 1000, height: 2000);
     expect(
-      tester.getTopLeft(find.text(latestActivityLabel.toUpperCase())).dx,
+      tester.getTopLeft(find.text(latestActivityLabel)).dx,
       closeTo(tester.getTopLeft(find.byType(StageStrip)).dx, 1),
     );
   });
@@ -337,7 +334,7 @@ void main() {
   ) async {
     await pumpKit(tester, view([item()]), width: 1000, height: 2000);
     // Nothing is drawn, not a placeholder: the read that fills it is plan 5's.
-    expect(find.text('LAST 12 HOURS'), findsNothing);
+    expect(find.text('Last 12 hours'), findsNothing);
     expect(find.byType(TimeTrack), findsNothing);
 
     await pumpKit(
@@ -361,7 +358,7 @@ void main() {
       width: 1000,
       height: 2000,
     );
-    expect(find.text('LAST 12 HOURS'), findsOneWidget);
+    expect(find.text('Last 12 hours'), findsOneWidget);
     expect(find.byType(TimeTrack), findsOneWidget);
     expect(find.text('2h 10m working'), findsOneWidget);
   });
@@ -381,7 +378,7 @@ void main() {
       height: 2000,
     );
 
-    expect(find.text('NEEDS'), findsOneWidget);
+    expect(find.text('Needs'), findsOneWidget);
     await tester.tap(find.text('Seed the capture branch'));
     await tester.pump();
     expect(opened, [('strix', 'wo-need')]);
@@ -404,7 +401,7 @@ void main() {
       height: 2000,
     );
 
-    expect(find.text('NEEDED BY'), findsOneWidget);
+    expect(find.text('Needed by'), findsOneWidget);
     await tester.tap(find.text('Restack the capture branch'));
     await tester.pump();
     expect(opened, [('strix', 'wo-dependent')]);
@@ -419,7 +416,7 @@ void main() {
       height: 2000,
     );
 
-    expect(find.text('PRIORITY'), findsOneWidget);
+    expect(find.text('Priority'), findsOneWidget);
     await tester.tap(find.text('Normal'));
     await tester.pump();
     await tester.tap(find.text('High'));

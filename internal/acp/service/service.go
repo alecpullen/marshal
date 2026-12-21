@@ -80,6 +80,11 @@ type Deps struct {
 	RunAgent       func(ctx context.Context, params acpwire.AgentRunParams) error
 	Suggest        func(ctx context.Context, lastMessage string) (string, error)
 	VerifyProposal func(ctx context.Context) (acpwire.VerifyCommands, error)
+	// Reflect is the runtime's tool-free one-shot provider call: one
+	// schema.ChatRequest through the session's configured model and provider.
+	// Nil means the session has no configured model: Reflect refuses with
+	// CodeNoRunner without a model call.
+	Reflect func(ctx context.Context, req schema.ChatRequest) (schema.ChatMessage, error)
 
 	// Swarm, NewPlanRun, PlanPreflight and AuthorPlan are the runtime's
 	// pipeline calls. Each reads the runtime's current orchestrator or
@@ -290,6 +295,7 @@ type Session struct {
 	runAgent       func(context.Context, acpwire.AgentRunParams) error
 	suggest        func(context.Context, string) (string, error)
 	verifyProposal func(context.Context) (acpwire.VerifyCommands, error)
+	reflect        func(context.Context, schema.ChatRequest) (schema.ChatMessage, error)
 	swarm          func(context.Context, acpwire.SwarmParams) error
 	newPlanRun     func(acpwire.SDDParams) (PlanRun, error)
 	planPreflight  func(context.Context, acpwire.PlanPreflightParams) (acpwire.PlanPreflight, error)

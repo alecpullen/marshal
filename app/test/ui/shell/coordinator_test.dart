@@ -710,7 +710,7 @@ void main() {
     // draws the handoff, its links and the retry a failed assignment offers.
     await tester.tap(find.text('Work'));
     await tester.pump();
-    expect(find.text('HANDOFF'), findsOneWidget);
+    expect(find.text('Handoff'), findsOneWidget);
     expect(find.textContaining('cli-frontend'), findsWidgets);
     expect(find.textContaining('Waiting for you'), findsNothing);
     expect(find.textContaining('Marshal: 2 assignments'), findsOneWidget);
@@ -1152,7 +1152,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('What should we work on?'), findsOneWidget);
-    expect(find.text('RECENT CONVERSATIONS'), findsOneWidget);
+    expect(find.text('Recent conversations'), findsOneWidget);
     expect(find.text('Briefing'), findsOneWidget);
     expect(find.text('Proposal'), findsOneWidget);
     expect(find.text('Blocker'), findsOneWidget);
@@ -1324,7 +1324,7 @@ void main() {
     await tester.tap(find.text('Scope'));
     await tester.pump();
 
-    expect(find.text('PROJECTS THIS TASK REACHES'), findsOneWidget);
+    expect(find.text('Projects this task reaches'), findsOneWidget);
     expect(find.text('p-beta'), findsOneWidget);
     expect(find.text('on box'), findsOneWidget);
     expect(model.task!.scope.single.projectId, 'p-beta');
@@ -1424,11 +1424,11 @@ void main() {
     expect(find.text('Overview'), findsOneWidget);
     await tester.tap(find.text('Work'));
     await tester.pump();
-    expect(find.text('HANDOFF'), findsOneWidget);
+    expect(find.text('Handoff'), findsOneWidget);
 
     await tester.tap(find.text('Panel'));
     await tester.pump();
-    expect(find.text('HANDOFF'), findsNothing);
+    expect(find.text('Handoff'), findsNothing);
     expect(find.text('Work'), findsNothing);
     expect(find.textContaining('assignments running'), findsOneWidget);
 
@@ -1510,7 +1510,7 @@ void main() {
     await tester.tap(find.text('Open Marshal task'));
     await tester.pumpAndSettle();
     expect(opened, const Place.marshal(host: 'local', id: 'a'));
-    expect(find.text('HANDOFF'), findsNothing);
+    expect(find.text('Handoff'), findsNothing);
     expect(find.text('Panel'), findsOneWidget);
   });
 
@@ -1554,7 +1554,7 @@ void main() {
     // Activity is timestamped by the assignments and drills into a detail.
     await tester.tap(find.text('Activity'));
     await tester.pump();
-    expect(find.text('RECENT ACTIVITY'), findsOneWidget);
+    expect(find.text('Recent activity'), findsOneWidget);
     await tester.tap(find.text('cli-frontend'));
     await tester.pump();
     expect(find.text('Back'), findsOneWidget);

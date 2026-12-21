@@ -8,9 +8,29 @@ import 'btn.dart';
 import 'dot.dart';
 import 'hairline.dart';
 import 'meter.dart';
+import 'press.dart';
 import 'surface.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
+
+/// The plan usage the bar's indicator draws (usage UI design §2.6).
+///
+/// It is the kit's own shape rather than the model's, so the kit never imports
+/// `model/`: the caller maps the fullest window across the hosts in scope onto
+/// it. `fraction` is that window's used share and `fault` is true when it is
+/// limited or at 90% or more; tapping it calls [onTap].
+@immutable
+class TelemetryUsage {
+  const TelemetryUsage({
+    required this.fraction,
+    required this.onTap,
+    this.fault = false,
+  });
+
+  final double fraction;
+  final bool fault;
+  final VoidCallback onTap;
+}
 
 /// A compact host status chip a page puts in the top bar's `extras`.
 class HostChip extends StatelessWidget {
@@ -84,6 +104,7 @@ class TopBar extends StatelessWidget {
     this.leading,
     this.search,
     this.status,
+    this.usage,
     this.compact = false,
   });
 
@@ -107,6 +128,10 @@ class TopBar extends StatelessWidget {
 
   /// The shell's chrome: the usage indicator (wide), Needs you (compact).
   final Widget? status;
+
+  /// The plan usage indicator beside the spend meter (usage UI design §2.6).
+  /// Null draws none: a host with no reader has no indicator at all.
+  final TelemetryUsage? usage;
 
   final bool compact;
 
@@ -182,6 +207,8 @@ class TopBar extends StatelessWidget {
     if (status != null) children.add(status!);
     final factStart = children.length;
     children.addAll(facts);
+    final usageIndex = usage == null ? -1 : children.length;
+    if (usage != null) children.add(_UsageIndicator(usage!));
     final actionStart = children.length;
     children.addAll(actions);
     return _WideRow(
@@ -189,6 +216,7 @@ class TopBar extends StatelessWidget {
       hideOrder: [
         if (searchIndex >= 0) searchIndex,
         for (var i = actionStart; i < children.length; i++) i,
+        if (usageIndex >= 0) usageIndex,
         for (var i = factStart; i < factStart + facts.length; i++) i,
       ],
       children: children,
@@ -202,6 +230,7 @@ class TopBar extends StatelessWidget {
         subtitle != null ||
         extras.isNotEmpty ||
         facts.isNotEmpty ||
+        usage != null ||
         actions.isNotEmpty;
     return Surface.flush(
       level: SurfaceLevel.surface,
@@ -262,6 +291,7 @@ class TopBar extends StatelessWidget {
                     ),
                   ...extras,
                   ...facts,
+                  if (usage != null) _UsageIndicator(usage!),
                   ...actions,
                 ],
               ),
@@ -280,6 +310,7 @@ typedef TopBarBuilder = TopBar Function({
   List<Widget> extras,
   List<Widget> facts,
   List<Widget> actions,
+  TelemetryUsage? usage,
 });
 
 /// Carries the shell's chrome into every page's [TopBar] (design-system.md
@@ -328,6 +359,39 @@ class SpendMeter extends StatelessWidget {
         value: label ?? '${(share.clamp(0.0, 1.0) * 100).round()}%',
         fraction: share,
         tooltip: tooltip,
+      ),
+    );
+  }
+}
+
+/// The plan usage indicator: one `Meter` inside the bar, as the spend meter
+/// is. Its label is `⚡`, its value the percentage, and a fault is drawn in
+/// `err`. Tapping it opens the usage popover.
+class _UsageIndicator extends StatelessWidget {
+  const _UsageIndicator(this.usage);
+
+  final TelemetryUsage usage;
+
+  @override
+  Widget build(BuildContext context) {
+    final share = usage.fraction.clamp(0.0, 1.0);
+    final value = '${(share * 100).round()}%';
+    final tooltip =
+        'Plan usage: $value${usage.fault ? ', near the limit' : ''}';
+    final meter = usage.fault
+        ? Meter.fault(
+            label: '⚡',
+            value: value,
+            fraction: share,
+            tooltip: tooltip,
+          )
+        : Meter(label: '⚡', value: value, fraction: share, tooltip: tooltip);
+    return SizedBox(
+      width: MediaQuery.textScalerOf(context).scale(Space.s32 * 4),
+      child: Press(
+        onTap: usage.onTap,
+        semanticLabel: tooltip,
+        builder: (context, state) => meter,
       ),
     );
   }

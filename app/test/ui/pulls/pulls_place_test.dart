@@ -112,7 +112,7 @@ void main() {
       'Checks failing',
     ], reason: 'a heading with nothing under it says nothing');
     expect(counts(tester), [2, 1]);
-    expect(find.text('BEING FIXED BY A WORKER'), findsNothing);
+    expect(find.text('Being fixed by a worker'), findsNothing);
   });
 
   testWidgets('discuss with marshal is offered only for a readable source', (

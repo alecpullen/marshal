@@ -14357,6 +14357,8 @@ class FactoryItemSummary {
     required this.planHead,
     required this.planTasks,
     this.roundCauses,
+    this.blockedQueuedCount,
+    this.blockedQueuedIDs,
   });
 
   final String id;
@@ -14426,6 +14428,13 @@ class FactoryItemSummary {
   /// summary leaves out. It is omitted when the item's rounds record no
   /// causes, so a summary the Studio reads as an older bridge's is unchanged.
   final FactoryRoundCauseCounts? roundCauses;
+  /// BlockedQueuedCount is how many distinct queued items transitively need
+  /// this item (blast radius design D1). Closed and stopped items are never
+  /// counted.
+  final int? blockedQueuedCount;
+  /// BlockedQueuedIDs names the queued items BlockedQueuedCount counts,
+  /// sorted and bounded.
+  final List<String>? blockedQueuedIDs;
 
   factory FactoryItemSummary.fromJson(Map<String, dynamic> json) {
     return FactoryItemSummary(
@@ -14519,6 +14528,11 @@ class FactoryItemSummary {
         json['roundCauses'],
         FactoryRoundCauseCounts.fromJson,
       ),
+      blockedQueuedCount: (json['blockedQueuedCount'] as num?)?.toInt(),
+      blockedQueuedIDs: _listOrNull(
+        json['blockedQueuedIds'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -14595,6 +14609,12 @@ class FactoryItemSummary {
     json['planTasks'] = planTasks;
     if (roundCauses != null) {
       json['roundCauses'] = roundCauses!.toJson();
+    }
+    if (blockedQueuedCount != null) {
+      json['blockedQueuedCount'] = blockedQueuedCount;
+    }
+    if (blockedQueuedIDs != null) {
+      json['blockedQueuedIds'] = blockedQueuedIDs!;
     }
     return json;
   }
@@ -16010,6 +16030,10 @@ class FactoryHostSettings {
     this.providerPools,
     this.providerBudgets,
     this.stackedEarlyStart,
+    this.paused,
+    this.pausedAt,
+    this.pausedBy,
+    this.pausedReason,
   });
 
   final int lanes;
@@ -16076,6 +16100,13 @@ class FactoryHostSettings {
   /// when absent, so a host settings file written before the field keeps its
   /// bytes.
   final bool? stackedEarlyStart;
+  /// Paused is a person's halt of the host's factory: no new step is prepared
+  /// into dispatch while it is set, and work already in flight settles
+  /// normally. PausedAt, PausedBy and PausedReason record the decision.
+  final bool? paused;
+  final String? pausedAt;
+  final String? pausedBy;
+  final String? pausedReason;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -16099,6 +16130,10 @@ class FactoryHostSettings {
         (value) => _object(value, FactoryProviderBudget.fromJson),
       ),
       stackedEarlyStart: json['stackedEarlyStart'] as bool?,
+      paused: json['paused'] as bool?,
+      pausedAt: json['pausedAt'] as String?,
+      pausedBy: json['pausedBy'] as String?,
+      pausedReason: json['pausedReason'] as String?,
     );
   }
 
@@ -16136,6 +16171,18 @@ class FactoryHostSettings {
     }
     if (stackedEarlyStart != null) {
       json['stackedEarlyStart'] = stackedEarlyStart;
+    }
+    if (paused != null) {
+      json['paused'] = paused;
+    }
+    if (pausedAt != null) {
+      json['pausedAt'] = pausedAt;
+    }
+    if (pausedBy != null) {
+      json['pausedBy'] = pausedBy;
+    }
+    if (pausedReason != null) {
+      json['pausedReason'] = pausedReason;
     }
     return json;
   }
@@ -16336,6 +16383,7 @@ class FactoryQueueStatus {
     required this.free,
     required this.next,
     required this.items,
+    required this.paused,
   });
 
   final int lanes;
@@ -16345,6 +16393,10 @@ class FactoryQueueStatus {
   final int free;
   final List<FactoryQueueNext> next;
   final List<FactoryQueueEntry> items;
+  /// Paused is true while a person has halted the host's factory. Lanes is
+  /// deliberately unchanged: pausing does not pretend the host has fewer
+  /// lanes, it just admits no new step.
+  final bool paused;
 
   factory FactoryQueueStatus.fromJson(Map<String, dynamic> json) {
     return FactoryQueueStatus(
@@ -16359,6 +16411,7 @@ class FactoryQueueStatus {
         json['items'],
         (value) => _object(value, FactoryQueueEntry.fromJson),
       ),
+      paused: json['paused'] as bool,
     );
   }
 
@@ -16373,6 +16426,7 @@ class FactoryQueueStatus {
     json['items'] = [
       for (final value in items) value.toJson(),
     ];
+    json['paused'] = paused;
     return json;
   }
 }
@@ -18094,6 +18148,49 @@ class FactoryUsageReport {
   }
 }
 
+/// FactoryPause is a person's halt of a host's factory: whether it is set, when
+/// it was set, who set it and why. It is nil on a health read when the factory
+/// is not paused.
+class FactoryPause {
+  const FactoryPause({
+    required this.paused,
+    this.at,
+    this.by,
+    this.reason,
+  });
+
+  final bool paused;
+  /// RFC3339, UTC
+  final String? at;
+  /// empty records "operator"
+  final String? by;
+  final String? reason;
+
+  factory FactoryPause.fromJson(Map<String, dynamic> json) {
+    return FactoryPause(
+      paused: json['paused'] as bool,
+      at: json['at'] as String?,
+      by: json['by'] as String?,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['paused'] = paused;
+    if (at != null) {
+      json['at'] = at;
+    }
+    if (by != null) {
+      json['by'] = by;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
 /// FactoryWorkerProgress is how far a work item's implementer has got through
 /// the plan's tasks, as its retained checkout's own commits say.
 ///
@@ -18141,6 +18238,221 @@ class FactoryWorkerProgress {
     if (reason != null) {
       json['reason'] = reason;
     }
+    return json;
+  }
+}
+
+/// FactoryRouteSet names the routes a bulk model change replaces. Only the
+/// roles named change: an absent role keeps the route the approval holds.
+class FactoryRouteSet {
+  const FactoryRouteSet({
+    this.implementer,
+    this.reviewer,
+    this.followUpReviewer,
+  });
+
+  final Object? implementer;
+  final Object? reviewer;
+  final Object? followUpReviewer;
+
+  factory FactoryRouteSet.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteSet(
+      implementer: json['implementer'],
+      reviewer: json['reviewer'],
+      followUpReviewer: json['followUpReviewer'],
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (implementer != null) {
+      json['implementer'] = implementer;
+    }
+    if (reviewer != null) {
+      json['reviewer'] = reviewer;
+    }
+    if (followUpReviewer != null) {
+      json['followUpReviewer'] = followUpReviewer;
+    }
+    return json;
+  }
+}
+
+/// FactoryRouteChangeRequest is POST /api/factory/routes's body.
+///
+/// ProjectRoot and ItemIDs are optional filters, intersected when both are
+/// given. Reason is journaled and never blocks. RequestID is recorded for a
+/// reader, not used as a dedupe key: the operation is naturally idempotent
+/// because an item already on the target route is reported unchanged.
+class FactoryRouteChangeRequest {
+  const FactoryRouteChangeRequest({
+    this.requestID,
+    required this.routes,
+    this.projectRoot,
+    this.itemIDs,
+    this.reason,
+  });
+
+  final String? requestID;
+  final FactoryRouteSet routes;
+  final String? projectRoot;
+  final List<String>? itemIDs;
+  final String? reason;
+
+  factory FactoryRouteChangeRequest.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteChangeRequest(
+      requestID: json['requestId'] as String?,
+      routes: _object(
+        json['routes'],
+        FactoryRouteSet.fromJson,
+      ),
+      projectRoot: json['projectRoot'] as String?,
+      itemIDs: _listOrNull(
+        json['itemIds'],
+        (value) => value as String,
+      ),
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (requestID != null) {
+      json['requestId'] = requestID;
+    }
+    json['routes'] = routes.toJson();
+    if (projectRoot != null) {
+      json['projectRoot'] = projectRoot;
+    }
+    if (itemIDs != null) {
+      json['itemIds'] = itemIDs!;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// FactoryRouteRoleChange names one role whose route moved, as labels a person
+/// reads: a role with no route reads "-".
+class FactoryRouteRoleChange {
+  const FactoryRouteRoleChange({
+    required this.role,
+    required this.from,
+    required this.to,
+  });
+
+  /// implementer | reviewer | followUpReviewer
+  final String role;
+  final String from;
+  final String to;
+
+  factory FactoryRouteRoleChange.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteRoleChange(
+      role: json['role'] as String,
+      from: json['from'] as String,
+      to: json['to'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['role'] = role;
+    json['from'] = from;
+    json['to'] = to;
+    return json;
+  }
+}
+
+/// FactoryRouteChange is one item's outcome. Roles is set for changed and
+/// unchanged only; error is set for refused only.
+class FactoryRouteChange {
+  const FactoryRouteChange({
+    required this.itemID,
+    required this.outcome,
+    this.roles,
+    this.revision,
+    this.error,
+  });
+
+  final String itemID;
+  final String outcome;
+  final List<FactoryRouteRoleChange>? roles;
+  final int? revision;
+  final String? error;
+
+  factory FactoryRouteChange.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteChange(
+      itemID: json['itemId'] as String,
+      outcome: json['outcome'] as String,
+      roles: _listOrNull(
+        json['roles'],
+        (value) => _object(value, FactoryRouteRoleChange.fromJson),
+      ),
+      revision: (json['revision'] as num?)?.toInt(),
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['outcome'] = outcome;
+    if (roles != null) {
+      json['roles'] = [
+        for (final value in roles!) value.toJson(),
+      ];
+    }
+    if (revision != null) {
+      json['revision'] = revision;
+    }
+    if (error != null) {
+      json['error'] = error;
+    }
+    return json;
+  }
+}
+
+/// FactoryRouteChangeResult is the whole operation's answer: four counts and
+/// one entry per in-scope item.
+class FactoryRouteChangeResult {
+  const FactoryRouteChangeResult({
+    required this.changed,
+    required this.unchanged,
+    required this.skipped,
+    required this.refused,
+    required this.results,
+  });
+
+  final int changed;
+  final int unchanged;
+  final int skipped;
+  final int refused;
+  final List<FactoryRouteChange> results;
+
+  factory FactoryRouteChangeResult.fromJson(Map<String, dynamic> json) {
+    return FactoryRouteChangeResult(
+      changed: (json['changed'] as num).toInt(),
+      unchanged: (json['unchanged'] as num).toInt(),
+      skipped: (json['skipped'] as num).toInt(),
+      refused: (json['refused'] as num).toInt(),
+      results: _list(
+        json['results'],
+        (value) => _object(value, FactoryRouteChange.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['changed'] = changed;
+    json['unchanged'] = unchanged;
+    json['skipped'] = skipped;
+    json['refused'] = refused;
+    json['results'] = [
+      for (final value in results) value.toJson(),
+    ];
     return json;
   }
 }
@@ -18208,6 +18520,8 @@ class FactoryItemStatus {
     this.effectivePriority,
     this.inheritedFrom,
     this.hostReach,
+    this.blockedQueuedCount,
+    this.blockedQueuedIDs,
   });
 
   /// ItemID is the item this status describes.
@@ -18316,6 +18630,14 @@ class FactoryItemStatus {
   /// (multi-host factory design H7, decision 1): the item keeps its
   /// placement and waits, and no effect is sent to it.
   final FactoryHostReach? hostReach;
+  /// BlockedQueuedCount is how many distinct queued items transitively
+  /// need this item: one stop here is freezing an entire subtree (blast
+  /// radius design D1). Closed and stopped items are never counted.
+  final int? blockedQueuedCount;
+  /// BlockedQueuedIDs names the queued items BlockedQueuedCount counts,
+  /// sorted and bounded, so a client can say which items one stop holds
+  /// without deriving the needs graph itself.
+  final List<String>? blockedQueuedIDs;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -18364,6 +18686,11 @@ class FactoryItemStatus {
       hostReach: _objectOrNull(
         json['hostReach'],
         FactoryHostReach.fromJson,
+      ),
+      blockedQueuedCount: (json['blockedQueuedCount'] as num?)?.toInt(),
+      blockedQueuedIDs: _listOrNull(
+        json['blockedQueuedIds'],
+        (value) => value as String,
       ),
     );
   }
@@ -18435,6 +18762,12 @@ class FactoryItemStatus {
     if (hostReach != null) {
       json['hostReach'] = hostReach!.toJson();
     }
+    if (blockedQueuedCount != null) {
+      json['blockedQueuedCount'] = blockedQueuedCount;
+    }
+    if (blockedQueuedIDs != null) {
+      json['blockedQueuedIds'] = blockedQueuedIDs!;
+    }
     return json;
   }
 }
@@ -18443,15 +18776,19 @@ class FactoryItemStatus {
 class FactoryHold {
   const FactoryHold({
     required this.reason,
+    this.detail,
     required this.step,
     this.drainID,
     this.provider,
     required this.until,
   });
 
-  /// Reason is a closed vocabulary: FactoryHoldDaemonUpdate or
-  /// FactoryHoldProviderLimit.
+  /// Reason is a closed vocabulary: FactoryHoldDaemonUpdate,
+  /// FactoryHoldProviderLimit or FactoryHoldPaused.
   final String reason;
+  /// Detail carries the person's words about a pause. Reason is a closed
+  /// vocabulary and cannot, so a person's reason and name go here.
+  final String? detail;
   /// Step is the kind of the journalled effect that waits (publish, implement,
   /// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
   final String step;
@@ -18467,6 +18804,7 @@ class FactoryHold {
   factory FactoryHold.fromJson(Map<String, dynamic> json) {
     return FactoryHold(
       reason: json['reason'] as String,
+      detail: json['detail'] as String?,
       step: json['step'] as String,
       drainID: json['drainId'] as String?,
       provider: json['provider'] as String?,
@@ -18477,6 +18815,9 @@ class FactoryHold {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['reason'] = reason;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
     json['step'] = step;
     if (drainID != null) {
       json['drainId'] = drainID;
@@ -18780,6 +19121,7 @@ class FactoryHealth {
     required this.lastErrorAt,
     required this.forgePausedTil,
     this.providerPauses,
+    this.pause,
     this.providerHolds,
     this.providerPools,
     required this.failingItems,
@@ -18819,6 +19161,10 @@ class FactoryHealth {
   /// is sent again when the pause lifts. Only pauses still in force are
   /// served, and none at all is omitted.
   final List<FactoryProviderPause>? providerPauses;
+  /// Pause is a person's halt of the host's factory, or nil when it is not
+  /// paused. It carries who set it and why, which the closed Scheduler
+  /// vocabulary cannot.
+  final FactoryPause? pause;
   /// ProviderHolds are the model providers a fresh plan reading holds the
   /// factory off before any turn fails: a window of their subscription is at
   /// or above the host's threshold, so no worker turn starts on them until it
@@ -18858,6 +19204,10 @@ class FactoryHealth {
         json['providerPauses'],
         (value) => _object(value, FactoryProviderPause.fromJson),
       ),
+      pause: _objectOrNull(
+        json['pause'],
+        FactoryPause.fromJson,
+      ),
       providerHolds: _listOrNull(
         json['providerHolds'],
         (value) => _object(value, FactoryProviderHold.fromJson),
@@ -18892,6 +19242,9 @@ class FactoryHealth {
       json['providerPauses'] = [
         for (final value in providerPauses!) value.toJson(),
       ];
+    }
+    if (pause != null) {
+      json['pause'] = pause!.toJson();
     }
     if (providerHolds != null) {
       json['providerHolds'] = [
@@ -26232,18 +26585,17 @@ class DiscoveryReport {
   }
 }
 
-/// ProviderUsageList is GET /api/models/usage's answer: one entry per provider
-/// that reported a reading on this host, in provider-name order. A provider with
-/// no reading is absent rather than present with an empty meter.
-class ProviderUsageList {
-  const ProviderUsageList({
+/// ProviderUsageAnswer is GET /api/models/usage's answer: one entry per
+/// configured provider that reports plan usage.
+class ProviderUsageAnswer {
+  const ProviderUsageAnswer({
     required this.providers,
   });
 
   final List<ProviderUsage> providers;
 
-  factory ProviderUsageList.fromJson(Map<String, dynamic> json) {
-    return ProviderUsageList(
+  factory ProviderUsageAnswer.fromJson(Map<String, dynamic> json) {
+    return ProviderUsageAnswer(
       providers: _list(
         json['providers'],
         (value) => _object(value, ProviderUsage.fromJson),
@@ -26260,8 +26612,9 @@ class ProviderUsageList {
   }
 }
 
-/// ProviderUsage is one provider's newest reading on this host, how old it is,
-/// and the sentence of the attempt that failed beside the last good reading.
+/// ProviderUsage is one provider's plan usage: its plan, the windows it
+/// reported, its balances, the age and source of the reading, and the sentence
+/// its last poll failed with.
 class ProviderUsage {
   const ProviderUsage({
     required this.provider,
@@ -26270,30 +26623,15 @@ class ProviderUsage {
     this.balances,
     this.observedAt,
     this.source,
-    required this.ageSeconds,
     this.error,
   });
 
   final String provider;
-  /// Plan names the subscription, when the provider names one.
   final String? plan;
-  /// Windows are the limits the plan counts against, each used as a fraction
-  /// from 0 (nothing spent) to 1 (full).
   final List<UsageWindow>? windows;
-  /// Balances are the credit the plan holds, each in its own currency.
   final List<UsageBalance>? balances;
-  /// ObservedAt is when the reading was made, RFC 3339.
   final String? observedAt;
-  /// Source is where the reading came from: "response" for one a provider's
-  /// own answer carried, "poll" for one its endpoint was asked for.
   final String? source;
-  /// AgeSeconds is how old the reading was when this answer was built, so a
-  /// client shows a stale reading as stale instead of as current. It is
-  /// measured here rather than sent by the agent: the bridge is the party
-  /// that knows when its own holdings were last refilled.
-  final int ageSeconds;
-  /// Error is the sentence of the newest attempt that failed, if it did. The
-  /// reading beside it is still the last one that succeeded.
   final String? error;
 
   factory ProviderUsage.fromJson(Map<String, dynamic> json) {
@@ -26310,7 +26648,6 @@ class ProviderUsage {
       ),
       observedAt: json['observedAt'] as String?,
       source: json['source'] as String?,
-      ageSeconds: (json['ageSeconds'] as num).toInt(),
       error: json['error'] as String?,
     );
   }
@@ -26337,7 +26674,6 @@ class ProviderUsage {
     if (source != null) {
       json['source'] = source;
     }
-    json['ageSeconds'] = ageSeconds;
     if (error != null) {
       json['error'] = error;
     }
@@ -26345,27 +26681,27 @@ class ProviderUsage {
   }
 }
 
-/// UsageWindow is one limit's consumption. Used is stored as used rather than
-/// remaining because Codex reports used and Ollama Cloud reports remaining, and
-/// one direction keeps every comparison simple.
+/// UsageWindow is one limit's consumption in a plan usage reading. Limited is
+/// present only when the provider reported a status: true is its rate-limited.
 class UsageWindow {
   const UsageWindow({
     required this.label,
     required this.used,
     this.resetAt,
+    this.limited,
   });
 
   final String label;
-  /// Used runs from 0 (nothing spent) to 1 (the window is full).
   final double used;
-  /// ResetAt is when the window resets, RFC 3339, when the provider says.
   final String? resetAt;
+  final bool? limited;
 
   factory UsageWindow.fromJson(Map<String, dynamic> json) {
     return UsageWindow(
       label: json['label'] as String,
       used: (json['used'] as num).toDouble(),
       resetAt: json['resetsAt'] as String?,
+      limited: json['limited'] as bool?,
     );
   }
 
@@ -26376,13 +26712,15 @@ class UsageWindow {
     if (resetAt != null) {
       json['resetsAt'] = resetAt;
     }
+    if (limited != null) {
+      json['limited'] = limited;
+    }
     return json;
   }
 }
 
-/// UsageBalance is one balance a reading reports. Allowance is a pointer because
-/// "nothing left" and "out of an amount the provider did not report" are
-/// different answers.
+/// UsageBalance is one balance in a plan usage reading. Allowance is a pointer
+/// because "out of nothing" and "out of an amount we do not know" differ.
 class UsageBalance {
   const UsageBalance({
     required this.label,

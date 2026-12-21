@@ -11,7 +11,13 @@ import 'review_draft_sheet.dart';
 /// author's agent and Discard. The CI fixer's rule — it never deletes, skips
 /// or disables a test — is stated as text, not as a setting.
 class BotsTab extends StatelessWidget {
-  const BotsTab({super.key, required this.model, this.tabs, this.state});
+  const BotsTab({
+    super.key,
+    required this.model,
+    this.tabs,
+    this.state,
+    this.onOpenAgent,
+  });
 
   final BotsModel model;
 
@@ -20,6 +26,9 @@ class BotsTab extends StatelessWidget {
 
   /// The state the shell knows.
   final StateKind? state;
+
+  /// Opens the agent a review or a fixer run names.
+  final ValueChanged<String>? onOpenAgent;
 
   @override
   Widget build(BuildContext context) {
@@ -43,8 +52,11 @@ class BotsTab extends StatelessWidget {
         value: bot.enabled ? bot.summary : 'Off',
         onTap: onTap,
       ),
-      detail: (context, bot) =>
-          _BotDetail(model: model, bot: model.current(bot)),
+      detail: (context, bot) => _BotDetail(
+        model: model,
+        bot: model.current(bot),
+        onOpenAgent: onOpenAgent,
+      ),
     );
   }
 }
@@ -52,27 +64,58 @@ class BotsTab extends StatelessWidget {
 /// One bot's detail: its settings, what it has done, and — for the CI fixer —
 /// the rule it keeps.
 class _BotDetail extends StatefulWidget {
-  const _BotDetail({required this.model, required this.bot});
+  const _BotDetail({required this.model, required this.bot, this.onOpenAgent});
 
   final BotsModel model;
   final Bot bot;
+
+  /// Opens the agent a review or a fixer run names.
+  final ValueChanged<String>? onOpenAgent;
 
   @override
   State<_BotDetail> createState() => _BotDetailState();
 }
 
 class _BotDetailState extends State<_BotDetail> {
-  /// The held review open in place; null shows the bot itself.
-  ReviewDraft? _open;
+  /// The held review open in place, by id: read from the bot on every build so
+  /// an edit or a post shows at once. Null shows the bot itself.
+  String? _openDraftID;
+
+  /// The CI fixer run open in place, by id. Null shows the bot itself.
+  String? _openRunID;
+
+  ReviewDraft? _draftByID(String? id) {
+    for (final draft in widget.bot.drafts) {
+      if (draft.id == id) return draft;
+    }
+    return null;
+  }
+
+  CIHistory? _runByID(String? id) {
+    for (final run in widget.bot.history) {
+      if (run.id == id) return run;
+    }
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final draft = _open;
+    final draft = _draftByID(_openDraftID);
     if (draft != null) {
       return ReviewDraftView(
         model: widget.model,
         draft: draft,
-        onClose: () => setState(() => _open = null),
+        onOpenAgent: widget.onOpenAgent,
+        onClose: () => setState(() => _openDraftID = null),
+      );
+    }
+    final run = _runByID(_openRunID);
+    if (run != null) {
+      return _CIRunDetail(
+        model: widget.model,
+        run: run,
+        onOpenAgent: widget.onOpenAgent,
+        onClose: () => setState(() => _openRunID = null),
       );
     }
     final e = Ember.of(context);
@@ -121,7 +164,7 @@ class _BotDetailState extends State<_BotDetail> {
                 '${draft.findings.length} '
                 '${draft.findings.length == 1 ? 'finding' : 'findings'}',
             value: '${widget.model.ageLabel(draft.createdAt)} ago',
-            onTap: () => setState(() => _open = draft),
+            onTap: () => setState(() => _openDraftID = draft.id),
           ),
       ]),
     ];
@@ -144,11 +187,85 @@ class _BotDetailState extends State<_BotDetail> {
             name: run.check,
             description:
                 '${run.branch ?? run.sha} · ${run.status}'
-                '${run.reason == null || run.reason!.isEmpty ? '' : ' · ${run.reason}'}',
+                '${run.reason == null || run.reason!.isEmpty ? '' : ' · ${run.reason}'}'
+                '${run.costUSD > 0 ? ' · \$${run.costUSD.toStringAsFixed(2)}' : ''}',
             value: '${widget.model.ageLabel(run.createdAt)} ago',
+            onTap: () => setState(() => _openRunID = run.id),
           ),
       ]),
     ];
+  }
+}
+
+/// One CI fixer run in place: what it fixed, where it went, what it cost and
+/// the agent it ran on. It is drawn inside the bot's own detail rather than in
+/// a second sheet (design-system.md §5), so [onClose] returns to the bot.
+class _CIRunDetail extends StatelessWidget {
+  const _CIRunDetail({
+    required this.model,
+    required this.run,
+    required this.onClose,
+    this.onOpenAgent,
+  });
+
+  final BotsModel model;
+  final CIHistory run;
+  final VoidCallback onClose;
+
+  /// Opens the agent the run names.
+  final ValueChanged<String>? onOpenAgent;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final agentID = run.agentID;
+    final prurl = run.prurl;
+    final reason = run.reason;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Btn('Back to the bot', onTap: onClose),
+        ),
+        const SizedBox(height: Space.s16),
+        Text('${run.check} · ${run.status}', style: e.title),
+        const SizedBox(height: Space.s4),
+        Text(
+          '${run.repoID} · ${model.ageLabel(run.createdAt)} ago',
+          style: e.small.tint(e.muted),
+        ),
+        const SizedBox(height: Space.s16),
+        Rows([
+          RowItem(name: 'Repository', description: run.repoID),
+          RowItem(name: 'Branch', description: run.branch ?? run.sha),
+          RowItem(name: 'Commit', description: run.sha),
+          RowItem(name: 'Status', description: run.status),
+          if (reason != null && reason.isNotEmpty)
+            RowItem(name: 'Reason', description: reason),
+          if (run.pushed == true)
+            RowItem(name: 'Delivery', description: 'Pushed to branch')
+          else if (prurl != null && prurl.isNotEmpty)
+            RowItem(name: 'Delivery', description: prurl),
+          if (run.costUSD > 0)
+            RowItem(
+              name: 'Cost',
+              description: '\$${run.costUSD.toStringAsFixed(2)}',
+            ),
+          RowItem(
+            name: 'Ran',
+            description: '${model.ageLabel(run.createdAt)} ago',
+          ),
+        ]),
+        if (agentID != null && agentID.isNotEmpty && onOpenAgent != null) ...[
+          const SizedBox(height: Space.s16),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Btn('Open agent', onTap: () => onOpenAgent!(agentID)),
+          ),
+        ],
+      ],
+    );
   }
 }
 

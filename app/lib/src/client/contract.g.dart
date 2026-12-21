@@ -10466,6 +10466,7 @@ class FactoryConfig {
     this.ocr,
     this.implementerPool,
     this.earlyStart,
+    this.touches,
   });
 
   final String repoID;
@@ -10530,6 +10531,13 @@ class FactoryConfig {
   /// the item out. It is omitted when nil, so a configuration written
   /// before early start existed keeps its bytes.
   final bool? earlyStart;
+  /// Touches are the repository-relative paths and globs the item declares it
+  /// edits: exact paths, a directory prefix ("dir/**"), and path.Match
+  /// segments. Two not-alongside items with non-empty path sets run
+  /// concurrently unless their sets overlap (path-scoped conflict leases D1).
+  /// It is normalized where a draft is made and omitted when empty, so a
+  /// configuration written before touches existed keeps its bytes.
+  final List<String>? touches;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -10572,6 +10580,10 @@ class FactoryConfig {
       ),
       implementerPool: json['implementerPool'] as String?,
       earlyStart: json['earlyStart'] as bool?,
+      touches: _listOrNull(
+        json['touches'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -10620,6 +10632,9 @@ class FactoryConfig {
     }
     if (earlyStart != null) {
       json['earlyStart'] = earlyStart;
+    }
+    if (touches != null) {
+      json['touches'] = touches!;
     }
     return json;
   }
@@ -16507,6 +16522,7 @@ class FactoryQueueEntry {
     required this.lane,
     this.waiting,
     this.on,
+    this.onPaths,
     this.lacks,
     this.provider,
     this.until,
@@ -16524,6 +16540,12 @@ class FactoryQueueEntry {
   final String? waiting;
   /// the items a need or not_alongside wait names
   final List<String>? on;
+  /// OnPaths are the path patterns a not_alongside wait's leases conflict
+  /// on (path-scoped conflict leases D1): the patterns from either item
+  /// that overlap, sorted. It is omitted for every other wait, for a
+  /// not-alongside wait that falls back to item-level serialization, and
+  /// when the pair shares no path pattern.
+  final List<String>? onPaths;
   /// Lacks names what each host lacks when the item is placed on no host: a
   /// host wait names every eligible candidate host and what it lacks
   /// (multi-host factory design H5, decision 3). It is omitted for every
@@ -16559,6 +16581,10 @@ class FactoryQueueEntry {
         json['on'],
         (value) => value as String,
       ),
+      onPaths: _listOrNull(
+        json['onPaths'],
+        (value) => value as String,
+      ),
       lacks: _mapOrNull(
         json['lacks'],
         (value) => _list(value, (value) => value as String),
@@ -16591,6 +16617,9 @@ class FactoryQueueEntry {
     }
     if (on != null) {
       json['on'] = on!;
+    }
+    if (onPaths != null) {
+      json['onPaths'] = onPaths!;
     }
     if (lacks != null) {
       json['lacks'] = lacks!;

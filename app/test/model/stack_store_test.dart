@@ -153,6 +153,28 @@ void main() {
     store.dispose();
   });
 
+  test('a tool call is read back by its call ID, never another call', () async {
+    final sequence = _Sequence.load('turn-arrives.json');
+    final fetcher = _Fetcher(sequence.snapshot);
+    final store = _store(fetcher);
+    await store.refresh();
+    store.onUpdate(sequence.update(0));
+
+    // The call is the one the transcript row names, with its own call ID
+    // intact, and its output is the plain text a non-Marshal caller copies.
+    final call = store.call('tool:1:call_0', 'call_0');
+    expect(call?.callID, 'call_0');
+    expect(call?.output, 'package parser\n');
+    expect(store.plainText('tool:1:call_0'), 'package parser');
+    // A missing or foreign call ID is null rather than a guess.
+    expect(store.call('tool:1:call_0', 'call_1'), isNull);
+    expect(store.call('tool:1:call_0', ''), isNull);
+    expect(store.call('', 'call_0'), isNull);
+    expect(store.call('turn:1', 'call_0'), isNull);
+    expect(store.call('nope', 'call_0'), isNull);
+    store.dispose();
+  });
+
   test('out-of-order patch refetches', () async {
     final sequence = _Sequence.load('turn-arrives.json');
     final fetcher = _Fetcher(sequence.snapshot);

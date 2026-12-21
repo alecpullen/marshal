@@ -1715,6 +1715,15 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// journal's view, on its own pass.
 			return i, nil, nil
 		case err != nil:
+			// A conflicting need that is still unmerged and owned by the
+			// factory waits for its head to move or merge; only settled needs
+			// raise the person's question (design C3).
+			if id, ok := factoryNeedBlockID(err); ok {
+				if waiting := factoryConflictNeedsWaiting(view, []string{id}); len(waiting) > 0 {
+					factoryWaitNeedConflict(&i, view, waiting, now)
+					return i, nil, nil
+				}
+			}
 			// A need the item builds on is no longer one it can build on: the
 			// person's question, raised as the first stack raises it.
 			factoryDecision(&i, "need_conflict", factoryNeedBlockReason(view, err), now)
@@ -1759,6 +1768,15 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// journal's view, on its own pass. Nothing is derived here.
 			return i, nil, nil
 		case err != nil:
+			// A conflicting need that is still unmerged and owned by the
+			// factory waits for its head to move or merge; only settled needs
+			// raise the person's question (design C3).
+			if id, ok := factoryNeedBlockID(err); ok {
+				if waiting := factoryConflictNeedsWaiting(view, []string{id}); len(waiting) > 0 {
+					factoryWaitNeedConflict(&i, view, waiting, now)
+					return i, nil, nil
+				}
+			}
 			// A need the item builds on is no longer one it can build on: that
 			// is the person's question, raised the way the first stack raises it.
 			factoryDecision(&i, "need_conflict", factoryNeedBlockReason(view, err), now)
@@ -3950,6 +3968,13 @@ func factoryReadyEvidenceOn(i FactoryItem, o FactoryObservation, draft bool) boo
 	return status == "passed"
 }
 func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOutcome, now time.Time) (FactoryItem, error) {
+	return completeFactoryEffectWithView(item, effectID, outcome, now, nil)
+}
+
+// completeFactoryEffectWithView is CompleteFactoryEffect reading the journal's
+// view for the conflicting needs of a stack or restack: a conflict with a need
+// still unmerged and owned by the factory waits instead of raising a question.
+func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome FactoryOutcome, now time.Time, view factoryItemView) (FactoryItem, error) {
 	i := factoryCopy(item)
 	if len(i.Effects) == 0 {
 		return i, ErrFactoryConflict
@@ -4088,6 +4113,14 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// the item plans again once the person answers (spec §4.2).
 			kind = "need_conflict"
 			conflictNeeds = factoryStackConflictNeedIDs(i, outcome.StackConflict)
+			if waiting := factoryConflictNeedsWaiting(view, conflictNeeds); len(waiting) > 0 {
+				// A conflicting need is still unmerged and owned by the
+				// factory: the item waits in the queue for its head to move
+				// or merge, and the question is raised only once the needs
+				// are settled (design C3).
+				factoryWaitNeedConflict(&i, view, waiting, now)
+				return i, nil
+			}
 			i.Stack = nil
 		}
 		if e.Kind == "restack" && outcome.BaseSHA == "" {
@@ -4100,6 +4133,14 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// the plan it just lost used to name.
 			kind = "need_conflict"
 			conflictNeeds = factoryStackConflictNeedIDs(i, outcome.StackConflict)
+			if waiting := factoryConflictNeedsWaiting(view, conflictNeeds); len(waiting) > 0 {
+				// A conflicting need is still unmerged and owned by the
+				// factory: the item waits in the queue for its head to move
+				// or merge, and the question is raised only once the needs
+				// are settled (design C3).
+				factoryWaitNeedConflict(&i, view, waiting, now)
+				return i, nil
+			}
 		}
 		if e.Kind == "restack" && outcome.BaseSHA != "" {
 			// A rebase git could not apply is not a failure: the checkout is back
@@ -6612,6 +6653,70 @@ func factoryStartedDependent(i FactoryItem) bool {
 	return len(i.Effects) > 0
 }
 
+// waitNeedConflict leaves an item waiting on conflicting needs that are still
+// unmerged and owned by the factory, rather than raising a need_conflict
+// question for a person. It journals the wait and keeps the snapshot of the
+// needs' heads, at the item's queued state, so stacking is tried again when a
+// need's head moves or merges.
+func (c *FactoryController) waitNeedConflict(i FactoryItem, view factoryItemView, ids []string) error {
+	_, err := c.internalUpdate(i, "need_conflict_waiting", func(dst *FactoryItem) error {
+		if dst.Decision != nil {
+			return ErrFactoryConflict
+		}
+		factoryWaitNeedConflict(dst, view, ids, c.now())
+		return nil
+	})
+	if errors.Is(err, ErrFactoryConflict) {
+		return nil
+	}
+	return err
+}
+
+// retryNeedConflictStack tries stacking again after a need's head or merge
+// state moved while the item waited on a need conflict. A plan that still
+// cannot be made because a conflicting need is active waits again; a settled
+// need raises the existing need_conflict question with its drop_need offer.
+func (c *FactoryController) retryNeedConflictStack(ctx context.Context, i FactoryItem, view factoryItemView) error {
+	if _, _, err := factoryStackPlan(view, i); err != nil {
+		if id, ok := factoryNeedBlockID(err); ok {
+			if waiting := factoryConflictNeedsWaiting(view, []string{id}); len(waiting) > 0 {
+				return c.waitNeedConflict(i, view, waiting)
+			}
+		}
+		// No conflicting need is still active: the conflict is the person's
+		// question, with the existing drop_need offer.
+		_, uerr := c.internalUpdate(i, "need_conflict", func(dst *FactoryItem) error {
+			if dst.Decision != nil {
+				return ErrFactoryConflict
+			}
+			factoryDecision(dst, "need_conflict", factoryNeedBlockReason(view, err), c.now())
+			if id, ok := factoryNeedBlockID(err); ok {
+				dst.Decision.NeedID = id
+			}
+			return nil
+		})
+		if errors.Is(uerr, ErrFactoryConflict) {
+			return nil
+		}
+		return uerr
+	}
+	now := c.now()
+	stack := factoryNeedConflictStackSnapshot(view, i)
+	stack.State = factoryStackWaiting
+	next := factoryCopy(i)
+	next.Stack = &stack
+	next.History = append(next.History, FactoryEvent{At: now, Kind: "need_conflict_retry", Message: "a need moved or merged; stacking is tried again"})
+	retried, err := c.internalUpdate(i, "need_conflict_retry", func(dst *FactoryItem) error {
+		*dst = next
+		dst.Version = i.Version
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return c.stackQueued(ctx, retried, view)
+}
+
 // scheduleItem advances one item as far as this tick allows it: it dispatches
 // the prepared effect the item holds, settles a stop, or derives the item's
 // next effect and dispatches that.
@@ -6634,6 +6739,17 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// for it until a user explicitly resumes the paused worker. An item the
 		// factory does not own has nothing left to advance.
 		return nil
+	}
+	if factoryNeedConflictWaiting(i) {
+		// A need conflict with a need the factory still owns is a wait, not a
+		// question: stacking is tried again once a need's head moves or
+		// merges, and the question is raised only once every need is settled
+		// (design C3).
+		view := c.factoryNeedView()
+		if !factoryNeedConflictWaitingChanged(view, i) {
+			return nil
+		}
+		return c.retryNeedConflictStack(ctx, i, view)
 	}
 	if i.State == "needs_input" && i.Decision != nil && i.Decision.Kind == "need_conflict" && i.Stack == nil && factoryStackNeverMade(i) && factoryEveryNeedMerged(c.factoryNeedView(), i) {
 		// Every need the conflict was about has merged since the question was
@@ -8087,7 +8203,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 		})
 		return err
 	}
-	next, err := CompleteFactoryEffect(dispatched, e.ID, out, c.now())
+	next, err := completeFactoryEffectWithView(dispatched, e.ID, out, c.now(), c.factoryNeedView())
 	if dispatched.State == "stopping" {
 		next.State = "stopping"
 		next.Decision = nil

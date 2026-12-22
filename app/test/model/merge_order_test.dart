@@ -147,7 +147,7 @@ void main() {
     expect(
       ask.actions.first,
       const AskAction(
-        'Open 8daf8119',
+        'Open The base',
         primary: true,
         kind: AskActionKind.open,
         opens: '8daf8119a0b1c2d3e4f5061728394a5b',

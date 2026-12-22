@@ -1305,10 +1305,7 @@ void main() {
         now,
       );
       final queued = groups.singleWhere((group) => group.key == 'queued');
-      expect(
-        queued.rows.single.nowLine,
-        'Waiting for the base work to finish',
-      );
+      expect(queued.rows.single.nowLine, 'Waiting for the base work to finish');
     });
 
     test('a not-alongside wait counts the partners after the first', () {

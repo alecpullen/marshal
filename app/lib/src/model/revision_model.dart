@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
 import 'fleet_store.dart' show describeFailure;
+import 'work_item_model.dart' show isHistoricalItem;
 
 export '../client/contract.g.dart'
     show
@@ -343,6 +344,36 @@ class PlanChangeView {
     }
     return null;
   }
+}
+
+/// The plan change on one item that waits for the person's authorization: who
+/// proposed it, and when.
+typedef PlanChangeWaiting = ({String createdBy, DateTime? createdAt});
+
+/// The plan change still waiting for the person on [item], or null. It is the
+/// one rule the Floor's card and its *Waiting on you* row both read.
+///
+/// The journal's own proposals answer when [item] carries them, so a change
+/// the person just authorized, rejected or withdrew stops waiting at once,
+/// before the next status read. A list reads summaries, which leave the
+/// proposals out: there the bridge's [status] names the pending change.
+PlanChangeWaiting? planChangeWaitingOn(
+  FactoryItem item,
+  FactoryItemStatus? status,
+) {
+  if (isHistoricalItem(item)) return null;
+  final pending = status?.pendingRevision;
+  final proposals = item.proposals ?? const <FactoryRevisionProposal>[];
+  // A pending change the journal at hand does not hold is newer than it.
+  if (pending != null && !proposals.any((each) => each.id == pending.id)) {
+    return (
+      createdBy: pending.createdBy ?? '',
+      createdAt: DateTime.tryParse(pending.createdAt),
+    );
+  }
+  final change = PlanChangeView.of(item);
+  if (change == null || !change.awaitingPerson) return null;
+  return (createdBy: change.createdBy, createdAt: change.createdAt);
 }
 
 /// The changed lines between [approved] and [proposed], as the unified diff the

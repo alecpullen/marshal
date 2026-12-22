@@ -14,7 +14,6 @@ import 'factory_priority.dart';
 import 'floor_model.dart'
     show FloorOrderSummary, FloorUnreadableRow, workerAskReason;
 import 'merge_order.dart' show shortItemID;
-import 'revision_model.dart' show PlanChangeView;
 import 'thread_ref.dart';
 import 'work_item_model.dart'
     show
@@ -312,6 +311,9 @@ const floorStageMergedGroupKey = 'stage:merged';
 /// to decide the change, not to merge what the change would replace.
 const planChangeWaitingLabel = 'Plan change waiting for you';
 
+/// How many plan changes the Floor's card names before it counts the rest.
+const planChangesShown = 5;
+
 /// The Floor's orders and statuses as the attention list's groups.
 ///
 /// [statuses] is what each host's bridge derived, keyed by host and item id; an
@@ -528,7 +530,7 @@ FloorWaitGroup? _waitGroupOf(
     'person' =>
       _readyToMerge(order.item) &&
               order.workerAsk == null &&
-              _planChangeAwaiting(order.item) == null
+              order.planChange == null
           ? FloorWaitGroup.ready
           : FloorWaitGroup.you,
     // The scheduler can report its next move before it prepares a worker.
@@ -544,15 +546,6 @@ FloorWaitGroup? _waitGroupOf(
     _ =>
       merged && finishedRow() ? FloorWaitGroup.merged : FloorWaitGroup.queued,
   };
-}
-
-/// The plan change still waiting for the person on [item], or null: one the
-/// person authorized applies at the item's next step and is not their move any
-/// more, so it does not keep the item in Waiting on you (plan change review
-/// plan, task 2).
-PlanChangeView? _planChangeAwaiting(FactoryItem item) {
-  final change = PlanChangeView.of(item);
-  return change != null && change.awaitingPerson ? change : null;
 }
 
 /// Whether [item] is ready and nothing but the person's merge is left: no
@@ -661,7 +654,7 @@ String _nowLine(
       // answer, and the row says so rather than "Waits for you": the change
       // decides what the work is, so it comes before any merge the item also
       // waits for (plan change review plan, task 2).
-      if (_planChangeAwaiting(item) != null) return planChangeWaitingLabel;
+      if (order.planChange != null) return planChangeWaitingLabel;
       final decision = item.decision;
       final question = _firstLine(decision?.question ?? '');
       if (question.isNotEmpty) return question;
@@ -827,7 +820,7 @@ String _actionOf(FloorOrderSummary order) {
   // comparison and the two choices live on the item's page (plan change review
   // plan, task 2). It comes before a decision's action for the same reason the
   // row's line does.
-  if (_planChangeAwaiting(item) != null) return 'Open';
+  if (order.planChange != null) return 'Open';
   final decision = item.decision;
   if (decision == null) return order.workerAsk == null ? 'Open' : 'Answer';
   if (decision.kind == 'question') return 'Answer';

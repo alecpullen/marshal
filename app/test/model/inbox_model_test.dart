@@ -1626,6 +1626,50 @@ void main() {
     expect(agentAsk.answeredInThread, isFalse);
   });
 
+  test('inbox lists plan change under needs you', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-plan', state: 'implementing')],
+        factoryStatuses: {
+          'item-plan': FactoryItemStatus(
+            itemID: 'item-plan',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: now.toIso8601String(),
+            waitingSince: now
+                .subtract(const Duration(minutes: 12))
+                .toIso8601String(),
+            pendingRevision: FactoryPendingPlanChange(
+              id: 'rev-plan',
+              version: 3,
+              baseRevision: 1,
+              baseHash: 'hash-1',
+              candidateHash: 'candidate-rev-plan',
+              createdBy: 'studio',
+              createdAt: now
+                  .subtract(const Duration(minutes: 12))
+                  .toIso8601String(),
+              status: 'proposed',
+              assessmentState: 'unavailable',
+            ),
+          ),
+        },
+      ),
+    ], now: now);
+    final inbox = await inboxWithFactory(fixture);
+
+    // The one ask its plan change raises is the person's, so the list shows
+    // it: it blocks the work until they act.
+    final ask = inbox.asks.single;
+    expect(ask.kind, AskKind.planChange);
+    expect(ask.blocking, isTrue);
+    expect(ask.title, 'Plan change proposed');
+    expect(ask.source, AskSource.factory);
+    expect(inbox.asks.where((each) => each.blocking).length, 1);
+  });
+
   test(
     'a stop on known findings names the decision and opens the item',
     () async {

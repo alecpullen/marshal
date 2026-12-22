@@ -36,6 +36,8 @@ type SkillEntry struct {
 	Source      string `json:"source"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	Type        string `json:"type,omitempty"`
+	TypeLabel   string `json:"typeLabel,omitempty"`
 	LoadBlocked string `json:"loadBlocked,omitempty"`
 	Effective   bool   `json:"effective,omitempty"`
 	Preferred   bool   `json:"preferred,omitempty"`

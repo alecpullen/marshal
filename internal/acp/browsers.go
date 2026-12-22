@@ -525,6 +525,137 @@ func (m *BrowserManager) SkillGateClear(ctx context.Context, params json.RawMess
 	return struct{}{}, nil
 }
 
+// Learn handles session/learn: it runs one explicit /learn on the session
+// over the session's service.
+func (m *BrowserManager) Learn(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.LearnParams
+	if err := decodeParams(params, &p, acpwire.MethodLearn); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return sess.Learn(ctx, p)
+}
+
+// LearnManual handles session/learn_manual: it creates one pending draft with
+// no model call from a named template or as a refinement of one refinable
+// project skill.
+func (m *BrowserManager) LearnManual(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.LearnManualParams
+	if err := decodeParams(params, &p, acpwire.MethodLearnManual); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return sess.LearnManual(ctx, p)
+}
+
+// LearnDrafts handles session/learn_drafts: it lists the session's drafts,
+// pending and resolved, with each citation recomputed now.
+func (m *BrowserManager) LearnDrafts(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.ControlParams
+	if err := decodeParams(params, &p, acpwire.MethodLearnDrafts); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	drafts, err := sess.LearnDrafts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return acpwire.SkillDraftList{Drafts: drafts}, nil
+}
+
+// LearnDraftEdit handles session/learn_draft_edit: it replaces a pending
+// draft's content or type when its revision still matches.
+func (m *BrowserManager) LearnDraftEdit(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.SkillDraftEditParams
+	if err := decodeParams(params, &p, acpwire.MethodLearnDraftEdit); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return sess.EditLearnDraft(ctx, p)
+}
+
+// LearnDraftApply handles session/learn_draft_apply: it writes a pending
+// draft's reviewed content into the trusted project's skill store.
+func (m *BrowserManager) LearnDraftApply(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.SkillDraftApplyParams
+	if err := decodeParams(params, &p, acpwire.MethodLearnDraftApply); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return sess.ApplyLearnDraft(ctx, p)
+}
+
+// LearnDraftDismiss handles session/learn_draft_dismiss: it marks a pending
+// draft dismissed.
+func (m *BrowserManager) LearnDraftDismiss(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.SkillDraftResolveParams
+	if err := decodeParams(params, &p, acpwire.MethodLearnDraftDismiss); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return sess.DismissLearnDraft(ctx, p)
+}
+
+// LearnDraftRevert handles session/learn_draft_revert: it removes an applied
+// new-skill file or restores the bytes a refinement replaced.
+func (m *BrowserManager) LearnDraftRevert(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.SkillDraftResolveParams
+	if err := decodeParams(params, &p, acpwire.MethodLearnDraftRevert); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return sess.RevertLearnDraft(ctx, p)
+}
+
+// SkillsSetType handles session/skills_set_type: it writes a Marshal-managed
+// copy's optional type into its skill file.
+func (m *BrowserManager) SkillsSetType(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.SkillTypeParams
+	if err := decodeParams(params, &p, acpwire.MethodSkillsSetType); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return sess.SetSkillType(ctx, p)
+}
+
+// SkillsUndoType handles session/skills_undo_type: it restores the type the
+// last change replaced, while the stored type still equals what it set.
+func (m *BrowserManager) SkillsUndoType(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.SkillTypeParams
+	if err := decodeParams(params, &p, acpwire.MethodSkillsUndoType); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return sess.UndoSkillType(ctx, p)
+}
+
 // registerBrowsers registers the fourteen new methods on srv, each through
 // settingsFailureOf, and the fourteen existing ones through marshalOr, whose
 // marshal branch is wrapped in settingsFailureOf: a client without the
@@ -545,6 +676,15 @@ func registerBrowsers(srv *Server, browsers *BrowserManager, others map[string]H
 	srv.Handle(acpwire.MethodSkillsPreferShared, settingsFailureOf(browsers.SkillsPreferShared))
 	srv.Handle(acpwire.MethodSkillGateSet, settingsFailureOf(browsers.SkillGateSet))
 	srv.Handle(acpwire.MethodSkillGateClear, settingsFailureOf(browsers.SkillGateClear))
+	srv.Handle(acpwire.MethodLearn, settingsFailureOf(browsers.Learn))
+	srv.Handle(acpwire.MethodLearnManual, settingsFailureOf(browsers.LearnManual))
+	srv.Handle(acpwire.MethodLearnDrafts, settingsFailureOf(browsers.LearnDrafts))
+	srv.Handle(acpwire.MethodLearnDraftEdit, settingsFailureOf(browsers.LearnDraftEdit))
+	srv.Handle(acpwire.MethodLearnDraftApply, settingsFailureOf(browsers.LearnDraftApply))
+	srv.Handle(acpwire.MethodLearnDraftDismiss, settingsFailureOf(browsers.LearnDraftDismiss))
+	srv.Handle(acpwire.MethodLearnDraftRevert, settingsFailureOf(browsers.LearnDraftRevert))
+	srv.Handle(acpwire.MethodSkillsSetType, settingsFailureOf(browsers.SkillsSetType))
+	srv.Handle(acpwire.MethodSkillsUndoType, settingsFailureOf(browsers.SkillsUndoType))
 
 	srv.Handle(acpwire.MethodCommand,
 		marshalOr(srv.marshalClient, settingsFailureOf(browsers.Command), others[acpwire.MethodCommand]))

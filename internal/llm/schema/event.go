@@ -21,6 +21,13 @@ const (
 	// apparent completeness. A read error mid-body is still ChatEventError,
 	// not this.
 	ChatEventInterrupted ChatEventType = "interrupted"
+
+	// ChatEventProgress reports that the provider is still producing output that
+	// is not yet an event of its own: a tool-call argument piece, a usage-only chunk,
+	// or a protocol heartbeat. It exists so the agent's idle watchdog sees activity.
+	// It carries no content: consumers other than the watchdog and the activity
+	// label ignore it.
+	ChatEventProgress ChatEventType = "progress"
 )
 
 // DeltaKind distinguishes the model's free-form reasoning/thinking narration
@@ -72,6 +79,13 @@ type ChatEvent struct {
 	// adapters with opaque reasoning (Responses). Provider and Model are left
 	// empty; the agent stamps them.
 	ReasoningItems []ReasoningItem
+
+	// ToolName is the tool whose arguments are streaming. Set only on
+	// ChatEventProgress for an argument piece; empty for a heartbeat.
+	ToolName string
+
+	// ToolArgBytes is the cumulative argument bytes received for that call.
+	ToolArgBytes int
 }
 
 // QuotaInfo carries subscription quota state from OAuth-backed providers.

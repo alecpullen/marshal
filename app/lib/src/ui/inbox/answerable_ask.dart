@@ -429,6 +429,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     model.AskKind.decision => AskKind.decision,
     model.AskKind.recovery => AskKind.decision,
     model.AskKind.completion => AskKind.decision,
+    model.AskKind.planChange => AskKind.decision,
     model.AskKind.budgetPaused => AskKind.budgetPaused,
   };
 }

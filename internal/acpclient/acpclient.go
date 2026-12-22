@@ -801,6 +801,61 @@ type Session interface {
 	// ACP: session/skill_gate_clear (exists).
 	ClearSkillGateDecision(ctx context.Context, skill string) error
 
+	// Learn runs one explicit /learn on the session: it claims the run slot,
+	// gathers bounded evidence and persists up to three pending drafts, or
+	// reports the manual path.
+	//
+	// ACP: session/learn (exists).
+	Learn(ctx context.Context, params acpwire.LearnParams) (acpwire.LearnResult, error)
+
+	// LearnManual creates one pending draft with no model call, from a named
+	// template or as a refinement of one refinable project skill.
+	//
+	// ACP: session/learn_manual (exists).
+	LearnManual(ctx context.Context, params acpwire.LearnManualParams) (acpwire.SkillDraft, error)
+
+	// LearnDrafts lists the session's drafts, pending and resolved, with
+	// each citation recomputed now.
+	//
+	// ACP: session/learn_drafts (exists).
+	LearnDrafts(ctx context.Context) ([]acpwire.SkillDraft, error)
+
+	// EditLearnDraft replaces a pending draft's content or type when its
+	// revision still matches.
+	//
+	// ACP: session/learn_draft_edit (exists).
+	EditLearnDraft(ctx context.Context, params acpwire.SkillDraftEditParams) (acpwire.SkillDraft, error)
+
+	// ApplyLearnDraft writes a pending draft's reviewed content into the
+	// trusted project's skill store.
+	//
+	// ACP: session/learn_draft_apply (exists).
+	ApplyLearnDraft(ctx context.Context, params acpwire.SkillDraftApplyParams) (acpwire.SkillDraft, error)
+
+	// DismissLearnDraft marks a pending draft dismissed; a resolved draft is
+	// never reopened.
+	//
+	// ACP: session/learn_draft_dismiss (exists).
+	DismissLearnDraft(ctx context.Context, params acpwire.SkillDraftResolveParams) (acpwire.SkillDraft, error)
+
+	// RevertLearnDraft removes an applied new-skill file or restores the
+	// bytes its refinement replaced, only while the target matches.
+	//
+	// ACP: session/learn_draft_revert (exists).
+	RevertLearnDraft(ctx context.Context, params acpwire.SkillDraftResolveParams) (acpwire.SkillDraft, error)
+
+	// SetSkillType writes a Marshal-managed copy's optional type into its
+	// skill file.
+	//
+	// ACP: session/skills_set_type (exists).
+	SetSkillType(ctx context.Context, params acpwire.SkillTypeParams) (acpwire.SkillTypeResult, error)
+
+	// UndoSkillType restores the type ML-04 replaced, while the stored type
+	// still equals what it set.
+	//
+	// ACP: session/skills_undo_type (exists).
+	UndoSkillType(ctx context.Context, params acpwire.SkillTypeParams) (acpwire.SkillTypeResult, error)
+
 	// PrepareMCPLogin checks that the OAuth sign-in for the session's MCP
 	// server called server can start: the server resolves and the token store
 	// opens. Its error is the sentence the client shows.

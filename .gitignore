@@ -1,3 +1,7 @@
+# Build/test logs the factory and local runs redirect into .gotmp/ (for example
+# .gotmp/flutter.log): local output, never source, so it is not tracked.
+.gotmp/
+
 # Local build outputs
 /marshal
 /webbridge

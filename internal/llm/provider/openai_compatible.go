@@ -732,6 +732,9 @@ func streamChatEvents(ctx context.Context, providerName string, body io.ReadClos
 	for dec.Next() {
 		data := strings.TrimSpace(dec.Event().Data)
 		if data == "" {
+			if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventProgress}) {
+				return
+			}
 			continue
 		}
 		if data == "[DONE]" {
@@ -757,6 +760,11 @@ func streamChatEvents(ctx context.Context, providerName string, body io.ReadClos
 		if len(chunk.Choices) == 0 {
 			if !recognized {
 				capture.annotate("[unrecognized-chunk]", data)
+			}
+			if chunk.Usage != nil {
+				if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventProgress}) {
+					return
+				}
 			}
 			continue
 		}
@@ -816,6 +824,13 @@ func streamChatEvents(ctx context.Context, providerName string, body io.ReadClos
 			}
 			wireIndex[call.Index] = slot
 			buf.append(call)
+			if !sendEvent(ctx, events, schema.ChatEvent{
+				Type:         schema.ChatEventProgress,
+				ToolName:     buf.name,
+				ToolArgBytes: buf.argument.Len(),
+			}) {
+				return
+			}
 		}
 		if choice.FinishReason != "" {
 			recognized = true

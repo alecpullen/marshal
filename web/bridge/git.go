@@ -144,6 +144,37 @@ func (g *gitRunner) run(dir string, cred Credential, args ...string) ([]byte, er
 	return g.runCtx(context.Background(), dir, cred, args...)
 }
 
+// runCtxStderr executes git like runCtx, and when the command fails
+// answers at most limit bytes of the tail of its stderr so the caller's
+// error can say why it failed. stdout is discarded, and stderr is bounded
+// while the child runs, so a noisy or hostile git cannot grow the bridge's
+// memory. The g.exec seam is honoured the same way: its output is the
+// combined stream, so its tail is the detail. Never include env.
+func (g *gitRunner) runCtxStderr(ctx context.Context, dir string, cred Credential, limit int, args ...string) (string, error) {
+	if limit < 0 {
+		limit = 0
+	}
+	full := hardenedGitArgs(args...)
+	env := gitEnv(g.askpassBin, cred)
+	if g.exec != nil {
+		out, err := g.exec(dir, env, full...)
+		if err != nil {
+			return tailString(string(out), limit), fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		}
+		return "", nil
+	}
+	cmd := exec.CommandContext(ctx, g.bin, full...)
+	cmd.Dir = dir
+	cmd.Env = env
+	tail := newPrePushOutput(limit)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = tail
+	if err := cmd.Run(); err != nil {
+		return tailString(tail.text(), limit), fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	return "", nil
+}
+
 // cappedBuffer keeps at most limit bytes of what is written to it while still
 // accepting every write, so a flooding child is never blocked and its output
 // never materialises in memory. It records whether anything was dropped.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -924,7 +925,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			// merge the implementer makes, as it does for a rebase git could not
 			// apply, and the paths a merge would conflict in are named for it.
 			out.BaseSHA = newBase
-			out.Error = factoryRestackOffBaseReason(newBase, offBase.OldBase, offBase.Paths)
+			if offBase.Merged {
+				out.Error = factoryRestackMergedReason(newBase, offBase.Paths)
+			} else {
+				out.Error = factoryRestackOffBaseReason(newBase, offBase.OldBase, offBase.Paths)
+			}
 			out.Confirmed = true
 			return out, nil
 		}
@@ -1361,6 +1366,15 @@ func factoryResumeFailure(err error) error {
 // fleet behind it has no slots to run out of, and answers yes.
 func (f *factoryEffects) slotFree() bool {
 	return f.fleet == nil || f.fleet.slots.available() > 0
+}
+
+// slotsAvailable is slotFree's counted form: the host's free agent slots now,
+// or no limit at all for an adapter with no fleet behind it.
+func (f *factoryEffects) slotsAvailable() int {
+	if f.fleet == nil {
+		return math.MaxInt
+	}
+	return f.fleet.slots.available()
 }
 
 // slotCapacity answers how many agent slots the host has free now and how many it

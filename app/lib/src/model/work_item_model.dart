@@ -1822,11 +1822,22 @@ List<Ask> asksOf(
   List<FactoryItem> items = const [],
   bool held = false,
   FactoryItemStatus? status,
+  DateTime? now,
 }) {
   final asks = <Ask>[];
   final thread = threadOfItem(host, item, held: held);
   final since = lastActiveOfItem(item);
   final created = DateTime.tryParse(item.createdAt) ?? since;
+
+  // A plan change waiting for the person is their next move: it comes before
+  // the item's other asks, because the change decides what the work is
+  // (revision visibility D1).
+  final pending = status?.pendingRevision;
+  if (pending != null) {
+    asks.add(
+      _planChangeAsk(host, item, thread, pending, since, now ?? DateTime.now()),
+    );
+  }
 
   if (item.state == 'draft') {
     asks.add(
@@ -2104,6 +2115,54 @@ List<Ask> asksOf(
   }
   return List.unmodifiable(asks);
 }
+
+/// The plan change waiting for the person (revision visibility D1): who
+/// proposed it and when, how the assessment ended, and the one action that
+/// opens the item's Plan change card.
+///
+/// A host with no planner assesses nothing, and the body says "not assessed"
+/// rather than leaving the person wondering whether a judgement is still on its
+/// way: the proposal is already the person's to decide.
+Ask _planChangeAsk(
+  String host,
+  FactoryItem item,
+  ThreadRef thread,
+  FactoryPendingPlanChange pending,
+  DateTime since,
+  DateTime now,
+) {
+  final created = DateTime.tryParse(pending.createdAt) ?? since;
+  final who = (pending.createdBy ?? '').trim();
+  final age = relativeAge(created, now);
+  return Ask(
+    host: host,
+    id: '${item.id}:planChange',
+    kind: AskKind.planChange,
+    thread: thread,
+    title: 'Plan change proposed',
+    body: [
+      'Proposed by ${who.isEmpty ? 'someone' : who}',
+      if (age == 'now') 'just now' else '$age ago',
+      planChangeAssessmentWords(pending.assessmentState),
+    ].join(' · '),
+    actions: const [
+      AskAction('Review change', primary: true, kind: AskActionKind.open),
+    ],
+    since: created,
+    source: AskSource.factory,
+    project: item.projectRoot,
+    scope: AskScope.projectWide,
+  );
+}
+
+/// How a plan change's assessment ended, in words (revision visibility D1):
+/// a host with no planner assesses nothing, which reads as "not assessed"
+/// rather than as a judgement nobody made (revision visibility D3).
+String planChangeAssessmentWords(String? state) => switch (state) {
+  'assessed' => 'assessed',
+  'failed' => 'assessment failed',
+  _ => 'not assessed',
+};
 
 /// The ask a worker's question builds, with the choices it offered drawn as
 /// the fleet's questions are drawn (factory-question-choices C6).

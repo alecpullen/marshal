@@ -847,6 +847,13 @@ void main() {
       expect(line.schedulerKnown, isTrue);
     });
 
+    test('health line accepts stuck', () {
+      final line = floorHealthLine(scheduler: 'stuck');
+
+      expect(line.scheduler, 'stuck');
+      expect(line.schedulerKnown, isTrue);
+    });
+
     test('a bridge that says nothing is not drawn as a running factory', () {
       expect(floorHealthLine().scheduler, 'unknown');
       expect(floorHealthLine(scheduler: '').schedulerKnown, isFalse);

@@ -345,7 +345,7 @@ func TestChatStreamingEOFDuringToolArgumentsIsInterrupted(t *testing.T) {
 	if ev1.Type != schema.ChatEventDelta || ev1.Delta != "reading" {
 		t.Fatalf("event 1 = %+v, want Delta %q", ev1, "reading")
 	}
-	ev2, ok := recvEvent(t, events)
+	ev2, ok := recvNonProgress(t, events)
 	if !ok || ev2.Type != schema.ChatEventInterrupted {
 		t.Fatalf("event 2 = %+v ok=%v, want Interrupted", ev2, ok)
 	}
@@ -1067,7 +1067,7 @@ func TestChatStreamingToolCallsOnDone(t *testing.T) {
 		t.Fatalf("Chat returned error: %v", err)
 	}
 
-	ev, ok := recvEvent(t, events)
+	ev, ok := recvNonProgress(t, events)
 	if !ok || ev.Type != schema.ChatEventDone {
 		t.Fatalf("event = %+v ok=%v, want Done", ev, ok)
 	}
@@ -1147,7 +1147,7 @@ func TestChatStreamingTokenUsage(t *testing.T) {
 		t.Fatalf("event 2 error: %+v", ev2)
 	}
 
-	ev3, ok := recvEvent(t, events)
+	ev3, ok := recvNonProgress(t, events)
 	if !ok || ev3.Type != schema.ChatEventDone {
 		t.Fatalf("event 3 (done) error: %+v", ev3)
 	}
@@ -2032,7 +2032,7 @@ data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":
 	if err != nil {
 		t.Fatalf("responsesChat returned error: %v", err)
 	}
-	ev, ok := recvEvent(t, events)
+	ev, ok := recvNonProgress(t, events)
 	if !ok || ev.Type != schema.ChatEventInterrupted {
 		t.Fatalf("event = %+v ok=%v, want Interrupted", ev, ok)
 	}
@@ -2314,7 +2314,7 @@ data: {"type":"message_stop"}
 		t.Fatalf("messagesChat returned error: %v", err)
 	}
 
-	ev, ok := recvEvent(t, events)
+	ev, ok := recvNonProgress(t, events)
 	if !ok || ev.Type != schema.ChatEventDone {
 		t.Fatalf("event = %+v ok=%v, want done (tool_use-only stream)", ev, ok)
 	}

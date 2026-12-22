@@ -623,6 +623,45 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('discardSkill', () => c.discardSkill('stage-1'));
   await r.call('removeSkill', () => c.removeSkill('skill-1', scope: 'user'));
+  await r.call('skillDrafts', () => c.skillDrafts(scope: 'project'));
+  await r.call(
+    'manualSkillDraft',
+    () => c.manualSkillDraft(
+      const SkillDraftManualBody(template: 'checklist', scope: 'project'),
+    ),
+  );
+  await r.call(
+    'editSkillDraft',
+    () => c.editSkillDraft(
+      const SkillDraftEditBody(id: 1, revision: 1, content: 'edited'),
+    ),
+  );
+  await r.call(
+    'applySkillDraft',
+    () => c.applySkillDraft(
+      const SkillDraftApplyBody(id: 1, revision: 1, content: 'applied'),
+    ),
+  );
+  await r.call(
+    'dismissSkillDraft',
+    () => c.dismissSkillDraft(const SkillDraftResolveBody(id: 1)),
+  );
+  await r.call(
+    'revertSkillDraft',
+    () => c.revertSkillDraft(const SkillDraftResolveBody(id: 1)),
+  );
+  await r.call(
+    'setSkillType',
+    () => c.setSkillType(
+      const SkillTypeBody(scope: 'project', source: 's', type: 'workflow'),
+    ),
+  );
+  await r.call(
+    'undoSkillType',
+    () => c.undoSkillType(
+      const SkillTypeBody(scope: 'project', source: 's', type: 'workflow'),
+    ),
+  );
   await r.call('plugins', () => c.plugins(scope: 'user'));
   await r.call(
     'scanPlugin',

@@ -1,8 +1,11 @@
 package bridge
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -358,5 +361,256 @@ func TestHeldItemMergedOnForgeClearsHold(t *testing.T) {
 	factoryBeginClosure(&item, FactoryPR{Number: 7, NodeID: "n7", HeadRef: "b", BaseRef: "main", HeadSHA: "aaaa", State: "merged"}, now)
 	if item.Hold != nil {
 		t.Fatalf("a merge on the forge left the hold %+v", item.Hold)
+	}
+}
+
+// TestHeldQueuedItemNeverStarts is the core dispatch-gate property: a held
+// queued item whose need is met stays queued with nothing dispatched over
+// several scheduler passes and across a store reopen.
+func TestHeldQueuedItemNeverStarts(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &scheduleClock{at: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)}
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	c := NewFactoryController(s, f, clock.now)
+	c.admitAfterRecovery()
+	need := queueItem(t, c, s, "need", clock.advance(time.Minute))
+	need = shapeNeed(t, s, need, "closed", "merged", clock.now())
+	dependent := needsDependent(t, c, s, "held", need.ID, clock.advance(time.Minute))
+	held, err := c.Command(context.Background(), dependent.ID, FactoryCommand{
+		RequestID: "hold-dependent", Kind: "hold", ExpectedVersion: dependent.Version, Reason: "by hand",
+	})
+	if err != nil {
+		t.Fatalf("hold: %v", err)
+	}
+	if held.Hold == nil || held.Hold.State != contract.FactoryHoldInForce {
+		t.Fatalf("hold = %+v, want in force on a queued item", held.Hold)
+	}
+	queuedOnly := func(store *FactoryStore, what string) {
+		t.Helper()
+		got, err := store.Get(dependent.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != "queued" {
+			t.Fatalf("%s: held queued item moved to %q", what, got.State)
+		}
+		if len(got.Effects) != 0 || len(got.Workers) != 0 {
+			t.Fatalf("%s: held queued item started work: effects=%+v workers=%+v", what, got.Effects, got.Workers)
+		}
+		if got.Hold == nil {
+			t.Fatalf("%s: held queued item lost its hold", what)
+		}
+	}
+	for pass := 0; pass < 3; pass++ {
+		if err := c.tick(context.Background()); err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+		queuedOnly(s, "in memory")
+		clock.advance(time.Minute)
+	}
+	if err := c.Quiesce(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatalf("reopen the store: %v", err)
+	}
+	defer replayed.Close()
+	f2 := &loopEffects{store: replayed, observation: FactoryObservation{BaseSHA: "base"}}
+	c2 := NewFactoryController(replayed, f2, clock.now)
+	defer c2.Quiesce()
+	c2.admitAfterRecovery()
+	for pass := 0; pass < 3; pass++ {
+		if err := c2.tick(context.Background()); err != nil {
+			t.Fatalf("reopened pass %d: %v", pass, err)
+		}
+		queuedOnly(replayed, "after a store reopen")
+		clock.advance(time.Minute)
+	}
+	if kinds := f2.kinds(); len(kinds) != 0 {
+		t.Fatalf("a held queued item ran effects after a reopen: %v", kinds)
+	}
+}
+
+// cancelRecordingEffects is the controller's effects double for a hold that
+// stops the running step: it records the cancellation the way the fleet does
+// and otherwise behaves as loopEffects.
+type cancelRecordingEffects struct {
+	*loopEffects
+	mu       sync.Mutex
+	canceled []string
+}
+
+func (f *cancelRecordingEffects) Cancel(_ context.Context, item FactoryItem) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.canceled = append(f.canceled, item.ID)
+	return nil
+}
+
+func (f *cancelRecordingEffects) cancels() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.canceled...)
+}
+
+// TestHoldStopStepParks proves the hold command with StopStep cancels the
+// running turn as a stop does, and that the scheduler then parks the worker and
+// makes the hold in force without touching the item's state.
+func TestHoldStopStepParks(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	store := actionStore(t)
+	w := FactoryWorker{AgentID: "implementer-1", SessionID: "session-1", Role: "implementer"}
+	item := statusItem(t, store, "hold-stop-step", func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base"}}
+		dst.Effects = []FactoryEffect{{ID: "op1", Kind: "implement", Status: "dispatched", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Worker: &w}}
+		return nil
+	})
+	f := &cancelRecordingEffects{loopEffects: &loopEffects{store: store, observation: FactoryObservation{
+		BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true,
+	}}}
+	clock := &scheduleClock{at: now}
+	c := NewFactoryController(store, f, clock.now)
+	defer c.Quiesce()
+
+	held, err := c.Command(ctx, item.ID, FactoryCommand{
+		RequestID: "hold-stop", Kind: "hold", ExpectedVersion: item.Version,
+		Reason: "by hand", Hold: &contract.FactoryHoldCommand{StopStep: true},
+	})
+	if err != nil {
+		t.Fatalf("hold with stopStep: %v", err)
+	}
+	if got := f.cancels(); len(got) != 1 || got[0] != item.ID {
+		t.Fatalf("cancel = %v, want the running turn cancelled once", got)
+	}
+	if held.Hold == nil || held.Hold.State != contract.FactoryHoldTaking {
+		t.Fatalf("hold = %+v, want taking while the step settles", held.Hold)
+	}
+	if held.State != "implementing" {
+		t.Fatalf("hold moved the item to %q", held.State)
+	}
+
+	// The cancelled step settles: the next pass parks the worker, and the pass
+	// after makes the hold in force.
+	settled, err := store.Update(item.ID, "op1-settled", held.Version, json.RawMessage(`{"settle":"op1"}`), func(dst *FactoryItem) error {
+		dst.Effects[0].Status = "completed"
+		dst.Effects[0].Outcome = &FactoryOutcome{EffectID: "op1", Confirmed: true}
+		return nil
+	}, clock.now())
+	if err != nil {
+		t.Fatalf("settle the cancelled step: %v", err)
+	}
+	if err := c.scheduleItem(ctx, settled); err != nil {
+		t.Fatalf("schedule after the cancel: %v", err)
+	}
+	parked, err := store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parked.Workers) != 1 || !parked.Workers[0].Parked {
+		t.Fatalf("hold with stopStep did not park the worker: %+v", parked.Workers)
+	}
+	if parked.State != "implementing" {
+		t.Fatalf("the hold parking pass moved the item to %q", parked.State)
+	}
+	for pass := 0; pass < 3 && parked.Hold != nil && parked.Hold.State == contract.FactoryHoldTaking; pass++ {
+		clock.advance(time.Minute)
+		if err := c.scheduleItem(ctx, parked); err != nil {
+			t.Fatalf("settle hold taking, pass %d: %v", pass, err)
+		}
+		parked, err = store.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if parked.Hold == nil || parked.Hold.State != contract.FactoryHoldInForce {
+		t.Fatalf("hold never became in force: %+v", parked.Hold)
+	}
+}
+
+// TestHoldOnStoppingItemClearedOnSettle proves a hold taken while a stop is
+// settling does not outlive the item: the settle's closed branches clear it.
+func TestHoldOnStoppingItemClearedOnSettle(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	store := actionStore(t)
+	c := NewFactoryController(store, &loopEffects{store: store}, func() time.Time { return now })
+	item := statusItem(t, store, "stopping-held", func(dst *FactoryItem) error {
+		dst.State = "stopping"
+		dst.PRs = []FactoryPR{{Number: 9, NodeID: "node-9", HeadRef: dst.Branch, BaseRef: "main", State: "merged", HeadSHA: "head", BaseSHA: "base"}}
+		dst.Hold = &contract.FactoryItemHold{
+			ID: "hold-1", State: contract.FactoryHoldInForce,
+			Owner:  contract.Actor{Kind: contract.ActorPerson, Name: "alice"},
+			Reason: "by hand", Since: now,
+		}
+		return nil
+	})
+	if err := c.scheduleItem(ctx, item); err != nil {
+		t.Fatalf("settle a held stopping item: %v", err)
+	}
+	saved, err := store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.State != "closed" {
+		t.Fatalf("state = %q, want closed", saved.State)
+	}
+	if saved.Hold != nil {
+		t.Fatalf("a terminal item kept the hold %+v", saved.Hold)
+	}
+}
+
+// TestHeldDraftEditGate proves the replacement path a draft edit takes refuses
+// everyone but the owner while the draft is held, and lets the owner edit on.
+func TestHeldDraftEditGate(t *testing.T) {
+	s := submissionStore(t)
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	draft := joinableDraft(t, s, "held-draft", now)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+	owner := factoryPrincipal{
+		Actor:    contract.Actor{Kind: contract.ActorPerson, Name: "sam"},
+		ClientID: "client-sam", ProjectID: "project-1", Action: factoryCapabilityEditDraft,
+	}
+	held, err := c.CommandAuthorized(context.Background(), draft.ID, FactoryCommand{
+		RequestID: "hold-draft", Kind: "hold", ExpectedVersion: draft.Version, Reason: "by hand",
+	}, owner)
+	if err != nil {
+		t.Fatalf("hold the draft: %v", err)
+	}
+	if held.Hold == nil || held.Hold.Owner.Name != "sam" {
+		t.Fatalf("hold = %+v, want sam's hold", held.Hold)
+	}
+
+	edit := func(id, requestID, title string, p factoryPrincipal) (FactoryItem, error) {
+		req := held.Draft
+		req.RequestID = requestID
+		req.SubmissionID = ""
+		req.Title = title
+		return s.ReplaceDraft(draft.ID, requestID, held.Version, req, req, nil, p, now)
+	}
+	other := factoryPrincipal{
+		Actor:    contract.Actor{Kind: contract.ActorPerson, Name: "bob"},
+		ClientID: "client-bob", ProjectID: "project-1", Action: factoryCapabilityEditDraft,
+	}
+	if _, err := edit(draft.ID, "edit-other", "rewritten", other); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "sam holds this item") {
+		t.Fatalf("another's edit of a held draft = %v, want the owner-naming conflict", err)
+	}
+	owner.RequestID = "edit-own"
+	edited, err := edit(draft.ID, "edit-own", "renamed", owner)
+	if err != nil {
+		t.Fatalf("the owner's edit of a held draft = %v, want it allowed", err)
+	}
+	if edited.Title != "renamed" {
+		t.Fatalf("owner's edit left the title %q", edited.Title)
 	}
 }

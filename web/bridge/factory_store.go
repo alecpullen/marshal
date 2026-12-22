@@ -3037,6 +3037,11 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 			}
 			return fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, i.State)
 		}
+		if err := factoryHoldAdmits(*i, FactoryCommand{Kind: "edit_draft"}, &p); err != nil {
+			// A held draft is edited by its owner alone (D6), and this route
+			// reaches the store without the controller's command path.
+			return err
+		}
 		// What the work item is about, and which project and repository it
 		// belongs to, cannot move: an edit replaces the content of one draft.
 		if c.Config.RepoID != i.RepoID || c.Config.ProjectRoot != i.ProjectRoot || factoryLegacyHostID(c.Config.HostID) != i.HostID {

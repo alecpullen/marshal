@@ -7866,6 +7866,11 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 					message = "the delivery pull request was " + p.State + "; the item is closed"
 				}
 			}
+			if dst.State == "closed" {
+				// A terminal item is not held: a hold taken while the stop was
+				// settling ends with the item it held (H1 task 3).
+				dst.Hold = nil
+			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: kind, Message: message})
 			return nil
 		})

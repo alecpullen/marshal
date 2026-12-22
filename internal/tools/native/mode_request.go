@@ -8,8 +8,25 @@ import (
 	"unicode/utf8"
 
 	"marshal/internal/app/session"
+	"marshal/internal/interaction"
 	"marshal/internal/tools/registry"
 )
+
+// verifyDenialResult answers a refused mode.request from a session holding the
+// verify grant. It says what the grant admits instead of the plain denial:
+// the session stays in Ask and runs tests, builds and repository scripts
+// directly, without Act (design D3).
+const verifyDenialResult = "denied: you stay in Ask mode. You hold the verify grant, so run tests, builds and repository scripts directly; you do not need Act for them."
+
+// verifyAskDenied reports whether a refused request should carry the verify
+// grant's wording: the session's current state is Ask and it holds verify.
+func (t *toolSet) verifyAskDenied() bool {
+	if t.sessionState == nil {
+		return false
+	}
+	state := t.sessionState.InteractionState()
+	return state.Mode == interaction.ModeAsk && state.Verify
+}
 
 type modeRequestArgs struct {
 	Mode   *string `json:"mode,omitempty"`
@@ -139,7 +156,12 @@ func (t *toolSet) modeRequestTool() registry.Tool {
 			return registry.ToolResult{}, fmt.Errorf("access result was not committed")
 		}
 		switch result.Status {
-		case session.AccessGranted, session.AccessDenied, session.AccessAvailable:
+		case session.AccessDenied:
+			if t.verifyAskDenied() {
+				return registry.ToolResult{Summary: verifyDenialResult, Content: verifyDenialResult}, nil
+			}
+			return accessToolResult(result)
+		case session.AccessGranted, session.AccessAvailable:
 			return accessToolResult(result)
 		case session.AccessCanceled:
 			// User steering is the distinct cause here: the operation was

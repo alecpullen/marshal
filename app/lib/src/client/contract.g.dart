@@ -11294,6 +11294,7 @@ class FactoryCheck {
     required this.conclusion,
     required this.url,
     required this.logTail,
+    this.logRef,
     required this.observedAt,
     this.completedAt,
     this.runBase,
@@ -11306,6 +11307,10 @@ class FactoryCheck {
   final String conclusion;
   final String url;
   final String logTail;
+  /// LogRef names the blob holding the check's full log tail when LogTail is
+  /// only the last factoryLogExcerpt bytes: "sha256:&lt;hex&gt;". It is omitted
+  /// when empty, so a record journalled before it existed replays unchanged.
+  final String? logRef;
   final String observedAt;
   /// CompletedAt is when the forge says the check finished, when it reports
   /// one. A forge that re-runs a check in place keeps its id and moves this;
@@ -11334,6 +11339,7 @@ class FactoryCheck {
       conclusion: json['conclusion'] as String,
       url: json['url'] as String,
       logTail: json['logTail'] as String,
+      logRef: json['logRef'] as String?,
       observedAt: json['observedAt'] as String,
       completedAt: json['completedAt'] as String?,
       runBase: json['runBase'] as String?,
@@ -11349,6 +11355,9 @@ class FactoryCheck {
     json['conclusion'] = conclusion;
     json['url'] = url;
     json['logTail'] = logTail;
+    if (logRef != null) {
+      json['logRef'] = logRef;
+    }
     json['observedAt'] = observedAt;
     if (completedAt != null) {
       json['completedAt'] = completedAt;

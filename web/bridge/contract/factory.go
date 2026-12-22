@@ -630,7 +630,11 @@ type FactoryCheck struct {
 	Conclusion string          `json:"conclusion"`
 	URL        string          `json:"url"`
 	LogTail    string          `json:"logTail"`
-	ObservedAt time.Time       `json:"observedAt"`
+	// LogRef names the blob holding the check's full log tail when LogTail is
+	// only the last factoryLogExcerpt bytes: "sha256:<hex>". It is omitted
+	// when empty, so a record journalled before it existed replays unchanged.
+	LogRef     string    `json:"logRef,omitempty"`
+	ObservedAt time.Time `json:"observedAt"`
 	// CompletedAt is when the forge says the check finished, when it reports
 	// one. A forge that re-runs a check in place keeps its id and moves this;
 	// it is what tells a re-run's own failure apart from the report it

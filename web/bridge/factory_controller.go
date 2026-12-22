@@ -1027,11 +1027,44 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 			factoryJournalsRepeatedFailureRetry(&cleared, now)
 		}
 	}
+	if last := factoryLastEffect(i); last != nil &&
+		last.Kind == "implement" && last.Status == "completed" && last.WorkerRole == "implementer" &&
+		last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome != "partial" &&
+		factoryRoundUnpublished(i) {
+		return "publish"
+	}
 	_, e, err := AdvanceFactory(cleared, FactoryObservation{}, now)
 	if err != nil || e == nil {
 		return ""
 	}
 	return e.Kind
+}
+
+// factoryRoundUnpublished reports whether the item's newest round published a
+// head its delivery pull request has not moved onto: the round recorded a head,
+// the pull request stands on another, and no adoption names the round's head. A
+// park of such a round resumes into publish, never into a wait on checks the
+// remote does not have.
+func factoryRoundUnpublished(i FactoryItem) bool {
+	if len(i.Rounds) == 0 || len(i.PRs) == 0 {
+		return false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	pr := i.PRs[len(i.PRs)-1]
+	if r.HeadSHA == "" || pr.HeadSHA == r.HeadSHA {
+		return false
+	}
+	short := factorySeedShortSHA(r.HeadSHA)
+	for n := len(i.History) - 1; n >= 0; n-- {
+		ev := i.History[n]
+		if ev.Kind != "pr_head_adopted" {
+			continue
+		}
+		if strings.Contains(ev.Message, "adopted head "+short+" ") {
+			return false
+		}
+	}
+	return true
 }
 
 // factoryParkedWaiting reports whether effect e is a park journalled by
@@ -1076,6 +1109,11 @@ func factoryParkedResumeTo(i FactoryItem) string {
 		}
 		if prev.Kind != "park" || prev.ResumeTo == "park" || prev.ResumeTo == "resume" {
 			return ""
+		}
+		if prev.ResumeTo == "" && factoryRoundUnpublished(i) {
+			// The park recorded no step because the round's head had never
+			// reached the remote: the resumed worker publishes it.
+			return "publish"
 		}
 		return prev.ResumeTo
 	}
@@ -2314,6 +2352,15 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				role = factoryStepRole(kind)
 				break
 			}
+			if last.WorkerRole == "implementer" && last.ResumeTo == "" && factoryRoundUnpublished(i) {
+				// The round's head never reached the remote, so the checks a
+				// park would wait on do not exist: the implementer publishes
+				// its round instead of parking on an unpublished head.
+				kind = "publish"
+				role = "implementer"
+				i.History = append(i.History, FactoryEvent{At: now, Kind: "round_unpublished", Message: "the round's head is not the pull request's; publishing it"})
+				break
+			}
 			if last.ResumeTo == "" && last.WorkerRole == "implementer" && factoryParkedWaiting(i, *last) && !factoryRoundAwaitsReview(i) {
 				// A legacy parked_waiting park whose ResumeTo was left empty
 				// (for example, parked on no_progress, not_converging, or
@@ -2352,6 +2399,15 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					// as the item's own (factoryRoundBase reads it).
 					kind = "implement"
 					role = "implementer"
+					break
+				}
+				if factoryRoundUnpublished(i) {
+					// Safety net: a round whose head the pull request does not
+					// stand on resumes into publish rather than waiting on
+					// checks for a head the remote never received.
+					kind = "publish"
+					role = "implementer"
+					i.History = append(i.History, FactoryEvent{At: now, Kind: "round_unpublished", Message: "the round's head is not the pull request's; publishing it"})
 					break
 				}
 				r := &i.Rounds[len(i.Rounds)-1]
@@ -8301,6 +8357,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 		})
 		return nil
 	}
+	factoryClearSettledRecovery(&next, e.ID)
 	_, err = c.internalUpdate(dispatched, "complete", func(dst *FactoryItem) error { *dst = next; dst.Version = dispatched.Version; return nil })
 	if err == nil {
 		c.noteNewPulls(dispatched, next)

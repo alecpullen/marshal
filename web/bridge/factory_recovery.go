@@ -1094,6 +1094,34 @@ func (c *FactoryController) finishCollector(effectID string, collector *factoryC
 // delegated work it handed back, or — when nothing named the turn any more — an
 // uncertain effect with the recovery decision every unreadable step raises.
 //
+// factoryClearSettledRecovery clears the recovery decision raised for effect
+// effectID once that effect is completed and no effect is dispatched or
+// uncertain: the step settled and the decision was only about its outcome. The
+// item takes the state its next step runs in, as factoryStateAfterRecovery does.
+func factoryClearSettledRecovery(dst *FactoryItem, effectID string) {
+	if dst.Decision == nil || dst.Decision.Kind != "recovery" {
+		return
+	}
+	var settled *FactoryEffect
+	for n := range dst.Effects {
+		e := &dst.Effects[n]
+		if e.ID == effectID {
+			settled = e
+			continue
+		}
+		if e.Status == "dispatched" || e.Status == "uncertain" {
+			return
+		}
+	}
+	if settled == nil || settled.Status != "completed" {
+		return
+	}
+	dst.Decision = nil
+	if dst.State == "recovering" || dst.State == "needs_input" {
+		dst.State = factoryStateAfterRecovery(*settled)
+	}
+}
+
 // A step the journal left uncertain because the bridge shut down before its turn
 // ended, or because its dispatch was cancelled, is completed too: the turn the
 // journal names the collection read is proof of what the step did, whatever the
@@ -1233,9 +1261,7 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 		// a recovery of that kind.
 		next.State = factoryStateAfterRecovery(e)
 	}
-	if next.State != "recovering" && next.Decision != nil && next.Decision.Kind == "recovery" {
-		next.Decision = nil
-	}
+	factoryClearSettledRecovery(&next, e.ID)
 	if uncertain {
 		next.History = append(next.History, FactoryEvent{At: c.now(), Kind: "collected", EffectID: e.ID,
 			Message: "the turn the journal named was collected after the step was left uncertain; its outcome completes the " + e.Kind + " step"})
@@ -1330,14 +1356,12 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				copy.Effects[len(copy.Effects)-1].Status = "dispatched"
 				next, err := CompleteFactoryEffect(copy, e.ID, out, c.now())
 				if err == nil {
+					factoryClearSettledRecovery(&next, e.ID)
 					if (e.Kind == "spawn" || e.Kind == "resume") && !obs.RuntimeKnown {
 						factoryDecision(&next, "recovery", "worker found; runtime and active work remain unconfirmed", c.now())
 						next.State = "recovering"
 					} else if item.State == "recovering" && next.State == "recovering" {
 						next.State = factoryStateAfterRecovery(e)
-					}
-					if next.State != "recovering" && next.Decision != nil && next.Decision.Kind == "recovery" {
-						next.Decision = nil
 					}
 					if next.Decision == nil && next.State == "needs_input" {
 						// The step the reconcile just confirmed is the factory's

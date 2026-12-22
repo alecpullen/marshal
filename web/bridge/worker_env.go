@@ -8,6 +8,7 @@ package bridge
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -62,4 +63,31 @@ func workerEnvOwned(name string) bool {
 		}
 	}
 	return false
+}
+
+// factoryWorkerEnv is the environment a factory worker's host process starts
+// with: the daemon's, then the host's workerEnv in name order, then the
+// worker's own temp root, which always wins (factory-shared-build-cache D1,
+// D3). With no controller, no store or unreadable settings it is workerTmpEnv
+// unchanged, and with no workerEnv it is workerTmpEnv too.
+func (f *Fleet) factoryWorkerEnv(dir string) []string {
+	if f == nil || f.factory == nil || f.factory.store == nil {
+		return workerTmpEnv(dir)
+	}
+	settings, _, err := f.factory.store.HostSettings()
+	if err != nil || len(settings.WorkerEnv) == 0 {
+		return workerTmpEnv(dir)
+	}
+	names := make([]string, 0, len(settings.WorkerEnv))
+	for name := range settings.WorkerEnv {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	env := os.Environ()
+	for _, name := range names {
+		env = append(env, name+"="+settings.WorkerEnv[name])
+	}
+	// The temp root is appended last: os/exec keeps the last value of a
+	// duplicated key, and a worker must keep its own TMPDIR and GOTMPDIR.
+	return append(env, "TMPDIR="+dir, "GOTMPDIR="+dir)
 }

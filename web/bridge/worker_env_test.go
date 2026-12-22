@@ -3,8 +3,10 @@ package bridge
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A worker env name is a plain variable name, and a name the factory owns is
@@ -71,5 +73,78 @@ func TestWorkerEnvRoundTrips(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "workerEnv") {
 		t.Fatalf("settings without worker env carry the key: %s", raw)
+	}
+}
+
+// A factory worker's host child starts with the host's workerEnv in its
+// environment, and still keeps its own temp root (factory-shared-build-cache
+// D1, D3).
+func TestFactoryWorkerChildGetsHostEnv(t *testing.T) {
+	f := NewFleet(NewWorkspace(filepath.Join(t.TempDir(), "fleet.json")), "", nil, t.TempDir(), Limits{MaxConcurrent: 1}, "")
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenFactoryStore: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if _, _, err := store.PutHostSettings(FactoryHostSettings{
+		Lanes:     1,
+		WorkerEnv: map[string]string{"GOFLAGS": "-trimpath"},
+	}, ""); err != nil {
+		t.Fatalf("PutHostSettings: %v", err)
+	}
+	f.SetFactoryController(NewFactoryController(store, nil, f.now))
+
+	a := Agent{ID: "worker-env", Project: t.TempDir(), FactoryItemID: "item-1", FactoryRole: "implementer"}
+	child, err := f.newRuntime(a)
+	if err != nil {
+		t.Fatalf("newRuntime: %v", err)
+	}
+	if got, ok := workerTempEnvValue(child.Env, "GOFLAGS"); !ok || got != "-trimpath" {
+		t.Fatalf("GOFLAGS = %q (set %v), want -trimpath", got, ok)
+	}
+	want := filepath.Join(f.stateDir, "tmp", a.ID)
+	for _, key := range []string{"TMPDIR", "GOTMPDIR"} {
+		got, ok := workerTempEnvValue(child.Env, key)
+		if !ok || got != want {
+			t.Fatalf("%s = %q (set %v), want %q", key, got, ok, want)
+		}
+	}
+}
+
+// With no controller the worker's environment is workerTmpEnv unchanged.
+func TestFactoryWorkerEnvWithoutSettings(t *testing.T) {
+	f := NewFleet(NewWorkspace(filepath.Join(t.TempDir(), "fleet.json")), "", nil, t.TempDir(), Limits{MaxConcurrent: 1}, "")
+	dir := filepath.Join(f.stateDir, "tmp", "worker-none")
+	got := f.factoryWorkerEnv(dir)
+	want := workerTmpEnv(dir)
+	if !slices.Equal(got, want) {
+		t.Fatalf("factoryWorkerEnv = %v, want workerTmpEnv %v", got, want)
+	}
+}
+
+// An agent with no factory item still has a nil environment, so it inherits
+// os.Environ() and gets no workerEnv.
+func TestOrdinaryAgentChildIgnoresWorkerEnv(t *testing.T) {
+	f := NewFleet(NewWorkspace(filepath.Join(t.TempDir(), "fleet.json")), "", nil, t.TempDir(), Limits{MaxConcurrent: 1}, "")
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenFactoryStore: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if _, _, err := store.PutHostSettings(FactoryHostSettings{
+		Lanes:     1,
+		WorkerEnv: map[string]string{"GOFLAGS": "-trimpath"},
+	}, ""); err != nil {
+		t.Fatalf("PutHostSettings: %v", err)
+	}
+	f.SetFactoryController(NewFactoryController(store, nil, time.Now))
+
+	a := Agent{ID: "ordinary-env", Project: t.TempDir()}
+	child, err := f.newRuntime(a)
+	if err != nil {
+		t.Fatalf("newRuntime: %v", err)
+	}
+	if child.Env != nil {
+		t.Fatalf("an ordinary agent's child got an environment of its own: %v", child.Env)
 	}
 }

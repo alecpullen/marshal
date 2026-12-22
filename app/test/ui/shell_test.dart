@@ -200,6 +200,7 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
   StartPlace? startPage,
   bool routed = false,
   List<FactoryItem>? factoryItems,
+  Map<String, FactoryItemStatus> factoryStatuses = const {},
 }) async {
   tester.view.physicalSize = const Size(1440, 900);
   tester.view.devicePixelRatio = 1;
@@ -210,6 +211,7 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
       FixtureHost(
         name: 'local',
         agents: [agent(id: 'a-1')],
+        factoryStatuses: factoryStatuses,
         factoryItems:
             factoryItems ??
             [
@@ -3122,6 +3124,54 @@ void main() {
     await tester.pump();
     expect(written.last, '/work?view=queue');
     expect(find.byType(FloorQueue), findsOneWidget);
+  });
+
+  testWidgets('Resume on a paused item on Work posts resume through the '
+      'shell wiring', (tester) async {
+    final paused = factoryItem(
+      id: 'wo-paused',
+      title: 'Paused for the freeze',
+      state: 'stopped',
+    );
+    final wired = await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+      factoryItems: [paused],
+      factoryStatuses: {
+        'wo-paused': FactoryItemStatus(
+          itemID: 'wo-paused',
+          waitingSince: '2026-11-17T09:00:00Z',
+          retryNeedsRounds: false,
+          unpushed: 0,
+          unpushedKnown: false,
+          observedAt: '',
+          actions: const ['resume', 'close'],
+        ),
+      },
+    );
+    wired.fixture.servePost(
+      'local',
+      '/api/factory/items/wo-paused/commands',
+      factoryItem(id: 'wo-paused', title: 'Paused for the freeze').toJson(),
+    );
+
+    // The item is listed under Paused (folded by default, so open it).
+    expect(find.text('Paused'), findsWidgets);
+    await tester.tap(find.text('Paused').first);
+    await tester.pump();
+    expect(find.text('Paused for the freeze'), findsWidgets);
+    await tester.tap(find.text('Resume').first);
+    await settle(tester);
+
+    final posts = wired.fixture
+        .requests('local')
+        .where(
+          (r) =>
+              r.method == 'POST' &&
+              r.uri == '/api/factory/items/wo-paused/commands',
+        );
+    expect(posts, hasLength(1));
+    expect(posts.single.body, contains('"kind":"resume"'));
   });
 
   testWidgets('a link to a missing item says so', (tester) async {

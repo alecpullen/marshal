@@ -34,7 +34,11 @@ enum FloorGrouping { waitingOn, programme, stage }
 /// [ready] is an item whose pull request is reviewed and green and only waits
 /// for the person to merge it: the person's move, but one with no decision to
 /// answer, so it is its own group above [you].
-enum FloorWaitGroup { ready, you, working, checks, queued, merged }
+///
+/// [paused] is an item a person paused (state `stopped`): it is not running,
+/// does not need the person and holds no lane, so it has its own muted group
+/// after the queue, with Resume and Close as its moves.
+enum FloorWaitGroup { ready, you, working, checks, queued, paused, merged }
 
 /// One row of the attention list: a work item, the group it belongs to, and
 /// the three lines the row draws.
@@ -285,6 +289,7 @@ Set<String> defaultFloorFolded(
 
 bool _foldsByDefault(FloorListGroup group, {required bool narrow}) {
   if (group.key == floorQueuedGroupKey ||
+      group.key == floorPausedGroupKey ||
       group.key == floorMergedGroupKey ||
       group.key == floorStageQueuedGroupKey ||
       group.key == floorStageMergedGroupKey) {
@@ -305,6 +310,7 @@ const floorWorkingGroupKey = 'working';
 const floorChecksGroupKey = 'checks';
 const floorQueuedGroupKey = 'queued';
 const floorMergedGroupKey = 'merged';
+const floorPausedGroupKey = 'paused';
 const programmeKeyPrefix = 'programme:';
 const otherWorkGroupKey = 'other';
 const stageKeyPrefix = 'stage:';
@@ -420,7 +426,11 @@ List<FloorListRow> _rows(
     // An item the bridge has nothing to say about, that is not merged today,
     // is left out: the list says who has the next move, and it does not know.
     if (group == null) continue;
-    final since = group == FloorWaitGroup.merged ? mergedAt : _sinceOf(status);
+    final since = group == FloorWaitGroup.merged
+        ? mergedAt
+        : group == FloorWaitGroup.paused
+        ? (_sinceOf(status) ?? lastActiveOfItem(order.item))
+        : _sinceOf(status);
     final donor = (status?.inheritedFrom ?? '').trim();
     rows.add(
       FloorListRow(
@@ -514,6 +524,9 @@ FloorWaitGroup? _waitGroupOf(
   bool includeEarlierMerges = false,
 }) {
   bool finishedRow() => mergedToday || includeEarlierMerges;
+  // A paused item is its own group, whatever the status says: it is not
+  // running, does not need the person and holds no lane.
+  if (order.item.state == 'stopped') return FloorWaitGroup.paused;
   // A pause holds the item's next step until a person resumes the factory, so
   // the move is the person's. It lists under Waiting on you, where a folded
   // queue would hide the pause. An item with a decision or a worker's request
@@ -669,6 +682,8 @@ String _nowLine(
     return paused;
   }
   switch (group) {
+    case FloorWaitGroup.paused:
+      return pausedWordsOf(item);
     case FloorWaitGroup.ready:
       final need = _unmergedNeedOf(item);
       if (need == null) return 'Ready to merge';
@@ -729,6 +744,23 @@ String _nowLine(
       final pr = item.pRs.where((pr) => pr.state == 'merged').lastOrNull;
       return pr == null ? 'Merged' : 'Merged #${pr.number}';
   }
+}
+
+/// What a paused item says: the bridge's own words for who paused it and why,
+/// from the newest history event that records the stop, else just "Paused".
+String pausedWordsOf(FactoryItem item) {
+  for (final event in item.history.reversed) {
+    final kind = event.kind.toLowerCase();
+    if (!kind.contains('stop') && !kind.contains('paus')) continue;
+    final words = _firstLine(event.message);
+    final actor = (event.provenance?.actor?.name ?? '').trim();
+    final by = actor.isEmpty ? '' : ' by $actor';
+    if (words.isEmpty) return 'Paused$by';
+    return words.toLowerCase().startsWith('paused')
+        ? words
+        : 'Paused$by · $words';
+  }
+  return 'Paused';
 }
 
 /// The first need [item] is stacked on that has not merged, or null when it
@@ -877,6 +909,7 @@ List<FloorListGroup> _byWaitingOn(
     (FloorWaitGroup.working, floorWorkingGroupKey, 'Agents working'),
     (FloorWaitGroup.checks, floorChecksGroupKey, 'Waiting on checks'),
     (FloorWaitGroup.queued, floorQueuedGroupKey, 'Queued'),
+    (FloorWaitGroup.paused, floorPausedGroupKey, 'Paused'),
     (FloorWaitGroup.merged, floorMergedGroupKey, 'Merged today'),
   ];
   return [
@@ -947,7 +980,9 @@ List<FloorListRow> _ordered(Iterable<FloorListRow> rows) {
         }
         return _byOldestWait(a, b);
       });
-    case FloorWaitGroup.working || FloorWaitGroup.checks:
+    case FloorWaitGroup.working ||
+        FloorWaitGroup.checks ||
+        FloorWaitGroup.paused:
       list.sort(_byOldestWait);
   }
   return list;

@@ -166,6 +166,8 @@ class NowAskDesk {
         onProposeChange: config.onProposeChange,
         onDropNeed: config.onDropNeed,
         onStop: config.onStop,
+        onResume: config.onResume,
+        onClose: config.onClose,
         onAccept: config.onAccept,
         onAdoptHead: config.onAdoptHead,
         onStopWorker: config.onStopWorker,

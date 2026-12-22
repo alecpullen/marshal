@@ -225,6 +225,7 @@ List<NowGroup> nowGroups({
           FloorWaitGroup.checks ||
           FloorWaitGroup.ready ||
           FloorWaitGroup.merged ||
+          FloorWaitGroup.paused ||
           null:
         // A person-wait item is shown through its ask; queued and unknown
         // orders are not Now's (D9).

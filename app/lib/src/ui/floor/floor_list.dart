@@ -97,6 +97,7 @@ class FloorList extends StatelessWidget {
       floorChecksGroupKey,
       floorReadyGroupKey,
       floorQueuedGroupKey,
+      floorPausedGroupKey,
       floorMergedGroupKey,
     ];
     if (groups.any((group) => !order.contains(group.key))) return groups;
@@ -310,6 +311,7 @@ class FloorList extends StatelessWidget {
       FloorWaitGroup.ready => e.ok,
       FloorWaitGroup.checks ||
       FloorWaitGroup.queued ||
+      FloorWaitGroup.paused ||
       FloorWaitGroup.merged => e.muted,
     };
   }

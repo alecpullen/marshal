@@ -809,6 +809,7 @@ class _FloorScreenState extends State<FloorScreen> {
               state == StateKind.empty ||
               (state == null &&
                   model.allOrders.isEmpty &&
+                  model.pausedOrders.isEmpty &&
                   model.unreadable.isEmpty);
 
           // A read that gave no orders to count has no attention line to
@@ -883,7 +884,7 @@ class _FloorScreenState extends State<FloorScreen> {
           final allGroups =
               widget.groups ??
               floorListGroups(
-                model.allOrders,
+                [...model.allOrders, ...model.pausedOrders],
                 const {},
                 widget.grouping,
                 widget.now,

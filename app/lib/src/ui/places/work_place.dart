@@ -410,7 +410,9 @@ class WorkPlace extends StatelessWidget {
         store,
         hostFilter: hostFilter,
         hasOrders:
-            floorModel.allOrders.isNotEmpty || floorModel.unreadable.isNotEmpty,
+            floorModel.allOrders.isNotEmpty ||
+            floorModel.pausedOrders.isNotEmpty ||
+            floorModel.unreadable.isNotEmpty,
       );
       // The Timeline view's rows (D8) and the health line's lost time (D9),
       // both read from the timelines the store already holds. Nothing is
@@ -431,8 +433,10 @@ class WorkPlace extends StatelessWidget {
       );
       final factory = services.factory.factory;
       final inboxModel = services.attention.inbox;
+      // The list draws the paused items beside the rest; no count does.
+      final listed = [...floorModel.allOrders, ...floorModel.pausedOrders];
       return WorkDesk(
-        orders: floorModel.allOrders,
+        orders: listed,
         statuses: statuses,
         asks: inboxModel.asks,
         now: store.now,
@@ -480,7 +484,7 @@ class WorkPlace extends StatelessWidget {
           // The attention list's three groupings, its folded groups and its one
           // health line (D3, D4, D9).
           groups: floorListGroups(
-            floorModel.allOrders,
+            listed,
             statuses,
             floorGrouping,
             store.now,

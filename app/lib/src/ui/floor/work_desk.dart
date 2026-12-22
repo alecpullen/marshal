@@ -110,8 +110,11 @@ class _WorkDeskState extends State<WorkDesk> {
         ? NowGroupKind.stopped
         : switch (row.group) {
             FloorWaitGroup.you => NowGroupKind.needsYou,
+            // A paused item is shown as an item that is not running: it is not
+            // a stop to explain, so the pane has no "Why it stopped".
             FloorWaitGroup.working ||
             FloorWaitGroup.checks ||
+            FloorWaitGroup.paused ||
             FloorWaitGroup.queued => NowGroupKind.running,
             FloorWaitGroup.ready => NowGroupKind.ready,
             FloorWaitGroup.merged => NowGroupKind.doneToday,

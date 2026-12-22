@@ -26,6 +26,8 @@ class NowDetail extends StatefulWidget {
     this.spend,
     this.card,
     this.cardHasReason = false,
+    this.width = Layout.inspector,
+    this.onClose,
     this.onOpenFullPage,
     this.onOpenActivity,
   });
@@ -60,6 +62,12 @@ class NowDetail extends StatefulWidget {
   /// pane draws no second *Why it stopped* box.
   final bool cardHasReason;
 
+  /// The pane's width: the inspector's, or the window's when it covers a phone.
+  final double width;
+
+  /// Closes the pane when it covers the list.
+  final VoidCallback? onClose;
+
   /// Opens the work item's page.
   final VoidCallback? onOpenFullPage;
 
@@ -85,7 +93,8 @@ class _NowDetailState extends State<NowDetail> {
   @override
   Widget build(BuildContext context) {
     return DetailPane(
-      width: Layout.inspector,
+      width: widget.width,
+      onClose: widget.onClose,
       header: _header(context),
       body: _body(context),
     );
@@ -287,7 +296,8 @@ class _NowDetailState extends State<NowDetail> {
   Widget _activityRow(BuildContext context, ActivityEntry entry) {
     final e = Ember.of(context);
     final at = entry.at;
-    final age = at == null ? 'Unknown' : relativeAge(at, widget.now);
+    // The compact age: "5h", not "5h 30m", so the column never cuts it.
+    final age = at == null ? '?' : relativeAge(at, widget.now).split(' ').first;
     final who = entry.who.trim();
     final text = entry.text.trim();
     final line = who.isEmpty
@@ -301,7 +311,7 @@ class _NowDetailState extends State<NowDetail> {
           child: Text(
             age,
             maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            softWrap: false,
             style: e.monoSmall.tint(e.muted),
           ),
         ),

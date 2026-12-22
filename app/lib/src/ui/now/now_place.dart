@@ -59,6 +59,7 @@ class NowPlace extends StatefulWidget {
     this.onOpenFullPage,
     this.onOpenActivity,
     this.onOpenItem,
+    this.onClose,
     this.modelFor,
     this.spendFor,
   });
@@ -116,6 +117,9 @@ class NowPlace extends StatefulWidget {
   /// Opens another work item on the entry's host: what an open action that
   /// names an item does.
   final void Function(String host, String itemID)? onOpenItem;
+
+  /// Closes the pane when it covers the list (below `Layout.medium`).
+  final VoidCallback? onClose;
 
   /// The model to show in the detail pane's properties, when known.
   final String? Function(NowEntry entry)? modelFor;
@@ -434,8 +438,12 @@ class _NowPlaceState extends State<NowPlace> {
             ],
           );
         }
-        // Below `Layout.medium` the pane opens as a sheet from the right
-        // edge over the list.
+        // Below `Layout.medium` the pane covers the list from the right edge
+        // (the whole width on a phone), with its own close; the pane brings
+        // the fill, so the list never shows through its header.
+        final width = constraints.maxWidth < Layout.inspector
+            ? constraints.maxWidth
+            : Layout.inspector;
         return Stack(
           children: [
             Positioned.fill(child: list),
@@ -443,14 +451,23 @@ class _NowPlaceState extends State<NowPlace> {
               top: 0,
               bottom: 0,
               right: 0,
-              child: SizedBox(
-                width: Layout.inspector,
-                child: Sheet(
-                  title: selected.title,
-                  maxWidth: Layout.inspector,
-                  scrollable: false,
-                  child: detail,
-                ),
+              child: NowDetail(
+                key: ValueKey('${selected.host}/${selected.id}'),
+                entry: selected,
+                now: widget.now,
+                view: _viewFor(selected),
+                model: widget.modelFor?.call(selected),
+                spend: widget.spendFor?.call(selected),
+                card: asked.card,
+                cardHasReason: asked.hasReason,
+                width: width,
+                onClose: widget.onClose,
+                onOpenFullPage: widget.onOpenFullPage == null
+                    ? null
+                    : () => widget.onOpenFullPage!(selected),
+                onOpenActivity: widget.onOpenActivity == null
+                    ? null
+                    : () => widget.onOpenActivity!(selected),
               ),
             ),
           ],

@@ -594,10 +594,14 @@ Widget _now({StateKind? state, String? host, String? id}) {
     ),
     history: [
       for (final (index, (kind, message, minutes)) in const [
-        ('created', 'the draft was created', 400),
-        ('implement_started', 'the implementer started', 340),
-        ('review_completed', 'the reviewer finished round 1', 310),
-        ('restack_conflict', 'main moved 3 commits', 300),
+        ('created', 'created the draft', 400),
+        ('implement_started', 'started the work', 340),
+        ('review_completed', 'finished round 1', 310),
+        (
+          'restack_conflict',
+          'hit a restack conflict: main moved 3 commits',
+          300,
+        ),
       ].indexed)
         contract.FactoryEvent(
           sequence: index + 1,
@@ -736,6 +740,7 @@ Widget _now({StateKind? state, String? host, String? id}) {
     onRetry: () {},
     onOpenFullPage: (_) {},
     onOpenActivity: (_) {},
+    onClose: () {},
     modelFor: (_) => 'claude-sonnet-5-5',
     spendFor: (entry) => entry.id == 'wo-rebase' ? '\$0.84' : '\$0.62',
   );

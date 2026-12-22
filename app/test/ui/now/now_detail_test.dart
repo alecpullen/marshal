@@ -224,8 +224,9 @@ void main() {
     expect(selected.map((e) => e.id), ['a-1']);
   });
 
-  testWidgets('below medium it opens as a sheet', (tester) async {
+  testWidgets('below medium it covers the list', (tester) async {
     final ask = approvalAsk();
+    var closed = 0;
     await pump(
       tester,
       NowPlace(
@@ -236,12 +237,15 @@ void main() {
         host: 'local',
         id: 'a-1',
         onAnswer: (_, _, {reply, answers}) async {},
+        onClose: () => closed++,
       ),
       width: 900,
     );
 
+    // The pane covers the list with its own fill and close, not a bare sheet.
     expect(find.byType(DetailPane), findsOneWidget);
-    expect(find.byType(Sheet), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    expect(closed, 1);
   });
 
   testWidgets('Open full page goes to the item', (tester) async {

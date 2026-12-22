@@ -2583,6 +2583,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   _nowItemAsks(factory, view, command: command, error: error),
         onOpenItem: (host, itemID) =>
             navigation.go(Place(PlaceKind.thread, host: host, id: itemID)),
+        onClose: () => navigation.go(const Place.now()),
         modelFor: (entry) {
           final order = entry.order;
           if (order == null) return null;

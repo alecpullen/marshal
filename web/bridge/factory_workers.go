@@ -627,6 +627,39 @@ func (w *factoryWorkers) recordTurn(item FactoryItem, effect FactoryEffect, turn
 	}
 }
 
+// recordCheckoutSynced journals the checkout the bridge fast-forwarded onto the
+// head the journal adopted for the delivery pull request, before the
+// implementer's turn is sent. The event is evidence about the checkout, not
+// about the step's outcome: a write that loses its race with the item's own
+// move changes nothing, so it is logged and never fails the turn.
+func (w *factoryWorkers) recordCheckoutSynced(item FactoryItem, effect FactoryEffect, head string) {
+	if head == "" || w == nil || w.fleet == nil || w.fleet.factory == nil || w.fleet.factory.store == nil {
+		return
+	}
+	c := w.fleet.factory
+	latest, err := c.store.Get(item.ID)
+	if err != nil {
+		return
+	}
+	_, err = c.internalUpdate(latest, "checkout_synced", func(dst *FactoryItem) error {
+		if len(dst.Effects) == 0 {
+			return ErrFactoryConflict
+		}
+		last := dst.Effects[len(dst.Effects)-1]
+		if last.ID != effect.ID || last.Status != "dispatched" {
+			// The step moved on while the checkout was synced: another
+			// writer owns it, and there is nothing to record.
+			return ErrFactoryConflict
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "checkout_synced", EffectID: effect.ID,
+			Message: "the checkout was fast-forwarded onto the adopted head " + factorySeedShortSHA(head)})
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrFactoryConflict) {
+		slog.Default().Warn("webbridge: record the synced checkout", "item", item.ID, "effect", effect.ID, "err", err)
+	}
+}
+
 // factoryReviewCheckoutChangedError is the definite invalid review a reviewer's
 // own turn proves when the exact worker is owned, its turn and active work are
 // idle, and its checkout head is readable and off the head the review was
@@ -1010,7 +1043,35 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	if w.fleet.factory != nil && w.fleet.factory.store != nil {
 		item = w.fleet.factory.store.HydrateCheckLogs(item)
 	}
-	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff)
+	// An implementer's checkout is brought onto the head the journal adopted
+	// for the delivery pull request before its turn is sent: a publication of
+	// a checkout left behind the branch would be refused, so the checkout is
+	// fast-forwarded first, and what it could not be fast-forwarded onto is
+	// named in the prompt below.
+	checkoutBehind := ""
+	if effect.Kind == "implement" && worker.Role == "implementer" {
+		git := newFactoryGit(w.fleet)
+		moved, err := git.syncAdoptedHead(ctx, item, worker)
+		if err != nil {
+			return result, err
+		}
+		if moved {
+			if w.fleet.factory != nil && w.fleet.factory.store != nil {
+				if latest, getErr := w.fleet.factory.store.Get(item.ID); getErr == nil {
+					item = latest
+				}
+			}
+			if len(item.PRs) > 0 {
+				w.recordCheckoutSynced(item, effect, item.PRs[len(item.PRs)-1].HeadSHA)
+			}
+		} else if remote, head, ok, serr := git.adoptedHeadBehind(ctx, item, worker); serr == nil && ok {
+			// The checkout could not be fast-forwarded — it is dirty, or it
+			// has commits of its own — so the implementer is told both heads
+			// and catches it up itself.
+			checkoutBehind = factoryCheckoutBehindSection(remote, head, item.Branch)
+		}
+	}
+	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind)
 	if err != nil {
 		return result, err
 	}

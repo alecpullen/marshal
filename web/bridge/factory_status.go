@@ -43,6 +43,12 @@ const (
 const (
 	factoryFailureReviewCheckoutChanged = "review_checkout_changed"
 	factoryFailureOutcomeUnconfirmed    = "outcome_unconfirmed"
+	// factoryFailurePublishRewind is a publication refused because the
+	// checkout's head is an ancestor of the delivery branch's head: publishing
+	// it would move the branch backwards. Nothing was pushed, so the outcome
+	// is definite, and the implementer catches its checkout up in the round it
+	// is already in (publish never rewinds a branch).
+	factoryFailurePublishRewind = "publish_rewind"
 )
 
 // The newest worker's state, as the fleet holds it (legibility spec D1).

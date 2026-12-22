@@ -1463,6 +1463,13 @@ func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e
 	}
 	head, tree, err := f.pushResult(ctx, item, *e.Worker, res, factoryRoundBase(item), factoryPublishExpected(item), false)
 	if err != nil {
+		if errors.Is(err, errFactoryPublishRewind) {
+			// The refusal is definite and keeps its identity through the
+			// uncertain classification, so the controller settles the rewind
+			// as the failed publication it is rather than an uncertain
+			// outcome.
+			return out, fmt.Errorf("%w: publish: %w", ErrFactoryUncertain, err)
+		}
 		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 	}
 	out.HeadSHA, out.TreeSHA = head, tree

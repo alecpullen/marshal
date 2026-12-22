@@ -1217,14 +1217,21 @@ type FactoryOutcome struct {
 	// one: the command, how long it took and whether it passed. The controller
 	// copies it onto the round, where the item's activity and timeline read it.
 	// It is omitted when no check ran.
-	PrePush   *FactoryPrePush `json:"prePush,omitempty"`
-	HeadSHA   string          `json:"headSha"`
-	TreeSHA   string          `json:"treeSha"`
-	BaseSHA   string          `json:"baseSha"`
-	Worker    *FactoryWorker  `json:"worker"`
-	PR        *FactoryPR      `json:"pr"`
-	Report    *FactoryReport  `json:"report"`
-	Confirmed bool            `json:"confirmed"`
+	PrePush *FactoryPrePush `json:"prePush,omitempty"`
+	// PublishRewind is the refusal of a publication that would rewind the
+	// delivery branch: the checkout's head is an ancestor of the branch's head,
+	// so nothing was pushed and the outcome is a definite failure. The
+	// implementer's prompt names both heads so it can catch its checkout up.
+	// It is omitted on every other outcome, so a record journalled before it
+	// existed keeps its bytes.
+	PublishRewind *FactoryPublishRewind `json:"publishRewind,omitempty"`
+	HeadSHA       string                `json:"headSha"`
+	TreeSHA       string                `json:"treeSha"`
+	BaseSHA       string                `json:"baseSha"`
+	Worker        *FactoryWorker        `json:"worker"`
+	PR            *FactoryPR            `json:"pr"`
+	Report        *FactoryReport        `json:"report"`
+	Confirmed     bool                  `json:"confirmed"`
 	// Delegated is the waiting turn a worker effect hands back instead of a
 	// result: the turn launched children it did not prove settled, so the report
 	// it wrote before they settled is early and is never applied. It is omitted
@@ -1268,6 +1275,16 @@ type FactoryOutcome struct {
 	// on the wire: CompleteFactoryEffect copies it onto the effect's own
 	// FailureCode.
 	FailureCode string `json:"-"`
+}
+
+// FactoryPublishRewind is a publication the bridge refused because the
+// checkout's head is an ancestor of the delivery branch's head: publishing it
+// would move the branch backwards and discard the remote's commits. Nothing was
+// pushed. Remote is the head the delivery branch stood on and Head the
+// checkout's head that is its ancestor.
+type FactoryPublishRewind struct {
+	Remote string `json:"remote"`
+	Head   string `json:"head"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a

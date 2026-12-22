@@ -5073,10 +5073,7 @@ final screens = <ScreenCase>[
     'library · preferences · inaccessible source',
     entries: const [_unavailableSourcePreference],
   ),
-  _preferencesCase(
-    'library · preferences · stale revision',
-    error: 'preference revision is stale',
-  ),
+  _preferencesCase('library · preferences · stale revision', stale: true),
   _preferencesCase(
     'library · preferences · unavailable ledger',
     unavailable: 'preferences unavailable: no host-local preference ledger',

@@ -160,7 +160,7 @@ class _PreferencesSectionState extends State<PreferencesSection> {
               if (model.unavailable != null) ...[
                 const SizedBox(height: Space.s12),
                 StateMessage.unreadable(
-                  what: 'Some proposals were not reconciled',
+                  what: 'The full preference list',
                   reason: model.unavailable!,
                 ),
               ],
@@ -168,7 +168,7 @@ class _PreferencesSectionState extends State<PreferencesSection> {
           );
         } else if (model.unavailable != null) {
           body = StateMessage.unreadable(
-            what: 'Personal preferences',
+            what: 'The preference ledger',
             reason: model.unavailable!,
             action: retry,
           );

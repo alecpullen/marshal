@@ -43,6 +43,11 @@ type FactoryItemStatus struct {
 	// refused (design D3, D7). It is omitted when false, so a status a client
 	// reads from an older bridge keeps its shape.
 	RetryNeedsMerges bool `json:"retryNeedsMerges,omitempty"`
+	// RetryBrief is the instruction the bridge suggests for a retry of the
+	// item's current decision: the findings that keep it from converging, or
+	// the failure that stopped it. Empty when there is none. A client
+	// pre-fills its retry reason with it.
+	RetryBrief string `json:"retryBrief,omitempty"`
 	// Worker is the item's newest worker as the fleet holds it, or nil when
 	// the item has none.
 	Worker *FactoryWorkerStatus `json:"worker,omitempty"`

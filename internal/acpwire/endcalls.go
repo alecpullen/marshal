@@ -76,8 +76,13 @@ type PostmortemResult struct {
 }
 
 // ReflectResult is session/reflect's result: the advisory entry's display text.
+//
+// SuggestionSummary is the server-generated result-time summary of the project
+// suggestions the commit queued, merged, or found already covered or reviewed.
+// Later status changes appear in the memory surfaces, never here.
 type ReflectResult struct {
-	Text string `json:"text"`
+	Text              string `json:"text"`
+	SuggestionSummary string `json:"suggestionSummary,omitempty"`
 }
 
 // NewSessionParams is session/new's params when it replaces a session: the

@@ -709,6 +709,35 @@ type Session interface {
 	// the session's service.
 	DeleteMemory(ctx context.Context, id int64) error
 
+	// Suggestions lists the project's suggestions: pending first, then
+	// resolved history.
+	//
+	// ACP: session/suggestion_list (exists).
+	Suggestions(ctx context.Context) (acpwire.SuggestionsResult, error)
+
+	// EditSuggestion changes a pending suggestion's lesson and kind at
+	// revision.
+	//
+	// ACP: session/suggestion_edit (exists).
+	EditSuggestion(ctx context.Context, id, revision int64, lesson, kind string) (acpwire.SuggestionResult, error)
+
+	// ApproveSuggestion applies a pending suggestion to project memory at
+	// revision.
+	//
+	// ACP: session/suggestion_approve (exists).
+	ApproveSuggestion(ctx context.Context, id, revision int64) (acpwire.SuggestionResult, error)
+
+	// DismissSuggestion resolves a pending suggestion as dismissed.
+	//
+	// ACP: session/suggestion_dismiss (exists).
+	DismissSuggestion(ctx context.Context, id, revision int64) (acpwire.SuggestionResult, error)
+
+	// UndoSuggestion undoes an approved suggestion when its memory is
+	// unchanged.
+	//
+	// ACP: session/suggestion_undo (exists).
+	UndoSuggestion(ctx context.Context, id int64) (acpwire.SuggestionResult, error)
+
 	// Plugins lists the installed plugins: the global lockfile's, then the
 	// project lockfile's when the session is trusted.
 	//

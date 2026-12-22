@@ -699,6 +699,7 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		NextRound:         factoryNextRound(item, next),
 		RetryNeedsRounds:  factoryRetryNeedsRounds(item, next),
 		RetryNeedsMerges:  factoryRetryNeedsMerges(item, next),
+		RetryBrief:        factoryRetryBrief(item),
 		Actions:           factoryAdmittedActions(item, nil, queue.itemsFunc(), now),
 		Priority:          priority.Own,
 		EffectivePriority: priority.Effective,

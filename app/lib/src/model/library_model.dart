@@ -20,7 +20,12 @@ export '../client/contract.g.dart'
         SkillEntry,
         SkillPreview,
         SkillTypeBody,
-        SkillTypeView;
+        SkillTypeView,
+        SuggestionCitation,
+        SuggestionEntry,
+        SuggestionResult,
+        SuggestionSource,
+        SuggestionsResult;
 
 /// The six recognized skill types and their display labels, as the type
 /// selector offers them. An absent or unknown type shows as Uncategorized

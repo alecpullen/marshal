@@ -1,0 +1,273 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"marshal/internal/acpwire"
+	"marshal/internal/db"
+)
+
+// SuggestionStore is the project suggestion ledger the session's suggestion
+// operations use. *db.DB satisfies it; a stub satisfies it in tests.
+type SuggestionStore interface {
+	ListSuggestions(ctx context.Context, projectID int64) ([]db.Suggestion, error)
+	GetSuggestion(ctx context.Context, projectID, id int64) (db.Suggestion, error)
+	EditSuggestion(ctx context.Context, projectID, id, revision int64, lesson, kind string, now time.Time) (db.Suggestion, error)
+	ApproveSuggestion(ctx context.Context, projectID, id, revision int64, workspace string, now time.Time) (db.Suggestion, error)
+	DismissSuggestion(ctx context.Context, projectID, id, revision int64, now time.Time) (db.Suggestion, error)
+	UndoSuggestion(ctx context.Context, projectID, id int64, now time.Time) (db.Suggestion, error)
+	ReviewedLesson(ctx context.Context, projectID, suggestionID int64) (string, error)
+	GenerationTurnExists(generationID string, turnSeq int) (bool, error)
+}
+
+var _ SuggestionStore = (*db.DB)(nil)
+
+// SuggestionLessonSource is the conversion seam a host preference ledger
+// consumes: one suggestion's current reviewed lesson text, scoped to the owning
+// project. It mutates nothing. Session satisfies it, and New assigns the session
+// as its own suggestion source when the runtime supplied none.
+type SuggestionLessonSource interface {
+	ReviewedLesson(ctx context.Context, projectID, suggestionID int64) (string, error)
+}
+
+var _ SuggestionLessonSource = (*Session)(nil)
+
+// suggestionStore returns the ledger this session's suggestion operations use:
+// Deps.Suggestions when the runtime supplied one, else the state's project
+// database, else nil (no database: every call refuses with CodeNoDatabase).
+func (s *Session) suggestionStore() SuggestionStore {
+	if s.suggestions != nil {
+		return s.suggestions
+	}
+	if s.state == nil {
+		return nil
+	}
+	database := s.state.DB()
+	if database == nil {
+		return nil
+	}
+	return database
+}
+
+// citationTurn parses the trailing decimal integer of a cited turn reference.
+func citationTurn(turn string) (int, bool) {
+	ref := strings.TrimSpace(turn)
+	ref = strings.TrimPrefix(ref, "Turns ")
+	n, err := strconv.Atoi(ref)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// citationAccessible reports whether a cited turn still resolves: the live
+// transcript holds a message whose rendered reference is the cited string, or the
+// source's generation still holds an archived turn with that sequence number.
+func (s *Session) citationAccessible(store SuggestionStore, src db.SuggestionSource, turn string) bool {
+	n, ok := citationTurn(turn)
+	if !ok {
+		return false
+	}
+	if s.state != nil {
+		for _, m := range s.state.Messages() {
+			if m.ID == int64(n) {
+				return true
+			}
+		}
+	}
+	if store == nil || src.Generation == "" {
+		return false
+	}
+	exists, err := store.GenerationTurnExists(src.Generation, n)
+	return err == nil && exists
+}
+
+// sourceAvailable reports whether at least one cited turn of any source still
+// resolves. A source with no turns contributes none; a suggestion with no cited
+// turn at all is unavailable (a source-less item cannot be approved).
+func (s *Session) sourceAvailable(store SuggestionStore, row db.Suggestion) bool {
+	for _, src := range row.Sources {
+		for _, turn := range src.Turns {
+			if s.citationAccessible(store, src, turn) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// entryOf maps one ledger row to its wire entry, rechecking every citation and
+// setting SourceAvailable from that recheck.
+func (s *Session) entryOf(store SuggestionStore, row db.Suggestion) acpwire.SuggestionEntry {
+	entry := acpwire.SuggestionEntry{
+		ID:             row.ID,
+		Kind:           row.Kind,
+		State:          row.State,
+		OriginalLesson: row.OriginalLesson,
+		Lesson:         row.Lesson,
+		Revision:       row.Revision,
+		MemoryID:       row.MemoryID,
+		CreatedAt:      acpwire.Millis(row.CreatedAt),
+		UpdatedAt:      acpwire.Millis(row.UpdatedAt),
+	}
+	if row.ResolvedAt != nil {
+		entry.ResolvedAt = acpwire.Millis(*row.ResolvedAt)
+	}
+	available := false
+	for _, src := range row.Sources {
+		wireSource := acpwire.SuggestionSource{
+			ReflectionID: src.ReflectionID,
+			SessionID:    src.SessionID,
+			Generation:   src.Generation,
+			Rationale:    src.Rationale,
+		}
+		for _, turn := range src.Turns {
+			ok := s.citationAccessible(store, src, turn)
+			if ok {
+				available = true
+			}
+			wireSource.Citations = append(wireSource.Citations, acpwire.SuggestionCitation{
+				Generation: src.Generation,
+				Turn:       turn,
+				Accessible: ok,
+			})
+		}
+		entry.Sources = append(entry.Sources, wireSource)
+	}
+	entry.SourceAvailable = available
+	return entry
+}
+
+// suggestionError maps a ledger refusal to the client-facing error naming
+// which refusal it was. A stale revision, an unavailable source, a wrong state
+// or an unsafe undo is CodeInvalidParams; any other error travels unchanged.
+func suggestionError(err error) error {
+	switch {
+	case errors.Is(err, db.ErrSuggestionStale):
+		return &acpwire.Error{Code: acpwire.CodeInvalidParams, Message: "suggestion revision is stale"}
+	case errors.Is(err, db.ErrSuggestionState):
+		return &acpwire.Error{Code: acpwire.CodeInvalidParams, Message: "suggestion state does not allow this action"}
+	case errors.Is(err, db.ErrUndoUnsafe):
+		return &acpwire.Error{Code: acpwire.CodeInvalidParams, Message: "undo is unsafe: the memory changed since approval"}
+	case errors.Is(err, db.ErrSuggestionKind):
+		return &acpwire.Error{Code: acpwire.CodeInvalidParams, Message: "kind must be fact, architecture or decision"}
+	case errors.Is(err, db.ErrSuggestionLesson):
+		return &acpwire.Error{Code: acpwire.CodeInvalidParams, Message: "lesson text is empty"}
+	case errors.Is(err, db.ErrSuggestionNotFound):
+		return &acpwire.Error{Code: acpwire.CodeInvalidParams, Message: "unknown suggestion"}
+	}
+	return err
+}
+
+// Suggestions lists the session project's suggestions: pending first, then
+// resolved history, newest first, each with its cited turns rechecked against
+// the owning project. The project comes from the session, never from the
+// caller. It refuses with CodeNoDatabase when there is no ledger.
+func (s *Session) Suggestions(ctx context.Context) (acpwire.SuggestionsResult, error) {
+	store := s.suggestionStore()
+	if store == nil {
+		return acpwire.SuggestionsResult{}, errNoDatabase
+	}
+	rows, err := store.ListSuggestions(ctx, s.projectID)
+	if err != nil {
+		return acpwire.SuggestionsResult{}, suggestionError(err)
+	}
+	out := acpwire.SuggestionsResult{
+		Pending:  []acpwire.SuggestionEntry{},
+		Resolved: []acpwire.SuggestionEntry{},
+	}
+	for _, row := range rows {
+		entry := s.entryOf(store, row)
+		if row.State == db.SuggestionStatePending {
+			out.Pending = append(out.Pending, entry)
+		} else {
+			out.Resolved = append(out.Resolved, entry)
+		}
+	}
+	return out, nil
+}
+
+// EditSuggestion changes a pending suggestion's lesson and kind at revision. A
+// stale revision, a wrong state, an unknown kind or an empty lesson is
+// CodeInvalidParams naming which, with nothing changed.
+func (s *Session) EditSuggestion(ctx context.Context, id, revision int64, lesson, kind string) (acpwire.SuggestionResult, error) {
+	store := s.suggestionStore()
+	if store == nil {
+		return acpwire.SuggestionResult{}, errNoDatabase
+	}
+	row, err := store.EditSuggestion(ctx, s.projectID, id, revision, lesson, kind, time.Now())
+	if err != nil {
+		return acpwire.SuggestionResult{}, suggestionError(err)
+	}
+	return acpwire.SuggestionResult{Entry: s.entryOf(store, row)}, nil
+}
+
+// ApproveSuggestion applies a pending suggestion to project memory. It first
+// rechecks the cited turns: when every cited turn is gone it refuses with
+// CodeInvalidParams and changes nothing. The project comes from the session.
+func (s *Session) ApproveSuggestion(ctx context.Context, id, revision int64) (acpwire.SuggestionResult, error) {
+	store := s.suggestionStore()
+	if store == nil {
+		return acpwire.SuggestionResult{}, errNoDatabase
+	}
+	row, err := store.GetSuggestion(ctx, s.projectID, id)
+	if err != nil {
+		return acpwire.SuggestionResult{}, suggestionError(err)
+	}
+	if !s.sourceAvailable(store, row) {
+		return acpwire.SuggestionResult{}, &acpwire.Error{
+			Code:    acpwire.CodeInvalidParams,
+			Message: "every cited source turn is unavailable",
+		}
+	}
+	updated, err := store.ApproveSuggestion(ctx, s.projectID, id, revision, os.Getenv("MARSHAL_WORKSPACE"), time.Now())
+	if err != nil {
+		return acpwire.SuggestionResult{}, suggestionError(err)
+	}
+	return acpwire.SuggestionResult{Entry: s.entryOf(store, updated)}, nil
+}
+
+// DismissSuggestion resolves a pending suggestion as dismissed.
+func (s *Session) DismissSuggestion(ctx context.Context, id, revision int64) (acpwire.SuggestionResult, error) {
+	store := s.suggestionStore()
+	if store == nil {
+		return acpwire.SuggestionResult{}, errNoDatabase
+	}
+	row, err := store.DismissSuggestion(ctx, s.projectID, id, revision, time.Now())
+	if err != nil {
+		return acpwire.SuggestionResult{}, suggestionError(err)
+	}
+	return acpwire.SuggestionResult{Entry: s.entryOf(store, row)}, nil
+}
+
+// UndoSuggestion undoes an approved suggestion when its linked project memory
+// still matches the applied snapshot. Otherwise it refuses with
+// CodeInvalidParams and changes nothing.
+func (s *Session) UndoSuggestion(ctx context.Context, id int64) (acpwire.SuggestionResult, error) {
+	store := s.suggestionStore()
+	if store == nil {
+		return acpwire.SuggestionResult{}, errNoDatabase
+	}
+	row, err := store.UndoSuggestion(ctx, s.projectID, id, time.Now())
+	if err != nil {
+		return acpwire.SuggestionResult{}, suggestionError(err)
+	}
+	return acpwire.SuggestionResult{Entry: s.entryOf(store, row)}, nil
+}
+
+// ReviewedLesson returns a suggestion's current reviewed lesson text, scoped to
+// the owning project. Session therefore satisfies SuggestionLessonSource, and New
+// assigns the session as its own suggestion source when Deps carries no other.
+// It never mutates the suggestion.
+func (s *Session) ReviewedLesson(ctx context.Context, projectID, suggestionID int64) (string, error) {
+	store := s.suggestionStore()
+	if store == nil {
+		return "", errNoDatabase
+	}
+	return store.ReviewedLesson(ctx, projectID, suggestionID)
+}

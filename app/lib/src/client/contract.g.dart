@@ -18650,6 +18650,7 @@ class FactoryItemStatus {
     this.continuing,
     required this.retryNeedsRounds,
     this.retryNeedsMerges,
+    this.retryBrief,
     this.worker,
     this.checkoutHead,
     required this.unpushed,
@@ -18696,6 +18697,11 @@ class FactoryItemStatus {
   /// refused (design D3, D7). It is omitted when false, so a status a client
   /// reads from an older bridge keeps its shape.
   final bool? retryNeedsMerges;
+  /// RetryBrief is the instruction the bridge suggests for a retry of the
+  /// item's current decision: the findings that keep it from converging, or
+  /// the failure that stopped it. Empty when there is none. A client
+  /// pre-fills its retry reason with it.
+  final String? retryBrief;
   /// Worker is the item's newest worker as the fleet holds it, or nil when
   /// the item has none.
   final FactoryWorkerStatus? worker;
@@ -18803,6 +18809,7 @@ class FactoryItemStatus {
       continuing: (json['continuing'] as num?)?.toInt(),
       retryNeedsRounds: json['retryNeedsRounds'] as bool,
       retryNeedsMerges: json['retryNeedsMerges'] as bool?,
+      retryBrief: json['retryBrief'] as String?,
       worker: _objectOrNull(
         json['worker'],
         FactoryWorkerStatus.fromJson,
@@ -18872,6 +18879,9 @@ class FactoryItemStatus {
     json['retryNeedsRounds'] = retryNeedsRounds;
     if (retryNeedsMerges != null) {
       json['retryNeedsMerges'] = retryNeedsMerges;
+    }
+    if (retryBrief != null) {
+      json['retryBrief'] = retryBrief;
     }
     if (worker != null) {
       json['worker'] = worker!.toJson();
@@ -32333,6 +32343,278 @@ class FactoryItemDelta {
     if (resync != null) {
       json['resync'] = resync;
     }
+    return json;
+  }
+}
+
+/// SuggestionCitation is one cited source turn, with whether it was accessible
+/// at the read.
+class SuggestionCitation {
+  const SuggestionCitation({
+    this.generation,
+    required this.turn,
+    required this.accessible,
+  });
+
+  final String? generation;
+  final String turn;
+  final bool accessible;
+
+  factory SuggestionCitation.fromJson(Map<String, dynamic> json) {
+    return SuggestionCitation(
+      generation: json['generation'] as String?,
+      turn: json['turn'] as String,
+      accessible: json['accessible'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    json['turn'] = turn;
+    json['accessible'] = accessible;
+    return json;
+  }
+}
+
+/// SuggestionSource is one suggestion's provenance. Rationale is untrusted
+/// display text.
+class SuggestionSource {
+  const SuggestionSource({
+    this.reflectionID,
+    this.sessionID,
+    this.generation,
+    this.rationale,
+    this.citations,
+  });
+
+  final int? reflectionID;
+  final String? sessionID;
+  final String? generation;
+  final String? rationale;
+  final List<SuggestionCitation>? citations;
+
+  factory SuggestionSource.fromJson(Map<String, dynamic> json) {
+    return SuggestionSource(
+      reflectionID: (json['reflectionId'] as num?)?.toInt(),
+      sessionID: json['sessionId'] as String?,
+      generation: json['generation'] as String?,
+      rationale: json['rationale'] as String?,
+      citations: _listOrNull(
+        json['citations'],
+        (value) => _object(value, SuggestionCitation.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (reflectionID != null) {
+      json['reflectionId'] = reflectionID;
+    }
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    if (rationale != null) {
+      json['rationale'] = rationale;
+    }
+    if (citations != null) {
+      json['citations'] = [
+        for (final value in citations!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// SuggestionEntry is one project suggestion: GET /api/library/suggestions's
+/// entry. Times are RFC 3339 strings, as MemoryEntry's are.
+class SuggestionEntry {
+  const SuggestionEntry({
+    required this.id,
+    required this.kind,
+    required this.state,
+    required this.originalLesson,
+    required this.lesson,
+    required this.revision,
+    this.sources,
+    this.memoryID,
+    required this.sourceAvailable,
+    required this.createdAt,
+    required this.updatedAt,
+    this.resolvedAt,
+  });
+
+  final int id;
+  final String kind;
+  final String state;
+  final String originalLesson;
+  final String lesson;
+  final int revision;
+  final List<SuggestionSource>? sources;
+  final int? memoryID;
+  final bool sourceAvailable;
+  final String createdAt;
+  final String updatedAt;
+  final String? resolvedAt;
+
+  factory SuggestionEntry.fromJson(Map<String, dynamic> json) {
+    return SuggestionEntry(
+      id: (json['id'] as num).toInt(),
+      kind: json['kind'] as String,
+      state: json['state'] as String,
+      originalLesson: json['originalLesson'] as String,
+      lesson: json['lesson'] as String,
+      revision: (json['revision'] as num).toInt(),
+      sources: _listOrNull(
+        json['sources'],
+        (value) => _object(value, SuggestionSource.fromJson),
+      ),
+      memoryID: (json['memoryId'] as num?)?.toInt(),
+      sourceAvailable: json['sourceAvailable'] as bool,
+      createdAt: json['createdAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+      resolvedAt: json['resolvedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['kind'] = kind;
+    json['state'] = state;
+    json['originalLesson'] = originalLesson;
+    json['lesson'] = lesson;
+    json['revision'] = revision;
+    if (sources != null) {
+      json['sources'] = [
+        for (final value in sources!) value.toJson(),
+      ];
+    }
+    if (memoryID != null) {
+      json['memoryId'] = memoryID;
+    }
+    json['sourceAvailable'] = sourceAvailable;
+    json['createdAt'] = createdAt;
+    json['updatedAt'] = updatedAt;
+    if (resolvedAt != null) {
+      json['resolvedAt'] = resolvedAt;
+    }
+    return json;
+  }
+}
+
+/// SuggestionsResult is GET /api/library/suggestions's answer.
+class SuggestionsResult {
+  const SuggestionsResult({
+    required this.pending,
+    required this.resolved,
+  });
+
+  final List<SuggestionEntry> pending;
+  final List<SuggestionEntry> resolved;
+
+  factory SuggestionsResult.fromJson(Map<String, dynamic> json) {
+    return SuggestionsResult(
+      pending: _list(
+        json['pending'],
+        (value) => _object(value, SuggestionEntry.fromJson),
+      ),
+      resolved: _list(
+        json['resolved'],
+        (value) => _object(value, SuggestionEntry.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['pending'] = [
+      for (final value in pending) value.toJson(),
+    ];
+    json['resolved'] = [
+      for (final value in resolved) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// SuggestionResult is every suggestion write's answer.
+class SuggestionResult {
+  const SuggestionResult({
+    required this.entry,
+  });
+
+  final SuggestionEntry entry;
+
+  factory SuggestionResult.fromJson(Map<String, dynamic> json) {
+    return SuggestionResult(
+      entry: _object(
+        json['entry'],
+        SuggestionEntry.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['entry'] = entry.toJson();
+    return json;
+  }
+}
+
+/// SuggestionEdit is PATCH /api/library/suggestions/{id}'s body.
+class SuggestionEdit {
+  const SuggestionEdit({
+    required this.revision,
+    required this.lesson,
+    required this.kind,
+  });
+
+  final int revision;
+  final String lesson;
+  final String kind;
+
+  factory SuggestionEdit.fromJson(Map<String, dynamic> json) {
+    return SuggestionEdit(
+      revision: (json['revision'] as num).toInt(),
+      lesson: json['lesson'] as String,
+      kind: json['kind'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['revision'] = revision;
+    json['lesson'] = lesson;
+    json['kind'] = kind;
+    return json;
+  }
+}
+
+/// SuggestionDecision is the body the approve and dismiss writes take. The
+/// undo write takes no body.
+class SuggestionDecision {
+  const SuggestionDecision({
+    required this.revision,
+  });
+
+  final int revision;
+
+  factory SuggestionDecision.fromJson(Map<String, dynamic> json) {
+    return SuggestionDecision(
+      revision: (json['revision'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['revision'] = revision;
     return json;
   }
 }

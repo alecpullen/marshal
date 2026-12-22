@@ -692,6 +692,26 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
       project: root,
     ),
   );
+  await r.call('suggestions', () => c.suggestions(project: root));
+  await r.call(
+    'editSuggestion',
+    () => c.editSuggestion(
+      project: root,
+      id: 1,
+      revision: 1,
+      lesson: 'check the package first',
+      kind: 'fact',
+    ),
+  );
+  await r.call(
+    'approveSuggestion',
+    () => c.approveSuggestion(project: root, id: 1, revision: 1),
+  );
+  await r.call(
+    'dismissSuggestion',
+    () => c.dismissSuggestion(project: root, id: 1, revision: 1),
+  );
+  await r.call('undoSuggestion', () => c.undoSuggestion(project: root, id: 1));
 
   // MCP clients and the factory grants.
   await r.call('clients', c.clients);

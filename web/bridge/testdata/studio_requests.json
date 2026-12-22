@@ -104,6 +104,17 @@
     "body": []
   },
   {
+    "method": "approveSuggestion",
+    "http": "POST",
+    "path": "/api/library/suggestions/1/approve",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "revision"
+    ]
+  },
+  {
     "method": "audit",
     "http": "GET",
     "path": "/api/audit/events",
@@ -595,6 +606,17 @@
     ]
   },
   {
+    "method": "dismissSuggestion",
+    "http": "POST",
+    "path": "/api/library/suggestions/1/dismiss",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "revision"
+    ]
+  },
+  {
     "method": "editReviewDraft",
     "http": "PUT",
     "path": "/api/automations/review/drafts/draft-1",
@@ -612,6 +634,19 @@
     "body": [
       "content",
       "id",
+      "revision"
+    ]
+  },
+  {
+    "method": "editSuggestion",
+    "http": "PATCH",
+    "path": "/api/library/suggestions/1",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "kind",
+      "lesson",
       "revision"
     ]
   },
@@ -2178,6 +2213,15 @@
     ]
   },
   {
+    "method": "suggestions",
+    "http": "GET",
+    "path": "/api/library/suggestions",
+    "query": [
+      "project"
+    ],
+    "body": []
+  },
+  {
     "method": "terminalEvents",
     "http": "GET",
     "path": "/api/agents/agent-1/terminal/terminal-1/events",
@@ -2241,6 +2285,15 @@
       "source",
       "type"
     ]
+  },
+  {
+    "method": "undoSuggestion",
+    "http": "POST",
+    "path": "/api/library/suggestions/1/undo",
+    "query": [
+      "project"
+    ],
+    "body": []
   },
   {
     "method": "updateBacklogEntry",

@@ -131,7 +131,7 @@ func (s *Server) marshalCallMayActAlone(binding MarshalSessionBinding, items []F
 // carries the journal's own request identity as its id, so a call that is
 // repeated — a second attempt, a reconnect, a replay — records nothing a second
 // time.
-func (s *Server) recordMarshalCommandActions(binding MarshalSessionBinding, commands []FactoryCommand, saved []FactoryItem, callReason string) {
+func (s *Server) recordMarshalCommandActions(binding MarshalSessionBinding, commands []FactoryCommand, saved []FactoryItem, callReason string, alone bool) {
 	if !s.marshalBindingPrimary(binding) || len(saved) == 0 {
 		return
 	}
@@ -146,6 +146,12 @@ func (s *Server) recordMarshalCommandActions(binding MarshalSessionBinding, comm
 			cmd = commands[n]
 		}
 		reason := strings.TrimSpace(cmd.Reason)
+		if alone && reason == factoryActReason("", cmd.Kind) {
+			// The bridge defaulted the command's reason so the journal would
+			// accept it; nobody directed this one, so the record says what the
+			// limits admitted instead of attributing the person's direction.
+			reason = marshalAloneReason(cmd.Kind)
+		}
 		if reason == "" {
 			reason = strings.TrimSpace(callReason)
 		}
@@ -160,6 +166,20 @@ func (s *Server) recordMarshalCommandActions(binding MarshalSessionBinding, comm
 			slog.Default().Warn("webbridge: marshal action not recorded", "item", item.ID, "err", err)
 		}
 	}
+}
+
+// marshalAloneReason is the words the action record uses for a command the
+// bridge's limits admitted with no person behind it and no reason of the
+// caller's own: the record is what the person reads under *Did on its own*, so
+// it must not claim a direction nobody gave.
+func marshalAloneReason(kind string) string {
+	switch kind {
+	case "retry":
+		return "retried within the one-day allowance"
+	case "reconcile":
+		return "checked again by the bridge"
+	}
+	return ""
 }
 
 // recordMarshalDraftAction writes the action a draft Marshal created for itself

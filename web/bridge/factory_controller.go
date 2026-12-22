@@ -9695,17 +9695,19 @@ func factoryCommandJournal(cmd FactoryCommand, p *factoryPrincipal) (json.RawMes
 		return json.Marshal(cmd)
 	}
 	return json.Marshal(struct {
-		Command   FactoryCommand `json:"command"`
-		ClientID  string         `json:"clientId"`
-		ProjectID string         `json:"projectId"`
-		Action    string         `json:"action"`
-		Authority string         `json:"authority,omitempty"`
+		Command         FactoryCommand `json:"command"`
+		ClientID        string         `json:"clientId"`
+		ProjectID       string         `json:"projectId"`
+		Action          string         `json:"action"`
+		Authority       string         `json:"authority,omitempty"`
+		AuthorityOrigin string         `json:"authorityOrigin,omitempty"`
 	}{
-		Command:   cmd,
-		ClientID:  p.ClientID,
-		ProjectID: p.ProjectID,
-		Action:    p.Action,
-		Authority: p.Authority,
+		Command:         cmd,
+		ClientID:        p.ClientID,
+		ProjectID:       p.ProjectID,
+		Action:          p.Action,
+		Authority:       p.Authority,
+		AuthorityOrigin: p.AuthorityOrigin,
 	})
 }
 

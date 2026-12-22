@@ -309,7 +309,9 @@ StackStore marshalStore(List<MarshalTurnFixture> turns) => StackStore.seeded(
                 name: 'marshal_factory_get',
                 display: 'Factory',
                 verb: verb,
-                calls: [WireCall(callID: '${turn.id}-$i', target: target)],
+                calls: turn.live && i == turn.calls.length - 1
+                    ? null
+                    : [WireCall(callID: '${turn.id}-$i', target: target)],
                 running: turn.live && i == turn.calls.length - 1
                     ? WireRunning(target: target)
                     : null,

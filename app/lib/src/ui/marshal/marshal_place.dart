@@ -521,12 +521,15 @@ class _MarshalPlaceState extends State<MarshalPlace> {
     } else if (store != null && store.status == StackStatus.ready) {
       body = const SizedBox.shrink();
     } else {
-      body = const SingleChildScrollView(
-        padding: EdgeInsets.symmetric(
-          horizontal: Layout.pageSide,
-          vertical: Space.s24,
+      body = const Align(
+        alignment: Alignment.topCenter,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.symmetric(
+            horizontal: Layout.pageSide,
+            vertical: Space.s24,
+          ),
+          child: StateMessage.loading(lines: 4),
         ),
-        child: StateMessage.loading(lines: 4),
       );
     }
     final child = widget.child;

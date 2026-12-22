@@ -1,0 +1,363 @@
+// Now's one list (Studio redesign D8, D9): everything that needs a person,
+// has stopped, is running or is ready to merge, grouped and worded from the
+// bridge's own strings. Pure model code: foundation only, no Flutter widgets.
+
+import 'package:flutter/foundation.dart';
+
+import '../client/contract.g.dart';
+import 'floor_list_model.dart' show floorNowLine, floorWaitGroupOf, FloorWaitGroup;
+import 'floor_model.dart' show FloorOrderSummary;
+import 'inbox_model.dart' show Ask;
+import 'work_item_model.dart'
+    show Stage, lastActiveOfItem, roundLineOf;
+
+/// How Now's list is grouped (D9).
+enum NowGroupKind { needsYou, stopped, running, ready, doneToday }
+
+/// One row of Now: a work item, an ask or a stopped item (D6).
+@immutable
+class NowEntry {
+  const NowEntry({
+    required this.host,
+    required this.id,
+    required this.kind,
+    required this.title,
+    required this.sentence,
+    this.where,
+    this.since,
+    this.ask,
+    this.order,
+    this.stage,
+    this.stages = 5,
+    this.round,
+    this.blocking = false,
+  });
+
+  /// The host whose fleet reported it.
+  final String host;
+
+  /// The item's id, or the ask's when it has no item.
+  final String id;
+
+  final NowGroupKind kind;
+
+  /// One line, ellipsised.
+  final String title;
+
+  /// The bridge's words (D2), never composed here.
+  final String sentence;
+
+  /// "project · host", or null when none is known.
+  final String? where;
+
+  /// When it began waiting, or ran, or merged.
+  final DateTime? since;
+
+  /// The ask this row answers, if any.
+  final Ask? ask;
+
+  /// The order this row is, if it is an item.
+  final FloorOrderSummary? order;
+
+  /// The 0-based current stage, or null when not an item.
+  final int? stage;
+
+  /// How many stage segments are drawn, normally five.
+  final int stages;
+
+  /// "Implement · round 1 of 3", the stage tooltip.
+  final String? round;
+
+  /// Blocks other work: sorts first in [NowGroupKind.needsYou].
+  final bool blocking;
+}
+
+/// One group of Now: its kind and its entries (D9).
+@immutable
+class NowGroup {
+  const NowGroup(this.kind, this.entries);
+
+  final NowGroupKind kind;
+  final List<NowEntry> entries;
+}
+
+/// One stage's word for the stage tooltip.
+String stageWordOf(Stage stage) => switch (stage) {
+  Stage.plan => 'Plan',
+  Stage.implement => 'Implement',
+  Stage.checks => 'Checks',
+  Stage.review => 'Review',
+  Stage.ready => 'Ready',
+};
+
+/// The groups of Now in D9's order, with empty groups left out.
+///
+/// [asks] is the Inbox model's queue (every ask a person can answer);
+/// [orders] is the Floor's orders; [statuses] is the bridge's derived status
+/// for each host and item; [now] is the clock "today" is measured against.
+///
+/// A stopped item's sentence is the Floor's own status line (D2), so both
+/// surfaces say the same thing; its ask, when it has one, moves out of Needs
+/// you rather than showing twice. Queued work is not shown on Now: it belongs
+/// to Work.
+List<NowGroup> nowGroups({
+  required List<Ask> asks,
+  required List<FloorOrderSummary> orders,
+  required Map<(String, String), FactoryItemStatus> statuses,
+  required DateTime now,
+}) {
+  final needsYou = <NowEntry>[];
+  final stopped = <NowEntry>[];
+  final running = <NowEntry>[];
+  final ready = <NowEntry>[];
+  final doneToday = <NowEntry>[];
+
+  // A stopped item carries its ask, which is then not also in Needs you.
+  final consumedAsks = <String>{};
+  final askList = List<Ask>.of(asks);
+  List<Ask> asksForOrder(FloorOrderSummary order) {
+    final matched = <Ask>[];
+    for (final ask in askList) {
+      if (!_askIsSubject(ask, order)) continue;
+      matched.add(ask);
+      consumedAsks.add(ask.key);
+    }
+    return matched;
+  }
+
+  for (final order in orders) {
+    final status = statuses[(order.host, order.item.id)];
+    final cause = (status?.cause ?? '').trim();
+    final stageIndex = Stage.values.indexOf(order.stage);
+    final where = _whereOf(order);
+    final title = _titleOf(order);
+    final since = lastActiveOfItem(order.item);
+    final round = _roundTooltip(order);
+    final id = order.item.id;
+
+    if (cause.isNotEmpty) {
+      final matched = asksForOrder(order);
+      stopped.add(
+        NowEntry(
+          host: order.host,
+          id: id,
+          kind: NowGroupKind.stopped,
+          title: title,
+          sentence: floorNowLine(order, status, now),
+          where: where,
+          since: since,
+          ask: matched.isEmpty ? null : matched.first,
+          order: order,
+          stage: stageIndex < 0 ? null : stageIndex,
+          round: round,
+        ),
+      );
+      continue;
+    }
+
+    final group = floorWaitGroupOf(order, status: status, now: now);
+    final entry = NowEntry(
+      host: order.host,
+      id: id,
+      kind: NowGroupKind.running,
+      title: title,
+      sentence: floorNowLine(order, status, now),
+      where: where,
+      since: since,
+      order: order,
+      stage: stageIndex < 0 ? null : stageIndex,
+      round: round,
+    );
+    switch (group) {
+      case FloorWaitGroup.working || FloorWaitGroup.checks:
+        running.add(
+          NowEntry(
+            host: entry.host,
+            id: entry.id,
+            kind: NowGroupKind.running,
+            title: entry.title,
+            sentence: entry.sentence,
+            where: entry.where,
+            since: entry.since,
+            order: entry.order,
+            stage: entry.stage,
+            round: entry.round,
+          ),
+        );
+      case FloorWaitGroup.ready:
+        ready.add(
+          NowEntry(
+            host: entry.host,
+            id: entry.id,
+            kind: NowGroupKind.ready,
+            title: entry.title,
+            sentence: entry.sentence,
+            where: entry.where,
+            since: entry.since,
+            order: entry.order,
+            stage: entry.stage,
+            round: entry.round,
+          ),
+        );
+      case FloorWaitGroup.merged:
+        doneToday.add(
+          NowEntry(
+            host: entry.host,
+            id: entry.id,
+            kind: NowGroupKind.doneToday,
+            title: entry.title,
+            sentence: entry.sentence,
+            where: entry.where,
+            since: entry.since,
+            order: entry.order,
+            stage: entry.stage,
+            round: entry.round,
+          ),
+        );
+      case FloorWaitGroup.you ||
+          FloorWaitGroup.queued ||
+          FloorWaitGroup.working ||
+          FloorWaitGroup.checks ||
+          FloorWaitGroup.ready ||
+          FloorWaitGroup.merged ||
+          null:
+        // A person-wait item is shown through its ask; queued and unknown
+        // orders are not Now's (D9).
+        break;
+    }
+  }
+
+  for (final ask in askList) {
+    if (consumedAsks.contains(ask.key)) continue;
+    needsYou.add(
+      NowEntry(
+        host: ask.host,
+        id: ask.id,
+        kind: NowGroupKind.needsYou,
+        title: ask.title,
+        sentence: _firstSentence(ask.body),
+        where: _askWhere(ask),
+        since: ask.since,
+        ask: ask,
+        blocking: ask.blocking,
+      ),
+    );
+  }
+
+  // Run longest activity first (newest first).
+  running.sort(_compareNewestActivity);
+
+  // Needs you: blocking first, then oldest wait first.
+  needsYou.sort((a, b) {
+    if (a.blocking != b.blocking) return a.blocking ? -1 : 1;
+    final at = a.since;
+    final bt = b.since;
+    if (at != null && bt != null && at != bt) return at.compareTo(bt);
+    if (at == null && bt != null) return 1;
+    if (at != null && bt == null) return -1;
+    return a.title.compareTo(b.title);
+  });
+
+  final groups = <NowGroup>[
+    for (final (kind, entries) in <(NowGroupKind, List<NowEntry>)>[
+      (NowGroupKind.needsYou, needsYou),
+      (NowGroupKind.stopped, stopped),
+      (NowGroupKind.running, running),
+      (NowGroupKind.ready, ready),
+      (NowGroupKind.doneToday, doneToday),
+    ])
+      if (entries.isNotEmpty) NowGroup(kind, List.unmodifiable(entries)),
+  ];
+  return List.unmodifiable(groups);
+}
+
+/// "3 need you · 1 stopped · 4 running · 1 ready to merge"; a zero is left
+/// out. Done today is not counted (D5).
+String nowSummary(List<NowGroup> groups) {
+  int countOf(NowGroupKind kind) {
+    var total = 0;
+    for (final group in groups) {
+      if (group.kind == kind) total += group.entries.length;
+    }
+    return total;
+  }
+
+  final needs = countOf(NowGroupKind.needsYou);
+  final stopped = countOf(NowGroupKind.stopped);
+  final running = countOf(NowGroupKind.running);
+  final ready = countOf(NowGroupKind.ready);
+  return [
+    if (needs > 0) '$needs need you',
+    if (stopped > 0) '$stopped stopped',
+    if (running > 0) '$running running',
+    if (ready > 0) '$ready ready to merge',
+  ].join(' · ');
+}
+
+int _compareNewestActivity(NowEntry a, NowEntry b) {
+  final at = a.since;
+  final bt = b.since;
+  if (at != null && bt != null && at != bt) return bt.compareTo(at);
+  if (at == null && bt != null) return 1;
+  if (at != null && bt == null) return -1;
+  return a.title.compareTo(b.title);
+}
+
+/// Whether [ask]'s subject is [order]'s item: a work item's own ask, or a
+/// worker's parked request on it.
+bool _askIsSubject(Ask ask, FloorOrderSummary order) {
+  if (ask.host != order.host) return false;
+  if (ask.thread?.id == order.item.id) return true;
+  if (ask.id.startsWith('${order.item.id}:')) return true;
+  final worker = order.workerAsk;
+  if (worker != null && ask.id == worker.requestID) return true;
+  return false;
+}
+
+String _titleOf(FloorOrderSummary order) {
+  final title = order.item.title.trim();
+  return title.isEmpty ? order.item.id : title;
+}
+
+String? _whereOf(FloorOrderSummary order) {
+  final project = order.projectName.trim();
+  final host = order.host.trim();
+  if (project.isEmpty && host.isEmpty) return null;
+  if (project.isEmpty) return host;
+  if (host.isEmpty) return project;
+  return '$project · $host';
+}
+
+String? _askWhere(Ask ask) {
+  final project = ask.project.trim();
+  final host = ask.host.trim();
+  if (project.isEmpty && host.isEmpty) return null;
+  if (project.isEmpty) return host;
+  if (host.isEmpty) return project;
+  return '$project · $host';
+}
+
+/// The stage tooltip: "Implement · round 1 of 3", or the stage word alone
+/// when no rounds are recorded.
+String? _roundTooltip(FloorOrderSummary order) {
+  final word = stageWordOf(order.stage);
+  final line = roundLineOf(order.item);
+  if (line != null && line.isNotEmpty) return '$word · $line';
+  final rounds = order.item.rounds.length;
+  final approval = order.item.approvals.isEmpty
+      ? null
+      : order.item.approvals.last;
+  final config = approval?.config ?? order.item.draft.config;
+  final max = config.maxRounds ?? 0;
+  if (rounds <= 0 || max <= 0) return null;
+  return '$word · round $rounds of $max';
+}
+
+/// The first sentence of [text], including its closing punctuation, or the
+/// whole text when it holds no sentence break.
+String _firstSentence(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return '';
+  final match = RegExp(r'^(.*?[.!?])(?:\s|$)').firstMatch(trimmed);
+  return match?.group(1) ?? trimmed;
+}

@@ -227,10 +227,17 @@ void main() {
     // A phone that is backgrounded and then merely loses focus again before it
     // comes back must still count the return: the flag is set by the
     // backgrounding and cleared only by the resume it answers.
+    //
+    // The framework walks the states in between and notifies each, and
+    // `AppLifecycleListener` — which the bar's search field registers — only
+    // accepts a walk through `hidden` after `paused`, so the sequence is the
+    // one a device produces.
     var reconnects = 0;
     await pump(tester, onResumed: () async => reconnects++);
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump();

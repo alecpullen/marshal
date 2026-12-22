@@ -251,6 +251,9 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/sessions/X/mode` | setMode |  |
 | GET | `/api/sessions/X/nodes/X` | node |  |
 | POST | `/api/sessions/X/prompt` | prompt |  |
+| GET | `/api/sessions/X/recall?q=&cursor=` | recall | ML-05: the active project's live transcripts and archived generations searched for one literal phrase |
+| POST | `/api/sessions/X/recall/context` | recallContext | ML-05: the matching turn with one eligible neighbour each side, or five more with `loadMore` |
+| POST | `/api/sessions/X/recall/quote` | recallQuote | ML-05: the whole new draft text, quoted turns cited and capped at 8 KiB; never sends |
 | GET | `/api/sessions/X/commands` | commands |  |
 | POST | `/api/sessions/X/commands/X` | runCommand |  |
 | GET | `/api/sessions/X/roster` | sessionRoster |  |

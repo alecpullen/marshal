@@ -66,10 +66,13 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
     await tester.pump(const Duration(milliseconds: 400));
     await tester.enterText(
-      find.descendant(
-        of: find.byType(ProjectComposer),
-        matching: find.byType(EditableText),
-      ),
+      // The last field is the composer's: the bar's search comes first.
+      find
+          .descendant(
+            of: find.byType(ProjectComposer),
+            matching: find.byType(EditableText),
+          )
+          .last,
       text,
     );
     await tester.pump();
@@ -320,10 +323,13 @@ void main() {
     expect(find.textContaining('did not confirm'), findsNothing);
 
     await tester.enterText(
-      find.descendant(
-        of: find.byType(ProjectComposer),
-        matching: find.byType(EditableText),
-      ),
+      // The last field is the composer's: the bar's search comes first.
+      find
+          .descendant(
+            of: find.byType(ProjectComposer),
+            matching: find.byType(EditableText),
+          )
+          .last,
       'Fix the signup redirect',
     );
     await tester.pump();
@@ -561,13 +567,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Start a new agent'), findsOneWidget);
 
-    // The sidebar has a field of its own, so the composer's is named by its
-    // screen.
+    // The bar's search sits above the page and inside the composer's subtree,
+    // so the composer's own field is the last one drawn.
     await tester.enterText(
-      find.descendant(
-        of: find.byType(ProjectComposer),
-        matching: find.byType(EditableText),
-      ),
+      find
+          .descendant(
+            of: find.byType(ProjectComposer),
+            matching: find.byType(EditableText),
+          )
+          .last,
       'Fix the login redirect',
     );
     await tester.pump();
@@ -695,10 +703,13 @@ void main() {
     expect(find.textContaining('Host: studio'), findsOneWidget);
 
     await tester.enterText(
-      find.descendant(
-        of: find.byType(ProjectComposer),
-        matching: find.byType(EditableText),
-      ),
+      // The last field is the composer's: the bar's search comes first.
+      find
+          .descendant(
+            of: find.byType(ProjectComposer),
+            matching: find.byType(EditableText),
+          )
+          .last,
       'Fix the studio redirect',
     );
     await tester.pump();

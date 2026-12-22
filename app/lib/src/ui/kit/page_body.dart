@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'btn.dart';
+import 'top_bar.dart';
 
 /// How wide a page's content may grow (design-system.md §4).
 enum PageWidth {
@@ -21,11 +22,17 @@ enum PageWidth {
 /// and stopping at its maximum width rather than stretching (§4).
 ///
 /// Of the [actions], at most one is a primary `Btn` and it comes first.
+///
+/// Under a [TopBarScope] the heading and its actions are drawn by the scope's
+/// bar, and the content sits beneath it; with no scope the page draws its own
+/// heading, which is what the gallery and the kit's tests see.
 class PageBody extends StatelessWidget {
   const PageBody({
     super.key,
     required this.title,
     this.subtitle,
+    this.extras = const [],
+    this.facts = const [],
     this.actions = const [],
     this.width = PageWidth.full,
     required this.children,
@@ -33,6 +40,8 @@ class PageBody extends StatelessWidget {
 
   final String title;
   final String? subtitle;
+  final List<Widget> extras;
+  final List<Widget> facts;
   final List<Widget> actions;
   final PageWidth width;
   final List<Widget> children;
@@ -46,6 +55,23 @@ class PageBody extends StatelessWidget {
       ];
       return primaries.isEmpty || (primaries.length == 1 && primaries[0] == 0);
     }(), 'PageBody: at most one primary action, and it comes first');
+
+    final scope = TopBarScope.maybeOf(context);
+    if (scope != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          scope.bar(
+            title: title,
+            subtitle: subtitle,
+            extras: extras,
+            facts: facts,
+            actions: actions,
+          ),
+          Expanded(child: _scroll(context)),
+        ],
+      );
+    }
 
     final e = Ember.of(context);
     final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
@@ -106,4 +132,24 @@ class PageBody extends StatelessWidget {
       ),
     );
   }
+
+  /// The page's content: scrolling vertically and stopping at its maximum
+  /// width, with no heading of its own when the bar above draws it.
+  Widget _scroll(BuildContext context) => SingleChildScrollView(
+    padding: const EdgeInsets.fromLTRB(
+      Layout.pageSide,
+      Layout.pageTop,
+      Layout.pageSide,
+      Space.s32,
+    ),
+    child: Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: width.max),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        ),
+      ),
+    ),
+  );
 }

@@ -1,11 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
+import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
+import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
@@ -145,5 +151,109 @@ void main() {
         if (request.method == 'POST') request.uri,
     ];
     expect(posted, contains('/api/sessions/a-1/cancel'));
+  });
+
+  testWidgets('the coordinated task Stop is not the turn Stop', (tester) async {
+    var cancels = 0;
+    var taskStops = 0;
+    final view = ThreadViewState();
+    final composer = ComposerModel(
+      prompt: (text) async {},
+      steer: (text) async {},
+      cancel: () async => cancels++,
+      setMode: (mode) async {},
+      access: () async => const AccessState(
+        mode: 'act',
+        auto: false,
+        system: false,
+        revision: 1,
+      ),
+      view: view,
+      running: true,
+    );
+    addTearDown(composer.dispose);
+    addTearDown(view.dispose);
+    final model = MarshalModel(
+      host: 'local',
+      tasks: () async => CoordinatorTaskList(
+        tasks: [
+          CoordinatorTask(
+            id: 'a',
+            sessionID: 's-1',
+            title: 'Task a',
+            status: CoordinatorTaskStatus.coordinatorTaskOpen,
+            revision: 1,
+            projects: const [],
+            createdAt: now.toIso8601String(),
+            updatedAt: now.toIso8601String(),
+          ),
+        ],
+      ),
+      attention: (id) async => CoordinatorAttention(
+        taskID: id,
+        host: 'local',
+        entries: const [],
+        sources: const [],
+        allClear: true,
+        partial: false,
+        observedAt: now.toIso8601String(),
+      ),
+      create: (_) async => throw StateError('creates nothing'),
+      stopTask: (id) async {
+        taskStops++;
+        return CoordinatorStopResult(
+          task: CoordinatorTask(
+            id: id,
+            sessionID: 's-1',
+            title: 'Task $id',
+            status: CoordinatorTaskStatus.coordinatorTaskStopped,
+            revision: 2,
+            projects: const [],
+            createdAt: now.toIso8601String(),
+            updatedAt: now.toIso8601String(),
+          ),
+          assignments: const [],
+        );
+      },
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    await model.selectTask('a');
+
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: AnimatedBuilder(
+          animation: model,
+          builder: (context, _) => MarshalPlace(
+            model: model,
+            host: 'local',
+            now: now,
+            composer: ThreadComposer(model: composer, view: view),
+            onStop: model.canStop ? () => unawaited(model.stopTask()) : null,
+            stopping: model.stopping,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // The coordinator's turn Stop cancels the response only.
+    await tester.tap(find.text('Stop'));
+    await tester.pump();
+    expect(cancels, 1);
+    expect(taskStops, 0);
+
+    // The coordinated task's Stop stops the task only, and does not cancel
+    // the coordinator's response a second time.
+    await tester.tap(find.text('Stop task'));
+    await tester.pump();
+    await tester.pump();
+    expect(taskStops, 1);
+    expect(cancels, 1);
   });
 }

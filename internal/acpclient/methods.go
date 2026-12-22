@@ -151,4 +151,7 @@ var Methods = []Method{
 	{Iface: "Session", Name: "ScaffoldPlan", ACP: "session/sdd_scaffold", Exists: true},
 	{Iface: "Session", Name: "Diff", ACP: "session/diff", Exists: true},
 	{Iface: "Session", Name: "ReadFile", ACP: "session/file", Exists: true},
+	{Iface: "Session", Name: "Recall", ACP: "session/recall", Exists: true},
+	{Iface: "Session", Name: "RecallContext", ACP: "session/recall_context", Exists: true},
+	{Iface: "Session", Name: "RecallQuote", ACP: "session/recall_quote", Exists: true},
 }

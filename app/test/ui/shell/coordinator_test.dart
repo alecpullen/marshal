@@ -1446,6 +1446,17 @@ void main() {
     await tester.tap(find.text('Panel'));
     await tester.pump();
     expect(find.text('Overview'), findsOneWidget);
+
+    // An old daemon with no supervisor snapshot still draws the legacy
+    // Overview, Work and Activity from the model alone.
+    expect(find.text('Needs you'), findsOneWidget);
+    expect(find.text('Recover the session'), findsOneWidget);
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    expect(find.text('cli-frontend'), findsOneWidget);
+    await tester.tap(find.text('Activity'));
+    await tester.pump();
+    expect(find.text('Recent activity'), findsOneWidget);
   });
 
   testWidgets('on a phone the panel is one dismissible sheet', (tester) async {

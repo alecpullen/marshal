@@ -135,6 +135,12 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 			TUIOnly:     true,
 		},
 		{
+			Name:        "recall",
+			Description: "Search recent and archived conversation",
+			Group:       groupChat,
+			TUIOnly:     true,
+		},
+		{
 			Name:        "image",
 			Description: "Attach an image file to the next prompt",
 			Args:        "<path>",

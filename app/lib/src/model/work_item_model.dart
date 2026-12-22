@@ -1868,6 +1868,8 @@ List<Ask> asksOf(
   final decision = waitsForChecksItself(item) ? null : item.decision;
   if (decision != null && decision.kind == 'question') {
     asks.add(_questionAsk(host, item, thread, decision, since));
+  } else if (decision != null && decision.kind == 'finding_dispute') {
+    asks.add(_findingDisputeAsk(host, item, thread, decision, since));
   } else if (decision != null && isNeedDecision(decision.kind)) {
     // A need that failed, a base the needs no longer share, or a pull request
     // the forge cannot move: each is answered by dropping the need the item
@@ -2207,6 +2209,56 @@ Ask _questionAsk(
       // A choice is answered by its own button, so the reply is the card's
       // primary only when there is nothing else to press.
       AskAction('Answer', primary: choices.isEmpty, kind: AskActionKind.reply),
+    ],
+    since: DateTime.tryParse(decision.createdAt) ?? since,
+    source: AskSource.factory,
+    project: item.projectRoot,
+    scope: AskScope.projectWide,
+  );
+}
+
+/// The ask a disputed finding builds (factory finding dialogue D3): the finding
+/// title is the reason's clause before the bridge's colon, and the body is the
+/// two sides both gave. The three choice labels are the card's actions, with
+/// the reviewer's side primary and first.
+Ask _findingDisputeAsk(
+  String host,
+  FactoryItem item,
+  ThreadRef thread,
+  FactoryDecision decision,
+  DateTime since,
+) {
+  final reason = decision.reason.trim();
+  final cut = reason.indexOf(':');
+  final title = (cut < 0 ? reason : reason.substring(0, cut)).trim();
+  final body = cut < 0 ? '' : reason.substring(cut + 1).trim();
+  var labels = [
+    for (final choice in decision.choices ?? const <FactoryChoice>[])
+      choice.label.trim(),
+  ];
+  if (labels.isEmpty) {
+    labels = const [
+      'Side with the implementer',
+      'Side with the reviewer',
+      'Stop',
+    ];
+  }
+  const reviewer = 'Side with the reviewer';
+  final ordered = [
+    if (labels.contains(reviewer)) reviewer,
+    for (final label in labels)
+      if (label != reviewer && label.isNotEmpty) label,
+  ];
+  return Ask(
+    host: host,
+    id: '${item.id}:decision',
+    kind: AskKind.decision,
+    thread: thread,
+    title: title.isEmpty ? 'A finding is disputed' : title,
+    body: body,
+    actions: [
+      for (final label in ordered)
+        AskAction(label, primary: label == reviewer),
     ],
     since: DateTime.tryParse(decision.createdAt) ?? since,
     source: AskSource.factory,

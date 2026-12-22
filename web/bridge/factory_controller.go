@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime/debug"
@@ -1569,7 +1570,7 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time) {
 		// made this merge: the person has already said what the run does, so the
 		// finish choice is applied here, in the update that records the merge,
 		// and the history says which decision of theirs ended it.
-		factorySettleClosedRun(i, "the person's Complete and merge finished the run")
+		factorySettleClosedRun(i, "the person's Complete and merge finished the run", now)
 		i.History = append(i.History, FactoryEvent{At: now, Kind: "delivery_finished", Message: fmt.Sprintf("the person's Complete and merge merged delivery pull request #%d; the run ends here", p.Number)})
 	case factoryClosureAsks:
 		if recorded != p.State {
@@ -1614,7 +1615,7 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time) {
 			factoryDecision(i, "delivery_decision", fmt.Sprintf("delivery pull request #%d merged while the run was going; decide what the run does next", p.Number), now)
 		}
 	default:
-		factorySettleClosedRun(i, "PR closed before dispatch")
+		factorySettleClosedRun(i, "PR closed before dispatch", now)
 		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_closed", Message: "external PR " + p.State + "; cleaning up owned workers"})
 	}
 }
@@ -4739,6 +4740,16 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 			r.Reruns = append(r.Reruns, rr)
 		}
 		i.State = "checking"
+	case "close_pr":
+		// The pull request the person's close ended is recorded as the forge
+		// answered it, the way set_ready and set_draft keep theirs (factory
+		// pause and close D3): the bridge's own read after the close is the
+		// row's state, so a later reader of the journal — the Studio, or a
+		// paused item's observation — agrees with the forge. A forge with no
+		// closer left it open and said so, and the read says the same.
+		if outcome.PR != nil && len(i.PRs) > 0 && outcome.PR.Number == i.PRs[len(i.PRs)-1].Number {
+			i.PRs[len(i.PRs)-1] = *outcome.PR
+		}
 	case "park", "resume":
 		for n := range i.Workers {
 			if e.Worker != nil && i.Workers[n].AgentID == e.Worker.AgentID {
@@ -4844,10 +4855,15 @@ type FactoryController struct {
 	effects FactoryEffects
 	hosts   map[string]factoryHost
 	now     func() time.Time
-	mu      sync.Mutex
-	ready   bool
-	closing bool
-	active  sync.WaitGroup
+	// pausedObserved is when each paused item's pull request was last
+	// observed, keyed by item id, under obsMu. It is memory only: after a
+	// restart a stopped item is observed once, which is fine (factory pause
+	// and close D2).
+	pausedObserved map[string]time.Time
+	mu             sync.Mutex
+	ready          bool
+	closing        bool
+	active         sync.WaitGroup
 	// pendingSlots is the lane effects admitted for dispatch but not yet
 	// settled, keyed by effect id, under mu. A spawn or a resume claims a
 	// slot only when the host has one free beyond these, so two dispatches
@@ -6397,6 +6413,13 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if err := c.passStep("prefetch", func() error { c.prefetchTickObservations(ctx, items); return nil }); err != nil {
 		return err
 	}
+	// A paused item's pull request is still followed (factory pause and close
+	// D2): at most once every ten minutes, after the live items, and nothing
+	// else is derived for it. When the PR closed or merged, the ordinary
+	// closure closes the item.
+	if err := c.passStep("observePaused", func() error { return c.observePausedItems(ctx, items, now) }); err != nil {
+		return err
+	}
 	// Observe closure even while a turn is dispatched or a stage is prepared.
 	// Persist stopping before cancellation so completion cannot restart stages.
 	for _, item := range items {
@@ -6538,6 +6561,9 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// The pass runs after the scheduler so an item that closed on this very tick
 	// is retired from the next one: the closure is journalled here, and the
 	// grace is measured from it (factory_retire.go).
+	if err := c.dispatchClosePR(ctx); err != nil {
+		return err
+	}
 	if err := c.retireFinishedCheckouts(ctx); err != nil {
 		itemErrs = append(itemErrs, err)
 	}
@@ -6807,6 +6833,89 @@ func (c *FactoryController) LastObservation(id string) (FactoryObservation, time
 		at = c.obs.observed[id]
 	}
 	return obs, at, true
+}
+
+// factoryPausedObserveEvery is how often a paused item's pull request is
+// observed: at most once every ten minutes, and never ahead of live items
+// (factory pause and close D2).
+const factoryPausedObserveEvery = 10 * time.Minute
+
+// observePausedItems follows each paused item's pull request: a stopped item
+// whose last pull request is open is observed at most every ten minutes. When
+// the observation says the pull request closed or merged, the ordinary closure
+// closes the item, with `pr_closed` journaled, and for a merge it is a closure
+// and not a delivery-decision question, because the run is not going. Nothing
+// else is derived for a stopped item.
+func (c *FactoryController) observePausedItems(ctx context.Context, items []FactoryItem, now time.Time) error {
+	for _, item := range items {
+		if item.State != "stopped" || len(item.PRs) == 0 {
+			continue
+		}
+		pr := item.PRs[len(item.PRs)-1]
+		if pr.State != "" && pr.State != "open" {
+			continue
+		}
+		if !c.pausedObserveDue(item.ID, now) {
+			continue
+		}
+		obs, err := c.effects.Observe(ctx, item)
+		if err != nil || obs.PR == nil || (obs.PR.State != "closed" && obs.PR.State != "merged") {
+			continue
+		}
+		if factoryClosureRecorded(item, *obs.PR) {
+			continue
+		}
+		if _, err := c.internalUpdate(item, "paused_pr_closed", func(dst *FactoryItem) error {
+			factoryBeginClosure(dst, *obs.PR, c.now())
+			return nil
+		}); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			c.logItemError(item.ID, err)
+		}
+	}
+	return nil
+}
+
+// pausedObserveDue reports whether a paused item's pull request is due an
+// observation now: at most once every ten minutes, kept in memory and keyed by
+// the item, so after a restart each stopped item is observed once.
+func (c *FactoryController) pausedObserveDue(id string, now time.Time) bool {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	if last, ok := c.pausedObserved[id]; ok && now.Sub(last) < factoryPausedObserveEvery {
+		return false
+	}
+	if c.pausedObserved == nil {
+		c.pausedObserved = map[string]time.Time{}
+	}
+	c.pausedObserved[id] = now
+	return true
+}
+
+// dispatchClosePR dispatches the close_pr effects a person's close queued: the
+// effect comments the reason on the pull request and closes it, and it is a
+// non-lane effect of a closed item, so it is dispatched here the way
+// retirement's own is (factory pause and close D3).
+func (c *FactoryController) dispatchClosePR(ctx context.Context) error {
+	if !c.isReady() {
+		return nil
+	}
+	var errs []error
+	for _, item := range c.store.List() {
+		if item.State != "closed" && item.State != "stopping" && item.State != "stopped" {
+			continue
+		}
+		last := factoryLastEffect(item)
+		if last == nil || last.Kind != "close_pr" || last.Status != "prepared" {
+			continue
+		}
+		if err := c.dispatch(ctx, item, *last); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			errs = append(errs, fmt.Errorf("item %s: %w", item.ID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // observeFor reads an item for the scheduler: at most once per tick, and not
@@ -7283,6 +7392,94 @@ func factoryStartedDependent(i FactoryItem) bool {
 	return len(i.Effects) > 0
 }
 
+// clearNeedDecision clears a decision an item holds for its needs, and returns
+// it to the queue, where the gate below stacks it again (factory-polish R3, D3;
+// factory pause and close D5). It is the one write both a resolved conflict
+// and a paused need take, so neither can drift from the other: the history
+// entry names what cleared it, and a decision that moved meanwhile conflicts.
+// Every caller clears on the factory's own initiative, so the entry is marked
+// automatic like the factory's other settlements (factory auto-settle R3).
+func (c *FactoryController) clearNeedDecision(i FactoryItem, tag, message string) error {
+	if _, err := c.internalUpdate(i, tag, func(dst *FactoryItem) error {
+		if dst.Decision == nil || dst.Decision.ID != i.Decision.ID || dst.State != i.State {
+			return ErrFactoryConflict
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: tag, Message: message, Auto: true})
+		dst.Decision = nil
+		dst.State = "queued"
+		return nil
+	}); err != nil && !errors.Is(err, ErrFactoryConflict) {
+		return err
+	}
+	return nil
+}
+
+// repreparePausedWorkerCheckout prepares a paused worker's checkout again
+// when the pause retired it or its checkout directory is gone (factory pause
+// and close D1): a fresh checkout of the item's branch head is cut from the
+// mirror, the branch is left where it stands, and the retired marker is
+// cleared. A checkout that is still there is kept, so the worker's saved
+// session resumes into it unchanged.
+func (c *FactoryController) repreparePausedWorkerCheckout(ctx context.Context, item FactoryItem, w FactoryWorker) (FactoryItem, error) {
+	fx, ok := c.effects.(*factoryEffects)
+	if !ok || fx.fleet == nil || fx.fleet.git == nil || item.RepoID == "" || item.Branch == "" {
+		return item, nil
+	}
+	f := fx.fleet
+	a, ok := f.ws.Agent(w.AgentID)
+	if !ok || a.FactoryItemID != item.ID {
+		return item, nil
+	}
+	missing := a.Project == ""
+	if !missing {
+		if info, err := os.Stat(a.Project); err != nil || !info.IsDir() {
+			missing = true
+		}
+	}
+	if !missing && !w.Retired {
+		return item, nil
+	}
+	repo, ok := f.ws.Repo(item.RepoID)
+	if !ok {
+		return item, nil
+	}
+	mirror := f.mirrorDirForSource(item.RepoID)
+	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
+		return item, nil
+	}
+	out, err := newFactoryGit(f).git(ctx, mirror, "rev-parse", "--verify", "refs/heads/"+item.Branch)
+	if err != nil {
+		return item, nil
+	}
+	head := strings.TrimSpace(out)
+	dir, err := f.git.PrepareTree(f.stateDir, a.ID, mirror, repo.URL, item.Branch)
+	if err != nil {
+		return item, nil
+	}
+	if err := f.git.attachFactoryBranch(ctx, dir, item.Branch, head); err != nil {
+		_ = f.git.RemoveTree(f.stateDir, a.ID)
+		return item, nil
+	}
+	a.Project = dir
+	if err := f.ws.PutAgent(a); err != nil {
+		return item, nil
+	}
+	saved, err := c.internalUpdate(item, "checkout_reprepared", func(dst *FactoryItem) error {
+		for n := range dst.Workers {
+			if dst.Workers[n].AgentID == w.AgentID {
+				dst.Workers[n].Retired = false
+				dst.Workers[n].Parked = true
+			}
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "checkout_reprepared", Message: "worker " + w.AgentID + ": the checkout was prepared again from the branch head " + factorySeedShortSHA(head) + "; the branch is unchanged"})
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrFactoryConflict) {
+		return item, err
+	}
+	return saved, nil
+}
+
 // waitNeedConflict leaves an item waiting on conflicting needs that are still
 // unmerged and owned by the factory, rather than raising a need_conflict
 // question for a person. It journals the wait and keeps the snapshot of the
@@ -7356,6 +7553,19 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// for it, and it does not hold up the items behind it.
 		return nil
 	}
+	for _, w := range i.Workers {
+		if !w.Parked || (w.Retired && i.State == "stopped") {
+			continue
+		}
+		if updated, err := c.repreparePausedWorkerCheckout(ctx, i, w); err != nil {
+			return err
+		} else if updated.Version != i.Version {
+			// A retired worker's checkout is prepared again from the item's
+			// branch before the scheduler resumes it (factory pause and close
+			// D1). The write is this pass's whole work for the item.
+			return nil
+		}
+	}
 	if host := factoryPlacedHost(i); host != "" {
 		if _, unreachable := c.hostUnreachable(host); unreachable {
 			// The host is unreachable: its items keep their placement and
@@ -7389,18 +7599,17 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// below stacks it on the target (factory-polish R3, D3). Only a
 		// pending question is withdrawn, never a stop the person asked for:
 		// a stopping item keeps its stop.
-		if _, err := c.internalUpdate(i, "need_conflict_resolved", func(dst *FactoryItem) error {
-			if dst.Decision == nil || dst.Decision.ID != i.Decision.ID || dst.State != i.State {
-				return ErrFactoryConflict
-			}
-			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "need_conflict_resolved", Message: "every need the conflict was about has merged; the item is queued to be stacked again", Auto: true})
-			dst.Decision = nil
-			dst.State = "queued"
-			return nil
-		}); err != nil && !errors.Is(err, ErrFactoryConflict) {
-			return err
+		return c.clearNeedDecision(i, "need_conflict_resolved", "every need the conflict was about has merged; the item is queued to be stacked again")
+	}
+	if i.State == "needs_input" && i.Decision != nil && (i.Decision.Kind == "need_failed" || i.Decision.Kind == "need_conflict") {
+		view := c.factoryNeedView()
+		if id, paused := factoryNeedDecisionPaused(view, i); paused {
+			// The decision names a need that is stopped now, and a paused need
+			// is a wait rather than a failure (factory pause and close D5):
+			// the decision is cleared on this pass, and the item waits in the
+			// queue for the need to resume.
+			return c.clearNeedDecision(i, "need_paused_wait", factoryNeedPausedReason(view, id))
 		}
-		return nil
 	}
 	if i.State == "repairing" && i.Stack == nil && len(i.Needs) > 0 && i.Decision == nil && factoryStackNeverMade(i) {
 		// The item's needs could not share a base, the question about it has
@@ -7613,12 +7822,26 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		}
 		_, err := c.internalUpdate(i, "stopped", func(dst *FactoryItem) error {
 			dst.State = "stopped"
-			if len(dst.PRs) > 0 {
+			kind := "stopped"
+			message := "the item is paused"
+			if factoryClosedByPerson(dst) {
+				// The stop a person's close started (factory pause and close
+				// D3) finishes the item closed, not stopped: the person ended
+				// it, so nothing resumes it. The close is read from the
+				// journal, not from the pull request alone: an open pull
+				// request is the normal shape of a close that leaves it open.
+				dst.State = "closed"
+				kind = "closed"
+				message = "the person closed the item; it is closed"
+			} else if len(dst.PRs) > 0 {
 				p := dst.PRs[len(dst.PRs)-1]
 				if p.State == "closed" || p.State == "merged" {
 					dst.State = "closed"
+					kind = "pr_closed"
+					message = "the delivery pull request was " + p.State + "; the item is closed"
 				}
 			}
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: kind, Message: message})
 			return nil
 		})
 		return err
@@ -9901,8 +10124,92 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		// A discarded draft is terminal in the same sense a closed item is: it
 		// never ran, so it has nothing to stop. Refusing it here keeps it out of
 		// `stopping`, which the stop pass would settle to `stopped` and every
-		// reader would then list again (spec 1 D1, D4).
-		return factoryApplyStopCommand(i, now)
+		// reader would then list again (spec 1 D1, D4). That refusal is
+		// factoryApplyStopCommand's own, below, so it is not repeated here.
+		reason := strings.TrimSpace(c.Reason)
+		if p.authorized() && reason == "" {
+			// Every stop says who asked for it and why (design D4). An MCP
+			// client, or a verified built-in session, records its reason, the
+			// way the other MCP commands require one; the Studio's own stop
+			// never required one and stays admissible without it.
+			return fmt.Errorf("%w: a stop needs the person's reason", ErrFactoryConflict)
+		}
+		// The stop's own body is shared with a finding_dispute answer that
+		// chooses Stop, so the state and the refusal live in one place.
+		if err := factoryApplyStopCommand(i, now); err != nil {
+			return err
+		}
+		message := "the person paused the item"
+		if p.authorized() {
+			// The journal words name who asked: the principal records the
+			// MCP client or built-in session it was, and the message says so
+			// rather than calling every caller a person (design D4).
+			message = "the client paused the item"
+		}
+		if reason != "" {
+			message += ": " + reason
+		}
+		i.History = append(i.History, p.event("stop_requested", message, "", now))
+	case "resume":
+		// Only a paused item resumes (factory pause and close D1): a running
+		// item, one waiting on a decision, or a ready one has nothing the
+		// person paused.
+		if i.State != "stopped" {
+			return fmt.Errorf("%w: only a paused item can be resumed; the item is %s", ErrFactoryConflict, i.State)
+		}
+		// The item continues in the state its newest effect implies, or queued
+		// when it has none: the ordinary derivation works the next step out
+		// from the PR, checks and review, and the rounds and approvals it
+		// already holds are unchanged.
+		state := "queued"
+		if n := len(i.Effects); n > 0 {
+			state = factoryStateAfterRecovery(i.Effects[n-1])
+		}
+		i.State = state
+		i.Decision = nil
+		reason := strings.TrimSpace(c.Reason)
+		message := "the person resumed the item"
+		if reason != "" {
+			message += ": " + reason
+		}
+		i.History = append(i.History, p.event("resumed", message, "", now))
+	case "close":
+		// A close is the one manual end (factory pause and close D3): it is
+		// admitted on a paused item, or one waiting on the person or ready.
+		switch i.State {
+		case "stopped", "needs_input", "ready":
+		default:
+			return fmt.Errorf("%w: only a stopped, waiting or ready item can be closed; the item is %s", ErrFactoryConflict, i.State)
+		}
+		reason := strings.TrimSpace(c.Reason)
+		if reason == "" {
+			return fmt.Errorf("%w: a close needs the person's reason", ErrFactoryConflict)
+		}
+		closePR := c.Close != nil && c.Close.ClosePR
+		message := "the person closed the item: " + reason
+		if closePR {
+			message += "; the pull request is closed too"
+		} else {
+			message += "; the pull request is left open"
+		}
+		// closed_by_person starts the retirement grace (factory pause and
+		// close D3), and factorySettleClosedRun ends the run, through
+		// stopping first while an effect is in flight or a worker is live.
+		i.History = append(i.History, p.event("closed_by_person", message, "", now))
+		factorySettleClosedRun(i, "closed by person", now)
+		if closePR && len(i.PRs) > 0 {
+			last := i.PRs[len(i.PRs)-1]
+			if last.State == "" || last.State == "open" {
+				// The close_pr effect comments the reason and closes the pull
+				// request, and it is admitted for a closed item the way the
+				// retire effect is: a non-lane effect.
+				factoryNextBased(i, "close_pr", "", 0, "", now)
+				e := &i.Effects[len(i.Effects)-1]
+				e.Comment = reason
+				e.ExpectedHead = last.HeadSHA
+				e.ExpectedBase = last.BaseRef
+			}
+		}
 	case "rank":
 		return factoryApplyRank(i, c, items, p, now)
 	case "set_priority":

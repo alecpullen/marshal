@@ -69,6 +69,8 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	// TestEveryCommandKindHasASurface exists to catch.
 	"retry":           {Tool: factoryToolAct},
 	"stop":            {Tool: factoryToolAct},
+	"resume":          {Tool: factoryToolAct},
+	"close":           {Tool: factoryToolAct},
 	"drop_need":       {Tool: factoryToolAct},
 	"adopt_head":      {Tool: factoryToolAct},
 	"soft_start":      {Tool: factoryToolAct},

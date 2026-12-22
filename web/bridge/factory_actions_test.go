@@ -177,7 +177,7 @@ func TestActionsForARecoveryDecision(t *testing.T) {
 func TestActionsForAConflictWithAPullRequest(t *testing.T) {
 	store := actionStore(t)
 	item := conflictItem(t, store, "conflict")
-	want := []string{"retry", "stop", "reconcile", "adopt_head", "set_route", "complete"}
+	want := []string{"retry", "stop", "close", "reconcile", "adopt_head", "set_route", "complete"}
 	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}
@@ -200,9 +200,30 @@ func TestActionsForAConflictWithAPullRequest(t *testing.T) {
 func TestActionsForAQuestion(t *testing.T) {
 	store := actionStore(t)
 	item := questionItem(t, store, "question")
-	want := []string{"retry", "stop", "reconcile", "answer", "complete"}
+	want := []string{"retry", "stop", "close", "reconcile", "answer", "complete"}
 	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("actions = %v, want %v", got, want)
+	}
+}
+
+// TestActionsForAPausedItem proves a paused item is offered Resume and Close
+// (factory pause and close D1, D3): the close is probed with the reason its
+// command demands, so a client that offers only the served actions can offer
+// both, and the paused item is not offered Close alone.
+func TestActionsForAPausedItem(t *testing.T) {
+	store := actionStore(t)
+	item := openPRItem(t, store, "paused-actions")
+	got := actionsOf(t, store, item.ID)
+	for _, kind := range []string{"resume", "close"} {
+		named := false
+		for _, action := range got {
+			if action == kind {
+				named = true
+			}
+		}
+		if !named {
+			t.Fatalf("a paused item's actions = %v, without %q", got, kind)
+		}
 	}
 }
 

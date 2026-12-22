@@ -204,8 +204,12 @@ the same time.
 A need on item A is:
 
 - **met** while A is `ready`, or A's delivery PR is merged;
-- **failed** when A is `stopped`, or `closed` without a merged delivery PR, or
-  deleted;
+- **paused** when A is `stopped`: a stop is a pause, not an end, so the
+  dependent waits with "need X (title) is paused; resume it or drop the need",
+  and goes on by itself when A resumes and becomes ready
+  (see [factory-pause-close.md](factory-pause-close.md));
+- **failed** when A is `closed` without a merged delivery PR, or `discarded`,
+  or deleted;
 - **waiting** otherwise, including while A is a draft or queued.
 
 A queued item starts only when every need is met. An item whose need fails

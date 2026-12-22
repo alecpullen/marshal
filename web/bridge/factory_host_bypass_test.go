@@ -30,6 +30,7 @@ var factoryHostBypasses = []string{
 // when it contains both file basename and the exact text.
 var factoryHostBypassExceptions = map[string]string{
 	"factory_controller.go:// roles — SpawnFactoryWorker refuses any other — and an item keeps one worker": "a comment naming the rule the fleet's SpawnFactoryWorker enforces, not a call",
+	"factory_controller.go:a, ok := f.ws.Agent(w.AgentID)":                                                 "the fleet's own workspace read of the worker's checkout directory, which no factoryHost method names: a resume prepares a retired checkout whose path no host call reports",
 }
 
 // TestFactoryHostIsNotBypassed greps the effect executor and the controller for

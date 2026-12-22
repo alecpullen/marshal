@@ -3466,7 +3466,7 @@ func TestFactoryNeedMetByMerge(t *testing.T) {
 	}{
 		{"ready", FactoryItem{State: "ready", PRs: []FactoryPR{{State: "open"}}}, true, factoryNeedMet},
 		{"merged", FactoryItem{State: "closed", PRs: []FactoryPR{{State: "merged"}}}, true, factoryNeedMet},
-		{"stopped", FactoryItem{State: "stopped"}, true, factoryNeedFailed},
+		{"stopped", FactoryItem{State: "stopped"}, true, factoryNeedWaiting},
 		{"closed without a merge", FactoryItem{State: "closed", PRs: []FactoryPR{{State: "closed"}}}, true, factoryNeedFailed},
 		{"deleted", FactoryItem{}, false, factoryNeedFailed},
 		{"draft", FactoryItem{State: "draft"}, true, factoryNeedWaiting},
@@ -3547,9 +3547,9 @@ func TestFactoryQueuedNeedStopsAPreparedSpawn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The need fails before that spawn is ever dispatched: the gate comes
+	// The need closes before that spawn is ever dispatched: the gate comes
 	// first, so nothing starts and the question is raised.
-	shapeNeed(t, s, need, "stopped", "", now)
+	shapeNeed(t, s, need, "closed", "", now)
 	asked := startScheduled(t, c, s, prepared.ID)
 	if len(asked.Workers) != 0 {
 		t.Fatalf("the prepared spawn dispatched over a failed need: %+v", asked.Workers)
@@ -3582,11 +3582,11 @@ func TestFactoryDropNeedStarts(t *testing.T) {
 	need := queueItem(t, c, s, "need", now)
 	dependent := needsDependent(t, c, s, "dependent", need.ID, now.Add(time.Minute))
 	c.admitAfterRecovery()
-	shapeNeed(t, s, need, "stopped", "", now)
+	shapeNeed(t, s, need, "closed", "", now)
 
 	asked := startScheduled(t, c, s, dependent.ID)
 	if asked.Decision == nil || asked.Decision.Kind != "need_failed" {
-		t.Fatalf("the stopped need raised no need_failed decision: %+v", asked.Decision)
+		t.Fatalf("the closed need raised no need_failed decision: %+v", asked.Decision)
 	}
 	dropped, err := c.Command(context.Background(), dependent.ID, FactoryCommand{
 		RequestID: "drop-need", Kind: "drop_need", ExpectedVersion: asked.Version,

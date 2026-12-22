@@ -168,6 +168,8 @@ class WorkItemScreen extends StatefulWidget {
     this.onMergeAndComplete,
     this.onReopen,
     this.onStop,
+    this.onResume,
+    this.onClose,
     this.onDiscard,
     this.dependents = const [],
     this.onDropNeed,
@@ -271,8 +273,15 @@ class WorkItemScreen extends StatefulWidget {
   /// Reopens a completed item.
   final Future<void> Function()? onReopen;
 
-  /// Stops the work, after the confirmation the header's menu opens.
+  /// Pauses the work, after the confirmation the header's menu opens.
   final Future<void> Function()? onStop;
+
+  /// Continues a paused item (factory pause and close D1).
+  final Future<void> Function()? onResume;
+
+  /// Ends the work, with the reason the person gives and whether they chose
+  /// to close the pull request too (factory pause and close D3).
+  final Future<void> Function(String reason, bool closePR)? onClose;
 
   /// Discards drafts: this item alone, or the whole chain of drafts that need
   /// it, in one all-or-nothing request (factory-authoring 1 §4.3). Null leaves
@@ -680,6 +689,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       // Stopping from an ask takes the same confirmation the header's menu
       // does: it is destructive either way (§9).
       onStop: widget.onStop == null ? null : () => _confirmStop(context),
+      onResume: widget.onResume,
+      onClose: widget.onClose,
     );
     _asks.bind(card);
     return card;

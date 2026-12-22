@@ -508,7 +508,7 @@ func TestEarlyStartBlocksChildWhenNeedFailedOrAwaitsInput(t *testing.T) {
 		}
 	})
 
-	for _, state := range []string{"stopped", "closed", "discarded"} {
+	for _, state := range []string{"closed", "discarded"} {
 		t.Run(state+" need with a published Round 1", func(t *testing.T) {
 			s, c, need, dependent := earlyStartLoop(t, now)
 			failed := earlyPublishedNeed(t, s, need, state, "pending", now)

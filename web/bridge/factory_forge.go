@@ -343,6 +343,24 @@ type FactoryPRDescription interface {
 
 var ErrFactoryPRDescriptionUnsupported = errors.New("forge does not support pull request descriptions")
 
+// FactoryPRCloser is optional: a forge that cannot close a pull request must
+// not pretend it did (factory pause and close D3). A close_pr effect comments
+// the person's reason and closes the pull request through it, and a forge
+// without one leaves the pull request open and says so.
+type FactoryPRCloser interface {
+	CloseFactoryPR(ctx context.Context, repo Repo, number int, comment string, cred Credential) error
+}
+
+var ErrFactoryPRCloserUnsupported = errors.New("forge cannot close pull requests")
+
+func FactoryPRCloserFor(f Forge) (FactoryPRCloser, error) {
+	v, ok := f.(FactoryPRCloser)
+	if !ok {
+		return nil, ErrFactoryPRCloserUnsupported
+	}
+	return v, nil
+}
+
 func FactoryPRDescriptionFor(f Forge) (FactoryPRDescription, error) {
 	v, ok := f.(FactoryPRDescription)
 	if !ok {

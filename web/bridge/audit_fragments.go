@@ -38,6 +38,8 @@ var auditFragments = map[string]auditFragment{
 			"reopen":                     "reopened",
 			"discard":                    "discarded",
 			"stop":                       "stopped work on",
+			"resume":                     "resumed work on",
+			"close":                      "closed",
 			"retry":                      "retried",
 			"reconcile":                  "reconciled",
 			"drop_need":                  "dropped a need from",

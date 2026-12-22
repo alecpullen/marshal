@@ -3338,7 +3338,7 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "items is required"})
 		return
 	}
-	if factoryIsHostAction(action) {
+	if factoryHostActionCall(action, a.Items) {
 		// A host-scoped action names no item: it runs against the host's
 		// factory, so the item list and every item check below do not apply to
 		// it. It is answered through the same bridge entry point HTTP uses, so
@@ -3620,6 +3620,23 @@ func (s *Server) factoryToolHostRoot(c MCPClient, projectID, capability string) 
 	return root, nil
 }
 
+// factoryHostActionCall reports whether one factory_act call is host-scoped:
+// the host's own kinds, and `resume` only when it names no item.
+//
+// `resume` names two controls (factory pause and close D1): the host's pause
+// release, which names no item, and an item's run control, which names the
+// items it continues. A call that names items reaches the item path, so neither
+// verb shadows the other, and a call that names none is the host's.
+func factoryHostActionCall(action string, items []factoryToolActItemArg) bool {
+	if !factoryIsHostAction(action) {
+		return false
+	}
+	if action == "resume" && len(items) > 0 {
+		return false
+	}
+	return true
+}
+
 // factoryActHostArgsRefusal refuses the host-scoped arguments on a call that
 // names items.
 //
@@ -3627,7 +3644,7 @@ func (s *Server) factoryToolHostRoot(c MCPClient, projectID, capability string) 
 // action does not take is refused rather than ignored, so a call that reaches
 // for the wrong one learns that it did instead of having it silently dropped.
 func factoryActHostArgsRefusal(action string, a factoryToolActArgs) (factoryToolFailure, bool) {
-	if factoryIsHostAction(action) {
+	if factoryHostActionCall(action, a.Items) {
 		return factoryToolFailure{}, false
 	}
 	for _, named := range []struct {
@@ -6647,7 +6664,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolAct,
-			"description": "Run one control on one or more factory items: retry, stop, reconcile, drop_need, adopt_head, delivery_choice, recover, stop_worker, discard or set_route. set_route moves the implementer, reviewer or follow-up reviewer route of approved items that are not waiting on a decision (queued, checking, reviewing, implementing, repairing, recovering, ready) without a retry or any rounds: pass the new route(s) once on the call and list every item to move. A worker that is running keeps its model; the next worker the factory starts for the role uses the new route. Items that are over, drafts and items with an authorized plan amendment waiting are refused, which refuses the whole call, so leave them out. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Two kinds are host-scoped instead and name no item: set_routes re-points the named model routes on every item in flight (or the items its itemIds and projectRoot narrow it to) and answers one result per item, and pause and resume halt and release the host's factory. Requires the operate capability. Approve, answer and accept have tools of their own.",
+			"description": "Run one control on one or more factory items. A stop pauses an item — its checks and review wait while it is paused and resume continues it — and close is the one manual end, with an optional closePR that also closes the pull request. The controls are retry, stop, resume, close, reconcile, drop_need, adopt_head, delivery_choice, recover, stop_worker, discard or set_route. set_route moves the implementer, reviewer or follow-up reviewer route of approved items that are not waiting on a decision (queued, checking, reviewing, implementing, repairing, recovering, ready) without a retry or any rounds: pass the new route(s) once on the call and list every item to move. A worker that is running keeps its model; the next worker the factory starts for the role uses the new route. Items that are over, drafts and items with an authorized plan amendment waiting are refused, which refuses the whole call, so leave them out. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Two kinds are host-scoped instead and name no item: set_routes re-points the named model routes on every item in flight (or the items its itemIds and projectRoot narrow it to) and answers one result per item, and pause and a resume that names no item halt and release the host's factory. A resume that names items is the item control above: it continues the paused items and leaves the host's factory alone. Requires the operate capability. Approve, answer and accept have tools of their own.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -6655,7 +6672,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"action": map[string]any{
 						"type":        "string",
 						"enum":        factoryActActions(),
-						"description": "The control to run, named by the item's actions; set_routes, pause and resume are host-scoped and take no item",
+						"description": "The control to run, named by the item's actions; set_routes, pause and the host resume are host-scoped and take no item",
 					},
 					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and recorded in the bridge log"},
 					"implementerRouting": map[string]any{

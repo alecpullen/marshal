@@ -4,7 +4,6 @@ import '../../model/age.dart';
 import '../../model/factory_priority.dart';
 import '../../model/factory_usage_model.dart';
 import '../../model/inbox_model.dart' as model;
-import '../../model/merge_target.dart' show noMergeTargetNote;
 import '../../model/model_choices.dart';
 import '../../model/nav_model.dart' show projectName;
 import '../../model/parked_transcript_store.dart';
@@ -18,8 +17,6 @@ import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import 'activity_block.dart';
 import 'agents_tab.dart';
-import 'convergence_card.dart';
-import 'merge_run_sheet.dart';
 import 'item_asks.dart';
 import 'checks_tab.dart';
 import 'plan_change_card.dart';
@@ -392,28 +389,25 @@ class WorkItemScreen extends StatefulWidget {
 class _WorkItemScreenState extends State<WorkItemScreen> {
   int _tab = 0;
 
-  /// What the person has typed on an ask and what is in flight. It lives here
-  /// rather than in the cards so a poll, or a worker drill-in that swaps the
-  /// body out and back, does not lose it.
-  final _askDraft = WorkItemAskDraft();
+  /// The asks' decisions and what the person has begun on them: the one
+  /// builder of an ask's actions, which the page's header and the card both
+  /// draw, and the state that must outlive the card (a typed answer, a form, a
+  /// confirmation, a refusal, a command in flight). It lives here so a tab
+  /// change or a store refresh loses none of it.
+  late final ItemAskController _asks = ItemAskController(
+    onNeedsCard: _showCard,
+  );
 
-  /// The card's state, so the header runs the same decision the card offers.
-  final _asks = GlobalKey<ItemAsksState>();
-
-  /// The reason the person typed when accepting the open findings, kept after
-  /// a refusal so deciding again costs no retyping.
-  String _acceptReason = '';
+  /// Shows the Overview, where the card keeps the confirmation, the form or
+  /// the refusal a header action leaves.
+  void _showCard() {
+    if (mounted && _tab != 0) setState(() => _tab = 0);
+  }
 
   @override
   void initState() {
     super.initState();
-    // The version this screen opened on is already answered: settling it first
-    // keeps the first rebuild from clearing a command that is in flight.
-    _askDraft.settle(widget.item.version);
-    // A typed answer enables the header's decision as well as the card's, and a
-    // command in flight disables the header's action at once.
-    _askDraft.answer.addListener(_typed);
-    _askDraft.addListener(_typed);
+    _asks.addListener(_typed);
   }
 
   void _typed() {
@@ -422,9 +416,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
 
   @override
   void dispose() {
-    _askDraft.answer.removeListener(_typed);
-    _askDraft.removeListener(_typed);
-    _askDraft.dispose();
+    _asks.removeListener(_typed);
+    _asks.dispose();
     super.dispose();
   }
 
@@ -435,6 +428,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final item = widget.item;
     final state = widget.state;
     final center = widget.center;
+    final asks = _asksCard(item);
     if (center != null) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -582,36 +576,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             (widget.conflict?.isNotEmpty ?? false) ||
             (widget.outcome?.isNotEmpty ?? false)) ...[
           const SizedBox(height: Space.s16),
-          ItemAsks(
-            key: _asks,
-            item: item,
-            now: _now,
-            draft: _askDraft,
-            conflict: widget.conflict,
-            outcome: widget.outcome,
-            onApprove: widget.onApprove,
-            onAnswer: widget.onAnswer,
-            onRetryWork: widget.onRetryWork,
-            onReconcile: widget.onReconcile,
-            models: widget.models,
-            onComplete: widget.onComplete,
-            onMergeAndComplete: widget.onMergeAndComplete,
-            onReopen: widget.onReopen,
-            onProposeChange: widget.onProposeChange,
-            onDropNeed: widget.onDropNeed,
-            onAccept: widget.onAccept,
-            onAdoptHead: widget.onAdoptHead,
-            onStopWorker: widget.onStopWorker,
-            onDeliveryChoice: widget.onDeliveryChoice,
-            onOpenItem: widget.onOpenItem,
-            liftedAskID: item.asks.isEmpty ? null : item.asks.first.id,
-            liftedLabels: [
-              for (final action in _headerActions(item).take(2)) action.label,
-            ],
-            // Stopping from an ask takes the same confirmation the header's
-            // menu does: it is destructive either way (§9).
-            onStop: widget.onStop == null ? null : () => _confirmStop(context),
-          ),
+          asks,
         ],
         // The steps the item's workers could not do are the person's (design
         // D4): they are listed under their own heading, in the workers' words,
@@ -652,6 +617,40 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         AgentsTab(item: item, onOpen: widget.onOpenWorker, now: _now),
       ],
     );
+  }
+
+  /// The asks' card, and the binding of the controller to what the screen now
+  /// holds. The controller is bound on every build so the header, whichever
+  /// tab is showing, offers the decisions of the item as it is now.
+  ItemAsks _asksCard(WorkItemView item) {
+    final card = ItemAsks(
+      controller: _asks,
+      liftHeader: true,
+      item: item,
+      now: _now,
+      conflict: widget.conflict,
+      outcome: widget.outcome,
+      onApprove: widget.onApprove,
+      onAnswer: widget.onAnswer,
+      onRetryWork: widget.onRetryWork,
+      onReconcile: widget.onReconcile,
+      models: widget.models,
+      onComplete: widget.onComplete,
+      onMergeAndComplete: widget.onMergeAndComplete,
+      onReopen: widget.onReopen,
+      onProposeChange: widget.onProposeChange,
+      onDropNeed: widget.onDropNeed,
+      onAccept: widget.onAccept,
+      onAdoptHead: widget.onAdoptHead,
+      onStopWorker: widget.onStopWorker,
+      onDeliveryChoice: widget.onDeliveryChoice,
+      onOpenItem: widget.onOpenItem,
+      // Stopping from an ask takes the same confirmation the header's menu
+      // does: it is destructive either way (§9).
+      onStop: widget.onStop == null ? null : () => _confirmStop(context),
+    );
+    _asks.bind(card);
+    return card;
   }
 
   /// One list of tabs: Overview first, then the inspector views (D11).
@@ -826,25 +825,6 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     );
   }
 
-  /// The item's decision actions the page's header offers (D11): the first two
-  /// of the first ask's actions, with an acceptance led first for a stop on
-  /// known findings (design C5).
-  List<model.AskAction> _headerActions(WorkItemView item) {
-    final asks = item.asks;
-    if (asks.isEmpty) return const [];
-    final first = asks.first;
-    final convergence = item.convergence;
-    final accept =
-        convergence != null &&
-        first.kind == model.AskKind.recovery &&
-        widget.onAccept != null &&
-        !first.actions.any((action) => action.label == acceptLabel);
-    return <model.AskAction>[
-      if (accept) model.AskAction(acceptLabel, primary: convergence.canAccept),
-      ...first.actions,
-    ];
-  }
-
   Widget _header(
     BuildContext context,
     WorkItemView item, {
@@ -854,27 +834,19 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final stage = item.stageWords;
     final asks = item.asks;
     final first = asks.isEmpty ? null : asks.first;
-    final actions = _headerActions(item);
-    AskAction? lifted(model.AskAction? action, {required bool primary}) {
-      if (action == null) return null;
-      final asks = _asks.currentState;
-      final built = asks != null && identical(asks.widget.item, item)
-          ? asks.builtAction(context, first!, action)
-          : null;
-      if (built != null) {
-        return AskAction(
-          built.label,
-          primary: primary && built.primary,
-          note: built.note,
-          onTap: built.onTap,
-        );
-      }
-      final decision = _decide(context, first!, action);
+    // The header takes the first ask's first two decisions from the one
+    // builder the card draws from, so a press does what the card's would.
+    final lifted = first == null
+        ? const <model.AskAction>[]
+        : _asks.lifted(first);
+    AskAction? headerAction(int index) {
+      if (first == null || index >= lifted.length) return null;
+      final built = _asks.built(context, first, lifted[index]);
       return AskAction(
-        action.label,
-        primary: primary && action.primary,
-        note: decision.note ?? action.note,
-        onTap: decision.onTap,
+        built.label,
+        primary: index == 0 && built.primary,
+        note: built.note,
+        onTap: built.onTap,
       );
     }
 
@@ -933,12 +905,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                   Status.ready => 'Ready',
                   Status.idle => 'Queued',
                 },
-      primary: discarded
-          ? null
-          : lifted(actions.isEmpty ? null : actions.first, primary: true),
-      secondary: discarded
-          ? null
-          : lifted(actions.length > 1 ? actions[1] : null, primary: false),
+      primary: discarded ? null : headerAction(0),
+      secondary: discarded ? null : headerAction(1),
       more: discarded ? const [] : more,
       meta: WorkItemMeta(
         stage: StageMarker(
@@ -968,246 +936,6 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final actions = widget.pullActionsFor?.call(context, pull);
     final onForge = actions?.openOnForge;
     return onForge ?? () => setState(() => _tab = 2);
-  }
-
-  /// What one ask action does from the header when the card is not yet
-  /// mounted: the same decision the card makes, or the reason it is drawn
-  /// disabled.
-  ({VoidCallback? onTap, String? note}) _decide(
-    BuildContext context,
-    model.Ask ask,
-    model.AskAction action,
-  ) {
-    final item = widget.item;
-    final pending = _askDraft.isPending(ask.id);
-    final merging =
-        ask.kind == model.AskKind.completion && item.activeMerge != null;
-    ({VoidCallback? onTap, String? note}) noTap(String? note) =>
-        (onTap: null, note: note);
-    if (merging) return noTap(mergeActiveNote);
-    switch (ask.kind) {
-      case model.AskKind.approvalDraft:
-        if (action.label.toLowerCase().startsWith('approve')) {
-          return widget.onApprove == null
-              ? noTap(null)
-              : (onTap: () => unawaited(widget.onApprove!()), note: null);
-        }
-        return (onTap: widget.onProposeChange, note: null);
-      case model.AskKind.decision:
-        if (action.kind == model.AskActionKind.option) {
-          final index = ask.actions.indexWhere((a) => identical(a, action));
-          final choices = item.questionChoices;
-          if (index < 0 || index >= choices.length) return noTap(null);
-          final choice = choices[index];
-          return widget.onAnswer == null
-              ? noTap(null)
-              : (onTap: () => unawaited(widget.onAnswer!(choice)), note: null);
-        }
-        if (_askDraft.answer.text.trim().isEmpty) {
-          return noTap('Type your answer first');
-        }
-        return pending || widget.onAnswer == null
-            ? noTap(null)
-            : (
-                onTap: () {
-                  final answer = _askDraft.answer.text.trim();
-                  if (answer.isEmpty) return;
-                  unawaited(widget.onAnswer!(answer));
-                },
-                note: null,
-              );
-      case model.AskKind.completion:
-        if (action.label == acceptLabel && item.convergence != null) {
-          final blocker = item.convergence?.acceptBlocker;
-          if (blocker != null) return noTap(blocker);
-          return pending || widget.onAccept == null
-              ? noTap(null)
-              : (
-                  onTap: () {
-                    final state = _asks.currentState;
-                    if (state != null && identical(state.widget.item, item)) {
-                      state.acceptFromHeader(context, ask);
-                    } else {
-                      unawaited(_acceptFromHeader(context, ask));
-                    }
-                  },
-                  note: null,
-                );
-        }
-        if (action.kind == model.AskActionKind.open) {
-          final need = item.mergeOrder.first;
-          if (need == null) return noTap(null);
-          return (
-            onTap: widget.onOpenItem == null
-                ? null
-                : () => widget.onOpenItem!(need.id),
-            note: null,
-          );
-        }
-        switch (action.label) {
-          case 'Complete':
-            return widget.onComplete == null
-                ? noTap(null)
-                : (onTap: () => unawaited(widget.onComplete!()), note: null);
-          case 'Merge and complete':
-            if (item.merge == null) return noTap(noMergeTargetNote);
-            final order = item.mergeOrder.mergeNote;
-            if (order != null && order.isNotEmpty) return noTap(order);
-            return widget.onMergeAndComplete == null
-                ? noTap(null)
-                : (
-                    onTap: () => unawaited(_mergeFromHeader(context, ask)),
-                    note: null,
-                  );
-          case 'Reopen':
-            return pending || widget.onReopen == null
-                ? noTap(null)
-                : (onTap: () => unawaited(widget.onReopen!()), note: null);
-          default:
-            return noTap(null);
-        }
-      case model.AskKind.recovery:
-        if (action.label == acceptLabel && item.convergence != null) {
-          final blocker = item.convergence?.acceptBlocker;
-          if (blocker != null) return noTap(blocker);
-          return pending || widget.onAccept == null
-              ? noTap(null)
-              : (
-                  onTap: () {
-                    final state = _asks.currentState;
-                    if (state != null && identical(state.widget.item, item)) {
-                      state.acceptFromHeader(context, ask);
-                    } else {
-                      unawaited(_acceptFromHeader(context, ask));
-                    }
-                  },
-                  note: null,
-                );
-        }
-        switch (action.label) {
-          case retryLabel:
-          case keepWaitingLabel:
-            return pending || widget.onRetryWork == null
-                ? noTap(null)
-                : (
-                    onTap: () {
-                      // The card owns the refusal it shows: a header action
-                      // runs through the card's state when it is mounted, so
-                      // a refused retry reads beneath the card rather than
-                      // being thrown at the page.
-                      final state = _asks.currentState;
-                      if (state != null && identical(state.widget.item, item)) {
-                        state.actFromHeader(context, ask, action);
-                      } else {
-                        unawaited(widget.onRetryWork!(const RecoveryChoice()));
-                      }
-                    },
-                    note: null,
-                  );
-          case checkAgainLabel:
-          case continueLabel:
-            return pending || widget.onReconcile == null
-                ? noTap(null)
-                : (onTap: () => unawaited(widget.onReconcile!()), note: null);
-          case dropNeedLabel:
-            return pending || widget.onDropNeed == null
-                ? noTap(null)
-                : (
-                    onTap: () =>
-                        unawaited(widget.onDropNeed!(item.decisionNeedID)),
-                    note: null,
-                  );
-          case stopLabel:
-            return widget.onStop == null
-                ? noTap(null)
-                : (onTap: () => _confirmStop(context), note: null);
-          case workerStoppedLabel:
-            return pending || widget.onReconcile == null
-                ? noTap(null)
-                : (
-                    onTap: () => unawaited(widget.onReconcile!(stopped: true)),
-                    note: null,
-                  );
-          case stopWorkerLabel:
-            return pending || widget.onStopWorker == null
-                ? noTap(null)
-                : (onTap: () => unawaited(widget.onStopWorker!()), note: null);
-          case finishHereLabel:
-          case newPullRequestLabel:
-          case handOverLabel:
-            final choice = deliveryChoiceOf(action.label);
-            return pending || widget.onDeliveryChoice == null || choice == null
-                ? noTap(null)
-                : (
-                    onTap: () =>
-                        unawaited(widget.onDeliveryChoice!(choice, '')),
-                    note: null,
-                  );
-          default:
-            return noTap(null);
-        }
-      default:
-        return noTap(null);
-    }
-  }
-
-  /// Merges and completes from the header when the card is not mounted,
-  /// asking what happens to an active run first.
-  Future<void> _mergeFromHeader(BuildContext context, model.Ask ask) async {
-    final merge = widget.onMergeAndComplete;
-    final target = widget.item.merge;
-    if (merge == null || target == null) return;
-    if (_askDraft.isPending(ask.id)) return;
-    var choice = '';
-    if (widget.item.runActive) {
-      final stop = await Sheet.show<bool>(
-        context,
-        mergeRunSheet(
-          number: target.number,
-          base: target.baseRef,
-          onStop: () => Navigator.maybePop(context, true),
-          onKeepGoing: () => Navigator.maybePop(context, false),
-        ),
-      );
-      if (!mounted || stop == null) return;
-      choice = mergeRunChoiceOf(stop);
-    }
-    _askDraft.begin(ask.id);
-    try {
-      await merge(choice);
-    } catch (_) {
-      // The card keeps the bridge's words; from here the action stays open.
-    } finally {
-      _askDraft.end(ask.id);
-    }
-  }
-
-  /// Accepts the open findings from the header when the card is not mounted.
-  Future<void> _acceptFromHeader(BuildContext context, model.Ask ask) async {
-    final convergence = widget.item.convergence;
-    final accept = widget.onAccept;
-    if (convergence == null || accept == null) return;
-    if (_askDraft.isPending(ask.id)) return;
-    final reason = await Sheet.show<String>(
-      context,
-      Sheet(
-        title: acceptSheetTitle,
-        child: AcceptSheet(
-          findings: convergence.findings.length,
-          reason: _acceptReason,
-        ),
-      ),
-    );
-    if (reason == null || !mounted) return;
-    _acceptReason = reason;
-    _askDraft.begin(ask.id);
-    try {
-      await accept(reason);
-    } catch (_) {
-      // The card shows the bridge's refusal in its own words.
-    } finally {
-      _askDraft.end(ask.id);
-    }
   }
 
   /// The Why block a stopped or failed item with a cause leads with (D12),

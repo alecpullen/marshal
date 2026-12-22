@@ -540,8 +540,8 @@ func TestFactoryStartedItemGatedByPartnerSaysSo(t *testing.T) {
 			if entry.Lane || entry.Waiting != "not_alongside" || len(entry.On) != 1 || entry.On[0] != partner.ID {
 				t.Fatalf("queue entry = %+v, want not_alongside on %s", entry, partner.ID)
 			}
-			if on, _ := r.c.factoryWaitingOn(r.get(s.ID), r.clock.at); on != contract.FactoryWaitingNeed {
-				t.Fatalf("waitingOn = %q, want %q: the next move is another item's", on, contract.FactoryWaitingNeed)
+			if on, _ := r.c.factoryWaitingOn(r.get(s.ID), r.clock.at); on != contract.FactoryWaitingNotAlongside {
+				t.Fatalf("waitingOn = %q, want %q: the next move is another item's", on, contract.FactoryWaitingNotAlongside)
 			}
 			// The wait is memory, never a lane or a claim on one.
 			if r.c.factoryLaneWanted(r.get(s.ID)) {

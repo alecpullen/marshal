@@ -68,11 +68,17 @@ type FactoryItemStatus struct {
 	// with no drain in flight.
 	Held *FactoryHold `json:"held,omitempty"`
 	// WaitingOn is who has the item's next move, from a closed vocabulary:
-	// person, worker, checks, forge, need, target, lane, disk, provider, none.
+	// person, worker, checks, forge, need, not_alongside, target, lane, disk,
+	// provider, none.
 	WaitingOn string `json:"waitingOn,omitempty"`
 	// WaitingSince is when the item began waiting on WaitingOn, or zero when
 	// it is not known.
 	WaitingSince time.Time `json:"waitingSince"`
+	// WaitingItems names the items WaitingOn waits for when WaitingOn is need
+	// or not_alongside, and is empty for every other wait. It is derived
+	// from the queue's own answer, so a client names the partners without
+	// deriving the needs graph itself.
+	WaitingItems []string `json:"waitingItems,omitempty"`
 	// WaitingReason says, in words, what the item is about to do when the
 	// scheduler has its next move and the queue names no gate: an item in
 	// checking whose checks have finished on the head it pushed and whose
@@ -144,6 +150,10 @@ const (
 	FactoryWaitingChecks = "checks"
 	FactoryWaitingForge  = "forge"
 	FactoryWaitingNeed   = "need"
+	// FactoryWaitingNotAlongside is an item held back by an edge that refuses
+	// to dispatch beside another item: it waits on that partner, named in
+	// WaitingItems, and starts no step until the partner lets go.
+	FactoryWaitingNotAlongside = "not_alongside"
 	// FactoryWaitingTarget is an item whose failed check also fails on the
 	// target branch's current head: it waits on the target branch, as it waits
 	// on a need, and starts no round (design D6).

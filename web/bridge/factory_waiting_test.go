@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -113,7 +114,7 @@ func TestWaitingOnChecksWhileCheckingWithoutALane(t *testing.T) {
 // TestWaitingOnNeedForANotAlongsidePartner proves the queue's not-alongside
 // reason reads as need: the item waits for another item, not for a person or a
 // worker.
-func TestWaitingOnNeedForANotAlongsidePartner(t *testing.T) {
+func TestWaitingOnNotAlongsideForAPartner(t *testing.T) {
 	x := newWaitingFixture(t)
 	// The partner holds a lane, which is exactly what keeps the queued item
 	// waiting: not-alongside refuses to dispatch beside it.
@@ -130,11 +131,68 @@ func TestWaitingOnNeedForANotAlongsidePartner(t *testing.T) {
 		return nil
 	})
 	on, since := x.waitingOf(t, queued.ID)
-	if on != contract.FactoryWaitingNeed {
-		t.Fatalf("waitingOn = %q, want %q", on, contract.FactoryWaitingNeed)
+	if on != contract.FactoryWaitingNotAlongside {
+		t.Fatalf("waitingOn = %q, want %q", on, contract.FactoryWaitingNotAlongside)
 	}
 	if !since.Equal(approved) {
 		t.Fatalf("waitingSince = %s, want the item's approval %s", since, approved)
+	}
+}
+
+// TestStatusNotAlongsideNamesPartner proves an item status held only by a
+// not-alongside edge says not_alongside and names the partner it waits for
+// (design D3).
+func TestStatusNotAlongsideNamesPartner(t *testing.T) {
+	x := newWaitingFixture(t)
+	partner := statusItem(t, x.store, "partner", func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Workers = []FactoryWorker{{AgentID: "agent-partner", Role: "implementer"}}
+		return nil
+	})
+	queued := statusItem(t, x.store, "queued", func(dst *FactoryItem) error {
+		dst.State = "queued"
+		dst.ApprovedAt = time.Date(2026, 12, 12, 8, 15, 0, 0, time.UTC)
+		dst.NotAlongside = []string{partner.ID}
+		return nil
+	})
+	api := &factoryAPI{store: x.store, controller: x.c}
+	st, err := api.Status(context.Background(), queued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.WaitingOn != contract.FactoryWaitingNotAlongside {
+		t.Fatalf("waitingOn = %q, want %q", st.WaitingOn, contract.FactoryWaitingNotAlongside)
+	}
+	if len(st.WaitingItems) != 1 || st.WaitingItems[0] != partner.ID {
+		t.Fatalf("waitingItems = %v, want [%s]", st.WaitingItems, partner.ID)
+	}
+}
+
+// TestStatusNeedNamesNeeds proves an item status waiting on a need says need
+// and names the items it waits for (design D3).
+func TestStatusNeedNamesNeeds(t *testing.T) {
+	x := newWaitingFixture(t)
+	base := statusItem(t, x.store, "base", func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "question", CreatedAt: time.Date(2026, 12, 12, 8, 30, 0, 0, time.UTC)}
+		return nil
+	})
+	queued := statusItem(t, x.store, "queued", func(dst *FactoryItem) error {
+		dst.State = "queued"
+		dst.ApprovedAt = time.Date(2026, 12, 12, 8, 15, 0, 0, time.UTC)
+		dst.Needs = []string{base.ID}
+		return nil
+	})
+	api := &factoryAPI{store: x.store, controller: x.c}
+	st, err := api.Status(context.Background(), queued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.WaitingOn != contract.FactoryWaitingNeed {
+		t.Fatalf("waitingOn = %q, want %q", st.WaitingOn, contract.FactoryWaitingNeed)
+	}
+	if len(st.WaitingItems) != 1 || st.WaitingItems[0] != base.ID {
+		t.Fatalf("waitingItems = %v, want [%s]", st.WaitingItems, base.ID)
 	}
 }
 
@@ -217,8 +275,8 @@ func TestStatusesCarryWaitingOn(t *testing.T) {
 	vocabulary := map[string]bool{
 		contract.FactoryWaitingPerson: true, contract.FactoryWaitingWorker: true,
 		contract.FactoryWaitingChecks: true, contract.FactoryWaitingForge: true,
-		contract.FactoryWaitingNeed: true, contract.FactoryWaitingLane: true,
-		contract.FactoryWaitingNone: true,
+		contract.FactoryWaitingNeed: true, contract.FactoryWaitingNotAlongside: true,
+		contract.FactoryWaitingLane: true, contract.FactoryWaitingNone: true,
 	}
 	for id, st := range got.Statuses {
 		if st.WaitingOn == "" {

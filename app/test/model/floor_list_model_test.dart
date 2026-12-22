@@ -24,6 +24,7 @@ void main() {
   FactoryItemStatus statusOf({
     String id = 'item-1',
     String? waitingOn,
+    List<String>? waitingItems,
     String waitingReason = '',
     String waitingSince = '',
     String cause = '',
@@ -41,6 +42,7 @@ void main() {
     unpushedKnown: false,
     observedAt: now.toIso8601String(),
     waitingOn: waitingOn,
+    waitingItems: waitingItems,
     waitingReason: waitingReason.isEmpty ? null : waitingReason,
     waitingSince: waitingSince,
     priority: priority,
@@ -1280,6 +1282,60 @@ void main() {
           ('strix', 'item-3'): statusOf(id: 'item-3', waitingOn: 'newer'),
         }),
         'Waits for its turn',
+      );
+    });
+
+    test('a not-alongside wait names its one partner', () {
+      final items = [
+        itemWaiting('item-1', waitingOn: 'worker', title: 'The base work'),
+        itemWaiting('item-2', state: 'queued', title: 'The next work'),
+      ];
+      final statuses = {
+        ('strix', 'item-1'): statusOf(id: 'item-1', waitingOn: 'worker'),
+        ('strix', 'item-2'): statusOf(
+          id: 'item-2',
+          waitingOn: 'not_alongside',
+          waitingItems: const ['item-1'],
+        ),
+      };
+      final groups = floorListGroups(
+        ordersOf(items),
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+      final queued = groups.singleWhere((group) => group.key == 'queued');
+      expect(
+        queued.rows.single.nowLine,
+        'Waiting for the base work to finish',
+      );
+    });
+
+    test('a not-alongside wait counts the partners after the first', () {
+      final items = [
+        itemWaiting('item-1', waitingOn: 'worker', title: 'The base work'),
+        itemWaiting('item-2', waitingOn: 'worker', title: 'Another work'),
+        itemWaiting('item-3', state: 'queued', title: 'The next work'),
+      ];
+      final statuses = {
+        ('strix', 'item-1'): statusOf(id: 'item-1', waitingOn: 'worker'),
+        ('strix', 'item-2'): statusOf(id: 'item-2', waitingOn: 'worker'),
+        ('strix', 'item-3'): statusOf(
+          id: 'item-3',
+          waitingOn: 'not_alongside',
+          waitingItems: const ['item-1', 'item-2'],
+        ),
+      };
+      final groups = floorListGroups(
+        ordersOf(items),
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+      final queued = groups.singleWhere((group) => group.key == 'queued');
+      expect(
+        queued.rows.single.nowLine,
+        'Waiting for the base work and 1 more to finish',
       );
     });
   });

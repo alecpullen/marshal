@@ -3202,8 +3202,10 @@ func TestMCPUpdateDraftPreservesOrResetsPriority(t *testing.T) {
 		t.Fatalf("the tier move stored %v, want low", movedItem["priority"])
 	}
 	again := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, replay)
-	if again["title"] != replayed["title"] || again["version"] != replayed["version"] {
-		t.Fatalf("the retry answered %v, want the item the first call made %v", again, replayed)
+	// A patch record answers the item at its current version, so the retry is
+	// not refused on the tier it now carries and writes nothing (design D5).
+	if again["title"] != movedItem["title"] || again["version"] != movedItem["version"] {
+		t.Fatalf("the retry answered %v, want the item at its current version %v", again, movedItem)
 	}
 	stored, err = f.store.Get(itemID)
 	if err != nil {

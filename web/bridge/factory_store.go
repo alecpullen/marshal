@@ -173,7 +173,14 @@ type FactoryStore struct {
 	blobs    factoryBlobs
 	items    map[string]FactoryItem
 	requests map[string]factoryRequestEntry
-	seq      uint64
+	// itemJSON is the stored item's canonical JSON, kept with items, so a
+	// format 3 record's patch is diffed against the bytes the journal already
+	// holds rather than re-marshalling the old item on every append.
+	itemJSON map[string][]byte
+	// patchChain counts the patch records an item has had since its last full
+	// record, so an item's chain is bounded (design D3).
+	patchChain map[string]int
+	seq        uint64
 	// hostKnown answers whether a host name is one the home knows (its local
 	// host or a peer host a grant covers). A nil resolver accepts only the
 	// local host and "any" (multi-host factory design H5, decision 4).
@@ -677,6 +684,13 @@ func (s *FactoryStore) compactAllowed(live int64) bool {
 	}
 }
 
+// patchAllowed answers whether this append may write a format 3 patch record:
+// on by default, and off when an operator or a test says never, so an older
+// build can still read the journal (design D7).
+func (s *FactoryStore) patchAllowed() bool {
+	return strings.ToLower(strings.TrimSpace(os.Getenv("MARSHAL_FACTORY_PATCH"))) != "never"
+}
+
 // journalIntact reports whether the file the store opened is the one under the
 // journal's name: a failed swap that renamed it away leaves this false.
 func (s *FactoryStore) journalIntact(journal string) bool {
@@ -746,9 +760,11 @@ func (s *FactoryStore) keptJournals() ([]string, error) {
 	return kept, nil
 }
 
-// factoryEncodeRecord is one journal line: the payload's checksum and bytes,
-// newline included, refused if it would near the record limit.
-func factoryEncodeRecord(p factoryPayload) ([]byte, error) {
+// factoryEncodePayload is one journal line: the payload's checksum and bytes,
+// newline included, refused if it would near the record limit. It takes any
+// payload value, so a format 3 record is wrapped and checksummed exactly as a
+// format 1 one is.
+func factoryEncodePayload(p any) ([]byte, error) {
 	payload, e := json.Marshal(p)
 	if e != nil {
 		return nil, e
@@ -763,6 +779,9 @@ func factoryEncodeRecord(p factoryPayload) ([]byte, error) {
 	}
 	return line, nil
 }
+
+// factoryEncodeRecord is factoryEncodePayload for a format 1 or 2 payload.
+func factoryEncodeRecord(p factoryPayload) ([]byte, error) { return factoryEncodePayload(p) }
 
 // factoryIndexChunkBytes bounds one index record: the design lets the index be
 // split across several records so none nears the journal's record limit.
@@ -842,6 +861,9 @@ func (s *FactoryStore) compact() error {
 		entry.Offset, entry.Length = 0, 0
 		s.requests[request] = entry
 	}
+	// The new preamble holds a full snapshot of every item, so each item's
+	// patch chain starts again.
+	s.patchChain = make(map[string]int)
 	if e := old.Close(); e != nil {
 		slog.Default().Warn("webbridge: closing the journal a compaction replaced", "dir", dir, "err", e)
 	}
@@ -1100,6 +1122,8 @@ func (s *FactoryStore) replay() (int64, error) {
 	buf := make([]byte, 32<<10)
 	var offset int64
 	s.live = make(map[string]int64, len(s.items))
+	s.itemJSON = make(map[string][]byte, len(s.items))
+	s.patchChain = make(map[string]int, len(s.items))
 	var live int64
 	for {
 		n, e := s.file.Read(buf)
@@ -1154,13 +1178,35 @@ func (s *FactoryStore) replay() (int64, error) {
 
 func (s *FactoryStore) replayRecord(line []byte, offset, length int64) error {
 	var r factoryRecord
-	var p factoryPayload
-	if json.Unmarshal(line, &r) != nil || factoryDigest(r.Payload) != r.Checksum || json.Unmarshal(r.Payload, &p) != nil {
+	if json.Unmarshal(line, &r) != nil || factoryDigest(r.Payload) != r.Checksum {
 		return ErrFactoryCorrupt
 	}
 	// A record is what it says it is: the payload re-encodes to the bytes that
-	// were written, whichever format it is. Format 1 is checked further below;
-	// a format 2 record is only legal in a compacted journal's preamble.
+	// were written, whichever format it is. Format 3 carries a patch payload
+	// with fields format 1 does not have, so only the format is read first.
+	var head struct {
+		Format uint64 `json:"format"`
+	}
+	if json.Unmarshal(r.Payload, &head) != nil {
+		return ErrFactoryCorrupt
+	}
+	if head.Format == factoryFormatPatch {
+		var p factoryPatchPayload
+		if json.Unmarshal(r.Payload, &p) != nil {
+			return ErrFactoryCorrupt
+		}
+		canonical, e := json.Marshal(p)
+		if e != nil || !bytes.Equal(canonical, r.Payload) {
+			return ErrFactoryCorrupt
+		}
+		return s.replayPatch(p, offset, length)
+	}
+	var p factoryPayload
+	if json.Unmarshal(r.Payload, &p) != nil {
+		return ErrFactoryCorrupt
+	}
+	// Format 1 is checked further below; a format 2 record is only legal in a
+	// compacted journal's preamble.
 	canonical, e := json.Marshal(p)
 	if e != nil || !bytes.Equal(canonical, r.Payload) {
 		return ErrFactoryCorrupt
@@ -1208,12 +1254,19 @@ func (s *FactoryStore) replayOrdinary(p factoryPayload, offset, length int64) er
 	delete(s.items, p.ItemID)
 	s.externalizeLogs(&item)
 	s.items[p.ItemID] = item
+	raw, e := json.Marshal(item)
+	if e != nil {
+		return ErrFactoryCorrupt
+	}
+	s.itemJSON[p.ItemID] = raw
 	// The request's own record stays where it is; the index keeps only where.
 	s.requests[p.RequestID] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: offset, Length: length}
 	s.seq = p.Sequence
 	s.itemSeq[p.ItemID] = p.Sequence
 	s.lastAt = p.Item.UpdatedAt
 	s.records++
+	// A format 1 record is whole: the item's patch chain starts again.
+	s.patchChain[p.ItemID] = 0
 	if s.live != nil {
 		s.live[p.ItemID] = length
 	}
@@ -1260,6 +1313,13 @@ func (s *FactoryStore) replayCompacted(p factoryPayload, length int64) error {
 		delete(s.items, p.ItemID)
 		s.externalizeLogs(&item)
 		s.items[p.ItemID] = item
+		raw, e := json.Marshal(item)
+		if e != nil {
+			return ErrFactoryCorrupt
+		}
+		s.itemJSON[p.ItemID] = raw
+		// A snapshot is whole: the item's patch chain starts again.
+		s.patchChain[p.ItemID] = 0
 		// A snapshot carries no sequence of its own: compaction wrote it at the
 		// sequence the old file had reached, so that is the last sequence known
 		// to have touched the item. A cursor from before it reports the item
@@ -1293,6 +1353,65 @@ func (s *FactoryStore) replayCompacted(p factoryPayload, length int64) error {
 		return ErrFactoryCorrupt
 	}
 	s.records++
+	return nil
+}
+
+// replayPatch applies one format 3 record: a patch from the item's previous
+// JSON to its new one. The record ends any compacted preamble, as an ordinary
+// record does, and is checked as an ordinary record is once the patch has been
+// applied: the sequence, the request, the version and the item the store accepts.
+// A patch on an item the store does not hold is corruption (design D4).
+func (s *FactoryStore) replayPatch(p factoryPatchPayload, offset, length int64) error {
+	s.phase = factoryPhaseOrdinary
+	if p.Sequence != s.seq+1 || p.RequestID == "" || p.ItemID == "" {
+		return ErrFactoryCorrupt
+	}
+	if _, ok := s.requests[p.RequestID]; ok {
+		return ErrFactoryCorrupt
+	}
+	old, ok := s.items[p.ItemID]
+	if !ok || p.Version != old.Version+1 {
+		return ErrFactoryCorrupt
+	}
+	oldJSON, ok := s.itemJSON[p.ItemID]
+	if !ok {
+		return ErrFactoryCorrupt
+	}
+	newJSON, e := factoryJSONApply(oldJSON, p.Patch)
+	if e != nil {
+		return ErrFactoryCorrupt
+	}
+	var item FactoryItem
+	if json.Unmarshal(newJSON, &item) != nil {
+		return ErrFactoryCorrupt
+	}
+	factoryBoundCheckLogs(&item)
+	factoryNormalizeForgeIDs(&item)
+	if item.Version != p.Version || item.ID != p.ItemID || validateFactoryItem(item) != nil {
+		return ErrFactoryCorrupt
+	}
+	// The stored JSON is the item after normalization, which is the bytes the
+	// next patch is diffed against.
+	raw, e := json.Marshal(item)
+	if e != nil {
+		return ErrFactoryCorrupt
+	}
+	s.items[p.ItemID] = item
+	s.itemJSON[p.ItemID] = raw
+	// The request's record is a patch: the index keeps the item's identity and
+	// version and no offset, so a retry answers the item at its current
+	// version (design D5).
+	s.requests[p.RequestID] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Version}
+	s.seq = p.Sequence
+	s.itemSeq[p.ItemID] = p.Sequence
+	s.lastAt = item.UpdatedAt
+	s.records++
+	// A patch record adds its bytes to the live count, so compaction compares
+	// like with like (design D6).
+	if s.live != nil {
+		s.live[p.ItemID] += length
+	}
+	s.patchChain[p.ItemID]++
 	return nil
 }
 
@@ -3047,8 +3166,29 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	// only the excerpt and the blob's ref (design D2).
 	s.externalizeLogs(&i)
 	factoryNormalizeForgeIDs(&i)
-	p := factoryPayload{Format: factoryFormatOrdinary, Sequence: s.seq + 1, RequestID: request, ItemID: i.ID, CommandHash: hash, Item: i}
-	line, e := factoryEncodeRecord(p)
+	newJSON, e := json.Marshal(i)
+	if e != nil {
+		return FactoryItem{}, e
+	}
+	sequence := s.seq + 1
+	var p any
+	patch := false
+	if oldJSON, ok := s.itemJSON[i.ID]; ok && s.patchAllowed() && s.patchChain[i.ID] < factoryPatchChain {
+		delta, e := factoryJSONDiff(oldJSON, newJSON)
+		if e != nil {
+			return FactoryItem{}, e
+		}
+		// A patch is written only when it is smaller than half the item, so a
+		// record that changes most of an item stays whole (design D3).
+		if len(delta) < len(newJSON)/2 {
+			p = factoryPatchPayload{Format: factoryFormatPatch, Sequence: sequence, RequestID: request, ItemID: i.ID, CommandHash: hash, Version: i.Version, Patch: delta}
+			patch = true
+		}
+	}
+	if !patch {
+		p = factoryPayload{Format: factoryFormatOrdinary, Sequence: sequence, RequestID: request, ItemID: i.ID, CommandHash: hash, Item: i}
+	}
+	line, e := factoryEncodePayload(p)
 	if e != nil {
 		return FactoryItem{}, e
 	}
@@ -3069,13 +3209,14 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	}
 	s.size += int64(len(line))
 	s.records++
-	s.seq = p.Sequence
+	s.seq = sequence
 	// The sequence and the bridge time a cursor is made of are the record's own:
 	// append order is the only order a cursor can name.
-	s.itemSeq[i.ID] = p.Sequence
+	s.itemSeq[i.ID] = sequence
 	s.lastAt = i.UpdatedAt
 	old, had := s.items[i.ID]
 	s.items[i.ID] = factoryCopy(i)
+	s.itemJSON[i.ID] = newJSON
 	// The index moves with the item: the previous version's contribution is
 	// taken back and this one's added, exactly as a count over the journal
 	// would answer.
@@ -3088,7 +3229,15 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	if i.Submission != nil && i.State != "discarded" {
 		s.submissionSizes[i.Submission.ID]++
 	}
-	s.requests[request] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: at, Length: int64(len(line))}
+	if patch {
+		s.patchChain[i.ID]++
+		// A patch record names no offset: the index answers it with the item
+		// at its current version (design D5).
+		s.requests[request] = factoryRequestEntry{ItemID: i.ID, CommandHash: hash, Version: i.Version}
+	} else {
+		s.patchChain[i.ID] = 0
+		s.requests[request] = factoryRequestEntry{ItemID: i.ID, CommandHash: hash, Version: i.Version, Offset: at, Length: int64(len(line))}
+	}
 	s.enqueueLive(i.ID, i.Version)
 	return factoryCopy(i), nil
 }

@@ -335,6 +335,9 @@ func TestFormat2RecordWithABadChecksumIsCorrupt(t *testing.T) {
 // well past its live records is rewritten at open. The floor is lowered because
 // a test cannot write the 64 MiB the shipped threshold needs.
 func TestJournalOverTheThresholdIsCompactedAtOpen(t *testing.T) {
+	// Patches keep each record small, so the fixture that tests the size
+	// trigger writes whole records (design D6).
+	t.Setenv("MARSHAL_FACTORY_PATCH", "never")
 	dir, _, _ := compactFixture(t)
 	// The fixture's five records of one item are many times its last record.
 	before, e := os.Stat(filepath.Join(dir, "journal.jsonl"))

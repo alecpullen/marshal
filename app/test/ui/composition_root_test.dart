@@ -9,19 +9,25 @@ import 'package:marshal_app/src/client/host.dart'
     show HostKind, HostRegistry, HostSpec;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/client/url_hosts.dart' show UrlHosts;
+import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/nav_model.dart' show searchWork;
 import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/selection.dart' show ProjectMemory;
 import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/ui/shell/search_popover.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
 import '../model/support.dart';
 import '../support/fake_bridge.dart';
+import '../support/fake_services.dart';
 
 /// A transport that answers nothing: the settings proof asks which reader the
 /// composition root wired, not what a daemon says through it.
@@ -117,29 +123,35 @@ void main() {
     ModelFixture fixture, {
     required ProjectMemory memory,
     Place place = const Place.conversation(),
+    FactoryStore? factory,
+    FloorSeenModel? seen,
   }) {
     final inbox = InboxModel(fixture.store, client: fixture.clientFor);
     addTearDown(inbox.dispose);
     return EmberApp(
       brightness: Brightness.light,
       home: Studio(
-        store: fixture.store,
-        inbox: inbox,
-        memory: memory,
-        initialPlace: place,
-        newWorkFor: (host, root) => NewWorkModel.forProject(
-          project(root),
-          fixture.clientFor(host),
-          host: host,
-        ),
-        threadStore: (thread) => StackStore.seeded(
-          contract.StackSnapshot(
-            sessionID: thread.id,
-            rev: 0,
-            roots: const [],
-            nodes: const [],
+        services: fakeServices(
+          store: fixture.store,
+          inbox: inbox,
+          factory: factory,
+          memory: memory,
+          seen: seen,
+          newWorkFor: (host, root) => NewWorkModel.forProject(
+            project(root),
+            fixture.clientFor(host),
+            host: host,
+          ),
+          threadStore: (thread) => StackStore.seeded(
+            contract.StackSnapshot(
+              sessionID: thread.id,
+              rev: 0,
+              roots: const [],
+              nodes: const [],
+            ),
           ),
         ),
+        initialPlace: place,
       ),
     );
   }
@@ -371,4 +383,105 @@ void main() {
     expect(body['project'], '/home/u/marshal');
     expect(body['daemon'], 'local');
   });
+
+  testWidgets('the Studio bar searches the work items the daemon lists', (
+    tester,
+  ) async {
+    // The composition root hands the Studio its work items and workers, so the
+    // bar's search finds work from every place. The items come from the host's
+    // factory list, not from the Floor place (plan, task 7).
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          factoryItems: [factoryItem(id: 'wo-1', title: 'Cache the reads')],
+        ),
+      ]),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await tester.runAsync(() => factory.refresh('local'));
+    final memory = studioMemory(hosts: fixture.registry, store: fixture.store);
+
+    await tester.pumpWidget(studio(fixture, memory: memory, factory: factory));
+    await settle(tester);
+
+    final popover = tester.widget<SearchPopover>(find.byType(SearchPopover));
+    final found = searchWork(popover.workItems, popover.workers, 'cache');
+    expect(found.items, hasLength(1));
+    expect(found.items.single.code, 'WO-1');
+  });
+
+  testWidgets(
+    'the Floor place receives the composition root\u2019s seen model',
+    (tester) async {
+      // The composition root hands the Floor the one seen model, built over this
+      // device's store (spec B.5): the Floor place's screen carries that model,
+      // and its stamp was read from `floor.seen`.
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final fixture = (await tester.runAsync(
+        () => ModelFixture.start([
+          FixtureHost(
+            name: 'local',
+            projects: [project('/home/u/marshal')],
+            factoryItems: [factoryItem(id: 'wo-1', title: 'Cache the reads')],
+          ),
+        ]),
+      ))!;
+      await tester.runAsync(() => fixture.refresh());
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      await tester.runAsync(() => factory.refresh('local'));
+      final memory = studioMemory(
+        hosts: fixture.registry,
+        store: fixture.store,
+      );
+
+      // A store whose `floor.seen` holds an old stamp for the item, so the
+      // Floor's first look latches a mark from it.
+      final stored = <String, String>{
+        floorSeenKey: jsonEncode({
+          jsonEncode(['local', 'wo-1']): jsonEncode({
+            's': 'old',
+            'at': DateTime.now()
+                .subtract(const Duration(minutes: 3))
+                .toIso8601String(),
+          }),
+        }),
+      };
+      final seen = FloorSeenModel(
+        read: (key) => stored[key],
+        write: (key, value) => stored[key] = value,
+      );
+      addTearDown(seen.dispose);
+
+      await tester.pumpWidget(
+        studio(
+          fixture,
+          memory: memory,
+          factory: factory,
+          place: const Place.floor(),
+          seen: seen,
+        ),
+      );
+      await settle(tester);
+
+      final floor = tester.widget<FloorScreen>(find.byType(FloorScreen));
+      expect(floor.seen, isNotNull);
+      expect(
+        floor.seen!.movedFor('local', 'wo-1'),
+        isNotNull,
+        reason: 'the stamp in floor.seen marked the item',
+      );
+    },
+  );
 }

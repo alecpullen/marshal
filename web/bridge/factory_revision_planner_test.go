@@ -209,15 +209,19 @@ func TestFactoryRevisionAssessmentDisabledManualRequest(t *testing.T) {
 	}
 }
 
-// TestFactoryRevisionPlannerUnavailableNoWake checks the default seam and a
-// planner that reports itself unavailable: the intent is recorded as
-// unavailable, no assessment is dispatched, nothing is retried and the
-// scheduler is not woken.
+// TestFactoryRevisionPlannerUnavailableNoWake checks a planner that reports
+// itself unavailable: an explicit request journals an intent, the pass records
+// it unavailable, no assessment is dispatched, nothing is retried and the
+// scheduler is not woken. A host with no planner installed records no intent
+// at all, so nothing waits for a pass.
 func TestFactoryRevisionPlannerUnavailableNoWake(t *testing.T) {
 	f := newRevisionFixture(t)
 	saved, err := f.propose("rev-1", "plan v2\n", "spec v2")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if p := saved.Proposals[0]; p.AutoAssess || p.AssessmentState != "not_requested" || p.AssessmentAttemptID != "" {
+		t.Fatalf("a host with no planner journalled an intent: %+v", p)
 	}
 	// The proposal command wakes the scheduler itself; drain that so the
 	// assertion below is about what the planner does.
@@ -231,26 +235,17 @@ func TestFactoryRevisionPlannerUnavailableNoWake(t *testing.T) {
 	if err := f.ctl.assessPending(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	unavailable := f.current().Proposals[0]
-	if unavailable.AssessmentState != "unavailable" || unavailable.AssessmentAttemptID != factoryRevisionAssessmentAttemptID(unavailable.ID) {
-		t.Fatalf("an unavailable planner did not record the state: %+v", unavailable)
+	if p := f.current().Proposals[0]; p.AssessmentState != "not_requested" || p.Version != saved.Proposals[0].Version {
+		t.Fatalf("a pass with no intent moved the proposal: %+v", p)
 	}
 	select {
 	case <-f.ctl.wake:
-		t.Fatal("an unavailable planner woke the scheduler")
+		t.Fatal("a pass with no intent woke the scheduler")
 	default:
 	}
-	// The unavailable state is terminal for the intent: no second pass, no
-	// retry, no version move.
-	if err := f.ctl.assessPending(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if again := f.current().Proposals[0]; again.Version != unavailable.Version {
-		t.Fatalf("an unavailable planner retried: %+v", again)
-	}
 
-	// A planner that exists but reports this project unavailable behaves the
-	// same, and is never asked to assess anything.
+	// A planner that exists but reports this project unavailable is asked
+	// nothing: the intent it cannot honour is recorded unavailable.
 	silent := &fakeRevisionPlanner{available: false}
 	f.ctl.setRevisionPlanner(silent)
 	requested, err := f.command(FactoryCommand{RequestID: "rev-assess", Kind: "revision_assess_request", Revision: revisionAt(f.current(), 0)})
@@ -270,13 +265,22 @@ func TestFactoryRevisionPlannerUnavailableNoWake(t *testing.T) {
 	if silent.callCount() != 0 {
 		t.Fatal("an unavailable planner was asked to assess")
 	}
-	if p := f.current().Proposals[0]; p.AssessmentState != "unavailable" {
-		t.Fatalf("state = %q, want unavailable", p.AssessmentState)
+	unavailable := f.current().Proposals[0]
+	if unavailable.AssessmentState != "unavailable" || unavailable.AssessmentAttemptID != factoryRevisionAssessmentAttemptID(unavailable.ID) {
+		t.Fatalf("an unavailable planner did not record the state: %+v", unavailable)
 	}
 	select {
 	case <-f.ctl.wake:
 		t.Fatal("an unavailable planner woke the scheduler")
 	default:
+	}
+	// The unavailable state is terminal for the intent: no second pass, no
+	// retry, no version move.
+	if err := f.ctl.assessPending(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if again := f.current().Proposals[0]; again.Version != unavailable.Version {
+		t.Fatalf("an unavailable planner retried: %+v", again)
 	}
 	if saved.Proposals[0].Assessment != nil {
 		t.Fatal("the unavailable path recorded an assessment")
@@ -290,6 +294,7 @@ func TestFactoryRevisionPlannerUnavailableNoWake(t *testing.T) {
 // leave the claim in place, so the claiming client can correct itself.
 func TestFactoryRevisionAssessmentResultStaleTarget(t *testing.T) {
 	f := newRevisionFixture(t)
+	f.ctl.setRevisionPlanner(&fakeRevisionPlanner{available: true})
 	saved, err := f.propose("rev-1", "plan v2\n", "spec v2")
 	if err != nil {
 		t.Fatal(err)

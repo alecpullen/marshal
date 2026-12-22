@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"path/filepath"
 	"reflect"
 	"runtime/debug"
 	"sort"
@@ -859,6 +861,22 @@ func factoryCIBlockedDecision(d *FactoryDecision) bool {
 
 // factoryApplyAnswer applies a person's answer to the item's open question.
 func factoryApplyAnswer(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
+	if i.Decision != nil && i.Decision.WorkerRequest != nil {
+		// A decision raised for a worker's mid-turn question is answered
+		// through the host before the journal write, on the controller's own
+		// command path (answerWorkerQuestion). This apply only admits the
+		// probe, so the item's status still offers the answer command.
+		if i.Decision.Kind != "question" {
+			return fmt.Errorf("%w: the decision is a %s decision, and only a question takes an answer", ErrFactoryConflict, i.Decision.Kind)
+		}
+		if i.Decision.ID != c.DecisionID {
+			return fmt.Errorf("%w: the decision you answered was already answered", ErrFactoryConflict)
+		}
+		if strings.TrimSpace(c.Answer) == "" {
+			return fmt.Errorf("%w: an answer needs text", ErrFactoryConflict)
+		}
+		return nil
+	}
 	return factoryAnswerQuestion(i, c.DecisionID, c.Answer, factoryAnswerKind, p, now)
 }
 
@@ -1025,11 +1043,48 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 			factoryJournalsRepeatedFailureRetry(&cleared, now)
 		}
 	}
+	if last := factoryLastEffect(i); last != nil &&
+		last.Kind == "implement" && last.Status == "completed" && last.WorkerRole == "implementer" &&
+		last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "complete" &&
+		factoryRoundUnpublished(i) {
+		// Only a genuinely finished round resumes into publish. A turn that
+		// ended with needs_input asked the person a question and is not finished:
+		// its next step is the round's next implement, never a publish of a head
+		// the question may still change.
+		return "publish"
+	}
 	_, e, err := AdvanceFactory(cleared, FactoryObservation{}, now)
 	if err != nil || e == nil {
 		return ""
 	}
 	return e.Kind
+}
+
+// factoryRoundUnpublished reports whether the item's newest round published a
+// head its delivery pull request has not moved onto: the round recorded a head,
+// the pull request stands on another, and no adoption names the round's head. A
+// park of such a round resumes into publish, never into a wait on checks the
+// remote does not have.
+func factoryRoundUnpublished(i FactoryItem) bool {
+	if len(i.Rounds) == 0 || len(i.PRs) == 0 {
+		return false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	pr := i.PRs[len(i.PRs)-1]
+	if r.HeadSHA == "" || pr.HeadSHA == r.HeadSHA {
+		return false
+	}
+	short := factorySeedShortSHA(r.HeadSHA)
+	for n := len(i.History) - 1; n >= 0; n-- {
+		ev := i.History[n]
+		if ev.Kind != "pr_head_adopted" {
+			continue
+		}
+		if strings.Contains(ev.Message, "adopted head "+short+" ") {
+			return false
+		}
+	}
+	return true
 }
 
 // factoryParkedWaiting reports whether effect e is a park journalled by
@@ -1074,6 +1129,11 @@ func factoryParkedResumeTo(i FactoryItem) string {
 		}
 		if prev.Kind != "park" || prev.ResumeTo == "park" || prev.ResumeTo == "resume" {
 			return ""
+		}
+		if prev.ResumeTo == "" && factoryRoundUnpublished(i) {
+			// The park recorded no step because the round's head had never
+			// reached the remote: the resumed worker publishes it.
+			return "publish"
 		}
 		return prev.ResumeTo
 	}
@@ -1987,6 +2047,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// failed pre-push check: that answer is the round the item already has, so
 	// no round is spent and the allowance is never consulted (design C4).
 	prePushRepair := false
+	// rewindRepair is set when the pass derives the implementer's turn that
+	// catches its checkout up after a publication was refused for a rewind: the
+	// round published nothing, so that turn is the round's own work and spends
+	// no round, exactly as a pre-push failure's answer does.
+	rewindRepair := false
 	// resumeTo names the step a resume derived for a parked worker continues
 	// into when it is not the generic implementer continuation, such as the
 	// describe step that rewrites a whole-change description.
@@ -2123,11 +2188,22 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				prePushRepair = true
 				round = len(i.Rounds)
 			} else if last.Outcome != nil && last.Outcome.Error != "" {
-				// A publish that definitely did not land is published again,
-				// exactly as a failed seed is seeded again: moving on would
-				// park an item whose head never reached the remote.
-				kind = "publish"
-				role = "implementer"
+				if last.FailureCode == factoryFailurePublishRewind {
+					// The publication was refused because the checkout
+					// stands behind the delivery branch: the implementer
+					// catches it up in the round it is already in, rather
+					// than publishing the same stale head again.
+					kind = "implement"
+					role = "implementer"
+					rewindRepair = true
+				} else {
+					// A publish that definitely did not land is published
+					// again, exactly as a failed seed is seeded again:
+					// moving on would park an item whose head never
+					// reached the remote.
+					kind = "publish"
+					role = "implementer"
+				}
 			} else if !factoryPROnBranch(i) {
 				// The branch has no pull request of the item's own yet, so one
 				// is opened for it as a first run's is. A merged pull request a
@@ -2290,6 +2366,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			} else {
 				kind = "implement"
 				role = "implementer"
+				if factoryPublishRewindRefused(i) {
+					// The resume was the implementer's: the newest
+					// publication was refused for a rewind, so the turn it
+					// resumes into catches the checkout up in the round the
+					// item already has.
+					rewindRepair = true
+				}
 			}
 		case "park", "rerun", "freshrun":
 			// A completed re-run waits on the same join the reviewer's park
@@ -2310,6 +2393,15 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					kind = "implement"
 				}
 				role = factoryStepRole(kind)
+				break
+			}
+			if last.WorkerRole == "implementer" && last.ResumeTo == "" && factoryRoundUnpublished(i) {
+				// The round's head never reached the remote, so the checks a
+				// park would wait on do not exist: the implementer publishes
+				// its round instead of parking on an unpublished head.
+				kind = "publish"
+				role = "implementer"
+				i.History = append(i.History, FactoryEvent{At: now, Kind: "round_unpublished", Message: "the round's head is not the pull request's; publishing it"})
 				break
 			}
 			if last.ResumeTo == "" && last.WorkerRole == "implementer" && factoryParkedWaiting(i, *last) && !factoryRoundAwaitsReview(i) {
@@ -2350,6 +2442,15 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					// as the item's own (factoryRoundBase reads it).
 					kind = "implement"
 					role = "implementer"
+					break
+				}
+				if factoryRoundUnpublished(i) {
+					// Safety net: a round whose head the pull request does not
+					// stand on resumes into publish rather than waiting on
+					// checks for a head the remote never received.
+					kind = "publish"
+					role = "implementer"
+					i.History = append(i.History, FactoryEvent{At: now, Kind: "round_unpublished", Message: "the round's head is not the pull request's; publishing it"})
 					break
 				}
 				r := &i.Rounds[len(i.Rounds)-1]
@@ -2882,11 +2983,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		// govern a new round — readiness, progress, convergence, the allowance —
 		// are about rounds and do not apply to it.
 		continuesRound := false
-		if prePushRepair {
+		if prePushRepair || rewindRepair {
 			// The check failed before anything was pushed, so this turn answers
 			// it in the round it is already in: the round is not spent, and the
 			// rules that govern a new round — readiness, progress, convergence,
 			// the allowance — are about rounds and do not apply (design C4).
+			// The publication refused for a rewind answers the same way: the
+			// round published nothing, so the turn that catches the checkout
+			// up is its own work.
 			round = len(i.Rounds)
 		} else if n, continues := factoryRoundContinues(i, ""); continues {
 			// Work that is not a repair stays in its round (design D2): the turn
@@ -2908,14 +3012,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 			round = len(i.Rounds) + 1
 		}
-		if !prePushRepair && factoryDeliveryRoundAwaited(i) {
+		if !prePushRepair && !rewindRepair && factoryDeliveryRoundAwaited(i) {
 			// The round a new_pr delivery choice started is this implement's
 			// (factoryDeliveryRoundAwaited): the choice journalled it with its
 			// base and its start, and no implement has run in it, so the
 			// implement takes it rather than opening a round after it.
 			round = i.Rounds[len(i.Rounds)-1].Number
 		}
-		if len(i.Rounds) > 0 && !prePushRepair && !continuesRound {
+		if len(i.Rounds) > 0 && !prePushRepair && !rewindRepair && !continuesRound {
 			prev := i.Rounds[len(i.Rounds)-1]
 			// A conflict repair of a ready item follows a round that was reviewed
 			// and passed: that round is what conflicts now, so it is the reason
@@ -2944,7 +3048,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, nil, nil
 			}
 		}
-		if kind == "implement" && !prePushRepair && !continuesRound {
+		if kind == "implement" && !prePushRepair && !rewindRepair && !continuesRound {
 			// The rounds are not converging: the reviews of this approval keep
 			// finding as much as they did, so another round buys the same
 			// repair again. That is said as its own stop, and before the
@@ -3277,6 +3381,43 @@ func factoryRoundRepairsNothing(i FactoryItem, round int) bool {
 		return false
 	}
 	return !factoryRoundCausesOf(i, round, len(i.Effects)).any()
+}
+
+// factoryPublishRewindRefused reports whether the item's newest publication was
+// refused because the checkout's head stood behind the delivery branch: nothing
+// was pushed, so the round published nothing and the implementer catches its
+// checkout up in the round it is already in. An older refusal a later
+// publication settled describes nothing now, nor does one the bridge has since
+// fast-forwarded the checkout past: a checkout_synced event names the implement
+// effect the sync ran in, and when that effect follows the refused publication
+// the checkout stands on the adopted head and has nothing left to catch up.
+func factoryPublishRewindRefused(i FactoryItem) bool {
+	refused := -1
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind != "publish" {
+			continue
+		}
+		if e.Status != "completed" || e.FailureCode != factoryFailurePublishRewind {
+			return false
+		}
+		refused = n
+		break
+	}
+	if refused < 0 {
+		return false
+	}
+	for _, ev := range i.History {
+		if ev.Kind != "checkout_synced" || ev.EffectID == "" {
+			continue
+		}
+		for n := range i.Effects {
+			if i.Effects[n].ID == ev.EffectID && n > refused {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // factoryRoundAwaitsReview reports whether the item's newest round published a
@@ -4317,6 +4458,17 @@ type FactoryController struct {
 	ready   bool
 	closing bool
 	active  sync.WaitGroup
+	// pendingSlots is the lane effects admitted for dispatch but not yet
+	// settled, keyed by effect id, under mu. A spawn or a resume claims a
+	// slot only when the host has one free beyond these, so two dispatches
+	// in one pass (or one pass and the next) cannot oversubscribe a host
+	// with fewer slots than concurrent spawns.
+	pendingSlots map[string]struct{}
+	// tickWait makes tick wait for the effects it dispatched to settle before
+	// it returns. It is a test seam: production leaves it false so a pass is
+	// never held up by slow checkout or forge work, and a single-tick unit
+	// test turns it on so it can read settled state after one pass.
+	tickWait bool
 	// collectors counts the collections a recovery pass handed to a background
 	// goroutine (fast restart, R2 decision 6). Quiesce waits for them for a
 	// bounded time and logs the ones still running by item and effect, so a
@@ -4357,6 +4509,17 @@ type FactoryController struct {
 	// after: a test drives the five-minute threshold without sleeping and
 	// the loop's poll delay stays what the loop waits on.
 	passWatchAfter func(time.Duration) <-chan time.Time
+	// retireSweptAt is the bridge time of the last retirement pass that read
+	// the whole journal. Every ten minutes the retire pass reads ListAll
+	// instead of the hot list, so an archived item that still holds a
+	// checkout is retired eventually (spec D2).
+	retireSweptAt time.Time
+	// stuckDir is where a stuck pass writes its goroutine dump
+	// (factory_watchdog.go). It is empty when the controller has no store.
+	stuckDir string
+	// selfRestart, when set, asks for a forced restart of the running build.
+	// A nil seam only dumps and reports (factory_watchdog.go).
+	selfRestart func(reason string)
 	// obsMu guards obs and tickObs: the scheduler and the ready monitor both
 	// observe items. See factory_forge_errors.go.
 	obsMu sync.Mutex
@@ -4366,6 +4529,12 @@ type FactoryController struct {
 	// under it, so a health read cannot hold a lock the tick waits on.
 	healthMu sync.Mutex
 	health   factorySchedulerHealth
+	// noteMu guards stopCancelSeen: the stop_cancel_children_uncertain
+	// records this controller has already journalled in its boot, keyed by item
+	// and message. A new boot starts with none, so the record repeats once
+	// after a restart but not on every pass within it.
+	noteMu         sync.Mutex
+	stopCancelSeen map[string]bool
 	// pause is the host's pause as the last tick read it. It is a read-through
 	// mirror of the durable setting, not a second source of truth: the gate
 	// must not read the settings file while it holds mu, and Health reads
@@ -4463,6 +4632,11 @@ type FactoryController struct {
 	hostTunnel func(hostID string) (since time.Time, down bool)
 }
 
+// factoryTickWaitsDispatched is the test seam tickWait copies at construction:
+// production leaves it false, and a package test turns it on in init so every
+// single-tick unit test waits for the effects its pass dispatched.
+var factoryTickWaitsDispatched bool
+
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {
 	if now == nil {
 		now = time.Now
@@ -4495,7 +4669,10 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 			order = factoryHostOrderAppend(order, id)
 		}
 	}
-	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, pendingSlots: map[string]struct{}{}, tickWait: factoryTickWaitsDispatched, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	if store != nil {
+		c.stuckDir = filepath.Join(store.dir, "..", "stuck-pass")
+	}
 	// Health, the queue and the admission gate all read this mirror. A pause
 	// survives a restart, so the replacement must report it before its first
 	// tick — and before an HTTP or MCP pause measures an idempotent repeat.
@@ -4733,12 +4910,14 @@ func (c *FactoryController) Item(id string) (FactoryItem, bool) {
 	return i, err == nil
 }
 
-// Items returns every item in the journal.
+// Items returns every item in the journal, archived ones included: the
+// reconciler's adoption pass, the usage owner map and the pull index all
+// resolve work an item holds long after it closed.
 func (c *FactoryController) Items() []FactoryItem {
 	if c == nil || c.store == nil {
 		return nil
 	}
-	return c.store.List()
+	return c.store.ListAll()
 }
 
 // noteNewPulls tells the recorder about each pull request the update added, so
@@ -5246,16 +5425,57 @@ func (c *FactoryController) pollDelay() time.Duration {
 	if delay <= 0 {
 		delay = 15 * time.Second
 	}
+	now := c.now()
 	pause := factoryLockedRead(&c.obsMu, func() time.Time { return c.obs.pauseUntil })
 	// A rate limit pause holds off the forge, not the scheduler: the tick
 	// still runs at least once a minute for what does not need the forge.
-	if until := pause.Sub(c.now()); until > delay {
+	if until := pause.Sub(now); until > delay {
 		delay = until
 		if delay > time.Minute {
 			delay = time.Minute
 		}
 	}
+	// A provider capacity cooldown or timed pause lifting before the delay
+	// wakes the scheduler then, with a one-second floor so a lift at once
+	// never tight-loops the poll.
+	if next, ok := c.nextProviderWake(now); ok {
+		if wake := next.Sub(now); wake < delay {
+			if wake < time.Second {
+				wake = time.Second
+			}
+			delay = wake
+		}
+	}
 	return delay
+}
+
+// nextProviderWake is the earliest provider pause or capacity cooldown lift
+// strictly after now, or false when none is upcoming.
+func (c *FactoryController) nextProviderWake(now time.Time) (time.Time, bool) {
+	if c == nil {
+		return time.Time{}, false
+	}
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	var next time.Time
+	found := false
+	consider := func(until time.Time) {
+		if !until.After(now) {
+			return
+		}
+		if !found || until.Before(next) {
+			next, found = until, true
+		}
+	}
+	for _, p := range c.obs.providers {
+		if p != nil {
+			consider(p.until)
+		}
+	}
+	for _, until := range c.obs.routeCapacityUntil {
+		consider(until)
+	}
+	return next, found
 }
 
 // forgePauseDelay is how long a forge rate limit still holds the loop back:
@@ -5435,6 +5655,9 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			status.Held++
 		}
 		entry.Waiting, entry.On = queue.waiting(i)
+		if entry.Waiting == "not_alongside" {
+			entry.OnPaths = queue.notAlongsidePaths(i)
+		}
 		if entry.Waiting == factoryWaitHost {
 			entry.Lacks = queue.hostLacks(i)
 		}
@@ -5471,7 +5694,31 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 			EffectivePriority: eff[claim.item.ID].Effective,
 		})
 	}
+	// Idle slots: the host's free agent slots while no queued item is
+	// eligible to start on them (idle-slot backfill spec D3). A host whose
+	// highest-priority chain is blocked, with nothing approved and independent
+	// left in the queue, has slot capacity nobody can use, and the Floor's
+	// health line says so rather than leaving a person to guess why a lane
+	// sits empty.
+	if len(queue.backfillCandidates()) == 0 {
+		status.IdleSlots = c.factoryIdleSlots()
+	}
 	return status
+}
+
+// factoryIdleSlots answers how many of the host's agent slots are free now, or
+// 0 when the host reports no finite pool: a pool with no limit always has
+// room, so it has no idle slot to name.
+func (c *FactoryController) factoryIdleSlots() int {
+	pool, ok := c.effects.(factorySlotPool)
+	if !ok {
+		return 0
+	}
+	free, limit := pool.slotCapacity()
+	if limit <= 0 {
+		return 0
+	}
+	return free
 }
 
 // factoryQueueWaiting names the first reason an owned item waits, and the items
@@ -5585,7 +5832,10 @@ func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 		if other.ID == itemID || !factoryNotAlongsidePartner(self, other) {
 			continue
 		}
-		if factoryHoldsNotAlongsideLane(other) {
+		if !factoryHoldsNotAlongsideLane(other) {
+			continue
+		}
+		if factoryPathLeasesConflict(self, other) {
 			return other.ID
 		}
 	}
@@ -5593,8 +5843,8 @@ func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
 }
 
 // factoryNotAlongsideLaneHolders is every item joined to itemID by a
-// not-alongside edge that holds its not-alongside lane now, in the journal's
-// order, or nil when none does.
+// not-alongside edge that holds its not-alongside lane now and whose path
+// leases overlap this item's, in the journal's order, or nil when none does.
 func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []string {
 	if c == nil || c.store == nil {
 		return nil
@@ -5605,7 +5855,7 @@ func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []stri
 	}
 	var held []string
 	for _, other := range c.store.List() {
-		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) {
+		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) && factoryPathLeasesConflict(self, other) {
 			held = append(held, other.ID)
 		}
 	}
@@ -5616,11 +5866,13 @@ func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []stri
 // resume and every lane is held, or an item it is joined to by not-alongside
 // holds one: the effect then stays prepared, writes nothing, and the next tick
 // tries again (spec §3.1, decision 2; spec §4.2).
+// dispatchIfLaneFree dispatches a lane effect only when its lane is free: no
+// other item holds the lane the step needs and no not-alongside partner holds
+// it. The lane check is admission too, so it waits for the item's ticket
+// before it is made (spec D2): the order lanes are granted in is the order
+// of the sequential pass, whatever order the items reached their gate.
 func (c *FactoryController) dispatchIfLaneFree(ctx context.Context, i FactoryItem, e FactoryEffect) error {
-	if factoryLaneEffects[e.Kind] && (!c.factoryLaneFree(i.ID) || c.factoryNotAlongsideLaneHeld(i.ID) != "") {
-		return nil
-	}
-	return c.dispatch(ctx, i, e)
+	return c.dispatchAdmitted(ctx, i, e, true)
 }
 func (c *FactoryController) tick(ctx context.Context) error {
 	if !c.isReady() {
@@ -5629,39 +5881,48 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// Read the host's pause once for this pass, before anything is prepared.
 	// The mirror is what the admission gate and a health read consult; the
 	// store is read here and nowhere on the dispatch path.
-	c.refreshPause()
+	if err := c.passStep("refreshPause", func() error { c.refreshPause(); return nil }); err != nil {
+		return err
+	}
 	// Each host's capacity report is read on the home's scheduling cadence
 	// before anything is placed on a host (multi-host factory design H5,
 	// decision 1). Only a configured multi-host factory reads one; with one
 	// local host nothing changes.
 	now := c.now()
-	c.refreshHostReach(now)
-	_ = c.refreshCapacities(ctx)
-	if err := c.releaseReturnedHosts(ctx, now); err != nil {
+	if err := c.passStep("refreshHostReach", func() error { c.refreshHostReach(now); return nil }); err != nil {
 		return err
 	}
-	if err := c.advanceHostLosses(ctx, now); err != nil {
+	if err := c.passStep("refreshCapacities", func() error {
+		_ = c.refreshCapacities(ctx)
+		return nil
+	}); err != nil {
 		return err
 	}
-	if err := c.reconcileHosts(ctx); err != nil {
+	if err := c.passStep("releaseReturnedHosts", func() error { return c.releaseReturnedHosts(ctx, now) }); err != nil {
+		return err
+	}
+	if err := c.passStep("advanceHostLosses", func() error { return c.advanceHostLosses(ctx, now) }); err != nil {
+		return err
+	}
+	if err := c.passStep("reconcileHosts", func() error { return c.reconcileHosts(ctx) }); err != nil {
 		return err
 	}
 	// A durable follow-up intent and an authorized amendment settle at the
 	// same safe boundary the scheduler uses. Neither dispatches anything here:
 	// a ready PR's return to draft is an ordinary journaled effect the
 	// scheduler below executes.
-	if err := c.reconcileRevisionFollowUps(); err != nil {
+	if err := c.passStep("reconcileRevisionFollowUps", func() error { return c.reconcileRevisionFollowUps() }); err != nil {
 		return err
 	}
 	// Pauses first: an item whose affected work was asked to stop must not have
 	// a revision steered into the turn that is being cancelled.
-	if err := c.advanceRevisionPauses(ctx); err != nil {
+	if err := c.passStep("advanceRevisionPauses", func() error { return c.advanceRevisionPauses(ctx) }); err != nil {
 		return err
 	}
-	if err := c.deliverAuthorizedRevisions(ctx); err != nil {
+	if err := c.passStep("deliverAuthorizedRevisions", func() error { return c.deliverAuthorizedRevisions(ctx) }); err != nil {
 		return err
 	}
-	if err := c.activateRevisionAtSafeBoundary(ctx); err != nil {
+	if err := c.passStep("activateRevisionAtSafeBoundary", func() error { return c.activateRevisionAtSafeBoundary(ctx) }); err != nil {
 		return err
 	}
 	// A question the project lets the factory answer is answered here, before
@@ -5669,29 +5930,37 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// stopping for a person who would have taken the same choice (factory
 	// reliability finding 9). It runs before the journal is listed below, so
 	// the rest of this pass reads the answered item.
-	if err := c.answerRecommendedQuestions(ctx); err != nil {
+	if err := c.passStep("answerRecommendedQuestions", func() error { return c.answerRecommendedQuestions(ctx) }); err != nil {
+		return err
+	}
+	// A worker's mid-turn question is answered with its own recommendation
+	// when the project lets the factory take it, and otherwise surfaced as a
+	// decision whose answer resolves the request (factory worker questions
+	// D1–D3). It runs before the journal is listed below, so the rest of this
+	// pass reads the answered item.
+	if err := c.passStep("handleWorkerQuestions", func() error { return c.handleWorkerQuestions(ctx) }); err != nil {
 		return err
 	}
 	// A request the factory itself answers — a reviewer's mode request, a child
 	// on a model its approval does not allow — is refused here, before the
 	// journal is listed, so this pass reads the answered item and the queue never
 	// reports a wait on a person who has nothing to decide (design D5, D7).
-	if err := c.refuseWorkerRequests(ctx); err != nil {
+	if err := c.passStep("refuseWorkerRequests", func() error { return c.refuseWorkerRequests(ctx) }); err != nil {
 		return err
 	}
 	// A merge declined for a moved target goes ahead on the updated head once
 	// it is ready again, when nothing revoked it (factory_merge_target.go).
-	if err := c.carryMergeRequests(ctx); err != nil {
+	if err := c.passStep("carryMergeRequests", func() error { return c.carryMergeRequests(ctx) }); err != nil {
 		return err
 	}
 	// A confirmed merge batch reconciles whatever it dispatched before it
 	// merges anything else, and sends at most one reviewed merge per pass.
-	if err := c.advanceCompletionBatches(ctx); err != nil {
+	if err := c.passStep("advanceCompletionBatches", func() error { return c.advanceCompletionBatches(ctx) }); err != nil {
 		return err
 	}
 	// A run the completion asked to stop settles from observation: only the
 	// journal may call it stopped, and only once nothing is running.
-	if err := c.settleCompletionStops(ctx); err != nil {
+	if err := c.passStep("settleCompletionStops", func() error { return c.settleCompletionStops(ctx) }); err != nil {
 		return err
 	}
 	// One tick reads each item once: the closure pass below and the scheduler
@@ -5701,15 +5970,21 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	defer func() {
 		factoryLocked(&c.obsMu, func() { c.tickObs = nil })
 	}()
-	items := c.store.List()
+	var items []FactoryItem
+	if err := c.passStep("list", func() error { items = c.store.List(); return nil }); err != nil {
+		return err
+	}
 	// The forge and git reads this pass will need are made up front, a few items
 	// at a time, so one busy forge round-trip does not hold the whole factory
 	// behind it. The closure and scheduler passes below still run in their
 	// deterministic order and read what this filled in.
-	c.prefetchTickObservations(ctx, items)
+	if err := c.passStep("prefetch", func() error { c.prefetchTickObservations(ctx, items); return nil }); err != nil {
+		return err
+	}
 	// Observe closure even while a turn is dispatched or a stage is prepared.
 	// Persist stopping before cancellation so completion cannot restart stages.
 	for _, item := range items {
+		c.notePassWork("closure item " + item.ID)
 		if !factoryOwnsState(item.State) || item.State == "stopping" || len(item.PRs) == 0 {
 			continue
 		}
@@ -5820,30 +6095,28 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// item whose own effect is in flight, or which waits for a lane, is
 	// skipped: it is not a reason to stop the items behind it.
 	var itemErrs []error
-	for _, item := range factoryScheduleOrder(items) {
-		// Named for the stuck-pass warning (factory_health.go): a pass held on
-		// one item says which, so a person reading the log knows where it
-		// stopped. No lock is held here.
-		c.notePassWork("item " + item.ID)
-		if err := c.scheduleItem(ctx, item); err != nil {
-			// Losing a write to another observer of the same item — the ready
-			// monitor watching its pull request, a completion, a person's
-			// command — is not this tick's failure. The winner's journal entry
-			// is the truth, the item is revisited next pass, and the items
-			// behind it must still be scheduled (spec §3.2). The closure pass
-			// above tolerates the same conflict for the same reason.
-			if errors.Is(err, ErrFactoryConflict) {
-				continue
-			}
-			// Any other failure is this item's: the items behind it are still
-			// scheduled, and the tick reports every one it met, so one item
-			// that cannot advance does not starve the rest.
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			c.logItemError(item.ID, err)
-			itemErrs = append(itemErrs, fmt.Errorf("item %s: %w", item.ID, err))
+	queue := c.queueContextFor(items)
+	// The per-item work runs on a bounded pool (spec D1), and admission keeps
+	// the order slots, lanes and routes are granted in (spec D2):
+	// factory_schedule_pool.go holds both.
+	if err := c.passStep("schedule", func() error {
+		return c.schedulePass(ctx, queue, factoryScheduleOrder(items))
+	}); err != nil {
+		if ctx.Err() != nil {
+			// The pass's context ended: it stops feeding new items, waits for
+			// the ones in flight, and reports the context's own error without
+			// the backfill and retirement passes below (spec D4).
+			return ctx.Err()
 		}
+		itemErrs = append(itemErrs, err)
+	}
+	// Approved items with no unmet needs take whatever capacity the normal pass
+	// left idle — when higher-priority chains are blocked on the person, on CI
+	// checks or on a not-alongside lease (idle-slot backfill spec D1). The pass
+	// runs after the scheduler so it reads the journal as the scheduler left it,
+	// and starts nothing a draft, a pause, a provider hold or a drain refuses.
+	if err := c.backfillPass(ctx); err != nil {
+		itemErrs = append(itemErrs, err)
 	}
 	// Finished items give their checkouts back once their grace has passed.
 	// The pass runs after the scheduler so an item that closed on this very tick
@@ -5853,6 +6126,169 @@ func (c *FactoryController) tick(ctx context.Context) error {
 		itemErrs = append(itemErrs, err)
 	}
 	return errors.Join(itemErrs...)
+}
+
+// backfillPass starts approved, independent queued items on the idle capacity
+// the normal priority pass left, journaling backfill_started on each so a person
+// reading the log sees why a lower-priority item started while a higher-priority
+// chain was blocked (idle-slot backfill spec D1, D2, D3).
+//
+// It starts them in the queue's own priority order (then FIFO within a tier),
+// through scheduleItem, so every gate the scheduler applies — the lane gate, the
+// not-alongside holder, the host's disk floor and slots, a paused provider,
+// the drain's admission — is applied to a backfill item exactly as it is to any
+// other. Capacity is what remains after keeping reserveSlotsForPriority slots
+// free for higher-priority work (spec D2).
+func (c *FactoryController) backfillPass(ctx context.Context) error {
+	if c == nil || c.store == nil || !c.isReady() {
+		return nil
+	}
+	if !c.factoryAdmissionOpen() {
+		// A drain holds admission: no new step starts, backfill included.
+		return nil
+	}
+	now := c.now()
+	pause := factoryLockedRead(&c.obsMu, func() time.Time { return c.obs.pauseUntil })
+	if now.Before(pause) {
+		// The forge is rate limited: nothing is observed or started while the
+		// pause stands, exactly as the scheduler's own observation gate holds.
+		return nil
+	}
+	queue := c.queueContextFor(c.store.List())
+	candidates := queue.backfillCandidates()
+	if len(candidates) == 0 {
+		return nil
+	}
+	var itemErrs []error
+	for _, candidate := range candidates {
+		queue := c.queueContextFor(c.store.List())
+		if c.backfillCapacity(queue) <= 0 {
+			if queue.freeLanes() > 0 || (c.backfillSlotsUsable() <= 0 && queue.laneFree(candidate.ID)) {
+				// The host's agent slots — or the slots its reserve keeps
+				// free for higher-priority work — withhold the item: backfill
+				// leaves it untouched, so no prepared step holds a lane it
+				// may not run on. The queue says the item waits for a slot.
+				//
+				// A candidate that already holds the only lane through a
+				// prepared step counts itself as a lane holder, so no lane is
+				// free behind it either: the reserve alone withholds it, and
+				// scheduleItem would dispatch it past the reserve, because
+				// the slot gate it asks is only whether a slot is free and
+				// knows nothing of the reserve. It is left as it is, holding
+				// its lane, until the reserve lets it run.
+				continue
+			}
+			// With no lane free behind the other items there is nothing to
+			// start here, and scheduleItem still runs the scheduler's lane
+			// gate on the candidate, which records its lane wait and
+			// dispatches nothing, exactly as the normal pass does for a
+			// queued item. A candidate whose own prepared step holds the only
+			// lane is dispatched there when the host's slots allow, and the
+			// journal below says why it started.
+		}
+		c.notePassWork("item " + candidate.ID)
+		before := candidate.Version
+		if err := c.scheduleItem(ctx, candidate); err != nil {
+			if errors.Is(err, ErrFactoryConflict) {
+				continue
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			c.logItemError(candidate.ID, err)
+			itemErrs = append(itemErrs, fmt.Errorf("item %s: %w", candidate.ID, err))
+			continue
+		}
+		saved, err := c.store.Get(candidate.ID)
+		if err != nil {
+			continue
+		}
+		if saved.Version == before || !factoryBackfillStarted(saved) {
+			// The candidate stayed queued or its step was left prepared — a
+			// gate refused it, its observation was held, or a drain refused
+			// its reservation — so it started nothing and its record says
+			// nothing new. The next candidate is tried on the capacity still
+			// free.
+			continue
+		}
+		if _, err := c.internalUpdate(saved, "backfill_started", func(dst *FactoryItem) error {
+			dst.History = append(dst.History, FactoryEvent{
+				At: c.now(), Kind: "backfill_started",
+				Message: "started on idle capacity while higher-priority work was blocked",
+			})
+			return nil
+		}); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			c.logItemError(candidate.ID, err)
+		}
+	}
+	return errors.Join(itemErrs...)
+}
+
+// factoryBackfillStarted reports whether one backfill candidate really started:
+// its emitted step is a lane effect that left prepared, or a worker is live. A
+// spawn the derivation left prepared is no start — the scheduler's step gate
+// refused it — and with no lane free the lane gate refuses before journalling
+// anything at all.
+func factoryBackfillStarted(saved FactoryItem) bool {
+	if len(saved.Workers) > 0 {
+		return true
+	}
+	e := factoryLastEffect(saved)
+	if e == nil {
+		return false
+	}
+	return factoryLaneEffects[e.Kind] && e.Status != "prepared"
+}
+
+// backfillCapacity answers how many more backfill items the host may start now:
+// its free lanes, and its free agent slots less the slots kept for
+// higher-priority work (reserveSlotsForPriority). An effects adapter with no
+// slot count to offer is bounded by its lanes alone.
+func (c *FactoryController) backfillCapacity(q *factoryQueueContext) int {
+	free := q.freeLanes()
+	if free <= 0 {
+		return 0
+	}
+	usable := c.backfillSlotsUsable()
+	if usable <= 0 {
+		return 0
+	}
+	if usable < free {
+		return usable
+	}
+	return free
+}
+
+// backfillUnboundedSlots is the answer of a slot pool with no finite limit:
+// more slots than any host holds, so the lanes are what bounds backfill.
+const backfillUnboundedSlots = math.MaxInt
+
+// backfillSlotsUsable answers how many agent slots backfill may take now past
+// the host's reserve: its free slots less reserveSlotsForPriority. An effects
+// adapter with no slot count, and a pool that reports no limit — an unbounded
+// pool, which always has room — answer backfillUnboundedSlots: there is no
+// finite cap to keep slots free against, so the lanes bound backfill alone.
+func (c *FactoryController) backfillSlotsUsable() int {
+	pool, ok := c.effects.(factorySlotPool)
+	if !ok {
+		return backfillUnboundedSlots
+	}
+	slotsFree, limit := pool.slotCapacity()
+	if limit <= 0 {
+		return backfillUnboundedSlots
+	}
+	return slotsFree - c.factoryReserveSlotsForPriority()
+}
+
+// factoryReserveSlotsForPriority is the host setting that keeps N agent slots
+// free for higher-priority work: backfill starts an item only while more than N
+// slots are free. Absent (0) keeps every slot available to backfill.
+func (c *FactoryController) factoryReserveSlotsForPriority() int {
+	reserve := c.factoryHostSettingsNow().ReserveSlotsForPriority
+	if reserve < 0 {
+		return 0
+	}
+	return reserve
 }
 
 // factoryLockedRead reads what the controller keeps under mu, and releases mu
@@ -6653,8 +7089,12 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// stays stopping until the projection reports each child finished.
 		if settled, err := c.delegatedChildrenSettled(ctx, i); err != nil || !settled {
 			if cerr := c.cancelDelegatedChildren(ctx, i); cerr != nil {
+				effectID := ""
+				if e, ok := factoryDelegatedEffect(i); ok {
+					effectID = e.ID
+				}
 				_, _ = c.internalUpdate(i, "stop_cancel_children", func(dst *FactoryItem) error {
-					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stop_cancel_children_uncertain", Message: cerr.Error()})
+					c.journalStopCancelChildren(dst, effectID, cerr.Error())
 					return nil
 				})
 			}
@@ -6665,7 +7105,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 				workerItem := factoryCopy(i)
 				workerItem.Workers = []FactoryWorker{w}
 				o, err := c.effects.Observe(ctx, workerItem)
-				if err != nil || !o.RuntimeKnown || !o.TurnIdle || !o.ActiveWorkKnown || !o.WorkIdle {
+				if err != nil || (!factoryWorkerAbsent(i, o, w) && (!o.RuntimeKnown || !o.TurnIdle || !o.ActiveWorkKnown || !o.WorkIdle)) {
 					return nil
 				}
 				next := factoryCopy(i)
@@ -6823,6 +7263,18 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	if parked, err := c.parkStaleWorker(ctx, i, obs); err != nil || parked {
 		return err
 	}
+	// Admission (spec D2): the lane gate below and the prepared effect it
+	// admits are the ordered part of the step, not only the slot check and the
+	// reservation dispatch makes. A prepared spawn or resume counts as holding
+	// the lane (spec §3.1), and the sequential pass never has two prepared at
+	// once: the gate is asked and the effect is written in the same step that
+	// dispatches it. Waited here, the ticket keeps that property on the pool:
+	// an item behind this one cannot write its own prepared lane effect — nor
+	// read this one's — until this item's step is dispatched or over, so no
+	// two items wait for each other's phantom lane.
+	if adm, ticket, ordered := admissionFrom(ctx); ordered {
+		adm.wait(ctx, ticket, factoryAdmissionWait)
+	}
 	// The scheduler holds the journal's view, and a restack is a rule that spans
 	// two items: it reads the needs the item is built on through it.
 	//
@@ -6896,20 +7348,22 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			return nil
 		}
 		if placeHost != "" {
-			// A placement was chosen but the step stayed prepared for a lane
-			// (a higher-priority waiter or a partner): the placement is
-			// journalled now, and the item waits on its placed host's lane.
-			placed, err := c.placeItem(i, placeHost, placeInstance, c.now())
-			if err != nil {
-				return err
-			}
+			// A host was chosen for the first spawn, but the step stayed
+			// prepared for a lane (a higher-priority waiter or a partner):
+			// journalling the placement now would trap an item that has not
+			// started on a host another eligible host could open first. The
+			// placement is recorded with the prepared spawn effect once the
+			// gate admits it (design H5, decision 3).
 			c.clearHostWait(i.ID)
-			c.clearLaneWant(i.ID)
-			c.clearPartnerWait(i.ID)
-			if partnerBlocked {
-				c.notePartnerWait(placed, next)
+			if countBlocked {
+				c.noteLaneWant(i, next, gatedKind, gatedRole)
 			} else {
-				c.noteLaneWant(placed, next, gatedKind, gatedRole)
+				c.clearLaneWant(i.ID)
+			}
+			if partnerBlocked {
+				c.notePartnerWait(i, next)
+			} else {
+				c.clearPartnerWait(i.ID)
 			}
 			return nil
 		}
@@ -6996,6 +7450,33 @@ func (c *FactoryController) drain() factoryDrain {
 	return seam
 }
 
+// factoryDrainGate is the optional part of the effects seam that answers whether
+// a drain holds admission for a new step now, without naming one. The backfill
+// pass reads it before it journals a prepared effect at all, so a drain leaves no
+// prepared backfill step holding a lane.
+type factoryDrainGate interface {
+	drainAdmissionOpen() bool
+}
+
+// factoryAdmissionOpen reports whether a new step may be admitted now: open
+// unless the effects seam's drain refuses it. An adapter that offers no gate is
+// open, and its dispatch's own reservation is then the refusal that acts.
+func (c *FactoryController) factoryAdmissionOpen() bool {
+	gate, ok := c.effects.(factoryDrainGate)
+	if !ok {
+		return true
+	}
+	return gate.drainAdmissionOpen()
+}
+
+// factorySlotPool is the optional part of the effects seam that counts the host's
+// agent slots. The backfill pass reads it to leave reserveSlotsForPriority slots
+// free for higher-priority work. An adapter that offers none is bounded by its
+// lanes alone.
+type factorySlotPool interface {
+	slotCapacity() (free, limit int)
+}
+
 // factorySlots is the seam a factory's effects offer the controller when their
 // spawn and resume claim an agent slot without waiting for one: the same claim
 // the fleet's spawn and resume make, asked before anything is journalled.
@@ -7007,17 +7488,50 @@ type factorySlots interface {
 	slotFree() bool
 }
 
+// factorySlotCounter is the seam an effects adapter offers beside factorySlots
+// when it can count its host's free agent slots: a spawn or a resume is
+// admitted only when more slots are free than the dispatches already admitted
+// and not yet settled hold. An adapter that offers only factorySlots keeps
+// answering slotFree(), with no pending lane dispatch admitted while a pass
+// runs.
+type factorySlotCounter interface {
+	slotsAvailable() int
+}
+
 // factorySlotFree reports whether a spawn or a resume would find an agent slot
-// now. It is the pass's own check, made before the journal holds anything: a
-// step that has no slot stays prepared and unjournalled, so the pass never
-// waits for one and a drain's admission is never taken for a step that is only
-// waiting (factory reliability finding 2).
+// now, counting the lane effects admitted but not yet settled as holding one:
+// the same check the queue and the gate read.
 func (c *FactoryController) factorySlotFree() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.factorySlotFreeLocked()
+}
+
+// factorySlotFreeLocked is factorySlotFree with c.mu held. It is the pass's own
+// check, made before the journal holds anything: a step that has no slot stays
+// prepared and unjournalled, so the pass never waits for one and a drain's
+// admission is never taken for a step that is only waiting (factory
+// reliability finding 2).
+func (c *FactoryController) factorySlotFreeLocked() bool {
 	seam, ok := c.effects.(factorySlots)
 	if !ok {
 		return true
 	}
-	return seam.slotFree()
+	pending := len(c.pendingSlots)
+	if counter, ok := c.effects.(factorySlotCounter); ok {
+		return counter.slotsAvailable() > pending
+	}
+	return seam.slotFree() && pending == 0
+}
+
+// releasePendingSlot forgets an admitted lane effect once it settled (or could
+// not start) and wakes the controller, so the next pass admits the step it made
+// room for immediately.
+func (c *FactoryController) releasePendingSlot(id string) {
+	c.mu.Lock()
+	delete(c.pendingSlots, id)
+	c.mu.Unlock()
+	c.Wake()
 }
 
 // reserveDispatch takes the reservation one effect holds from before the journal
@@ -7054,6 +7568,42 @@ func (c *FactoryController) reserveDispatch(item FactoryItem, e FactoryEffect, w
 }
 
 func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e FactoryEffect) error {
+	return c.dispatchAdmitted(ctx, i, e, false)
+}
+
+// dispatchAdmitted is dispatch with the admission order of the concurrent
+// schedule around the part that must stay in the order of the sequential pass
+// (spec D2): with laneCheck, the lane gate is admission too.
+//
+// Admission waits for the item's ticket before the slot check, spans the lane
+// gate, the pool route selection, the drain reservation and the journal append
+// that turns the effect from prepared into dispatched, and the ticket is
+// released right after that append, before the prompt is sent: the slow parts
+// before admission overlap, while the order items get slots, lanes and routes
+// in is exactly the sequential order.
+func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem, e FactoryEffect, laneCheck bool) error {
+	adm, ticket, ordered := admissionFrom(ctx)
+	if ordered {
+		// A ticket a lower item held past factoryAdmissionWait is skipped
+		// here, which is logged, and this item may still dispatch from a
+		// later position, exactly as the sequential pass would once the
+		// slow item's step was done.
+		adm.wait(ctx, ticket, factoryAdmissionWait)
+	}
+	released := false
+	releaseTicket := func() {
+		// Every return path releases the ticket exactly once: an item that
+		// reached admission holds the items behind it only until its
+		// reservation is taken or it gives up its step.
+		if ordered && !released {
+			released = true
+			adm.release(ticket)
+		}
+	}
+	defer releaseTicket()
+	if laneCheck && factoryLaneEffects[e.Kind] && (!c.factoryLaneFree(i.ID) || c.factoryNotAlongsideLaneHeld(i.ID) != "") {
+		return nil
+	}
 	hostID := factoryEffectHost(i, e)
 	if _, unreachable := c.hostUnreachable(hostID); unreachable {
 		// No effect is sent to an unreachable host: the item keeps its
@@ -7065,21 +7615,6 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		// side and never sent (multi-host factory design H7, decision 5).
 		return c.refuseEffectElsewhere(i, e, placed, hostID)
 	}
-	if e.Status == "prepared" && factoryLaneEffects[e.Kind] && !c.factorySlotFree() {
-		// No agent slot is free, so there is nothing to dispatch. A pass must
-		// never wait for one: it dispatches its effects synchronously, and the
-		// workers it started earlier in this same pass are idle until it sends
-		// their prompts, so the slot it waits for is one nothing releases — the
-		// deadlock that stopped the factory on strix and held the daemon's own
-		// restart with it (factory reliability finding 2).
-		//
-		// Nothing is journalled, so the effect stays prepared, holds its lane,
-		// and no drain reservation is taken for a step that will not run. The
-		// wait is remembered so the item's queue entry can say why it waits, and
-		// the first pass after a slot frees dispatches the step.
-		c.noteStepWant(i, i, factoryWaitSlot, e.Kind, e.WorkerRole)
-		return nil
-	}
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
@@ -7087,6 +7622,24 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	}
 	if e.Status != "prepared" {
 		c.mu.Unlock()
+		return nil
+	}
+	if factoryLaneEffects[e.Kind] && !c.factorySlotFreeLocked() {
+		// No agent slot is free, so there is nothing to dispatch. A pass must
+		// never wait for one: it dispatches its effects asynchronously, and
+		// the workers it started earlier in this same pass are idle until it
+		// sends their prompts, so the slot it waits for is one nothing
+		// releases — the deadlock that stopped the factory on strix and held
+		// the daemon's own restart with it (factory reliability finding 2).
+		//
+		// Nothing is journalled, so the effect stays prepared, holds its lane,
+		// and no drain reservation is taken for a step that will not run. The
+		// wait is remembered so the item's queue entry can say why it waits,
+		// and the first pass after a slot frees dispatches the step. The check
+		// is made under c.mu beside the pending slot reservation below, so two
+		// spawns cannot both take the last slot.
+		c.mu.Unlock()
+		c.noteStepWant(i, i, factoryWaitSlot, e.Kind, e.WorkerRole)
 		return nil
 	}
 	// An implementer turn of an approved implementer pool takes the first
@@ -7152,11 +7705,24 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		}
 		return nil
 	})
-	c.mu.Unlock()
 	if err != nil {
+		c.mu.Unlock()
 		release()
 		return err
 	}
+	if factoryLaneEffects[e.Kind] {
+		// The slot is claimed in the same critical section that journalled the
+		// dispatch, so the next spawn in this pass cannot take the slot this
+		// one took. It is released once the effect settles, or when it could
+		// not start at all.
+		c.pendingSlots[e.ID] = struct{}{}
+	}
+	c.mu.Unlock()
+	// The reservation is taken and the append is durable, so the item behind
+	// this one may take its own: the ticket is released before the prompt is
+	// sent, so a slow send (a worker that takes a moment to accept a prompt)
+	// never holds the items behind it back from admission.
+	releaseTicket()
 	if n := len(dispatched.Effects); n > 0 && dispatched.Effects[n-1].ID == e.ID {
 		// The effect as the journal holds it now: the append that dispatched
 		// the turn also recorded the route it was admitted on, and the turn
@@ -7169,15 +7735,34 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
+		if factoryLaneEffects[e.Kind] {
+			c.releasePendingSlot(e.ID)
+		}
 		release()
 		return nil
 	}
-	done := make(chan error, 1)
+	// A turn's host work and a profile pre-publish push already ran off the
+	// scheduler pass before the async dispatch: a single-dispatch unit test
+	// read them in flight, and it still does. Every other effect was
+	// synchronous, so a test's direct dispatch waits for it to settle and
+	// hands back the error, as dispatch did before. Production never enables
+	// the seam, so dispatch stays non-blocking for every kind.
+	wasAsync := e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review" || e.Kind == "verify_criteria" ||
+		(factoryPrePushPush(e.Kind) && factoryPrePublishProfileSelected(dispatched))
+	var done chan error
+	if c.tickWait && !wasAsync {
+		done = make(chan error, 1)
+	}
 	execCtx, cancel := context.WithCancel(ctx)
 	c.execCancels[e.ID] = cancel
 	c.active.Add(1)
 	go func() {
 		defer c.active.Done()
+		if factoryLaneEffects[e.Kind] {
+			// The pending slot is released once the effect settled, or when
+			// it could not start at all.
+			defer c.releasePendingSlot(e.ID)
+		}
 		defer func() { c.mu.Lock(); delete(c.execCancels, e.ID); c.mu.Unlock(); cancel() }()
 		// The outcome is the journal's before the reservation is handed back: a
 		// drain waits for the effect's durable record, not for its goroutine.
@@ -7186,28 +7771,25 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 			c.afterAdmission(execCtx)
 		}
 		if execCtx.Err() != nil {
-			done <- nil
+			if done != nil {
+				done <- nil
+			}
 			return
 		}
-		done <- c.finishDispatch(execCtx, dispatched, e)
+		err := c.finishDispatch(execCtx, dispatched, e)
+		if done != nil {
+			done <- err
+		}
 	}()
 	c.mu.Unlock()
-	if e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review" || e.Kind == "verify_criteria" {
-		// A describe turn and an acceptance evaluation (five minutes at
-		// most) are bounded host work and must not hold the scheduler pass
-		// open: the effect is dispatched and durable, so eligible unrelated
-		// items keep progressing while they run (design D4, D7).
-		return nil
+	if done != nil {
+		return <-done
 	}
-	// A profile pre-publish check is slow host work and must not hold the
-	// scheduler pass open: the item's effect is already dispatched and durable,
-	// so the pass goes on and eligible unrelated items keep progressing. The
-	// goroutine wakes the controller when the check and push settle. A legacy
-	// command configuration keeps its synchronous dispatch unchanged.
-	if factoryPrePushPush(e.Kind) && factoryPrePublishProfileSelected(dispatched) {
-		return nil
-	}
-	return <-done
+	// Every effect is dispatched asynchronously and durable: the pass goes on so
+	// eligible unrelated items keep progressing while slow checkout, park and
+	// forge work runs. The goroutine wakes the controller when the effect
+	// settles (factory async dispatch design).
+	return nil
 }
 
 // advanceDelegated runs the one continuation a settled delegated turn takes.
@@ -7227,6 +7809,26 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 			continue
 		}
 		if item.State == "stopping" {
+			// A delegated turn from an earlier boot whose worker's runtime is
+			// gone or whose turn is idle cannot still have children running:
+			// its stop settles them as abandoned by that restart.
+			if e.BootID != "" && e.BootID != c.bootID() {
+				if obs, oerr := c.effects.Observe(ctx, item); oerr == nil {
+					worker := factoryDelegatedWorker(item, e)
+					if factoryWorkerGone(obs, worker.AgentID) || (obs.RuntimeKnown && obs.TurnIdle) {
+						if _, err := c.settleStoppedDelegated(item, e); err != nil {
+							if errors.Is(err, ErrFactoryConflict) {
+								continue
+							}
+							if ctx.Err() != nil {
+								return dispatched, ctx.Err()
+							}
+							c.logItemError(item.ID, err)
+						}
+						continue
+					}
+				}
+			}
 			// A stop owns this turn's children: cancel them here and let the
 			// stop path above confirm their terminal outcomes.
 			settled, serr := c.delegatedSettled(ctx, item, e)
@@ -7245,7 +7847,7 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 					// the items beside it are still scheduled: an abort here would
 					// let one stopping turn starve the whole factory.
 					if _, uerr := c.internalUpdate(item, "stop_cancel_children", func(dst *FactoryItem) error {
-						dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stop_cancel_children_uncertain", EffectID: e.ID, Message: cerr.Error()})
+						c.journalStopCancelChildren(dst, e.ID, cerr.Error())
 						return nil
 					}); uerr != nil && !errors.Is(uerr, ErrFactoryConflict) {
 						if ctx.Err() != nil {
@@ -7274,6 +7876,10 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 			continue
 		}
 		switch e.Delegated.State {
+		case factoryDelegatedAbandoned:
+			// A continuation an attestation settled is terminal: nothing of
+			// it is sent or continued.
+			continue
 		case factoryDelegatedWaiting:
 			settled, err := c.delegatedSettled(ctx, item, e)
 			if err != nil || !settled {
@@ -7530,15 +8136,24 @@ func (c *FactoryController) settleStoppedDelegated(item FactoryItem, e FactoryEf
 			return ErrFactoryConflict
 		}
 		last.Status = "completed"
+		msg := "stopped after the turn's child work was observed terminal"
+		note := "every child the turn launched is terminal; the turn's own prompt outcome is unknown"
+		if e.BootID != "" && e.BootID != c.bootID() {
+			// The turn belongs to an earlier boot: the stop settled children
+			// that bootstrap could never report terminal, so the outcome says
+			// a restart abandoned them.
+			msg = "children abandoned by a restart (boot " + e.BootID + ")"
+			note = "the restart abandoned every child the turn launched; the turn's own prompt outcome is unknown"
+		}
 		last.Outcome = &FactoryOutcome{
 			EffectID:  e.ID,
-			Error:     "stopped after the turn's child work was observed terminal",
+			Error:     msg,
 			Confirmed: false,
 		}
 		dst.Decision = nil
 		dst.State = "stopping"
 		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stop_observed_idle", EffectID: e.ID,
-			Message: "every child the turn launched is terminal; the turn's own prompt outcome is unknown"})
+			Message: note})
 		return nil
 	})
 }
@@ -7661,6 +8276,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.Wake()
 	if c.closing {
 		return nil
 	}
@@ -7731,6 +8347,14 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 				return nil
 			}
 			runErr = fmt.Errorf("%w: the report was retried automatically %d time(s) before this", runErr, attempts)
+		}
+		if e.Kind == "publish" && errors.Is(runErr, errFactoryPublishRewind) {
+			// The publication was refused because the checkout's head stands
+			// behind the delivery branch: nothing was pushed, so the outcome
+			// is definite rather than uncertain, and the implementer catches
+			// its checkout up in the round it is already in. No person
+			// decision is raised and no round is spent.
+			return c.settlePublishRewind(dispatched, e, runErr)
 		}
 		if e.Kind == "publish" && errors.Is(runErr, errFactoryPublishRetry) {
 			if factoryPublishRetryCount(dispatched, e.ID) < factoryRepeatedFailureLimit-1 && dispatched.State != "stopping" {
@@ -7919,6 +8543,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 		})
 		return nil
 	}
+	factoryClearSettledRecovery(&next, e.ID)
 	_, err = c.internalUpdate(dispatched, "complete", func(dst *FactoryItem) error { *dst = next; dst.Version = dispatched.Version; return nil })
 	if err == nil {
 		c.noteNewPulls(dispatched, next)
@@ -8240,6 +8865,62 @@ func (c *FactoryController) settleConflictRetry(item FactoryItem, e FactoryEffec
 	return cause
 }
 
+// settlePublishRewind settles a publication the bridge refused because the
+// checkout's head is an ancestor of the delivery branch's head: publishing it
+// would discard the commits the branch carries past the checkout, so nothing
+// was pushed. That is a definite failure — nothing about the work is unknown
+// and there is nothing for a person to decide — and the implementer catches
+// its checkout up in the round the item is already in:
+//
+//   - the publication effect completes with the refusal, the publish_rewind
+//     failure code and the two heads the implementer's prompt names, and the
+//     refusal is journalled;
+//   - the implementer's worker is parked the way a wait park parks it, so the
+//     derivation resumes its saved session, and the step the resume continues
+//     into is the round's own implement turn — the round published nothing,
+//     so that turn spends no round;
+//   - no person's decision is raised and no review joins the item, so the
+//     convergence rule that counts reviews never counts this one.
+func (c *FactoryController) settlePublishRewind(item FactoryItem, e FactoryEffect, cause error) error {
+	if e.Worker == nil {
+		return ErrFactoryConflict
+	}
+	_, err := c.internalUpdate(item, "publish_rewind_refused", func(dst *FactoryItem) error {
+		now := c.now()
+		if len(dst.Effects) == 0 {
+			return ErrFactoryConflict
+		}
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "dispatched" {
+			return ErrFactoryConflict
+		}
+		last.Status = "completed"
+		out := &FactoryOutcome{EffectID: e.ID, Error: cause.Error(), Confirmed: true, FailureCode: factoryFailurePublishRewind}
+		var rewind *factoryPublishRewindError
+		if errors.As(cause, &rewind) {
+			out.PublishRewind = &FactoryPublishRewind{Remote: rewind.Remote, Head: rewind.Head}
+		}
+		last.Outcome = out
+		last.FailureCode = factoryFailurePublishRewind
+		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "publish_rewind_refused", EffectID: e.ID, Message: cause.Error()})
+		// The implementer is the worker that publishes: it is parked so the
+		// derivation resumes its saved session and the same session catches
+		// the checkout up, and the round it stands in is the one it
+		// already has.
+		for n := range dst.Workers {
+			if dst.Workers[n].AgentID == e.Worker.AgentID {
+				dst.Workers[n].Parked = true
+			}
+		}
+		dst.State = "repairing"
+		return nil
+	})
+	if err == nil {
+		c.Wake()
+	}
+	return err
+}
+
 func (c *FactoryController) Command(ctx context.Context, itemID string, cmd FactoryCommand) (FactoryItem, error) {
 	return c.command(ctx, itemID, cmd, nil)
 }
@@ -8291,6 +8972,13 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 	}
 	if cmd.Kind == "move" {
 		return c.moveItem(ctx, itemID, cmd, p)
+	}
+	if cmd.Kind == "answer" {
+		// A decision raised for a worker's mid-turn question resolves the
+		// pending request instead of preparing a new turn.
+		if item, handled, err := c.answerWorkerQuestion(ctx, itemID, cmd, p); handled {
+			return item, err
+		}
 	}
 	if cmd.Kind == "reconcile" || cmd.Kind == "recover" {
 		before, err := c.store.Get(itemID)
@@ -8403,8 +9091,10 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 		return FactoryItem{}, err
 	}
 	// The effective automatic-assessment preference is read before the
-	// journal append and recorded on the proposal in that same mutation.
-	autoAssess := c.autoAssess(before.ProjectRoot)
+	// journal append and recorded on the proposal in that same mutation. A host
+	// with no planner installed records no intent, because no pass could honour
+	// it: the proposal then reaches the person in the same request.
+	autoAssess := c.autoAssess(before.ProjectRoot) && c.plannerInstalled()
 	// Every command is applied with the journal's other items in view: an
 	// approval reads where the queue ends, and the queue commands read the
 	// neighbour they name. Both are read under the store's lock, so neither can

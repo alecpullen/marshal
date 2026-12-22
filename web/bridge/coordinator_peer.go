@@ -191,6 +191,8 @@ func (s *Server) coordinatorPeerRoutes(svc *coordinatorPeerService) {
 	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"collect-turn", s.coordinatorPeerFactoryRoute("collect-turn"))
 	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"observe-children", s.coordinatorPeerFactoryRoute("observe-children"))
 	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"cancel-children", s.coordinatorPeerFactoryRoute("cancel-children"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"pending-question", s.coordinatorPeerFactoryRoute("pending-question"))
+	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"answer-question", s.coordinatorPeerFactoryRoute("answer-question"))
 	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"continuation-evidence", s.coordinatorPeerFactoryRoute("continuation-evidence"))
 	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"park", s.coordinatorPeerFactoryRoute("park"))
 	svc.mux.HandleFunc("POST "+coordinatorPeerFactoryRoutePrefix+"resume", s.coordinatorPeerFactoryRoute("resume"))

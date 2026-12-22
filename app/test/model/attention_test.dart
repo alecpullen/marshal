@@ -79,6 +79,9 @@ void main() {
       AskKind.pull,
       AskKind.reviewDraft,
       AskKind.network,
+      // A proposed plan change stops the item taking the new plan until a
+      // person authorizes, rejects or withdraws it (revision visibility D1).
+      AskKind.planChange,
     ];
     // A paused agent's ask is not a block: the work is already stopped, and
     // nothing waits on the answer but the agent's next turn.

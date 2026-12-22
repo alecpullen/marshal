@@ -16,6 +16,7 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
+import '../../support/fake_services.dart';
 
 /// A one-step transcript, so the thread place draws its header and the
 /// inspector beside a conversation rather than a loading state.
@@ -145,25 +146,27 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          inspectorFor: (host, thread, subagentId) {
-            subagentIds?.add(subagentId);
-            final models = ThreadInspectorModels(
-              fixture.clientFor(host),
-              agentId: thread.id,
-              sessionId: thread.id,
-              root: thread.project,
-              subagentId: subagentId,
-            );
-            return ThreadInspector(
-              state: InspectorState(),
-              body: (tab) => inspectorBody(models, tab),
-              start: models.start,
-              dispose: models.dispose,
-            );
-          },
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            inspectorFor: (host, thread, subagentId) {
+              subagentIds?.add(subagentId);
+              final models = ThreadInspectorModels(
+                fixture.clientFor(host),
+                agentId: thread.id,
+                sessionId: thread.id,
+                root: thread.project,
+                subagentId: subagentId,
+              );
+              return ThreadInspector(
+                state: InspectorState(),
+                body: (tab) => inspectorBody(models, tab),
+                start: models.start,
+                dispose: models.dispose,
+              );
+            },
+          ),
           initialPlace: initialPlace,
         ),
       ),

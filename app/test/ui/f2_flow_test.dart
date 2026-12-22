@@ -7,6 +7,7 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../model/support.dart';
 import '../support/fake_bridge.dart';
+import '../support/fake_services.dart';
 
 /// The phase's own promise, driven through the real screens: with an agent
 /// parked on an approval, answering it in the Inbox posts the decision, and
@@ -76,8 +77,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inbox,
+          services: fakeServices(store: fixture.store, inbox: inbox),
           initialPlace: const Place(PlaceKind.inbox),
         ),
       ),

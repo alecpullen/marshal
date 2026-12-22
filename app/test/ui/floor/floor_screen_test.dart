@@ -264,7 +264,7 @@ void main() {
     // items in implement and review are running.
     expect(find.text('1 need you · 2 running'), findsOneWidget);
     expect(
-      tester.widget<TelemetryBar>(find.byType(TelemetryBar)).subtitle,
+      tester.widget<TopBar>(find.byType(TopBar)).subtitle,
       attentionLine(floor.allOrders),
     );
   });
@@ -894,7 +894,7 @@ void main() {
         height: 900,
       );
 
-      expect(find.byType(TelemetryBar), findsOneWidget);
+      expect(find.byType(TopBar), findsOneWidget);
       // The bays and their "Nothing in this station" lines are gone: an idle
       // floor is one empty state above its rack (floor-attention D1).
       expect(find.byType(FloorList), findsNothing);
@@ -955,25 +955,23 @@ void main() {
         height: 900,
       );
 
-      // The wide telemetry bar is not drawn below 760; the compact strip says
-      // the same things at 390 (remote-studio F06, F13): what needs attention
-      // on the floor, which host's orders these are, the project filter, and
-      // the one primary action.
-      expect(find.byType(TelemetryBar), findsNothing);
-      expect(find.text('Factory floor'), findsNothing);
+      // Below 760 the one bar is compact (remote-studio F06, F13): its second
+      // row says what needs attention on the floor, which host's orders these
+      // are, the project filter, and the one primary action.
+      expect(find.byType(TopBar), findsOneWidget);
+      expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
+      expect(find.text('Factory floor'), findsOneWidget);
       expect(find.text('1 need you · 2 running'), findsOneWidget);
       expect(find.text('All projects'), findsOneWidget);
-      expect(find.text('All hosts'), findsOneWidget);
+      expect(find.text('studio-box 2'), findsOneWidget);
       expect(find.text('New work item'), findsOneWidget);
 
       await tester.tap(find.text('New work item'));
       await tester.pump();
       expect(newWorkOrders, 1);
 
-      // Choosing a host narrows the floor to it, and names the choice.
-      await tester.tap(find.text('All hosts'));
-      await tester.pump();
-      await tester.tap(find.text('studio-box').last);
+      // Choosing a host chip narrows the floor to it.
+      await tester.tap(find.text('studio-box 2'));
       await tester.pump();
       expect(chosenHost, 'studio-box');
     },
@@ -1019,17 +1017,16 @@ void main() {
         );
       }
 
-      // A wide floor keeps the host chips in the bar and the 390 strip keeps
-      // the switcher: either way the operator can pick the host. The wide bar
-      // names each host on its own chip; the narrow strip names the current
-      // choice and offers the rest (remote-studio F06, F13).
-      if (width == 1440) {
-        expect(find.byType(TelemetryBar), findsOneWidget);
-        expect(find.text('studio-box 2'), findsOneWidget);
-        expect(find.text('mac-mini 1'), findsOneWidget);
-      } else {
-        expect(find.text('All hosts'), findsOneWidget);
-      }
+      // The bar names each host on its own chip at either width: wide they
+      // sit in its row, and at 390 the compact bar's second row wraps them
+      // (remote-studio F06, F13).
+      expect(find.byType(TopBar), findsOneWidget);
+      expect(
+        tester.widget<TopBar>(find.byType(TopBar)).compact,
+        width < Layout.narrow,
+      );
+      expect(find.text('studio-box 2'), findsOneWidget);
+      expect(find.text('mac-mini 1'), findsOneWidget);
     }
   });
 
@@ -1048,8 +1045,9 @@ void main() {
         height: 900,
       );
 
-      expect(find.byType(TelemetryBar), findsNothing);
-      expect(find.text('Factory floor'), findsNothing);
+      expect(find.byType(TopBar), findsOneWidget);
+      expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
+      expect(find.text('Factory floor'), findsOneWidget);
       expect(find.text('Nothing on the floor'), findsOneWidget);
       expect(find.byType(StateMessage), findsOneWidget);
       expect(find.text('New work item'), findsOneWidget);

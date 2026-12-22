@@ -6,6 +6,7 @@ import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/client/preference_store.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
@@ -429,10 +430,7 @@ void main() {
     );
 
     // It is not counted as an item that needs a decision.
-    expect(
-      tester.widget<TelemetryBar>(find.byType(TelemetryBar)).subtitle,
-      '1 running',
-    );
+    expect(tester.widget<TopBar>(find.byType(TopBar)).subtitle, '1 running');
 
     final copy = find.descendant(
       of: list,
@@ -773,6 +771,54 @@ void main() {
     expect(find.text('Lost now 1'), findsOneWidget);
     // No timeline has been read, so no lost time is claimed (task 2).
     expect(find.textContaining('Lost in 12h'), findsNothing);
+    // Nothing was said about idle slots, so none is named (idle-slot backfill
+    // D3).
+    expect(find.textContaining('Idle slots'), findsNothing);
+  });
+
+  testWidgets('the health line names idle slots when capacity is unused', (
+    tester,
+  ) async {
+    final model = floor([answeredQuestion()]);
+
+    await pumpKit(
+      tester,
+      screen(
+        model,
+        statuses: decemberStatuses(),
+        health: const FloorHealthLine(
+          scheduler: 'running',
+          lostNow: 0,
+          lanesBusy: 1,
+          lanes: 4,
+          idleSlots: 3,
+          lostRecent: Duration.zero,
+        ),
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // Capacity free with nothing eligible to take it (D3): the line says how
+    // many agent slots sit idle.
+    expect(find.text('Running'), findsOneWidget);
+    expect(find.text('Lanes 1 of 4'), findsOneWidget);
+    expect(find.text('Idle slots: 3'), findsOneWidget);
+    expect(find.text('Lost now 0'), findsOneWidget);
+  });
+
+  testWidgets('floorHealthLine carries the queue\'s idle slots', (
+    tester,
+  ) async {
+    final line = floorHealthLine(
+      scheduler: 'running',
+      lanes: 4,
+      held: 1,
+      idleSlots: 3,
+    );
+    expect(line.idleSlots, 3);
+    expect(line.lanesBusy, 1);
+    expect(line.lanes, 4);
   });
 
   testWidgets('a forge-failing item sits in waiting on checks', (tester) async {
@@ -921,6 +967,113 @@ void main() {
       find.descendant(of: list, matching: find.text('Normal')),
       findsNothing,
     );
+  });
+
+  group('the Moved pill', () {
+    const mark = MovedMark(
+      label: 'Moved · 3m ago',
+      tooltip: 'Stage: Implement → Checks',
+    );
+
+    Widget listOf(
+      FloorModel model, {
+      Map<(String, String), FactoryItemStatus> statuses = const {},
+      MovedMark? Function(FloorListRow row)? moved,
+    }) => FloorList(
+      groups: floorGroupsOf(model, now, statuses: statuses),
+      grouping: FloorGrouping.waitingOn,
+      folded: const {},
+      onOpen: (_) {},
+      onAct: (_) {},
+      onGrouping: (_) {},
+      onToggleGroup: (_) {},
+      moved: moved,
+    );
+
+    testWidgets('the narrow card draws Moved and its tooltip', (tester) async {
+      final model = floor([answeredQuestion()], statuses: decemberStatuses());
+      await pumpKit(
+        tester,
+        listOf(model, statuses: decemberStatuses(), moved: (_) => mark),
+        width: 390,
+        height: 900,
+      );
+
+      final pill = find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Moved · 3m ago'),
+      );
+      expect(pill, findsOneWidget);
+      final tip = find.ancestor(of: pill, matching: find.byType(Tip));
+      expect(
+        tester.widget<Tip>(tip).message,
+        contains('Stage: Implement → Checks'),
+      );
+      // The 390 card still fits its action button beside the mark.
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: find.byType(FloorList),
+          matching: find.widgetWithText(Btn, 'Answer'),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('the wide line draws Moved and its tooltip', (tester) async {
+      final model = floor([answeredQuestion()], statuses: decemberStatuses());
+      await pumpKit(
+        tester,
+        listOf(model, statuses: decemberStatuses(), moved: (_) => mark),
+        width: 1200,
+        height: 900,
+      );
+
+      final pill = find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Moved · 3m ago'),
+      );
+      expect(pill, findsOneWidget);
+      final tip = find.ancestor(of: pill, matching: find.byType(Tip));
+      expect(
+        tester.widget<Tip>(tip).message,
+        contains('Stage: Implement → Checks'),
+      );
+    });
+
+    testWidgets('a row whose moved returns null draws no pill', (tester) async {
+      final model = floor([answeredQuestion()], statuses: decemberStatuses());
+      await pumpKit(
+        tester,
+        listOf(model, statuses: decemberStatuses(), moved: (_) => null),
+        width: 1200,
+        height: 900,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(FloorList),
+          matching: find.textContaining('Moved'),
+        ),
+        findsNothing,
+      );
+    });
+
+    testWidgets('moved absent draws no pill', (tester) async {
+      final model = floor([answeredQuestion()], statuses: decemberStatuses());
+      await pumpKit(
+        tester,
+        listOf(model, statuses: decemberStatuses()),
+        width: 1200,
+        height: 900,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(FloorList),
+          matching: find.textContaining('Moved'),
+        ),
+        findsNothing,
+      );
+    });
   });
 }
 

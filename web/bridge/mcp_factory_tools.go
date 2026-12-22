@@ -459,12 +459,23 @@ func (s *Server) factoryToolList(w http.ResponseWriter, c MCPClient, id json.Raw
 		return
 	}
 	listed := s.factory.List()
-	if a.IncludeDiscarded {
-		// The include option is asked of the concrete service: a transport that
-		// only serves the read surface answers the default list.
+	if a.IncludeDiscarded || a.IncludeClosed {
+		// The include options are asked of the concrete service: a transport
+		// that only serves the read surface answers the default list.
 		if reader, ok := s.factory.(factoryListAllReader); ok {
 			listed = reader.ListAll()
 		}
+	}
+	if !a.IncludeDiscarded {
+		// The full read carries archived discarded items too; the default
+		// list still leaves a discarded draft out.
+		kept := make([]FactoryItem, 0, len(listed))
+		for _, item := range listed {
+			if item.State != "discarded" {
+				kept = append(kept, item)
+			}
+		}
+		listed = kept
 	}
 	items := []factoryToolItemSummary{}
 	// One derivation pass over the listed items answers every item's effective
@@ -3988,7 +3999,7 @@ func (s *Server) factoryToolQueueItem(entry FactoryQueueEntry, item FactoryItem)
 	return factoryToolQueueItem{
 		ItemID: item.ID, Title: item.Title, State: item.State, Stage: item.Stage,
 		Version: item.Version, Rank: entry.Rank, Lane: entry.Lane,
-		Waiting: entry.Waiting, On: entry.On,
+		Waiting: entry.Waiting, On: entry.On, OnPaths: entry.OnPaths,
 		Provider: entry.Provider, Until: entry.Until, Ask: entry.Ask,
 		Needs:             s.factoryToolNeeds(item),
 		Submission:        item.Submission,
@@ -4715,6 +4726,7 @@ type factoryToolQueueItem struct {
 	Lane       bool                           `json:"lane"`
 	Waiting    string                         `json:"waiting,omitempty"`
 	On         []string                       `json:"on,omitempty"`
+	OnPaths    []string                       `json:"onPaths,omitempty"`
 	Provider   string                         `json:"provider,omitempty"`
 	Until      *time.Time                     `json:"until,omitempty"`
 	Ask        *contract.FactoryWorkerAsk     `json:"ask,omitempty"`
@@ -5325,11 +5337,13 @@ type factoryToolSetEdgesArgs struct {
 }
 
 // factoryToolListArgs is the argument shape factory_list takes. IncludeDiscarded
-// is the one option: a discarded draft is in no list by default, and a client
-// that wants to see what it threw away asks for it (spec 1 D4).
+// and IncludeClosed are its options: a discarded draft is in no list by default,
+// and an archived item is left out by default, so a client asks for them
+// explicitly (spec 1 D4, D2).
 type factoryToolListArgs struct {
 	ProjectID        string `json:"projectId"`
 	IncludeDiscarded bool   `json:"includeDiscarded"`
+	IncludeClosed    bool   `json:"includeClosed"`
 }
 
 // factoryToolDiscardArgs is the argument shape factory_discard takes: the
@@ -6203,12 +6217,13 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolList,
-			"description": "List one project's work items and their versions. A discarded draft is left out unless includeDiscarded is set. Requires the read capability.",
+			"description": "List one project's work items and their versions. A discarded draft is left out unless includeDiscarded is set, and an archived item (closed or discarded more than a day ago) is left out unless includeClosed is set. Requires the read capability.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"projectId":        projectID,
 					"includeDiscarded": map[string]any{"type": "boolean", "description": "List the drafts that were discarded too; the default list leaves them out"},
+					"includeClosed":    map[string]any{"type": "boolean", "description": "List the closed and discarded items archived more than a day ago too; the default list leaves them out"},
 				},
 				"required":             []string{"projectId"},
 				"additionalProperties": false,

@@ -1374,4 +1374,86 @@ void main() {
     store.dispose();
     view.dispose();
   });
+
+  testWidgets('an accessory stays at its node and leaves copy and folding be', (
+    tester,
+  ) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: const [
+          WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: ['msg:1', 'step:1', 'step:2'],
+          ),
+          WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'user', content: 'Do the thing'),
+          ),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            step: WireStep(headline: 'Mapped the fixtures'),
+          ),
+          WireNode(
+            id: 'step:2',
+            kind: 'step',
+            parent: 'turn:1',
+            step: WireStep(headline: 'Read the parser'),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState()..density = Density.full;
+    tester.view.physicalSize = const Size(900, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Transcript(
+          store: store,
+          view: view,
+          accessory: (nodeId) =>
+              nodeId == 'step:1' ? const Text('Card at step one') : null,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // The accessory is drawn once, above its own node and never elsewhere.
+    expect(find.text('Card at step one'), findsOneWidget);
+    final promptY = tester.getTopLeft(find.text('Do the thing')).dy;
+    final cardY = tester.getTopLeft(find.text('Card at step one')).dy;
+    final step1Y = tester.getTopLeft(find.text('Mapped the fixtures')).dy;
+    expect(cardY, greaterThan(promptY));
+    expect(cardY, lessThan(step1Y));
+
+    // Copy is the store's plain projection: the accessory is never in it.
+    expect(store.plainText('step:1'), 'Mapped the fixtures');
+    expect(store.plainText('step:1'), isNot(contains('Card at step one')));
+
+    // Folding the turn hides the step's row and its accessory together,
+    // and unfolding brings back exactly one of each.
+    view.toggleFold('turn:1');
+    await tester.pumpAndSettle();
+    expect(find.text('Card at step one'), findsNothing);
+    expect(find.text('Mapped the fixtures'), findsNothing);
+    view.toggleFold('turn:1');
+    await tester.pumpAndSettle();
+    expect(find.text('Card at step one'), findsOneWidget);
+    expect(find.text('Mapped the fixtures'), findsOneWidget);
+
+    store.dispose();
+    view.dispose();
+  });
 }

@@ -8,6 +8,8 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
+import '../../support/fake_services.dart';
+
 /// Native apps 3, task 2: a phone that is used every day.
 ///
 /// Android's back gesture goes back inside the Studio before it leaves the app,
@@ -47,11 +49,13 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: store,
-          inbox: inbox,
+          services: fakeServices(
+            store: store,
+            inbox: inbox,
+            read: read,
+            onResumed: onResumed,
+          ),
           initialPlace: place,
-          read: read,
-          onResumed: onResumed,
         ),
       ),
     );
@@ -227,10 +231,17 @@ void main() {
     // A phone that is backgrounded and then merely loses focus again before it
     // comes back must still count the return: the flag is set by the
     // backgrounding and cleared only by the resume it answers.
+    //
+    // The framework walks the states in between and notifies each, and
+    // `AppLifecycleListener` — which the bar's search field registers — only
+    // accepts a walk through `hidden` after `paused`, so the sequence is the
+    // one a device produces.
     var reconnects = 0;
     await pump(tester, onResumed: () async => reconnects++);
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump();

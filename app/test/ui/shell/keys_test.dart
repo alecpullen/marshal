@@ -8,12 +8,14 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/keys.dart';
+import 'package:marshal_app/src/ui/shell/search_popover.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
+import '../../support/fake_services.dart';
 
 /// The shell's keys (F9 decision 6): `⌘N` starts work from anywhere, `⌘2` opens
 /// Needs you, and neither fires while a composer has the keyboard. The key
@@ -98,13 +100,16 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
+          initialPlace: const Place.floor(),
         ),
       ),
     );
@@ -132,7 +137,10 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: Studio(store: fixture.store, inbox: inboxModel),
+        home: Studio(
+          services: fakeServices(store: fixture.store, inbox: inboxModel),
+          initialPlace: const Place.floor(),
+        ),
       ),
     );
     await settleIo(tester);
@@ -159,28 +167,30 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          threadStore: (thread) => StackStore.seeded(_snapshot()),
-          composerFor: (thread, view) => ComposerModel(
-            prompt: (text) async {},
-            steer: (text) async {},
-            cancel: () async {},
-            setMode: (mode) async {},
-            access: () async => const AccessState(
-              mode: 'act',
-              auto: false,
-              system: false,
-              revision: 1,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot()),
+            composerFor: (thread, view) => ComposerModel(
+              prompt: (text) async {},
+              steer: (text) async {},
+              cancel: () async {},
+              setMode: (mode) async {},
+              access: () async => const AccessState(
+                mode: 'act',
+                auto: false,
+                system: false,
+                revision: 1,
+              ),
+              view: view,
             ),
-            view: view,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
-          ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
@@ -200,9 +210,7 @@ void main() {
     expect(find.text('Start a new agent'), findsNothing);
   });
 
-  testWidgets('New in the sidebar opens with the composer focused', (
-    tester,
-  ) async {
+  testWidgets('New in the bar opens with the composer focused', (tester) async {
     tester.view.physicalSize = const Size(600, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -225,35 +233,37 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          threadStore: (thread) => StackStore.seeded(_snapshot()),
-          composerFor: (thread, view) => ComposerModel(
-            prompt: (text) async {},
-            steer: (text) async {},
-            cancel: () async {},
-            setMode: (mode) async {},
-            access: () async => const AccessState(
-              mode: 'act',
-              auto: false,
-              system: false,
-              revision: 1,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot()),
+            composerFor: (thread, view) => ComposerModel(
+              prompt: (text) async {},
+              steer: (text) async {},
+              cancel: () async {},
+              setMode: (mode) async {},
+              access: () async => const AccessState(
+                mode: 'act',
+                auto: false,
+                system: false,
+                revision: 1,
+              ),
+              view: view,
             ),
-            view: view,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
-          ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
     await settleIo(tester);
 
     // A tap does not take the keyboard from the composer (kit/Press), so the
-    // sidebar's plus arrives while the field still holds it: the button opens
+    // bar's plus arrives while the field still holds it: the button opens
     // the dialog anyway, and only `⌘N` is guarded.
     await tester.tap(
       find.descendant(
@@ -262,13 +272,8 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.byTooltip('Projects and threads'));
-    await tester.pump();
     await tester.tap(
-      find.descendant(
-        of: find.byType(Sidebar),
-        matching: find.byTooltip('New'),
-      ),
+      find.descendant(of: find.byType(TopBar), matching: find.byTooltip('New')),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -299,33 +304,40 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          // An empty transcript is where the thread's own New control lives:
-          // its empty-state action must open the dialog even while a composer
-          // holds the keyboard. Only the thread's `⌘N` is guarded.
-          threadStore: (thread) => StackStore.seeded(
-            const StackSnapshot(sessionID: 'a-1', rev: 1, roots: [], nodes: []),
-          ),
-          composerFor: (thread, view) => ComposerModel(
-            prompt: (text) async {},
-            steer: (text) async {},
-            cancel: () async {},
-            setMode: (mode) async {},
-            access: () async => const AccessState(
-              mode: 'act',
-              auto: false,
-              system: false,
-              revision: 1,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            // An empty transcript is where the thread's own New control lives:
+            // its empty-state action must open the dialog even while a composer
+            // holds the keyboard. Only the thread's `⌘N` is guarded.
+            threadStore: (thread) => StackStore.seeded(
+              const StackSnapshot(
+                sessionID: 'a-1',
+                rev: 1,
+                roots: [],
+                nodes: [],
+              ),
             ),
-            view: view,
+            composerFor: (thread, view) => ComposerModel(
+              prompt: (text) async {},
+              steer: (text) async {},
+              cancel: () async {},
+              setMode: (mode) async {},
+              access: () async => const AccessState(
+                mode: 'act',
+                auto: false,
+                system: false,
+                revision: 1,
+              ),
+              view: view,
+            ),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
-          ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
@@ -361,23 +373,25 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          threadStore: (thread) => StackStore.seeded(_snapshot()),
-          composerFor: (thread, view) => ComposerModel(
-            prompt: (text) async {},
-            steer: (text) async {},
-            cancel: () async {},
-            setMode: (mode) async {},
-            access: () async => const AccessState(
-              mode: 'act',
-              auto: false,
-              system: false,
-              revision: 1,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot()),
+            composerFor: (thread, view) => ComposerModel(
+              prompt: (text) async {},
+              steer: (text) async {},
+              cancel: () async {},
+              setMode: (mode) async {},
+              access: () async => const AccessState(
+                mode: 'act',
+                auto: false,
+                system: false,
+                revision: 1,
+              ),
+              view: view,
             ),
-            view: view,
           ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
@@ -400,7 +414,7 @@ void main() {
   });
 
   testWidgets('⌘K focuses search', (tester) async {
-    tester.view.physicalSize = const Size(600, 900);
+    tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -414,20 +428,28 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: Studio(store: fixture.store, inbox: inboxModel),
+        home: Studio(
+          services: fakeServices(store: fixture.store, inbox: inboxModel),
+          initialPlace: const Place.floor(),
+        ),
       ),
     );
     await settleIo(tester);
 
-    await tester.tap(find.byTooltip('Projects and threads'));
-    await tester.pump();
-
-    // The search field holds no keyboard until it is asked for.
+    // The bar's search field holds no keyboard until it is asked for, and the
+    // sidebar has no field of its own.
     final search = find.descendant(
-      of: find.byType(Sidebar),
+      of: find.byType(SearchPopover),
       matching: find.byType(EditableText),
     );
     expect(tester.widget<EditableText>(search).focusNode.hasFocus, isFalse);
+    expect(
+      find.descendant(
+        of: find.byType(Sidebar),
+        matching: find.byType(EditableText),
+      ),
+      findsNothing,
+    );
 
     await sendMeta(tester, LogicalKeyboardKey.keyK);
 
@@ -453,23 +475,25 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          threadStore: (thread) => StackStore.seeded(_snapshot()),
-          composerFor: (thread, view) => ComposerModel(
-            prompt: (text) async {},
-            steer: (text) async {},
-            cancel: () async {},
-            setMode: (mode) async {},
-            access: () async => const AccessState(
-              mode: 'act',
-              auto: false,
-              system: false,
-              revision: 1,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot()),
+            composerFor: (thread, view) => ComposerModel(
+              prompt: (text) async {},
+              steer: (text) async {},
+              cancel: () async {},
+              setMode: (mode) async {},
+              access: () async => const AccessState(
+                mode: 'act',
+                auto: false,
+                system: false,
+                revision: 1,
+              ),
+              view: view,
             ),
-            view: view,
           ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
@@ -491,7 +515,7 @@ void main() {
     expect(find.byType(ThreadComposer), findsOneWidget);
     expect(find.text('half a thought'), findsOneWidget);
     final search = find.descendant(
-      of: find.byType(Sidebar),
+      of: find.byType(SearchPopover),
       matching: find.byType(EditableText),
     );
     expect(tester.widget<EditableText>(search).focusNode.hasFocus, isTrue);
@@ -525,15 +549,17 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          threadStore: (thread) => StackStore.seeded(_snapshot()),
-          composerFor: (thread, view) => ComposerModel.forSession(
-            fixture.clientFor(thread.host),
-            thread.id,
-            view: view,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot()),
+            composerFor: (thread, view) => ComposerModel.forSession(
+              fixture.clientFor(thread.host),
+              thread.id,
+              view: view,
+            ),
           ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
@@ -596,8 +622,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
+          services: fakeServices(store: fixture.store, inbox: inboxModel),
           initialPlace: const Place.inbox(),
         ),
       ),
@@ -635,8 +660,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
+          services: fakeServices(store: fixture.store, inbox: inboxModel),
           initialPlace: const Place.overview(),
         ),
       ),

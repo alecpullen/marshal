@@ -50,12 +50,21 @@ import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
+import 'package:marshal_app/src/ui/shell/keys.dart' show FocusSearchIntent;
+import 'package:marshal_app/src/ui/shell/search_popover.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart';
+import 'package:marshal_app/src/model/dag_model.dart' show FloorDag;
+import 'package:marshal_app/src/model/floor_model.dart'
+    show FloorOrderSummary, buildFloorModel;
+import 'package:marshal_app/src/model/rack_model.dart' show RackSlot;
+import 'package:marshal_app/src/model/work_item_model.dart' show Stage;
 
 import '../model/support.dart';
 import '../support/fake_bridge.dart';
 import '../support/kit.dart';
 import '../support/screens.dart';
+import '../support/fake_services.dart';
+import '../support/studio_app.dart';
 
 /// The shell's rules (F2 decision 1 and §4): a row opens its place, the
 /// narrow layout reaches the same navigation through the app bar, a place a
@@ -190,6 +199,8 @@ Future<void> _sendQuietDelta(WidgetTester tester, ModelFixture fixture) async {
 Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
   WidgetTester tester, {
   StartPlace? startPage,
+  bool routed = false,
+  List<FactoryItem>? factoryItems,
 }) async {
   tester.view.physicalSize = const Size(1440, 900);
   tester.view.devicePixelRatio = 1;
@@ -200,17 +211,27 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
       FixtureHost(
         name: 'local',
         agents: [agent(id: 'a-1')],
-        factoryItems: [
-          factoryItem(id: 'wo-plan', title: 'Plan order', state: 'draft'),
-          factoryItem(
-            id: 'wo-impl',
-            title: 'Implement order',
-            state: 'implementing',
-          ),
-          factoryItem(id: 'wo-check', title: 'Checks order', state: 'checking'),
-          factoryItem(id: 'wo-rev', title: 'Review order', state: 'reviewing'),
-          factoryItem(id: 'wo-ready', title: 'Ready order', state: 'ready'),
-        ],
+        factoryItems:
+            factoryItems ??
+            [
+              factoryItem(id: 'wo-plan', title: 'Plan order', state: 'draft'),
+              factoryItem(
+                id: 'wo-impl',
+                title: 'Implement order',
+                state: 'implementing',
+              ),
+              factoryItem(
+                id: 'wo-check',
+                title: 'Checks order',
+                state: 'checking',
+              ),
+              factoryItem(
+                id: 'wo-rev',
+                title: 'Review order',
+                state: 'reviewing',
+              ),
+              factoryItem(id: 'wo-ready', title: 'Ready order', state: 'ready'),
+            ],
       ),
     ], now: DateTime.utc(2026, 11, 17, 12)),
   ))!;
@@ -220,11 +241,10 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
   await tester.runAsync(() => factory.refresh('local'));
   final asks = inbox.InboxModel(fixture.store, client: fixture.clientFor);
   addTearDown(asks.dispose);
-  final studio = Studio(
+  final services = fakeServices(
     store: fixture.store,
     inbox: asks,
     factory: factory,
-    startPage: startPage,
     // Pinned, so the item is the docked panel these tests follow
     // (floor-attention D6).
     readPreference: (key) => switch (key) {
@@ -236,8 +256,21 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
       _ => null,
     },
   );
+  final studio = Studio(
+    services: services,
+    initialPlace: const Place.floor(),
+    startPage: startPage,
+  );
 
-  await tester.pumpWidget(EmberApp(brightness: Brightness.light, home: studio));
+  await tester.pumpWidget(
+    routed
+        ? studioRouted(
+            services: services,
+            initialPlace: const Place.floor(),
+            startPage: startPage,
+          )
+        : EmberApp(brightness: Brightness.light, home: studio),
+  );
   await settle(tester);
   await tester.runAsync(() async {
     await eventually(
@@ -264,10 +297,12 @@ Future<void> _pumpSessionPlace(
     EmberApp(
       brightness: Brightness.light,
       home: Studio(
-        store: fixture.store,
-        inbox: inbox,
-        density: density,
-        threadStore: (thread) => storeFor(thread.id),
+        services: fakeServices(
+          store: fixture.store,
+          inbox: inbox,
+          density: density,
+          threadStore: (thread) => storeFor(thread.id),
+        ),
         initialPlace: const Place(
           PlaceKind.thread,
           host: 'local',
@@ -335,16 +370,18 @@ Future<inbox.InboxModel> _pumpFreshWindow(
     EmberApp(
       brightness: Brightness.light,
       home: Studio(
-        store: fixture.store,
-        inbox: box,
+        services: fakeServices(
+          store: fixture.store,
+          inbox: box,
+          // The app's own read: one host's answer for the id a link named, with
+          // a refusal and a silence kept apart from absence.
+          ownerFor: (host, place) async =>
+              await ownerFor?.call(host) ??
+              readOwner(fixture.clientFor(host), place),
+          answerRunFor: answerRunFor,
+          threadStore: threadStore,
+        ),
         initialPlace: place,
-        // The app's own read: one host's answer for the id a link named, with
-        // a refusal and a silence kept apart from absence.
-        ownerFor: (host, place) async =>
-            await ownerFor?.call(host) ??
-            readOwner(fixture.clientFor(host), place),
-        answerRunFor: answerRunFor,
-        threadStore: threadStore,
       ),
     ),
   );
@@ -361,6 +398,11 @@ void main() {
     VoidCallback? onAddProject,
     UnsavedGuard? unsaved,
     HostPlaceBuilder? settingsFor,
+    FocusNode? searchFocus,
+    Widget? usage,
+    List<FloorOrderSummary> workItems = const [],
+    List<RackSlot> workers = const [],
+    void Function(String host, String itemID)? onOpenWorkItem,
     bool expanded = false,
   }) {
     final opened = <Place>[];
@@ -380,6 +422,11 @@ void main() {
         initiallyExpanded: expanded,
         unsaved: unsaved,
         settingsFor: settingsFor,
+        searchFocus: searchFocus,
+        usage: usage,
+        workItems: workItems,
+        workers: workers,
+        onOpenWorkItem: onOpenWorkItem,
         content: (_) => plannedPlace(place, nav),
       ),
       opened,
@@ -387,11 +434,7 @@ void main() {
   }
 
   /// The standalone Sidebar widget for sidebar-specific unit tests.
-  (Widget, List<Place>) sidebarAt(
-    Place place, {
-    VoidCallback? onNew,
-    VoidCallback? onAddProject,
-  }) {
+  (Widget, List<Place>) sidebarAt(Place place, {VoidCallback? onAddProject}) {
     final opened = <Place>[];
     final nav = shellNavFor(place);
     return (
@@ -403,7 +446,6 @@ void main() {
           place: place,
           now: shellNow,
           onSelect: opened.add,
-          onNew: onNew,
           onAddProject: onAddProject,
         ),
       ),
@@ -773,7 +815,10 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: Studio(store: store, inbox: asks),
+        home: Studio(
+          services: fakeServices(store: store, inbox: asks),
+          initialPlace: const Place.floor(),
+        ),
       ),
     );
     await tester.pump();
@@ -825,7 +870,14 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    await tester.tap(find.byTooltip('Needs you'));
+    // The bar's tray says Needs you too, so the sidebar's own row is the one
+    // tapped here.
+    await tester.tap(
+      find.descendant(
+        of: find.byType(Sidebar),
+        matching: find.byTooltip('Needs you'),
+      ),
+    );
     await tester.pump();
 
     expect(opened, [const Place(PlaceKind.inbox)]);
@@ -1103,7 +1155,16 @@ void main() {
       'Settings',
       'Open Fleet in TUI',
     ]) {
-      expect(find.byTooltip(tip), findsOneWidget, reason: tip);
+      // The bar's tray says Needs you too, so the panel's own row is looked
+      // for inside the sidebar.
+      expect(
+        find.descendant(
+          of: find.byType(Sidebar),
+          matching: find.byTooltip(tip),
+        ),
+        findsOneWidget,
+        reason: tip,
+      );
     }
     expect(find.text('Projects'), findsNothing);
   });
@@ -1193,34 +1254,36 @@ void main() {
     expect(find.byType(Sidebar), findsNothing);
   });
 
-  testWidgets('typing filters the sidebar to what matches', (tester) async {
-    final (sidebar, _) = sidebarAt(const Place.overview());
+  /// The popover's list, inside the bar's search.
+  Finder popoverRows() => find.descendant(
+    of: find.byType(SearchPopover),
+    matching: find.byType(Text),
+  );
+
+  testWidgets('typing the bar search lists what matches', (tester) async {
+    final (shell, _) = shellAt(const Place.overview(), expanded: true);
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: sidebar),
+      EmberApp(brightness: Brightness.light, home: shell),
     );
 
     await tester.enterText(find.byType(Field), 'recover');
     await tester.pump();
 
-    // The tree is replaced by what matches: the thread whose title holds the
-    // word, with no other thread of the project's under it.
-    expect(find.text('Threads'), findsOneWidget);
-    expect(find.text('Reliable session recovery'), findsOneWidget);
-    expect(find.text('Web studio contract'), findsNothing);
-    expect(find.text('Bump the gate'), findsNothing);
+    // What matches is listed: the thread whose title holds the word, with no
+    // other thread or project of the tree's under it.
+    final rows = tester.widgetList<Text>(popoverRows()).map((t) => t.data);
+    expect(rows, contains('Reliable session recovery'));
+    expect(rows, isNot(contains('Web studio contract')));
+    expect(rows, isNot(contains('Bump the gate')));
 
-    // The tree's own label is gone with it, and a group holding nothing —
-    // here the places and the projects — is not drawn at all. The fixed
-    // places are the panel's items, so they stay where they are.
-    expect(find.text('Projects'), findsNothing);
-    expect(find.text('Places'), findsNothing);
-    expect(find.text('Needs you'), findsOneWidget);
+    // The tree is still where it is: the search is a popover over the bar.
+    expect(find.text('Projects'), findsOneWidget);
   });
 
   testWidgets('Enter opens the first match', (tester) async {
-    final (sidebar, opened) = sidebarAt(const Place.overview());
+    final (shell, opened) = shellAt(const Place.overview());
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: sidebar),
+      EmberApp(brightness: Brightness.light, home: shell),
     );
 
     await tester.enterText(find.byType(Field), 'studio');
@@ -1231,30 +1294,38 @@ void main() {
     // A thread is the first thing found: Enter opens it.
     expect(opened, [const Place(PlaceKind.thread, host: 'local', id: 'a-2')]);
 
-    // And the search is put back: the tree is drawn again in full.
-    expect(find.text('Threads'), findsNothing);
-    expect(find.text('Bump the gate'), findsOneWidget);
-    expect(find.text('Projects'), findsOneWidget);
+    // And the search is put back: the field is empty and its list is gone.
+    final field = tester.widget<Field>(find.byType(Field));
+    expect(field.controller?.text, isEmpty);
+    final rows = tester.widgetList<Text>(popoverRows()).map((t) => t.data);
+    expect(rows, isNot(contains('Bump the gate')));
   });
 
-  testWidgets('Escape restores the tree', (tester) async {
-    final (sidebar, opened) = sidebarAt(const Place.overview());
+  testWidgets('Escape empties the search and lets the keyboard go', (
+    tester,
+  ) async {
+    final (shell, opened) = shellAt(const Place.overview(), expanded: true);
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: sidebar),
+      EmberApp(brightness: Brightness.light, home: shell),
     );
 
     await tester.enterText(find.byType(Field), 'recover');
     await tester.pump();
-    expect(find.text('Web studio contract'), findsNothing);
+    expect(
+      tester.widgetList<Text>(popoverRows()).map((t) => t.data),
+      contains('Reliable session recovery'),
+    );
 
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
 
-    // The query is gone, so the tree is back, and nothing was opened.
+    // The query is gone, so the list is gone, and nothing was opened.
     expect(opened, isEmpty);
     expect(find.text('Projects'), findsOneWidget);
-    expect(find.text('Reliable session recovery'), findsOneWidget);
-    expect(find.text('Web studio contract'), findsOneWidget);
+    expect(
+      tester.widgetList<Text>(popoverRows()).map((t) => t.data),
+      isNot(contains('Reliable session recovery')),
+    );
 
     // The field also let go of the keyboard: its text is empty and unfocused,
     // so the tree's own shortcuts are the ones the keyboard reaches.
@@ -1267,23 +1338,25 @@ void main() {
   });
 
   testWidgets('nothing matching says so', (tester) async {
-    final (sidebar, _) = sidebarAt(const Place.overview());
+    final (shell, _) = shellAt(const Place.overview());
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: sidebar),
+      EmberApp(brightness: Brightness.light, home: shell),
     );
 
     await tester.enterText(find.byType(Field), 'zzz');
     await tester.pump();
 
-    // One line, in the words of the thing searched for, and no group labels
-    // standing over nothing.
+    // One line, in the words of the thing searched for.
     expect(find.text('Nothing is called “zzz”'), findsOneWidget);
-    expect(find.text('Threads'), findsNothing);
-    expect(find.text('Projects'), findsNothing);
-    expect(find.text('Reliable session recovery'), findsNothing);
+    expect(
+      tester.widgetList<Text>(popoverRows()).map((t) => t.data),
+      isNot(contains('Reliable session recovery')),
+    );
   });
 
-  testWidgets('the narrow app bar has New', (tester) async {
+  testWidgets('the narrow bar has New, the drawer toggle and the search', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(600, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -1292,19 +1365,201 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
+    // The compact bar draws the shell's chrome: the drawer toggle, the search
+    // icon and the needs-you tray, with the page's New in its second row.
+    expect(find.byType(TopBar), findsOneWidget);
+    expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
+    expect(find.byTooltip('Projects and threads'), findsOneWidget);
+    expect(find.byTooltip('Search'), findsOneWidget);
+    expect(find.byTooltip('Needs you'), findsOneWidget);
     expect(find.byTooltip('New'), findsOneWidget);
+    expect(find.byType(Wrap), findsOneWidget);
   });
 
-  testWidgets('the sidebar has New beside search', (tester) async {
+  testWidgets('the bar holds the search; the sidebar has none', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final (sidebar, _) = sidebarAt(const Place.overview(), onNew: () {});
+    final (shell, _) = shellAt(const Place.overview(), onNew: () {});
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: sidebar),
+      EmberApp(brightness: Brightness.light, home: shell),
     );
 
+    expect(find.byType(SearchPopover), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(Sidebar), matching: find.byType(Field)),
+      findsNothing,
+    );
     expect(find.byTooltip('New'), findsOneWidget);
+  });
+
+  testWidgets('a work item or worker found in the bar opens it', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final opened = <(String, String)>[];
+    final (shell, _) = shellAt(
+      const Place.overview(),
+      workItems: [
+        FloorOrderSummary(
+          host: 'studio-box',
+          item: factoryItem(id: 'wo-1', title: 'Cache the reads'),
+          code: 'WO-101',
+          projectName: 'alpha',
+          stage: Stage.implement,
+          status: model.ThreadStatus.running,
+          doneSteps: 0,
+          totalSteps: 0,
+          progressLabel: '',
+          summaryLabel: '',
+          summaryStatus: model.ThreadStatus.running,
+          dag: const FloorDag(nodes: [], edges: [], defaultSelectedId: null),
+        ),
+      ],
+      workers: const [
+        RackSlot(
+          slotCode: 'S01',
+          host: 'studio-box',
+          role: 'Reviewer',
+          detail: 'Item',
+          status: model.ThreadStatus.running,
+          agentId: 'ag-2',
+          itemId: 'wo-2',
+        ),
+      ],
+      onOpenWorkItem: (host, item) => opened.add((host, item)),
+    );
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+
+    // A part of the code, so the field's own text is not the row it finds.
+    await tester.enterText(find.byType(Field), 'WO-10');
+    await tester.pump();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(SearchPopover),
+        matching: find.text('WO-101'),
+      ),
+    );
+    await tester.pump();
+    expect(opened, [('studio-box', 'wo-1')]);
+
+    await tester.enterText(find.byType(Field), 'reviewer');
+    await tester.pump();
+    await tester.tap(find.text('Work items'));
+    await tester.pump();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(SearchPopover),
+        matching: find.text('Reviewer'),
+      ),
+    );
+    await tester.pump();
+    expect(opened.last, ('studio-box', 'wo-2'));
+  });
+
+  testWidgets('⌘K focuses the bar search in Settings', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    final (shell, _) = shellAt(
+      const Place(PlaceKind.settings),
+      searchFocus: focus,
+    );
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+
+    expect(focus.hasFocus, isFalse);
+    // `⌘K`'s own key map sends this intent; Settings no longer refuses it.
+    Actions.invoke(
+      tester.element(find.byType(SearchPopover)),
+      const FocusSearchIntent(),
+    );
+    await tester.pump();
+    expect(focus.hasFocus, isTrue);
+  });
+
+  testWidgets('the Studio hands the bar its store’s work, and opens a hit', (
+    tester,
+  ) async {
+    // The composition root hands the Studio's shell the store's work items and
+    // workers, and a work-item result opens the Floor's own item (plan, task 7).
+    final wired = await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+      factoryItems: [
+        factoryItem(
+          id: 'wo-1',
+          title: 'Cache the reads',
+          project: '/home/u/alpha',
+          workers: [factoryWorker(agentId: 'a-1')],
+        ),
+      ],
+    );
+    final shell = tester.widget<Shell>(find.byType(Shell));
+    expect(shell.workItems.map((order) => order.item.id), contains('wo-1'));
+    expect(shell.workers, isNotEmpty);
+    expect(wired.studio, isNotNull);
+
+    shell.onOpenWorkItem!('local', 'wo-1');
+    await tester.pump();
+
+    final floor = tester.widget<FloorScreen>(find.byType(FloorScreen));
+    expect(floor.model.selectedOrder?.item.id, 'wo-1');
+  });
+
+  testWidgets('a Floor inside the Shell draws one bar with the shell chrome', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const place = Place.floor();
+    final nav = shellNavFor(place);
+    final floor = buildFloorModel(
+      items: const [],
+      independentAgents: const [],
+      hosts: const [],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      now: shellNow,
+    );
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Shell(
+          nav: nav,
+          hosts: shellHosts,
+          place: place,
+          now: shellNow,
+          onSelect: (_) {},
+          onNew: () {},
+          content: (_) => FloorScreen(
+            model: floor,
+            now: shellNow,
+            onNewWorkOrder: () {},
+            onAttachTui: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // One bar above the Floor, carrying the Floor's title and facts and the
+    // shell's own leading, search and status chrome.
+    final bars = tester.widgetList<TopBar>(find.byType(TopBar));
+    expect(bars, hasLength(1));
+    final bar = bars.single;
+    expect(bar.title, 'Factory floor');
+    expect(bar.leading, isNull);
+    expect(bar.search, isA<SearchPopover>());
+    expect(bar.status, isNotNull);
   });
 
   testWidgets('one row is filled for the open thread', (tester) async {
@@ -1366,34 +1621,22 @@ void main() {
   });
 
   testWidgets('the sidebar rows share one edge', (tester) async {
-    final (sidebar, _) = sidebarAt(
-      const Place.overview(),
-      onNew: () {},
-      onAddProject: () {},
-    );
+    final (sidebar, _) = sidebarAt(const Place.overview(), onAddProject: () {});
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
     double left(Finder finder) => tester.getTopLeft(finder).dx;
-    double right(Finder finder) => tester.getTopRight(finder).dx;
 
-    // One inset for everything the sidebar draws: the switcher, the search
-    // and a place's row start at the same edge, and the `Projects` label sits
-    // at the inset a row's own content has.
+    // One inset for everything the sidebar draws: the switcher and a place's
+    // row start at the same edge, and the `Projects` label sits at the inset
+    // a row's own content has. The sidebar has no search field of its own.
     expect(find.byType(HostSwitcher), findsOneWidget);
     final edge = left(find.byType(HostSwitcher));
-    expect(left(find.byType(Field)), edge);
+    expect(find.byType(Field), findsNothing);
     expect(left(find.byType(NavRow).first), edge);
     expect(left(find.text('Projects')), edge + Space.s4);
-
-    // And one inset on the right: the search's plus and the `Projects` plus
-    // end at the same edge.
-    Finder plus(String tooltip) => find.descendant(
-      of: find.byTooltip(tooltip),
-      matching: find.byIcon(Glyphs.plus),
-    );
-    expect(right(plus('New')), right(plus('Add a project')));
+    expect(find.byTooltip('Add a project'), findsOneWidget);
   });
 
   testWidgets('the Floor shows plan usage and its popover when tapped', (
@@ -1431,9 +1674,11 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: asks,
-          plans: plans,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: asks,
+            plans: plans,
+          ),
           initialPlace: const Place.floor(),
         ),
       ),
@@ -1488,7 +1733,10 @@ void main() {
       await tester.pumpWidget(
         EmberApp(
           brightness: Brightness.light,
-          home: Studio(store: store, inbox: asks),
+          home: Studio(
+            services: fakeServices(store: store, inbox: asks),
+            initialPlace: const Place.floor(),
+          ),
         ),
       );
       await tester.pump();
@@ -1544,13 +1792,16 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
+          initialPlace: const Place.floor(),
         ),
       ),
     );
@@ -1619,12 +1870,14 @@ void main() {
         EmberApp(
           brightness: Brightness.light,
           home: Studio(
-            store: fixture.store,
-            inbox: inboxModel,
-            newWorkFor: (host, root) => NewWorkModel.forProject(
-              project(root),
-              fixture.clientFor(host),
-              host: host,
+            services: fakeServices(
+              store: fixture.store,
+              inbox: inboxModel,
+              newWorkFor: (host, root) => NewWorkModel.forProject(
+                project(root),
+                fixture.clientFor(host),
+                host: host,
+              ),
             ),
             initialPlace: const Place.conversation(id: '/srv/alpha'),
           ),
@@ -1646,10 +1899,13 @@ void main() {
       // The composer it opens is the studio daemon's: the write it makes lands
       // on that host's client and nowhere else.
       await tester.enterText(
-        find.descendant(
-          of: find.byType(ProjectComposer),
-          matching: find.byType(EditableText),
-        ),
+        // The last field is the composer's: the bar's search comes first.
+        find
+            .descendant(
+              of: find.byType(ProjectComposer),
+              matching: find.byType(EditableText),
+            )
+            .last,
         'Fix the login redirect',
       );
       await tester.pump();
@@ -1899,9 +2155,11 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => _emptyStore(thread.id),
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => _emptyStore(thread.id),
+          ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-7'),
         ),
       ),
@@ -2137,10 +2395,11 @@ void main() {
         find.descendant(of: sidebar, matching: find.byType(Field)),
         findsNothing,
       );
+      // The search is the bar's now, above the content, on every place.
       expect(
         find.descendant(
           of: sidebar,
-          matching: find.text('Search threads and places'),
+          matching: find.text('Search places and work'),
         ),
         findsNothing,
       );
@@ -2194,7 +2453,10 @@ void main() {
       await tester.pumpWidget(
         EmberApp(
           brightness: Brightness.light,
-          home: Studio(store: store, inbox: asks),
+          home: Studio(
+            services: fakeServices(store: store, inbox: asks),
+            initialPlace: const Place.floor(),
+          ),
         ),
       );
       await tester.pump();
@@ -2240,25 +2502,28 @@ void main() {
         EmberApp(
           brightness: Brightness.light,
           home: Studio(
-            store: fixture.store,
-            factory: factory,
-            inbox: asks,
-            read: () => discovery.future,
-            memory: ProjectMemory(
-              shared: SharedPlaces(
-                read: () {
-                  readRecent = true;
-                  return recent.future;
-                },
-                remember: (_) async {},
+            services: fakeServices(
+              store: fixture.store,
+              factory: factory,
+              inbox: asks,
+              read: () => discovery.future,
+              memory: ProjectMemory(
+                shared: SharedPlaces(
+                  read: () {
+                    readRecent = true;
+                    return recent.future;
+                  },
+                  remember: (_) async {},
+                ),
               ),
+              readAudit: (_) {
+                readAudit = true;
+                return audit.future;
+              },
+              readUsage: (_, {by = 'project'}) =>
+                  (usage[by] = Completer<FleetUsage>()).future,
             ),
-            readAudit: (_) {
-              readAudit = true;
-              return audit.future;
-            },
-            readUsage: (_, {by = 'project'}) =>
-                (usage[by] = Completer<FleetUsage>()).future,
+            initialPlace: const Place.floor(),
           ),
         ),
       );
@@ -2330,13 +2595,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: asks,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: asks,
+            readAudit: (hosts) =>
+                (audit[scope(hosts)] = Completer<FleetAudit>()).future,
+            readUsage: (hosts, {by = 'project'}) =>
+                (usage[(scope(hosts), by)] = Completer<FleetUsage>()).future,
+          ),
           initialPlace: const Place(PlaceKind.overview),
-          readAudit: (hosts) =>
-              (audit[scope(hosts)] = Completer<FleetAudit>()).future,
-          readUsage: (hosts, {by = 'project'}) =>
-              (usage[(scope(hosts), by)] = Completer<FleetUsage>()).future,
         ),
       ),
     );
@@ -2410,13 +2677,16 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project(root),
-            fixture.clientFor(host),
-            host: host,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project(root),
+              fixture.clientFor(host),
+              host: host,
+            ),
           ),
+          initialPlace: const Place.floor(),
         ),
       ),
     );
@@ -2522,24 +2792,27 @@ void main() {
         EmberApp(
           brightness: Brightness.light,
           home: Studio(
-            store: fixture.store,
-            inbox: inboxModel,
-            factory: factoryStore,
-            readPreference: (key) => switch (key) {
-              floorFoldedPreference => floorFoldedValue(const {
-                'rack': false,
-                'rack:parked': false,
-              }),
-              // Pinned, so the item is the docked panel these tests are about
-              // (floor-attention D6).
-              floorPinnedPreference => 'true',
-              _ => null,
-            },
-            threadStore: (thread) {
-              sessionReads?.add(thread.id);
-              return _emptyStore(thread.id);
-            },
-            parkedTranscriptFor: parkedTranscriptFor,
+            services: fakeServices(
+              store: fixture.store,
+              inbox: inboxModel,
+              factory: factoryStore,
+              readPreference: (key) => switch (key) {
+                floorFoldedPreference => floorFoldedValue(const {
+                  'rack': false,
+                  'rack:parked': false,
+                }),
+                // Pinned, so the item is the docked panel these tests are about
+                // (floor-attention D6).
+                floorPinnedPreference => 'true',
+                _ => null,
+              },
+              threadStore: (thread) {
+                sessionReads?.add(thread.id);
+                return _emptyStore(thread.id);
+              },
+              parkedTranscriptFor: parkedTranscriptFor,
+            ),
+            initialPlace: const Place.floor(),
           ),
         ),
       );
@@ -2840,7 +3113,13 @@ void main() {
       () => messenger.setMockMethodCallHandler(SystemChannels.navigation, null),
     );
 
-    await _pumpQuietStudio(tester, startPage: const StartPlace(Place.floor()));
+    // The address is the router's, so the screen is pumped under it
+    // (architecture.md §3).
+    await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+      routed: true,
+    );
     calls.clear();
 
     await tester.tap(
@@ -2899,8 +3178,7 @@ void main() {
       ),
     );
 
-    TelemetryBar inspectorTelemetry() =>
-        tester.widget<TelemetryBar>(find.byType(TelemetryBar));
+    TopBar inspectorTelemetry() => tester.widget<TopBar>(find.byType(TopBar));
     FloorItemView inspector() =>
         tester.widget<FloorItemView>(find.byType(FloorItemView));
 
@@ -2969,7 +3247,9 @@ void main() {
     tester.view.physicalSize = const Size(600, 900);
     await repump(Brightness.dark);
     expectHolds(beforeTheme);
-    expect(find.byType(TelemetryBar), findsNothing);
+    // The narrow layout keeps the one compact bar; the inspector is a sheet.
+    expect(find.byType(TopBar), findsOneWidget);
+    expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
     expect(find.byType(FloorItemView), findsNothing);
     expectOneRowPerItem();
     expectCurrentSelection(docked: false);

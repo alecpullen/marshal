@@ -92,6 +92,7 @@ import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/floor_timeline_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
@@ -102,6 +103,7 @@ import 'package:marshal_app/src/model/suggestions_model.dart' as suggestions;
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/marshal_activity.dart';
 import 'package:marshal_app/src/model/marshal_blocker.dart';
+import 'package:marshal_app/src/model/marshal_proposal.dart';
 import 'package:marshal_app/src/model/marshal_supervisor.dart';
 import 'package:marshal_app/src/model/marshal_work.dart';
 import 'package:marshal_app/src/model/models_model.dart';
@@ -114,6 +116,7 @@ import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/preview_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/recall_model.dart';
 import 'package:marshal_app/src/model/terminal_session.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
@@ -152,6 +155,7 @@ import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
+import 'package:marshal_app/src/ui/library/learn_tab.dart';
 import 'package:marshal_app/src/ui/library/library_place.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
 import 'package:marshal_app/src/ui/library/memory_tab.dart';
@@ -179,7 +183,9 @@ import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/inbox/inbox.dart';
 import 'package:marshal_app/src/ui/marshal/activity_panel.dart';
 import 'package:marshal_app/src/ui/marshal/blocker_detail.dart';
+import 'package:marshal_app/src/ui/marshal/marshal_entry.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/ui/marshal/proposal_review.dart';
 import 'package:marshal_app/src/ui/marshal/supervisor_overview.dart';
 import 'package:marshal_app/src/ui/marshal/supervisor_panel.dart';
 import 'package:marshal_app/src/ui/marshal/work_panel.dart';
@@ -195,6 +201,7 @@ import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
+import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -654,6 +661,72 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
+/// One proposal as the bridge holds it when no planner assessed it (revision
+/// visibility D2): the candidate awaits the person with no judgement on it.
+final Map<String, Object?> _planChangeProposal = {
+  'id': 'rev-plan',
+  'version': 3,
+  'baseRevision': 1,
+  'baseHash': 'hash-1',
+  'plan':
+      '## Task 1\nRead the plan change.\n## Task 2\nAuthorize it.\n'
+      '## Task 3\nShip it.\n',
+  'spec': 'Ship the work item thread.',
+  'candidateHash': 'candidate-rev-plan',
+  'createdBy': 'studio',
+  'autoAssess': false,
+  'status': 'proposed',
+  'assessmentState': 'not_requested',
+  'createdAt': '2026-11-17T04:10:00Z',
+  'updatedAt': '2026-11-17T04:10:00Z',
+};
+
+/// What the bridge derives about one item whose plan change waits for the
+/// person: the pending revision is the person's next move.
+contract.FactoryItemStatus _planChangeStatus(String id) =>
+    contract.FactoryItemStatus(
+      itemID: id,
+      retryNeedsRounds: false,
+      unpushed: 0,
+      unpushedKnown: false,
+      observedAt: shellNow.toIso8601String(),
+      waitingOn: 'person',
+      waitingSince: shellNow
+          .subtract(const Duration(minutes: 12))
+          .toIso8601String(),
+      pendingRevision: contract.FactoryPendingPlanChange.fromJson(
+        _planChangeProposal,
+      ),
+    );
+
+/// The ask one proposed plan change raises (revision visibility D1).
+model.Ask _planChangeAsk() => wmodel
+    .asksOf(
+      'local',
+      factoryItem(
+        id: 'wo-plan',
+        title: 'Ship the plan change',
+        state: 'implementing',
+        proposals: [
+          contract.FactoryRevisionProposal.fromJson(_planChangeProposal),
+        ],
+      ),
+      status: _planChangeStatus('wo-plan'),
+      now: shellNow,
+    )
+    .single;
+
+/// The inbox over the one plan change waiting for the person.
+Widget _inboxPlanChange({StateKind? state}) => Inbox(
+  asks: [_planChangeAsk()],
+  now: shellNow,
+  state: state,
+  sources: state == StateKind.stale ? _staleSources : const [],
+  onRetry: () {},
+  onSelect: (_) {},
+  onAnswer: (_, _, {reply, answers}) {},
+);
+
 Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
     Overview(
       overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
@@ -930,6 +1003,44 @@ Widget _automations({StateKind? state, int tab = 1}) {
 
 /// The Library fixture: one skill, one plugin, one client and one memory, with
 /// the memory a promotion is suggested for.
+/// The /learn drafts tab: one pending draft with a cited turn and a stale
+/// file, so its evidence, stale warning, destination and shadowing preview
+/// are all rendered.
+Widget _learn({StateKind? state}) => LearnTab(
+  model: LearnModel.fixture(const [
+    SkillDraft(
+      id: 1,
+      revision: 2,
+      status: 'pending',
+      kind: 'new',
+      type: 'troubleshooting',
+      typeLabel: 'Troubleshooting',
+      purpose: 'Fix a broken build',
+      rationale: 'the turn showed the failure',
+      turns: [
+        SkillDraftCitation(ref: '1', text: 'the build failed', available: true),
+      ],
+      files: [
+        SkillDraftCitation(
+          path: 'internal/build.go',
+          startLine: 1,
+          endLine: 3,
+          text: 'package build',
+          stale: true,
+        ),
+      ],
+      content: '+++\nname = "fix-build"\n+++\n\nBody.\n',
+      targetScope: 'project',
+      targetSource: 'fix-build.md',
+      targetPath: '/repo/.marshal/skills/fix-build.md',
+      shadowing: 'builtin copy brainstorming currently wins',
+      stale: true,
+      staleReason: 'internal/build.go changed since it was captured',
+    ),
+  ], scope: 'global'),
+  state: state,
+);
+
 Widget _library({StateKind? state, int tab = 0}) {
   final skills = SkillsModel.fixture(const [
     SkillEntry(
@@ -3026,6 +3137,52 @@ const _tailscaleNotTrusted = contract.CallerIdentity(
 /// `states_test.dart` and `overflow_test.dart` then hold them to the design
 /// system without being edited.
 final screens = <ScreenCase>[
+  // The Recall panel (ML-05): each state the panel draws has its own case,
+  // built from a fixture instead of a call, so a screen test pumps it alone.
+  ScreenCase(
+    name: 'recall',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [
+        _recallHit(3, 'daemon reconnect'),
+        _recallHit(7, 'later decision'),
+      ],
+      nextCursor: 'cursor-2',
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · opening',
+    ready: () => _recall(),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · partial',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      unavailable: const ['live'],
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · inspection',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      inspection: _recallContext(),
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · quote failed',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      quoteFailure: 'The draft has no room for a quote.',
+    ),
+    states: _recallStates(),
+  ),
   ScreenCase(
     name: 'gallery',
     ready: () => const Gallery(),
@@ -3084,6 +3241,17 @@ final screens = <ScreenCase>[
     ready: () => _inbox(),
     states: {
       for (final kind in requiredStates) kind: () => _inbox(state: kind),
+    },
+  ),
+  // A plan change proposed for an item whose assessment never ran (revision
+  // visibility D1, D2): the ask the bridge reports, which blocks the work
+  // until the person decides the change.
+  ScreenCase(
+    name: 'inbox · a plan change proposed',
+    ready: () => _inboxPlanChange(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _inboxPlanChange(state: kind),
     },
   ),
   ScreenCase(
@@ -3171,6 +3339,72 @@ final screens = <ScreenCase>[
     ready: _workerDetail,
     states: _supervisorStates(),
   ),
+  // Supervisor acceptance (supervisor plan 10): the four journeys and the
+  // variants the plan names — a partial approval, an offline owner, an observed
+  // link, a stopped conversation and the phone's one sheet — under the
+  // "Marshal supervisor" filter for scripts/ui-shots.sh.
+  _marshalSupervisionCase(
+    'check-in',
+    (state) =>
+        _marshalSupervisionScreen(state, _MarshalSupervisionJourney.checkIn),
+  ),
+  _marshalSupervisionCase(
+    'nine-plan proposal',
+    (state) =>
+        _marshalSupervisionScreen(state, _MarshalSupervisionJourney.proposal),
+  ),
+  _marshalSupervisionCase(
+    'blocked PR with worker',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.blockedWorker,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'empty entry',
+    (state) =>
+        _marshalSupervisionScreen(state, _MarshalSupervisionJourney.emptyEntry),
+  ),
+  _marshalSupervisionCase(
+    'check-in · observed link',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.checkIn,
+      observedLink: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'check-in · stopped conversation',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.checkIn,
+      stoppedConversation: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'nine-plan proposal · partial approval',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.proposal,
+      partialApproval: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'blocked PR with worker · offline owner',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.blockedWorker,
+      offlineOwner: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'nine-plan proposal · sheet',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.proposal,
+      openSheet: true,
+    ),
+  ),
   ScreenCase(
     name: 'overview',
     ready: () => _overview(),
@@ -3244,6 +3478,17 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
+    },
+  ),
+  // The plan-usage popover the indicator opens (usage UI design §2.6, §3.5),
+  // drawn open on its own: no other case shows it, so a broken popover passed
+  // every state gauntlet while the indicator beside it looked fine.
+  ScreenCase(
+    name: 'factory floor · plan usage popover',
+    ready: () => _usageMenuScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _usageMenuScreen(state: kind),
     },
   ),
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
@@ -3507,6 +3752,17 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorWorkerAsk(question: true, state: kind),
+    },
+  ),
+  // An item with a plan change waiting for the person (revision visibility
+  // D1, D2): the bridge reports a pending revision for it, so the Floor row
+  // says the change is theirs and the item's panel draws the ask.
+  ScreenCase(
+    name: 'floor · a plan change proposed',
+    ready: () => _floorPlanChange(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorPlanChange(state: kind),
     },
   ),
   ScreenCase(
@@ -4510,6 +4766,13 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _library(tab: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'library · learn',
+    ready: () => _learn(),
+    states: {
+      for (final kind in requiredStates) kind: () => _learn(state: kind),
     },
   ),
   ScreenCase(
@@ -7153,6 +7416,611 @@ Widget _supervisorScreen(
 Map<StateKind, Widget Function()> _supervisorStates() => {
   for (final kind in requiredStates) kind: () => _marshalPlace(state: kind),
 };
+
+/// The four supervisor acceptance journeys (supervisor plan 10): what holds up
+/// the queue, the nine-plan proposal, the blocked pull request with its worker
+/// and the empty entry.
+enum _MarshalSupervisionJourney { checkIn, proposal, blockedWorker, emptyEntry }
+
+/// One acceptance journey screen, registered under the "Marshal supervisor"
+/// filter for scripts/ui-shots.sh, in its ready state and each §7 state.
+ScreenCase _marshalSupervisionCase(
+  String name,
+  Widget Function(StateKind? state) build,
+) => ScreenCase(
+  name: 'Marshal supervisor · $name',
+  ready: () => build(null),
+  states: {for (final kind in requiredStates) kind: () => build(kind)},
+);
+
+/// The scope the supervision acceptance fixture reads: four accessible
+/// projects across two daemons (supervisor plan 10, D6).
+MarshalScope _supervisionScope() => const MarshalScope(
+  servingHost: 'alpha',
+  servingInstance: 'd-a',
+  kind: MarshalScopeKind.task,
+  taskId: 't-1',
+  hostLocal: false,
+  entries: [
+    MarshalScopeEntry(
+      instance: 'd-a',
+      host: 'alpha',
+      projectId: 'p-a',
+      projectRoot: '/home/u/alpha',
+    ),
+    MarshalScopeEntry(
+      instance: 'd-a',
+      host: 'alpha',
+      projectId: 'p-b',
+      projectRoot: '/home/u/beta',
+    ),
+    MarshalScopeEntry(
+      instance: 'd-b',
+      host: 'beta',
+      projectId: 'p-c',
+      projectRoot: '/home/u/gamma',
+    ),
+    MarshalScopeEntry(
+      instance: 'd-b',
+      host: 'beta',
+      projectId: 'p-d',
+      projectRoot: '/home/u/delta',
+    ),
+  ],
+  unresolved: [],
+);
+
+/// One attention item the check-in fixture draws.
+SupervisorAttention _supervisionAttention({
+  required String key,
+  required MarshalEntryKind kind,
+  required String text,
+  required Duration age,
+  required String host,
+  required String instance,
+  required String projectId,
+  required String projectRoot,
+  required String sourceKind,
+  required String sourceId,
+  required Place? place,
+}) => SupervisorAttention(
+  key: key,
+  kind: kind,
+  text: text,
+  age: age,
+  host: host,
+  instance: instance,
+  projectId: projectId,
+  projectRoot: projectRoot,
+  sourceKind: sourceKind,
+  sourceId: sourceId,
+  place: place,
+);
+
+/// One coherent snapshot for the acceptance fixture: three attention items,
+/// five of eight lanes occupied across two hosts (4/5 and 1/3), four projects,
+/// a failed owned assignment, one unreachable source that loses the all-clear
+/// claim and shows last evidence, and — with [observedLink] — one observed
+/// link.
+SupervisorSnapshot _supervisionSnapshot({
+  bool cached = false,
+  bool observedLink = false,
+}) => SupervisorSnapshot(
+  scope: _supervisionScope(),
+  observedAt: shellNow,
+  readAt: shellNow,
+  age: const Duration(minutes: 3),
+  attention: [
+    _supervisionAttention(
+      key: 'decision|d-a|item-8|decision',
+      kind: MarshalEntryKind.decision,
+      text: 'Work item stopped on a question',
+      age: const Duration(hours: 5),
+      host: 'alpha',
+      instance: 'd-a',
+      projectId: 'p-a',
+      projectRoot: '/home/u/alpha',
+      sourceKind: 'item',
+      sourceId: 'item-8',
+      place: const Place(PlaceKind.thread, host: 'alpha', id: 'item-8'),
+    ),
+    _supervisionAttention(
+      key: 'ask|d-a|a-1|ask',
+      kind: MarshalEntryKind.ask,
+      text: 'Approve the push',
+      age: const Duration(minutes: 2),
+      host: 'alpha',
+      instance: 'd-a',
+      projectId: 'p-a',
+      projectRoot: '/home/u/alpha',
+      sourceKind: 'ask',
+      sourceId: 'a-1',
+      place: const Place(PlaceKind.inbox),
+    ),
+    _supervisionAttention(
+      key: 'review|d-b|pr-559|review',
+      kind: MarshalEntryKind.review,
+      text: 'Pull request #559 is blocked on a failed check',
+      age: const Duration(minutes: 8),
+      host: 'beta',
+      instance: 'd-b',
+      projectId: 'p-d',
+      projectRoot: '/home/u/delta',
+      sourceKind: 'pull',
+      sourceId: 'pr-559',
+      place: const Place(PlaceKind.pulls),
+    ),
+  ],
+  sources: const [
+    SupervisorSource(
+      instance: 'd-a',
+      source: MarshalSource(
+        freshness: MarshalFreshness.fresh,
+        projectId: 'p-a',
+        host: 'alpha',
+      ),
+    ),
+    SupervisorSource(
+      instance: 'd-b',
+      source: MarshalSource(
+        freshness: MarshalFreshness.unavailable,
+        reason: 'The host did not answer for this project',
+        projectId: 'p-c',
+        host: 'beta',
+      ),
+    ),
+  ],
+  hosts: [
+    SupervisorHost(
+      host: 'alpha',
+      instance: 'd-a',
+      reach: HostReach.live,
+      lastContact: shellNow,
+      sources: const [],
+      lanes: const SupervisorLanes(
+        host: 'alpha',
+        instance: 'd-a',
+        occupied: 4,
+        known: 5,
+        read: true,
+      ),
+    ),
+    SupervisorHost(
+      host: 'beta',
+      instance: 'd-b',
+      reach: HostReach.live,
+      lastContact: shellNow,
+      sources: const [],
+      lanes: const SupervisorLanes(
+        host: 'beta',
+        instance: 'd-b',
+        occupied: 1,
+        known: 3,
+        read: true,
+      ),
+    ),
+  ],
+  assignments: [
+    SupervisorAssignment(
+      assignment: MarshalAssignment(
+        id: 'as-1',
+        projectId: 'p-a',
+        projectName: 'Alpha',
+        state: MarshalAssignmentState.failed,
+        failure: 'worker-failed',
+        reason: 'The worker did not start',
+        updatedAt: shellNow,
+      ),
+      instance: 'd-a',
+    ),
+    if (observedLink)
+      SupervisorAssignment(
+        assignment: MarshalAssignment(
+          id: 'as-2',
+          projectId: 'p-d',
+          projectName: 'Delta',
+          host: 'beta',
+          state: MarshalAssignmentState.linked,
+          threadId: 'a-2',
+          updatedAt: shellNow,
+        ),
+        instance: 'd-b',
+      ),
+  ],
+  assignmentsAt: shellNow,
+  assignmentsFailure: null,
+  totals: const SupervisorFactoryTotals(
+    running: 3,
+    queued: 2,
+    waiting: 1,
+    blocked: 1,
+    inReview: 2,
+  ),
+  capacity: const SupervisorCapacity(
+    occupied: 5,
+    known: 8,
+    hostWide: false,
+    owners: [
+      SupervisorLanes(
+        host: 'alpha',
+        instance: 'd-a',
+        occupied: 4,
+        known: 5,
+        read: true,
+      ),
+      SupervisorLanes(
+        host: 'beta',
+        instance: 'd-b',
+        occupied: 1,
+        known: 3,
+        read: true,
+      ),
+    ],
+  ),
+  allClear: false,
+  partial: cached,
+  limited: cached,
+  cachedOnly: cached,
+  readFailure: cached ? 'The host on beta did not answer' : null,
+);
+
+/// The empty destination's snapshot: nothing needs the person across the scope,
+/// when nothing has been dispatched yet.
+SupervisorSnapshot _supervisionEmptySnapshot() => SupervisorSnapshot(
+  scope: _supervisionScope(),
+  observedAt: shellNow,
+  readAt: shellNow,
+  age: const Duration(minutes: 1),
+  attention: const [],
+  sources: const [],
+  hosts: const [],
+  assignments: const [],
+  assignmentsAt: shellNow,
+  assignmentsFailure: null,
+  totals: const SupervisorFactoryTotals(
+    running: 0,
+    queued: 0,
+    waiting: 0,
+    blocked: 0,
+    inReview: 0,
+  ),
+  capacity: const SupervisorCapacity(
+    occupied: 0,
+    known: 0,
+    hostWide: false,
+    owners: [],
+  ),
+  allClear: true,
+  partial: false,
+  limited: false,
+  cachedOnly: false,
+  readFailure: null,
+);
+
+/// The nine-plan proposal the acceptance fixture draws: the dependencies
+/// 01→03, {02,03,04}→05 and 05→06→07→08→09 (supervisor plan 10, D6). With
+/// [partialApproval] two plans were approved already, so the review offers the
+/// remaining seven.
+MarshalProposal _supervisionProposal({bool partialApproval = false}) {
+  const needs = <String, List<String>>{
+    '01': [],
+    '02': [],
+    '03': ['01'],
+    '04': [],
+    '05': ['02', '03', '04'],
+    '06': ['05'],
+    '07': ['06'],
+    '08': ['07'],
+    '09': ['08'],
+  };
+  return MarshalProposal(
+    host: 'alpha',
+    instance: 'd-a',
+    projectId: 'p-a',
+    projectRoot: '/home/u/alpha',
+    submissionId: 'sub-1',
+    title: 'Nine plans',
+    steps: [
+      for (final entry in needs.entries)
+        MarshalProposalStep(
+          id: entry.key,
+          title: 'Plan ${entry.key}',
+          version: 1,
+          state: partialApproval && (entry.key == '08' || entry.key == '09')
+              ? 'approved'
+              : 'draft',
+          position: int.parse(entry.key),
+          priority: const PriorityInfo.normal(),
+          needs: entry.value,
+        ),
+    ],
+    externalNeeds: const [],
+    cycles: const [],
+    blockers: const [],
+    partial: false,
+    observedAt: shellNow,
+  );
+}
+
+/// The read-only worker beside the blocked pull request (supervisor D4). An
+/// [offlineOwner] keeps the last stored transcript and its recorded report,
+/// marked stale because its host could not be reached.
+Widget _supervisionWorkerDetail({bool offlineOwner = false}) =>
+    SingleChildScrollView(
+      child: SizedBox(
+        height: 1600,
+        child: WorkerDetail(
+          worker: MarshalWorkerRef(
+            host: 'alpha',
+            agentId: 'ag-impl',
+            sessionId: 'sess-impl',
+            role: 'implementer',
+            itemId: '05',
+            itemTitle: 'Ship the panel',
+            projectRoot: '/home/u/alpha',
+            availability: offlineOwner
+                ? MarshalWorkerAvailability.lost
+                : MarshalWorkerAvailability.parked,
+            route: 'ollama-cloud/deepseek-v4.1-flash',
+            recordedReport:
+                'The worker changed the fixture and left the panel ready for '
+                'review.',
+            unreachableHost: offlineOwner ? 'beta' : '',
+          ),
+          now: shellNow,
+          parkedStoreFor: (_) => ParkedTranscriptStore.preset(
+            status: ParkedTranscriptStatus.ready,
+            snapshot: _threadSnapshot(),
+            readAt: shellNow.subtract(const Duration(minutes: 4)),
+          ),
+          onOpenConversation: (_) {},
+          onDiscuss: (_) {},
+        ),
+      ),
+    );
+
+/// The shared coordinator transcript and composer for one acceptance journey
+/// (supervisor D1). A stopped conversation says so, and its draft and unsent
+/// message stay readable.
+class _SupervisionConversation extends StatelessWidget {
+  const _SupervisionConversation({this.stopped = false});
+
+  final bool stopped;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final view = ThreadViewState();
+    final store = StackStore.seeded(_threadSnapshot());
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (stopped)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s16,
+              Space.s8,
+              Space.s16,
+              0,
+            ),
+            child: Text(
+              'This conversation is stopped. Its transcript stays readable.',
+              style: e.small.tint(e.muted),
+            ),
+          ),
+        Expanded(
+          child: Transcript(store: store, view: view, now: shellNow),
+        ),
+        const Hairline(),
+        Padding(
+          padding: const EdgeInsets.all(Space.s12),
+          child: ThreadComposer(
+            model: ComposerModel.fixture(view: view, host: 'alpha'),
+            view: view,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The management panel for one acceptance journey: the scoped Overview for
+/// check-in, the nine-plan review for the proposal, the blocked pull request's
+/// detail for the worker journey, and the Overview for the empty entry.
+Widget _supervisionPanel(
+  _MarshalSupervisionJourney journey, {
+  bool observedLink = false,
+  bool partialApproval = false,
+}) {
+  final model = MarshalModel.seeded(host: 'alpha', now: () => shellNow);
+  switch (journey) {
+    case _MarshalSupervisionJourney.checkIn:
+      return SupervisorPanel(
+        model: model,
+        host: 'alpha',
+        now: shellNow,
+        initialView: SupervisorView.overview,
+        overview: SupervisorOverview(
+          snapshot: _supervisionSnapshot(
+            cached: observedLink,
+            observedLink: observedLink,
+          ),
+          host: 'alpha',
+          now: shellNow,
+          onOpen: (_) {},
+          onRetry: () {},
+        ),
+        work: WorkPanel(work: _supervisorWork(), host: 'alpha', now: shellNow),
+        activity: ActivityPanel(
+          history: _supervisorHistory(),
+          host: 'alpha',
+          now: shellNow,
+        ),
+      );
+    case _MarshalSupervisionJourney.proposal:
+      return ProposalReview(
+        proposal: _supervisionProposal(partialApproval: partialApproval),
+        now: shellNow,
+        onApprove: (_) {},
+        onOpen: (_) {},
+        onBack: () {},
+      );
+    case _MarshalSupervisionJourney.blockedWorker:
+      return _blockerDetail();
+    case _MarshalSupervisionJourney.emptyEntry:
+      return _supervisorScreen(
+        SupervisorView.overview,
+        snapshot: _supervisionEmptySnapshot(),
+      );
+  }
+}
+
+/// One acceptance journey's conversation: the shared transcript and composer
+/// for a task, the read-only worker transcript for the blocked pull request,
+/// and the entry when nothing is open yet.
+Widget _supervisionConversationWidget(
+  _MarshalSupervisionJourney journey, {
+  bool stoppedConversation = false,
+  bool offlineOwner = false,
+}) => switch (journey) {
+  _MarshalSupervisionJourney.emptyEntry => MarshalEntryView(
+    model: MarshalModel.seeded(host: 'alpha', now: () => shellNow),
+    host: 'alpha',
+    now: shellNow,
+    empty: true,
+    onOpen: (_) {},
+    onRetry: () {},
+  ),
+  _MarshalSupervisionJourney.blockedWorker => _supervisionWorkerDetail(
+    offlineOwner: offlineOwner,
+  ),
+  _ => _SupervisionConversation(stopped: stoppedConversation),
+};
+
+/// The supervision layout (supervisor D1): the shared conversation in the
+/// centre held to the reading width, the management panel beside it at 400 px,
+/// and below `Layout.narrow` one sheet over the conversation with a compact
+/// strip above it.
+class _SupervisionFrame extends StatelessWidget {
+  const _SupervisionFrame({
+    required this.conversation,
+    required this.panel,
+    this.openSheet = false,
+  });
+
+  final Widget conversation;
+  final Widget panel;
+  final bool openSheet;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final width = box.maxWidth;
+        if (width < Layout.narrow) {
+          if (openSheet) {
+            return Sheet(
+              title: 'Marshal supervisor',
+              scrollable: false,
+              fullHeightNarrow: true,
+              child: panel,
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  Space.s16,
+                  Space.s8,
+                  Space.s16,
+                  Space.s8,
+                ),
+                child: Text(
+                  'Needs you · capacity. Open the panel for detail.',
+                  style: e.small.tint(e.muted),
+                ),
+              ),
+              Expanded(child: conversation),
+            ],
+          );
+        }
+        final reading = Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: Layout.reading),
+            child: conversation,
+          ),
+        );
+        if (width < 900) return reading;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: reading),
+            const Hairline.vertical(),
+            SizedBox(width: Layout.inspector, child: panel),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// The Studio frame for an acceptance journey: the navigation expanded only on
+/// a wide window, so a phone shows its conversation rather than the panel.
+class _SupervisionShell extends StatelessWidget {
+  const _SupervisionShell({required this.place, required this.child});
+
+  final Place place;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= Layout.narrow;
+    return Shell(
+      key: ValueKey(wide),
+      nav: shellNavFor(place),
+      hosts: shellHosts,
+      place: place,
+      now: shellNow,
+      initiallyExpanded: wide,
+      onSelect: (_) {},
+      onLeaveSettings: () {},
+      content: (_) => child,
+    );
+  }
+}
+
+/// One acceptance journey screen: the app shell around the supervision
+/// layout, in its ready state or in one §7 state.
+Widget _marshalSupervisionScreen(
+  StateKind? state,
+  _MarshalSupervisionJourney journey, {
+  bool observedLink = false,
+  bool stoppedConversation = false,
+  bool partialApproval = false,
+  bool offlineOwner = false,
+  bool openSheet = false,
+}) {
+  if (state != null) return _marshalPlace(state: state);
+  final place = Place.marshal(host: 'alpha', id: 't-1');
+  return _SupervisionShell(
+    place: place,
+    child: _SupervisionFrame(
+      openSheet: openSheet,
+      conversation: _supervisionConversationWidget(
+        journey,
+        stoppedConversation: stoppedConversation,
+        offlineOwner: offlineOwner,
+      ),
+      panel: _supervisionPanel(
+        journey,
+        observedLink: observedLink,
+        partialApproval: partialApproval,
+      ),
+    ),
+  );
+}
 
 /// One blocked work item's detail fixture: the failing check with a verified
 /// source, its failure tail, age and two dependents, and the reviewable retry
@@ -10132,6 +11000,69 @@ FloorItemView _workerAskPanelView(
   onOpenFullPage: () {},
 );
 
+/// One item whose plan change waits for the person: the bridge reports a
+/// pending revision for it, and its item view carries the ask the plan change
+/// raises (revision visibility D1, D2).
+Widget _floorPlanChange({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-plan',
+    title: 'Ship the plan change',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    proposals: [contract.FactoryRevisionProposal.fromJson(_planChangeProposal)],
+  );
+  final statuses = {('local', item.id): _planChangeStatus(item.id)};
+  final model = buildFloorModel(
+    items: [(host: 'local', item: item)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 1,
+    readyPullCount: 0,
+    now: shellNow,
+  );
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorGroupsOf(model, shellNow, statuses: statuses),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 0,
+      lanes: 0,
+      lostRecent: Duration.zero,
+    ),
+    itemBuilder:
+        (
+          order, {
+          required status,
+          required pinned,
+          required twoColumns,
+          required scrollToAsk,
+          required showTitle,
+          required onOpenItem,
+          onTogglePin,
+          onClose,
+        }) => floorItemFor(
+          order,
+          now: shellNow,
+          status: statuses[(order.host, order.item.id)],
+          twoColumns: twoColumns,
+          pinned: pinned,
+          onOpenItem: onOpenItem,
+        ),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
+
 Widget _floorWorkerAsk({required bool question, StateKind? state}) {
   final (:model, :order) = _workerAskFloor(question: question);
   final statuses = {
@@ -10291,11 +11222,13 @@ Widget _floorWith(
   Map<String, bool>? foldOverrides,
   bool pinned = false,
   bool itemBuilder = false,
+  FloorSeenModel? seen,
   ProviderUsageModel? usage,
   bool pauseWired = false,
 }) => FloorScreen(
   model: model,
   now: shellNow,
+  seen: seen,
   usage: usage,
   groups: floorGroupsOf(model, shellNow),
   foldOverrides: foldOverrides,
@@ -11616,6 +12549,82 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
   ),
 );
 
+/// The Recall panel's fixture source: none of these run, because every case
+/// seeds the panel's own view state instead of calling a bridge.
+final _recallSource = RecallSource(
+  search: (query, cursor) async => const contract.RecallResponse(total: 0),
+  inspect: (ref, loadMore) async => contract.RecallContextResponse(ref: ref),
+  quote: (refs, existing) async => contract.RecallQuoteResponse(text: existing),
+);
+
+contract.RecallRef _recallRef(int turnSeq) => contract.RecallRef(
+  sessionID: 's-1',
+  generationID: 'g-1',
+  generationSeq: 2,
+  turnSeq: turnSeq,
+  role: 'user',
+  createdAt: '2026-12-21T10:00:00Z',
+);
+
+contract.RecallHit _recallHit(int turnSeq, String match) => contract.RecallHit(
+  ref: _recallRef(turnSeq),
+  snippet: contract.RecallSnippet(
+    before: 'we ',
+    match: match,
+    after: ' again',
+    omittedBefore: true,
+    omittedAfter: true,
+  ),
+  score: 1,
+);
+
+contract.RecallContextResponse _recallContext() =>
+    contract.RecallContextResponse(
+      ref: _recallRef(3),
+      turns: [
+        contract.RecallTurn(ref: _recallRef(2), content: 'before the phrase'),
+        contract.RecallTurn(
+          ref: _recallRef(3),
+          content: 'the matching turn',
+          matched: true,
+        ),
+        contract.RecallTurn(ref: _recallRef(4), content: 'after the phrase'),
+      ],
+      moreBefore: true,
+      moreAfter: true,
+    );
+
+Widget _recall({
+  StateKind? state,
+  String query = '',
+  List<contract.RecallHit> hits = const [],
+  List<String> unavailable = const [],
+  String? nextCursor,
+  bool loading = false,
+  String? failure,
+  contract.RecallContextResponse? inspection,
+  String? quoteFailure,
+}) => RecallPanel(
+  source: _recallSource,
+  draft: () => 'prior text',
+  onQuote: (_) {},
+  fixture: RecallFixture(
+    query: query,
+    hits: hits,
+    unavailable: unavailable,
+    nextCursor: nextCursor,
+    loading: loading,
+    failure: failure,
+    inspection: inspection,
+    quoteFailure: quoteFailure,
+  ),
+  state: state,
+);
+
+Map<StateKind, Widget Function()> _recallStates() => {
+  for (final kind in requiredStates) kind: () => _recall(state: kind),
+};
+
 /// The change-models sheet as a person opens it (factory-model-routes): the
 /// routes the floor's orders run on now, three of them in flight, and the
 /// primary action disabled because no role has moved yet.
@@ -11684,3 +12693,91 @@ RouteChangeReport _routeChangeReport() => const RouteChangeReport(
     ),
   ],
 );
+
+/// The usage popover as the Floor draws it, open under the top bar's right
+/// edge, with rows shaped like the readings [_planHosts] reports.
+Widget _usageMenuScreen({StateKind? state}) {
+  const rows = [
+    UsageMenuRow(
+      provider: 'ollama-cloud',
+      age: '4m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .72, resetAt: '14:00'),
+        UsageMenuWindow(label: 'week', fraction: .31, resetAt: 'Fri'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'ollama-cloud-pro',
+      plan: 'pro',
+      age: '4m',
+      windows: [
+        UsageMenuWindow(label: 'month', fraction: .275, resetAt: 'Jan 10'),
+      ],
+      balances: [
+        UsageMenuBalance(label: 'included', remaining: 72.5, currency: 'USD'),
+        UsageMenuBalance(label: 'purchased', remaining: 25, currency: 'USD'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'chatgpt',
+      plan: 'plus',
+      age: '2m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .94, resetAt: '12:41'),
+        UsageMenuWindow(label: 'week', fraction: .5, resetAt: 'Wed'),
+      ],
+    ),
+  ];
+  Widget menu(double cap) => switch (state) {
+    StateKind.loading => UsageMenu(
+      rows: const [],
+      loading: true,
+      maxHeight: cap,
+    ),
+    StateKind.empty => UsageMenu(rows: const [], maxHeight: cap),
+    StateKind.stale => UsageMenu(
+      rows: rows,
+      stale: true,
+      staleAge: '12m',
+      maxHeight: cap,
+    ),
+    StateKind.error => UsageMenu(
+      rows: const [],
+      error: 'the host did not answer',
+      onRetry: () {},
+      maxHeight: cap,
+    ),
+    // The two states the popover has no message of its own for: a host that
+    // does not answer or refuses the page takes the whole Floor with it, so
+    // the case draws the kit's message in the popover's frame.
+    StateKind.unavailable => const SizedBox(
+      width: Layout.sidebar,
+      child: Box(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [StateMessage.unavailable(host: 'local')],
+        ),
+      ),
+    ),
+    StateKind.unauthorized => const SizedBox(
+      width: Layout.sidebar,
+      child: Box(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [StateMessage.unauthorized(host: 'local')],
+        ),
+      ),
+    ),
+    _ => UsageMenu(rows: rows, maxHeight: cap),
+  };
+  return LayoutBuilder(
+    builder: (context, box) => Align(
+      alignment: Alignment.topRight,
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s16),
+        // The room under the anchor, as the Floor passes it on.
+        child: menu(box.maxHeight - Space.s16 * 2),
+      ),
+    ),
+  );
+}

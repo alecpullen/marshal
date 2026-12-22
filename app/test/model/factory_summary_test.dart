@@ -86,6 +86,20 @@ void main() {
       expect(item.draft.spec, isEmpty);
     });
 
+    test('asks for closed items when the view that shows them asks', () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(name: 'local', factoryItems: [longRunning('item-1')]),
+      ]);
+      final client = fixture.registry.hosts.single.client;
+
+      await client.factoryItemSummaries(includeClosed: true);
+
+      expect(
+        fixture.requests('local').map((r) => r.uri),
+        contains('/api/factory/items?view=summary&include=closed'),
+      );
+    });
+
     test(
       'names the last validator and treats a 304 as nothing changed',
       () async {

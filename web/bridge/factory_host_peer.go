@@ -225,10 +225,86 @@ func (s *Server) coordinatorPeerFactoryRequest(ctx context.Context, instanceID, 
 	case contract.CoordinatorPeerFactoryDone:
 		return receipt, nil
 	case contract.CoordinatorPeerFactoryRefused, contract.CoordinatorPeerFactoryRevoked:
+		if err := coordinatorPeerFactoryRestackAnswer(receipt); err != nil {
+			return receipt, err
+		}
 		return receipt, fmt.Errorf("%w: %s", ErrFactoryRefused, firstNonEmpty(receipt.Failure, receipt.State))
+	case contract.CoordinatorPeerFactoryUncertain:
+		if err := coordinatorPeerFactoryRestackAnswer(receipt); err != nil {
+			return receipt, err
+		}
+		return receipt, fmt.Errorf("%w: the host's answer is %s", ErrFactoryUncertain, receipt.State)
 	default:
 		return receipt, fmt.Errorf("%w: the host's answer is %s", ErrFactoryUncertain, receipt.State)
 	}
+}
+
+// factoryRestackPeerFailure is the restack answer a peer host carries in the
+// receipt's Result: the code alone cannot name the branch's base, the paths a
+// merge conflicts in, or whether the branch merged that base, and a failed
+// rebase's bounded, masked stderr tail is what the decision needs to say why.
+// It rides the existing Result field on a refused or uncertain receipt, so no
+// wire or stored field changes; a receipt written before it carries none and
+// answers as it always did.
+type factoryRestackPeerFailure struct {
+	OffBase bool     `json:"offBase,omitempty"`
+	OldBase string   `json:"oldBase,omitempty"`
+	Paths   []string `json:"paths,omitempty"`
+	Merged  bool     `json:"merged,omitempty"`
+	Error   string   `json:"error,omitempty"`
+}
+
+// coordinatorPeerFactoryRestackFailure encodes the restack classification one
+// failed restack carries across the peer receipt, or nil for another operation
+// or a failure the origin can classify from its code alone.
+func coordinatorPeerFactoryRestackFailure(op string, err error) json.RawMessage {
+	if op != "restack" || err == nil {
+		return nil
+	}
+	var offBase *factoryRestackOffBase
+	if errors.As(err, &offBase) {
+		raw, merr := json.Marshal(factoryRestackPeerFailure{
+			OffBase: true, OldBase: offBase.OldBase, Paths: offBase.Paths, Merged: offBase.Merged,
+		})
+		if merr == nil {
+			return raw
+		}
+		return nil
+	}
+	var failed *factoryRestackRebaseFailed
+	if errors.As(err, &failed) {
+		raw, merr := json.Marshal(factoryRestackPeerFailure{Error: failed.Error()})
+		if merr == nil {
+			return raw
+		}
+	}
+	return nil
+}
+
+// coordinatorPeerFactoryRestackAnswer rebuilds the restack answer a peer host
+// carried in its receipt's Result, because the adapter's typed answer cannot
+// cross the boundary: an off-base branch becomes the same typed error the local
+// host answers, so the item settles as the implementer's merge with its
+// merge-tree paths, and a failed rebase becomes an error whose text carries
+// git's bounded, masked stderr tail, so the effect stays uncertain and the
+// decision says why. A receipt with no such result answers as before.
+func coordinatorPeerFactoryRestackAnswer(receipt contract.CoordinatorPeerFactoryReceipt) error {
+	if receipt.Operation != "restack" || len(receipt.Result) == 0 {
+		return nil
+	}
+	var detail factoryRestackPeerFailure
+	if err := json.Unmarshal(receipt.Result, &detail); err != nil {
+		return nil
+	}
+	if detail.OffBase {
+		return fmt.Errorf("%w: %w", ErrFactoryRefused, &factoryRestackOffBase{
+			OldBase: detail.OldBase, Paths: detail.Paths, Merged: detail.Merged,
+		})
+	}
+	if detail.Error != "" {
+		return errors.New(detail.Error)
+	}
+	return nil
 }
 
 func (h *factoryPeerHost) Spawn(ctx context.Context, item FactoryItem, role, effectID string) (FactoryWorker, error) {

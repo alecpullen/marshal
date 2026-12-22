@@ -764,6 +764,22 @@ const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but 
 	"For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. " +
 	"Editing the code under review would make your report describe something that is not the pull request.\n"
 
+// factoryReviewerVisualPrompt makes looking at a visible change part of the
+// review rather than an option. A review that only read the Dart or the CSS let
+// a Studio screen through that had never been rendered and was plainly broken,
+// so a change under the Studio's UI is reviewed by rendering it and viewing the
+// result, and a screen that does not render, overflows, clips, overlaps or shows
+// the wrong state is a defect at the severity of what it breaks.
+//
+// It is fixed text, like factoryReviewerVerifyPrompt, so it keeps the review
+// prompt a cache-stable prefix. It is the reviewer's own lane: a child it
+// delegates to cannot see images, so the reviewer looks itself.
+const factoryReviewerVisualPrompt = "If the change touches anything a person looks at — the Studio's UI under app/, a TUI screen, a rendered page — reading the code is not a review of it. Render it and look before you report:\n" +
+	"- Run scripts/ui-shots.sh with a filter naming the affected screens, and open every PNG it prints with image.view. Look at the ready state, and at the loading, empty, stale, error and unavailable states the screen owes (UI_SHOTS_CASES=all), at a narrow width and a wide one (UI_SHOTS_WIDTHS=390,1440), and in light and dark (UI_SHOTS_BRIGHTNESS). A new screen that is not registered in app/test/support/screens.dart with fixture data for each state cannot be rendered this way, which is itself a should-fix finding.\n" +
+	"- A screen that fails to render, overflows or clips, overlaps, has unreadable contrast, shows placeholder or raw data, shows numbers or labels that do not match what the plan describes, or lays out nothing like the design it was built from is a blocking finding when the screen is unusable and a should-fix otherwise. Do not grade it a nit because the logic behind it is sound.\n" +
+	"- Passing widget tests, goldens or analysis do not stand in for looking: a golden pins whatever was rendered, including a broken screen. Say in your summary which screens, states and widths you viewed. If you could not render a visible change, say why and report it as a finding; never report it as reviewed.\n" +
+	"- Do the looking yourself. A child you delegate to cannot see images.\n"
+
 // factoryReviewerScopePrompt is the one sentence that settles which review
 // procedure a factory reviewer follows (design D6). The repository's review
 // procedure — AGENTS.md's paragraph and
@@ -1261,6 +1277,15 @@ func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children [
 }
 
 func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff string) (string, error) {
+	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "")
+}
+
+// buildFactoryPromptWithCheckout is buildFactoryPrompt with the one section
+// a caller derived from the worker's own checkout: the two heads a checkout
+// the bridge could not fast-forward onto the adopted head is told, before its
+// turn is sent (publish never rewinds a branch). Every other caller passes
+// none, so its prompt is byte for byte what it was.
+func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind string) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -1287,6 +1312,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		b.WriteString(factoryReviewerVerifyPrompt)
+		b.WriteString(factoryReviewerVisualPrompt)
 		b.WriteString(factoryReviewerScopePrompt)
 		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
 		b.WriteString(factoryReviewSeveritiesPrompt)
@@ -1325,6 +1351,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
 		b.WriteString(factoryImplementerStopsPrompt)
 		b.WriteString(factoryImplementerFactoryStepsPrompt)
+		b.WriteString(checkoutBehind)
 		if effect.Round > 1 {
 			b.WriteString("Write a clear plain-markdown engineering report for the pull request description. The report replaces the pull request's description: it must describe the whole change against its base as approved, keeps what is still true, and updates what this round changed. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 			if current := factoryCurrentDescription(item); current != "" {
@@ -1337,6 +1364,12 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 			b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		}
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
+		if checkoutBehind == "" {
+			// The worker's live read already names both heads when it could not
+			// fast-forward the checkout onto the adopted head; the recorded
+			// refusal would repeat that instruction, so it is left out then.
+			b.WriteString(factoryPublishRewindSection(item, effect))
+		}
 		b.WriteString(factoryPrePushSection(item, effect))
 		if agentID, ok := factoryRestartCutOffWorker(item, effect); ok {
 			// The previous turn on this item was cut off by a daemon restart,
@@ -1409,6 +1442,43 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	b.WriteString(factoryDeliveryBriefSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
+}
+
+// factoryCheckoutBehindSection tells the implementer its checkout stands
+// behind the delivery branch and how to catch it up: the branch at remote is
+// ahead of the checkout at head, and the branch's name is what git fetches and
+// merges. A refused publication and an adopted head the bridge could not
+// fast-forward share it, so the implementer reads one instruction either way.
+func factoryCheckoutBehindSection(remote, head, branch string) string {
+	return fmt.Sprintf("The delivery branch is at %s, ahead of your checkout at %s. Run `git fetch origin && git merge --ff-only origin/%s`, or merge it if you have commits of your own, then finish.\n", remote, head, branch)
+}
+
+// factoryPublishRewindSection tells the implementer what a publication that
+// was refused for a rewind left: the checkout stands on an ancestor of the
+// delivery branch, so nothing was pushed and the checkout is what catches up.
+//
+// It is rendered only while the item's newest publication is the refused one:
+// an earlier refusal a later publication settled says nothing now, nor does one
+// the bridge has since fast-forwarded the checkout past (a checkout_synced event
+// retires it). The caller leaves it out when the worker's live read already
+// named both heads. The two heads are the outcome's own record of the refusal,
+// never parsed from the error's words.
+func factoryPublishRewindSection(item FactoryItem, effect FactoryEffect) string {
+	if effect.Kind != "implement" || !factoryPublishRewindRefused(item) {
+		return ""
+	}
+	at := factoryEffectAt(item, effect.ID)
+	for n := at - 1; n >= 0; n-- {
+		e := item.Effects[n]
+		if e.Kind != "publish" {
+			continue
+		}
+		if e.Status != "completed" || e.Outcome == nil || e.Outcome.PublishRewind == nil {
+			return ""
+		}
+		return factoryCheckoutBehindSection(e.Outcome.PublishRewind.Remote, e.Outcome.PublishRewind.Head, item.Branch)
+	}
+	return ""
 }
 
 // factoryPrePushSection tells the implementer what the project's own check
@@ -2037,6 +2107,12 @@ const factoryImplementerFactoryStepsPrompt = "The factory's own steps: pushing y
 // recommendation never widens the work.
 const factoryChoicesOfferPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\n"
 
+// factoryMidTurnQuestionPrompt is the rule both roles share for a question a
+// worker would ask mid-turn: the factory only reads a final report's question,
+// so a decision commits what is done and ends the turn with the question and
+// its options in the report (factory worker questions D5).
+const factoryMidTurnQuestionPrompt = "Do not ask the person questions mid-turn. When you need a decision, commit what is done and end the turn with your question and options in the report.\n"
+
 // factoryChoicesPersonOnlyPrompt is the half that says which questions are the
 // person's alone. A reviewer may name access it does not have: an input it
 // cannot read is a review that cannot be given. An implementer may not — design
@@ -2069,7 +2145,7 @@ func factoryChoicesPersonOnlyPrompt(kind string) string {
 // question is one the worker would have answered itself had it been allowed to
 // continue, so the factory takes the recommendation and carries on.
 func factoryChoicesPrompt(kind string) string {
-	return factoryChoicesOfferPrompt + factoryChoicesPersonOnlyPrompt(kind)
+	return factoryChoicesOfferPrompt + factoryMidTurnQuestionPrompt + factoryChoicesPersonOnlyPrompt(kind)
 }
 
 // factoryRoundCauses is every reason a repair round exists, derived in one place

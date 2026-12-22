@@ -341,6 +341,13 @@ type FactoryConfig struct {
 	// the item out. It is omitted when nil, so a configuration written
 	// before early start existed keeps its bytes.
 	EarlyStart *bool `json:"earlyStart,omitempty"`
+	// Touches are the repository-relative paths and globs the item declares it
+	// edits: exact paths, a directory prefix ("dir/**"), and path.Match
+	// segments. Two not-alongside items with non-empty path sets run
+	// concurrently unless their sets overlap (path-scoped conflict leases D1).
+	// It is normalized where a draft is made and omitted when empty, so a
+	// configuration written before touches existed keeps its bytes.
+	Touches []string `json:"touches,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -623,7 +630,11 @@ type FactoryCheck struct {
 	Conclusion string          `json:"conclusion"`
 	URL        string          `json:"url"`
 	LogTail    string          `json:"logTail"`
-	ObservedAt time.Time       `json:"observedAt"`
+	// LogRef names the blob holding the check's full log tail when LogTail is
+	// only the last factoryLogExcerpt bytes: "sha256:<hex>". It is omitted
+	// when empty, so a record journalled before it existed replays unchanged.
+	LogRef     string    `json:"logRef,omitempty"`
+	ObservedAt time.Time `json:"observedAt"`
 	// CompletedAt is when the forge says the check finished, when it reports
 	// one. A forge that re-runs a check in place keeps its id and moves this;
 	// it is what tells a re-run's own failure apart from the report it
@@ -1206,14 +1217,21 @@ type FactoryOutcome struct {
 	// one: the command, how long it took and whether it passed. The controller
 	// copies it onto the round, where the item's activity and timeline read it.
 	// It is omitted when no check ran.
-	PrePush   *FactoryPrePush `json:"prePush,omitempty"`
-	HeadSHA   string          `json:"headSha"`
-	TreeSHA   string          `json:"treeSha"`
-	BaseSHA   string          `json:"baseSha"`
-	Worker    *FactoryWorker  `json:"worker"`
-	PR        *FactoryPR      `json:"pr"`
-	Report    *FactoryReport  `json:"report"`
-	Confirmed bool            `json:"confirmed"`
+	PrePush *FactoryPrePush `json:"prePush,omitempty"`
+	// PublishRewind is the refusal of a publication that would rewind the
+	// delivery branch: the checkout's head is an ancestor of the branch's head,
+	// so nothing was pushed and the outcome is a definite failure. The
+	// implementer's prompt names both heads so it can catch its checkout up.
+	// It is omitted on every other outcome, so a record journalled before it
+	// existed keeps its bytes.
+	PublishRewind *FactoryPublishRewind `json:"publishRewind,omitempty"`
+	HeadSHA       string                `json:"headSha"`
+	TreeSHA       string                `json:"treeSha"`
+	BaseSHA       string                `json:"baseSha"`
+	Worker        *FactoryWorker        `json:"worker"`
+	PR            *FactoryPR            `json:"pr"`
+	Report        *FactoryReport        `json:"report"`
+	Confirmed     bool                  `json:"confirmed"`
 	// Delegated is the waiting turn a worker effect hands back instead of a
 	// result: the turn launched children it did not prove settled, so the report
 	// it wrote before they settled is early and is never applied. It is omitted
@@ -1257,6 +1275,16 @@ type FactoryOutcome struct {
 	// on the wire: CompleteFactoryEffect copies it onto the effect's own
 	// FailureCode.
 	FailureCode string `json:"-"`
+}
+
+// FactoryPublishRewind is a publication the bridge refused because the
+// checkout's head is an ancestor of the delivery branch's head: publishing it
+// would move the branch backwards and discard the remote's commits. Nothing was
+// pushed. Remote is the head the delivery branch stood on and Head the
+// checkout's head that is its ancestor.
+type FactoryPublishRewind struct {
+	Remote string `json:"remote"`
+	Head   string `json:"head"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a
@@ -1317,6 +1345,20 @@ type FactoryDecision struct {
 	// kind, and on every decision journalled before it existed, so replay is
 	// unchanged and an absent flag reads as "the factory may answer it".
 	PersonOnly bool `json:"personOnly,omitempty"`
+	// WorkerRequest names the pending mid-turn question a factory worker's
+	// agent parked, when the decision was raised to surface it (factory worker
+	// questions D3). Answering the decision resolves that request instead of
+	// starting a new turn. It is absent on every other kind, and on every
+	// decision journalled before it existed, so replay is unchanged.
+	WorkerRequest *FactoryWorkerRequest `json:"workerRequest,omitempty"`
+}
+
+// FactoryWorkerRequest names one pending mid-turn question a factory worker's
+// agent parked: the session that issued the request and the question's id, so
+// answering the item's decision resolves that request and no other.
+type FactoryWorkerRequest struct {
+	SessionID  string `json:"sessionId"`
+	QuestionID string `json:"questionId"`
 }
 
 // FactoryProvenance attributes one journaled factory mutation to the MCP
@@ -2268,6 +2310,12 @@ type FactoryHostSettings struct {
 	// when absent, so a host settings file written before the field keeps its
 	// bytes.
 	StackedEarlyStart *bool `json:"stackedEarlyStart,omitempty"`
+	// ReserveSlotsForPriority is how many agent slots the backfill pass leaves
+	// free for higher-priority work: an approved item with no dependencies
+	// starts on idle capacity only while more than this many slots are free.
+	// Absent (0) keeps every slot available for backfill. It is omitted when
+	// zero, so a host that never wrote it keeps the bytes it had.
+	ReserveSlotsForPriority int `json:"reserveSlotsForPriority,omitempty"`
 
 	// Paused is a person's halt of the host's factory: no new step is prepared
 	// into dispatch while it is set, and work already in flight settles
@@ -2343,6 +2391,11 @@ type FactoryHostSettingsState struct {
 //
 // Free is the lanes less the lanes an item holds now, never below zero.
 //
+// IdleSlots is how many of the host's agent slots sit idle while nothing in
+// the queue can take them: capacity is free and no queued item is eligible for
+// the backfill lane (idle-slot backfill spec D3). It is omitted when zero, so
+// a queue with no idle capacity keeps the bytes it had.
+//
 // Next is the claim order: the items that would take the next freed lanes, in
 // the order the scheduler hands them out, each with the step it would run
 // there. It is computed with the scheduler's own comparator over the items the
@@ -2353,9 +2406,13 @@ type FactoryQueueStatus struct {
 	Held  int `json:"held"`
 	// Free is how many lanes are free right now: Lanes less Held, never
 	// below zero.
-	Free  int                 `json:"free"`
-	Next  []FactoryQueueNext  `json:"next"`
-	Items []FactoryQueueEntry `json:"items"`
+	Free int `json:"free"`
+	// IdleSlots is how many agent slots are free while no queued item is
+	// eligible to start on them: capacity a person reading the Floor's
+	// health line can see is unused (idle-slot backfill spec D3).
+	IdleSlots int                 `json:"idleSlots,omitempty"`
+	Next      []FactoryQueueNext  `json:"next"`
+	Items     []FactoryQueueEntry `json:"items"`
 	// Paused is true while a person has halted the host's factory. Lanes is
 	// deliberately unchanged: pausing does not pretend the host has fewer
 	// lanes, it just admits no new step.
@@ -2412,6 +2469,12 @@ type FactoryQueueEntry struct {
 	Lane    bool     `json:"lane"`
 	Waiting string   `json:"waiting,omitempty"` // lane | disk | need | not_alongside | target | provider | slot | host | ci | person
 	On      []string `json:"on,omitempty"`      // the items a need or not_alongside wait names
+	// OnPaths are the path patterns a not_alongside wait's leases conflict
+	// on (path-scoped conflict leases D1): the patterns from either item
+	// that overlap, sorted. It is omitted for every other wait, for a
+	// not-alongside wait that falls back to item-level serialization, and
+	// when the pair shares no path pattern.
+	OnPaths []string `json:"onPaths,omitempty"`
 	// Lacks names what each host lacks when the item is placed on no host: a
 	// host wait names every eligible candidate host and what it lacks
 	// (multi-host factory design H5, decision 3). It is omitted for every

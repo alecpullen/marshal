@@ -19,6 +19,8 @@ import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
 import '../../support/screens.dart'
     show screens, supervisionChildSnapshot, supervisionNow, supervisionSnapshot;
+import '../../support/fake_services.dart';
+import '../../support/studio_app.dart';
 
 /// Session supervision acceptance (supervision plan 09): the approved laptop
 /// layout and narrow screens, driven over a real stack fixture and a real
@@ -156,9 +158,9 @@ void main() {
     addTearDown(inboxModel.dispose);
 
     await tester.pumpWidget(
-      EmberApp(
+      studioRouted(
         brightness: Brightness.light,
-        home: Studio(
+        services: fakeServices(
           store: f.store,
           inbox: inboxModel,
           // Each place opens its own store from the same real fixture, the
@@ -208,11 +210,12 @@ void main() {
               dispose: models.dispose,
             );
           },
-          // The page's own address, so a place this test opens writes the
-          // route the browser and Back read.
-          startPage: const StartPlace(
-            Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          ),
+        ),
+        initialPlace: const Place.floor(),
+        // The page's own address, so a place this test opens writes the
+        // route the browser and Back read.
+        startPage: const StartPlace(
+          Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );

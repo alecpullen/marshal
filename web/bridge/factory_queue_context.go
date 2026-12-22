@@ -101,13 +101,24 @@ func (c *FactoryController) queueContextFor(items []FactoryItem) *factoryQueueCo
 	return q
 }
 
-// item answers one item from the read's snapshot.
+// item answers one item from the read's snapshot, and falls back to the store
+// for an archived item the hot snapshot leaves out: a need on an item that
+// merged and closed long ago still resolves (spec D3).
 func (q *factoryQueueContext) item(id string) (FactoryItem, bool) {
 	if q == nil {
 		return FactoryItem{}, false
 	}
-	i, ok := q.byID[id]
-	return i, ok
+	if i, ok := q.byID[id]; ok {
+		return i, true
+	}
+	if q.c == nil || q.c.store == nil {
+		return FactoryItem{}, false
+	}
+	i, err := q.c.store.Get(id)
+	if err != nil {
+		return FactoryItem{}, false
+	}
+	return i, true
 }
 
 // factoryBlockedQueuedIDCap bounds the ids a status names beside the count:
@@ -767,7 +778,10 @@ func (q *factoryQueueContext) notAlongsideLaneHeld(itemID string) string {
 		if other.ID == itemID || !factoryNotAlongsidePartner(self, other) {
 			continue
 		}
-		if factoryHoldsNotAlongsideLane(other) {
+		if !factoryHoldsNotAlongsideLane(other) {
+			continue
+		}
+		if factoryPathLeasesConflict(self, other) {
 			return other.ID
 		}
 	}
@@ -775,8 +789,8 @@ func (q *factoryQueueContext) notAlongsideLaneHeld(itemID string) string {
 }
 
 // notAlongsideLaneHolders is every item joined to itemID by a not-alongside edge
-// that holds its not-alongside lane now, in the journal's order, or nil when none
-// does.
+// that holds its not-alongside lane now and whose path leases overlap this
+// item's, in the journal's order, or nil when none does.
 func (q *factoryQueueContext) notAlongsideLaneHolders(itemID string) []string {
 	self, found := q.item(itemID)
 	if !found {
@@ -784,11 +798,42 @@ func (q *factoryQueueContext) notAlongsideLaneHolders(itemID string) []string {
 	}
 	var held []string
 	for _, other := range q.items {
-		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) {
+		if other.ID != itemID && factoryNotAlongsidePartner(self, other) && factoryHoldsNotAlongsideLane(other) && factoryPathLeasesConflict(self, other) {
 			held = append(held, other.ID)
 		}
 	}
 	return held
+}
+
+// notAlongsidePaths names the path patterns the item's not-alongside wait
+// conflicts on, from both sides, sorted; or nil when it waits on none, falls
+// back to item-level serialization, or shares no pattern with a holder.
+func (q *factoryQueueContext) notAlongsidePaths(i FactoryItem) []string {
+	self, found := q.item(i.ID)
+	if !found {
+		return nil
+	}
+	leases := factoryItemPathLeases(self)
+	if len(leases) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var paths []string
+	for _, id := range q.notAlongsideBlocked(self) {
+		other, ok := q.item(id)
+		if !ok {
+			continue
+		}
+		for _, p := range factoryPathConflicts(leases, factoryItemPathLeases(other)) {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // notAlongsideBlocked names the items whose lane keeps this item's spawn or
@@ -808,6 +853,76 @@ func (q *factoryQueueContext) notAlongsideBlocked(i FactoryItem) []string {
 		return []string{id}
 	}
 	return nil
+}
+
+// backfillEligible reports whether the item is one the backfill pass may start
+// while higher-priority work is blocked and capacity sits idle (idle-slot
+// backfill spec D1): an approved item sitting in the queue — never a draft — with
+// every need met, no not-alongside holder, no paused provider and a provider
+// that is not held. A draft is never approved by this pass, and a paused item or
+// one whose provider is held is left for the scheduler's own gates.
+func (q *factoryQueueContext) backfillEligible(i FactoryItem) bool {
+	if q == nil || i.State != "queued" || factoryRevisionWorkPaused(i) || factoryEffectInFlight(i) {
+		return false
+	}
+	if len(i.Needs) > 0 {
+		if met, _, _ := factoryNeedsMet(q.needView(), i); !met {
+			return false
+		}
+	}
+	if q.notAlongsideLaneHeld(i.ID) != "" {
+		return false
+	}
+	if q.c != nil {
+		if _, _, held := q.c.factoryProviderHold(i); held {
+			return false
+		}
+		if _, held := q.c.providerHeld(i, "spawn"); held {
+			return false
+		}
+	}
+	return true
+}
+
+// backfillCandidates answers the approved independent queued items a pass may
+// take on idle capacity, in the order the scheduler starts them: the lane gate's
+// own comparator over the read's snapshot, so the backfill pass and the normal
+// pass agree about who is next.
+func (q *factoryQueueContext) backfillCandidates() []FactoryItem {
+	if q == nil {
+		return nil
+	}
+	eff := q.priorities()
+	var out []FactoryItem
+	for _, i := range q.items {
+		if q.backfillEligible(i) {
+			out = append(out, i)
+		}
+	}
+	sort.SliceStable(out, func(a, b int) bool {
+		return factoryLaneBefore(out[a], out[b], eff)
+	})
+	return out
+}
+
+// freeLanes is how many lanes the host has free now: the lanes it may run less
+// the lanes the items hold, never below zero. It is the capacity the backfill
+// pass starts approved work on.
+func (q *factoryQueueContext) freeLanes() int {
+	if q == nil || q.c == nil {
+		return 0
+	}
+	held := 0
+	for _, i := range q.items {
+		if q.lanesH[i.ID] {
+			held++
+		}
+	}
+	free := q.lanesNow() - held
+	if free < 0 {
+		return 0
+	}
+	return free
 }
 
 // slotBlocked reports whether the item's next step is a spawn or a resume that

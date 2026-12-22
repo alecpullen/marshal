@@ -890,6 +890,28 @@ func (g *factoryGit) pushAt(ctx context.Context, dir string, item FactoryItem, h
 	return g.pushRefAt(ctx, dir, "HEAD", item, head, tree, expectedRemote, lease)
 }
 
+// errFactoryPublishRewind says the checkout's head is an ancestor of the
+// delivery branch's head, so publishing it would move the branch backwards.
+// Nothing was pushed: this is a definite refusal, not an uncertain outcome.
+var errFactoryPublishRewind = errors.New("factory: publish would rewind the delivery branch")
+
+// factoryPublishRewindError is the refusal errFactoryPublishRewind names: the
+// checkout's head, the delivery branch's head it is an ancestor of, and what
+// publishing it would discard. It unwraps to errFactoryPublishRewind, so a
+// caller asks for a rewind without reading its words.
+type factoryPublishRewindError struct {
+	Head    string
+	Remote  string
+	Discard string
+}
+
+func (e *factoryPublishRewindError) Error() string {
+	return fmt.Sprintf("%s: the checkout stands on %s, an ancestor of %s; publishing it would discard %s",
+		errFactoryPublishRewind, factorySeedShortSHA(e.Head), factorySeedShortSHA(e.Remote), e.Discard)
+}
+
+func (e *factoryPublishRewindError) Unwrap() error { return errFactoryPublishRewind }
+
 // pushRefAt is the one publication push: source names the local ref that
 // carries head (HEAD in a checkout, the fetched result branch in the home's
 // mirror). The remote head is read, compared with the one the controller
@@ -910,6 +932,9 @@ func (g *factoryGit) pushRefAt(ctx context.Context, dir, ref string, item Factor
 	}
 	if remote == head {
 		return head, tree, nil
+	}
+	if err := g.publishRewindRefusal(ctx, dir, item.Branch, cred, head, remote); err != nil {
+		return "", "", err
 	}
 	if remote != expectedRemote {
 		return "", "", fmt.Errorf("factory: remote branch changed from expected SHA")
@@ -946,6 +971,123 @@ func (g *factoryGit) pushRefAt(ctx context.Context, dir, ref string, item Factor
 		return "", "", fmt.Errorf("factory: pushed branch but remote verification failed: %w", readErr)
 	}
 	return "", "", fmt.Errorf("factory: remote did not reach expected head")
+}
+
+// publishRewindRefusal answers whether the checkout's head, head, is an ancestor
+// of the delivery branch's head, remote: publishing it would discard the commits
+// the branch carries past the checkout. It returns a definite refusal for that
+// case, and nil otherwise.
+//
+// The remote head is named by ls-remote and the checkout may not hold it yet, so
+// the branch is fetched before the ancestry is read. A remote commit that still
+// cannot be read is not assumed to be a rewind: the publication goes on as it
+// always did.
+func (g *factoryGit) publishRewindRefusal(ctx context.Context, dir, branch string, cred Credential, head, remote string) error {
+	if remote == "" || remote == head || !factoryCommitPattern.MatchString(remote) || !factoryCommitPattern.MatchString(head) {
+		return nil
+	}
+	if _, err := g.git(ctx, dir, "cat-file", "-e", remote+"^{commit}"); err != nil {
+		if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "--no-tags", "origin", branch); err != nil {
+			return nil
+		}
+		if _, err := g.git(ctx, dir, "cat-file", "-e", remote+"^{commit}"); err != nil {
+			return nil
+		}
+	}
+	if !g.descends(ctx, dir, head, remote) {
+		return nil
+	}
+	discard := "commits"
+	if out, err := g.git(ctx, dir, "rev-list", "--count", head+".."+remote); err == nil {
+		if n := strings.TrimSpace(out); n != "" {
+			discard = n + " commits"
+		}
+	}
+	return &factoryPublishRewindError{Head: head, Remote: remote, Discard: discard}
+}
+
+// syncAdoptedHead fast-forwards the implementer's checkout onto the head the
+// journal adopted for the delivery pull request, when the checkout stands
+// clean on the item's branch behind it. It reports whether it moved the
+// checkout.
+//
+// It only ever fast-forwards: the checkout's head must be an ancestor of the
+// adopted head, and the tree clean on the item's own branch. A dirty
+// checkout and a head with commits of its own are left alone, and the
+// implementer's prompt names both heads instead. The adopted head was pushed
+// outside the factory, so a commit the checkout does not hold is fetched
+// first.
+func (g *factoryGit) syncAdoptedHead(ctx context.Context, item FactoryItem, worker FactoryWorker) (bool, error) {
+	if len(item.PRs) == 0 {
+		return false, nil
+	}
+	adopted := strings.TrimSpace(item.PRs[len(item.PRs)-1].HeadSHA)
+	if adopted == "" || !factoryCommitPattern.MatchString(adopted) {
+		return false, nil
+	}
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return false, err
+	}
+	head, _, branch, dirty, err := g.state(ctx, a.Project)
+	if err != nil {
+		return false, err
+	}
+	if branch != item.Branch || dirty || head == adopted {
+		return false, nil
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return false, ErrUnknownRepo
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return false, err
+	}
+	if _, err := g.git(ctx, a.Project, "cat-file", "-e", adopted+"^{commit}"); err != nil {
+		if _, err := g.fleet.git.runCtx(ctx, a.Project, cred, "fetch", "--no-tags", "origin", item.Branch); err != nil {
+			return false, err
+		}
+		if _, err := g.git(ctx, a.Project, "cat-file", "-e", adopted+"^{commit}"); err != nil {
+			return false, err
+		}
+	}
+	if !g.descends(ctx, a.Project, head, adopted) {
+		// The checkout has commits of its own: merging the adopted head is
+		// the implementer's work, never a fast-forward.
+		return false, nil
+	}
+	if _, err := g.git(ctx, a.Project, "merge", "--ff-only", adopted); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// adoptedHeadBehind reads the worker's checkout and answers the two heads the
+// implementer's prompt names when the checkout could not be fast-forwarded
+// onto the adopted head: the head the journal adopted for the delivery pull
+// request and the checkout's own head. A checkout already on the adopted
+// head answers none.
+func (g *factoryGit) adoptedHeadBehind(ctx context.Context, item FactoryItem, worker FactoryWorker) (remote, head string, ok bool, err error) {
+	if len(item.PRs) == 0 {
+		return "", "", false, nil
+	}
+	remote = strings.TrimSpace(item.PRs[len(item.PRs)-1].HeadSHA)
+	if remote == "" || !factoryCommitPattern.MatchString(remote) {
+		return "", "", false, nil
+	}
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return "", "", false, err
+	}
+	head, _, branch, _, err := g.state(ctx, a.Project)
+	if err != nil {
+		return "", "", false, err
+	}
+	if branch != item.Branch || head == "" || head == remote {
+		return "", "", false, nil
+	}
+	return remote, head, true, nil
 }
 
 // descends reports whether head is expectedRemote or built on it, so that
@@ -1223,7 +1365,18 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		}
 		return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
 	}
-	if _, err := g.git(ctx, a.Project, factoryGitArgs("rebase", "--onto", newBase, oldBase)...); err != nil {
+	// A branch that already merged its base has a merge commit after it.
+	// Rebasing linearizes that merge and replays the base branch's own
+	// commits on top of themselves, which conflict; the branch takes the
+	// new base by a merge, as a branch off its base does.
+	merges, err := g.git(ctx, a.Project, factoryGitArgs("rev-list", "--merges", "--count", oldBase+"..HEAD")...)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("factory: restack could not read whether the checkout merged %s: %v", factorySeedShortSHA(oldBase), err)
+	}
+	if merges != "0" {
+		return "", "", nil, g.restackMerged(ctx, a.Project, oldBase, newBase)
+	}
+	if err := g.rebaseOnto(ctx, a.Project, newBase, oldBase); err != nil {
 		// Cleanup runs on a detached context: a cancelled restack must still
 		// abort, or .git/rebase-merge stays behind and wedges the checkout.
 		// NUL-separated, so a path that holds a space or a non-ASCII byte is
@@ -1233,38 +1386,99 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		_, _ = g.git(abortCtx, a.Project, "rebase", "--abort")
 		cancel()
 		if ctx.Err() != nil {
-			return "", "", nil, err
+			return "", "", nil, &factoryRestackRebaseFailed{Err: err}
 		}
 		paths := factoryPathList(unmerged)
 		if len(paths) == 0 {
-			return "", "", nil, err
+			// A rebase that left nothing unmerged was aborted: if the
+			// checkout is still clean on the item's own branch at the head
+			// read before the rebase, nothing was rewritten and the branch
+			// takes the new base by a merge as a branch off its base does.
+			// A checkout that moved, is dirty or cannot be read stays
+			// uncertain.
+			if after, _, afterBranch, afterDirty, stateErr := g.state(ctx, a.Project); stateErr == nil &&
+				afterBranch == item.Branch && !afterDirty && after == head {
+				return "", "", nil, g.restackOffBase(ctx, a.Project, oldBase, newBase)
+			}
+			return "", "", nil, &factoryRestackRebaseFailed{Err: err}
 		}
 		return "", "", paths, nil
 	}
 	head, tree, branch, dirty, err = g.state(ctx, a.Project)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, &factoryRestackRebaseFailed{Err: err}
 	}
 	if branch != item.Branch || dirty || head == oldBase {
-		return "", "", nil, fmt.Errorf("factory: restack did not produce a clean rebased branch")
+		return "", "", nil, &factoryRestackRebaseFailed{Err: fmt.Errorf("factory: restack did not produce a clean rebased branch")}
 	}
 	return head, tree, nil, nil
 }
 
 // factoryRestackOffBase is Restack's answer when the checkout does not descend
 // from the base the restack replays from, and so has nothing of its own to
-// replay from there. It changed nothing, and it is not a failure to read: the
-// journal names a base the branch never merged, which is the implementer's merge
-// to make, exactly as a rebase git could not apply is. Paths are the files a
-// merge of the new base into the branch would conflict in; none means it merges
-// cleanly.
+// replay from there — or when the branch has merged that base, so a rebase
+// would replay the base's own commits. It changed nothing, and it is not a
+// failure to read: the journal names a base the branch never merged, which is
+// the implementer's merge to make, exactly as a rebase git could not apply is.
+// Paths are the files a merge of the new base into the branch would conflict
+// in; none means it merges cleanly.
 type factoryRestackOffBase struct {
 	OldBase string
 	Paths   []string
+	// Merged marks a branch that stands on OldBase but already merged it: a
+	// rebase would linearize the merge and replay the base's own commits, so
+	// the branch takes the new base by a merge as an off-base one does.
+	Merged bool
 }
 
 func (e *factoryRestackOffBase) Error() string {
+	if e.Merged {
+		return fmt.Sprintf("factory: the branch has merged %s and cannot be rebased", factorySeedShortSHA(e.OldBase))
+	}
 	return fmt.Sprintf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(e.OldBase))
+}
+
+// factoryRestackRebaseFailed is Restack's answer when the rebase ran and the
+// checkout cannot be proven unchanged — its head moved, the tree is dirty,
+// the abort left nothing unmerged and the state cannot be read, or the
+// committed result is not clean. The outcome is uncertain, and the error
+// carries the bounded, masked tail of git's stderr, so the decision says why.
+type factoryRestackRebaseFailed struct {
+	Err error
+}
+
+func (e *factoryRestackRebaseFailed) Error() string {
+	if e.Err == nil {
+		return "factory: the restack rebase failed"
+	}
+	return e.Err.Error()
+}
+
+func (e *factoryRestackRebaseFailed) Unwrap() error { return e.Err }
+
+// Is reports a failed rebase as the uncertain outcome it is, so a peer host's
+// receipt says uncertain while the origin's effect still wraps it as one.
+func (e *factoryRestackRebaseFailed) Is(target error) bool { return target == ErrFactoryUncertain }
+
+// factoryRestackStderrLimit bounds the tail of git's stderr a failed restack
+// carries into its error, so the decision says why and a noisy rebase cannot
+// grow the item.
+const factoryRestackStderrLimit = 1024
+
+// rebaseOnto replays the item's own commits onto newBase. A failure carries
+// a bounded, masked tail of git's stderr, so the decision text says why the
+// rebase stopped ("could not apply …", "untracked working tree files would be
+// overwritten", …).
+func (g *factoryGit) rebaseOnto(ctx context.Context, dir, newBase, oldBase string) error {
+	args := append([]string{"--no-replace-objects"}, factoryGitArgs("rebase", "--onto", newBase, oldBase)...)
+	detail, err := g.fleet.git.runCtxStderr(ctx, dir, Credential{}, factoryRestackStderrLimit, args...)
+	if err == nil {
+		return nil
+	}
+	if detail = tailsanitize(factoryMaskError(detail), factoryRestackStderrLimit); detail != "" {
+		return fmt.Errorf("%w: %s", err, detail)
+	}
+	return err
 }
 
 // restackOffBase answers why a restack whose branch is off oldBase can go on
@@ -1273,11 +1487,22 @@ func (e *factoryRestackOffBase) Error() string {
 // has nothing to merge and keeps the plain refusal, as does a merge git could
 // not be asked about.
 func (g *factoryGit) restackOffBase(ctx context.Context, dir, oldBase, newBase string) error {
+	return g.restackByMerge(ctx, dir, oldBase, newBase, false)
+}
+
+// restackMerged answers a restack whose branch already merged the base it
+// stands on: it answers it as it answers a branch off its base, because the
+// branch takes the new base by a merge either way.
+func (g *factoryGit) restackMerged(ctx context.Context, dir, oldBase, newBase string) error {
+	return g.restackByMerge(ctx, dir, oldBase, newBase, true)
+}
+
+func (g *factoryGit) restackByMerge(ctx context.Context, dir, oldBase, newBase string, merged bool) error {
 	refused := fmt.Errorf("factory: %s %s", factoryRestackNotOnBase, factorySeedShortSHA(oldBase))
 	if _, err := g.git(ctx, dir, "merge-base", "--is-ancestor", newBase, "HEAD"); err == nil || !isGitExit(err, 1) {
 		return refused
 	}
-	off := &factoryRestackOffBase{OldBase: oldBase}
+	off := &factoryRestackOffBase{OldBase: oldBase, Merged: merged}
 	out, err := g.raw(ctx, dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", newBase)
 	switch {
 	case err == nil:

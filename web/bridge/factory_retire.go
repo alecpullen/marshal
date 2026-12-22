@@ -122,7 +122,16 @@ func (c *FactoryController) retireFinishedCheckouts(ctx context.Context) error {
 	grace := c.factoryCheckoutGrace()
 	now := c.now()
 	var errs []error
-	for _, item := range c.store.List() {
+	// Every ten minutes the sweep reads the whole journal rather than the hot
+	// list, so an archived item that still holds a checkout is retired
+	// eventually (spec D2): the hot list leaves out an item closed more than
+	// a day ago.
+	items := c.store.List()
+	if now.Sub(c.retireSweptAt) >= 10*time.Minute {
+		c.retireSweptAt = now
+		items = c.store.ListAll()
+	}
+	for _, item := range items {
 		if item.State != "closed" && item.State != "discarded" {
 			continue
 		}

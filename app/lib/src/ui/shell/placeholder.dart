@@ -6,11 +6,27 @@ import '../kit/kit.dart';
 /// A place this phase does not build yet, drawn as §7 requires: a disabled
 /// row where it will live, with one line naming the phase that brings it. It
 /// is never drawn as working.
+///
+/// Under a [TopBarScope] the bar above it carries its name; with no scope it
+/// draws as it always did.
 Widget plannedPlace(Place place, NavModel nav) {
   final (name, note) = _about(place, nav);
-  return SingleChildScrollView(
-    padding: const EdgeInsets.all(Layout.pageSide),
-    child: StateMessage.planned(name: name, note: note),
+  return Builder(
+    builder: (context) {
+      final content = SingleChildScrollView(
+        padding: const EdgeInsets.all(Layout.pageSide),
+        child: StateMessage.planned(name: name, note: note),
+      );
+      final scope = TopBarScope.maybeOf(context);
+      if (scope == null) return content;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          scope.bar(title: name),
+          Expanded(child: content),
+        ],
+      );
+    },
   );
 }
 

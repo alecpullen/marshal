@@ -255,6 +255,15 @@ func (f *Fleet) hasOwnBinary() bool {
 	return f.ownPath != ""
 }
 
+// forceSelfRestart asks for a restart of the running build now, walking over
+// any busy holder, as `marshal daemon restart --now` does.
+func (f *Fleet) forceSelfRestart(reason string) {
+	f.sweepMu.Lock()
+	line := f.fireSelfRestart(context.Background(), reason, false, true)
+	f.sweepMu.Unlock()
+	slog.Default().Info("webbridge: forced the daemon to restart", "reason", reason, "progress", line)
+}
+
 // ownRestart is the daemon's own pending restart for GET /api/daemon. It is a
 // fresh value: a caller never shares the field a sweep may be replacing.
 func (f *Fleet) ownRestart() *DaemonRestart {

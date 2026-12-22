@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart' hide matches;
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
@@ -902,6 +903,58 @@ void main() {
     expect(kinds(factoryItem(state: 'needs_input')), [AskKind.recovery]);
     expect(kinds(factoryItem(state: 'ready')), [AskKind.completion]);
     expect(kinds(factoryItem(state: 'implementing')), isEmpty);
+  });
+
+  test('asksOf adds a plan change ask when status has a pending revision', () {
+    FactoryItemStatus pendingStatus(String? assessmentState) =>
+        FactoryItemStatus(
+          itemID: 'item-1',
+          retryNeedsRounds: false,
+          unpushed: 0,
+          unpushedKnown: false,
+          observedAt: '2026-11-17T09:00:00Z',
+          waitingSince: '2026-11-17T09:00:00Z',
+          pendingRevision: FactoryPendingPlanChange(
+            id: 'rev-1',
+            version: 3,
+            baseRevision: 1,
+            baseHash: 'hash-1',
+            candidateHash: 'candidate-rev-1',
+            createdBy: 'studio',
+            createdAt: '2026-11-17T08:50:00Z',
+            status: 'proposed',
+            assessmentState: assessmentState,
+          ),
+        );
+    final ask = asksOf(
+      'local',
+      factoryItem(state: 'implementing'),
+      status: pendingStatus('unavailable'),
+      now: DateTime.utc(2026, 11, 17, 9),
+    ).single;
+    expect(ask.kind, AskKind.planChange);
+    expect(ask.id, 'item-1:planChange');
+    expect(ask.title, 'Plan change proposed');
+    expect(ask.body, 'Proposed by studio · 10m ago · not assessed');
+    expect(ask.actions, const [
+      AskAction('Review change', primary: true, kind: AskActionKind.open),
+    ]);
+    // It blocks the work until a person decides the change, so it is listed
+    // under Needs you, and it names the proposal's own moment as its wait.
+    expect(ask.blocking, isTrue);
+    expect(ask.source, AskSource.factory);
+    expect(ask.since, DateTime.utc(2026, 11, 17, 8, 50));
+    // The assessment state in words: an answer, a failure, and one that never
+    // ran.
+    String words(String? state) => asksOf(
+      'local',
+      factoryItem(state: 'implementing'),
+      status: pendingStatus(state),
+      now: DateTime.utc(2026, 11, 17, 9),
+    ).single.body;
+    expect(words('not_requested'), endsWith('not assessed'));
+    expect(words('assessed'), endsWith('assessed'));
+    expect(words('failed'), endsWith('assessment failed'));
   });
 
   /// One pending decision of [kind], as the bridge records it.

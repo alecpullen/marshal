@@ -61,6 +61,7 @@ var coordinatorPeerFactoryKeyless = map[string]bool{
 	"worker-live":           true,
 	"mirror-tips":           true,
 	"live-worker-runtimes":  true,
+	"pending-question":      true,
 	"stop":                  true,
 	"cancel":                true,
 	"cancel-children":       true,
@@ -236,16 +237,19 @@ func (s *Server) coordinatorPeerFactoryCall(ctx context.Context, op string, req 
 	result, runErr := s.coordinatorPeerFactoryRun(ctx, op, grant, req)
 	if runErr != nil {
 		// The detail stays with this host's operator: the origin reads only
-		// the code, and the paths and repository URLs never leave here.
+		// the code and, for a restack, the classification its decision
+		// needs — the branch's base and merge-tree paths, or git's masked
+		// stderr tail. Repository URLs never leave here.
 		slog.Default().Warn("webbridge: a peer factory operation was refused",
 			"operation", op, "item", req.ItemID, "effect", req.EffectID, "err", runErr)
 		state, failure := contract.CoordinatorPeerFactoryRefused, coordinatorPeerFactoryFailureCode(runErr)
 		if errors.Is(runErr, ErrFactoryUncertain) {
 			state = contract.CoordinatorPeerFactoryUncertain
 		}
+		detail := coordinatorPeerFactoryRestackFailure(op, runErr)
 		updated, uerr := svc.store.UpdateReceipt(req.Origin, req.ItemID, req.EffectID, op, func(r *coordinatorPeerFactoryReceiptRecord) bool {
 			r.Receipt.State, r.Receipt.Failure = state, failure
-			r.Receipt.Result = nil
+			r.Receipt.Result = detail
 			return true
 		})
 		if uerr != nil {
@@ -511,6 +515,50 @@ func (s *Server) coordinatorPeerFactoryRun(ctx context.Context, op string, grant
 		}{child})
 	case "cancel-children":
 		if err := host.CancelChildren(ctx, item); err != nil {
+			return nil, factoryPeerFactoryRefusal(err)
+		}
+		return nil, nil
+	case "pending-question", "answer-question":
+		questions, ok := host.(factoryWorkerQuestions)
+		if !ok {
+			return nil, fmt.Errorf("%w: this host cannot answer a worker's question", ErrFactoryRefused)
+		}
+		var args struct {
+			Worker     *FactoryWorker `json:"worker"`
+			QuestionID string         `json:"questionId"`
+			Answers    *Answers       `json:"answers"`
+		}
+		if err := coordinatorPeerFactoryPayload(req.Payload, &args); err != nil {
+			return nil, err
+		}
+		if args.Worker == nil {
+			return nil, fmt.Errorf("%w: the operation names no worker", ErrCoordinatorInput)
+		}
+		if op == "pending-question" {
+			q, ok, err := questions.PendingQuestion(ctx, item, *args.Worker)
+			if err != nil {
+				return nil, factoryPeerFactoryRefusal(err)
+			}
+			if !ok {
+				return coordinatorPeerFactoryResult(struct{}{})
+			}
+			return coordinatorPeerFactoryResult(struct {
+				Question *factoryWorkerQuestion `json:"question,omitempty"`
+			}{&q})
+		}
+		if args.QuestionID == "" {
+			return nil, fmt.Errorf("%w: the answer names no question", ErrCoordinatorInput)
+		}
+		if args.Answers == nil {
+			return nil, fmt.Errorf("%w: the answer names no answers", ErrCoordinatorInput)
+		}
+		if err := questions.AnswerQuestion(ctx, item, *args.Worker, args.QuestionID, *args.Answers); err != nil {
+			if errors.Is(err, ErrGone) {
+				// The question is already gone, so the answer has nothing
+				// left to resolve: the home clears its decision as it does
+				// when the local host answers ErrGone.
+				return nil, nil
+			}
 			return nil, factoryPeerFactoryRefusal(err)
 		}
 		return nil, nil

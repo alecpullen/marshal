@@ -13,6 +13,7 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
+import '../../support/fake_services.dart';
 
 /// A one-step transcript, distinct per session, so a test can say which
 /// thread the app is showing from what is on screen.
@@ -66,10 +67,13 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
     await tester.pump(const Duration(milliseconds: 400));
     await tester.enterText(
-      find.descendant(
-        of: find.byType(ProjectComposer),
-        matching: find.byType(EditableText),
-      ),
+      // The last field is the composer's: the bar's search comes first.
+      find
+          .descendant(
+            of: find.byType(ProjectComposer),
+            matching: find.byType(EditableText),
+          )
+          .last,
       text,
     );
     await tester.pump();
@@ -129,13 +133,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
@@ -206,13 +212,15 @@ void main() {
         EmberApp(
           brightness: Brightness.light,
           home: Studio(
-            store: fixture.store,
-            inbox: inboxModel,
-            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-            newWorkFor: (host, root) => NewWorkModel.forProject(
-              project('/home/u/marshal'),
-              fixture.clientFor('local'),
-              host: 'local',
+            services: fakeServices(
+              store: fixture.store,
+              inbox: inboxModel,
+              threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+              newWorkFor: (host, root) => NewWorkModel.forProject(
+                project('/home/u/marshal'),
+                fixture.clientFor('local'),
+                host: 'local',
+              ),
             ),
             initialPlace: const Place(
               PlaceKind.thread,
@@ -297,13 +305,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
@@ -320,10 +330,13 @@ void main() {
     expect(find.textContaining('did not confirm'), findsNothing);
 
     await tester.enterText(
-      find.descendant(
-        of: find.byType(ProjectComposer),
-        matching: find.byType(EditableText),
-      ),
+      // The last field is the composer's: the bar's search comes first.
+      find
+          .descendant(
+            of: find.byType(ProjectComposer),
+            matching: find.byType(EditableText),
+          )
+          .last,
       'Fix the signup redirect',
     );
     await tester.pump();
@@ -381,13 +394,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
@@ -450,13 +465,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
@@ -537,13 +554,15 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
@@ -561,13 +580,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Start a new agent'), findsOneWidget);
 
-    // The sidebar has a field of its own, so the composer's is named by its
-    // screen.
+    // The bar's search sits above the page and inside the composer's subtree,
+    // so the composer's own field is the last one drawn.
     await tester.enterText(
-      find.descendant(
-        of: find.byType(ProjectComposer),
-        matching: find.byType(EditableText),
-      ),
+      find
+          .descendant(
+            of: find.byType(ProjectComposer),
+            matching: find.byType(EditableText),
+          )
+          .last,
       'Fix the login redirect',
     );
     await tester.pump();
@@ -649,26 +670,28 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
-          // Both hosts answer with a project, so the dialog may start on
-          // either (spec D10, P8 plan 2 decision 6).
-          newWorkFor: (host, root) => NewWorkModel.forHosts(
-            host: host,
-            routes: {
-              'local': NewWorkRoutes.forProject(
-                project('/home/u/marshal'),
-                fixture.clientFor('local'),
-              ),
-              'studio': NewWorkRoutes.forProject(
-                project('/home/u/studio'),
-                fixture.clientFor('studio'),
-              ),
-            },
-            project: host == 'studio'
-                ? project('/home/u/studio')
-                : project('/home/u/marshal'),
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+            // Both hosts answer with a project, so the dialog may start on
+            // either (spec D10, P8 plan 2 decision 6).
+            newWorkFor: (host, root) => NewWorkModel.forHosts(
+              host: host,
+              routes: {
+                'local': NewWorkRoutes.forProject(
+                  project('/home/u/marshal'),
+                  fixture.clientFor('local'),
+                ),
+                'studio': NewWorkRoutes.forProject(
+                  project('/home/u/studio'),
+                  fixture.clientFor('studio'),
+                ),
+              },
+              project: host == 'studio'
+                  ? project('/home/u/studio')
+                  : project('/home/u/marshal'),
+            ),
           ),
           initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
@@ -695,10 +718,13 @@ void main() {
     expect(find.textContaining('Host: studio'), findsOneWidget);
 
     await tester.enterText(
-      find.descendant(
-        of: find.byType(ProjectComposer),
-        matching: find.byType(EditableText),
-      ),
+      // The last field is the composer's: the bar's search comes first.
+      find
+          .descendant(
+            of: find.byType(ProjectComposer),
+            matching: find.byType(EditableText),
+          )
+          .last,
       'Fix the studio redirect',
     );
     await tester.pump();

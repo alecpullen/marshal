@@ -352,6 +352,7 @@ func init() {
 	migrations = append(migrations, migrateChunkLexicalIndex)
 	migrations = append(migrations, migrateMessageReflection)
 	migrations = append(migrations, migrateToolAuditVerification)
+	migrations = append(migrations, migrateSkillDrafts)
 	migrations = append(migrations, migrateProjectSuggestions)
 }
 

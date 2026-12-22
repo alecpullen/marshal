@@ -156,6 +156,41 @@ func userConfigPreferShared(t *testing.T, path string) []string {
 // across the four sources: a built-in and a shared copy of one declared name
 // are both listed under their own scopes, the effective copy is the one the
 // resolution holds, and the saved preference marks every copy of the name.
+func TestTheListingReportsTheSkillTypeAndLabel(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	global, _ := skillStores(t, home, work)
+	typed := "+++\nname = \"fix-build\"\ndescription = \"A typed skill\"\ntype = \"troubleshooting\"\n+++\n\nBody.\n"
+	if err := os.WriteFile(filepath.Join(global, "fix-build.md"), []byte(typed), 0o644); err != nil {
+		t.Fatalf("write typed skill: %v", err)
+	}
+	unknown := "+++\nname = \"mystery\"\ndescription = \"An unknown type\"\ntype = \"mystery\"\n+++\n\nBody.\n"
+	if err := os.WriteFile(filepath.Join(global, "mystery.md"), []byte(unknown), 0o644); err != nil {
+		t.Fatalf("write unknown-type skill: %v", err)
+	}
+
+	sess, _ := newSkillSession(t, home, work, Deps{})
+	entries, err := sess.Skills(context.Background())
+	if err != nil {
+		t.Fatalf("Skills: %v", err)
+	}
+
+	typedEntry := entryFor(t, entries, "global", "fix-build.md")
+	if typedEntry.Type != "troubleshooting" {
+		t.Errorf("fix-build.md Type = %q, want troubleshooting", typedEntry.Type)
+	}
+	if typedEntry.TypeLabel != "Troubleshooting" {
+		t.Errorf("fix-build.md TypeLabel = %q, want Troubleshooting", typedEntry.TypeLabel)
+	}
+
+	unknownEntry := entryFor(t, entries, "global", "mystery.md")
+	if unknownEntry.Type != "" {
+		t.Errorf("mystery.md Type = %q, want empty", unknownEntry.Type)
+	}
+	if unknownEntry.TypeLabel != "Uncategorized" {
+		t.Errorf("mystery.md TypeLabel = %q, want Uncategorized", unknownEntry.TypeLabel)
+	}
+}
+
 func TestTheListingNamesEverySourceWithItsWinnerAndThePreference(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
 	global, _ := skillStores(t, home, work)

@@ -677,6 +677,91 @@ func TestSessionStackBadSubagent(t *testing.T) {
 	}
 }
 
+// TestRecallRoutesProxyTheChild pins the three recall routes: each resolves
+// the child method with its params and returns the agent's JSON unchanged,
+// and a GET with an empty q answers 400 without calling the child.
+func TestRecallRoutesProxyTheChild(t *testing.T) {
+	const (
+		recallBody  = `{"hits":[{"ref":{"sessionId":"s-1","turnSeq":1,"role":"user","createdAt":"2026-12-21T10:00:00Z","live":true},"snippet":{"match":"phrase"},"score":1}],"total":1}`
+		contextBody = `{"ref":{"sessionId":"s-1","turnSeq":1,"role":"user","createdAt":"2026-12-21T10:00:00Z","live":true},"turns":[{"ref":{"sessionId":"s-1","turnSeq":1,"role":"user","createdAt":"2026-12-21T10:00:00Z","live":true},"content":"phrase","matched":true}]}`
+		quoteBody   = `{"text":"draft\n\n[quote]","truncated":true,"omitted":1}`
+	)
+	tr := &captureTransport{results: map[string]json.RawMessage{
+		"session/recall":         json.RawMessage(recallBody),
+		"session/recall_context": json.RawMessage(contextBody),
+		"session/recall_quote":   json.RawMessage(quoteBody),
+	}}
+	s, reg, _, _ := newTestServer(t, tr)
+	reg.track("s-1", AgentPath("/tmp/work"))
+
+	// GET /api/sessions/{id}/recall?q=&cursor=
+	rec := doReq(t, s, http.MethodGet, "/api/sessions/s-1/recall?q=my+phrase&cursor=cur-1", nil, nil)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != recallBody {
+		t.Fatalf("recall route: %d %s", rec.Code, rec.Body.String())
+	}
+	// POST /api/sessions/{id}/recall/context
+	rec = doReq(t, s, http.MethodPost, "/api/sessions/s-1/recall/context", map[string]any{
+		"ref":      map[string]any{"sessionId": "s-1", "turnSeq": 1, "role": "user", "createdAt": "2026-12-21T10:00:00Z", "live": true},
+		"loadMore": "after",
+	}, nil)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != contextBody {
+		t.Fatalf("recall context route: %d %s", rec.Code, rec.Body.String())
+	}
+	// POST /api/sessions/{id}/recall/quote
+	rec = doReq(t, s, http.MethodPost, "/api/sessions/s-1/recall/quote", map[string]any{
+		"refs":          []map[string]any{{"sessionId": "s-1", "turnSeq": 1, "role": "user", "createdAt": "2026-12-21T10:00:00Z", "live": true}},
+		"existingDraft": "draft",
+	}, nil)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != quoteBody {
+		t.Fatalf("recall quote route: %d %s", rec.Code, rec.Body.String())
+	}
+
+	tr.mu.Lock()
+	seen := map[string]string{}
+	for _, f := range tr.seen {
+		seen[f.method] = f.params
+	}
+	tr.mu.Unlock()
+	if p := seen["session/recall"]; !strings.Contains(p, `"sessionId":"s-1"`) || !strings.Contains(p, `"query":"my phrase"`) || !strings.Contains(p, `"cursor":"cur-1"`) {
+		t.Errorf("session/recall params = %s", p)
+	}
+	if p := seen["session/recall_context"]; !strings.Contains(p, `"sessionId":"s-1"`) || !strings.Contains(p, `"loadMore":"after"`) || !strings.Contains(p, `"ref"`) {
+		t.Errorf("session/recall_context params = %s", p)
+	}
+	if p := seen["session/recall_quote"]; !strings.Contains(p, `"sessionId":"s-1"`) || !strings.Contains(p, `"existingDraft":"draft"`) || !strings.Contains(p, `"refs"`) {
+		t.Errorf("session/recall_quote params = %s", p)
+	}
+
+	// An empty or whitespace q answers 400 and calls the child at all.
+	before := len(tr.seen)
+	for _, q := range []string{"", "   "} {
+		rec = doReq(t, s, http.MethodGet, "/api/sessions/s-1/recall?q="+strings.ReplaceAll(q, " ", "%20"), nil, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("recall route with q=%q: status %d, want 400", q, rec.Code)
+		}
+	}
+	tr.mu.Lock()
+	after := len(tr.seen)
+	tr.mu.Unlock()
+	if after != before {
+		t.Errorf("an empty q called the child %d times", after-before)
+	}
+
+	// The unsupported-child mapping still applies.
+	s, reg, _, _ = newTestServer(t, &captureTransport{errs: map[string]*rpcError{
+		"session/recall": {Code: -32601, Message: "method not found"},
+	}})
+	reg.track("s-1", AgentPath("/tmp/work"))
+	rec = doReq(t, s, http.MethodGet, "/api/sessions/s-1/recall?q=phrase", nil, nil)
+	if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), "recall_unsupported") {
+		t.Fatalf("unsupported: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, s, http.MethodGet, "/api/sessions/nope/recall?q=phrase", nil, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown session: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 const testRosterResult = `{"roles":[{"role":"implementer","preset":"fast","model":"m"}]}`
 
 func TestSessionRosterRoute(t *testing.T) {

@@ -1,16 +1,29 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/marshal_reference.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/pulls_store.dart';
+import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/marshal/conversation_card.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_entry.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
 import 'package:marshal_app/src/ui/marshal/reference_picker.dart';
+import 'package:marshal_app/src/ui/shell/shell.dart' show Studio;
+
+import '../../model/support.dart'
+    show FixtureHost, ModelFixture, agent, factoryItem, project;
+
+import '../../support/fake_services.dart';
 
 /// Task 5 of the agent-first Studio plan: Marshal's destination.
 ///
@@ -1435,6 +1448,17 @@ void main() {
     await tester.tap(find.text('Panel'));
     await tester.pump();
     expect(find.text('Overview'), findsOneWidget);
+
+    // An old daemon with no supervisor snapshot still draws the legacy
+    // Overview, Work and Activity from the model alone.
+    expect(find.text('Needs you'), findsOneWidget);
+    expect(find.text('Recover the session'), findsOneWidget);
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    expect(find.text('cli-frontend'), findsOneWidget);
+    await tester.tap(find.text('Activity'));
+    await tester.pump();
+    expect(find.text('Recent activity'), findsOneWidget);
   });
 
   testWidgets('on a phone the panel is one dismissible sheet', (tester) async {
@@ -2165,4 +2189,199 @@ void main() {
     expect(scroll.offset, offset);
     expect(find.text('Line 0'), findsNothing);
   });
+
+  // ── The conversation cards in the shell region (plan 08 task 2) ──────────
+
+  /// One daemon as `/api/daemon` answers it: the identity the shell proves
+  /// before it validates a card against the fresh store.
+  Map<String, dynamic> daemonInfo(String identity) => DaemonInfo(
+    version: 'dev',
+    profile: '',
+    pid: 42,
+    startedAt: 0,
+    socket: '',
+    instanceID: identity,
+    projects: const [],
+    pinned: const [],
+    children: const [],
+    hosts: const [],
+  ).toJson();
+
+  /// A `factory_submit_plans` answer as `factoryToolSubmitResult` in
+  /// web/bridge/mcp_factory_tools.go writes it.
+  Map<String, dynamic> submitResultJson({
+    String projectId = 'p-a',
+    String submissionId = 'sub-1',
+    String itemId = 'wo-1',
+    int version = 1,
+    String state = 'draft',
+  }) => <String, dynamic>{
+    'projectId': projectId,
+    'submissionId': submissionId,
+    'plans': [
+      <String, dynamic>{
+        'key': '01',
+        'itemId': itemId,
+        'version': version,
+        'state': state,
+        'planBytes': 120,
+        'planSha256': 'aa',
+        'specBytes': 80,
+        'specSha256': 'bb',
+      },
+    ],
+  };
+
+  testWidgets(
+    'the shell resolves a validated submit card in the transcript and '
+    'Discuss attaches its reference',
+    (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final fixture = (await tester.runAsync(
+        () => ModelFixture.start([
+          FixtureHost(
+            name: 'local',
+            projects: [
+              project('/home/u/alpha', mcpProjectID: 'p-a', repoID: 'repo-1'),
+            ],
+            agents: [agent(id: 'a-1', project: '/home/u/alpha')],
+            factoryItems: [
+              factoryItem(
+                id: 'wo-1',
+                title: 'Work item',
+                project: '/home/u/alpha',
+                version: 1,
+                state: 'approved',
+                submission: const FactorySubmissionRef(
+                  id: 'sub-1',
+                  title: 'Submission sub-1',
+                  position: 1,
+                  size: 1,
+                ),
+              ),
+            ],
+          ),
+        ], now: now),
+      ))!;
+      fixture.serve('local', '/api/daemon', daemonInfo('d-1'));
+      await tester.runAsync(() => fixture.refresh());
+
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      await tester.runAsync(() => factory.refresh('local'));
+
+      final pullsStore = PullsStore(fixture.registry, fixture.store);
+      addTearDown(pullsStore.dispose);
+      final pulls = PullsModel(pullsStore, client: fixture.clientFor);
+      addTearDown(pulls.dispose);
+
+      final inbox = InboxModel(fixture.store, client: fixture.clientFor);
+      addTearDown(inbox.dispose);
+
+      final store = StackStore.seeded(
+        StackSnapshot(
+          sessionID: 's-a',
+          rev: 1,
+          roots: const ['turn:1'],
+          nodes: [
+            const WireNode(id: 'turn:1', kind: 'turn', children: ['tool:1']),
+            WireNode(
+              id: 'tool:1',
+              kind: 'tool',
+              parent: 'turn:1',
+              tool: WireTool(
+                name: 'factory_submit_plans',
+                display: 'Submit plans',
+                calls: [
+                  WireCall(
+                    callID: 'call-1',
+                    output: jsonEncode(submitResultJson()),
+                    at: now.millisecondsSinceEpoch,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+
+      // The open task and the handoff it dispatched, with a failed
+      // assignment whose blocker card the handoff boundary draws.
+      final model = MarshalModel.seeded(
+        host: 'local',
+        task: MarshalTask(
+          id: 'a',
+          sessionId: 's-a',
+          title: 'Task a',
+          state: MarshalTaskState.open,
+          updatedAt: now,
+          host: 'local',
+        ),
+        assignments: [
+          MarshalAssignment(
+            id: 'asg-api',
+            projectId: 'p-a',
+            projectName: 'api',
+            state: MarshalAssignmentState.failed,
+            reason: 'the task’s access to the project was revoked',
+            updatedAt: now,
+          ),
+        ],
+        observedAt: now,
+        now: () => now,
+      );
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Studio(
+            services: fakeServices(
+              store: fixture.store,
+              inbox: inbox,
+              pulls: pulls,
+              factory: factory,
+              threadStore: (_) => store,
+              marshalFor: (_) => model,
+            ),
+            initialPlace: const Place.marshal(host: 'local', id: 'a'),
+          ),
+        ),
+      );
+
+      // The supervisor's snapshot, the fresh factory read and the card
+      // resolution each answer asynchronously.
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 30)),
+        );
+      }
+      await tester.pump();
+
+      // The submit card is drawn above its own transcript row, and the
+      // handoff's blocker card once at the handoff boundary.
+      expect(find.byType(ConversationCard), findsNWidgets(2));
+      expect(find.text('Submission sub-1'), findsOneWidget);
+
+      // Discuss attaches the card's validated identity as a removable
+      // reference to the coordinator's draft and sends nothing.
+      final submitCard = find.ancestor(
+        of: find.text('Submission sub-1'),
+        matching: find.byType(ConversationCard),
+      );
+      await tester.tap(
+        find.descendant(of: submitCard, matching: find.text('Discuss')),
+      );
+      await tester.pump();
+
+      final reference = model.references.single;
+      expect(reference.kind, MarshalReferenceKind.submission);
+      expect(reference.host, 'local');
+      expect(reference.projectId, 'p-a');
+      expect(reference.resourceId, 'sub-1');
+    },
+  );
 }

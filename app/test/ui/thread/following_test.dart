@@ -1,4 +1,3 @@
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
@@ -7,6 +6,7 @@ import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/transcript_activity.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/selection_layer.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
@@ -637,6 +637,66 @@ void main() {
     expect(view.anchor!.nodeId, anchor.nodeId);
     expect(_topOf(tester, step), closeTo(before, 0.5));
     expect(view.unseen, 1);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a card above a row keeps the reading place', (tester) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    // A card the caller draws for one step: it starts empty and appears
+    // above the row while the person reads older content, the way a
+    // refreshed card does beside the shared transcript.
+    final shown = ValueNotifier<bool>(false);
+    addTearDown(shown.dispose);
+    tester.view.physicalSize = const Size(900, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Transcript(
+          store: store,
+          view: view,
+          accessory: (nodeId) => nodeId != 'step:20'
+              ? null
+              : ValueListenableBuilder<bool>(
+                  valueListenable: shown,
+                  builder: (context, value, _) => value
+                      ? const SizedBox(
+                          height: 60,
+                          child: Text('A card appeared above the row'),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final position = _position(tester);
+    position.jumpTo(position.maxScrollExtent / 2);
+    await tester.pumpAndSettle();
+    expect(view.following, isFalse);
+    final anchor = view.anchor!;
+    expect(anchor.nodeId, isNotEmpty);
+
+    // The card appears above the row the person reads: the reading place
+    // stays where it was, the parent does not jump and the transcript is
+    // not rebuilt or re-counted as unseen.
+    shown.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('A card appeared above the row'), findsOneWidget);
+    expect(view.anchor!.nodeId, anchor.nodeId);
+    expect(view.anchor!.offset, closeTo(anchor.offset, 0.5));
+    expect(view.unseen, 0);
+
+    // The row the card belongs to is drawn exactly once.
+    expect(find.text(_headline(20)), findsOneWidget);
 
     store.dispose();
     view.dispose();

@@ -159,15 +159,22 @@ class FloorHealthLine {
     required this.lanes,
     required this.lostRecent,
     this.lostRecentKnown = false,
+    this.idleSlots = 0,
   });
 
-  /// The scheduler's word: "running", "waiting" or "stopped", or "unknown"
-  /// when the bridge served no health at all. An absent answer is never drawn
-  /// as health, exactly as the Factory health block does not.
+  /// The scheduler's word: "running", "waiting", "stuck" or "stopped", or
+  /// "unknown" when the bridge served no health at all. An absent answer is
+  /// never drawn as health, exactly as the Factory health block does not.
   final String scheduler;
 
   final int lanesBusy;
   final int lanes;
+
+  /// How many agent slots sit idle while no queued item is eligible to start
+  /// on them, as the bridge counted them (idle-slot backfill D3). Zero when
+  /// capacity has an eligible item, and when the bridge omitted it: the line
+  /// then names no idle slot rather than guessing one.
+  final int idleSlots;
 
   /// Items whose current span is lost.
   final int lostNow;
@@ -344,24 +351,27 @@ List<FloorListGroup> floorListGroups(
 /// queue's lane count and how many an item holds now, and [lostRecent] is the
 /// lost time a caller has already summed from the item timelines;
 /// [lostRecentKnown] says whether that sum covered every item, because a sum
-/// that left some out is not the answer.
+/// that left some out is not the answer. [idleSlots] is how many agent slots
+/// the bridge says sit idle with no queued item eligible to take them.
 FloorHealthLine floorHealthLine({
   String? scheduler,
   List<FloorOrderSummary> orders = const [],
   Map<(String, String), FactoryItemStatus> statuses = const {},
   int lanes = 0,
   int held = 0,
+  int idleSlots = 0,
   Duration lostRecent = Duration.zero,
   bool lostRecentKnown = false,
 }) {
   final word = (scheduler ?? '').trim();
   return FloorHealthLine(
-    scheduler: const {'running', 'waiting', 'stopped'}.contains(word)
+    scheduler: const {'running', 'waiting', 'stopped', 'stuck'}.contains(word)
         ? word
         : 'unknown',
     lostNow: orders.where(_isLostNow).length,
     lanesBusy: held,
     lanes: lanes,
+    idleSlots: idleSlots,
     lostRecent: lostRecent,
     lostRecentKnown: lostRecentKnown,
   );

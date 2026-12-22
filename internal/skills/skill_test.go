@@ -275,3 +275,94 @@ func TestParseFrontmatterTOMLWithCRLF(t *testing.T) {
 		t.Errorf("body = %q, want it to contain 'Body.'", s.Body)
 	}
 }
+
+func TestParseTOMLType(t *testing.T) {
+	raw := `+++
+name = "fix-build"
+description = "Fix a broken build"
+type = "troubleshooting"
++++
+
+Body.
+`
+	skill, err := parseFrontmatter(raw)
+	if err != nil {
+		t.Fatalf("parseFrontmatter: %v", err)
+	}
+	if skill.Type != "troubleshooting" {
+		t.Fatalf("Type = %q, want troubleshooting", skill.Type)
+	}
+}
+
+func TestParseYAMLType(t *testing.T) {
+	raw := `---
+name: release-flow
+description: Release a version
+type: workflow
+---
+
+Body.
+`
+	skill, err := parseFrontmatter(raw)
+	if err != nil {
+		t.Fatalf("parseFrontmatter: %v", err)
+	}
+	if skill.Type != "workflow" {
+		t.Fatalf("Type = %q, want workflow", skill.Type)
+	}
+}
+
+func TestParseTypeAbsent(t *testing.T) {
+	raw := `+++
+name = "plain"
+description = "No type"
++++
+
+Body.
+`
+	skill, err := parseFrontmatter(raw)
+	if err != nil {
+		t.Fatalf("parseFrontmatter: %v", err)
+	}
+	if skill.Type != "" {
+		t.Fatalf("Type = %q, want empty", skill.Type)
+	}
+}
+
+func TestParseTypeUnknown(t *testing.T) {
+	raw := `+++
+name = "mystery-skill"
+description = "An unknown type"
+type = "mystery"
++++
+
+Body.
+`
+	skill, err := parseFrontmatter(raw)
+	if err != nil {
+		t.Fatalf("parseFrontmatter: %v", err)
+	}
+	if skill.Type != "" {
+		t.Fatalf("Type = %q, want empty for an unknown value", skill.Type)
+	}
+}
+
+func TestTypeLabel(t *testing.T) {
+	cases := []struct {
+		typ  string
+		want string
+	}{
+		{TypeWorkflow, "Workflow"},
+		{TypeChecklist, "Checklist"},
+		{TypeTemplate, "Template"},
+		{TypeTroubleshooting, "Troubleshooting"},
+		{TypeTechnicalReference, "Technical reference"},
+		{TypeCommandToolRecipe, "Command or tool recipe"},
+		{"", "Uncategorized"},
+	}
+	for _, c := range cases {
+		if got := TypeLabel(c.typ); got != c.want {
+			t.Errorf("TypeLabel(%q) = %q, want %q", c.typ, got, c.want)
+		}
+	}
+}

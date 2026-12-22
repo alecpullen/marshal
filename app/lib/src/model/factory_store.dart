@@ -141,6 +141,32 @@ class FactoryStore extends ChangeNotifier {
   /// with no body.
   final _listEtags = <Host, String>{};
 
+  /// Whether the list read asks the bridge for closed items it archives after a
+  /// day (spec D3). It is off until the view that shows done or history items
+  /// asks for them: the Timeline view draws merges from earlier days, which the
+  /// hot list leaves out.
+  bool _includeClosed = false;
+
+  /// Sets whether the list read asks the bridge for archived closed items, as
+  /// the Timeline view does when it opens and stops doing when it closes. A
+  /// change drops the validator and reads the list again, so the rows of the
+  /// other list are replaced rather than kept beside it.
+  void includeClosed(bool include) {
+    if (_includeClosed == include || _disposed) return;
+    _includeClosed = include;
+    _listEtags.clear();
+    for (final owner in _hosts.hosts) {
+      final routes = _generations.putIfAbsent(owner, () => {});
+      routes[_FactoryRead.items] = (routes[_FactoryRead.items] ?? 0) + 1;
+      final flight = _flights[owner]?[_FactoryRead.items];
+      if (flight != null && flight.active) {
+        flight.again = true;
+      } else if (_started) {
+        unawaited(_readFlight(owner, _FactoryRead.items));
+      }
+    }
+  }
+
   /// The agents that worked the closed items the summary list leaves out, per
   /// host. They stay the factory's own agents, whether or not the item is held.
   final _closedWorkers = <String, Set<String>>{};
@@ -1059,6 +1085,7 @@ class FactoryStore extends ChangeNotifier {
     try {
       final read = await owner.client.factoryItemSummaries(
         etag: _listEtags[owner],
+        includeClosed: _includeClosed,
       );
       if (!_isCurrent(owner, _FactoryRead.items, generation)) return;
       if (read.unchanged) {

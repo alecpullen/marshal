@@ -1,8 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/dag_model.dart' show FloorDag;
+import 'package:marshal_app/src/model/floor_model.dart' show FloorOrderSummary;
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/rack_model.dart' show RackSlot;
 import 'package:marshal_app/src/model/thread_ref.dart';
+import 'package:marshal_app/src/model/work_item_model.dart' show Stage;
 
 import 'support.dart';
 
@@ -717,6 +721,118 @@ void main() {
         expect(found.threads, isEmpty);
         expect(found.projects, isEmpty);
       }
+    });
+  });
+
+  group('the work search', () {
+    FloorOrderSummary order({
+      required String code,
+      String title = 'Ship the work item',
+      String project = 'alpha',
+      String host = 'studio-box',
+    }) => FloorOrderSummary(
+      host: host,
+      item: factoryItem(id: 'wo-$code', title: title),
+      code: code,
+      projectName: project,
+      stage: Stage.implement,
+      status: ThreadStatus.running,
+      doneSteps: 0,
+      totalSteps: 0,
+      progressLabel: '',
+      summaryLabel: '',
+      summaryStatus: ThreadStatus.running,
+      dag: const FloorDag(nodes: [], edges: [], defaultSelectedId: null),
+    );
+
+    RackSlot slot(
+      String id, {
+      String role = 'Implementer',
+      String host = 'studio-box',
+      String detail = 'Item',
+      String summary = '',
+    }) => RackSlot(
+      slotCode: 'S01',
+      host: host,
+      role: role,
+      detail: detail,
+      status: ThreadStatus.running,
+      agentId: id,
+      summary: summary,
+    );
+
+    final orders = [
+      order(code: 'WO-101', title: 'Cache the reads', project: 'alpha'),
+      order(
+        code: 'WO-202',
+        title: 'Fix the login bug',
+        project: 'Beta service',
+        host: 'mac-mini',
+      ),
+    ];
+    final workers = [
+      slot('ag-1', role: 'Implementer', host: 'studio-box', detail: 'Cache'),
+      slot('ag-2', role: 'Reviewer', host: 'mac-mini', detail: 'Login'),
+    ];
+
+    test('matches an order by code, title, project and host', () {
+      expect(
+        [for (final o in searchWork(orders, workers, 'wo-101').items) o.code],
+        ['WO-101'],
+      );
+      expect(
+        [for (final o in searchWork(orders, workers, 'LOGIN').items) o.code],
+        ['WO-202'],
+      );
+      expect(
+        [for (final o in searchWork(orders, workers, 'beta').items) o.code],
+        ['WO-202'],
+      );
+      expect(
+        [for (final o in searchWork(orders, workers, 'mac-mini').items) o.code],
+        ['WO-202'],
+      );
+    });
+
+    test('matches a worker by role and host', () {
+      expect(
+        [
+          for (final w in searchWork(orders, workers, 'reviewer').workers)
+            w.agentId,
+        ],
+        ['ag-2'],
+      );
+      expect(
+        [
+          for (final w in searchWork(orders, workers, 'studio-box').workers)
+            w.agentId,
+        ],
+        ['ag-1'],
+      );
+    });
+
+    test('no match finds nothing, and a blank query finds nothing', () {
+      expect(searchWork(orders, workers, 'nothing like this').isEmpty, isTrue);
+      for (final query in ['', ' ', '   ', '\t\n ']) {
+        final found = searchWork(orders, workers, query);
+        expect(found.isEmpty, isTrue, reason: 'query "$query"');
+        expect(found.items, isEmpty);
+        expect(found.workers, isEmpty);
+      }
+    });
+
+    test('two words need both', () {
+      // Only the order that says both words is found, and a worker matches
+      // only when one field holds both.
+      final both = searchWork(orders, workers, 'cache alpha');
+      expect([for (final o in both.items) o.code], ['WO-101']);
+      expect(both.workers, isEmpty);
+
+      final worker = searchWork(orders, workers, 'implementer studio-box');
+      expect(worker.items, isEmpty);
+      expect([for (final w in worker.workers) w.agentId], ['ag-1']);
+
+      expect(searchWork(orders, workers, 'login alpha').isEmpty, isTrue);
     });
   });
 }

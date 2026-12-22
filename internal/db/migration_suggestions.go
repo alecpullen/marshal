@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// migrateProjectSuggestions (version 8) creates project_suggestions and its two
+// migrateProjectSuggestions (version 12) creates project_suggestions and its two
 // indexes. It reads PRAGMA table_info(project_suggestions) and returns nil when
 // the table already exists, so re-running it is a no-op — the guard shape
 // migrationToolAuditAddContent uses

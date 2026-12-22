@@ -204,7 +204,7 @@ class _TranscriptModalContent extends StatelessWidget {
     final e = Ember.of(context);
     final desiredHeight =
         (MediaQuery.sizeOf(context).height -
-                Layout.telemetryBar -
+                Layout.topBar -
                 Layout.rackHeight -
                 Layout.rackHeight)
             .clamp(Layout.dagNodeHeight, Layout.pageList);

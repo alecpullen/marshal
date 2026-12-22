@@ -295,6 +295,9 @@ func factoryCIBody(round FactoryRound) string {
 		if check.LogTail != "" {
 			fence := codeFence(check.LogTail)
 			fmt.Fprintf(&b, "\n%s\n%s\n%s\n", fence, check.LogTail, fence)
+			if check.LogRef != "" {
+				b.WriteString("(last 4 KB of the log; the full log is at the check's link)\n")
+			}
 		}
 		b.WriteString("\n")
 	}

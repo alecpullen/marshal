@@ -15,12 +15,24 @@ import '../tokens.dart';
 class EmberApp extends StatelessWidget {
   const EmberApp({
     super.key,
-    required this.home,
+    required Widget this.home,
     this.brightness,
     this.title = 'Marshal',
-  });
+  }) : routerConfig = null;
 
-  final Widget home;
+  /// The same root over a router, for the Studio's addressed places
+  /// (architecture.md §3).
+  const EmberApp.router({
+    super.key,
+    required RouterConfig<Object> this.routerConfig,
+    this.brightness,
+    this.title = 'Marshal',
+  }) : home = null;
+
+  final Widget? home;
+
+  /// The router the places are routed by, when this root is routed.
+  final RouterConfig<Object>? routerConfig;
 
   /// Light or dark as the user chose it; null follows the system.
   final Brightness? brightness;
@@ -29,6 +41,33 @@ class EmberApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Widget builder(BuildContext context, Widget? child) => EmberTheme(
+      brightness: brightness,
+      child: Builder(
+        builder: (context) {
+          final e = Ember.of(context);
+          return ColoredBox(
+            color: e.bg,
+            child: DefaultTextStyle(style: e.body, child: child!),
+          );
+        },
+      ),
+    );
+    if (routerConfig case final config?) {
+      return MaterialApp.router(
+        title: title,
+        debugShowCheckedModeBanner: false,
+        theme: Ember.light.material,
+        darkTheme: Ember.dark.material,
+        themeMode: switch (brightness) {
+          null => ThemeMode.system,
+          Brightness.dark => ThemeMode.dark,
+          Brightness.light => ThemeMode.light,
+        },
+        builder: builder,
+        routerConfig: config,
+      );
+    }
     return MaterialApp(
       title: title,
       debugShowCheckedModeBanner: false,
@@ -39,18 +78,7 @@ class EmberApp extends StatelessWidget {
         Brightness.dark => ThemeMode.dark,
         Brightness.light => ThemeMode.light,
       },
-      builder: (context, child) => EmberTheme(
-        brightness: brightness,
-        child: Builder(
-          builder: (context) {
-            final e = Ember.of(context);
-            return ColoredBox(
-              color: e.bg,
-              child: DefaultTextStyle(style: e.body, child: child!),
-            );
-          },
-        ),
-      ),
+      builder: builder,
       home: home,
     );
   }

@@ -135,6 +135,12 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 			TUIOnly:     true,
 		},
 		{
+			Name:        "recall",
+			Description: "Search recent and archived conversation",
+			Group:       groupChat,
+			TUIOnly:     true,
+		},
+		{
 			Name:        "image",
 			Description: "Attach an image file to the next prompt",
 			Args:        "<path>",
@@ -881,6 +887,12 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 		{
 			Name:        "reflect",
 			Description: "Review recent completed turns for a durable lesson (advisory only; sends selected evidence to the configured model, which may be remote)",
+			Group:       groupWorkflow,
+			TUIOnly:     true,
+		},
+		{
+			Name:        "learn",
+			Description: "Propose project skills from this session, and review them",
 			Group:       groupWorkflow,
 			TUIOnly:     true,
 		},

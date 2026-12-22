@@ -89,7 +89,7 @@ void main() {
     tester,
   ) async {
     await _pump(tester, _section());
-    expect(find.text('PENDING'), findsOneWidget);
+    expect(find.text('Pending'), findsOneWidget);
     expect(find.text('check the package first'), findsOneWidget);
     expect(find.text('original package wording'), findsOneWidget);
     expect(find.text('user asked and test passed'), findsOneWidget);
@@ -112,7 +112,7 @@ void main() {
       tester,
       _section(pending: const [], resolved: [_resolved(3, 'approved')]),
     );
-    expect(find.text('RESOLVED'), findsOneWidget);
+    expect(find.text('Resolved'), findsOneWidget);
     expect(find.text('use the shared cache'), findsOneWidget);
     expect(find.text('approved · decision'), findsOneWidget);
     expect(find.text('Undo'), findsOneWidget);

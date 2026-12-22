@@ -78,7 +78,7 @@ void main() {
     11, 13, 15, // icons
     28, 30, 44, // controls, touch target
     252, 400, 760, 860, 1080, 1180, // layout
-    // Factory Floor layout constants (Layout.telemetryBar, rail, dagNodeHeight, rackHeight, dagNodeWidth, inspectorFloor)
+    // Factory Floor layout constants (Layout.topBar, rail, dagNodeHeight, rackHeight, dagNodeWidth, inspectorFloor)
     48, 52, 84, 96, 200, 360,
   };
   final number = RegExp(r'-?\b\d+(?:\.\d+)?\b|-?\.\d+\b');

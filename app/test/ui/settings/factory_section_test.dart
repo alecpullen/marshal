@@ -46,6 +46,7 @@ String _settings({
   String? reason,
   List<Map<String, Object?>>? pools,
   Map<String, Object?>? budgets,
+  int? reserveSlotsForPriority,
 }) {
   final laneCeiling = ceiling ?? slotLimit;
   return jsonEncode({
@@ -53,6 +54,7 @@ String _settings({
       'lanes': lanes,
       'providerPools': ?pools,
       'providerBudgets': ?budgets,
+      'reserveSlotsForPriority': ?reserveSlotsForPriority,
     },
     'slotLimit': slotLimit,
     'effective': lanes.clamp(1, laneCeiling),
@@ -371,6 +373,61 @@ void main() {
     expect(body.providerBudgets?.keys, ['openscale']);
     expect(model.providerPools, hasLength(1));
     expect(model.providerBudgets.keys, ['openscale']);
+  });
+
+  testWidgets('saving the lanes keeps the slots reserved for priority', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/factory/host-settings': [
+        Response(
+          status: 200,
+          body: _settings(lanes: 4, etag: 'v1', reserveSlotsForPriority: 2),
+        ),
+      ],
+      'PUT /api/factory/host-settings': [
+        Response(
+          status: 200,
+          body: _settings(lanes: 5, etag: 'v2', reserveSlotsForPriority: 2),
+        ),
+      ],
+    });
+    final model = FactorySettingsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+    model.choose(5);
+    await model.save();
+
+    // The section edits the lanes alone: the reserve the host keeps free for
+    // higher-priority work is sent back as it was read, so saving the lanes
+    // never clears it.
+    final written = transport.requests.where((r) => r.method == 'PUT').toList();
+    expect(written, hasLength(1));
+    final body = written.first.body as FactoryHostSettings;
+    expect(body.lanes, 5);
+    expect(body.reserveSlotsForPriority, 2);
+  });
+
+  testWidgets('a host with no reserve keeps none on the wire', (tester) async {
+    final transport = _Scripted({
+      'GET /api/factory/host-settings': [
+        Response(status: 200, body: _settings(lanes: 4, etag: 'v1')),
+      ],
+      'PUT /api/factory/host-settings': [
+        Response(status: 200, body: _settings(lanes: 5, etag: 'v2')),
+      ],
+    });
+    final model = FactorySettingsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+    model.choose(5);
+    await model.save();
+
+    final written = transport.requests.where((r) => r.method == 'PUT').toList();
+    expect(written, hasLength(1));
+    final body = written.first.body as FactoryHostSettings;
+    expect(body.lanes, 5);
+    expect(body.reserveSlotsForPriority, isNull);
   });
 
   testWidgets('a bridge that omits pool support shows the lanes alone', (

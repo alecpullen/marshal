@@ -282,6 +282,7 @@ func TestFactoryRevisionDefaultAutoAssess(t *testing.T) {
 	}
 
 	f := newRevisionFixture(t)
+	f.ctl.setRevisionPlanner(&fakeRevisionPlanner{available: true})
 	saved, err := f.propose("rev-1", "plan v2\n", "spec v2")
 	if err != nil {
 		t.Fatal(err)
@@ -303,6 +304,7 @@ func TestFactoryRevisionDefaultAutoAssess(t *testing.T) {
 	// A project that turned the preference off saves the proposal without an
 	// intent, and a manual request journals the same deterministic one.
 	off := newRevisionFixture(t)
+	off.ctl.setRevisionPlanner(&fakeRevisionPlanner{available: true})
 	off.ctl.projectSettings = func(root string) (ProjectSettings, bool) {
 		return ProjectSettings{AutoAssessPlanChanges: boolPtr(false)}, true
 	}

@@ -161,6 +161,8 @@ func (s *Session) Skills(ctx context.Context) ([]acpwire.SkillEntry, error) {
 				Source:      candidate.SourceName,
 				Name:        candidate.Skill.Name,
 				Description: candidate.Skill.Description,
+				Type:        candidate.Skill.Type,
+				TypeLabel:   skills.TypeLabel(candidate.Skill.Type),
 				LoadBlocked: s.loadBlocked(index, scopedSkillOf(candidate)),
 				Effective:   candidate.Source == resolution.Winner.Source && candidate.SourceName == resolution.Winner.SourceName,
 				Preferred:   preferred[candidate.Skill.Name],

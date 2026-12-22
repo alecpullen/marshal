@@ -146,12 +146,31 @@ type factoryRequestEntry struct {
 // one previous journal is kept. A crash at any point leaves one complete
 // journal under the name the store opens. A request whose record compaction
 // removed answers the item at its current version.
+
+// factoryArchiveAfter is how long a finished item stays in the hot list: a
+// closed or discarded item whose last write is older than this before the
+// store's clock is archived, and List leaves it out. It is computed when read,
+// so nothing is journalled and no file format changes (spec D2).
+const factoryArchiveAfter = 24 * time.Hour
+
+// factoryArchived reports whether an item is archived: finished, and last
+// written more than factoryArchiveAfter before now.
+func factoryArchived(i FactoryItem, now time.Time) bool {
+	if i.State != "closed" && i.State != "discarded" {
+		return false
+	}
+	return now.Sub(i.UpdatedAt) > factoryArchiveAfter
+}
+
 type FactoryStore struct {
 	mu       sync.Mutex
 	dir      string
 	file     *os.File
 	lock     *os.File
 	lockPath string
+	// blobs is the content-addressed store of the full CI logs that no longer
+	// fit inline in a stored item. It sits beside the journal's directory.
+	blobs    factoryBlobs
 	items    map[string]FactoryItem
 	requests map[string]factoryRequestEntry
 	seq      uint64
@@ -201,6 +220,25 @@ type FactoryStore struct {
 	// compactFloor overrides the 64 MiB size below which compaction is not
 	// worth it, for a test that cannot write a journal that large.
 	compactFloor int64
+	// now is the store's clock, which the hot list's archive cutoff is
+	// measured from. It defaults to time.Now, and a test sets it.
+	now func() time.Time
+	// submissionSizes counts each submission's members that were not
+	// discarded, kept up to date on replay and on every append, so a read
+	// counts them without copying an item (spec D3).
+	submissionSizes map[string]int
+	// listCalls and listAllCalls count the hot and full list reads, so a test
+	// can prove an item read does not list the journal.
+	listCalls, listAllCalls int
+}
+
+// clock is the store's time, defaulting to the wall clock for a store a test
+// built without one.
+func (s *FactoryStore) clock() time.Time {
+	if s.now == nil {
+		return time.Now()
+	}
+	return s.now()
 }
 
 // attachLiveSink installs the one live-change sink a store serves. Repeated
@@ -280,7 +318,7 @@ const (
 	factoryPhaseOrdinary
 )
 
-func factoryCopy[T any](v T) T      { b, _ := json.Marshal(v); var c T; _ = json.Unmarshal(b, &c); return c }
+func factoryCopy[T any](v T) T      { return factoryDeepCopy(v) }
 func factoryDigest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 // factoryScopedRequestID namespaces a client-supplied request identity. The
@@ -538,7 +576,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 	if e != nil {
 		return nil, e
 	}
-	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, itemSeq: map[string]uint64{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor}
+	s := &FactoryStore{dir: dir, lock: l, lockPath: p, blobs: factoryBlobs{dir: filepath.Join(filepath.Dir(dir), "blobs")}, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, itemSeq: map[string]uint64{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor, now: time.Now, submissionSizes: map[string]int{}}
 	if s.rename == nil {
 		s.rename = os.Rename
 	}
@@ -815,6 +853,30 @@ func (s *FactoryStore) compact() error {
 		"before", before, "after", s.size,
 		"recordsBefore", beforeRecords, "recordsAfter", s.records,
 		"took", time.Since(started))
+	// Blobs no item references any more are collected, once they are older
+	// than factoryBlobGCMinAge: a blob written for an append in flight is
+	// never removed (design D4). The referenced set is read under the lock;
+	// the filesystem work is done after releasing it.
+	s.mu.Lock()
+	referenced := make(map[string]bool)
+	for _, item := range s.items {
+		for _, round := range item.Rounds {
+			if round.CI == nil {
+				continue
+			}
+			for _, check := range round.CI.Checks {
+				if check.LogRef != "" {
+					referenced[check.LogRef] = true
+				}
+			}
+		}
+	}
+	s.mu.Unlock()
+	if removed, e := s.blobs.gc(referenced, time.Now()); e != nil {
+		slog.Default().Warn("webbridge: collecting factory log blobs", "dir", s.blobs.dir, "err", e)
+	} else if removed > 0 {
+		slog.Default().Info("webbridge: collected factory log blobs", "dir", s.blobs.dir, "removed", removed)
+	}
 	return nil
 }
 
@@ -1076,6 +1138,17 @@ func (s *FactoryStore) replay() (int64, error) {
 		live += n
 	}
 	s.live = nil
+	// The submission index is derived here, over the items replay has just
+	// read, exactly as factorySubmissionSizes counts them: members that were
+	// not discarded.
+	sizes := make(map[string]int, len(s.submissionSizes))
+	for _, i := range s.items {
+		if i.Submission == nil || i.State == "discarded" {
+			continue
+		}
+		sizes[i.Submission.ID]++
+	}
+	s.submissionSizes = sizes
 	return live, nil
 }
 
@@ -1128,6 +1201,13 @@ func (s *FactoryStore) replayOrdinary(p factoryPayload, offset, length int64) er
 		return ErrFactoryCorrupt
 	}
 	s.items[p.ItemID] = p.Item
+	// An older record may hold a log tail longer than the excerpt: externalize
+	// it in place so memory holds the small item, without rewriting the
+	// journal; the next compaction writes the small item.
+	item := s.items[p.ItemID]
+	delete(s.items, p.ItemID)
+	s.externalizeLogs(&item)
+	s.items[p.ItemID] = item
 	// The request's own record stays where it is; the index keeps only where.
 	s.requests[p.RequestID] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: offset, Length: length}
 	s.seq = p.Sequence
@@ -1173,6 +1253,13 @@ func (s *FactoryStore) replayCompacted(p factoryPayload, length int64) error {
 			return ErrFactoryCorrupt
 		}
 		s.items[p.ItemID] = p.Item
+		// An older record may hold a log tail longer than the excerpt:
+		// externalize it in place so memory holds the small item, without
+		// rewriting the journal.
+		item := s.items[p.ItemID]
+		delete(s.items, p.ItemID)
+		s.externalizeLogs(&item)
+		s.items[p.ItemID] = item
 		// A snapshot carries no sequence of its own: compaction wrote it at the
 		// sequence the old file had reached, so that is the last sequence known
 		// to have touched the item. A cursor from before it reports the item
@@ -1297,28 +1384,66 @@ func (s *FactoryStore) Get(id string) (FactoryItem, error) {
 	return factoryCopy(i), nil
 }
 
-// GetWithJournal answers one item together with every item the journal holds,
-// as copies, read under one lock.
+// GetWithSizes answers one item together with a copy of the submission-size
+// index, read under one lock.
 //
 // A reader that must count the item's submission needs both, and reading them
 // in two calls would let the count describe a journal the item had already
-// left. One lock, one copy of each, so the two always agree.
-func (s *FactoryStore) GetWithJournal(id string) (FactoryItem, []FactoryItem, error) {
+// left. One lock, one copy of the index, so the two always agree, and no item
+// is copied, so an item read never lists the journal.
+func (s *FactoryStore) GetWithSizes(id string) (FactoryItem, map[string]int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	found, ok := s.items[id]
 	if !ok {
 		return FactoryItem{}, nil, ErrFactoryNotFound
 	}
-	all := make([]FactoryItem, 0, len(s.items))
-	for _, stored := range s.items {
-		all = append(all, factoryCopy(stored))
+	sizes := make(map[string]int, len(s.submissionSizes))
+	for submission, n := range s.submissionSizes {
+		sizes[submission] = n
 	}
-	return factoryCopy(found), all, nil
+	return factoryCopy(found), sizes, nil
 }
+
+// SubmissionSizes returns a copy of the index of each submission's members
+// that were not discarded: the same count factorySubmissionSizes answers over
+// the whole journal, with no item copied to count it.
+func (s *FactoryStore) SubmissionSizes() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]int, len(s.submissionSizes))
+	for id, n := range s.submissionSizes {
+		out[id] = n
+	}
+	return out
+}
+
+// List returns the live items: every item the journal holds except an
+// archived one, sorted by ID. A closed or discarded item is archived once
+// its last write is more than factoryArchiveAfter old, so it is left out of
+// the hot list and answered by ListAll() or Get(id) (spec D2).
 func (s *FactoryStore) List() []FactoryItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.listCalls++
+	now := s.clock()
+	out := make([]FactoryItem, 0, len(s.items))
+	for _, i := range s.items {
+		if factoryArchived(i, now) {
+			continue
+		}
+		out = append(out, factoryCopy(i))
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
+	return out
+}
+
+// ListAll returns every item the journal holds, archived ones included,
+// sorted by ID: the list List() answered before the hot set existed.
+func (s *FactoryStore) ListAll() []FactoryItem {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listAllCalls++
 	out := make([]FactoryItem, 0, len(s.items))
 	for _, i := range s.items {
 		out = append(out, factoryCopy(i))
@@ -1456,6 +1581,11 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	}
 	if err := factoryValidateProviderBudgets(v.ProviderBudgets); err != nil {
 		return err
+	}
+	// Absent (0) keeps every slot available for backfill. A negative reserve
+	// is not a count of slots any host could keep free.
+	if v.ReserveSlotsForPriority < 0 {
+		return fmt.Errorf("host settings reserve slots for priority %d", v.ReserveSlotsForPriority)
 	}
 	return nil
 }
@@ -1695,6 +1825,11 @@ func factoryNormalize(r *FactoryCreate) error {
 	if err := factoryValidatePrePushCheck(c.PrePushCheck); err != nil {
 		return err
 	}
+	touches, err := factoryNormalizeTouches(c.Touches)
+	if err != nil {
+		return factoryInputRefusal("config.touches", err.Error())
+	}
+	c.Touches = touches
 	if c.PrePublishProfile != "" {
 		if c.PrePushCheck != nil {
 			return factoryInputRefusal("config.prePublishProfile", "select either prePushCheck or prePublishProfile, not both")
@@ -1894,6 +2029,74 @@ func factoryBoundCheckLogs(i *FactoryItem) {
 			}
 		}
 	}
+}
+
+// externalizeLogs moves every check log tail longer than factoryLogExcerpt out
+// of the item and into the blob store: LogTail becomes the last
+// factoryLogExcerpt bytes, and LogRef names the blob holding the whole tail.
+// A blob write that fails leaves the check unchanged, which the old limit
+// still accepts, and is logged once, so the factory keeps working and a
+// worker only gets less context (design D3).
+func (s *FactoryStore) externalizeLogs(i *FactoryItem) {
+	if s.blobs.dir == "" {
+		return
+	}
+	failed := false
+	for n := range i.Rounds {
+		ci := i.Rounds[n].CI
+		if ci == nil {
+			continue
+		}
+		for k := range ci.Checks {
+			c := &ci.Checks[k]
+			if len(c.LogTail) <= factoryLogExcerpt || c.LogRef != "" {
+				continue
+			}
+			ref, err := s.blobs.put(c.LogTail)
+			if err != nil {
+				if !failed {
+					slog.Default().Warn("webbridge: storing a factory check log", "dir", s.blobs.dir, "err", err)
+					failed = true
+				}
+				continue
+			}
+			c.LogRef = ref
+			c.LogTail = tailString(c.LogTail, factoryLogExcerpt)
+		}
+	}
+}
+
+// CheckLog answers the check's full log tail: the blob's text when LogRef
+// names one that exists, and otherwise the inline excerpt. It takes no store
+// lock, because blobs are immutable files.
+func (s *FactoryStore) CheckLog(c FactoryCheck) string {
+	if c.LogRef != "" {
+		if text, ok := s.blobs.get(c.LogRef); ok {
+			return text
+		}
+	}
+	return c.LogTail
+}
+
+// HydrateCheckLogs answers the caller's copy of the item with the newest
+// round's check logs replaced by their full text and their LogRef cleared, so
+// a prompt is built from the whole log. Older rounds stay as stored: only the
+// newest round is read. It takes no store lock, because blobs are immutable
+// files.
+func (s *FactoryStore) HydrateCheckLogs(i FactoryItem) FactoryItem {
+	if len(i.Rounds) == 0 {
+		return i
+	}
+	last := &i.Rounds[len(i.Rounds)-1]
+	if last.CI == nil {
+		return i
+	}
+	for k := range last.CI.Checks {
+		c := &last.CI.Checks[k]
+		c.LogTail = s.CheckLog(*c)
+		c.LogRef = ""
+	}
+	return i
 }
 
 func validateFactoryItem(i FactoryItem) error {
@@ -2839,6 +3042,10 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	// is the same after the copy below, so replay never meets one it refuses,
 	// and a forge identity filled here is the one replay reads back.
 	factoryBoundCheckLogs(&i)
+	// A log tail longer than the excerpt is written once to the blob store
+	// before the record that references it is journalled, so the record carries
+	// only the excerpt and the blob's ref (design D2).
+	s.externalizeLogs(&i)
 	factoryNormalizeForgeIDs(&i)
 	p := factoryPayload{Format: factoryFormatOrdinary, Sequence: s.seq + 1, RequestID: request, ItemID: i.ID, CommandHash: hash, Item: i}
 	line, e := factoryEncodeRecord(p)
@@ -2867,7 +3074,20 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	// append order is the only order a cursor can name.
 	s.itemSeq[i.ID] = p.Sequence
 	s.lastAt = i.UpdatedAt
+	old, had := s.items[i.ID]
 	s.items[i.ID] = factoryCopy(i)
+	// The index moves with the item: the previous version's contribution is
+	// taken back and this one's added, exactly as a count over the journal
+	// would answer.
+	if had && old.Submission != nil && old.State != "discarded" {
+		s.submissionSizes[old.Submission.ID]--
+		if s.submissionSizes[old.Submission.ID] <= 0 {
+			delete(s.submissionSizes, old.Submission.ID)
+		}
+	}
+	if i.Submission != nil && i.State != "discarded" {
+		s.submissionSizes[i.Submission.ID]++
+	}
 	s.requests[request] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: at, Length: int64(len(line))}
 	s.enqueueLive(i.ID, i.Version)
 	return factoryCopy(i), nil

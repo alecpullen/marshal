@@ -238,7 +238,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
 | `PropertyList` | A two-column list of facts | The label in `small` `muted` at `labelWidth` (120), the value in `small` `fg` or `mono`. Rows are `Space.s8` apart. A value with `onTap` is `accent` and underlined; a `tone` colours the value |
-| `WorkRow` | One row drawing a work item, an ask or a stopped item | D6. The status dot leads in a `Space.s16` lead; the title is `bodyStrong` on one line, ellipsised; the state sentence is `small` — `err` for `Status.failed`, `fg` for `Status.needsYou`, `muted` otherwise — one line wide and up to two on a phone. Then the `StageMarker` (if any), the where column (`small` `muted`) and the age (`monoSmall` `muted`) at the right. At most two actions, as `Btn`s `Space.s8` apart under the sentence; the first is primary when `AskAction.primary` is set. Padding `Space.s8` vertical and `Space.s12` horizontal, no border, `selected` or `hover` fill, radius `Radii.control`. Narrow: no stage marker, no where column, sentence may wrap to two lines, padding `Space.s12` vertical, touch target at least 44 |
+| `WorkRow` | One row drawing a work item, an ask or a stopped item | D6. The status dot leads in a `Space.s16` lead; the title is `bodyStrong` on one line, ellipsised; the state sentence is `small` — `err` for `Status.failed`, `fg` for `Status.needsYou`, `muted` otherwise — one line wide and up to two on a phone. Then the `StageMarker` (if any), the where column (`small` `muted`) and the age (`monoSmall` `muted`) at the right. At most two actions, as `Btn`s `Space.s8` apart under the sentence; the first is primary when `AskAction.primary` is set. Padding `Space.s8` vertical and `Space.s12` horizontal, no border, `selected` or `hover` fill, radius `Radii.control`. Narrow: no stage marker, no where column, sentence may wrap to two lines, padding `Space.s12` vertical, touch target at least 44. `statusTip` replaces the dot's word for a row whose mark stands for something the five words do not name — something watched, something already done |
 | `Rows` | A list of name, description, value, and optionally a day's `Spark` or a row-local `trailing` control | Every settings-style list |
 | `RankedList` | A ranked list of work, with a drag handle and Move up/Move down on each row | The only list whose order a person sets. A row is its rank, its title and why it sits there in words; the list never re-sorts itself, and a move is reported to its caller as `from`/`to`. Dragging is never the only way: every row's arrows move it one place, so ranking works without a pointer. A row may name a `group` — a quiet `Label` separates it from a different neighbour's group, while one index space still spans every row — and may carry a `trailing` control, which sits beside the arrows on a wide row and under the title below `Layout.narrow`. Not for a list whose order someone else owns — that is `Rows` |
 | `NavRow` | A row of the sidebar | An icon, a label, an optional count; a project's row has a disclosure chevron instead of an icon. Only threads carry a status, in a `ThreadRow` |
@@ -257,7 +257,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `TurnPrompt` | What the user said | Right-aligned, bordered, no fill. A row of the transcript, never a chat bubble |
 | `StepHeader` | A step's ordinal, headline and duration | The running dot while it is worked on. Its disclosure folds the step's rows; the duration is mono |
 | `ToolRow` | One tool call | Verb and target in mono, the result at the right. Indented to the step's text; `err` colours only a failed result |
-| `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour |
+| `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour. A link is its words alone unless `linkFor` answers what following it does: then it is `accent` and underlined, as a `PropertyList` value that opens something is |
 | `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, the agent's thinking, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |
 | `OutputBlock` | Output the agent produced | The only filled block: `codeBg`, mono at every density. A capped block says so in words |
 | `LiveRow` | The row work is happening on | One running dot, the headline, the latest line. The only row that moves |
@@ -327,14 +327,18 @@ anywhere else. Existing deep links (`/overview`, `/inbox`, `/pulls`,
 `/project/...`, `/conversation/...`, `/thread/...`, `/marshal/...`) continue to
 resolve.
 
-Marshal is the agent-first Studio's own conversation (task 5): a host-local
-coordinated task whose links name the task (`/marshal/<host>/<task>`) and whose
-drafts name themselves (`/marshal/new/<draft>`), so a reload and Back land on
-the conversation they were written for. Its screen names the recipient above
-the composer, shows the read-only attention result as rows that open the ask or
-review at its own host and project, and never says "nothing needs you" over a
-source it could not read; the transcript and composer are the thread's, not a
-second pair.
+Marshal is the host's one supervising conversation
+([`docs/marshal-always-on`](../marshal-always-on/feature-spec.md)). `/marshal`
+opens it, and `/marshal/<host>/<task>` opens an earlier conversation read only;
+an old draft link (`/marshal/new/<draft>`) opens the one conversation. It is the
+thread's own transcript and composer, dressed as a briefing: a turn Marshal
+started itself opens with its time where a prompt would be, a decision is an
+`AskCard` on a `card` surface after the turn that raised it, and a settled one is
+one quiet line. Beside it, on `surface`, are the things it watches — never the
+factory totals, lanes or hosts, which are Work's and Now's. From `Layout.medium`
+the panel is docked; below it, one bar under the title opens it as a sheet. A
+decision's buttons are disabled whenever what it rests on could not be read
+again.
 
 Renaming a place is a change to this document and to the label the model
 gives it (`nav_model.dart`), never a second spelling in a screen: every row,

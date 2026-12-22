@@ -465,7 +465,7 @@ func buildChatRequestBody(ctx context.Context, req schema.ChatRequest, reasoning
 		return nil, errors.New("chat request: at least one message is required")
 	}
 	messages := make([]chatMessageBody, 0, len(req.Messages))
-	for _, m := range req.Messages {
+	for _, m := range wireMessages(req.Messages) {
 		messages = append(messages, chatMessageToBody(m, replayField))
 		if len(m.Images) == 0 {
 			continue

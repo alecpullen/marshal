@@ -1552,9 +1552,11 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 // operation (decision 5).
 func (s *Server) factoryToolSubmissionApproval(c MCPClient, projectID string, plans []factorySubmissionPlan, authority string) error {
 	if binding, builtin := s.marshalBindingFor(c.ID); builtin {
-		if projectID != binding.ProjectID {
-			// A session is scoped by the project its binding names; an argument
-			// may not move it to another one.
+		binding, ok := s.marshalBindingIn(binding, projectID)
+		if !ok {
+			// A session is scoped by the project its binding names, or by a
+			// project a coordinator task's scope covers; an argument may not
+			// move it anywhere else.
 			return errFactoryDenied
 		}
 		if authority != factoryAuthorityStanding {
@@ -1611,7 +1613,8 @@ func (s *Server) factoryToolSubmissionApprove(r *http.Request, c MCPClient, proj
 	}
 	cmd := FactoryCommand{RequestID: requestID, Kind: "approve", ExpectedVersion: item.Version}
 	if binding, builtin := s.marshalBindingFor(c.ID); builtin {
-		if projectID != binding.ProjectID {
+		binding, ok := s.marshalBindingIn(binding, projectID)
+		if !ok {
 			return FactoryItem{}, errFactoryDenied
 		}
 		return s.factoryAuth.WithAuthorizedMarshalUserDirection(binding, item.RepoID,
@@ -1983,10 +1986,15 @@ func factoryToolSubmitShapeFailure(err error) factoryToolFailure {
 // answer names no plan and no repository.
 func (s *Server) factoryToolSubmissionPrincipal(c MCPClient, projectID string, plans []factorySubmissionPlan) (factoryPrincipal, error) {
 	binding, builtin := s.marshalBindingFor(c.ID)
-	if builtin && projectID != binding.ProjectID {
-		// A session is scoped by the project its binding names; an argument may
-		// not move it to another one.
-		return factoryPrincipal{}, errFactoryDenied
+	if builtin {
+		var ok bool
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
+			// A session is scoped by the project its binding names, or by a
+			// project a coordinator task's scope covers; an argument may not
+			// move it anywhere else.
+			return factoryPrincipal{}, errFactoryDenied
+		}
 	}
 	seen := make(map[string]bool, len(plans))
 	for _, plan := range plans {
@@ -2355,13 +2363,15 @@ func (s *Server) factoryToolApproveAndQueue(w http.ResponseWriter, r *http.Reque
 	// argument above is a claim in both cases: it selects nothing and is never
 	// the evidence.
 	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
-		if a.ProjectID != principal.Binding.ProjectID {
-			// A session is scoped by the project its binding names; an
-			// argument may not move it to another one.
+		binding, bound := s.marshalBindingIn(principal.Binding, a.ProjectID)
+		if !bound {
+			// A session is scoped by the project its binding names, or by a
+			// project a coordinator task's scope covers; an argument may not
+			// move it anywhere else.
 			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
 			return
 		}
-		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(principal.Binding, factoryCapabilityApproveAndQueue,
+		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(binding, factoryCapabilityApproveAndQueue,
 			marshalUserDirectionReceiptID(r), target, a.RequestID,
 			factoryActSummary("approve", items, factorySummaryArgs{}), apply)
 	} else {
@@ -2490,11 +2500,12 @@ func (s *Server) factoryToolAnswerQuestion(w http.ResponseWriter, r *http.Reques
 	// user-directed one, a receipt this bridge minted for exactly this
 	// decision and answer request.
 	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
-		if a.ProjectID != principal.Binding.ProjectID || capability != factoryCapabilityAnswerQuestion {
+		binding, bound := s.marshalBindingIn(principal.Binding, a.ProjectID)
+		if !bound || capability != factoryCapabilityAnswerQuestion {
 			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
 			return
 		}
-		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID, capability,
+		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(binding, item.RepoID, capability,
 			marshalUserDirectionReceiptID(r),
 			marshalUserDirectionTarget(a.ItemID, a.ExpectedVersion, a.DecisionID), a.RequestID,
 			factoryActSummary("answer", []FactoryItem{item}, factorySummaryArgs{}),
@@ -2577,13 +2588,15 @@ func (s *Server) factoryToolAccept(w http.ResponseWriter, r *http.Request, c MCP
 	// argument above is a claim in both cases: it selects nothing and is never
 	// the evidence.
 	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
-		if a.ProjectID != principal.Binding.ProjectID {
-			// A session is scoped by the project its binding names; an
-			// argument may not move it to another one.
+		binding, bound := s.marshalBindingIn(principal.Binding, a.ProjectID)
+		if !bound {
+			// A session is scoped by the project its binding names, or by a
+			// project a coordinator task's scope covers; an argument may not
+			// move it anywhere else.
 			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
 			return
 		}
-		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,
+		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(binding, item.RepoID,
 			factoryCapabilityApproveAndQueue, marshalUserDirectionReceiptID(r),
 			marshalUserDirectionTarget(a.ItemID, a.ExpectedVersion, a.DecisionID), a.RequestID,
 			factoryActSummary("accept", []FactoryItem{item}, factorySummaryArgs{}),
@@ -3318,7 +3331,7 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "items is required"})
 		return
 	}
-	if factoryIsHostAction(action) {
+	if factoryHostActionCall(action, a.Items) {
 		// A host-scoped action names no item: it runs against the host's
 		// factory, so the item list and every item check below do not apply to
 		// it. It is answered through the same bridge entry point HTTP uses, so
@@ -3468,13 +3481,15 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	}
 	var saved []FactoryItem
 	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
-		if a.ProjectID != principal.Binding.ProjectID {
-			// A session is scoped by the project its binding names; an argument
-			// may not move it to another one.
+		binding, bound := s.marshalBindingIn(principal.Binding, a.ProjectID)
+		if !bound {
+			// A session is scoped by the project its binding names, or by a
+			// project a coordinator task's scope covers; an argument may not
+			// move it anywhere else.
 			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
 			return
 		}
-		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(principal.Binding, factoryCapabilityOperate,
+		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(binding, factoryCapabilityOperate,
 			marshalUserDirectionReceiptID(r), target, a.RequestID, summary, apply)
 	} else {
 		saved, err = s.factoryAuth.WithAuthorizedListMutation(c.ID, a.ProjectID, repos, factoryCapabilityOperate,
@@ -3560,7 +3575,8 @@ func (s *Server) factoryToolHostRoot(c MCPClient, projectID, capability string) 
 		return "", ErrFactoryUnavailable
 	}
 	if binding, ok := s.marshalBindingFor(c.ID); ok {
-		if projectID != binding.ProjectID {
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
 			return "", errFactoryDenied
 		}
 		if err := s.factoryAuth.AuthorizeMarshalCapability(binding, "", capability); err != nil {
@@ -3579,6 +3595,23 @@ func (s *Server) factoryToolHostRoot(c MCPClient, projectID, capability string) 
 	return root, nil
 }
 
+// factoryHostActionCall reports whether one factory_act call is host-scoped:
+// the host's own kinds, and `resume` only when it names no item.
+//
+// `resume` names two controls (factory pause and close D1): the host's pause
+// release, which names no item, and an item's run control, which names the
+// items it continues. A call that names items reaches the item path, so neither
+// verb shadows the other, and a call that names none is the host's.
+func factoryHostActionCall(action string, items []factoryToolActItemArg) bool {
+	if !factoryIsHostAction(action) {
+		return false
+	}
+	if action == "resume" && len(items) > 0 {
+		return false
+	}
+	return true
+}
+
 // factoryActHostArgsRefusal refuses the host-scoped arguments on a call that
 // names items.
 //
@@ -3586,7 +3619,7 @@ func (s *Server) factoryToolHostRoot(c MCPClient, projectID, capability string) 
 // action does not take is refused rather than ignored, so a call that reaches
 // for the wrong one learns that it did instead of having it silently dropped.
 func factoryActHostArgsRefusal(action string, a factoryToolActArgs) (factoryToolFailure, bool) {
-	if factoryIsHostAction(action) {
+	if factoryHostActionCall(action, a.Items) {
 		return factoryToolFailure{}, false
 	}
 	for _, named := range []struct {
@@ -4255,7 +4288,8 @@ func (s *Server) factoryToolDryRunDraft(w http.ResponseWriter, id json.RawMessag
 // nothing, and it must not be a weaker check than the real call.
 func (s *Server) factoryToolDryRunCapability(c MCPClient, projectID, repoID, capability string) error {
 	if binding, ok := s.marshalBindingFor(c.ID); ok {
-		if projectID != binding.ProjectID {
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
 			return errFactoryDenied
 		}
 		return s.factoryAuth.AuthorizeMarshalCapability(binding, repoID, capability)
@@ -4299,7 +4333,8 @@ func (s *Server) factoryToolDryRunBacklog(root, entryID, itemID string) error {
 // CreateDraftAuthorized and ReplaceDraftAuthorized hash.
 func (s *Server) factoryToolJournalRequestID(c MCPClient, projectID, requestID string) (string, error) {
 	if binding, ok := s.marshalBindingFor(c.ID); ok {
-		if projectID != binding.ProjectID {
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
 			return "", errFactoryDenied
 		}
 		return marshalScopedRequestID(binding.InstanceID, binding.ProjectID, binding.SessionID, binding.WorkerID, requestID), nil
@@ -5986,6 +6021,11 @@ func (s *Server) factoryBusinessOutcome(r *http.Request, c MCPClient, projectID 
 		if projectID != principal.Binding.ProjectID {
 			// A session is scoped by the project its binding names; an argument
 			// may not move it to another one.
+			//
+			// This check stays on the binding's own project even for a
+			// coordinator binding whose scope covers other projects: a merge or
+			// completion is always the person's own act (D10), so Marshal must
+			// not merge in any scoped project either.
 			return FactoryItem{}, errFactoryDenied
 		}
 		return s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,
@@ -6579,7 +6619,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolAct,
-			"description": "Run one control on one or more factory items. A stop pauses an item — its checks and review wait while it is paused and resume continues it — and close is the one manual end, with an optional closePR that also closes the pull request. The controls are retry, stop, resume, close, reconcile, drop_need, adopt_head, delivery_choice, recover, stop_worker, discard or set_route. set_route moves the implementer, reviewer or follow-up reviewer route of approved items that are not waiting on a decision (queued, checking, reviewing, implementing, repairing, recovering, ready) without a retry or any rounds: pass the new route(s) once on the call and list every item to move. A worker that is running keeps its model; the next worker the factory starts for the role uses the new route. Items that are over, drafts and items with an authorized plan amendment waiting are refused, which refuses the whole call, so leave them out. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Two kinds are host-scoped instead and name no item: set_routes re-points the named model routes on every item in flight (or the items its itemIds and projectRoot narrow it to) and answers one result per item, and pause and resume halt and release the host's factory. Requires the operate capability. Approve, answer and accept have tools of their own.",
+			"description": "Run one control on one or more factory items. A stop pauses an item — its checks and review wait while it is paused and resume continues it — and close is the one manual end, with an optional closePR that also closes the pull request. The controls are retry, stop, resume, close, reconcile, drop_need, adopt_head, delivery_choice, recover, stop_worker, discard or set_route. set_route moves the implementer, reviewer or follow-up reviewer route of approved items that are not waiting on a decision (queued, checking, reviewing, implementing, repairing, recovering, ready) without a retry or any rounds: pass the new route(s) once on the call and list every item to move. A worker that is running keeps its model; the next worker the factory starts for the role uses the new route. Items that are over, drafts and items with an authorized plan amendment waiting are refused, which refuses the whole call, so leave them out. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Two kinds are host-scoped instead and name no item: set_routes re-points the named model routes on every item in flight (or the items its itemIds and projectRoot narrow it to) and answers one result per item, and pause and a resume that names no item halt and release the host's factory. A resume that names items is the item control above: it continues the paused items and leaves the host's factory alone. Requires the operate capability. Approve, answer and accept have tools of their own.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

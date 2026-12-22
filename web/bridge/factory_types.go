@@ -31,6 +31,9 @@ type (
 	FactoryConfig = contract.FactoryConfig
 	// FactoryOCRConfig is contract.FactoryOCRConfig.
 	FactoryOCRConfig = contract.FactoryOCRConfig
+	// FactoryEscalation is contract.FactoryEscalation: the budget the factory
+	// spends before a convergence or allowance stop reaches a person.
+	FactoryEscalation = contract.FactoryEscalation
 	// FactoryOCRProfile is contract.FactoryOCRProfile: one safe OCR profile
 	// choice a project settings read offers.
 	FactoryOCRProfile = contract.FactoryOCRProfile

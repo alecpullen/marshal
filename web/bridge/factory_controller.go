@@ -1583,10 +1583,8 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time) {
 				return
 			}
 		}
-		// The choice the person made is the closure having been dealt with too
-		// (factoryApplyDeliveryChoice): the question is raised only while neither
-		// an answer nor any other decision holds the item. The answer covers the
-		// merge it was asked about, not every merge after it: a new_pr record
+		// The choice the person made covers the merge it was asked about, not
+		// every merge after it (factoryApplyDeliveryChoice): a new_pr record
 		// names the branch the continued work stands on, and the pull request on
 		// that branch is a new one's, so the person is asked again. The merge the
 		// record answered is on the branch the work left, already journalled when
@@ -1594,7 +1592,26 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time) {
 		// them apart once the merge is journalled, so the question is still asked
 		// on a later pass when an effect in flight made this one record the merge
 		// and wait.
-		if i.Decision == nil && (i.Delivery == nil || i.Delivery.Branch != "" && p.HeadRef == i.Delivery.Branch) {
+		asks := i.Delivery == nil || i.Delivery.Branch != "" && p.HeadRef == i.Delivery.Branch
+		if !asks {
+			return
+		}
+		// Any other decision the item is parked on is about work on the merged
+		// pull request, which no longer waits for anything (design D1, D2): a
+		// worker's question, a recovery hold or an allowance that ran out is
+		// superseded rather than left standing, and the history keeps its words
+		// with the pull request's number. The delivery question itself is the
+		// one decision this merge is about, so it is never superseded by it.
+		superseded := false
+		if i.Decision != nil && i.Decision.Kind != "delivery_decision" {
+			text := i.Decision.Question
+			if strings.TrimSpace(text) == "" {
+				text = i.Decision.Reason
+			}
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "question_superseded", Message: fmt.Sprintf("pull request #%d merged, so this no longer needs an answer: %s", p.Number, text)})
+			superseded = true
+		}
+		if i.Decision == nil || superseded {
 			factoryDecision(i, "delivery_decision", fmt.Sprintf("delivery pull request #%d merged while the run was going; decide what the run does next", p.Number), now)
 		}
 	default:
@@ -1624,16 +1641,21 @@ func factoryClosureRecorded(i FactoryItem, p FactoryPR) bool {
 	if factoryEffectInFlight(i) {
 		return true
 	}
-	// With nothing in flight, a decision is the closure having been dealt with:
-	// the merge is in the journal and factoryBeginClosure would find nothing
-	// left to change. It need not be the delivery question — a worker's
-	// question, a failed worker, an exhausted allowance or a recovery hold the
-	// item just the same, and the person's answer is what moves it next. The
+	// With nothing in flight, a decision is the closure having been dealt with
+	// when the pull request merged: the merge is in the journal and
+	// factoryBeginClosure would find nothing left to change. Only the delivery
+	// question counts there: a worker's question, a failed worker, an exhausted
+	// allowance or a recovery hold is about work on a pull request that has
+	// merged, so factoryBeginClosure supersedes it and asks what the run does
+	// next, and the pass below falls through to that (design D1, D4). The
 	// delivery choice the person made is dealt with in the same way
 	// (factoryApplyDeliveryChoice): the question is not raised again, and the
 	// run it continued or ended is the scheduler's to move. The case with
 	// neither has to fall through, because that is the pass that raises the
 	// delivery question.
+	if p.State == "merged" {
+		return (i.Decision != nil && i.Decision.Kind == "delivery_decision") || i.Delivery != nil
+	}
 	return i.Decision != nil || i.Delivery != nil
 }
 
@@ -3008,6 +3030,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		prePushRepair = true
 	}
 	if kind == "implement" {
+		if factoryEscalationRestoreDue(i) {
+			// The fallback route's rounds are spent: switch the implementer
+			// back to the route the approval before the fallback recorded
+			// before deriving this implement.
+			if err := factoryEscalationRestore(&i, now); err != nil {
+				return item, nil, err
+			}
+		}
 		// continuesRound is set when this turn is the newest round's own work
 		// continued rather than a new round opened (design D2). The rules that
 		// govern a new round — readiness, progress, convergence, the allowance —
@@ -3139,7 +3169,18 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 			reviews := factoryApprovalReviews(i)
 			if factoryReviewsNotConverging(reviews) && !factoryGrantIsAfter(i, reviews[len(reviews)-1].Round.FinishedAt) {
-				factoryDecision(&i, "not_converging", factoryNotConvergingReason(i, reviews), now)
+				reason := factoryNotConvergingReason(i, reviews)
+				acted, tried, err := factoryEscalateFrom(&i, "not_converging", reason, now)
+				if err != nil {
+					return item, nil, err
+				}
+				if acted {
+					return i, nil, nil
+				}
+				if len(tried) > 0 {
+					reason += "; already tried: " + strings.Join(tried, ", ")
+				}
+				factoryDecision(&i, "not_converging", reason, now)
 				return i, nil, nil
 			}
 		}
@@ -3166,6 +3207,16 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "partial" {
 					reason += "; still to do: " + factoryRemainingMessage(last.Outcome.Report.Remaining)
 				}
+			}
+			acted, tried, err := factoryEscalateFrom(&i, "exhausted", reason, now)
+			if err != nil {
+				return item, nil, err
+			}
+			if acted {
+				return i, nil, nil
+			}
+			if len(tried) > 0 {
+				reason += "; already tried: " + strings.Join(tried, ", ")
 			}
 			factoryDecision(&i, "exhausted", reason, now)
 			return i, nil, nil
@@ -4689,6 +4740,16 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 			r.Reruns = append(r.Reruns, rr)
 		}
 		i.State = "checking"
+	case "close_pr":
+		// The pull request the person's close ended is recorded as the forge
+		// answered it, the way set_ready and set_draft keep theirs (factory
+		// pause and close D3): the bridge's own read after the close is the
+		// row's state, so a later reader of the journal — the Studio, or a
+		// paused item's observation — agrees with the forge. A forge with no
+		// closer left it open and said so, and the read says the same.
+		if outcome.PR != nil && len(i.PRs) > 0 && outcome.PR.Number == i.PRs[len(i.PRs)-1].Number {
+			i.PRs[len(i.PRs)-1] = *outcome.PR
+		}
 	case "park", "resume":
 		for n := range i.Workers {
 			if e.Worker != nil && i.Workers[n].AgentID == e.Worker.AgentID {
@@ -7735,7 +7796,16 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			dst.State = "stopped"
 			kind := "stopped"
 			message := "the item is paused"
-			if len(dst.PRs) > 0 {
+			if factoryClosedByPerson(dst) {
+				// The stop a person's close started (factory pause and close
+				// D3) finishes the item closed, not stopped: the person ended
+				// it, so nothing resumes it. The close is read from the
+				// journal, not from the pull request alone: an open pull
+				// request is the normal shape of a close that leaves it open.
+				dst.State = "closed"
+				kind = "closed"
+				message = "the person closed the item; it is closed"
+			} else if len(dst.PRs) > 0 {
 				p := dst.PRs[len(dst.PRs)-1]
 				if p.State == "closed" || p.State == "merged" {
 					dst.State = "closed"
@@ -9239,7 +9309,47 @@ func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffec
 			// much space is free on it (factory-worker-tmp, R4).
 			reason += workerTmpFreeText()
 		}
-		next, err := CompleteFactoryEffect(*dst, e.ID, FactoryOutcome{EffectID: e.ID, Error: reason, Confirmed: true}, c.now())
+		now := c.now()
+		// A step whose stall retries are spent takes the escalation ladder
+		// before it becomes a worker failure (factory stop escalation R4a): a
+		// guided round, then a fallback route, then the person.
+		approvalsBefore := len(dst.Approvals)
+		acted, tried, roundErr := factoryEscalateFrom(dst, "exhausted", reason, now)
+		if roundErr != nil {
+			return roundErr
+		}
+		if acted {
+			if len(dst.Approvals) > approvalsBefore {
+				// The fallback rung moved the implementer route: the stalled
+				// turn is not re-dispatched on the worker that started under
+				// the previous route — that turn would never be governed by
+				// the fallback route, and its review would spend the fallback
+				// round. The turn is settled as a failed one without a
+				// decision, so the next derive sees the moved route and
+				// spawns a fresh implementer on the fallback route, which
+				// opens the fallback round there.
+				last.Status = "completed"
+				last.Outcome = &FactoryOutcome{EffectID: last.ID, Error: reason, Confirmed: true}
+				dst.Stage = last.Kind
+				dst.History = append(dst.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: last.ID, Message: last.Kind})
+				return nil
+			}
+			// The guided rung granted a round on the route in force: the
+			// granted round re-dispatches the step, and the effect is prepared
+			// the same way the in-budget stall retry prepares it.
+			if d := last.Delegated; d != nil && d.State == factoryDelegatedDispatched {
+				next := *d
+				next.State = factoryDelegatedPrepared
+				last.Delegated = &next
+			} else {
+				last.Status = "prepared"
+			}
+			return nil
+		}
+		if len(tried) > 0 {
+			reason += "; already tried: " + strings.Join(tried, ", ")
+		}
+		next, err := CompleteFactoryEffect(*dst, e.ID, FactoryOutcome{EffectID: e.ID, Error: reason, Confirmed: true}, now)
 		if err != nil {
 			return err
 		}
@@ -9978,10 +10088,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		// A discarded draft is terminal in the same sense a closed item is: it
 		// never ran, so it has nothing to stop. Refusing it here keeps it out of
 		// `stopping`, which the stop pass would settle to `stopped` and every
-		// reader would then list again (spec 1 D1, D4).
-		if i.State == "draft" || i.State == "closed" || i.State == "discarded" {
-			return fmt.Errorf("%w: the item is %s and has nothing running to stop", ErrFactoryConflict, i.State)
-		}
+		// reader would then list again (spec 1 D1, D4). That refusal is
+		// factoryApplyStopCommand's own, below, so it is not repeated here.
 		reason := strings.TrimSpace(c.Reason)
 		if p.authorized() && reason == "" {
 			// Every stop says who asked for it and why (design D4). An MCP
@@ -9996,6 +10104,12 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			return err
 		}
 		message := "the person paused the item"
+		if p.authorized() {
+			// The journal words name who asked: the principal records the
+			// MCP client or built-in session it was, and the message says so
+			// rather than calling every caller a person (design D4).
+			message = "the client paused the item"
+		}
 		if reason != "" {
 			message += ": " + reason
 		}

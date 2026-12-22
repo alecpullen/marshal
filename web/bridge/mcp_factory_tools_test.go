@@ -3499,3 +3499,49 @@ func TestFactoryActPauseMatchesHTTP(t *testing.T) {
 		t.Fatalf("a resume through the tool left %+v", resumed.Settings)
 	}
 }
+
+// TestFactoryActItemResumeContinuesTheItem proves an item-scoped resume over
+// MCP continues the paused items and leaves the host's own pause alone
+// (factory pause and close D1): the same word names both controls, and a call
+// that names items is the item control.
+func TestFactoryActItemResumeContinuesTheItem(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, operateGrant(factoryAuthorityStanding))
+	draft := f.createDraft(t, "c1", f.handoff("resume-item"))
+	paused, err := f.store.Update(draft.ID, "seed-paused", draft.Version, json.RawMessage(`{"seed":"stopped"}`), func(dst *FactoryItem) error {
+		dst.State = "stopped"
+		return nil
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The host is paused first: a resume that reached the host's own switch
+	// would release it instead of continuing the item.
+	factoryToolOK(t, f.srv, f.token, factoryToolAct, map[string]any{
+		"projectId": f.projectID, "requestId": "pause-host", "action": "pause",
+		"by": "alec", "reason": "investigating the disk",
+	})
+	value := factoryToolOK(t, f.srv, f.token, factoryToolAct, map[string]any{
+		"projectId": f.projectID, "requestId": "resume-item", "action": "resume",
+		"reason": "carry on",
+		"items":  []map[string]any{{"itemId": paused.ID, "expectedVersion": paused.Version}},
+	})
+	if items, _ := value["items"].([]any); len(items) != 1 {
+		t.Fatalf("the resume answered %v, want the one item", value)
+	}
+	current, err := f.store.Get(draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != "queued" || !historyHas(current, "resumed") {
+		t.Fatalf("the item is %q with history %+v, want queued and resumed", current.State, current.History)
+	}
+	read := doReq(t, f.srv, http.MethodGet, "/api/factory/host-settings", nil, f.headers())
+	if read.Code != http.StatusOK {
+		t.Fatalf("host settings: status %d, body %s", read.Code, read.Body.String())
+	}
+	var settings FactoryHostSettingsState
+	decodeBody(t, read, &settings)
+	if !settings.Settings.Paused {
+		t.Fatalf("an item-scoped resume released the host's pause: %+v", settings.Settings)
+	}
+}

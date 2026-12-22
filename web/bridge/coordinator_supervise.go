@@ -175,6 +175,10 @@ func (s *Server) coordinatorSuperviseOnce(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	// The primary conversation's agent is ensured first: at start-up, after the
+	// start-up barrier, and whenever a pass finds it not running (D1). A task
+	// no pass has made primary has no agent to start.
+	s.coordinatorAgentPass(ctx)
 	tasks, err := svc.store.List()
 	if err != nil {
 		slog.Default().Warn("webbridge: coordinator worker cannot read its store", "err", err)

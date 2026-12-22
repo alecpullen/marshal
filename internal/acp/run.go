@@ -130,10 +130,24 @@ func runWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, cfg r
 	return errors.Join(serveErr, closeErr)
 }
 
+// RunOptions is what a stdio agent is told beyond its connection: whether
+// it composes its sessions as Marshal's coordinator conversation (D1).
+type RunOptions struct {
+	// Coordinator composes every runtime this host starts as Marshal's
+	// coordinator conversation: the coordination tool set and prompt replace
+	// the standard ones.
+	Coordinator bool
+}
+
 // Run is the production entrypoint. It constructs the ACP server with
 // production dependencies, serves until the connection closes, then
 // performs bounded cleanup.
 func Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error {
+	return RunWithOptions(ctx, stdin, stdout, stderr, RunOptions{})
+}
+
+// RunWithOptions is Run with the options a stdio agent is given.
+func RunWithOptions(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, runOpts RunOptions) error {
 	log := logging.New(stderr, acpLogLevel(), false)
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -147,6 +161,7 @@ func Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error {
 	err = runWithConfig(ctx, stdin, stdout, runConfig{
 		startRuntime: func(ctx context.Context, opts ...app.Option) (*app.Runtime, error) {
 			opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
+			opts = appendCoordinatorOptions(opts, runOpts.Coordinator)
 			return app.StartRuntime(ctx, opts...)
 		},
 		lister:   newPerCwdLister(),
@@ -154,6 +169,16 @@ func Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error {
 		logger:   log,
 	})
 	return errors.Join(err, closeHosts(hosts))
+}
+
+// appendCoordinatorOptions appends the option that composes the runtime as
+// Marshal's coordinator conversation when the run asked for it. Every ACP runner
+// uses this one plain append rather than each deciding for itself.
+func appendCoordinatorOptions(opts []app.Option, coordinator bool) []app.Option {
+	if coordinator {
+		return append(opts, app.WithCoordinatorRole())
+	}
+	return opts
 }
 
 // closeHosts closes the process's project hosts within the shutdown bound.

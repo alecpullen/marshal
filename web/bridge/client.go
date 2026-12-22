@@ -300,6 +300,10 @@ type MarshalSessionBinding struct {
 	ItemID     string `json:"itemId,omitempty"`
 	Role       string `json:"role,omitempty"`
 	Generation string `json:"generation"`
+	// CoordinatorTaskID is the host's one Marshal conversation whose task
+	// this binding belongs to. A binding that names none is a project
+	// session's.
+	CoordinatorTaskID string `json:"coordinatorTaskId,omitempty"`
 }
 
 // MarshalConnectionStatus is what the control plane reports about one built-in

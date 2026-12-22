@@ -35,9 +35,9 @@ func treeOf(t *testing.T, dir string) map[string]string {
 	return out
 }
 
-// TestMarshalRoutesSayTheyAreNotAvailable holds the five routes to an honest
-// refusal until plans MA-1 to MA-3 replace them: 501, in words, and nothing the
-// daemon keeps is changed by asking.
+// TestMarshalRoutesSayTheyAreNotAvailable holds the four routes MA-2 and MA-3
+// have yet to replace to an honest refusal: 501, in words, and nothing the
+// daemon keeps is changed by asking. MA-1 replaced the home.
 func TestMarshalRoutesSayTheyAreNotAvailable(t *testing.T) {
 	fx := newCoordinatorFixture(t)
 	fx.create(contract.CoordinatorCreateRequest{RequestID: "before", Title: "Before"})
@@ -51,7 +51,6 @@ func TestMarshalRoutesSayTheyAreNotAvailable(t *testing.T) {
 		method, path string
 		body         any
 	}{
-		{http.MethodGet, "/api/marshal/home", nil},
 		{http.MethodGet, "/api/marshal/watch", nil},
 		{http.MethodPost, "/api/marshal/decisions/d-1/answer", contract.MarshalAnswerRequest{OptionID: "merge"}},
 		{http.MethodPost, "/api/marshal/watching", contract.MarshalWatchingRequest{Paused: true}},

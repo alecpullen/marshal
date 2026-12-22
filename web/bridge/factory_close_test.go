@@ -218,3 +218,77 @@ func TestClosePRForgeHTTP(t *testing.T) {
 		}
 	}
 }
+
+// TestCloseWithLiveEffectSettlesClosed proves the stop pass finishes the stop a
+// person's close started as closed, not stopped (factory pause and close D3):
+// the item is resumable only while it is stopped, and the person's close has no
+// resume. An open pull request is its normal shape, so the close is read from
+// the journal's closed_by_person and not from the pull request alone.
+func TestCloseWithLiveEffectSettlesClosed(t *testing.T) {
+	ctx := context.Background()
+	store := actionStore(t)
+	now := time.Date(2026, 12, 24, 16, 0, 0, 0, time.UTC)
+	item := statusItem(t, store, "close-settle", func(dst *FactoryItem) error {
+		dst.State = "ready"
+		dst.PRs = []FactoryPR{{Number: 7, NodeID: "node-7", HeadRef: dst.Branch, BaseRef: "main", State: "open", HeadSHA: "head", BaseSHA: "base"}}
+		dst.Effects = []FactoryEffect{{ID: "op-1", Kind: "implement", Status: "dispatched", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+		return nil
+	})
+	if err := factoryApplyCommand(&item, FactoryCommand{RequestID: "close-6", Kind: "close", Reason: "stop it"}, now); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if item.State != "stopping" {
+		t.Fatalf("state = %q, want stopping while an effect is in flight", item.State)
+	}
+	// The effect in flight completes, and the stop pass then settles the item.
+	stopping, err := store.Update(item.ID, "close-apply", item.Version, json.RawMessage(`{"close":true}`), func(dst *FactoryItem) error {
+		*dst = item
+		dst.Effects[len(dst.Effects)-1].Status = "completed"
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewFactoryController(store, &loopEffects{store: store}, func() time.Time { return now })
+	if err := c.scheduleItem(ctx, stopping); err != nil {
+		t.Fatalf("settle the closed item: %v", err)
+	}
+	final, err := store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.State != "closed" {
+		t.Fatalf("state = %q, want closed: a person's close is not a pause", final.State)
+	}
+	if last := final.History[len(final.History)-1]; last.Kind != "closed" {
+		t.Fatalf("the settle journaled %q, want the closed event", last.Kind)
+	}
+	// The item is closed and not resumable: nothing resumes it.
+	if err := factoryApplyCommand(&final, FactoryCommand{RequestID: "resume-6", Kind: "resume", Reason: "carry on"}, now); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("resume on the closed item = %v, want a conflict", err)
+	}
+}
+
+// TestClosePRRecordsForgeState proves the pull request a close_pr effect
+// closed is recorded as the forge read it back, so the journal and the forge
+// agree after a person's close (factory pause and close D3).
+func TestClosePRRecordsForgeState(t *testing.T) {
+	now := time.Date(2026, 12, 24, 17, 0, 0, 0, time.UTC)
+	item := openPRItem(t, actionStore(t), "record")
+	if err := factoryApplyCommand(&item, FactoryCommand{RequestID: "close-7", Kind: "close", Reason: "superseded", Close: &contract.FactoryCloseCommand{ClosePR: true}}, now); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	last := item.Effects[len(item.Effects)-1]
+	if last.Kind != "close_pr" {
+		t.Fatalf("the close queued %+v, want a close_pr effect", last)
+	}
+	closed := item.PRs[0]
+	closed.State = "closed"
+	done, err := completeFactoryEffectWithView(item, last.ID, FactoryOutcome{EffectID: last.ID, Confirmed: true, PR: &closed}, now, nil)
+	if err != nil {
+		t.Fatalf("complete close_pr: %v", err)
+	}
+	if done.PRs[0].State != "closed" {
+		t.Fatalf("the recorded pull request is %q, want closed", done.PRs[0].State)
+	}
+}

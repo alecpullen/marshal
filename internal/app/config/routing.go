@@ -33,6 +33,7 @@ func (c Config) RoutingConfig() routing.Config {
 		DefaultModel:     defaultModel,
 		FastModel:        c.Models.Fast,
 		ReviewerModel:    c.Models.Reviewer,
+		MarshalModel:     c.Models.Marshal,
 		EmbeddingModel:   c.Indexing.EmbeddingModel,
 		SessionThinking:  c.SessionRouting.Thinking,
 		Overrides:        c.Models.Overrides,

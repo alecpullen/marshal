@@ -212,12 +212,13 @@ func (c *ScratchpadConfig) ApplyDefaults() {
 }
 
 type ModelsConfig struct {
-	// Default, Fast and Reviewer are the flat chat slots: canonical
-	// "<provider>/<model>" references. Fast and Reviewer are optional and
-	// fall back to Default. No entry needs pre-registering.
+	// Default, Fast, Reviewer and Marshal are the flat chat slots: canonical
+	// "<provider>/<model>" references. Fast, Reviewer and Marshal are
+	// optional and fall back to Default. No entry needs pre-registering.
 	Default  string `toml:"default,omitempty"`
 	Fast     string `toml:"fast,omitempty"`
 	Reviewer string `toml:"reviewer,omitempty"`
+	Marshal  string `toml:"marshal,omitempty"`
 	// Overrides holds sparse per-model tuning keyed by canonical
 	// "<provider>/<model>". An absent entry means "provider probe + model
 	// catalogue + locality defaults"; a zero-value entry is pruned on save.

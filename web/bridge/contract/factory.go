@@ -348,6 +348,23 @@ type FactoryConfig struct {
 	// It is normalized where a draft is made and omitted when empty, so a
 	// configuration written before touches existed keeps its bytes.
 	Touches []string `json:"touches,omitempty"`
+	// Escalation is the budget the factory spends before a convergence or
+	// allowance stop reaches a person. It is optional and omitted when unset,
+	// so a configuration written before escalation existed keeps its bytes.
+	Escalation *FactoryEscalation `json:"escalation,omitempty"`
+}
+
+// FactoryEscalation is the budget the factory spends before a convergence or
+// allowance stop reaches a person.
+type FactoryEscalation struct {
+	// Rounds is how many guided rounds to grant, each carrying the retry brief.
+	Rounds int `json:"rounds,omitempty"`
+	// ImplementerFallback is the implementer route to try once the guided
+	// rounds are spent; empty means no fallback.
+	ImplementerFallback json.RawMessage `json:"implementerFallback,omitempty"`
+	// FallbackRounds is how many rounds the fallback route gets (default 1
+	// when a fallback is set).
+	FallbackRounds int `json:"fallbackRounds,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -1447,6 +1464,10 @@ type FactoryEvent struct {
 	// what was unpublished (multi-host factory design H7, decision 3). It is
 	// omitted on every other event, so an earlier record keeps its bytes.
 	HostLoss *FactoryHostLoss `json:"hostLoss,omitempty"`
+	// Auto marks an entry the factory wrote on its own, without a person: an
+	// escalation grant or fallback (factory auto-settle). It is appended last
+	// and omitted when false, so every earlier record keeps its bytes.
+	Auto bool `json:"auto,omitempty"`
 }
 
 // FactoryUnpublished is what a lost host had produced and the home had not

@@ -244,8 +244,33 @@ func factorySettleClosedRun(i *FactoryItem, preparedError string, now time.Time)
 		// Every stop says who asked for it and why (design D4): this one is the
 		// factory's own, with no command behind it, so the entry's provenance
 		// names actor factory and its message names the closure that made it.
-		i.History = append(i.History, factoryEventByFactory("stop_requested", "the factory paused the item: "+preparedError, now))
+		cause := preparedError
+		if factoryClosedByPerson(i) {
+			// The close was the person's (factory pause and close D3), so the
+			// words name them and not the factory alone.
+			cause = "the person closed it"
+		}
+		i.History = append(i.History, factoryEventByFactory("stop_requested", "the factory paused the item: "+cause, now))
 	}
+}
+
+// factoryClosedByPerson reports whether the item's newest closure is a
+// person's close (factory pause and close D3): the close command journals
+// `closed_by_person` and settles the run, and while an effect is in flight or
+// a worker is live that leaves the item stopping, for the stop pass to finish.
+// A `stopped`, `pr_closed`, `closed` or `discarded` event after it means
+// something else is what settles the item now, so this reads the newest one.
+func factoryClosedByPerson(i *FactoryItem) bool {
+	closed := false
+	for n := range i.History {
+		switch i.History[n].Kind {
+		case "closed_by_person":
+			closed = true
+		case "stopped", "pr_closed", "closed", "discarded":
+			closed = false
+		}
+	}
+	return closed
 }
 
 // factoryEventByFactory is one journaled entry the factory wrote with no caller

@@ -373,6 +373,7 @@ func (h *Host) SaveUserModels(ctx context.Context, models config.ModelsConfig, e
 		Default:        models.Default,
 		Fast:           models.Fast,
 		Reviewer:       models.Reviewer,
+		Marshal:        models.Marshal,
 		EmbeddingModel: embeddingModel,
 		Overrides:      overridesRaw,
 		Baseline:       baselineRaw,

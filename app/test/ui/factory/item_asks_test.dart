@@ -2353,10 +2353,7 @@ void main() {
     await tester.pump();
     expect(reason, isNull);
 
-    await tester.enterText(
-      find.byType(EditableText),
-      'Superseded by #12',
-    );
+    await tester.enterText(find.byType(EditableText), 'Superseded by #12');
     await tester.pump();
     await tester.tap(find.text(closePRLabel));
     await tester.pump();
@@ -2368,9 +2365,7 @@ void main() {
     expect(closePR, isTrue);
   });
 
-  testWidgets('a refused close says why and keeps the reason', (
-    tester,
-  ) async {
+  testWidgets('a refused close says why and keeps the reason', (tester) async {
     await pumpKit(
       tester,
       ItemAsks(
@@ -2397,7 +2392,10 @@ void main() {
 
     // The bridge's refusal is in its own words, and the reason stays in the
     // field so deciding again costs no retyping.
-    expect(find.textContaining('moved on while you were deciding'), findsOneWidget);
+    expect(
+      find.textContaining('moved on while you were deciding'),
+      findsOneWidget,
+    );
     expect(
       tester.widget<EditableText>(find.byType(EditableText)).controller.text,
       'Superseded',

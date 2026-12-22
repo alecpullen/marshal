@@ -68,6 +68,12 @@ func factoryCloneOCR(o *FactoryOCRConfig) *FactoryOCRConfig {
 // rest of the factory treats them.
 func factoryCloneConfig(c FactoryConfig) FactoryConfig {
 	c.OCR = factoryCloneOCR(c.OCR)
+	if c.Escalation != nil {
+		// Copied, not aliased: a draft, an approval and a request never share
+		// one escalation budget object.
+		escalation := *c.Escalation
+		c.Escalation = &escalation
+	}
 	return c
 }
 

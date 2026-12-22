@@ -327,6 +327,7 @@ func factoryDefaultProblems(d *FactoryDefaults) []string {
 		{"followUpReviewerRouting", func() *FactoryDefaults { return &FactoryDefaults{FollowUpReviewerRouting: d.FollowUpReviewerRouting} }},
 		{"expectedChecks", func() *FactoryDefaults { return &FactoryDefaults{ExpectedChecks: d.ExpectedChecks} }},
 		{"ocr", func() *FactoryDefaults { return &FactoryDefaults{OCR: d.OCR} }},
+		{"escalation", func() *FactoryDefaults { return &FactoryDefaults{Escalation: d.Escalation} }},
 	}
 	problems := []string{}
 	for _, probe := range probes {

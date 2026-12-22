@@ -71,6 +71,12 @@ func (s *Server) coordinatorStartWorker(fleet *Fleet) {
 	if fleet == nil || fleet.done == nil || s.coordinator == nil || s.coordinator.store == nil {
 		return
 	}
+	// A server driven pass by pass — the option says who — starts none: its
+	// goroutine would run its pass beside its driver's, and a pass written
+	// beside its driver loses what either side just wrote.
+	if s.noCoordinatorWorker {
+		return
+	}
 	worker := &coordinatorWorker{
 		srv:     s,
 		wake:    make(chan struct{}, 1),

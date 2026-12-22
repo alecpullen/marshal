@@ -165,6 +165,13 @@ type marshalWatcherState struct {
 	// and the admission sends the same request the next time, so the turn is
 	// one and the receipts answer it again.
 	PendingUpdateID string `json:"pendingUpdateId,omitempty"`
+	// FirstPassDone says the watcher has taken its first ever pass, whatever
+	// the factory held then. It is not the cursor: a first pass on an empty
+	// factory encodes a cursor this store keeps empty, and the flag is what
+	// keeps the next pass from reading the whole first pass over again and
+	// telling nothing, then and later, about the items that appear from an
+	// empty journal.
+	FirstPassDone bool `json:"firstPassDone,omitempty"`
 }
 
 // marshalWatchStore owns the watch on disk. Every mutation is serialized under
@@ -1148,7 +1155,14 @@ func (s *marshalWatchStore) openCommitmentItems() map[string]bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	return s.openCommitmentItemsLocked()
+}
+
+// openCommitmentItemsLocked is openCommitmentItems for a caller already under
+// the store's mutex — the watch pass inside its own WatcherApply — which
+// cannot lock again and must not race the commitments it reads.
+func (s *marshalWatchStore) openCommitmentItemsLocked() map[string]bool {
+	if s == nil || s.closed {
 		return nil
 	}
 	out := map[string]bool{}

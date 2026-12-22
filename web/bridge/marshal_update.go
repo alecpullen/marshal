@@ -42,7 +42,7 @@ func marshalUpdatePrompt(id string, held []marshalNotable, watch contract.Marsha
 		b.WriteString("\n")
 	}
 	if more > 0 {
-		fmt.Fprintf(&b, "…and %d more (their ids are in the changes read)\n", more)
+		fmt.Fprintf(&b, "…and %d more\n", more)
 	}
 	b.WriteString("Marshal is watching\n")
 	open := 0
@@ -51,11 +51,11 @@ func marshalUpdatePrompt(id string, held []marshalNotable, watch contract.Marsha
 			continue
 		}
 		open++
-		fmt.Fprintf(&b, "- %s (id %s)", commitment.Title, commitment.ID)
-		if waiting := strings.TrimSpace(commitment.WaitingOn); waiting != "" {
+		fmt.Fprintf(&b, "- %s (id %s)", marshalUpdateQuote(commitment.Title), marshalUpdateQuote(commitment.ID))
+		if waiting := marshalUpdateQuote(commitment.WaitingOn); waiting != "" {
 			fmt.Fprintf(&b, " — waits on: %s", waiting)
 		}
-		if next := strings.TrimSpace(commitment.Next); next != "" {
+		if next := marshalUpdateQuote(commitment.Next); next != "" {
 			fmt.Fprintf(&b, "; next: %s", next)
 		}
 		b.WriteString("\n")
@@ -71,7 +71,8 @@ func marshalUpdatePrompt(id string, held []marshalNotable, watch contract.Marsha
 		}
 		asked++
 		fmt.Fprintf(&b, "- %s (id %s, recommendation: %s)\n",
-			decision.Question, decision.ID, marshalDecisionOptionLabel(decision, decision.Recommended))
+			marshalUpdateQuote(decision.Question), marshalUpdateQuote(decision.ID),
+			marshalUpdateQuote(marshalDecisionOptionLabel(decision, decision.Recommended)))
 	}
 	if asked == 0 {
 		b.WriteString("(none)\n")
@@ -105,7 +106,10 @@ func marshalNotableLine(n marshalNotable) string {
 // line break, so an item's title or a worker's reason stays words and can
 // never read as a fence marker or a line of its own.
 func marshalUpdateQuote(s string) string {
-	s = strings.ReplaceAll(strings.TrimSpace(s), "\n", " ")
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
 	return strings.ReplaceAll(s, "```", "'''")
 }
 
@@ -236,8 +240,10 @@ func (s *Server) marshalSendUpdate(svc *coordinatorService, store *marshalWatchS
 		w.Watching.QuietSince = nil
 		return true, true
 	}); err != nil {
+		// The record failed, but the send did not: the turn is admitted and
+		// answerable, so it is dispatched however its accounting went. Left
+		// undispatched it holds the session's admission until a restart.
 		slog.Default().Warn("webbridge: the update was admitted but not recorded", "request", id, "err", err)
-		return
 	}
 	// The turn runs on its own, exactly as a person's acknowledged prompt does.
 	if admission.dispatch != nil {

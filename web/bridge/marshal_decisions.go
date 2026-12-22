@@ -317,6 +317,9 @@ func (s *Server) marshalDeliverReply(ctx context.Context, text string) error {
 	if err != nil {
 		return err
 	}
+	// The person's own word to the conversation (D7): a press that replies is
+	// their message, and the watch's quiet rule waits for it.
+	s.marshalWatchPersonSpoke(primary.SessionID, "")
 	// The turn runs on its own: the person's press is answered as soon as the
 	// message is delivered, and the conversation answers in its own time.
 	go func() {

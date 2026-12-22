@@ -155,17 +155,20 @@ func marshalChangeWords(to, was string) string {
 // marshalOwnChange reports whether the item's latest change was Marshal's own
 // act, and so needs no telling (D5): an operation the bridge's own limits
 // admitted, with no person behind it, or a press of a card Marshal itself
-// raised. The newest entry with a provenance is the one that made this read.
+// raised. Only the newest entry in the item's history is the one that made
+// this read — an older entry's provenance says what moved it before, not what
+// moved it now — and a newest entry with no provenance at all is not
+// Marshal's own.
 func marshalOwnChange(item FactoryItem) bool {
-	for n := len(item.History) - 1; n >= 0; n-- {
-		p := item.History[n].Provenance
-		if p == nil {
-			continue
-		}
-		return p.AuthorityOrigin == factoryAuthorityOriginMarshalLimits ||
-			strings.HasPrefix(p.RequestID, "marshal-answer-")
+	if len(item.History) == 0 {
+		return false
 	}
-	return false
+	p := item.History[len(item.History)-1].Provenance
+	if p == nil {
+		return false
+	}
+	return p.AuthorityOrigin == factoryAuthorityOriginMarshalLimits ||
+		strings.HasPrefix(p.RequestID, "marshal-answer-")
 }
 
 // marshalSchedulerNotable is the one urgent notable a health read makes (D5,
@@ -315,8 +318,15 @@ func registrySessionBusy(reg *Registry, id string) bool {
 // (MA-2), and uses no model: a check that finds nothing is one quiet check
 // (D5). A pass with no change writes nothing except a check time, at most
 // once per check interval. The first pass ever records the current state of
-// everything and tells nothing, so what Marshal says first is a change,
-// not the journal.
+// everything and tells nothing, so what Marshal speaks first is a change,
+// not the journal — whatever the factory held then, even nothing at all.
+//
+// The pass reads, advances and writes the watch's state in one section under
+// the store's mutex: a pause the person makes (D9) or a word they send (D7)
+// while it computes is serialised with it, not clobbered by its write, and
+// the due decision reads the state as it stands that close. The send itself
+// is not this section's work — it owns further writes — so it runs after the
+// write is durable, on the hold the pass left behind.
 func (s *Server) coordinatorWatchPass(now time.Time) {
 	if s == nil {
 		return
@@ -339,25 +349,54 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 	}
 	health := reader.Health()
 
-	state, visible := store.WatcherRead()
-	first := state.Cursor == ""
+	var sendHeld []marshalNotable
+	if _, err := store.WatcherApply(func(w *marshalWatcherEdit) (wrote, visible bool) {
+		sendHeld, wrote, visible = s.coordinatorWatchAdvance(store, changes, health, now, w)
+		return wrote, visible
+	}); err != nil {
+		// The state the pass advanced was not kept: whatever it decided to
+		// hold stands as it was, and a send on it would tell a state the
+		// record does not carry.
+		slog.Default().Warn("webbridge: the watcher's state was not kept", "err", err)
+		return
+	}
+	if len(sendHeld) == 0 {
+		return
+	}
+	if conversation, ok := s.coordinatorPrimaryConversation(svc); ok {
+		s.marshalSendUpdate(svc, store, conversation, sendHeld, now)
+	}
+}
+
+// coordinatorWatchAdvance is the pass's computation, run under the store's
+// mutex with the edit it may write. It answers what an update due right now
+// would carry, so the caller sends it only after the write is on disk; a nil
+// answer with a true wrote is a pass that kept its state and told nothing.
+func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes factoryChangesReader, health contract.FactoryHealth, now time.Time, w *marshalWatcherEdit) (sendHeld []marshalNotable, wrote, visibleChanged bool) {
+	state := copyWatcherState(*w.Watcher)
+	visible := *w.Watching
+
+	first := !state.FirstPassDone
 
 	startSeq := uint64(0)
-	if !first {
-		startSeq, _, err = factoryCursorDecode(state.Cursor)
-		if err != nil {
+	if state.Cursor != "" {
+		var err error
+		if startSeq, _, err = factoryCursorDecode(state.Cursor); err != nil {
 			// A cursor this bridge cannot decode keeps nothing told: it is
 			// never a reason to read the whole journal and retell it.
-			return
+			return nil, false, false
 		}
 	}
 	items, seq, at := changes.ChangedSince(startSeq)
 
-	// The durable state the pass would write, advanced from what it read.
-	next := copyWatcherState(state)
-	nextStates := next.States
-	if nextStates == nil {
-		nextStates = map[string]string{}
+	// What the last pass read is what this read's changes are judged against
+	// (D5); what this read saw is what the next pass judges against. The two
+	// are separate maps: the pass reads one and writes the other, and a merge
+	// into the state it read from would judge every change against itself.
+	prev := state.States
+	nextStates := make(map[string]string, len(prev)+len(items))
+	for id, st := range prev {
+		nextStates[id] = st
 	}
 	// The states the read carries are what a flap is read against: the read
 	// an item back at the state it was read at is one that came back.
@@ -369,11 +408,11 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 		current[item.ID] = item.State
 		nextStates[item.ID] = item.State
 	}
-	next.States = nextStates
+	state.States = nextStates
 
 	// The notables this read makes: none at all on the first pass ever, where
 	// the states are only recorded (D5).
-	notables := marshalNotableChanges(state.States, items, store.openCommitmentItems(), health)
+	notables := marshalNotableChanges(prev, items, store.openCommitmentItemsLocked(), health)
 	if first {
 		notables = nil
 	}
@@ -381,7 +420,8 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 	// The scheduler's urgent change is told once until it clears (D5): what
 	// was already said is dropped from this read, and a cleared condition
 	// falls out of the record.
-	said := state.SchedulerSaid
+	wasSaid := state.SchedulerSaid
+	said := wasSaid
 	for i := 0; i < len(notables); {
 		if notables[i].Urgent && notables[i].Detail == said {
 			notables = append(notables[:i], notables[i+1:]...)
@@ -398,43 +438,41 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 	} else if said != "" && marshalSchedulerClears(health) {
 		said = ""
 	}
-	next.SchedulerSaid = said
+	state.SchedulerSaid = said
 
 	heldBefore := len(state.Held)
 	heldNext := mergeMarshalNotables(state.Held, notables, current)
 
 	// The cursor is encoded from the sequence and journal time the read
 	// answered, whatever else the pass decided.
-	next.Cursor = factoryCursorEncode(seq, at)
+	state.Cursor = factoryCursorEncode(seq, at)
+	state.FirstPassDone = true
 
 	// A condition the health read says has cleared drops the hold that
 	// carried it, when it was never heard: Marshal is not told a scheduler
 	// stopped after it has recovered.
-	if state.SchedulerSaid != "" && next.SchedulerSaid == "" {
+	if wasSaid != "" && said == "" {
 		filtered := make([]marshalNotable, 0, len(heldNext))
 		for _, h := range heldNext {
-			if h.Urgent && h.Detail == state.SchedulerSaid {
+			if h.Urgent && h.Detail == wasSaid {
 				continue
 			}
 			filtered = append(filtered, h)
 		}
 		heldNext = filtered
 	}
-	next.Held = heldNext
+	state.Held = heldNext
 	if len(heldNext) == 0 {
-		next.FirstHeldAt = time.Time{}
+		state.FirstHeldAt = time.Time{}
 	} else if state.FirstHeldAt.IsZero() {
 		// The hold begins when the first change waits, and does not move
 		// while a hold stands.
-		next.FirstHeldAt = now
-	} else {
-		next.FirstHeldAt = state.FirstHeldAt
+		state.FirstHeldAt = now
 	}
 
 	// The visible half: a check time at most once per interval, and the
 	// quiet streak it counts. Anything the pass holds resets the streak.
 	checkDue := visible.LastCheckAt.IsZero() || now.Sub(visible.LastCheckAt) >= marshalCheckInterval
-	visibleChanged := false
 	if checkDue {
 		// One quiet check is one that found nothing (D18): with a hold, the
 		// streak starts again at zero.
@@ -459,56 +497,48 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 		// is one for the page.
 		visibleChanged = true
 	}
+	visible.Held = len(heldNext)
 
-	wrote := first || len(items) > 0 || checkDue || said != state.SchedulerSaid ||
+	wrote = first || len(items) > 0 || checkDue || said != wasSaid ||
 		len(heldNext) != heldBefore || visibleChanged
 
-	if wrote {
-		if _, err := store.WatcherApply(func(w *marshalWatcherEdit) (bool, bool) {
-			*w.Watcher = next
-			*w.Watching = visible
-			return wrote, visibleChanged
-		}); err != nil {
-			slog.Default().Warn("webbridge: the watcher's state was not kept", "err", err)
-			return
-		}
-	} else if next.FirstHeldAt.IsZero() {
+	*w.Watcher = state
+	*w.Watching = visible
+
+	if first {
+		// The first pass never speaks, whatever it read (D5).
+		return nil, wrote, visibleChanged
+	}
+	if !wrote && state.FirstHeldAt.IsZero() {
 		// Nothing was written and nothing is held; there is nothing to say.
-		return
+		return nil, false, false
 	}
 
-	// Whether an update is due is the send's question (MA-3 task 3), answered
-	// on every pass that holds something: a hold whose gather is out needs no
-	// new factory change to send, only the next pass.
-	if first {
-		return
-	}
+	// Whether an update is due is answered here, on the state this pass just
+	// wrote, so a pause or a person's word in flight decides the very send
+	// it belongs to.
 	busy := false
-	if conversation, ok := s.coordinatorPrimaryConversation(svc); ok {
+	if conversation, ok := s.coordinatorPrimaryConversation(s.coordinator); ok {
 		busy = registrySessionBusy(conversation.Reg, conversation.Session)
 	}
-	due := marshalUpdateDue(marshalPace{
-		FirstHeldAt:  next.FirstHeldAt,
-		LastUpdateAt: next.LastUpdateAt,
-		LastPersonAt: next.LastPersonAt,
+	if !marshalUpdateDue(marshalPace{
+		FirstHeldAt:  state.FirstHeldAt,
+		LastUpdateAt: state.LastUpdateAt,
+		LastPersonAt: state.LastPersonAt,
 		Busy:         busy,
 		Paused:       visible.Paused,
-	}, heldNext, now)
-	// The send is the impure half's other end (MA-3 task 3): an update that
-	// is due goes out from here, delivered through the conversation's
-	// admission rather than past it.
-	if !due {
-		return
+	}, heldNext, now) {
+		return nil, wrote, visibleChanged
 	}
-	if conversation, ok := s.coordinatorPrimaryConversation(svc); ok {
-		s.marshalSendUpdate(svc, store, conversation, heldNext, now)
-	}
+	return heldNext, wrote, visibleChanged
 }
 
 // mergeMarshalNotables merges what one read made with what was already held:
 // at most one hold per item, the read that names it again updates its words,
 // and an item read back at the state it started from is dropped — a change
-// that came back inside the window is not a story (D5).
+// that came back inside the window is not a story (D5). An item the read saw
+// somewhere else than its hold says updates the hold's words to stand now:
+// an update that says an item stopped, said of it moved on, would not be true.
 func mergeMarshalNotables(held []marshalNotable, notables []marshalNotable, current map[string]string) []marshalNotable {
 	out := make([]marshalNotable, 0, len(held)+len(notables))
 	for _, h := range held {
@@ -530,6 +560,19 @@ func mergeMarshalNotables(held []marshalNotable, notables []marshalNotable, curr
 		}
 		slots[n.ItemID] = len(out)
 		out = append(out, n)
+	}
+	for i, h := range out {
+		if h.Urgent {
+			// The scheduler's holds name no item; whatever the read made of
+			// that is a hold of its own.
+			continue
+		}
+		if readState, inRead := current[h.ItemID]; inRead && readState != h.To {
+			// The item the hold names has moved again, to a state this read
+			// did not find notable: the hold's words follow it, so the
+			// eventual update says where it stands now, not where it was.
+			out[i].To, out[i].Detail = readState, marshalChangeWords(readState, h.To)
+		}
 	}
 	return out
 }

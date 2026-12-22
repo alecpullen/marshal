@@ -10,7 +10,10 @@ import (
 func serveAgent(t *testing.T, tr *scriptedTransport) (*Server, string, *Fleet) {
 	t.Helper()
 	f := testFleetScripted(t, tr)
-	return NewServer(f), spawnGitAgent(t, f), f
+	// The scripted fixtures write their fleet's clock and streamer after the
+	// server exists and drive everything by hand: the home worker has no pass
+	// to take beside them.
+	return NewServer(f, noCoordinatorWorker{}), spawnGitAgent(t, f), f
 }
 
 func get(srv *Server, method, path string) *httptest.ResponseRecorder {

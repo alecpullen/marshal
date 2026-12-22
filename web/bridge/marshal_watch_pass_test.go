@@ -3,6 +3,7 @@ package bridge
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,7 +49,13 @@ func newWatcherFixture(t *testing.T) *watcherFixture {
 	fx.f = NewFleet(NewWorkspace(filepath.Join(dir, "fleet.json")), "unused", nil, dir, Limits{}, "")
 	fx.f.clock = func() time.Time { return fx.now }
 	t.Cleanup(fx.f.Close)
-	fx.srv = NewServer(fx.f)
+	// The fixture drives every pass itself, so the home worker never starts:
+	// NewServer starts one whenever the fleet has a state directory, and its
+	// pass — reading the factory and writing watch.json beside the test's own
+	// passes and its edits to the watch — loses what either side just wrote
+	// (D7, D9). This is the test fixture that drives passes itself, which
+	// coordinator.go's comment on the worker field assumes.
+	fx.srv = NewServer(fx.f, noCoordinatorWorker{})
 	fx.controller = NewFactoryController(store, &loopEffects{store: store}, fx.f.now)
 	fx.srv.factoryRoutes(NewFactoryAPI(store, fx.controller, fx.f))
 	fx.watchPath = filepath.Join(dir, coordinatorStateSubpath, marshalWatchName)
@@ -297,6 +304,120 @@ func TestWatcherUnchangedPassWritesNothing(t *testing.T) {
 		t.Fatalf("read watch.json: %v", err)
 	} else if string(data) == before {
 		t.Fatal("a check due wrote nothing at all")
+	}
+}
+
+// TestWatcherFirstPassOnEmptyFactoryTellsWhatAppears pins the first pass on
+// an empty factory (D5): what was looked at is recorded without a cursor the
+// empty journal left it, and the first item that later appears is a change
+// the next pass holds — it was never read before, so nothing swallowed it.
+func TestWatcherFirstPassOnEmptyFactoryTellsWhatAppears(t *testing.T) {
+	fx := newWatcherFixture(t)
+
+	fx.pass()
+	state, _ := fx.state()
+	if !state.FirstPassDone {
+		t.Fatal("the first pass was not recorded as taken")
+	}
+	if len(state.States) != 0 {
+		t.Fatalf("an empty factory left states %v", state.States)
+	}
+
+	// The first work item the factory makes enters a notable state: the next
+	// pass reads it (nothing was read before) and holds it.
+	item := fx.item("empty-birth-a", "Ship the parser fix", "needs_input")
+	fx.pass()
+	state, watching := fx.state()
+	if len(state.Held) != 1 || watching.Held != 1 {
+		t.Fatalf("held %v / visible %d, want the first item's entry told", state.Held, watching.Held)
+	}
+	if held := state.Held[0]; held.ItemID != item.ID || held.From != "" || held.To != "needs_input" {
+		t.Fatalf("the held change = %+v, want the item's arrival in needs_input", held)
+	}
+}
+
+// TestWatcherPassKeepsWhatOthersWrote pins the pass's one critical section
+// (D7, D9): a pause and a person's word written while passes run are read by
+// the next pass as they stand, never lost to a state the pass computed
+// before they landed.
+func TestWatcherPassKeepsWhatOthersWrote(t *testing.T) {
+	fx := newWatcherFixture(t)
+	item := fx.item("race-pause-a", "Ship the parser fix", "checking")
+	fx.pass()
+	fx.move(item.ID, func(dst *FactoryItem) error { dst.State = "needs_input"; return nil })
+
+	// The routes write the watch exactly this way: a pause through
+	// WatcherPause, and a person's word through the one mutation its hook
+	// makes. One at a time, beside the passes the worker takes.
+	store, err := fx.srv.marshalWatchAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	personAt := fx.now.Add(3 * time.Minute)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for n := 0; n < 32; n++ {
+			if err := store.WatcherPause(n%2 == 0); err != nil {
+				t.Error("pause:", err)
+				return
+			}
+			store.WatcherApply(func(w *marshalWatcherEdit) (bool, bool) {
+				w.Watcher.LastPersonAt = personAt
+				return true, false
+			})
+		}
+	}()
+	for n := 0; n < 32; n++ {
+		fx.now = fx.now.Add(time.Second)
+		fx.pass()
+	}
+	close(stop)
+	wg.Wait()
+
+	// The last write the page made stands after a pass: a pass preserves a
+	// pause it did not change, and the person's word it did not speak.
+	_, visible := fx.state()
+	paused := visible.Paused
+	fx.pass()
+	state, visible := fx.state()
+	if !state.LastPersonAt.Equal(personAt) {
+		t.Fatalf("lastPersonAt = %v, want %v: a pass lost the person's word", state.LastPersonAt, personAt)
+	}
+	if visible.Paused != paused {
+		t.Fatalf("a pass moved the pause from %v to %v", paused, visible.Paused)
+	}
+	if len(state.Held) != 1 || state.Held[0].To != "needs_input" {
+		t.Fatalf("held %v after the passes, want the one change", state.Held)
+	}
+}
+
+// TestWatcherHoldFollowsTheItemsLaterMove pins a hold's truthful words: an
+// item held at a notable state that then moves to one no read says anything
+// about is held where it stands now, so the eventual update does not tell an
+// old story.
+func TestWatcherHoldFollowsTheItemsLaterMove(t *testing.T) {
+	fx := newWatcherFixture(t)
+	item := fx.item("follow-a", "Ship the parser fix", "checking")
+	fx.pass()
+	fx.move(item.ID, func(dst *FactoryItem) error { dst.State = "needs_input"; return nil })
+	fx.pass()
+	if state, _ := fx.state(); len(state.Held) != 1 || state.Held[0].To != "needs_input" {
+		t.Fatalf("held %v, want the item's entry into needs_input", state.Held)
+	}
+
+	// The item moves on to a state nothing notable is said about, and no
+	// commitment watches it: the hold follows it.
+	fx.move(item.ID, func(dst *FactoryItem) error { dst.State = "reviewing"; return nil })
+	fx.pass()
+	state, _ := fx.state()
+	if len(state.Held) != 1 {
+		t.Fatalf("held %v, want the one held change, followed", state.Held)
+	}
+	if held := state.Held[0]; held.To != "reviewing" || held.Detail != "it moved from needs_input to reviewing" {
+		t.Fatalf("the held change = %+v, want where the item stands now", held)
 	}
 }
 

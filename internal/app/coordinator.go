@@ -69,7 +69,10 @@ func CoordinationRegistry(src *registry.Registry) *registry.Registry {
 		return view
 	}
 	for _, tool := range src.List() {
-		if !coordinationTools[tool.Name] {
+		// The built-in Studio client's tools are Marshal's own surface and
+		// stay; every other MCP server's tools are outside this role, and so
+		// is a standard tool not listed above.
+		if !coordinationTools[tool.Name] && tool.Source != registry.ToolSourceMarshalStudio {
 			continue
 		}
 		_ = view.Register(tool)

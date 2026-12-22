@@ -36,6 +36,10 @@ type ListenOptions struct {
 	// for this long, so an agent whose record was lost does not run forever.
 	// Zero never ends it.
 	OrphanAfter time.Duration
+	// Coordinator composes every runtime this host starts as Marshal's
+	// coordinator conversation: the coordination tool set and prompt replace
+	// the standard ones (D1).
+	Coordinator bool
 }
 
 // ListenAndServe binds addr and serves the ACP protocol over successive
@@ -76,15 +80,18 @@ func ListenAndServeWithOptions(ctx context.Context, network, addr string, opts L
 	// connection's sessions and closed after all of them (see Run).
 	hosts := app.NewHosts()
 	err = listenAndServeWithConfig(ctx, ln, runConfig{
-		startRuntime: func(_ context.Context, opts ...app.Option) (*app.Runtime, error) {
-			opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
+		startRuntime: func(_ context.Context, runtimeOpts ...app.Option) (*app.Runtime, error) {
+			runtimeOpts = append(runtimeOpts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
+			if opts.Coordinator {
+				runtimeOpts = append(runtimeOpts, app.WithCoordinatorRole())
+			}
 			// The runtime is rooted in the host, not in the connection that
 			// asked for the session: this listener serves successive
 			// connections, and a session's turn must keep running when the one
 			// that sent its prompt closes (fast restart, R2). Rooting it in the
 			// request context would cancel the runtime's work context the
 			// moment that connection ended, ending every turn on it.
-			return app.StartRuntime(ctx, opts...)
+			return app.StartRuntime(ctx, runtimeOpts...)
 		},
 		lister:      newPerCwdLister(),
 		shutdown:    connectionShutdownTimeout,

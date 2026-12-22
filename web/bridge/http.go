@@ -41,6 +41,13 @@ const maxPromptBodyBytes = 8 << 20
 // without one, startup is immediate as it always was.
 type StartupBarrier <-chan struct{}
 
+// noCoordinatorWorker is a NewServer option that keeps the home worker from
+// starting. A caller that drives the watch's and the coordinator's own passes
+// one at a time — a test fixture — does not want a goroutine passing beside
+// it, writing what the test is itself writing. Production passes start
+// themselves, as they always did.
+type noCoordinatorWorker struct{}
+
 // maxAuditTail caps how many audit records a single feed request may
 // return. The UI polls every few seconds; a bounded tail keeps the
 // response small and the log readable.
@@ -63,6 +70,10 @@ type Server struct {
 	// interfere with recovery until it closes. A nil barrier means immediate
 	// startup, as every caller before Factory recovery had.
 	startupBarrier StartupBarrier
+	// noCoordinatorWorker, set by the NewServer option of the same name, keeps
+	// the home worker from starting: a server a test drives pass by pass runs
+	// none of its own behind it.
+	noCoordinatorWorker bool
 	// streamShutdown, when set, ends event streams when it is canceled. It is
 	// configured once before serving; nil leaves streams on their request
 	// context alone.
@@ -230,9 +241,16 @@ func NewServer(target any, args ...any) *Server {
 		fleet.SetPublicURLBase(publicURLBase)
 	}
 	var startup StartupBarrier
+	var noWorker bool
 	for _, arg := range args {
 		if barrier, ok := arg.(StartupBarrier); ok {
 			startup = barrier
+			break
+		}
+	}
+	for _, arg := range args {
+		if _, ok := arg.(noCoordinatorWorker); ok {
+			noWorker = true
 			break
 		}
 	}
@@ -241,12 +259,13 @@ func NewServer(target any, args ...any) *Server {
 		ws = fleet.ws
 	}
 	s := &Server{fleet: fleet, reg: reg, log: log, publicURLBase: publicURLBase, mux: http.NewServeMux(),
-		startupBarrier: startup,
-		factoryAuth:    newFactoryMCPAuthorizer(ws),
-		marshalEnroll:  newMarshalEnrollments(),
-		creations:      newProjectCreations(),
-		relaysByToken:  make(map[string]previewRelay),
-		relaysByAgent:  make(map[string]previewRelay),
+		startupBarrier:      startup,
+		noCoordinatorWorker: noWorker,
+		factoryAuth:         newFactoryMCPAuthorizer(ws),
+		marshalEnroll:       newMarshalEnrollments(),
+		creations:           newProjectCreations(),
+		relaysByToken:       make(map[string]previewRelay),
+		relaysByAgent:       make(map[string]previewRelay),
 		// Ordinary sends are recorded beside the fleet's other private state
 		// (receipts.go). A bridge with no state directory keeps them in memory
 		// for its own lifetime and advertises no receipt capability, because it
@@ -265,17 +284,10 @@ func NewServer(target any, args ...any) *Server {
 	// this server has the fleet's state directory to keep it in
 	// (operator_state.go, plan 3 task 2).
 	s.operatorStateSetup(fleet)
-	if fleet != nil {
-		// Marshal's own destination is host-local state: it exists when this
-		// server has the fleet's state directory to keep it in.
-		s.coordinatorSetup(fleet)
-		// The occurrence ledger (occurrences.go, plan 5 task 3) watches this
-		// daemon's own inbox and every enrolled host's with no Studio attached,
-		// and delivers each pending decision once per destination. It needs the
-		// same private state directory; without one, the notifier keeps sending
-		// the delta-derived needs_you event it always sent.
-		s.occurrenceSetup(fleet)
-	}
+	// The factory is the server's before anything that reads it runs: the
+	// home worker below starts a goroutine whose first pass reads s.factory,
+	// so it is assigned and its routes are set first. A server without a
+	// factory in its options keeps none, as before.
 	for _, arg := range args {
 		if factory, ok := arg.(FactoryAPI); ok {
 			s.factory = factory
@@ -287,6 +299,20 @@ func NewServer(target any, args ...any) *Server {
 			// host one; anything else keeps its routes as they were.
 			s.workingDraftSetup(factory)
 		}
+	}
+	if fleet != nil {
+		// The occurrence ledger (occurrences.go, plan 5 task 3) watches this
+		// daemon's own inbox and every enrolled host's with no Studio attached,
+		// and delivers each pending decision once per destination. It needs the
+		// same private state directory; without one, the notifier keeps sending
+		// the delta-derived needs_you event it always sent. It is the fleet
+		// notifier's, before anything can emit a delta for the notifier to
+		// consider.
+		s.occurrenceSetup(fleet)
+		// Marshal's own destination is host-local state: it exists when this
+		// server has the fleet's state directory to keep it in. Its worker
+		// starts here, so everything its first pass reads stands ready.
+		s.coordinatorSetup(fleet)
 	}
 	return s
 }
@@ -919,6 +945,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // Retry-After, a start the drain refused → 503 with Retry-After and the
 // daemon_draining code, anything else from the child → 502.
 func writeErr(w http.ResponseWriter, err error) {
+	var child *childError
+	if errors.As(err, &child) {
+		if code, message, ok := child.refusal(); ok && code == "no_database" {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": message})
+			return
+		}
+	}
 	var unsupported ErrUnsupported
 	var rpc *rpcError
 	var budget ErrBudget
@@ -1935,6 +1968,10 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req := body
+		// No receipt carries this send, so the watcher is told the person's
+		// word here (D7): a prompt that names no request id is a person's
+		// message all the same, and the watcher's own sends always name one.
+		s.marshalWatchPersonSpoke(sessionID, "")
 		go func() {
 			if _, err := reg.PromptRequest(context.Background(), sessionID, req); err != nil {
 				slog.Default().Warn("webbridge: prompt turn failed", "session", sessionID, "err", err)
@@ -1955,6 +1992,12 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeSendRefusal(w, err, admission.receipt)
 		return
+	}
+	// The person's own word to this session (D7): it is what the watch's
+	// quiet rule waits for before it speaks. The watcher's own sends never
+	// pass through here, so this hook sees people only.
+	if admission.dispatch != nil && !admission.replay {
+		s.marshalWatchPersonSpoke(sessionID, body.RequestID)
 	}
 	// A turn blocks until it ends, so the acknowledgement is the admission and
 	// the dispatch runs on its own goroutine.
@@ -2054,6 +2097,7 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
+		s.marshalWatchPersonSpoke(sessionID, body.RequestID)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "steered"})
 		return
 	}
@@ -2061,6 +2105,10 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeSendRefusal(w, err, admission.receipt)
 		return
+	}
+	// The person's own word, as the prompt's hook records it (D7).
+	if admission.dispatch != nil && !admission.replay {
+		s.marshalWatchPersonSpoke(sessionID, body.RequestID)
 	}
 	// The queued steer answers when the instruction is enqueued, so the
 	// acknowledgement waits for the record: the caller learns whether it was

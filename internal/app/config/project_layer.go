@@ -97,4 +97,11 @@ func applyProjectLayer(file *configFile, merged Config, layers Layers) {
 	if file.Scratchpad != nil && reflect.DeepEqual(merged.Scratchpad, user.Scratchpad) {
 		file.Scratchpad = nil
 	}
+	// [learning] is user-global only: the load strips it from the project
+	// layer before merging, so the merged value is the user's and the project
+	// file contributed nothing. A project file that still carries one (an
+	// older save baked it in) is cleared here.
+	if file.Learning != nil && reflect.DeepEqual(merged.Learning, user.Learning) {
+		file.Learning = nil
+	}
 }

@@ -675,6 +675,41 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('removePlugin', () => c.removePlugin('plugin-1', scope: 'user'));
   await r.call('memory', () => c.memory(project: root));
   await r.call('deleteMemory', () => c.deleteMemory(1, project: root));
+  await r.call('preferences', () => c.preferences(project: root));
+  await r.call(
+    'createPreference',
+    () => c.createPreference(project: root, text: 'keep commits small'),
+  );
+  await r.call(
+    'editPreference',
+    () => c.editPreference(
+      project: root,
+      id: 'p-1',
+      revision: 1,
+      text: 'keep commits small',
+    ),
+  );
+  await r.call(
+    'approvePreference',
+    () => c.approvePreference(
+      project: root,
+      id: 'p-1',
+      revision: 1,
+      text: 'keep commits small',
+    ),
+  );
+  await r.call(
+    'dismissPreference',
+    () => c.dismissPreference(project: root, id: 'p-1', revision: 1),
+  );
+  await r.call(
+    'forgetPreference',
+    () => c.forgetPreference(project: root, id: 'p-1', revision: 1),
+  );
+  await r.call(
+    'convertSuggestionToPreference',
+    () => c.convertSuggestionToPreference(project: root, suggestionID: 1),
+  );
   await r.call('memorySuggestions', () => c.memorySuggestions(project: root));
   await r.call(
     'promoteMemory',

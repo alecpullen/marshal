@@ -31,6 +31,7 @@ const (
 	SectionRepoCard         SectionKind = "repo_card"
 	SectionRepoMap          SectionKind = "repo_map"
 	SectionMemory           SectionKind = "memory"
+	SectionPreferences      SectionKind = "preferences"
 	SectionPlan             SectionKind = "plan"
 	SectionTodos            SectionKind = "todos"
 	SectionFileSnippet      SectionKind = "file_snippet"

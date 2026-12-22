@@ -2,57 +2,47 @@ package bridge
 
 import (
 	"net/http"
-	"strings"
 
 	"marshal/web/bridge/contract"
 )
 
-// The always-on Marshal's routes, before the always-on Marshal
-// (docs/marshal-always-on).
+// The always-on Marshal's routes (docs/marshal-always-on).
 //
-// The Studio's Marshal page ships ahead of its backend, so the daemon it talks
-// to serves these routes and says plainly that it cannot do the work yet when
-// it cannot. Each checks the shape of its request and answers 501: nothing is
-// stored, nothing is started and nothing is read. MA-1 replaced the home with
-// the real route (coordinator.go, coordinator_agent.go) and MA-2 the watch, the
-// drop and the answer; MA-3 replaces the pause.
-
-// marshalUnavailable is what a route this build has not built yet says.
-const marshalUnavailable = "This daemon can't run Marshal yet."
+// The Studio's Marshal page shipped ahead of its backend, and MA-1 brought the
+// home up out of the stubs, MA-2 the watch, the drop and the answer, and MA-3
+// the pause: the route the person's page reaches to tell the watch to hold
+// its updates.
 
 // marshalHomeRoutes registers them on the /api mux, beside the coordinator
 // routes and under the same listener and principal rules.
 func (s *Server) marshalHomeRoutes() {
 	s.mux.HandleFunc("GET /api/marshal/watch", s.marshalWatch)
 	s.mux.HandleFunc("POST /api/marshal/decisions/{id}/answer", s.marshalAnswerDecision)
-	s.mux.HandleFunc("POST /api/marshal/watching", s.marshalWatchingNotYet)
+	s.mux.HandleFunc("POST /api/marshal/watching", s.marshalWatching)
 	s.mux.HandleFunc("POST /api/marshal/commitments/{id}/drop", s.marshalDropCommitment)
 }
 
-// marshalNotYet answers a route whose request carries no body.
-func (s *Server) marshalNotYet(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusNotImplemented, map[string]string{"error": marshalUnavailable})
-}
-
-// marshalAnswerNotYet refuses an answer that names no option, as the real route
-// will, and otherwise says the decision cannot be answered here.
-func (s *Server) marshalAnswerNotYet(w http.ResponseWriter, r *http.Request) {
-	var body contract.MarshalAnswerRequest
-	if !decodeStrictJSON(w, r, &body) {
-		return
-	}
-	if strings.TrimSpace(body.OptionID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "optionId is required"})
-		return
-	}
-	s.marshalNotYet(w, r)
-}
-
-// marshalWatchingNotYet reads the pause it was asked for and does not keep it.
-func (s *Server) marshalWatchingNotYet(w http.ResponseWriter, r *http.Request) {
+// marshalWatching answers POST /api/marshal/watching (D9): the person pauses
+// or resumes the watch from the Studio's page. A pause records itself and
+// still records changes; they are delivered on resume under the ordinary
+// rules, so a pause is the watch's own quiet, not a loss.
+//
+// It is the person's act, like an answer or a drop, and not an MCP tool: the
+// watcher keeps watching for the bridge, and this one route says whether the
+// conversation may speak.
+func (s *Server) marshalWatching(w http.ResponseWriter, r *http.Request) {
 	var body contract.MarshalWatchingRequest
 	if !decodeStrictJSON(w, r, &body) {
 		return
 	}
-	s.marshalNotYet(w, r)
+	store, err := s.marshalWatchAvailable()
+	if err != nil {
+		writeMarshalWatchError(w, err)
+		return
+	}
+	if err := store.WatcherPause(body.Paused); err != nil {
+		writeMarshalWatchError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, store.Snapshot().Watching)
 }

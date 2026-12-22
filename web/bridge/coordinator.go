@@ -68,8 +68,12 @@ type coordinatorService struct {
 	// agentMu guards agents, the state each coordinator task's agent was last
 	// reported in, its backoff and when a failed start may be tried again
 	// (coordinator_agent.go). The agent is serialized per task with lockTask.
+	// watcherDetail is what the watch reports while its agent runs but its
+	// update cannot be sent (MA-3: "Watching, but over budget").
 	agentMu sync.Mutex
 	agents  map[string]*coordinatorAgentStatus
+
+	watcherDetail string
 	// openingMu guards opening, the tasks whose coordinator session is being
 	// opened right now. An enrollment on such a task's work directory binds to
 	// the task only while this mark is set or its stored session id matches

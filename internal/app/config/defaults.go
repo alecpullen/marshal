@@ -192,6 +192,9 @@ func Default() Config {
 		Postmortem: PostmortemConfig{
 			OnExit: "prompt",
 		},
+		Learning: LearningConfig{
+			PreferenceInference: true,
+		},
 		Snapshots: SnapshotsConfig{
 			Enabled:           true,
 			RetentionDays:     7,

@@ -480,3 +480,49 @@ func TestCoordinatorAgentBoundsAdditionalDirectories(t *testing.T) {
 		t.Fatalf("agent state = %q %q, want running", state, detail)
 	}
 }
+
+// TestWatcherDetailReadDoesNotRaceItsWrite runs the home header's and the
+// pass's read of the watch's detail against the writer the watch's budget-held
+// send runs. The read once sat after the unlock the recorded state needed, and
+// -race flagged the pair; a pass that reports "Watching, but over budget" and
+// a home read arriving together must not be that pair again (MA-3).
+func TestWatcherDetailReadDoesNotRaceItsWrite(t *testing.T) {
+	fx := newWatcherFixture(t)
+	fx.watchConversation()
+	svc, err := fx.srv.coordinatorAvailable()
+	if err != nil {
+		fx.t.Fatal(err)
+	}
+	tasks, err := svc.store.List()
+	if err != nil {
+		fx.t.Fatal(err)
+	}
+	var task contract.CoordinatorTask
+	for _, candidate := range tasks {
+		if candidate.Primary {
+			task = candidate
+		}
+	}
+	svc.coordinatorAgentRunning(task.ID)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for n := 0; n < 64; n++ {
+			fx.srv.coordinatorWatcherDetail("Watching, but over budget")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for n := 0; n < 64; n++ {
+			if state, _ := fx.srv.coordinatorAgentState(task.ID); state != contract.CoordinatorAgentRunning {
+				t.Errorf("agent state mid-flight = %q, want the running agent still reported", state)
+			}
+		}
+	}()
+	wg.Wait()
+	if state, detail := fx.srv.coordinatorAgentState(task.ID); state != contract.CoordinatorAgentRunning || detail != "Watching, but over budget" {
+		t.Fatalf("agent state after the exchanges = %q %q, want running with the watch's sentence", state, detail)
+	}
+}

@@ -219,6 +219,53 @@ type MemoryList struct {
 	Entries []MemoryEntry `json:"entries"`
 }
 
+// PreferenceCitation is one cited source turn, with whether it was accessible
+// at the read.
+type PreferenceCitation struct {
+	Generation string `json:"generation,omitempty"`
+	Turn       string `json:"turn"`
+	Accessible bool   `json:"accessible"`
+}
+
+// PreferenceSource is one record's provenance. Times are RFC 3339 strings.
+type PreferenceSource struct {
+	Origin       string               `json:"origin"`
+	SessionID    string               `json:"sessionId,omitempty"`
+	Generation   string               `json:"generation,omitempty"`
+	ReflectionID string               `json:"reflectionId,omitempty"`
+	SuggestionID int64                `json:"suggestionId,omitempty"`
+	Rationale    string               `json:"rationale,omitempty"`
+	Citations    []PreferenceCitation `json:"citations,omitempty"`
+}
+
+// PreferenceEntry is one ledger record: GET /api/library/preferences's entry.
+type PreferenceEntry struct {
+	ID           string             `json:"id"`
+	State        string             `json:"state"`
+	Origin       string             `json:"origin"`
+	Text         string             `json:"text"`
+	OriginalText string             `json:"originalText,omitempty"`
+	Rationale    string             `json:"rationale,omitempty"`
+	Revision     int64              `json:"revision"`
+	Sources      []PreferenceSource `json:"sources,omitempty"`
+	CreatedAt    string             `json:"createdAt"`
+	UpdatedAt    string             `json:"updatedAt"`
+	ResolvedAt   string             `json:"resolvedAt,omitempty"`
+}
+
+// PreferencesResult is GET /api/library/preferences's answer.
+type PreferencesResult struct {
+	Entries     []PreferenceEntry `json:"entries"`
+	Unavailable string            `json:"unavailable,omitempty"`
+}
+
+// PreferenceMutationResult is every preference write's answer.
+type PreferenceMutationResult struct {
+	Entry   PreferenceEntry `json:"entry"`
+	Created bool            `json:"created"`
+	Covered bool            `json:"covered"`
+}
+
 // MemorySuggestion is a project memory another project holds too, with the
 // scope it could be promoted to. Promoting it is the person's decision.
 type MemorySuggestion struct {

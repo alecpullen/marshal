@@ -3,11 +3,13 @@ import 'dart:async';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/library_model.dart';
 import '../../model/nav_model.dart' show projectName;
+import '../../model/preferences_model.dart';
 import '../../model/suggestions_model.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
 import '../automations/confirm_action.dart';
 import 'library_place.dart' show LibraryTabs;
+import 'preferences_section.dart';
 import 'suggestions_section.dart';
 
 /// The Memory tab of Library (F7 decision 5): the project's memories with
@@ -27,6 +29,8 @@ class MemoryTab extends StatefulWidget {
     this.modelFor,
     this.suggestions,
     this.suggestionsFor,
+    this.preferences,
+    this.preferencesFor,
   });
 
   final MemoryModel model;
@@ -40,6 +44,14 @@ class MemoryTab extends StatefulWidget {
   /// The suggestions model for another project on the same host, or null to
   /// keep the one the tab was given. It follows [modelFor].
   final SuggestionsModel? Function(String project)? suggestionsFor;
+
+  /// The personal preferences to review for the project the tab shows. Null
+  /// leaves the Preferences section out.
+  final PreferencesModel? preferences;
+
+  /// The preferences model for another project on the same host, or null to
+  /// keep the one the tab was given. It follows [modelFor].
+  final PreferencesModel? Function(String project)? preferencesFor;
 
   /// The projects the host lists, in its order: what the tab's project menu
   /// offers. A host that lists none leaves the menu out.
@@ -71,6 +83,10 @@ class _MemoryTabState extends State<MemoryTab> {
   /// The suggestions model for [_project], built beside the memory model.
   late SuggestionsModel? _suggestions = widget.suggestions;
 
+  /// The personal preferences model for [_project], built beside the memory
+  /// model.
+  late PreferencesModel? _preferences = widget.preferences;
+
   /// The suggestion whose promotion is being confirmed.
   MemorySuggestion? _promoting;
   String? _error;
@@ -82,6 +98,20 @@ class _MemoryTabState extends State<MemoryTab> {
     final suggestions = _suggestions;
     if (suggestions != null && !suggestions.loaded && !suggestions.loading) {
       unawaited(suggestions.load());
+    }
+    final preferences = _preferences;
+    if (preferences != null && !preferences.loaded && !preferences.loading) {
+      unawaited(preferences.load());
+    }
+  }
+
+  /// Rebuilds the preferences model for [project], as [_followSuggestions]
+  /// rebuilds the suggestions model.
+  void _followPreferences(String project) {
+    final next = widget.preferencesFor?.call(project) ?? widget.preferences;
+    _preferences = next;
+    if (next != null && !next.loaded && !next.loading) {
+      unawaited(next.load());
     }
   }
 
@@ -107,14 +137,20 @@ class _MemoryTabState extends State<MemoryTab> {
       _project = widget.project;
       _model = widget.model;
       _followSuggestions(_project);
+      _followPreferences(_project);
       _promoting = null;
       _error = null;
       _busy = false;
     } else if (widget.model != oldWidget.model && _project == widget.project) {
       _model = widget.model;
+      _followSuggestions(_project);
+      _followPreferences(_project);
       _promoting = null;
       _error = null;
       _busy = false;
+    } else if (widget.preferences != oldWidget.preferences &&
+        _project == widget.project) {
+      _followPreferences(_project);
     }
   }
 
@@ -160,6 +196,14 @@ class _MemoryTabState extends State<MemoryTab> {
         if (_suggestions != null) ...[
           const SizedBox(height: Space.s32),
           SuggestionsSection(model: _suggestions!, state: widget.state),
+        ],
+        if (_preferences != null) ...[
+          const SizedBox(height: Space.s32),
+          PreferencesSection(
+            model: _preferences!,
+            state: widget.state,
+            suggestions: _suggestions,
+          ),
         ],
       ],
       emptyMessage:
@@ -269,6 +313,7 @@ class _MemoryTabState extends State<MemoryTab> {
       _project = chosen;
       _model = model;
       _followSuggestions(chosen);
+      _followPreferences(chosen);
       _promoting = null;
       _error = null;
       _busy = false;

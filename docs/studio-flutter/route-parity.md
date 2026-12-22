@@ -140,6 +140,13 @@ until the work it names lands.
 | POST | `/api/library/memory/X/confidence` | setMemoryConfidence |  |
 | POST | `/api/library/memory/X/promote` | promoteMemory |  |
 | GET | `/api/library/memory/suggestions` | memorySuggestions |  |
+| GET | `/api/library/preferences` | preferences |  |
+| POST | `/api/library/preferences` | createPreference |  |
+| PATCH | `/api/library/preferences/X` | editPreference |  |
+| POST | `/api/library/preferences/X/approve` | approvePreference |  |
+| POST | `/api/library/preferences/X/dismiss` | dismissPreference |  |
+| POST | `/api/library/preferences/X/forget` | forgetPreference |  |
+| POST | `/api/library/preferences/convert` | convertSuggestionToPreference |  |
 | GET | `/api/library/plugins` | plugins |  |
 | DELETE | `/api/library/plugins/X` | removePlugin |  |
 | POST | `/api/library/plugins/confirm` | confirmPlugin |  |
@@ -166,7 +173,7 @@ until the work it names lands.
 | GET | `/api/marshal/home` | marshalHome | the host's one primary Marshal conversation and its agent state (marshal-always-on MA-1) |
 | GET | `/api/marshal/watch` | marshalWatch | what Marshal is watching, asking and has done (marshal-always-on MA-2) |
 | POST | `/api/marshal/decisions/X/answer` | answerMarshalDecision | the person presses one option on a decision card (marshal-always-on MA-2) |
-| POST | `/api/marshal/watching` | setMarshalWatching | unavailable: 501 until marshal-always-on MA-3 |
+| POST | `/api/marshal/watching` | setMarshalWatching | the person pauses or resumes Marshal's watch (marshal-always-on MA-3) |
 | POST | `/api/marshal/commitments/X/drop` | dropMarshalCommitment | the person stops Marshal watching one commitment (marshal-always-on MA-2) |
 | GET | `/api/marshal/access?host=…` | marshalAccess | the project page's section and a task's access row |
 | PUT | `/api/marshal/access/default` | putMarshalAccessDefault | the project page sets what Marshal may do |

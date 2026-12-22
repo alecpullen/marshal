@@ -24,3 +24,17 @@ type SuggestionActionMsg struct {
 	Text   string
 	Err    error
 }
+
+// PreferenceTabMsg is emitted when the browser switches to its Preferences
+// mode, so the parent model can refresh the viewport.
+type PreferenceTabMsg struct{}
+
+// PreferenceActionMsg is emitted after a preference action so the parent model
+// can note the receipt. Text is the committed entry's wording when one exists.
+type PreferenceActionMsg struct {
+	Action   string
+	ID       string
+	Revision int64
+	Text     string
+	Err      error
+}

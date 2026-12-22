@@ -1013,6 +1013,122 @@ class BridgeClient {
     ),
   );
 
+  /// GET /api/library/preferences?project=…: the host-local preferences,
+  /// pending proposals first, then active preferences and resolved history.
+  Future<PreferencesResult> preferences({required String project}) => _objectOf(
+    '/api/library/preferences',
+    PreferencesResult.fromJson,
+    query: {'project': project},
+  );
+
+  /// POST /api/library/preferences?project=…: writes one person-authored
+  /// preference, active at once.
+  Future<PreferenceMutationResult> createPreference({
+    required String project,
+    required String text,
+  }) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/preferences',
+        query: {'project': project},
+        body: {'text': text},
+      ),
+    );
+    return PreferenceMutationResult.fromJson(_object(response));
+  }
+
+  /// PATCH /api/library/preferences/{id}?project=…: edits a pending proposal
+  /// or an active preference at its revision.
+  Future<PreferenceMutationResult> editPreference({
+    required String project,
+    required String id,
+    required int revision,
+    required String text,
+  }) async {
+    final response = await _send(
+      Request(
+        method: 'PATCH',
+        path: '/api/library/preferences/${Uri.encodeComponent(id)}',
+        query: {'project': project},
+        body: {'revision': revision, 'text': text},
+      ),
+    );
+    return PreferenceMutationResult.fromJson(_object(response));
+  }
+
+  /// POST /api/library/preferences/{id}/approve?project=…: confirms a pending
+  /// proposal with the reviewed wording at its revision.
+  Future<PreferenceMutationResult> approvePreference({
+    required String project,
+    required String id,
+    required int revision,
+    required String text,
+  }) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/preferences/${Uri.encodeComponent(id)}/approve',
+        query: {'project': project},
+        body: {'revision': revision, 'text': text},
+      ),
+    );
+    return PreferenceMutationResult.fromJson(_object(response));
+  }
+
+  /// POST /api/library/preferences/{id}/dismiss?project=…: resolves a pending
+  /// proposal as dismissed.
+  Future<PreferenceMutationResult> dismissPreference({
+    required String project,
+    required String id,
+    required int revision,
+  }) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/preferences/${Uri.encodeComponent(id)}/dismiss',
+        query: {'project': project},
+        body: {'revision': revision},
+      ),
+    );
+    return PreferenceMutationResult.fromJson(_object(response));
+  }
+
+  /// POST /api/library/preferences/{id}/forget?project=…: erases an active
+  /// preference's wording and leaves the tombstone.
+  Future<PreferenceMutationResult> forgetPreference({
+    required String project,
+    required String id,
+    required int revision,
+  }) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/preferences/${Uri.encodeComponent(id)}/forget',
+        query: {'project': project},
+        body: {'revision': revision},
+      ),
+    );
+    return PreferenceMutationResult.fromJson(_object(response));
+  }
+
+  /// POST /api/library/preferences/convert?project=…: creates a separate
+  /// pending proposal from an ML-02 suggestion's reviewed lesson.
+  Future<PreferenceMutationResult> convertSuggestionToPreference({
+    required String project,
+    required int suggestionID,
+  }) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/preferences/convert',
+        query: {'project': project},
+        body: {'suggestionId': suggestionID},
+      ),
+    );
+    return PreferenceMutationResult.fromJson(_object(response));
+  }
+
   /// GET /api/library/memory/suggestions?project=…: the memories another
   /// project holds too, and the scope each could be promoted to.
   Future<List<MemorySuggestion>> memorySuggestions({

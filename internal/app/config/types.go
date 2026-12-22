@@ -61,6 +61,10 @@ type Config struct {
 	// command to run on the user's machine, so LoadLayers strips the section
 	// from a project file and reports it.
 	Verification VerificationConfig `toml:"verification"`
+	// Learning holds the local learning toggles. User-global only, like
+	// Verification: a project config never chooses what the agent learns, so
+	// LoadLayers strips the section from a project file and reports it.
+	Learning LearningConfig `toml:"learning"`
 	// SessionRouting is a per-session routing choice supplied by the host
 	// (ACP session/new). It is never read from or written to a config file.
 	SessionRouting SessionRouting `toml:"-"`
@@ -326,6 +330,14 @@ type WatchConfig struct {
 // rejected at load time; they fall back to "prompt" at use time.
 type PostmortemConfig struct {
 	OnExit string `toml:"on_exit"`
+}
+
+// LearningConfig holds the local learning toggles.
+type LearningConfig struct {
+	// PreferenceInference lets the explicit /reflect ask the configured model
+	// for one possible personal preference. False keeps project lessons and
+	// every manual preference path; it schedules nothing else.
+	PreferenceInference bool `toml:"preference_inference"`
 }
 
 type SnapshotsConfig struct {

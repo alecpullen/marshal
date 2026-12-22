@@ -270,11 +270,12 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/coordinator/tasks":                                     {Fragment: "created a coordinated task"},
 	"POST /api/coordinator/tasks/{id}/stop":                           {Fragment: "stopped a coordinated task"},
 	"POST /api/coordinator/tasks/{id}/assignments/{assignment}/retry": {Fragment: "retried a coordinated assignment"},
-	// Marshal's page asks for these before this daemon can do them
-	// (marshal_routes.go), so the words say what was asked, not what was done.
-	// The pause is still refused; MA-2 made the answer and the drop real.
+	// Marshal's page asks for these as the person's own acts
+	// (marshal_routes.go): answering a decision, pausing the watch and
+	// stopping a commitment. MA-2 made the answer and the drop real, and
+	// MA-3 the pause.
 	"POST /api/marshal/decisions/{id}/answer":                          {Fragment: "answered a Marshal decision"},
-	"POST /api/marshal/watching":                                       {Fragment: "tried to pause or resume Marshal (not available yet)"},
+	"POST /api/marshal/watching":                                       {Fragment: "paused or resumed Marshal's watch"},
 	"POST /api/marshal/commitments/{id}/drop":                          {Fragment: "stopped Marshal watching something"},
 	"POST /api/coordinator/peers/assignments":                          {Fragment: "submitted a coordinator assignment"},
 	"POST /api/coordinator/peers/assignments/{task}/{assignment}/stop": {Fragment: "stopped a coordinator assignment"},

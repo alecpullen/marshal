@@ -35,7 +35,10 @@ func startFactoryOccurrenceRig(t *testing.T, publicBase string) (*occurrenceRig,
 	sender := &fakePush{}
 	f.SetPushSender(sender)
 	fastBackoff(f)
-	s := NewServer(f, publicBase)
+	// The fixture assigns the factory after the server exists, and its tests
+	// reconcile by hand: the home worker has nothing to pass, and its first
+	// pass would read the factory before the test has given the daemon one.
+	s := NewServer(f, publicBase, noCoordinatorWorker{})
 	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
 	if err != nil {
 		t.Fatalf("open factory store: %v", err)

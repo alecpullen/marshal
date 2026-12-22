@@ -1379,7 +1379,11 @@ class _FloorScreenState extends State<FloorScreen> {
     required bool showPrimaryAction,
     bool showAttention = true,
   }) {
-    final title = 'Work';
+    // The list's own header says Work, with its count and grouping; the bar
+    // repeats it only where it has no header beside it (Timeline and Queue) or
+    // is the compact bar, which has no room for a header of its own.
+    final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final title = _shownView == FloorView.list && !compact ? '' : 'Work';
     final subtitle = showAttention ? attentionLine(model.allOrders) : null;
     final extras = [
       for (final h in model.hosts)

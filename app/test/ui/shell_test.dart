@@ -1594,7 +1594,8 @@ void main() {
     final bars = tester.widgetList<TopBar>(find.byType(TopBar));
     expect(bars, hasLength(1));
     final bar = bars.single;
-    expect(bar.title, 'Work');
+    // The list's own header says Work; the bar does not say it again.
+    expect(bar.title, '');
     expect(bar.leading, isNull);
     expect(bar.search, isA<SearchPopover>());
     expect(bar.status, isNotNull);
@@ -3080,6 +3081,42 @@ void main() {
       isTrue,
       reason: 'Back leaves the Floor rather than closing the item',
     );
+  });
+
+  testWidgets('selecting an item on Queue and closing it stays on Queue', (
+    tester,
+  ) async {
+    final written = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.navigation, (call) async {
+      if (call.method == 'routeInformationUpdated') {
+        final arguments = call.arguments as Map<Object?, Object?>;
+        written.add(arguments['uri']! as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.navigation, null),
+    );
+    await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+      routed: true,
+    );
+
+    await tester.tap(find.text('Queue'));
+    await tester.pump();
+    expect(written.last, '/work?view=queue');
+
+    await tester.tap(find.text('Plan order').first);
+    await tester.pump();
+    expect(written.last, '/work/local/wo-plan?view=queue');
+    expect(find.byType(FloorQueue), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Close').first);
+    await tester.pump();
+    expect(written.last, '/work?view=queue');
+    expect(find.byType(FloorQueue), findsOneWidget);
   });
 
   testWidgets('a link to a missing item says so', (tester) async {

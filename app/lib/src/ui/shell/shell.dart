@@ -2048,7 +2048,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   /// The view a Work place names, as the screen's own enum: null when the place
-  /// is not Work or names none, so the view the person is on is kept.
+  /// is not Work, so the view the person is on is kept. A Work place that names
+  /// none is the list: `/work` is what Back returns to from `?view=timeline`.
+  /// Selecting an item keeps the view because the place it writes carries it
+  /// (`_showFloorItem`), not because a missing one is ignored.
   FloorView? _workViewOf(Place place) {
     if (place.kind != PlaceKind.floor) return null;
     return switch (place.workView) {

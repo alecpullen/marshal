@@ -86,6 +86,24 @@ class FloorList extends StatelessWidget {
   /// was not looking (spec B.2).
   final MovedMark? Function(FloorListRow row)? moved;
 
+  /// The Waiting on grouping, in the order the person reads it: what needs
+  /// them, then what is running, then what is ready to merge, then what is
+  /// queued. The model lists ready first; the order is decided where it is
+  /// drawn. Another grouping's groups keep the order they came in.
+  static List<FloorListGroup> _drawnOrder(List<FloorListGroup> groups) {
+    const order = [
+      floorYouGroupKey,
+      floorWorkingGroupKey,
+      floorChecksGroupKey,
+      floorReadyGroupKey,
+      floorQueuedGroupKey,
+      floorMergedGroupKey,
+    ];
+    if (groups.any((group) => !order.contains(group.key))) return groups;
+    return [...groups]
+      ..sort((a, b) => order.indexOf(a.key).compareTo(order.indexOf(b.key)));
+  }
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
@@ -96,7 +114,8 @@ class FloorList extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             _header(context),
-            for (final group in groups) _group(context, group, narrow: narrow),
+            for (final group in _drawnOrder(groups))
+              _group(context, group, narrow: narrow),
             if (narrow && workers != null) _workers(context),
           ],
         );

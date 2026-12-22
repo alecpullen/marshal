@@ -329,7 +329,7 @@ resolve.
 
 Marshal is the host's one supervising conversation
 ([`docs/marshal-always-on`](../marshal-always-on/feature-spec.md)). `/marshal`
-opens it, and `/marshal/<host>/<task>` opens an earlier conversation read only;
+opens it, `/marshal/<host>/home` opens a named host's, and `/marshal/<host>/<task>` opens an earlier conversation read only;
 an old draft link (`/marshal/new/<draft>`) opens the one conversation. It is the
 thread's own transcript and composer, dressed as a briefing: a turn Marshal
 started itself opens with its time where a prompt would be, a decision is an

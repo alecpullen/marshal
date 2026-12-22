@@ -349,6 +349,9 @@ class MarshalWatchModel extends ChangeNotifier {
   /// asking sooner learns nothing.
   static const failedPoll = Duration(seconds: 30);
 
+  /// How many of what it did on its own are listed before *All actions*.
+  static const recentActions = 5;
+
   /// The preference a host's last seen update is kept under.
   static String seenKey(String host) => 'marshal.seen.$host';
 

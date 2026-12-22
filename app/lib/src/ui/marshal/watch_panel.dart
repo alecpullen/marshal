@@ -33,9 +33,6 @@ class WatchPanel extends StatefulWidget {
   /// The commitment that starts open, by its id. Null opens none.
   final String? initiallyOpen;
 
-  /// How many actions the panel lists before *All actions*.
-  static const shownActions = 5;
-
   @override
   State<WatchPanel> createState() => _WatchPanelState();
 }
@@ -88,13 +85,13 @@ class _WatchPanelState extends State<WatchPanel> {
         ]),
       if (actions.isNotEmpty)
         _section('Did on its own', [
-          for (final action in actions.take(WatchPanel.shownActions))
+          for (final action in actions.take(MarshalWatchModel.recentActions))
             MarshalActionRow(
               action: action,
               now: widget.now,
               onOpenItem: widget.onOpenItem,
             ),
-          if (actions.length > WatchPanel.shownActions)
+          if (actions.length > MarshalWatchModel.recentActions)
             _link('All actions', () => _showAll(context)),
         ]),
     ];

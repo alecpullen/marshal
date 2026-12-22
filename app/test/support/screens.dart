@@ -420,16 +420,16 @@ NavModel shellNavFor(Place place) => NavModel(
       active: place.kind == PlaceKind.floor,
     ),
     NavPlace(
-      kind: PlaceKind.marshal,
-      label: 'Marshal',
-      active: place.kind == PlaceKind.marshal,
-    ),
-    NavPlace(
       kind: PlaceKind.pulls,
       label: 'Pull requests',
       // F5: the place exists, so its row opens it and carries the ready count.
       count: 1,
       active: place.kind == PlaceKind.pulls,
+    ),
+    NavPlace(
+      kind: PlaceKind.marshal,
+      label: 'Marshal',
+      active: place.kind == PlaceKind.marshal,
     ),
     for (final kind in const [
       PlaceKind.automations,

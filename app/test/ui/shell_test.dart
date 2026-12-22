@@ -808,7 +808,7 @@ void main() {
     // Settings is a place like any other, so its Back row leaves it for the
     // place the person came from (F2), here the Factory floor the Studio
     // opened at.
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(1000, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -1738,7 +1738,7 @@ void main() {
   testWidgets(
     'Studio defaults to FloorScreen and Rail TUI copies command with notice',
     (tester) async {
-      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.physicalSize = const Size(1000, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
 
@@ -2444,7 +2444,7 @@ void main() {
   testWidgets(
     'Copied for TUI banner stays visible past 5s and dismisses at 6s',
     (tester) async {
-      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.physicalSize = const Size(1000, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
 

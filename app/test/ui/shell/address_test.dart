@@ -132,7 +132,12 @@ void main() {
     // screen asks for is what follows.
     calls.clear();
 
-    await tester.tap(find.byTooltip('Factory floor'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavPanel),
+        matching: find.text('Factory floor'),
+      ),
+    );
     await tester.pump();
 
     final written = calls
@@ -231,7 +236,12 @@ void main() {
 
     calls.clear();
 
-    await tester.tap(find.byTooltip('Pull requests'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavPanel),
+        matching: find.text('Pull requests'),
+      ),
+    );
     await tester.pump();
 
     expect(calls, isEmpty);

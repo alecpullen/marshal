@@ -4345,9 +4345,8 @@ final screens = <ScreenCase>[
   ),
   ScreenCase(
     name: 'work item · no retry brief',
-    ready: () => _stoppedScreen(
-      status: _workItemStatus(retryNeedsRounds: true),
-    ),
+    ready: () =>
+        _stoppedScreen(status: _workItemStatus(retryNeedsRounds: true)),
     states: {
       for (final kind in requiredStates)
         kind: () => _stoppedScreen(

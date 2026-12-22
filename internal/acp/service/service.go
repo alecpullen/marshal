@@ -21,6 +21,7 @@ import (
 	"marshal/internal/interaction"
 	"marshal/internal/llm/provider"
 	"marshal/internal/llm/schema"
+	"marshal/internal/preferences"
 	"marshal/internal/pubsub"
 	"marshal/internal/repo/gitinfo"
 	"marshal/internal/skilldraft"
@@ -102,6 +103,14 @@ type Deps struct {
 	// preference. Nil means New assigns the session itself, which satisfies
 	// SuggestionLessonSource.
 	SuggestionLessons SuggestionLessonSource
+	// Preferences is the host-local preference ledger. Nil means the session
+	// has no ledger: every preference call refuses with CodeNoDatabase, while
+	// /reflect and project lessons keep working.
+	Preferences preferences.Ledger
+	// PreferenceInference reports whether /reflect asks the configured model
+	// for one possible personal preference. Nil means true, the documented
+	// default.
+	PreferenceInference func() bool
 
 	// Swarm, NewPlanRun, PlanPreflight and AuthorPlan are the runtime's
 	// pipeline calls. Each reads the runtime's current orchestrator or
@@ -260,6 +269,11 @@ type Session struct {
 	// consumes: Deps.SuggestionLessons, or this session when the runtime
 	// supplied none.
 	suggestionLessons SuggestionLessonSource
+	// preferences is Deps.Preferences: the host-local preference ledger.
+	// Nil means the session has no ledger.
+	preferences preferences.Ledger
+	// preferenceInference is Deps.PreferenceInference: nil means true.
+	preferenceInference func() bool
 	// headSHA reads a directory's HEAD. Replaceable so the package's tests
 	// can move the workspace mid-read.
 	headSHA func(dir string) string

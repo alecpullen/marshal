@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/db"
+	"marshal/internal/preferences"
 	"marshal/internal/reflection"
 )
 
@@ -74,7 +76,8 @@ func (s *Session) Reflect(ctx context.Context) (acpwire.ReflectResult, error) {
 			if r, ok := s.state.TurnRoute(); ok {
 				route = r
 			}
-			req := reflection.BuildRequest(route.Model, ev, false)
+			preferenceInference := s.preferenceInference == nil || s.preferenceInference()
+			req := reflection.BuildRequest(route.Model, ev, preferenceInference)
 			callCtx, cancel := context.WithTimeout(runCtx, reflection.Deadline)
 			defer cancel()
 			msg, err := s.reflect(callCtx, req)
@@ -93,7 +96,7 @@ func (s *Session) Reflect(ctx context.Context) (acpwire.ReflectResult, error) {
 			if len(msg.ToolCalls) > 0 {
 				return errors.New("reflection rejected: the model returned a tool call")
 			}
-			lessons, prefs, err := reflection.Validate(msg.Content, ev, false)
+			lessons, prefs, err := reflection.Validate(msg.Content, ev, preferenceInference)
 			if err != nil {
 				return err
 			}
@@ -119,13 +122,37 @@ func (s *Session) Reflect(ctx context.Context) (acpwire.ReflectResult, error) {
 				Lessons:     lessons,
 				Preferences: prefs,
 			}
-			_, suggestionOutcomes, err := s.state.AddReflectionQueued(body, candidate, s.projectID, os.Getenv("MARSHAL_WORKSPACE"))
+			entry, suggestionOutcomes, err := s.state.AddReflectionQueued(body, candidate, s.projectID, os.Getenv("MARSHAL_WORKSPACE"))
 			if err != nil {
 				return err
 			}
 			result = acpwire.ReflectResult{
 				Text:              body,
 				SuggestionSummary: db.SuggestionSummary(suggestionOutcomes),
+			}
+			if len(prefs) > 0 && s.preferences != nil {
+				pref := prefs[0]
+				citations := make([]preferences.Citation, 0, len(pref.Turns))
+				for _, turn := range pref.Turns {
+					citations = append(citations, preferences.Citation{Turn: turn, Accessible: true})
+				}
+				_, _, perr := s.preferences.Propose(ctx, preferences.ProposeInput{
+					Text: pref.Preference,
+					Source: preferences.Source{
+						SourceRef: preferences.SourceRef{
+							Origin:       preferences.OriginReflection,
+							ProjectID:    s.projectID,
+							SessionID:    s.state.SessionID(),
+							Generation:   candidate.Generation,
+							ReflectionID: strconv.FormatInt(entry.ID, 10),
+						},
+						Rationale: pref.Rationale,
+						Citations: citations,
+					},
+				})
+				if perr != nil {
+					result.PreferenceNotice = fmt.Sprintf("The preference proposal is not yet available for review: the preference ledger failed (%v).", perr)
+				}
 			}
 			return nil
 		},

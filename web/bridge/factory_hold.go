@@ -174,11 +174,84 @@ func factoryHoldHead(i FactoryItem) string {
 // factoryHoldCap bounds an end time a client or agent may ask for.
 func factoryHoldCap(now time.Time) time.Time { return now.Add(24 * time.Hour) }
 
+// factoryHoldOverdue reports whether the hold's owner must be asked about its
+// end time now: Until has passed, or a person's hold with no Until three days
+// after the later of Since and the last push the branch made under it. The
+// question is asked once: AskedAt is set, and only an extend or a take over
+// clears it (design D13, D14).
+func factoryHoldOverdue(i FactoryItem, now time.Time) bool {
+	h := i.Hold
+	if h == nil || h.AskedAt != nil {
+		return false
+	}
+	if h.Until != nil && !h.Until.IsZero() {
+		return !now.Before(*h.Until)
+	}
+	if h.Owner.Kind != contract.ActorPerson {
+		return false
+	}
+	anchor := h.Since
+	if h.PushedAt != nil && h.PushedAt.After(anchor) {
+		anchor = *h.PushedAt
+	}
+	return !now.Before(anchor.Add(72 * time.Hour))
+}
+
+// factoryHoldAddressee names who a hold's overdue question is addressed to:
+// the person an agent's hold acts for, the named owner, or everyone (empty).
+func factoryHoldAddressee(h *contract.FactoryItemHold) string {
+	if h == nil {
+		return ""
+	}
+	if h.Owner.Kind == contract.ActorAgent && strings.TrimSpace(h.For) != "" {
+		return strings.TrimSpace(h.For)
+	}
+	if h.Owner.Kind == contract.ActorPerson || h.Owner.Kind == contract.ActorClient || h.Owner.Kind == contract.ActorAgent {
+		return strings.TrimSpace(h.Owner.Name)
+	}
+	return ""
+}
+
+// factoryHoldOverdueWords is the overdue question in words that name the item,
+// the people and the reason.
+func factoryHoldOverdueWords(item FactoryItem, h *contract.FactoryItemHold) string {
+	who := factoryHoldAddressee(h)
+	title := strings.TrimSpace(item.Title)
+	if title == "" {
+		title = "this item"
+	}
+	prefix := ""
+	if who != "" {
+		prefix = who + ": "
+	}
+	return fmt.Sprintf("%s%s is held by %s: %s. Extend the hold, release it, or let it go.",
+		prefix, title, factoryHoldHolder(h), h.Reason)
+}
+
 // scheduleHeldItem observes a held item and records what its pull request
 // reports, without deriving any effect or raising a decision. A merged or
 // closed pull request closes the item and removes the hold through the same
 // closure the scheduler uses.
 func (c *FactoryController) scheduleHeldItem(ctx context.Context, i FactoryItem) error {
+	now := c.now()
+	if factoryHoldOverdue(i, now) {
+		// The end time passed (or a quiet hold has gone three days without a
+		// push): the owner is asked once, and the hold stays in force.
+		at := now
+		updated, err := c.internalUpdate(i, "hold_overdue", func(dst *FactoryItem) error {
+			if dst.Hold == nil || dst.Hold.AskedAt != nil {
+				return ErrFactoryConflict
+			}
+			dst.Hold.AskedAt = &at
+			dst.History = append(dst.History, FactoryEvent{At: now, Kind: "hold_overdue",
+				Message: factoryHoldOverdueWords(*dst, dst.Hold)})
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		i = updated
+	}
 	r := c.observeFor(ctx, i)
 	if r.skipped {
 		return nil
@@ -627,7 +700,7 @@ func factoryApplyReleaseHold(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			Message: fmt.Sprintf("%s pushed %d commits while holding the item: adopted head %s, replacing %s",
 				owner, commits, factorySeedShortSHA(ev.RemoteHead), factorySeedShortSHA(hold.Head))})
 		i.Hold = nil
-		factoryHoldReleaseRecorded(i, hold, owner, ev, now)
+		factoryHoldReleaseRecorded(i, hold, owner, ev, p, now)
 		if mode == contract.FactoryReleaseFinished {
 			return factoryFinishHeldWork(i, owner, now)
 		}
@@ -642,12 +715,12 @@ func factoryApplyReleaseHold(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			text = fmt.Sprintf("The branch was rewritten while %s held it: %s is not in a branch that is still there.", owner, factorySeedShortSHA(hold.Head))
 		}
 		i.Hold = nil
-		factoryHoldReleaseRecorded(i, hold, owner, ev, now)
+		factoryHoldReleaseRecorded(i, hold, owner, ev, p, now)
 		factoryDecision(i, "conflict", text, now)
 		return nil
 	}
 	i.Hold = nil
-	factoryHoldReleaseRecorded(i, hold, owner, ev, now)
+	factoryHoldReleaseRecorded(i, hold, owner, ev, p, now)
 	if mode == contract.FactoryReleaseFinished {
 		return factoryFinishHeldWork(i, owner, now)
 	}
@@ -656,10 +729,19 @@ func factoryApplyReleaseHold(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 
 // factoryHoldReleaseRecorded journals the release of a hold, with the owner, the
 // reason and the commits the owner added for the prompt that follows.
-func factoryHoldReleaseRecorded(i *FactoryItem, hold contract.FactoryItemHold, owner string, ev *factoryHoldReleaseEvidence, now time.Time) {
+func factoryHoldReleaseRecorded(i *FactoryItem, hold contract.FactoryItemHold, owner string, ev *factoryHoldReleaseEvidence, p *factoryPrincipal, now time.Time) {
 	message := fmt.Sprintf("released the hold held by %s: %s", owner, hold.Reason)
+	if p != nil && p.Actor.Kind != "" && !factoryHoldOwnedBy(hold, factoryPrincipalActor(p)) {
+		// The release was someone else's rather than the owner's: the words
+		// name them too, so the previous owner can read who let it go.
+		message = fmt.Sprintf("%s released the hold held by %s: %s", factoryActorLabel(factoryPrincipalActor(p)), owner, hold.Reason)
+	}
 	if len(ev.Commits) > 0 {
 		message += "\n\ncommits added while held:\n```\n" + strings.Join(ev.Commits, "\n") + "\n```"
+	}
+	if p != nil {
+		i.History = append(i.History, p.event("hold_released", message, "", now))
+		return
 	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "hold_released", Message: message})
 }

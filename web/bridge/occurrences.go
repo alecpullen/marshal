@@ -1010,6 +1010,65 @@ func (l *occurrenceLedger) localRead(now time.Time) occurrenceRead {
 			})
 		}
 	}
+	// A hold asks for itself: an end time that passed asks its owner, and a
+	// take over or a release by someone else tells the previous owner for a
+	// day (design D12, D13). Each ask is keyed by the hold's id.
+	if l.s.factory != nil {
+		for _, item := range l.s.factory.List() {
+			projectID := ""
+			if id, ok := l.s.fleet.ws.ProjectID(item.ProjectRoot); ok {
+				projectID = id
+			}
+			add := func(id, ask string) {
+				read.Asks = append(read.Asks, occurrenceAsk{
+					Ref:         contract.NotifyOccurrenceRef{InstanceID: instance, Kind: occurrenceKindFactory, ID: id},
+					Host:        occurrenceLocalHost,
+					ProjectID:   projectID,
+					Ask:         occurrenceClip(ask, occurrenceAskMax),
+					Thread:      item.ID,
+					Destination: factoryFloorLink(occurrenceLocalHost, item.ID),
+				})
+			}
+			if h := item.Hold; h != nil && h.AskedAt != nil && !h.AskedAt.IsZero() {
+				add(h.ID, factoryHoldOverdueWords(item, h))
+			}
+			var taken *FactoryEvent
+			var released *FactoryEvent
+			for n := len(item.History) - 1; n >= 0; n-- {
+				ev := item.History[n]
+				switch ev.Kind {
+				case "hold_taken_over":
+					if taken == nil && now.Sub(ev.At) <= 24*time.Hour {
+						copy := ev
+						taken = &copy
+					}
+				case "hold_released":
+					if released == nil && now.Sub(ev.At) <= 24*time.Hour {
+						copy := ev
+						released = &copy
+					}
+				}
+				if taken != nil && released != nil {
+					break
+				}
+			}
+			title := strings.TrimSpace(item.Title)
+			if title == "" {
+				title = "this item"
+			}
+			if taken != nil {
+				id := item.ID + ":taken-over"
+				if item.Hold != nil && item.Hold.ID != "" {
+					id = item.Hold.ID + ":taken-over"
+				}
+				add(id, title+": "+taken.Message)
+			}
+			if released != nil && !strings.HasPrefix(released.Message, "released the hold held by ") {
+				id := item.ID + ":released"
+				add(id, title+": "+released.Message)
+			}
+		}
+	}
 	// A question Marshal raises is one occurrence of its own, keyed by the
 	// decision's own id, linking to the page where the card sits (D25). A settled
 	// decision is no longer open, so it leaves the read and the ledger suppresses

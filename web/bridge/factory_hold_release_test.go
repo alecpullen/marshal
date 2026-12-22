@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -285,6 +286,196 @@ func TestWorkerBuildsOnHeldCommits(t *testing.T) {
 		t.Fatalf("pull request head = %q, want the adopted head", got.PRs[0].HeadSHA)
 	}
 	_ = work
+}
+
+func TestHoldOverdueAsksOnceAndStays(t *testing.T) {
+	store := actionStore(t)
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	until := now.Add(-time.Hour)
+	item := statusItem(t, store, "hold-overdue", func(dst *FactoryItem) error {
+		fixture := releaseTestItemNoT(t, "aaaa", now)
+		fixture.ID = dst.ID
+		fixture.Version = dst.Version
+		fixture.Draft = dst.Draft
+		fixture.Hold.Until = &until
+		*dst = fixture
+		return nil
+	})
+	controller := NewFactoryController(store, &loopEffects{store: store}, func() time.Time { return now })
+	if err := controller.scheduleHeldItem(context.Background(), item); err != nil {
+		t.Fatalf("held pass: %v", err)
+	}
+	got, err := store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Hold == nil {
+		t.Fatal("an overdue hold was removed")
+	}
+	if got.Hold.AskedAt == nil || !got.Hold.AskedAt.Equal(now) {
+		t.Fatalf("asked at = %v, want %v", got.Hold.AskedAt, now)
+	}
+	overdue := 0
+	for _, ev := range got.History {
+		if ev.Kind == "hold_overdue" {
+			overdue++
+		}
+	}
+	if overdue != 1 {
+		t.Fatalf("hold_overdue events = %d, want one", overdue)
+	}
+	if err := controller.scheduleHeldItem(context.Background(), got); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	again, err := store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Hold == nil || again.Hold.AskedAt == nil || !again.Hold.AskedAt.Equal(now) {
+		t.Fatalf("second pass changed the question: %+v", again.Hold)
+	}
+	overdue = 0
+	for _, ev := range again.History {
+		if ev.Kind == "hold_overdue" {
+			overdue++
+		}
+	}
+	if overdue != 1 {
+		t.Fatalf("hold_overdue events after a second pass = %d, want one", overdue)
+	}
+}
+
+func TestQuietHoldAsksAfterThreeDays(t *testing.T) {
+	since := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	item := FactoryItem{ID: "i", Title: "Quiet hold", Hold: &contract.FactoryItemHold{
+		ID: "hold-1", State: contract.FactoryHoldInForce,
+		Owner:  contract.Actor{Kind: contract.ActorPerson, Name: "alice"},
+		Reason: "waiting for design", Since: since,
+	}}
+	if factoryHoldOverdue(item, since.Add(72*time.Hour-time.Second)) {
+		t.Fatal("a quiet hold asked before three days passed")
+	}
+	if !factoryHoldOverdue(item, since.Add(72*time.Hour)) {
+		t.Fatal("a quiet hold never asked after three days")
+	}
+	// An agent's hold always has an end time, so one with none is not quiet.
+	item.Hold.Owner = contract.Actor{Kind: contract.ActorAgent, Name: "session-1"}
+	if factoryHoldOverdue(item, since.Add(96*time.Hour)) {
+		t.Fatal("an agent's hold with no end time asked on the quiet clock")
+	}
+}
+
+func TestPushResetsQuietClock(t *testing.T) {
+	since := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	pushed := since.Add(48 * time.Hour)
+	item := FactoryItem{ID: "i", Title: "Quiet hold", Hold: &contract.FactoryItemHold{
+		ID: "hold-1", State: contract.FactoryHoldInForce,
+		Owner:  contract.Actor{Kind: contract.ActorPerson, Name: "alice"},
+		Reason: "waiting for design", Since: since, PushedAt: &pushed,
+	}}
+	if factoryHoldOverdue(item, since.Add(96*time.Hour)) {
+		t.Fatal("a push did not reset the quiet clock")
+	}
+	if !factoryHoldOverdue(item, pushed.Add(72*time.Hour)) {
+		t.Fatal("the quiet clock did not ask three days after the push")
+	}
+}
+
+func TestForgottenHoldReleasableByAnyone(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	asked := now.Add(-23 * time.Hour)
+	item := FactoryItem{ID: "i", Title: "Forgotten hold", Hold: &contract.FactoryItemHold{
+		ID: "hold-1", State: contract.FactoryHoldInForce,
+		Owner:  contract.Actor{Kind: contract.ActorPerson, Name: "alice"},
+		Reason: "fixing the UI", Since: asked, AskedAt: &asked,
+	}}
+	p := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "bob"}}
+	cmd := releaseCommand(contract.FactoryReleaseContinue)
+	if err := factoryHoldAdmits(item, cmd, p, now); err == nil {
+		t.Fatal("another person released a hold before a day passed")
+	}
+	if err := factoryHoldAdmits(item, cmd, p, asked.Add(24*time.Hour+time.Second)); err != nil {
+		t.Fatalf("a forgotten hold was not releasable by anyone: %v", err)
+	}
+}
+
+func TestTakeOverNotifiesPreviousOwner(t *testing.T) {
+	rig, store := startFactoryOccurrenceRig(t, "https://home.example/")
+	now := rig.f.now()
+	item := statusItem(t, store, "hold-taken-over", func(dst *FactoryItem) error {
+		fixture := releaseTestItemNoT(t, "aaaa", now)
+		fixture.ID = dst.ID
+		fixture.Version = dst.Version
+		fixture.Draft = dst.Draft
+		fixture.Title = "Finishing the UI by hand"
+		fixture.Hold.Since = now
+		*dst = fixture
+		return nil
+	})
+	applied := item
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	if err := factoryApplyCommandFrom(&applied, FactoryCommand{Kind: "hold", Reason: "fixing it by hand"}, alice, true, nil, nil, nil, now); err == nil {
+		// The item already holds its hold in this fixture; holding it again is
+		// refused, which leaves the hold the owner recorded.
+	}
+	bob := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "bob"}}
+	cmd := FactoryCommand{Kind: "take_over", Reason: "taking the UI over", Hold: &FactoryHoldCommand{HoldID: item.Hold.ID}}
+	if err := factoryApplyCommandFrom(&applied, cmd, bob, true, nil, nil, nil, now); err != nil {
+		t.Fatalf("take over: %v", err)
+	}
+	if _, err := store.Update(item.ID, "taken-over", item.Version, json.RawMessage(`{"taken":true}`), func(dst *FactoryItem) error {
+		applied.ID, applied.Version, applied.Draft = dst.ID, dst.Version, dst.Draft
+		*dst = applied
+		return nil
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	read := rig.s.occurrences.localRead(now)
+	found := false
+	for _, ask := range read.Asks {
+		if ask.Thread != item.ID {
+			continue
+		}
+		for _, want := range []string{"alice", "bob", "taking the UI over", "Finishing the UI by hand"} {
+			if strings.Contains(ask.Ask, want) {
+				found = true
+			} else {
+				found = false
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("asks = %+v, want a notice to alice that bob took the hold over", read.Asks)
+	}
+}
+
+func TestExtendClearsQuestion(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	asked := now
+	item := FactoryItem{ID: "i", Title: "Extended hold", Hold: &contract.FactoryItemHold{
+		ID: "hold-1", State: contract.FactoryHoldInForce,
+		Owner:  contract.Actor{Kind: contract.ActorPerson, Name: "alice"},
+		Reason: "fixing the UI", Since: asked, AskedAt: &asked,
+	}}
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	until := now.Add(time.Hour)
+	cmd := FactoryCommand{Kind: "extend_hold", Reason: "still working", Hold: &FactoryHoldCommand{HoldID: "hold-1", Until: &until}}
+	if err := factoryApplyCommandFrom(&item, cmd, alice, true, nil, nil, nil, now); err != nil {
+		t.Fatalf("extend: %v", err)
+	}
+	if item.Hold == nil || item.Hold.AskedAt != nil {
+		t.Fatalf("extend did not clear the question: %+v", item.Hold)
+	}
+	if item.Hold.Until == nil || !item.Hold.Until.Equal(until) {
+		t.Fatalf("until = %v, want %v", item.Hold.Until, until)
+	}
+	if !factoryHistoryHas(item, "hold_extended") {
+		t.Fatalf("history = %+v, want hold_extended", item.History)
+	}
 }
 
 func TestHoldAnswersHandover(t *testing.T) {

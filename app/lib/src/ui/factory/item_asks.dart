@@ -792,8 +792,13 @@ class ItemAskController extends ChangeNotifier {
   /// Which limit the retry [ask] extends: the conflict-merge cap when the
   /// bridge says a retry must grant merges, else the repair allowance
   /// (design D3, D7).
-  RetryLimit _limit() =>
-      _w.item.retryNeedsMerges ? RetryLimit.merges : RetryLimit.rounds;
+  RetryLimit _limit() => _extendsMerges ? RetryLimit.merges : RetryLimit.rounds;
+
+  /// Whether the retry extends the conflict-merge cap: the bridge says so, or
+  /// the item is stopped at the cap, where the person asking to change the
+  /// limit means merges and a rounds form would grant the wrong thing.
+  bool get _extendsMerges =>
+      _w.item.retryNeedsMerges || _w.item.decisionKind == 'merge_cap';
 
   /// What the retry sends. A form that adds merges opens with one merge and no
   /// round, so a retry pressed before a field changes still sends the limit
@@ -1003,9 +1008,7 @@ class ItemAskController extends ChangeNotifier {
     // The form is showing, so the action that opens it has nothing left to
     // do (factory-legibility D4).
     if (!_showsForm(ask)) return actions;
-    final opens = _w.item.retryNeedsMerges
-        ? changeMergeRetryLabel
-        : changeRetryLabel;
+    final opens = _extendsMerges ? changeMergeRetryLabel : changeRetryLabel;
     return [
       for (final action in actions)
         if (action.label != opens) action,

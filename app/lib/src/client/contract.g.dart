@@ -18650,6 +18650,7 @@ class FactoryItemStatus {
     this.continuing,
     required this.retryNeedsRounds,
     this.retryNeedsMerges,
+    this.retryBrief,
     this.worker,
     this.checkoutHead,
     required this.unpushed,
@@ -18695,6 +18696,11 @@ class FactoryItemStatus {
   /// refused (design D3, D7). It is omitted when false, so a status a client
   /// reads from an older bridge keeps its shape.
   final bool? retryNeedsMerges;
+  /// RetryBrief is the instruction the bridge suggests for a retry of the
+  /// item's current decision: the findings that keep it from converging, or
+  /// the failure that stopped it. Empty when there is none. A client
+  /// pre-fills its retry reason with it.
+  final String? retryBrief;
   /// Worker is the item's newest worker as the fleet holds it, or nil when
   /// the item has none.
   final FactoryWorkerStatus? worker;
@@ -18796,6 +18802,7 @@ class FactoryItemStatus {
       continuing: (json['continuing'] as num?)?.toInt(),
       retryNeedsRounds: json['retryNeedsRounds'] as bool,
       retryNeedsMerges: json['retryNeedsMerges'] as bool?,
+      retryBrief: json['retryBrief'] as String?,
       worker: _objectOrNull(
         json['worker'],
         FactoryWorkerStatus.fromJson,
@@ -18861,6 +18868,9 @@ class FactoryItemStatus {
     json['retryNeedsRounds'] = retryNeedsRounds;
     if (retryNeedsMerges != null) {
       json['retryNeedsMerges'] = retryNeedsMerges;
+    }
+    if (retryBrief != null) {
+      json['retryBrief'] = retryBrief;
     }
     if (worker != null) {
       json['worker'] = worker!.toJson();

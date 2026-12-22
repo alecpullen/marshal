@@ -3833,6 +3833,7 @@ class WorkItemView {
     required this.status,
     this.retryNeedsRounds = true,
     this.retryNeedsMerges = false,
+    this.retryBrief = '',
     required this.endWord,
     required this.lastActive,
     required this.version,
@@ -3987,6 +3988,7 @@ class WorkItemView {
           const <FactoryResolvedAcceptanceCriterion>[],
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
       retryNeedsMerges: status?.retryNeedsMerges ?? false,
+      retryBrief: status?.retryBrief ?? '',
       discarded: _discardedOf(item),
       // An approved item reads its approval's record; a draft reads its own.
       // Both were copied from the request when the text was read.
@@ -4255,6 +4257,12 @@ class WorkItemView {
   /// conflict-merge cap is spent, so the retry opens the form that adds
   /// merges (design D3, D7). With no status this is false.
   final bool retryNeedsMerges;
+
+  /// The instruction the bridge suggests for a retry of the item's current
+  /// decision: the findings that keep it from converging, or the failure that
+  /// stopped it. Empty when there is none. The retry form pre-fills its note
+  /// with it, in place of `Continue`.
+  final String retryBrief;
 
   /// The word beside the strip for an ending item, or null.
   final String? endWord;

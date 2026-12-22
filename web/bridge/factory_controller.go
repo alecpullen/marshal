@@ -9379,6 +9379,17 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if strings.TrimSpace(c.Reason) == "" {
 			return fmt.Errorf("%w: a retry needs the person's reason", ErrFactoryConflict)
 		}
+		// A bare placeholder reason tells the worker nothing about why the
+		// item stopped, so the brief the bridge computed is appended after
+		// the person's own words.
+		reason := c.Reason
+		briefAdded := false
+		if factoryRetryPlaceholder(reason) {
+			if brief := factoryRetryBrief(*i); brief != "" {
+				reason = strings.TrimSpace(reason) + "\n\n" + brief
+				briefAdded = true
+			}
+		}
 		if c.AdditionalRounds == 0 && factoryRetryNeedsRounds(*i, factoryResumeTo(*i, now)) {
 			return fmt.Errorf("%w: the round allowance is spent; grant rounds to retry", ErrFactoryConflict)
 		}
@@ -9405,7 +9416,10 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if i.Decision.Kind == "merge_cap" {
 			rounds = 0
 		}
-		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: c.Reason, AdditionalRounds: rounds, AdditionalMerges: c.AdditionalMerges, At: now})
+		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: reason, AdditionalRounds: rounds, AdditionalMerges: c.AdditionalMerges, At: now})
+		if briefAdded {
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "retry_brief_added", Message: "the retry's reason was a placeholder; the suggested instruction was added"})
+		}
 		if c.Replacement != nil {
 			r := *c.Replacement
 			if err := factoryNormalize(&r); err != nil {

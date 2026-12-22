@@ -139,7 +139,8 @@ class _NowListState extends State<NowList> {
               group.kind == NowGroupKind.needsYou ||
               group.kind == NowGroupKind.stopped,
         );
-    return Center(
+    return Align(
+      alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: Layout.pageList),
         child: SingleChildScrollView(

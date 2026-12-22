@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -318,5 +319,107 @@ func TestFactoryDescribeDiffUnknownPRBaseFallsBack(t *testing.T) {
 	}
 	if !strings.Contains(diff, "head.txt") {
 		t.Fatalf("describe diff did not fall back to the round's base:\n%s", diff)
+	}
+}
+
+// TestDescribeDiffSmallIsWhole pins design D2: a small change is carried
+// whole under its diffstat, and nothing is left out.
+func TestDescribeDiffSmallIsWhole(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, head, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
+	worker := fx.dw.workers[0]
+	effect := FactoryEffect{ID: "describe-1", Kind: "describe", WorkerRole: "implementer", ExpectedBase: base, ExpectedHead: head}
+	diff, err := fx.workers.factoryDescribeDiff(context.Background(), fx.dw.item, worker, effect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(diff, "not shown here") {
+		t.Fatalf("a small diff left files out:\n%s", diff)
+	}
+	if !strings.Contains(diff, "head.txt | 1 +") {
+		t.Fatalf("describe diff lacks the diffstat:\n%s", diff)
+	}
+	if !strings.Contains(diff, "diff --git a/head.txt b/head.txt") || !strings.Contains(diff, "+head") {
+		t.Fatalf("describe diff is not whole:\n%s", diff)
+	}
+}
+
+// describeLargeRepo makes a repository whose branch adds two oversized files
+// and one small one, answering the base and the head.
+func describeLargeRepo(t *testing.T, dir string) (base, head string) {
+	t.Helper()
+	base = describeInitRepo(t, dir)
+	gitText(t, dir, "checkout", "-b", "feature")
+	big := strings.Repeat("0123456789abcdef\n", (300<<10)/17+1)
+	describeRepoCommit(t, dir, "a-big.txt", big, "big one")
+	describeRepoCommit(t, dir, "b-big.txt", big, "big two")
+	describeRepoCommit(t, dir, "c-small.txt", "small\n", "small one")
+	head = gitText(t, dir, "rev-parse", "HEAD")
+	return base, head
+}
+
+// TestDescribeDiffLargeIsBounded pins design D2: a large change keeps the
+// full diffstat and carries whole files only up to the limit, skipping the
+// oversized files and going on to the smaller ones.
+func TestDescribeDiffLargeIsBounded(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	checkout := fx.dw.checkout(t)
+	base, head := describeLargeRepo(t, checkout)
+	fx.dw.item.BaseSHA = base
+	worker := fx.dw.workers[0]
+	effect := FactoryEffect{ID: "describe-1", Kind: "describe", WorkerRole: "implementer", ExpectedBase: base, ExpectedHead: head}
+	diff, err := fx.workers.factoryDescribeDiff(context.Background(), fx.dw.item, worker, effect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diff) > factoryDescribeDiffLimit+4<<10 {
+		t.Fatalf("describe diff is %d bytes, not bounded by the %d-byte limit", len(diff), factoryDescribeDiffLimit)
+	}
+	if !strings.Contains(diff, "diff --git a/c-small.txt b/c-small.txt") || !strings.Contains(diff, "+small") {
+		t.Fatalf("a file that fits was not carried:\n%s", diff)
+	}
+	if strings.Contains(diff, "0123456789abcdef") {
+		t.Fatal("an oversized file was carried whole past the limit")
+	}
+	if !strings.Contains(diff, "a-big.txt") || !strings.Contains(diff, "b-big.txt") {
+		t.Fatalf("the diffstat or the left-out names lack the oversized files:\n%s", diff)
+	}
+}
+
+// TestDescribeDiffNamesLeftOutFiles pins design D2's left-out sentence: the
+// prompt names each file it left out, with the command that reads them, and
+// names at most 100 paths however many were left out.
+func TestDescribeDiffNamesLeftOutFiles(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	checkout := fx.dw.checkout(t)
+	base, head := describeLargeRepo(t, checkout)
+	fx.dw.item.BaseSHA = base
+	worker := fx.dw.workers[0]
+	effect := FactoryEffect{ID: "describe-1", Kind: "describe", WorkerRole: "implementer", ExpectedBase: base, ExpectedHead: head}
+	diff, err := fx.workers.factoryDescribeDiff(context.Background(), fx.dw.item, worker, effect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentence := "2 files are not shown here because the change is large. Read them in the checkout with git diff " + base + ".." + head + " -- <path>:"
+	if !strings.Contains(diff, sentence+"\na-big.txt\nb-big.txt\n") {
+		t.Fatalf("describe diff does not name the left-out files:\n%s", diff)
+	}
+
+	// At most 100 paths are named, however many were left out.
+	var raw strings.Builder
+	oversized := "+" + strings.Repeat("x", factoryDescribeDiffLimit+1) + "\n"
+	for i := range 150 {
+		fmt.Fprintf(&raw, "diff --git a/f%03d.txt b/f%03d.txt\n%s", i, i, oversized)
+	}
+	bounded := factoryDescribeBoundedDiff("", []byte(raw.String()), "base", "head")
+	if !strings.Contains(bounded, "150 files are not shown here") {
+		t.Fatalf("the left-out count is wrong:\n%s", bounded[:200])
+	}
+	if strings.Contains(bounded, "f100.txt") {
+		t.Fatal("more than 100 left-out paths were named")
+	}
+	if !strings.Contains(bounded, "f099.txt") {
+		t.Fatal("a left-out path within the first 100 is missing")
 	}
 }

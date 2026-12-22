@@ -1701,6 +1701,14 @@ func factoryEffectRole(kind string) string {
 	return ""
 }
 
+// factoryDescribeDiffLimit bounds the diff text a describe prompt carries:
+// the full diffstat is always kept, the diff itself is cut at a file boundary
+// past this many bytes, and the files left out are named (design D2).
+const factoryDescribeDiffLimit = 200 << 10
+
+// factoryDescribeLeftOutCap bounds how many left-out paths the prompt names.
+const factoryDescribeLeftOutCap = 100
+
 // factoryDescribeDiff reads the diff the branch carries against the item's
 // base, which the describe step is shown so its narration describes the whole
 // change rather than its last round (design D7).
@@ -1739,11 +1747,15 @@ func (w *factoryWorkers) factoryDescribeDiff(ctx context.Context, item FactoryIt
 		prBase = item.PRs[len(item.PRs)-1].BaseSHA
 	}
 	base = w.factoryDescribeBase(ctx, a.Project, base, prBase, head)
+	stat, serr := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "diff", "--stat=200", base+".."+head)
+	if serr != nil {
+		return "", fmt.Errorf("%w: describe diffstat: %v", ErrFactoryUncertain, serr)
+	}
 	raw, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "diff", base+".."+head)
 	if err != nil {
 		return "", fmt.Errorf("%w: describe diff: %v", ErrFactoryUncertain, err)
 	}
-	return string(raw), nil
+	return factoryDescribeBoundedDiff(string(stat), raw, base, head), nil
 }
 
 // factoryDescribeBase is the base the describe step's diff is measured from.
@@ -1769,6 +1781,85 @@ func (w *factoryWorkers) factoryDescribeBase(ctx context.Context, dir, base, prB
 		return base
 	}
 	return mb
+}
+
+// factoryDescribeBoundedDiff composes the describe prompt's diff text: the
+// full diffstat first, then the whole diff of every file that fits within
+// factoryDescribeDiffLimit, skipping a file that does not fit and going on to
+// later, smaller ones. When any file was left out, the text ends naming them
+// and the command that reads them in the worker's checkout (design D2).
+func factoryDescribeBoundedDiff(stat string, raw []byte, base, head string) string {
+	var b strings.Builder
+	b.WriteString(stat)
+	if stat != "" && !strings.HasSuffix(stat, "\n") {
+		b.WriteString("\n")
+	}
+	total := 0
+	var leftOut []string
+	for _, file := range factoryDescribeDiffFiles(string(raw)) {
+		if total+len(file.text) > factoryDescribeDiffLimit {
+			leftOut = append(leftOut, file.path)
+			continue
+		}
+		b.WriteString(file.text)
+		total += len(file.text)
+	}
+	if len(leftOut) > 0 {
+		fmt.Fprintf(&b, "%d files are not shown here because the change is large. Read them in the checkout with git diff %s..%s -- <path>:\n", len(leftOut), base, head)
+		if len(leftOut) > factoryDescribeLeftOutCap {
+			leftOut = leftOut[:factoryDescribeLeftOutCap]
+		}
+		for _, path := range leftOut {
+			b.WriteString(path + "\n")
+		}
+	}
+	return b.String()
+}
+
+// factoryDescribeDiffFile is one file's whole diff, split off at its header.
+type factoryDescribeDiffFile struct {
+	path string
+	text string
+}
+
+// factoryDescribeDiffFiles splits a unified diff at the `diff --git ` lines
+// that begin each file's section, answering each file's whole diff and its
+// path. A diff that carries no such line is one chunk with no path.
+func factoryDescribeDiffFiles(raw string) []factoryDescribeDiffFile {
+	if raw == "" {
+		return nil
+	}
+	var files []factoryDescribeDiffFile
+	var cur *factoryDescribeDiffFile
+	for _, line := range strings.SplitAfter(raw, "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			if cur != nil {
+				files = append(files, *cur)
+			}
+			cur = &factoryDescribeDiffFile{path: factoryDescribeDiffPath(line)}
+		}
+		if cur == nil {
+			continue
+		}
+		cur.text += line
+	}
+	if cur != nil {
+		files = append(files, *cur)
+	}
+	if len(files) == 0 {
+		return []factoryDescribeDiffFile{{text: raw}}
+	}
+	return files
+}
+
+// factoryDescribeDiffPath is the path a `diff --git` header names: the
+// target side of the pair, so a renamed file is read under its new name.
+func factoryDescribeDiffPath(header string) string {
+	rest := strings.TrimSpace(strings.TrimPrefix(header, "diff --git "))
+	if i := strings.LastIndex(rest, " b/"); i >= 0 {
+		return rest[i+3:]
+	}
+	return rest
 }
 
 // factoryItemWorker is one recorded worker by its agent identity.

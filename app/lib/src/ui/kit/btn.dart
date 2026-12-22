@@ -21,6 +21,7 @@ class Btn extends StatelessWidget {
     this.icon,
     this.expand = false,
     this.selected = false,
+    this.pill = false,
   }) : primary = false;
 
   /// The one primary action in its group: filled with `accent`.
@@ -30,6 +31,7 @@ class Btn extends StatelessWidget {
     this.onTap,
     this.icon,
     this.expand = false,
+    this.pill = false,
   }) : primary = true,
        selected = false;
 
@@ -54,6 +56,9 @@ class Btn extends StatelessWidget {
   /// a card-wide button has to be drawn that way (D10), so it asks for this.
   final bool expand;
 
+  /// Drawn as a phone row's pill: `Sizes.pill` tall and fully round.
+  final bool pill;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -71,10 +76,16 @@ class Btn extends StatelessWidget {
           // At least 28; taller only when the text is scaled up — or when it is
           // the narrow layout's full-width action.
           constraints: BoxConstraints(
-            minHeight: expand ? Sizes.touch : Sizes.control,
+            minHeight: expand
+                ? Sizes.touch
+                : pill
+                ? Sizes.pill
+                : Sizes.control,
           ),
           width: expand ? double.infinity : null,
-          padding: const EdgeInsets.symmetric(horizontal: Space.s12),
+          padding: EdgeInsets.symmetric(
+            horizontal: pill ? Space.s16 : Space.s12,
+          ),
           decoration: BoxDecoration(
             color: filled
                 ? e.accent
@@ -85,7 +96,9 @@ class Btn extends StatelessWidget {
               color: filled || chosen ? e.accent : e.border,
               width: Sizes.border,
             ),
-            borderRadius: BorderRadius.circular(Radii.control),
+            borderRadius: BorderRadius.circular(
+              pill ? Radii.full : Radii.control,
+            ),
           ),
           child: Row(
             mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
@@ -115,7 +128,9 @@ class Btn extends StatelessWidget {
             position: DecorationPosition.foreground,
             decoration: BoxDecoration(
               color: e.hover,
-              borderRadius: BorderRadius.circular(Radii.control),
+              borderRadius: BorderRadius.circular(
+                pill ? Radii.full : Radii.control,
+              ),
             ),
             child: body,
           );

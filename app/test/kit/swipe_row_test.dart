@@ -119,4 +119,39 @@ void main() {
     expect(find.text('Deny'), findsOneWidget);
     expect(find.text('Approve'), findsOneWidget);
   });
+
+  testWidgets('a full left swipe runs the outermost action', (tester) async {
+    var approve = 0;
+    await pumpKit(
+      tester,
+      swipe(trailing: trailingActions(approve: () => approve++)),
+    );
+    await tester.drag(find.byType(SwipeRow), const Offset(-300, 0));
+    await tester.pumpAndSettle();
+    expect(approve, 1);
+  });
+
+  testWidgets('a full left swipe never runs a destructive action', (
+    tester,
+  ) async {
+    var merged = 0;
+    await pumpKit(
+      tester,
+      swipe(
+        trailing: [
+          SwipeAction(
+            'Merge',
+            onTap: () => merged++,
+            primary: true,
+            destructive: true,
+          ),
+        ],
+      ),
+    );
+    await tester.drag(find.byType(SwipeRow), const Offset(-300, 0));
+    await tester.pumpAndSettle();
+    expect(merged, 0);
+    await tester.tap(find.text('Merge'));
+    expect(merged, 1);
+  });
 }

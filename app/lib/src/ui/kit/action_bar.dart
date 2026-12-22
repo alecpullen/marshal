@@ -19,6 +19,26 @@ class ActionBar extends StatelessWidget {
 
   final List<AskAction> actions;
 
+  /// Why a disabled action cannot be taken, said above the buttons: a phone
+  /// has no pointer to rest on one.
+  Widget _withNote(Ember e, Widget row) {
+    final note = actions
+        .where((action) => action.onTap == null)
+        .map((action) => action.note)
+        .nonNulls
+        .firstOrNull;
+    if (note == null) return row;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(note, style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s8),
+        row,
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     assert(
@@ -43,29 +63,32 @@ class ActionBar extends StatelessWidget {
               Space.s16,
               Space.s16 + inset,
             ),
-            child: Row(
-              children: [
-                for (final (i, action) in actions.indexed) ...[
-                  if (i > 0) const SizedBox(width: Space.s8),
-                  Expanded(
-                    flex: action.primary ? 2 : 1,
-                    child: SizedBox(
-                      height: Sizes.touch,
-                      child: action.primary
-                          ? Btn.primary(
-                              action.label,
-                              expand: true,
-                              onTap: action.onTap,
-                            )
-                          : Btn(
-                              action.label,
-                              expand: true,
-                              onTap: action.onTap,
-                            ),
+            child: _withNote(
+              e,
+              Row(
+                children: [
+                  for (final (i, action) in actions.indexed) ...[
+                    if (i > 0) const SizedBox(width: Space.s8),
+                    Expanded(
+                      flex: action.primary ? 2 : 1,
+                      child: SizedBox(
+                        height: Sizes.touch,
+                        child: action.primary
+                            ? Btn.primary(
+                                action.label,
+                                expand: true,
+                                onTap: action.onTap,
+                              )
+                            : Btn(
+                                action.label,
+                                expand: true,
+                                onTap: action.onTap,
+                              ),
+                      ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ],

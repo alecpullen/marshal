@@ -68,6 +68,7 @@ void main() {
     final e = Ember.light;
     const expected = {
       'largeTitle': (28.0, FontWeight.w600),
+      'barTitle': (17.0, FontWeight.w600),
       'heading': (20.0, FontWeight.w600),
       'title': (16.0, FontWeight.w600),
       'reading': (15.0, FontWeight.w400),

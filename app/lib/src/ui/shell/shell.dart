@@ -22,7 +22,8 @@ import '../../model/marshal_model.dart';
 import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/new_work_model.dart';
-import '../../model/now_model.dart' show FactoryItemStatus, NowGroupKind, nowGroups;
+import '../../model/now_model.dart'
+    show FactoryItemStatus, NowGroupKind, nowGroups;
 import '../../model/fleet_store.dart';
 import '../../model/inspector_state.dart';
 import '../../model/nav_model.dart';

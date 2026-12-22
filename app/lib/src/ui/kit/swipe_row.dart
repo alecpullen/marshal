@@ -11,15 +11,23 @@ class SwipeAction {
   const SwipeAction(
     this.label, {
     required this.onTap,
-    required this.status,
+    this.status,
+    this.primary = false,
+    this.destructive = false,
     this.icon,
   });
 
   final String label;
   final VoidCallback onTap;
 
-  /// The fill colour.
-  final Status status;
+  /// The fill's status colour, when it is not [primary]; `muted` without one.
+  final Status? status;
+
+  /// Filled with `accent`.
+  final bool primary;
+
+  /// Whether taking it cannot be undone: a full swipe never runs it.
+  final bool destructive;
   final IconData? icon;
 }
 
@@ -29,9 +37,10 @@ class SwipeAction {
 ///
 /// Each revealed action is [Sizes.swipeAction] wide and fills the row's
 /// height, in its status colour with its label in `onAccent` `caption`. A
-/// left swipe snaps open at 40% of the revealed width and closed below it;
-/// a right swipe past 60% of the row's width runs [leading]. Under Reduce
-/// Motion a drag of any length opens the actions with no slide.
+/// left swipe snaps open at 40% of the revealed width and closed below it, and
+/// one past 60% of the row's width runs the outermost action unless it is
+/// destructive; a right swipe past 60% runs [leading]. Under Reduce Motion a
+/// drag of any length opens the actions with no slide, and nothing runs.
 class SwipeRow extends StatefulWidget {
   const SwipeRow({
     super.key,
@@ -101,6 +110,12 @@ class _SwipeRowState extends State<SwipeRow>
 
   double get _revealed => widget.trailing.length * Sizes.swipeAction;
 
+  /// The action a full left swipe runs: the outermost, when it can be undone.
+  SwipeAction? get _committable {
+    final last = widget.trailing.lastOrNull;
+    return last == null || last.destructive ? null : last;
+  }
+
   void _startDrag(DragStartDetails details) {
     _controller.stop();
     _slide = null;
@@ -121,7 +136,8 @@ class _SwipeRowState extends State<SwipeRow>
       return;
     }
     if (revealed == 0) return;
-    final next = (_start + _drag).clamp(-revealed, 0.0);
+    final limit = _committable == null ? revealed : _width;
+    final next = (_start + _drag).clamp(-limit, 0.0);
     if (next != _offset) setState(() => _offset = next);
   }
 
@@ -134,9 +150,16 @@ class _SwipeRowState extends State<SwipeRow>
       return;
     }
     final revealed = _revealed;
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final full = _committable;
+    final commit = !reduce && full != null && -_drag > _width * 0.6;
     _drag = 0;
     if (revealed == 0) return;
-    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (commit) {
+      full.onTap();
+      _animateTo(0);
+      return;
+    }
     if (reduce) {
       final target = _offset < 0 ? -revealed : 0.0;
       _slide = null;
@@ -180,13 +203,32 @@ class _SwipeRowState extends State<SwipeRow>
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            for (final action in trailing) _button(action, e),
+                            for (final (index, action) in trailing.indexed)
+                              // The outermost follows the finger, so a full
+                              // swipe shows what it is about to run.
+                              _button(
+                                action,
+                                e,
+                                width: index == trailing.length - 1
+                                    ? Sizes.swipeAction +
+                                          (-_offset - revealed).clamp(
+                                            0.0,
+                                            double.infinity,
+                                          )
+                                    : Sizes.swipeAction,
+                              ),
                           ],
                         ),
                       ),
                     ),
                   Transform.translate(
-                    offset: Offset(_offset.clamp(-revealed, 0.0), 0),
+                    offset: Offset(
+                      _offset.clamp(
+                        _committable == null ? -revealed : -_width,
+                        0.0,
+                      ),
+                      0,
+                    ),
                     child: widget.child,
                   ),
                 ],
@@ -198,12 +240,17 @@ class _SwipeRowState extends State<SwipeRow>
     );
   }
 
-  Widget _button(SwipeAction action, Ember e) => Press(
-    onTap: action.onTap,
+  Widget _button(SwipeAction action, Ember e, {required double width}) => Press(
+    onTap: () {
+      _animateTo(0);
+      action.onTap();
+    },
     semanticLabel: action.label,
     builder: (context, state) => Container(
-      width: Sizes.swipeAction,
-      decoration: BoxDecoration(color: action.status.color(e)),
+      width: width,
+      decoration: BoxDecoration(
+        color: action.primary ? e.accent : action.status?.color(e) ?? e.muted,
+      ),
       alignment: Alignment.center,
       padding: const EdgeInsets.symmetric(horizontal: Space.s4),
       child: Column(

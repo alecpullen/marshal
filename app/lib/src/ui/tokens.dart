@@ -273,6 +273,9 @@ final class Ember {
   /// A phone place's title. 28 / 600.
   TextStyle get largeTitle => _sans(28, FontWeight.w600);
 
+  /// A phone place's title once it has collapsed into the bar. 17 / 600.
+  TextStyle get barTitle => _sans(17, FontWeight.w600);
+
   /// One headline number on a card. 22 / 600.
   TextStyle get display => _sans(22, FontWeight.w600);
 
@@ -315,6 +318,7 @@ final class Ember {
   /// Every role by name, for the gallery and the tests.
   Map<String, TextStyle> get roles => {
     'largeTitle': largeTitle,
+    'barTitle': barTitle,
     'display': display,
     'heading': heading,
     'cardTitle': cardTitle,
@@ -503,6 +507,9 @@ abstract final class Sizes {
 
   /// A navigation row and a text input.
   static const double row = 30;
+
+  /// A pill button under a phone row's sentence.
+  static const double pill = 36;
 
   /// The least a control measures on the narrow layout.
   static const double touch = 44;

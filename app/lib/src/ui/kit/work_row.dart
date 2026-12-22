@@ -4,6 +4,7 @@ import '../tokens.dart';
 import 'ask_card.dart';
 import 'btn.dart';
 import 'dot.dart';
+import 'hairline.dart';
 import 'press.dart';
 import 'stage_marker.dart';
 import 'vocabulary.dart';
@@ -43,6 +44,7 @@ class WorkRow extends StatelessWidget {
     this.form = WorkRowForm.wide,
     this.semanticsLabel,
     this.statusTip,
+    this.flush = false,
   }) : assert(actions.length <= 2, 'A WorkRow shows at most two actions.');
 
   final Status status;
@@ -79,6 +81,10 @@ class WorkRow extends StatelessWidget {
   /// already done.
   final String? statusTip;
 
+  /// A phone's list row: `card`-filled from edge to edge with a hairline under
+  /// it, its actions drawn as pills and [where] on a line of its own.
+  final bool flush;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -109,6 +115,15 @@ class WorkRow extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: e.small.tint(sentenceInk),
         ),
+        if (flush && where != null) ...[
+          const SizedBox(height: Space.s2),
+          Text(
+            where,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.caption.tint(e.muted),
+          ),
+        ],
         // On a phone the actions sit under the sentence, in thumb reach
         // (Studio redesign D16); on desktop they sit inline at the row's right
         // (desktop-now.html), below.
@@ -159,6 +174,39 @@ class WorkRow extends StatelessWidget {
       ],
     );
 
+    if (flush) {
+      return Semantics(
+        label: said,
+        container: true,
+        child: Press(
+          onTap: onTap,
+          selected: selected,
+          ringInside: true,
+          semanticLabel: said,
+          builder: (context, state) => ColoredBox(
+            color: e.card,
+            child: ColoredBox(
+              color: selected ? e.selected : (state.hovered ? e.hover : e.none),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Space.s16,
+                      vertical: Space.s12,
+                    ),
+                    child: row,
+                  ),
+                  const Hairline(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Semantics(
       label: said,
       container: true,
@@ -189,6 +237,6 @@ class WorkRow extends StatelessWidget {
   );
 
   Widget _action(AskAction action) => action.primary
-      ? Btn.primary(action.label, onTap: action.onTap)
-      : Btn(action.label, onTap: action.onTap);
+      ? Btn.primary(action.label, onTap: action.onTap, pill: flush)
+      : Btn(action.label, onTap: action.onTap, pill: flush);
 }

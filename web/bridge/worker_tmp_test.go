@@ -397,6 +397,71 @@ func TestDiskFullExhaustsToWorkerFailed(t *testing.T) {
 	}
 }
 
+// diskFullStalledTurnError is what the bridge receives when a full disk broke
+// a turn and the model provider's stream was cut off too: a synthesis refusal
+// wraps the worker's own turn error, which names both.
+func diskFullStalledTurnError() error {
+	return &rpcError{Code: -32000, Message: "server error: turn failed: synthesizer reported an incomplete turn: " +
+		"no stream activity from the model provider for 5m0s; re-running package verification after disk exhaustion " +
+		"broke the link step: write /tmp/go-build123/b001/pkg.test: no space left on device"}
+}
+
+// A result whose text names both a cut-off stream and a full disk takes the
+// disk-full path: the sweep runs and the cause names the disk rather than the
+// transport, and past the budget the worker_failed reason names the disk
+// (factory-worker-tmp, R4).
+func TestDiskFullWinsOverStreamStallMarker(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := &safeClock{at: time.Date(2026, 12, 21, 11, 20, 0, 0, time.UTC)}
+	fx := &diskFullEffects{stalledWorkerEffects: &stalledWorkerEffects{
+		failure: diskFullStalledTurnError(),
+		obs:     FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true},
+	}}
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+	item := stalledItem(t, s, "diskfull-stalled", clock.now())
+	c.admitAfterRecovery()
+
+	for attempt := 1; attempt <= factoryStallRetryLimit+1; attempt++ {
+		got := getItem(t, s, item.ID)
+		if got.Decision != nil {
+			t.Fatalf("attempt %d raised a decision before the budget was spent: %+v", attempt, got.Decision)
+		}
+		last := got.Effects[len(got.Effects)-1]
+		if last.ID != item.Effects[1].ID || last.Status != "prepared" {
+			t.Fatalf("attempt %d is effect %s %s, want the same step prepared", attempt, last.ID, last.Status)
+		}
+		if err := c.dispatch(context.Background(), got, last); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 5*time.Second, "the disk-full turn to settle", func() bool {
+			cur := getItem(t, s, item.ID)
+			return cur.Effects[1].Status != "dispatched" || cur.Decision != nil
+		})
+		after := getItem(t, s, item.ID)
+		if attempt <= factoryStallRetryLimit {
+			cause := after.Effects[1].StallCause
+			if !strings.HasPrefix(cause, factoryDiskFullCause) {
+				t.Fatalf("attempt %d took cause %q, want the disk-full cause", attempt, cause)
+			}
+		}
+		if n, _ := fx.swept(); n != attempt {
+			t.Fatalf("attempt %d ran %d sweep(s), want the sweep before each attempt", attempt, n)
+		}
+	}
+	got := getItem(t, s, item.ID)
+	if got.Decision == nil || got.Decision.Kind != "worker_failed" {
+		t.Fatalf("after the budget the item has decision %+v, want worker_failed", got.Decision)
+	}
+	if !strings.Contains(got.Decision.Reason, factoryDiskFullCause) {
+		t.Fatalf("the worker_failed reason %q does not name the full filesystem", got.Decision.Reason)
+	}
+}
+
 // factoryDiskFullNamesDiskFull: the classifier matches every wording a worker
 // result uses for a full filesystem, and nothing else.
 func TestFactoryDiskFullNamesDiskFull(t *testing.T) {

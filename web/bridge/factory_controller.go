@@ -8259,22 +8259,23 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 		out.Error = factoryStackConflictReason(c.factoryNeedView(), *dispatched.Stack, out.StackConflict)
 	}
 	stallCause, stalled := factoryStreamStalled(runErr)
-	if !stalled {
+	if cause, full := factoryDiskFull(runErr); full {
 		// A worker turn that failed because a filesystem was full is not a
 		// failure the model can answer: the space its next attempt needs is
 		// reclaimed first — the sweep, and the failed attempt's own root — and
 		// the same step is re-dispatched within the stall budget
-		// (factory-worker-tmp, R4).
-		if cause, full := factoryDiskFull(runErr); full {
-			workerAgentID := ""
-			if e.Worker != nil {
-				workerAgentID = e.Worker.AgentID
-			}
-			if sweeper, ok := c.effects.(factoryWorkerTmpSweeper); ok {
-				sweeper.SweepWorkerTmpFor(workerAgentID)
-			}
-			stallCause, stalled = factoryDiskFullCause+cause, true
+		// (factory-worker-tmp, R4). The disk-full wording wins over a
+		// transport-stall marker in the same result: a synthesis refusal
+		// wraps the worker's own turn error, which can name both, and the
+		// space is what a person would otherwise have to reclaim by hand.
+		workerAgentID := ""
+		if e.Worker != nil {
+			workerAgentID = e.Worker.AgentID
 		}
+		if sweeper, ok := c.effects.(factoryWorkerTmpSweeper); ok {
+			sweeper.SweepWorkerTmpFor(workerAgentID)
+		}
+		stallCause, stalled = factoryDiskFullCause+cause, true
 	}
 	checkpoint := ""
 	if stalled && e.Worker != nil && e.Kind == "implement" {

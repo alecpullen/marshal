@@ -8968,12 +8968,29 @@ func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffec
 		// A step whose stall retries are spent takes the escalation ladder
 		// before it becomes a worker failure (factory stop escalation R4a): a
 		// guided round, then a fallback route, then the person.
+		approvalsBefore := len(dst.Approvals)
 		acted, tried, roundErr := factoryEscalateFrom(dst, "exhausted", reason, now)
 		if roundErr != nil {
 			return roundErr
 		}
 		if acted {
-			// The granted round re-dispatches the step: the effect is prepared
+			if len(dst.Approvals) > approvalsBefore {
+				// The fallback rung moved the implementer route: the stalled
+				// turn is not re-dispatched on the worker that started under
+				// the previous route — that turn would never be governed by
+				// the fallback route, and its review would spend the fallback
+				// round. The turn is settled as a failed one without a
+				// decision, so the next derive sees the moved route and
+				// spawns a fresh implementer on the fallback route, which
+				// opens the fallback round there.
+				last.Status = "completed"
+				last.Outcome = &FactoryOutcome{EffectID: last.ID, Error: reason, Confirmed: true}
+				dst.Stage = last.Kind
+				dst.History = append(dst.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: last.ID, Message: last.Kind})
+				return nil
+			}
+			// The guided rung granted a round on the route in force: the
+			// granted round re-dispatches the step, and the effect is prepared
 			// the same way the in-budget stall retry prepares it.
 			if d := last.Delegated; d != nil && d.State == factoryDelegatedDispatched {
 				next := *d

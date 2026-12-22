@@ -877,6 +877,10 @@ String whoActed(FactoryItem item, FactoryEvent event) {
       event.kind == 'publish_failed') {
     return 'The factory';
   }
+  // An entry the factory wrote on its own carries `auto`: an escalation grant,
+  // fallback or restore has no effect and no role prefix, so without this it
+  // would be shown as the person's own action (factory stop escalation).
+  if (event.auto == true) return 'The factory';
   final named = actorWords(event.provenance?.actor);
   if (named != null) return named;
   for (final effect in item.effects) {

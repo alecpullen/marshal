@@ -484,8 +484,9 @@ func stalledEscalationItem(t *testing.T, s *FactoryStore, request string, now ti
 	return item
 }
 
-// TestEscalationLadderSurvivesRestart: the ladder's grants and events are
-// journalled, so a reopened store derives the same spent budget.
+// TestEscalationLadderSurvivesRestart: the escalated item is journalled and
+// read back after the store is reopened, so the reopened store derives the
+// same spent budget from its grants and history.
 func TestEscalationLadderSurvivesRestart(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "factory")
 	s, err := OpenFactoryStore(dir)
@@ -498,7 +499,19 @@ func TestEscalationLadderSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Create(factoryReq(), now); err != nil {
+	if len(got.Grants) < 3 {
+		t.Fatalf("grants = %d, want the ladder's grants journalled", len(got.Grants))
+	}
+	created, err := s.Create(factoryReq(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(created.ID, "shape", created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		*dst = got
+		dst.ID = created.ID
+		dst.Version = created.Version
+		return nil
+	}, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -509,12 +522,226 @@ func TestEscalationLadderSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	// The journalled item is self-contained: the ladder's state is derived
-	// from its grants and history, which are the only record kept.
-	if len(got.Grants) < 3 {
-		t.Fatalf("grants = %d, want the ladder's grants journalled", len(got.Grants))
+	// The escalated item round-trips the store: its grants, its history events
+	// and the approval its fallback appended are the only record kept, and the
+	// ladder's state is derived from them.
+	stored, err := reopened.Get(created.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, tried, err := factoryEscalate(&got, "not_converging", now.Add(time.Minute)); err != nil || len(tried) == 0 {
-		t.Fatalf("after reopening, tried = %v, err = %v, want the spent budget", tried, err)
+	if len(stored.Grants) != len(got.Grants) {
+		t.Fatalf("reopened grants = %d, want %d", len(stored.Grants), len(got.Grants))
+	}
+	if len(stored.Approvals) != len(got.Approvals) {
+		t.Fatalf("reopened approvals = %d, want %d", len(stored.Approvals), len(got.Approvals))
+	}
+	restore := false
+	for _, e := range stored.History {
+		if e.Kind == factoryEscalationRestoreKind && e.Auto {
+			restore = true
+		}
+	}
+	if !restore {
+		t.Fatalf("the restore event did not round-trip the store: %+v", stored.History)
+	}
+	if acted, tried, err := factoryEscalate(&stored, "not_converging", now.Add(time.Minute)); err != nil || acted || len(tried) == 0 {
+		t.Fatalf("after reopening, acted = %v, tried = %v, err = %v, want the spent budget", acted, tried, err)
+	}
+}
+
+// TestEscalationRestoreSkipsAfterLaterRouteChange: a person's route change
+// during the fallback window supersedes the rung, so the restore does not walk
+// the person's choice back and the journal says so.
+func TestEscalationRestoreSkipsAfterLaterRouteChange(t *testing.T) {
+	i := escalationAfterFallback(t)
+	personRoute := json.RawMessage(`{"model":"test/person"}`)
+	personAt := factoryConvergenceNow.Add(6*time.Minute + 30*time.Second)
+	cfg := i.Approvals[len(i.Approvals)-1].Config
+	cfg.ImplementerRouting = personRoute
+	i.Approvals = append(i.Approvals, FactoryApproval{
+		Revision:   uint64(len(i.Approvals) + 1),
+		Plan:       i.Approvals[0].Plan,
+		Spec:       i.Approvals[0].Spec,
+		PlanHash:   i.Approvals[0].PlanHash,
+		Config:     cfg,
+		ApprovedAt: personAt,
+		RouteOnly:  true,
+	})
+	if !factoryEscalationRestoreDue(i) {
+		t.Fatalf("the restore is not due after the fallback rounds: %+v", i.History)
+	}
+	got, _, err := AdvanceFactory(i, FactoryObservation{}, factoryConvergenceNow.Add(7*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Approvals) != 3 {
+		t.Fatalf("approvals = %d, want no restore approval over the person's route", len(got.Approvals))
+	}
+	if latest := got.Approvals[len(got.Approvals)-1]; !bytes.Equal(latest.Config.ImplementerRouting, personRoute) {
+		t.Fatalf("implementer route = %q, want the person's route left in force", latest.Config.ImplementerRouting)
+	}
+	skipped := false
+	for _, e := range got.History {
+		if e.Kind == factoryEscalationRestoreKind && e.Auto && strings.Contains(e.Message, "not restored") {
+			skipped = true
+		}
+	}
+	if !skipped {
+		t.Fatalf("the journal does not say the restore was skipped: %+v", got.History)
+	}
+	if factoryEscalationRestoreDue(got) {
+		t.Fatal("the restore is still due after it was skipped")
+	}
+}
+
+// TestEscalationFallbackAlreadyInForceSaysSo: a fallback route that is already
+// the route in force changes no approval, grants its fallback round, and the
+// journal says the route stays rather than naming the same route twice.
+func TestEscalationFallbackAlreadyInForceSaysSo(t *testing.T) {
+	i := escalationItem(&FactoryEscalation{
+		ImplementerFallback: escalationPreviousRoute,
+		FallbackRounds:      1,
+	}, 1, 1, 1)
+	now := factoryConvergenceNow.Add(4 * time.Minute)
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil || e != nil {
+		t.Fatalf("decision = %+v, effect = %+v, want no decision until the granted round is derived", got.Decision, e)
+	}
+	if len(got.Approvals) != 1 {
+		t.Fatalf("approvals = %d, want no route change when the fallback is already in force", len(got.Approvals))
+	}
+	if len(got.Grants) != 2 {
+		t.Fatalf("grants = %d, want the fallback rounds granted", len(got.Grants))
+	}
+	event := got.History[len(got.History)-1]
+	if event.Kind != factoryEscalationFallbackKind || !event.Auto {
+		t.Fatalf("event = %+v, want an auto escalation fallback", event)
+	}
+	if !strings.Contains(event.Message, "already in force") || strings.Contains(event.Message, " -> ") {
+		t.Fatalf("the fallback message %q does not say the route is already in force", event.Message)
+	}
+}
+
+// stalledFallbackItem is a started item whose newest effect is a round-1
+// implement that is dispatched to a live implementer, whose stall retries are
+// spent, and whose approval carries only a fallback escalation rung and stands
+// on the previous implementer route.
+func stalledFallbackItem(t *testing.T, s *FactoryStore, request string, now time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID = request
+	req.Title = request
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerRouting = escalationPreviousRoute
+	req.Config.Escalation = &FactoryEscalation{
+		ImplementerFallback: escalationFallbackRoute,
+		FallbackRounds:      1,
+	}
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := FactoryWorker{AgentID: "implementer-" + request, SessionID: "session-" + request, Role: "implementer", SpawnEffectID: created.ID + "-1"}
+	item, err := s.Update(created.ID, "shape", created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.ApprovedAt = now
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: created.ID + "-2", BaseSHA: "base", HeadSHA: "head", StartedAt: now}}
+		dst.Effects = []FactoryEffect{
+			{ID: created.ID + "-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, CreatedAt: now, Outcome: &FactoryOutcome{EffectID: created.ID + "-1", Confirmed: true, Worker: &w}},
+			{ID: created.ID + "-2", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head", Worker: &w, CreatedAt: now, StallRetries: factoryStallRetryLimit},
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// TestStallFallbackSpawnsFreshImplementerOnFallbackRoute: when a step's stall
+// budget is spent and the fallback rung moves the implementer route, the stalled
+// turn is not re-dispatched on the worker that started under the previous
+// route: it is settled as a failed turn and the next derive spawns a fresh
+// implementer on the fallback route, which opens the fallback round there.
+func TestStallFallbackSpawnsFreshImplementerOnFallbackRoute(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := &safeClock{at: time.Date(2026, 12, 18, 14, 50, 0, 0, time.UTC)}
+	stall := stalledTurnError()
+	fx := &stalledWorkerEffects{failure: stall, obs: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+	item := stalledFallbackItem(t, s, "stall-fallback", clock.now())
+	c.admitAfterRecovery()
+
+	if err := c.dispatch(context.Background(), item, item.Effects[1]); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "the spent stall to fall back", func() bool {
+		cur := getItem(t, s, item.ID)
+		return cur.Effects[1].Status != "dispatched"
+	})
+	got := getItem(t, s, item.ID)
+	if got.Decision != nil {
+		t.Fatalf("the fallback rung raised a decision: %+v", got.Decision)
+	}
+	if len(got.Approvals) != 2 {
+		t.Fatalf("approvals = %d, want the fallback route change appended", len(got.Approvals))
+	}
+	if len(got.Grants) != 2 {
+		t.Fatalf("grants = %d, want the fallback rounds granted", len(got.Grants))
+	}
+	if grant := got.Grants[len(got.Grants)-1]; grant.AdditionalRounds != 1 || !strings.Contains(grant.Reason, "no stream activity") {
+		t.Fatalf("grant = %+v, want one fallback round whose reason names the stall cause", grant)
+	}
+	// The stalled turn is settled as a failed turn, not prepared again on the
+	// pre-fallback worker: the next derive is what starts a fresh implementer
+	// on the fallback route.
+	if got.Effects[1].Status != "completed" {
+		t.Fatalf("the stalled effect is %q, want completed so the derive spawns on the fallback route", got.Effects[1].Status)
+	}
+	if got.Effects[1].Outcome == nil || !strings.Contains(got.Effects[1].Outcome.Error, "no stream activity") {
+		t.Fatalf("outcome = %+v, want the stall cause recorded", got.Effects[1].Outcome)
+	}
+	runs := 0
+	for _, ran := range fx.executed() {
+		if ran.ID == item.Effects[1].ID {
+			runs++
+		}
+	}
+	if runs != 1 {
+		t.Fatalf("the stalled effect ran %d times, want only the dispatch the test sent: %+v", runs, fx.executed())
+	}
+
+	next, e, err := AdvanceFactory(got, fx.obs, clock.now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "implementer" {
+		t.Fatalf("derived %+v, want a fresh implementer spawned on the fallback route", e)
+	}
+	if e.ApprovalRevision != 2 {
+		t.Fatalf("spawn approval revision = %d, want the fallback revision", e.ApprovalRevision)
+	}
+	if next.Approvals[len(next.Approvals)-1].Config.ImplementerRouting == nil ||
+		!bytes.Equal(next.Approvals[len(next.Approvals)-1].Config.ImplementerRouting, escalationFallbackRoute) {
+		t.Fatalf("implementer route = %q, want the fallback route in force", next.Approvals[len(next.Approvals)-1].Config.ImplementerRouting)
+	}
+	if next.State != "preparing" {
+		t.Fatalf("state = %q, want preparing for the spawn", next.State)
+	}
+	if len(next.Rounds) != 1 {
+		t.Fatalf("rounds = %d, want the fallback round after the spawn", len(next.Rounds))
 	}
 }

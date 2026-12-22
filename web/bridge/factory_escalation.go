@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -86,12 +87,20 @@ func factoryEscalateFrom(i *FactoryItem, kind, stopReason string, now time.Time)
 	// for its fallback rounds, once per approval revision.
 	if len(cfg.ImplementerFallback) > 0 && fallbacks == 0 {
 		previous := i.Approvals[len(i.Approvals)-1].Config
-		if _, err := factoryAppendRouteOnlyApproval(i, FactoryCommand{
+		appended, err := factoryAppendRouteOnlyApproval(i, FactoryCommand{
 			Kind:               "set_route",
 			ImplementerRouting: cfg.ImplementerFallback,
 			Reason:             "escalation fallback",
-		}, true, now); err != nil {
+		}, true, now)
+		if err != nil {
 			return false, nil, err
+		}
+		// A fallback route that is already the route in force moves nothing:
+		// the journal says the route stays as it is rather than naming the
+		// same route on both sides of an arrow.
+		message := "implementer route " + factoryRouteLabel(previous.ImplementerRouting) + " -> " + factoryRouteLabel(cfg.ImplementerFallback)
+		if !appended {
+			message = "implementer route " + factoryRouteLabel(cfg.ImplementerFallback) + " is already in force; a fallback round granted instead of " + kind
 		}
 		reason := factoryRetryBrief(*i)
 		if reason == "" {
@@ -106,7 +115,7 @@ func factoryEscalateFrom(i *FactoryItem, kind, stopReason string, now time.Time)
 		i.History = append(i.History, FactoryEvent{
 			At:      now,
 			Kind:    factoryEscalationFallbackKind,
-			Message: "implementer route " + factoryRouteLabel(previous.ImplementerRouting) + " -> " + factoryRouteLabel(cfg.ImplementerFallback),
+			Message: message,
 			Auto:    true,
 		})
 		return true, nil, nil
@@ -208,28 +217,67 @@ func factoryEscalationRestoreDue(i FactoryItem) bool {
 	return rounds >= max(cfg.FallbackRounds, 1)
 }
 
+// factoryEscalationSuperseded reports whether a later approval moved the
+// implementer route again since the fallback event, so the rung is superseded:
+// a person's set_route or a retry naming another route during the fallback
+// window is the route in force, and the restore must not walk it back.
+func factoryEscalationSuperseded(i FactoryItem, event FactoryEvent) bool {
+	cfg := factoryEscalationConfig(i)
+	if cfg == nil || len(cfg.ImplementerFallback) == 0 {
+		return false
+	}
+	for _, a := range i.Approvals {
+		if a.ApprovedAt.Before(event.At) {
+			continue
+		}
+		if !bytes.Equal(a.Config.ImplementerRouting, cfg.ImplementerFallback) {
+			return true
+		}
+	}
+	return false
+}
+
 // factoryEscalationRestore switches the implementer back to the route the
-// approval before the fallback recorded, and journals the restore event.
+// approval before the fallback recorded, and journals the restore event. A
+// route a later approval moved during the fallback window supersedes the rung:
+// the restore is skipped and the journal says so, so the person's choice stays
+// in force.
 func factoryEscalationRestore(i *FactoryItem, now time.Time) error {
 	event, ok := factoryEscalationFallbackEvent(*i)
 	if !ok {
+		return nil
+	}
+	if factoryEscalationSuperseded(*i, event) {
+		i.History = append(i.History, FactoryEvent{
+			At:      now,
+			Kind:    factoryEscalationRestoreKind,
+			Message: "implementer route moved after the fallback; the route was not restored",
+			Auto:    true,
+		})
 		return nil
 	}
 	route := factoryEscalationRouteBefore(*i, event.At)
 	if len(route) == 0 {
 		return nil
 	}
-	if _, err := factoryAppendRouteOnlyApproval(i, FactoryCommand{
+	appended, err := factoryAppendRouteOnlyApproval(i, FactoryCommand{
 		Kind:               "set_route",
 		ImplementerRouting: route,
 		Reason:             "escalation restore",
-	}, true, now); err != nil {
+	}, true, now)
+	if err != nil {
 		return err
+	}
+	message := "implementer route restored after the fallback rounds"
+	if !appended {
+		// The fallback route was already the route in force, so there is
+		// nothing to move back: the journal says the route stands.
+		message = "implementer route already stands on the route the approval before the fallback recorded"
 	}
 	i.History = append(i.History, FactoryEvent{
 		At:      now,
 		Kind:    factoryEscalationRestoreKind,
-		Message: "implementer route restored after the fallback rounds",
+		Message: message,
 		Auto:    true,
 	})
 	return nil

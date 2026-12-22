@@ -4,6 +4,7 @@ import '../../model/backlog_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart';
+import '../../model/floor_seen_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/inbox_model.dart';
 import '../../model/marshal_access_model.dart';
@@ -163,6 +164,7 @@ class PlaceServices {
     this.libraryFor,
     this.settingsFor,
     this.read,
+    this.seen,
     this.onResumed,
     this.readAudit,
     this.readAuditRecords,
@@ -176,6 +178,10 @@ class PlaceServices {
   final HostPlaceBuilder? libraryFor;
   final HostPlaceBuilder? settingsFor;
   final Future<void> Function()? read;
+
+  /// What the person last saw of each Floor item (spec B.2). Null draws no
+  /// `Moved` marks.
+  final FloorSeenModel? seen;
   final Future<void> Function()? onResumed;
   final Future<FleetAudit> Function(Set<String> hosts)? readAudit;
   final Future<List<MarshalAuditSource>> Function(Set<String> hosts)?

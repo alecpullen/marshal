@@ -92,6 +92,7 @@ import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/floor_timeline_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
@@ -101,6 +102,7 @@ import 'package:marshal_app/src/model/library_model.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/marshal_activity.dart';
 import 'package:marshal_app/src/model/marshal_blocker.dart';
+import 'package:marshal_app/src/model/marshal_proposal.dart';
 import 'package:marshal_app/src/model/marshal_supervisor.dart';
 import 'package:marshal_app/src/model/marshal_work.dart';
 import 'package:marshal_app/src/model/models_model.dart';
@@ -179,7 +181,9 @@ import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/inbox/inbox.dart';
 import 'package:marshal_app/src/ui/marshal/activity_panel.dart';
 import 'package:marshal_app/src/ui/marshal/blocker_detail.dart';
+import 'package:marshal_app/src/ui/marshal/marshal_entry.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/ui/marshal/proposal_review.dart';
 import 'package:marshal_app/src/ui/marshal/supervisor_overview.dart';
 import 'package:marshal_app/src/ui/marshal/supervisor_panel.dart';
 import 'package:marshal_app/src/ui/marshal/work_panel.dart';
@@ -3183,6 +3187,72 @@ final screens = <ScreenCase>[
     ready: _workerDetail,
     states: _supervisorStates(),
   ),
+  // Supervisor acceptance (supervisor plan 10): the four journeys and the
+  // variants the plan names — a partial approval, an offline owner, an observed
+  // link, a stopped conversation and the phone's one sheet — under the
+  // "Marshal supervisor" filter for scripts/ui-shots.sh.
+  _marshalSupervisionCase(
+    'check-in',
+    (state) =>
+        _marshalSupervisionScreen(state, _MarshalSupervisionJourney.checkIn),
+  ),
+  _marshalSupervisionCase(
+    'nine-plan proposal',
+    (state) =>
+        _marshalSupervisionScreen(state, _MarshalSupervisionJourney.proposal),
+  ),
+  _marshalSupervisionCase(
+    'blocked PR with worker',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.blockedWorker,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'empty entry',
+    (state) =>
+        _marshalSupervisionScreen(state, _MarshalSupervisionJourney.emptyEntry),
+  ),
+  _marshalSupervisionCase(
+    'check-in · observed link',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.checkIn,
+      observedLink: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'check-in · stopped conversation',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.checkIn,
+      stoppedConversation: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'nine-plan proposal · partial approval',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.proposal,
+      partialApproval: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'blocked PR with worker · offline owner',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.blockedWorker,
+      offlineOwner: true,
+    ),
+  ),
+  _marshalSupervisionCase(
+    'nine-plan proposal · sheet',
+    (state) => _marshalSupervisionScreen(
+      state,
+      _MarshalSupervisionJourney.proposal,
+      openSheet: true,
+    ),
+  ),
   ScreenCase(
     name: 'overview',
     ready: () => _overview(),
@@ -3256,6 +3326,17 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
+    },
+  ),
+  // The plan-usage popover the indicator opens (usage UI design §2.6, §3.5),
+  // drawn open on its own: no other case shows it, so a broken popover passed
+  // every state gauntlet while the indicator beside it looked fine.
+  ScreenCase(
+    name: 'factory floor · plan usage popover',
+    ready: () => _usageMenuScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _usageMenuScreen(state: kind),
     },
   ),
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
@@ -7144,6 +7225,611 @@ Map<StateKind, Widget Function()> _supervisorStates() => {
   for (final kind in requiredStates) kind: () => _marshalPlace(state: kind),
 };
 
+/// The four supervisor acceptance journeys (supervisor plan 10): what holds up
+/// the queue, the nine-plan proposal, the blocked pull request with its worker
+/// and the empty entry.
+enum _MarshalSupervisionJourney { checkIn, proposal, blockedWorker, emptyEntry }
+
+/// One acceptance journey screen, registered under the "Marshal supervisor"
+/// filter for scripts/ui-shots.sh, in its ready state and each §7 state.
+ScreenCase _marshalSupervisionCase(
+  String name,
+  Widget Function(StateKind? state) build,
+) => ScreenCase(
+  name: 'Marshal supervisor · $name',
+  ready: () => build(null),
+  states: {for (final kind in requiredStates) kind: () => build(kind)},
+);
+
+/// The scope the supervision acceptance fixture reads: four accessible
+/// projects across two daemons (supervisor plan 10, D6).
+MarshalScope _supervisionScope() => const MarshalScope(
+  servingHost: 'alpha',
+  servingInstance: 'd-a',
+  kind: MarshalScopeKind.task,
+  taskId: 't-1',
+  hostLocal: false,
+  entries: [
+    MarshalScopeEntry(
+      instance: 'd-a',
+      host: 'alpha',
+      projectId: 'p-a',
+      projectRoot: '/home/u/alpha',
+    ),
+    MarshalScopeEntry(
+      instance: 'd-a',
+      host: 'alpha',
+      projectId: 'p-b',
+      projectRoot: '/home/u/beta',
+    ),
+    MarshalScopeEntry(
+      instance: 'd-b',
+      host: 'beta',
+      projectId: 'p-c',
+      projectRoot: '/home/u/gamma',
+    ),
+    MarshalScopeEntry(
+      instance: 'd-b',
+      host: 'beta',
+      projectId: 'p-d',
+      projectRoot: '/home/u/delta',
+    ),
+  ],
+  unresolved: [],
+);
+
+/// One attention item the check-in fixture draws.
+SupervisorAttention _supervisionAttention({
+  required String key,
+  required MarshalEntryKind kind,
+  required String text,
+  required Duration age,
+  required String host,
+  required String instance,
+  required String projectId,
+  required String projectRoot,
+  required String sourceKind,
+  required String sourceId,
+  required Place? place,
+}) => SupervisorAttention(
+  key: key,
+  kind: kind,
+  text: text,
+  age: age,
+  host: host,
+  instance: instance,
+  projectId: projectId,
+  projectRoot: projectRoot,
+  sourceKind: sourceKind,
+  sourceId: sourceId,
+  place: place,
+);
+
+/// One coherent snapshot for the acceptance fixture: three attention items,
+/// five of eight lanes occupied across two hosts (4/5 and 1/3), four projects,
+/// a failed owned assignment, one unreachable source that loses the all-clear
+/// claim and shows last evidence, and — with [observedLink] — one observed
+/// link.
+SupervisorSnapshot _supervisionSnapshot({
+  bool cached = false,
+  bool observedLink = false,
+}) => SupervisorSnapshot(
+  scope: _supervisionScope(),
+  observedAt: shellNow,
+  readAt: shellNow,
+  age: const Duration(minutes: 3),
+  attention: [
+    _supervisionAttention(
+      key: 'decision|d-a|item-8|decision',
+      kind: MarshalEntryKind.decision,
+      text: 'Work item stopped on a question',
+      age: const Duration(hours: 5),
+      host: 'alpha',
+      instance: 'd-a',
+      projectId: 'p-a',
+      projectRoot: '/home/u/alpha',
+      sourceKind: 'item',
+      sourceId: 'item-8',
+      place: const Place(PlaceKind.thread, host: 'alpha', id: 'item-8'),
+    ),
+    _supervisionAttention(
+      key: 'ask|d-a|a-1|ask',
+      kind: MarshalEntryKind.ask,
+      text: 'Approve the push',
+      age: const Duration(minutes: 2),
+      host: 'alpha',
+      instance: 'd-a',
+      projectId: 'p-a',
+      projectRoot: '/home/u/alpha',
+      sourceKind: 'ask',
+      sourceId: 'a-1',
+      place: const Place(PlaceKind.inbox),
+    ),
+    _supervisionAttention(
+      key: 'review|d-b|pr-559|review',
+      kind: MarshalEntryKind.review,
+      text: 'Pull request #559 is blocked on a failed check',
+      age: const Duration(minutes: 8),
+      host: 'beta',
+      instance: 'd-b',
+      projectId: 'p-d',
+      projectRoot: '/home/u/delta',
+      sourceKind: 'pull',
+      sourceId: 'pr-559',
+      place: const Place(PlaceKind.pulls),
+    ),
+  ],
+  sources: const [
+    SupervisorSource(
+      instance: 'd-a',
+      source: MarshalSource(
+        freshness: MarshalFreshness.fresh,
+        projectId: 'p-a',
+        host: 'alpha',
+      ),
+    ),
+    SupervisorSource(
+      instance: 'd-b',
+      source: MarshalSource(
+        freshness: MarshalFreshness.unavailable,
+        reason: 'The host did not answer for this project',
+        projectId: 'p-c',
+        host: 'beta',
+      ),
+    ),
+  ],
+  hosts: [
+    SupervisorHost(
+      host: 'alpha',
+      instance: 'd-a',
+      reach: HostReach.live,
+      lastContact: shellNow,
+      sources: const [],
+      lanes: const SupervisorLanes(
+        host: 'alpha',
+        instance: 'd-a',
+        occupied: 4,
+        known: 5,
+        read: true,
+      ),
+    ),
+    SupervisorHost(
+      host: 'beta',
+      instance: 'd-b',
+      reach: HostReach.live,
+      lastContact: shellNow,
+      sources: const [],
+      lanes: const SupervisorLanes(
+        host: 'beta',
+        instance: 'd-b',
+        occupied: 1,
+        known: 3,
+        read: true,
+      ),
+    ),
+  ],
+  assignments: [
+    SupervisorAssignment(
+      assignment: MarshalAssignment(
+        id: 'as-1',
+        projectId: 'p-a',
+        projectName: 'Alpha',
+        state: MarshalAssignmentState.failed,
+        failure: 'worker-failed',
+        reason: 'The worker did not start',
+        updatedAt: shellNow,
+      ),
+      instance: 'd-a',
+    ),
+    if (observedLink)
+      SupervisorAssignment(
+        assignment: MarshalAssignment(
+          id: 'as-2',
+          projectId: 'p-d',
+          projectName: 'Delta',
+          host: 'beta',
+          state: MarshalAssignmentState.linked,
+          threadId: 'a-2',
+          updatedAt: shellNow,
+        ),
+        instance: 'd-b',
+      ),
+  ],
+  assignmentsAt: shellNow,
+  assignmentsFailure: null,
+  totals: const SupervisorFactoryTotals(
+    running: 3,
+    queued: 2,
+    waiting: 1,
+    blocked: 1,
+    inReview: 2,
+  ),
+  capacity: const SupervisorCapacity(
+    occupied: 5,
+    known: 8,
+    hostWide: false,
+    owners: [
+      SupervisorLanes(
+        host: 'alpha',
+        instance: 'd-a',
+        occupied: 4,
+        known: 5,
+        read: true,
+      ),
+      SupervisorLanes(
+        host: 'beta',
+        instance: 'd-b',
+        occupied: 1,
+        known: 3,
+        read: true,
+      ),
+    ],
+  ),
+  allClear: false,
+  partial: cached,
+  limited: cached,
+  cachedOnly: cached,
+  readFailure: cached ? 'The host on beta did not answer' : null,
+);
+
+/// The empty destination's snapshot: nothing needs the person across the scope,
+/// when nothing has been dispatched yet.
+SupervisorSnapshot _supervisionEmptySnapshot() => SupervisorSnapshot(
+  scope: _supervisionScope(),
+  observedAt: shellNow,
+  readAt: shellNow,
+  age: const Duration(minutes: 1),
+  attention: const [],
+  sources: const [],
+  hosts: const [],
+  assignments: const [],
+  assignmentsAt: shellNow,
+  assignmentsFailure: null,
+  totals: const SupervisorFactoryTotals(
+    running: 0,
+    queued: 0,
+    waiting: 0,
+    blocked: 0,
+    inReview: 0,
+  ),
+  capacity: const SupervisorCapacity(
+    occupied: 0,
+    known: 0,
+    hostWide: false,
+    owners: [],
+  ),
+  allClear: true,
+  partial: false,
+  limited: false,
+  cachedOnly: false,
+  readFailure: null,
+);
+
+/// The nine-plan proposal the acceptance fixture draws: the dependencies
+/// 01→03, {02,03,04}→05 and 05→06→07→08→09 (supervisor plan 10, D6). With
+/// [partialApproval] two plans were approved already, so the review offers the
+/// remaining seven.
+MarshalProposal _supervisionProposal({bool partialApproval = false}) {
+  const needs = <String, List<String>>{
+    '01': [],
+    '02': [],
+    '03': ['01'],
+    '04': [],
+    '05': ['02', '03', '04'],
+    '06': ['05'],
+    '07': ['06'],
+    '08': ['07'],
+    '09': ['08'],
+  };
+  return MarshalProposal(
+    host: 'alpha',
+    instance: 'd-a',
+    projectId: 'p-a',
+    projectRoot: '/home/u/alpha',
+    submissionId: 'sub-1',
+    title: 'Nine plans',
+    steps: [
+      for (final entry in needs.entries)
+        MarshalProposalStep(
+          id: entry.key,
+          title: 'Plan ${entry.key}',
+          version: 1,
+          state: partialApproval && (entry.key == '08' || entry.key == '09')
+              ? 'approved'
+              : 'draft',
+          position: int.parse(entry.key),
+          priority: const PriorityInfo.normal(),
+          needs: entry.value,
+        ),
+    ],
+    externalNeeds: const [],
+    cycles: const [],
+    blockers: const [],
+    partial: false,
+    observedAt: shellNow,
+  );
+}
+
+/// The read-only worker beside the blocked pull request (supervisor D4). An
+/// [offlineOwner] keeps the last stored transcript and its recorded report,
+/// marked stale because its host could not be reached.
+Widget _supervisionWorkerDetail({bool offlineOwner = false}) =>
+    SingleChildScrollView(
+      child: SizedBox(
+        height: 1600,
+        child: WorkerDetail(
+          worker: MarshalWorkerRef(
+            host: 'alpha',
+            agentId: 'ag-impl',
+            sessionId: 'sess-impl',
+            role: 'implementer',
+            itemId: '05',
+            itemTitle: 'Ship the panel',
+            projectRoot: '/home/u/alpha',
+            availability: offlineOwner
+                ? MarshalWorkerAvailability.lost
+                : MarshalWorkerAvailability.parked,
+            route: 'ollama-cloud/deepseek-v4.1-flash',
+            recordedReport:
+                'The worker changed the fixture and left the panel ready for '
+                'review.',
+            unreachableHost: offlineOwner ? 'beta' : '',
+          ),
+          now: shellNow,
+          parkedStoreFor: (_) => ParkedTranscriptStore.preset(
+            status: ParkedTranscriptStatus.ready,
+            snapshot: _threadSnapshot(),
+            readAt: shellNow.subtract(const Duration(minutes: 4)),
+          ),
+          onOpenConversation: (_) {},
+          onDiscuss: (_) {},
+        ),
+      ),
+    );
+
+/// The shared coordinator transcript and composer for one acceptance journey
+/// (supervisor D1). A stopped conversation says so, and its draft and unsent
+/// message stay readable.
+class _SupervisionConversation extends StatelessWidget {
+  const _SupervisionConversation({this.stopped = false});
+
+  final bool stopped;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final view = ThreadViewState();
+    final store = StackStore.seeded(_threadSnapshot());
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (stopped)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s16,
+              Space.s8,
+              Space.s16,
+              0,
+            ),
+            child: Text(
+              'This conversation is stopped. Its transcript stays readable.',
+              style: e.small.tint(e.muted),
+            ),
+          ),
+        Expanded(
+          child: Transcript(store: store, view: view, now: shellNow),
+        ),
+        const Hairline(),
+        Padding(
+          padding: const EdgeInsets.all(Space.s12),
+          child: ThreadComposer(
+            model: ComposerModel.fixture(view: view, host: 'alpha'),
+            view: view,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The management panel for one acceptance journey: the scoped Overview for
+/// check-in, the nine-plan review for the proposal, the blocked pull request's
+/// detail for the worker journey, and the Overview for the empty entry.
+Widget _supervisionPanel(
+  _MarshalSupervisionJourney journey, {
+  bool observedLink = false,
+  bool partialApproval = false,
+}) {
+  final model = MarshalModel.seeded(host: 'alpha', now: () => shellNow);
+  switch (journey) {
+    case _MarshalSupervisionJourney.checkIn:
+      return SupervisorPanel(
+        model: model,
+        host: 'alpha',
+        now: shellNow,
+        initialView: SupervisorView.overview,
+        overview: SupervisorOverview(
+          snapshot: _supervisionSnapshot(
+            cached: observedLink,
+            observedLink: observedLink,
+          ),
+          host: 'alpha',
+          now: shellNow,
+          onOpen: (_) {},
+          onRetry: () {},
+        ),
+        work: WorkPanel(work: _supervisorWork(), host: 'alpha', now: shellNow),
+        activity: ActivityPanel(
+          history: _supervisorHistory(),
+          host: 'alpha',
+          now: shellNow,
+        ),
+      );
+    case _MarshalSupervisionJourney.proposal:
+      return ProposalReview(
+        proposal: _supervisionProposal(partialApproval: partialApproval),
+        now: shellNow,
+        onApprove: (_) {},
+        onOpen: (_) {},
+        onBack: () {},
+      );
+    case _MarshalSupervisionJourney.blockedWorker:
+      return _blockerDetail();
+    case _MarshalSupervisionJourney.emptyEntry:
+      return _supervisorScreen(
+        SupervisorView.overview,
+        snapshot: _supervisionEmptySnapshot(),
+      );
+  }
+}
+
+/// One acceptance journey's conversation: the shared transcript and composer
+/// for a task, the read-only worker transcript for the blocked pull request,
+/// and the entry when nothing is open yet.
+Widget _supervisionConversationWidget(
+  _MarshalSupervisionJourney journey, {
+  bool stoppedConversation = false,
+  bool offlineOwner = false,
+}) => switch (journey) {
+  _MarshalSupervisionJourney.emptyEntry => MarshalEntryView(
+    model: MarshalModel.seeded(host: 'alpha', now: () => shellNow),
+    host: 'alpha',
+    now: shellNow,
+    empty: true,
+    onOpen: (_) {},
+    onRetry: () {},
+  ),
+  _MarshalSupervisionJourney.blockedWorker => _supervisionWorkerDetail(
+    offlineOwner: offlineOwner,
+  ),
+  _ => _SupervisionConversation(stopped: stoppedConversation),
+};
+
+/// The supervision layout (supervisor D1): the shared conversation in the
+/// centre held to the reading width, the management panel beside it at 400 px,
+/// and below `Layout.narrow` one sheet over the conversation with a compact
+/// strip above it.
+class _SupervisionFrame extends StatelessWidget {
+  const _SupervisionFrame({
+    required this.conversation,
+    required this.panel,
+    this.openSheet = false,
+  });
+
+  final Widget conversation;
+  final Widget panel;
+  final bool openSheet;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final width = box.maxWidth;
+        if (width < Layout.narrow) {
+          if (openSheet) {
+            return Sheet(
+              title: 'Marshal supervisor',
+              scrollable: false,
+              fullHeightNarrow: true,
+              child: panel,
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  Space.s16,
+                  Space.s8,
+                  Space.s16,
+                  Space.s8,
+                ),
+                child: Text(
+                  'Needs you · capacity. Open the panel for detail.',
+                  style: e.small.tint(e.muted),
+                ),
+              ),
+              Expanded(child: conversation),
+            ],
+          );
+        }
+        final reading = Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: Layout.reading),
+            child: conversation,
+          ),
+        );
+        if (width < 900) return reading;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: reading),
+            const Hairline.vertical(),
+            SizedBox(width: Layout.inspector, child: panel),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// The Studio frame for an acceptance journey: the navigation expanded only on
+/// a wide window, so a phone shows its conversation rather than the panel.
+class _SupervisionShell extends StatelessWidget {
+  const _SupervisionShell({required this.place, required this.child});
+
+  final Place place;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= Layout.narrow;
+    return Shell(
+      key: ValueKey(wide),
+      nav: shellNavFor(place),
+      hosts: shellHosts,
+      place: place,
+      now: shellNow,
+      initiallyExpanded: wide,
+      onSelect: (_) {},
+      onLeaveSettings: () {},
+      content: (_) => child,
+    );
+  }
+}
+
+/// One acceptance journey screen: the app shell around the supervision
+/// layout, in its ready state or in one §7 state.
+Widget _marshalSupervisionScreen(
+  StateKind? state,
+  _MarshalSupervisionJourney journey, {
+  bool observedLink = false,
+  bool stoppedConversation = false,
+  bool partialApproval = false,
+  bool offlineOwner = false,
+  bool openSheet = false,
+}) {
+  if (state != null) return _marshalPlace(state: state);
+  final place = Place.marshal(host: 'alpha', id: 't-1');
+  return _SupervisionShell(
+    place: place,
+    child: _SupervisionFrame(
+      openSheet: openSheet,
+      conversation: _supervisionConversationWidget(
+        journey,
+        stoppedConversation: stoppedConversation,
+        offlineOwner: offlineOwner,
+      ),
+      panel: _supervisionPanel(
+        journey,
+        observedLink: observedLink,
+        partialApproval: partialApproval,
+      ),
+    ),
+  );
+}
+
 /// One blocked work item's detail fixture: the failing check with a verified
 /// source, its failure tail, age and two dependents, and the reviewable retry
 /// the daemon offers.
@@ -10344,11 +11030,13 @@ Widget _floorWith(
   Map<String, bool>? foldOverrides,
   bool pinned = false,
   bool itemBuilder = false,
+  FloorSeenModel? seen,
   ProviderUsageModel? usage,
   bool pauseWired = false,
 }) => FloorScreen(
   model: model,
   now: shellNow,
+  seen: seen,
   usage: usage,
   groups: floorGroupsOf(model, shellNow),
   foldOverrides: foldOverrides,
@@ -11813,3 +12501,91 @@ RouteChangeReport _routeChangeReport() => const RouteChangeReport(
     ),
   ],
 );
+
+/// The usage popover as the Floor draws it, open under the top bar's right
+/// edge, with rows shaped like the readings [_planHosts] reports.
+Widget _usageMenuScreen({StateKind? state}) {
+  const rows = [
+    UsageMenuRow(
+      provider: 'ollama-cloud',
+      age: '4m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .72, resetAt: '14:00'),
+        UsageMenuWindow(label: 'week', fraction: .31, resetAt: 'Fri'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'ollama-cloud-pro',
+      plan: 'pro',
+      age: '4m',
+      windows: [
+        UsageMenuWindow(label: 'month', fraction: .275, resetAt: 'Jan 10'),
+      ],
+      balances: [
+        UsageMenuBalance(label: 'included', remaining: 72.5, currency: 'USD'),
+        UsageMenuBalance(label: 'purchased', remaining: 25, currency: 'USD'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'chatgpt',
+      plan: 'plus',
+      age: '2m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .94, resetAt: '12:41'),
+        UsageMenuWindow(label: 'week', fraction: .5, resetAt: 'Wed'),
+      ],
+    ),
+  ];
+  Widget menu(double cap) => switch (state) {
+    StateKind.loading => UsageMenu(
+      rows: const [],
+      loading: true,
+      maxHeight: cap,
+    ),
+    StateKind.empty => UsageMenu(rows: const [], maxHeight: cap),
+    StateKind.stale => UsageMenu(
+      rows: rows,
+      stale: true,
+      staleAge: '12m',
+      maxHeight: cap,
+    ),
+    StateKind.error => UsageMenu(
+      rows: const [],
+      error: 'the host did not answer',
+      onRetry: () {},
+      maxHeight: cap,
+    ),
+    // The two states the popover has no message of its own for: a host that
+    // does not answer or refuses the page takes the whole Floor with it, so
+    // the case draws the kit's message in the popover's frame.
+    StateKind.unavailable => const SizedBox(
+      width: Layout.sidebar,
+      child: Box(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [StateMessage.unavailable(host: 'local')],
+        ),
+      ),
+    ),
+    StateKind.unauthorized => const SizedBox(
+      width: Layout.sidebar,
+      child: Box(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [StateMessage.unauthorized(host: 'local')],
+        ),
+      ),
+    ),
+    _ => UsageMenu(rows: rows, maxHeight: cap),
+  };
+  return LayoutBuilder(
+    builder: (context, box) => Align(
+      alignment: Alignment.topRight,
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s16),
+        // The room under the anchor, as the Floor passes it on.
+        child: menu(box.maxHeight - Space.s16 * 2),
+      ),
+    ),
+  );
+}

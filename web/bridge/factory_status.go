@@ -653,11 +653,15 @@ func (a *factoryAPI) Status(ctx context.Context, id string) (FactoryItemStatus, 
 	if a == nil || a.store == nil {
 		return FactoryItemStatus{}, ErrFactoryUnavailable
 	}
-	item, all, err := a.store.GetWithJournal(id)
+	item, _, err := a.store.GetWithSizes(id)
 	if err != nil {
 		return FactoryItemStatus{}, err
 	}
-	queue := a.controller.queueContextFor(all)
+	// The queue is read from the hot list, as the full statuses read is, and
+	// through the controller directly so a server built without one still
+	// answers the same entry: an archived item is answered by id, and the
+	// queue is every live item beside it (spec D2).
+	queue := a.controller.queueContextFor(a.store.List())
 	st, ok := a.factoryItemStatus(ctx, item, queue, a.statusNow())
 	if !ok {
 		return FactoryItemStatus{}, ErrFactoryNotFound

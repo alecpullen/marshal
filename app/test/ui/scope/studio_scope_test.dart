@@ -64,6 +64,7 @@ void main() {
       'drainUpdates',
       'queueFor',
       'read',
+      'seen',
       'readAudit',
       'readAuditRecords',
       'readUsage',

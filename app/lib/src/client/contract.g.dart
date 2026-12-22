@@ -18480,6 +18480,93 @@ class FactoryPause {
   }
 }
 
+/// FactoryPlanCheck is which names in an item's plan are on its target branch.
+class FactoryPlanCheck {
+  const FactoryPlanCheck({
+    required this.itemID,
+    required this.targetBranch,
+    required this.commit,
+    required this.checked,
+    this.truncated,
+    required this.missing,
+  });
+
+  final String itemID;
+  final String targetBranch;
+  final String commit;
+  /// Checked is how many distinct names were looked up.
+  final int checked;
+  /// Truncated is true when the plan names more than the check looks up.
+  final bool? truncated;
+  /// Missing are the names not found, in the plan's order.
+  final List<FactoryPlanCheckName> missing;
+
+  factory FactoryPlanCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryPlanCheck(
+      itemID: json['itemId'] as String,
+      targetBranch: json['targetBranch'] as String,
+      commit: json['commit'] as String,
+      checked: (json['checked'] as num).toInt(),
+      truncated: json['truncated'] as bool?,
+      missing: _list(
+        json['missing'],
+        (value) => _object(value, FactoryPlanCheckName.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['targetBranch'] = targetBranch;
+    json['commit'] = commit;
+    json['checked'] = checked;
+    if (truncated != null) {
+      json['truncated'] = truncated;
+    }
+    json['missing'] = [
+      for (final value in missing) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryPlanCheckName is one name the target branch does not have.
+class FactoryPlanCheckName {
+  const FactoryPlanCheckName({
+    required this.kind,
+    required this.name,
+    required this.line,
+    required this.section,
+  });
+
+  /// "path" or "symbol"
+  final String kind;
+  final String name;
+  /// the plan's own line number, from 1
+  final int line;
+  /// the nearest heading above it
+  final String section;
+
+  factory FactoryPlanCheckName.fromJson(Map<String, dynamic> json) {
+    return FactoryPlanCheckName(
+      kind: json['kind'] as String,
+      name: json['name'] as String,
+      line: (json['line'] as num).toInt(),
+      section: json['section'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['name'] = name;
+    json['line'] = line;
+    json['section'] = section;
+    return json;
+  }
+}
+
 /// FactoryWorkerProgress is how far a work item's implementer has got through
 /// the plan's tasks, as its retained checkout's own commits say.
 ///

@@ -3088,7 +3088,7 @@ final screens = <ScreenCase>[
   // popover lists each provider's windows, resets, ages and errors.
   ScreenCase(
     name: 'factory floor · plan usage',
-    ready: () => _floorScreen(usage: _plans()),
+    ready: () => _OpenUsageMenu(child: _floorScreen(usage: _plans())),
     states: {
       for (final kind in requiredStates)
         kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
@@ -11590,4 +11590,57 @@ Widget _usageMenuScreen({StateKind? state}) {
       ),
     ),
   );
+}
+
+/// Opens the first menu anchor below it once the first frame is drawn, so a
+/// case shows a popover open on the real screen, under the real control that
+/// opens it. A popover drawn alone cannot show where it lands or what is
+/// behind it.
+class _OpenUsageMenu extends StatefulWidget {
+  const _OpenUsageMenu({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_OpenUsageMenu> createState() => _OpenUsageMenuState();
+}
+
+class _OpenUsageMenuState extends State<_OpenUsageMenu> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      bool holdsBolt(Element element) {
+        var found = false;
+        void look(Element e) {
+          if (found) return;
+          final w = e.widget;
+          if (w is RichText && w.text.toPlainText().contains('⚡')) {
+            found = true;
+            return;
+          }
+          e.visitChildren(look);
+        }
+
+        look(element);
+        return found;
+      }
+
+      void visit(Element element) {
+        if (element.widget is RawMenuAnchor && holdsBolt(element)) {
+          element.visitChildren(
+            (child) => MenuController.maybeOf(child)?.open(),
+          );
+          return;
+        }
+        element.visitChildren(visit);
+      }
+
+      context.visitChildElements(visit);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

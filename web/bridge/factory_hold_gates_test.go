@@ -269,6 +269,7 @@ func TestHeldWaitingOn(t *testing.T) {
 }
 
 func TestHeldActionsGateEveryKind(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	item := FactoryItem{ID: "i1", State: "implementing", Hold: heldFact()}
 	owner := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
 	other := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "bob"}}
@@ -280,24 +281,24 @@ func TestHeldActionsGateEveryKind(t *testing.T) {
 		cmd := FactoryCommand{Kind: kind}
 		if open[kind] {
 			for name, p := range map[string]*factoryPrincipal{"nil": nil, "owner": owner, "other": other, "agent": agent, "nameless": nameless} {
-				if err := factoryHoldAdmits(item, cmd, p); err != nil {
+				if err := factoryHoldAdmits(item, cmd, p, now); err != nil {
 					t.Errorf("%s by %s = %v, want it open to all", kind, name, err)
 				}
 			}
 			continue
 		}
 		if starts[kind] {
-			if err := factoryHoldAdmits(item, cmd, owner); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "Release the hold first") {
+			if err := factoryHoldAdmits(item, cmd, owner, now); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "Release the hold first") {
 				t.Errorf("owner %s = %v, want the release refusal", kind, err)
 			}
-		} else if err := factoryHoldAdmits(item, cmd, owner); err != nil {
+		} else if err := factoryHoldAdmits(item, cmd, owner, now); err != nil {
 			t.Errorf("owner %s = %v, want it allowed", kind, err)
 		}
-		if err := factoryHoldAdmits(item, cmd, nil); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "authenticated principal required") {
+		if err := factoryHoldAdmits(item, cmd, nil, now); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "authenticated principal required") {
 			t.Errorf("%s with no principal = %v, want the authenticated principal refusal", kind, err)
 		}
 		for name, p := range map[string]*factoryPrincipal{"other": other, "agent": agent, "nameless": nameless} {
-			if err := factoryHoldAdmits(item, cmd, p); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "alice holds this item") {
+			if err := factoryHoldAdmits(item, cmd, p, now); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "alice holds this item") {
 				t.Errorf("%s by %s = %v, want the owner conflict", kind, name, err)
 			}
 		}

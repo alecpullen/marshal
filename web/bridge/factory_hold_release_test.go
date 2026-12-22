@@ -485,9 +485,8 @@ func TestTakeOverNotifiesPreviousOwner(t *testing.T) {
 	})
 	applied := item
 	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
-	if err := factoryApplyCommandFrom(&applied, FactoryCommand{Kind: "hold", Reason: "fixing it by hand"}, alice, true, nil, nil, nil, now); err == nil {
-		// The item already holds its hold in this fixture; holding it again is
-		// refused, which leaves the hold the owner recorded.
+	if err := factoryApplyCommandFrom(&applied, FactoryCommand{Kind: "hold", Reason: "fixing it by hand"}, alice, true, nil, nil, nil, now); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("holding an already-held item = %v, want the refusal", err)
 	}
 	bob := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "bob"}}
 	cmd := FactoryCommand{Kind: "take_over", Reason: "taking the UI over", Hold: &FactoryHoldCommand{HoldID: item.Hold.ID}}
@@ -603,5 +602,78 @@ func TestReleaseContinuePromptNamesCommits(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt does not name %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestReleaseGoneBranchAsksConflict(t *testing.T) {
+	item, now := releaseTestItem(t, "aaaa")
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	ev := &factoryCompletionEvidence{HoldRelease: &factoryHoldReleaseEvidence{
+		PR:         &FactoryPR{Number: 7, NodeID: "node-7", HeadRef: "marshal/factory/item-1", BaseRef: "main", HeadSHA: "aaaa", BaseSHA: "base", State: "closed"},
+		RemoteHead: "", Gone: true,
+	}}
+	if err := factoryApplyCommandFrom(&item, releaseCommand(contract.FactoryReleaseContinue), alice, true, ev, nil, nil, now); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if item.Hold != nil {
+		t.Fatalf("a gone branch kept the hold: %+v", item.Hold)
+	}
+	if item.Decision == nil || item.Decision.Kind != "conflict" {
+		t.Fatalf("decision = %+v, want a conflict question for a deleted branch", item.Decision)
+	}
+	if !strings.Contains(item.Decision.Reason, "The branch was rewritten while alice held it") {
+		t.Fatalf("decision reason = %q, want the owner and the old head named", item.Decision.Reason)
+	}
+	if factoryHistoryHas(item, "hold_head_adopted") {
+		t.Fatalf("a gone branch was adopted: %+v", item.History)
+	}
+}
+
+func TestReleaseFinishedRefusedWithoutRounds(t *testing.T) {
+	item, now := releaseTestItem(t, "aaaa")
+	item.Rounds = nil
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	err := factoryApplyCommandFrom(&item, releaseCommand(contract.FactoryReleaseFinished), alice, true, releaseEvidence("aaaa"), nil, nil, now)
+	if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "no published round") {
+		t.Fatalf("finished release without rounds = %v, want the refusal", err)
+	}
+	if item.Hold == nil {
+		t.Fatalf("a refused finished release removed the hold")
+	}
+	if item.State != "checking" {
+		t.Fatalf("state = %q, want the item left as it was", item.State)
+	}
+}
+
+func TestContinuePromptSurvivesInterveningEvent(t *testing.T) {
+	item, now := releaseTestItem(t, "aaaa")
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	ev := releaseEvidence("bbbb", "fix the UI by hand")
+	if err := factoryApplyCommandFrom(&item, releaseCommand(contract.FactoryReleaseContinue), alice, true, ev, nil, nil, now); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	item.History = append(item.History, FactoryEvent{At: now.Add(time.Minute), Kind: "effect_completed", Message: "the reviewer finished"})
+	effect := FactoryEffect{ID: "implement-3", Kind: "implement", Status: "prepared", Round: 1, WorkerRole: "implementer"}
+	prompt, err := buildFactoryPrompt(item, effect, nil, nil, false, "")
+	if err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	if !strings.Contains(prompt, "fix the UI by hand") {
+		t.Fatalf("prompt lost the held commits after an intervening event:\n%s", prompt)
+	}
+}
+
+func TestUnnamedHoldAsksAfterThreeDays(t *testing.T) {
+	since := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	item := FactoryItem{ID: "i", Title: "Quiet hold", Hold: &contract.FactoryItemHold{
+		ID: "hold-1", State: contract.FactoryHoldInForce,
+		Owner:  contract.Actor{Kind: contract.ActorUnidentified},
+		Reason: "fixing it by hand", Since: since,
+	}}
+	if factoryHoldOverdue(item, since.Add(72*time.Hour-time.Second)) {
+		t.Fatal("an unnamed hold asked before three days passed")
+	}
+	if !factoryHoldOverdue(item, since.Add(72*time.Hour)) {
+		t.Fatal("an unnamed hold never asked after three days")
 	}
 }

@@ -188,7 +188,7 @@ func factoryAdmitsActionBy(kind string, i FactoryItem, probeCopy func() FactoryI
 	// A held item admits no kind that changes it to anyone but its owner, and
 	// none that would start the factory to the owner: the one gate answers
 	// both the kinds handled before the apply and the kinds applied later.
-	if err := factoryHoldAdmits(i, FactoryCommand{Kind: kind}, p); err != nil {
+	if err := factoryHoldAdmits(i, FactoryCommand{Kind: kind}, p, now); err != nil {
 		return false
 	}
 	switch kind {

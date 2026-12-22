@@ -187,7 +187,7 @@ func factoryHoldOverdue(i FactoryItem, now time.Time) bool {
 	if h.Until != nil && !h.Until.IsZero() {
 		return !now.Before(*h.Until)
 	}
-	if h.Owner.Kind != contract.ActorPerson {
+	if h.Owner.Kind != contract.ActorPerson && h.Owner.Kind != contract.ActorUnidentified {
 		return false
 	}
 	anchor := h.Since
@@ -203,10 +203,12 @@ func factoryHoldAddressee(h *contract.FactoryItemHold) string {
 	if h == nil {
 		return ""
 	}
-	if h.Owner.Kind == contract.ActorAgent && strings.TrimSpace(h.For) != "" {
+	if h.Owner.Kind == contract.ActorAgent {
+		// An agent's hold is addressed to the person it acts for, or else to
+		// everyone; never to the agent itself (design D14, plan task 3).
 		return strings.TrimSpace(h.For)
 	}
-	if h.Owner.Kind == contract.ActorPerson || h.Owner.Kind == contract.ActorClient || h.Owner.Kind == contract.ActorAgent {
+	if h.Owner.Kind == contract.ActorPerson || h.Owner.Kind == contract.ActorClient {
 		return strings.TrimSpace(h.Owner.Name)
 	}
 	return ""
@@ -666,6 +668,9 @@ func factoryApplyReleaseHold(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 	if mode != contract.FactoryReleaseContinue && mode != contract.FactoryReleaseFinished {
 		return fmt.Errorf("%w: release_hold needs a mode: continue or finished", ErrFactoryConflict)
 	}
+	if mode == contract.FactoryReleaseFinished && len(i.Rounds) == 0 {
+		return fmt.Errorf("%w: the item has no published round to finish; release it as continue to hand it back", ErrFactoryConflict)
+	}
 	if evidence == nil || evidence.HoldRelease == nil {
 		return fmt.Errorf("%w: the branch could not be read, so the hold stays", ErrFactoryConflict)
 	}
@@ -683,8 +688,8 @@ func factoryApplyReleaseHold(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			i.State = "checking"
 		}
 	}
-	unchanged := strings.TrimSpace(hold.Head) == "" || strings.TrimSpace(ev.RemoteHead) == "" || ev.RemoteHead == hold.Head
-	forward := !unchanged && ev.Proof == factoryBaseDescends
+	unchanged := strings.TrimSpace(hold.Head) == "" || (!ev.Gone && strings.TrimSpace(ev.RemoteHead) != "" && ev.RemoteHead == hold.Head)
+	forward := !unchanged && !ev.Gone && ev.Proof == factoryBaseDescends
 	if !unchanged && !forward && !ev.Gone && ev.Proof == factoryBaseUnknown {
 		// Git could not say whether the branch moved forward: nothing is
 		// changed and the hold stays until the branch can be read.

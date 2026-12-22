@@ -1494,11 +1494,19 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 // released to carry on from, with who held the item, their reason and the
 // commits they pushed, as data in a fence.
 func factoryHoldContinueSection(item FactoryItem) string {
-	if len(item.History) == 0 {
-		return ""
+	// The newest release in the history, not the newest event of any kind: a
+	// review, a check or an effect completion may sit between the release and
+	// the implement prompt that must still carry the owner's commits.
+	var ev FactoryEvent
+	found := false
+	for n := len(item.History) - 1; n >= 0; n-- {
+		if item.History[n].Kind == "hold_released" {
+			ev = item.History[n]
+			found = true
+			break
+		}
 	}
-	ev := item.History[len(item.History)-1]
-	if ev.Kind != "hold_released" {
+	if !found {
 		return ""
 	}
 	prefix, commits, has := strings.Cut(ev.Message, "\n\ncommits added while held:\n```\n")

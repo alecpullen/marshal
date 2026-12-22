@@ -26420,6 +26420,7 @@ class FactoryDefaults {
     this.autoAnswerRecommendation,
     this.prePublishProfile,
     this.ocr,
+    this.scheduleConcurrency,
   });
 
   final String? targetBranch;
@@ -26452,6 +26453,11 @@ class FactoryDefaults {
   /// states none (factory OCR D1-D4). A profile's resolved descriptor is
   /// never stored here: resolution reads host/ocr_profiles for the project.
   final FactoryOCRConfig? ocr;
+  /// ScheduleConcurrency is how many items one scheduler pass handles at a
+  /// time (factory concurrent schedule D1). One is the sequential pass the
+  /// scheduler always ran; zero is the documented default of six. A value
+  /// outside 1..32 is refused by validation rather than clamped.
+  final int? scheduleConcurrency;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -26484,6 +26490,7 @@ class FactoryDefaults {
         json['ocr'],
         FactoryOCRConfig.fromJson,
       ),
+      scheduleConcurrency: (json['scheduleConcurrency'] as num?)?.toInt(),
     );
   }
 
@@ -26541,6 +26548,9 @@ class FactoryDefaults {
     }
     if (ocr != null) {
       json['ocr'] = ocr!.toJson();
+    }
+    if (scheduleConcurrency != null) {
+      json['scheduleConcurrency'] = scheduleConcurrency;
     }
     return json;
   }

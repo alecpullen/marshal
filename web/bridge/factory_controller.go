@@ -5866,11 +5866,13 @@ func (c *FactoryController) factoryNotAlongsideLaneHolders(itemID string) []stri
 // resume and every lane is held, or an item it is joined to by not-alongside
 // holds one: the effect then stays prepared, writes nothing, and the next tick
 // tries again (spec §3.1, decision 2; spec §4.2).
+// dispatchIfLaneFree dispatches a lane effect only when its lane is free: no
+// other item holds the lane the step needs and no not-alongside partner holds
+// it. The lane check is admission too, so it waits for the item's ticket
+// before it is made (spec D2): the order lanes are granted in is the order
+// of the sequential pass, whatever order the items reached their gate.
 func (c *FactoryController) dispatchIfLaneFree(ctx context.Context, i FactoryItem, e FactoryEffect) error {
-	if factoryLaneEffects[e.Kind] && (!c.factoryLaneFree(i.ID) || c.factoryNotAlongsideLaneHeld(i.ID) != "") {
-		return nil
-	}
-	return c.dispatch(ctx, i, e)
+	return c.dispatchAdmitted(ctx, i, e, true)
 }
 func (c *FactoryController) tick(ctx context.Context) error {
 	if !c.isReady() {
@@ -6094,37 +6096,19 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// skipped: it is not a reason to stop the items behind it.
 	var itemErrs []error
 	queue := c.queueContextFor(items)
-	for _, item := range factoryScheduleOrder(items) {
-		// Named for the stuck-pass warning (factory_health.go): a pass held on
-		// one item says which, so a person reading the log knows where it
-		// stopped. No lock is held here.
-		c.notePassWork("schedule item " + item.ID)
-		if queue.backfillEligible(item) {
-			// An approved item with every need met and no holder is the
-			// backfill lane's work: the normal pass leaves it queued, and the
-			// backfill pass below starts it only while capacity sits idle,
-			// journaling why (idle-slot backfill spec D1, D3).
-			continue
+	// The per-item work runs on a bounded pool (spec D1), and admission keeps
+	// the order slots, lanes and routes are granted in (spec D2):
+	// factory_schedule_pool.go holds both.
+	if err := c.passStep("schedule", func() error {
+		return c.schedulePass(ctx, queue, factoryScheduleOrder(items))
+	}); err != nil {
+		if ctx.Err() != nil {
+			// The pass's context ended: it stops feeding new items, waits for
+			// the ones in flight, and reports the context's own error without
+			// the backfill and retirement passes below (spec D4).
+			return ctx.Err()
 		}
-		if err := c.passTimed("schedule item "+item.ID, func() error { return c.scheduleItem(ctx, item) }); err != nil {
-			// Losing a write to another observer of the same item — the ready
-			// monitor watching its pull request, a completion, a person's
-			// command — is not this tick's failure. The winner's journal entry
-			// is the truth, the item is revisited next pass, and the items
-			// behind it must still be scheduled (spec §3.2). The closure pass
-			// above tolerates the same conflict for the same reason.
-			if errors.Is(err, ErrFactoryConflict) {
-				continue
-			}
-			// Any other failure is this item's: the items behind it are still
-			// scheduled, and the tick reports every one it met, so one item
-			// that cannot advance does not starve the rest.
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			c.logItemError(item.ID, err)
-			itemErrs = append(itemErrs, fmt.Errorf("item %s: %w", item.ID, err))
-		}
+		itemErrs = append(itemErrs, err)
 	}
 	// Approved items with no unmet needs take whatever capacity the normal pass
 	// left idle — when higher-priority chains are blocked on the person, on CI
@@ -7279,6 +7263,18 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	if parked, err := c.parkStaleWorker(ctx, i, obs); err != nil || parked {
 		return err
 	}
+	// Admission (spec D2): the lane gate below and the prepared effect it
+	// admits are the ordered part of the step, not only the slot check and the
+	// reservation dispatch makes. A prepared spawn or resume counts as holding
+	// the lane (spec §3.1), and the sequential pass never has two prepared at
+	// once: the gate is asked and the effect is written in the same step that
+	// dispatches it. Waited here, the ticket keeps that property on the pool:
+	// an item behind this one cannot write its own prepared lane effect — nor
+	// read this one's — until this item's step is dispatched or over, so no
+	// two items wait for each other's phantom lane.
+	if adm, ticket, ordered := admissionFrom(ctx); ordered {
+		adm.wait(ctx, ticket, factoryAdmissionWait)
+	}
 	// The scheduler holds the journal's view, and a restack is a rule that spans
 	// two items: it reads the needs the item is built on through it.
 	//
@@ -7572,6 +7568,42 @@ func (c *FactoryController) reserveDispatch(item FactoryItem, e FactoryEffect, w
 }
 
 func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e FactoryEffect) error {
+	return c.dispatchAdmitted(ctx, i, e, false)
+}
+
+// dispatchAdmitted is dispatch with the admission order of the concurrent
+// schedule around the part that must stay in the order of the sequential pass
+// (spec D2): with laneCheck, the lane gate is admission too.
+//
+// Admission waits for the item's ticket before the slot check, spans the lane
+// gate, the pool route selection, the drain reservation and the journal append
+// that turns the effect from prepared into dispatched, and the ticket is
+// released right after that append, before the prompt is sent: the slow parts
+// before admission overlap, while the order items get slots, lanes and routes
+// in is exactly the sequential order.
+func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem, e FactoryEffect, laneCheck bool) error {
+	adm, ticket, ordered := admissionFrom(ctx)
+	if ordered {
+		// A ticket a lower item held past factoryAdmissionWait is skipped
+		// here, which is logged, and this item may still dispatch from a
+		// later position, exactly as the sequential pass would once the
+		// slow item's step was done.
+		adm.wait(ctx, ticket, factoryAdmissionWait)
+	}
+	released := false
+	releaseTicket := func() {
+		// Every return path releases the ticket exactly once: an item that
+		// reached admission holds the items behind it only until its
+		// reservation is taken or it gives up its step.
+		if ordered && !released {
+			released = true
+			adm.release(ticket)
+		}
+	}
+	defer releaseTicket()
+	if laneCheck && factoryLaneEffects[e.Kind] && (!c.factoryLaneFree(i.ID) || c.factoryNotAlongsideLaneHeld(i.ID) != "") {
+		return nil
+	}
 	hostID := factoryEffectHost(i, e)
 	if _, unreachable := c.hostUnreachable(hostID); unreachable {
 		// No effect is sent to an unreachable host: the item keeps its
@@ -7686,6 +7718,11 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		c.pendingSlots[e.ID] = struct{}{}
 	}
 	c.mu.Unlock()
+	// The reservation is taken and the append is durable, so the item behind
+	// this one may take its own: the ticket is released before the prompt is
+	// sent, so a slow send (a worker that takes a moment to accept a prompt)
+	// never holds the items behind it back from admission.
+	releaseTicket()
 	if n := len(dispatched.Effects); n > 0 && dispatched.Effects[n-1].ID == e.ID {
 		// The effect as the journal holds it now: the append that dispatched
 		// the turn also recorded the route it was admitted on, and the turn

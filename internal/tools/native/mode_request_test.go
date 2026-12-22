@@ -263,6 +263,64 @@ func TestModeRequestDeniedReportsActualState(t *testing.T) {
 	}
 }
 
+// A refused Act request from a session holding the verify grant says what the
+// grant admits instead of the plain denial (design D3).
+func TestModeRequestDeniedNamesVerify(t *testing.T) {
+	f := newModeRequestFixture(t, config.Default())
+	verify := true
+	if _, err := f.state.ApplyInteraction(interaction.Patch{Verify: &verify}); err != nil {
+		t.Fatalf("ApplyInteraction verify: %v", err)
+	}
+	events := f.subscribe(t)
+
+	done := startModeRequest(f.reg, context.Background(), "call-1", `{"mode":"edit"}`)
+	req := awaitAccessRequest(t, events)
+
+	result := resolveAccess(t, f.state, req, false, "", testAccessPrepare(nil))
+	if result.Status != session.AccessDenied {
+		t.Fatalf("status = %q, want %q", result.Status, session.AccessDenied)
+	}
+
+	out := awaitOutcome(t, done)
+	if out.err != nil {
+		t.Fatalf("mode.request error: %v", out.err)
+	}
+	want := "denied: you stay in Ask mode. You hold the verify grant, so run tests, builds and repository scripts directly; you do not need Act for them."
+	if out.res.Content != want {
+		t.Fatalf("content = %q, want %q", out.res.Content, want)
+	}
+	if got := f.state.AccessState(); !sameAccessState(got, session.AccessState{Mode: "ask"}) {
+		t.Fatalf("session pair = %+v, want it unchanged by a denial", got)
+	}
+}
+
+// A plain Ask session's denial keeps the typed result it has always returned.
+func TestModeRequestDeniedPlainAskUnchanged(t *testing.T) {
+	f := newModeRequestFixture(t, config.Default())
+	events := f.subscribe(t)
+
+	done := startModeRequest(f.reg, context.Background(), "call-1", `{"mode":"edit"}`)
+	req := awaitAccessRequest(t, events)
+
+	result := resolveAccess(t, f.state, req, false, "", testAccessPrepare(nil))
+	if result.Status != session.AccessDenied {
+		t.Fatalf("status = %q, want %q", result.Status, session.AccessDenied)
+	}
+
+	out := awaitOutcome(t, done)
+	if out.err != nil {
+		t.Fatalf("mode.request error: %v", out.err)
+	}
+	got := decodeAccessResult(t, out.res)
+	if got.Status != session.AccessDenied {
+		t.Fatalf("reported status = %q, want %q", got.Status, session.AccessDenied)
+	}
+	want := "denied — mode ask, system access false"
+	if out.res.Summary != want {
+		t.Fatalf("summary = %q, want %q", out.res.Summary, want)
+	}
+}
+
 // The system variant reports the typed scope and the actual state.
 func TestModeRequestSystemReasonAndGrant(t *testing.T) {
 	f := newModeRequestFixture(t, config.Default())

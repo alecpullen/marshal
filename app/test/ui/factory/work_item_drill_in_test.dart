@@ -6,6 +6,7 @@ import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/revision_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 import 'package:marshal_app/src/ui/factory/revision_sheet.dart';
+import 'package:marshal_app/src/ui/factory/work_item_properties.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -111,12 +112,8 @@ void main() {
     height: height,
   );
 
-  Future<void> openAgents(WidgetTester tester) async {
-    await tester.tap(
-      find.descendant(of: find.byType(Tabs), matching: find.text('Agents')),
-    );
-    await tester.pump();
-  }
+  // The Agents table is in the Overview, not a tab of its own (D11): an agent
+  // row is found where the row is drawn, with no tab to open first.
 
   testWidgets('drill-in shows the worker\u2019s transcript', (tester) async {
     await pumpKit(
@@ -153,9 +150,7 @@ void main() {
     expect(backed, 1);
   });
 
-  testWidgets('the Agents tab opens a worker\u2019s conversation', (
-    tester,
-  ) async {
+  testWidgets('an agent row opens its transcript', (tester) async {
     WorkItemWorker? opened;
     await pumpKit(
       tester,
@@ -167,22 +162,18 @@ void main() {
       width: 1000,
       height: 2000,
     );
-    await tester.tap(
-      find.descendant(of: find.byType(Tabs), matching: find.text('Agents')),
-    );
-    await tester.pump();
-    await tester.tap(find.text('agent-rev'));
+    // The Agents table is in the Overview, with no tab to open first (D11).
+    await tester.tap(find.text('The reviewer').first);
     await tester.pump();
     expect(opened, isNotNull);
     expect(opened!.agentID, 'agent-rev');
     expect(opened!.sessionID, 'sess-rev');
   });
 
-  testWidgets('the Agents tab names each worker\u2019s confirmed state', (
+  testWidgets('the Agents table names each worker\u2019s confirmed state', (
     tester,
   ) async {
     await show(tester, item());
-    await openAgents(tester);
 
     // One word per worker, from the effect the item holds for it: only a
     // dispatched effect is working.
@@ -203,8 +194,8 @@ void main() {
       ('The reviewer', 'Unknown', 'agent-unknown'),
       ('The implementer', 'Failed', 'agent-failed'),
     ], reason: 'a parked, failed or unreadable worker is never called Working');
-    // The identity stays inspectable: the row names the agent it opens.
-    expect(find.text('agent-park'), findsOneWidget);
+    // The Model column shows a model, never the agent's id.
+    expect(find.text('agent-park'), findsNothing);
   });
 
   testWidgets('a time says how long ago, with its exact time behind it', (
@@ -230,12 +221,20 @@ void main() {
         ],
       ),
     );
-    final row = tester.widget<ActivityRow>(find.byType(ActivityRow));
-    expect(row.age, 'Unknown');
-    expect(row.ageTip, isNull, reason: 'there is no exact time to show');
-    expect(find.text('Unknown'), findsOneWidget);
+    // The property column's activity entry says its age is unknown, with no
+    // exact time behind it, and never an epoch.
+    final age = find.descendant(
+      of: find.byType(WorkItemProperties),
+      matching: find.text('Unknown'),
+    );
+    expect(age, findsOneWidget);
     expect(
-      RegExp(r'^\d+d$').hasMatch(row.age!),
+      find.ancestor(of: age, matching: find.byType(Tip)),
+      findsNothing,
+      reason: 'there is no exact time to show',
+    );
+    expect(
+      RegExp(r'^\d+d$').hasMatch(tester.widget<Text>(age).data!),
       isFalse,
       reason: 'an unreadable time is never drawn as an epoch age',
     );
@@ -248,7 +247,7 @@ void main() {
     ];
 
     await show(tester, item(history: history(30)), height: 600);
-    await tester.drag(find.byType(PageBody), const Offset(0, -300));
+    await tester.drag(find.byType(Scrollable), const Offset(0, -300));
     await tester.pump();
     final read = tester
         .state<ScrollableState>(find.byType(Scrollable))

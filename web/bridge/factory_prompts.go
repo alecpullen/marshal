@@ -768,6 +768,7 @@ func factoryBuiltOnCut(s string) string {
 // check state, because the reviewer starts on the pushed head while the required
 // checks are still running (design C3).
 const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but you cannot change the code. " +
+	"Your session holds the verify grant, so tests, builds and scripts run directly in Ask mode. Do not request Act: it is always refused. " +
 	"The required checks run the full suites on this head separately, so run targeted checks — one test, a small reproduction, one package's build — rather than the whole suite. " +
 	"For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. " +
 	"Editing the code under review would make your report describe something that is not the pull request.\n"
@@ -783,7 +784,7 @@ const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but 
 // prompt a cache-stable prefix. It is the reviewer's own lane: a child it
 // delegates to cannot see images, so the reviewer looks itself.
 const factoryReviewerVisualPrompt = "If the change touches anything a person looks at — the Studio's UI under app/, a TUI screen, a rendered page — reading the code is not a review of it. Render it and look before you report:\n" +
-	"- Run scripts/ui-shots.sh with a filter naming the affected screens, and open every PNG it prints with image.view. Look at the ready state, and at the loading, empty, stale, error and unavailable states the screen owes (UI_SHOTS_CASES=all), at a narrow width and a wide one (UI_SHOTS_WIDTHS=390,1440), and in light and dark (UI_SHOTS_BRIGHTNESS). A new screen that is not registered in app/test/support/screens.dart with fixture data for each state cannot be rendered this way, which is itself a should-fix finding.\n" +
+	"- Run scripts/ui-shots.sh with a filter naming the affected screens, and open every PNG it prints with image.view. Look at the ready state, and at the loading, empty, stale, error and unavailable states the screen owes (UI_SHOTS_CASES=all), at a narrow width and a wide one (UI_SHOTS_WIDTHS=390,1440), and in light and dark (UI_SHOTS_BRIGHTNESS). A new screen that is not registered in app/test/support/screens.dart with fixture data for each state cannot be rendered this way, which is itself a should-fix finding. Render them in this checkout: pictures in another worker's folder cannot be opened.\n" +
 	"- A screen that fails to render, overflows or clips, overlaps, has unreadable contrast, shows placeholder or raw data, shows numbers or labels that do not match what the plan describes, or lays out nothing like the design it was built from is a blocking finding when the screen is unusable and a should-fix otherwise. Do not grade it a nit because the logic behind it is sound.\n" +
 	"- Passing widget tests, goldens or analysis do not stand in for looking: a golden pins whatever was rendered, including a broken screen. Say in your summary which screens, states and widths you viewed. If you could not render a visible change, say why and report it as a finding; never report it as reviewed.\n" +
 	"- Do the looking yourself. A child you delegate to cannot see images.\n"

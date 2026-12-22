@@ -1126,6 +1126,55 @@ func TestScanLinesRespectsMaxLineBytes(t *testing.T) {
 	}
 }
 
+// TestScanLinesAcceptsFiveMiBFrame pins design D3: with no MaxLineBytes set,
+// the scanner's limit is the bridge's 64 MiB, so a 5 MiB frame passes.
+func TestScanLinesAcceptsFiveMiBFrame(t *testing.T) {
+	s := &Server{}
+	big := strings.Repeat("a", 5<<20)
+	s.in = strings.NewReader(big + "\n")
+	frames := make(chan []byte, 1)
+	done := make(chan error, 1)
+	go s.scanLines(context.Background(), frames, done)
+
+	select {
+	case line := <-frames:
+		if len(line) != len(big) {
+			t.Fatalf("frame length = %d, want %d", len(line), len(big))
+		}
+	case err := <-done:
+		t.Fatalf("scanLines ended on a 5 MiB frame: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("scanLines did not deliver a 5 MiB frame")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("scanLines error = %v, want nil", err)
+	}
+}
+
+// TestScanLinesLogsTooLongFrame pins design D3: a frame over the limit ends
+// the scanner with one error logged naming the limit before the connection
+// closes.
+func TestScanLinesLogsTooLongFrame(t *testing.T) {
+	var logs bytes.Buffer
+	s := &Server{MaxLineBytes: 4096, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	s.in = strings.NewReader(strings.Repeat("a", 70000) + "\n")
+	frames := make(chan []byte, 1)
+	done := make(chan error, 1)
+	go s.scanLines(context.Background(), frames, done)
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, bufio.ErrTooLong) {
+			t.Fatalf("scanLines error = %v, want it to wrap bufio.ErrTooLong", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("scanLines did not return after an oversized frame")
+	}
+	if text := logs.String(); !strings.Contains(text, "level=ERROR") || !strings.Contains(text, "limit=4096") {
+		t.Fatalf("the oversized frame was not logged with its limit: %q", text)
+	}
+}
+
 // TestDispatchRecoversFromHandlerPanic reproduces F-BUG-57. Pre-fix
 // code lets a panicking handler crash the process. Post-fix, the
 // panic is recovered and returned as a JSON-RPC internalError.

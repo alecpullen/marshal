@@ -767,6 +767,7 @@ class FloorHealthBar extends StatelessWidget {
         'running' => (Status.running, 'Running'),
         'waiting' => (Status.ready, 'Waiting'),
         'stopped' => (Status.failed, 'Stopped'),
+        'stuck' => (Status.failed, 'Stuck'),
         _ => (Status.idle, 'Unknown'),
       };
 }

@@ -162,9 +162,9 @@ class FloorHealthLine {
     this.idleSlots = 0,
   });
 
-  /// The scheduler's word: "running", "waiting" or "stopped", or "unknown"
-  /// when the bridge served no health at all. An absent answer is never drawn
-  /// as health, exactly as the Factory health block does not.
+  /// The scheduler's word: "running", "waiting", "stuck" or "stopped", or
+  /// "unknown" when the bridge served no health at all. An absent answer is
+  /// never drawn as health, exactly as the Factory health block does not.
   final String scheduler;
 
   final int lanesBusy;
@@ -365,7 +365,7 @@ FloorHealthLine floorHealthLine({
 }) {
   final word = (scheduler ?? '').trim();
   return FloorHealthLine(
-    scheduler: const {'running', 'waiting', 'stopped'}.contains(word)
+    scheduler: const {'running', 'waiting', 'stopped', 'stuck'}.contains(word)
         ? word
         : 'unknown',
     lostNow: orders.where(_isLostNow).length,

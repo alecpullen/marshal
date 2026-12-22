@@ -808,7 +808,7 @@ void main() {
     // Settings is a place like any other, so its Back row leaves it for the
     // place the person came from (F2), here the Factory floor the Studio
     // opened at.
-    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -831,7 +831,8 @@ void main() {
     );
     await tester.pump();
 
-    await tester.tap(find.byTooltip('Settings'));
+    // The wide window boots with the labelled sidebar, so Settings is a word.
+    await tester.tap(find.text('Settings'));
     await tester.pump();
     // Entering Settings expands the panel, so the way out is its labelled
     // first row.

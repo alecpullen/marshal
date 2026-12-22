@@ -69,8 +69,8 @@ void main() {
       [
         PlaceKind.now,
         PlaceKind.floor,
-        PlaceKind.marshal,
         PlaceKind.pulls,
+        PlaceKind.marshal,
         PlaceKind.automations,
         PlaceKind.library,
         PlaceKind.settings,

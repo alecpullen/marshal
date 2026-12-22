@@ -8,7 +8,7 @@ import (
 
 func TestIsVolatile(t *testing.T) {
 	volatile := []SectionKind{SectionTodos, SectionSemantic, SectionToolOutput}
-	stable := []SectionKind{SectionRepoCard, SectionRepoMap, SectionMemory, SectionPlan, SectionFileSnippet, SectionSessionSummaries}
+	stable := []SectionKind{SectionRepoCard, SectionRepoMap, SectionMemory, SectionPreferences, SectionPlan, SectionFileSnippet, SectionSessionSummaries}
 	for _, k := range volatile {
 		if !IsVolatile(k) {
 			t.Errorf("IsVolatile(%q) = false, want true", k)

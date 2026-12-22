@@ -398,6 +398,35 @@ func (r *Runner) mergeMemories(maxTokenOverride int) {
 	})
 }
 
+// mergePreferences replaces the context pack's Personal preferences section
+// with the host ledger's active preferences. A provider error, like a nil
+// provider, replaces any previous section with none and is returned: a stale
+// snapshot is never injected. It makes no model call.
+func (r *Runner) mergePreferences(maxTokenOverride int) error {
+	if r.PreferenceProvider == nil {
+		r.mergePreferenceNotes(nil, maxTokenOverride)
+		return nil
+	}
+	notes, err := r.PreferenceProvider.Preferences(context.Background())
+	r.mergePreferenceNotes(notes, maxTokenOverride)
+	return err
+}
+
+// mergePreferenceNotes applies one preference snapshot to the context pack
+// inside one UpdateContextPack call, as mergeMemories does.
+func (r *Runner) mergePreferenceNotes(notes []contextpack.PreferenceNote, maxTokenOverride int) {
+	r.State.UpdateContextPack(func(pack contextpack.Pack) contextpack.Pack {
+		maxTokens := maxTokenOverride
+		if maxTokens <= 0 {
+			maxTokens = pack.TokenUsage.MaxTokens
+		}
+		if maxTokens <= 0 {
+			maxTokens = contextpack.DefaultMaxTokens
+		}
+		return contextpack.MergePreferences(pack, notes, maxTokens, r.Now)
+	})
+}
+
 // mergeTodos injects the session's current todo list into the context
 // pack as a projection section. Called during turn setup and before each
 // model call so todo.write replacements are visible to the model on the

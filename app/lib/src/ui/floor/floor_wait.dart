@@ -11,7 +11,7 @@ Status waitStatus(FloorWaitGroup group) => switch (group) {
   FloorWaitGroup.you => Status.needsYou,
   FloorWaitGroup.working || FloorWaitGroup.checks => Status.running,
   FloorWaitGroup.ready || FloorWaitGroup.merged => Status.ready,
-  FloorWaitGroup.queued => Status.idle,
+  FloorWaitGroup.queued || FloorWaitGroup.paused => Status.idle,
 };
 
 /// The party an item waits on, in words (D2's closed vocabulary).
@@ -24,6 +24,7 @@ String waitWord(FloorWaitGroup group) => switch (group) {
   FloorWaitGroup.working => 'Agent working',
   FloorWaitGroup.checks => 'Waiting on checks',
   FloorWaitGroup.queued => 'Queued',
+  FloorWaitGroup.paused => 'Paused',
   FloorWaitGroup.merged => 'Merged',
 };
 

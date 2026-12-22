@@ -37,7 +37,7 @@ void main() {
 
   /// The places the slim rail offered, with the words each is called.
   final destinations = {
-    Glyphs.square_grid_2x2: 'Factory floor',
+    Glyphs.square_grid_2x2: 'Work',
     Glyphs.arrow_merge: 'Pull requests',
     Glyphs.bolt: 'Automations',
     Glyphs.book: 'Library',
@@ -131,7 +131,7 @@ void main() {
       tester.widget<Icon>(find.byIcon(Glyphs.arrow_merge)).color,
       e.accent,
     );
-    // The panel's own Factory floor icon: the bar carries none of its own.
+    // The panel's own Work icon: the bar carries none of its own.
     expect(
       tester.widget<Icon>(inPanel(find.byIcon(Glyphs.square_grid_2x2))).color,
       e.muted,

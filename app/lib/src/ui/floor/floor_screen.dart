@@ -58,6 +58,8 @@ class FloorScreen extends StatefulWidget {
     this.onCloseOrder,
     this.missingItem,
     this.linkedItem,
+    this.rowActions,
+    this.detailBuilder,
     this.showQueue = false,
     this.initialQueueView = FloorQueueView.waiting,
     this.showTimeline = false,
@@ -174,6 +176,26 @@ class FloorScreen extends StatefulWidget {
   /// another way, which opens nothing — a Floor holds a selection whether or
   /// not anyone asked for one.
   final ({String host, String id})? linkedItem;
+
+  /// A list row's inline actions, built from the one set of ask rules the
+  /// item's page, the Inbox and Now use. Null draws each row's own action as
+  /// one button that opens the item.
+  final List<AskAction> Function(BuildContext context, FloorListRow row)?
+  rowActions;
+
+  /// The item's detail pane, the one Now draws (Studio redesign D14): at or
+  /// above `Layout.medium` it sits beside the list, and below it covers the
+  /// list from the right edge, the whole width on a phone, with its own close.
+  /// [width] is the pane's, and [onClose] closes it. Null keeps the Floor's
+  /// older item sheet and pinned panel, as a caller that has no ask rules to
+  /// wire does.
+  final Widget Function(
+    BuildContext context,
+    FloorListRow row, {
+    required double width,
+    required VoidCallback onClose,
+  })?
+  detailBuilder;
 
   /// Whether the screen opens on the queue rather than the list.
   final bool showQueue;
@@ -317,6 +339,13 @@ class _FloorScreenState extends State<FloorScreen> {
       ? FloorView.queue
       : (widget.showTimeline ? FloorView.timeline : FloorView.list);
   late FloorQueueView _queueView = widget.initialQueueView;
+
+  /// The item the detail pane shows, by host and id. The address is its source
+  /// when the screen has one (a link names the item, and a tap writes it
+  /// there); the screen keeps it itself so a tap opens the pane either way.
+  late (String, String)? _detailTarget = widget.linkedItem == null
+      ? null
+      : (widget.linkedItem!.host, widget.linkedItem!.id);
   late String? _queueChainItem = widget.queueChainItem;
 
   /// Which workers' children are open, by host and agent id. It is the
@@ -571,11 +600,15 @@ class _FloorScreenState extends State<FloorScreen> {
 
   static String _openKey(String host, String agentId) => '$host/$agentId';
 
-  /// Which parts of the worker rack are folded: closed until a person opens
-  /// them, and kept in the same choices the attention list's groups are.
+  /// Which parts of the worker rack are folded, kept in the same choices the
+  /// attention list's groups are.
+  ///
+  /// The worker rack itself is open on Work until a person folds it (Studio
+  /// redesign D14): it is the one place the workers are, and Now has none. Its
+  /// parked group stays closed until opened.
   Set<String> get _rackFolded => {
-    for (final key in [workerRackKey, parkedGroupKey])
-      if (rackFolded(_foldOverrides, key)) key,
+    if (_foldOverrides[workerRackKey] ?? false) workerRackKey,
+    if (rackFolded(_foldOverrides, parkedGroupKey)) parkedGroupKey,
   };
 
   /// What the floor draws now, for the sheet an order opens: a sheet lives in
@@ -599,6 +632,23 @@ class _FloorScreenState extends State<FloorScreen> {
   /// can say where the item opens (D6).
   double _width = 0;
   bool _sheetSyncQueued = false;
+
+  /// Whether the item opens in the detail pane: the caller gave one, and a link
+  /// that named an item this host does not have opens nothing (D10).
+  ///
+  /// A person who pinned the item to the side (D6) chose that panel, so on a
+  /// window wide enough to hold it the pinned panel is what opens and the pane
+  /// stays out of its way: two panels for one item would be one too many.
+  bool get _detailOn =>
+      widget.detailBuilder != null &&
+      widget.missingItem == null &&
+      !_pinnedPanelWanted;
+
+  bool get _pinnedPanelWanted {
+    if (!widget.pinned || widget.itemBuilder == null) return false;
+    final width = _width > 0 ? _width : MediaQuery.sizeOf(context).width;
+    return width >= Layout.medium;
+  }
 
   /// Whether the item is the pinned panel: pinned, and wide enough that the
   /// Floor has a side.
@@ -624,6 +674,8 @@ class _FloorScreenState extends State<FloorScreen> {
     final link = widget.linkedItem;
     if (link == null || widget.missingItem != null) return;
     widget.seen?.markSeen(link.host, link.id);
+    // The detail pane draws from the address itself: there is no sheet to open.
+    if (_detailOn) return;
     // The newest link wins: an address that names another item while the sheet
     // is open moves the sheet to it, rather than being dropped and then
     // rewritten away when the sheet closes.
@@ -666,7 +718,20 @@ class _FloorScreenState extends State<FloorScreen> {
       oldWidget.usage?.removeListener(_usageChanged);
       widget.usage?.addListener(_usageChanged);
     }
-    if (oldWidget.linkedItem != widget.linkedItem) _openLinkedItem();
+    if (oldWidget.linkedItem != widget.linkedItem) {
+      final link = widget.linkedItem;
+      _detailTarget = link == null ? null : (link.host, link.id);
+      _openLinkedItem();
+    }
+    // The address names the view too (`/work?view=timeline`): Back and a link
+    // move the screen to it.
+    if (oldWidget.showTimeline != widget.showTimeline ||
+        oldWidget.showQueue != widget.showQueue) {
+      final next = widget.showQueue
+          ? FloorView.queue
+          : (widget.showTimeline ? FloorView.timeline : FloorView.list);
+      if (next != _shownView) _shownView = next;
+    }
     // Pop out returns the item to a modal (D6). The selection is kept, so the
     // item must not vanish when its panel closes: the screen opens the sheet for
     // the item it was showing.
@@ -677,6 +742,7 @@ class _FloorScreenState extends State<FloorScreen> {
   /// puts it (D6). Never inside the build that turned pinning off: a route is
   /// pushed between frames.
   void _openSelectedAsSheet() {
+    if (_detailOn) return;
     if (_sheetOpen || _sheetSyncQueued || widget.itemBuilder == null) return;
     final order = widget.model.selectedOrder;
     if (order == null || widget.missingItem != null) return;
@@ -743,6 +809,7 @@ class _FloorScreenState extends State<FloorScreen> {
               state == StateKind.empty ||
               (state == null &&
                   model.allOrders.isEmpty &&
+                  model.pausedOrders.isEmpty &&
                   model.unreadable.isEmpty);
 
           // A read that gave no orders to count has no attention line to
@@ -800,7 +867,7 @@ class _FloorScreenState extends State<FloorScreen> {
           // (the empty floor test has always required this).
           final hasRack = model.rack.isNotEmpty || model.lanes.isNotEmpty;
           final rack = !isEmpty || hasRack
-              ? _workerRack(model, openSheet: !isWide)
+              ? _workerRack(model, openSheet: !isWide && !_detailOn)
               : null;
           // The attention list (floor-attention D1): every open work item and
           // today's merges, grouped by who has the next move. The assembly
@@ -817,7 +884,7 @@ class _FloorScreenState extends State<FloorScreen> {
           final allGroups =
               widget.groups ??
               floorListGroups(
-                model.allOrders,
+                [...model.allOrders, ...model.pausedOrders],
                 const {},
                 widget.grouping,
                 widget.now,
@@ -906,7 +973,7 @@ class _FloorScreenState extends State<FloorScreen> {
                   // Reviewing starts nothing, so a paused factory allows it.
                   onOpen: (order) => _selectOrder(
                     order,
-                    openSheet: !_panelShows,
+                    openSheet: !_panelShows && !_detailOn,
                     scrollToAsk: true,
                   ),
                 ),
@@ -996,6 +1063,7 @@ class _FloorScreenState extends State<FloorScreen> {
               // A link that named a missing item opens nothing (D10).
               widget.missingItem == null;
 
+          final detail = _detailPane(allGroups, isWide: isWide, width: width);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1040,7 +1108,30 @@ class _FloorScreenState extends State<FloorScreen> {
                   ),
                 ),
               Expanded(
-                child: showPinnedPanel
+                child: detail != null
+                    ? (isWide
+                          ? Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(child: floorBody),
+                                detail,
+                              ],
+                            )
+                          // Below `Layout.medium` the pane covers the list from
+                          // the right edge, the pane bringing its own fill so
+                          // the list never shows through its header.
+                          : Stack(
+                              children: [
+                                Positioned.fill(child: floorBody),
+                                Positioned(
+                                  top: 0,
+                                  bottom: 0,
+                                  right: 0,
+                                  child: detail,
+                                ),
+                              ],
+                            ))
+                    : showPinnedPanel
                     ? Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -1059,6 +1150,41 @@ class _FloorScreenState extends State<FloorScreen> {
         },
       ),
     );
+  }
+
+  /// The detail pane for the selected item (Studio redesign D14), or null when
+  /// the screen draws none: the caller gave no builder, nothing is selected, or
+  /// the selected item is not a row of the list.
+  Widget? _detailPane(
+    List<FloorListGroup> groups, {
+    required bool isWide,
+    required double width,
+  }) {
+    final builder = widget.detailBuilder;
+    final target = _detailTarget;
+    if (!_detailOn || builder == null || target == null) return null;
+    for (final group in groups) {
+      for (final row in group.rows) {
+        if (row.order.host != target.$1 || row.order.item.id != target.$2) {
+          continue;
+        }
+        return Builder(
+          key: ValueKey('work-pane-${target.$1}/${target.$2}'),
+          builder: (context) => builder(
+            context,
+            row,
+            width: isWide || width >= Layout.inspector
+                ? Layout.inspector
+                : width,
+            onClose: () {
+              setState(() => _detailTarget = null);
+              widget.onCloseOrder?.call();
+            },
+          ),
+        );
+      }
+    }
+    return null;
   }
 
   Widget _centeredState(Widget child) => LayoutBuilder(
@@ -1086,8 +1212,7 @@ class _FloorScreenState extends State<FloorScreen> {
     return switch (state) {
       StateKind.loading => const StateMessage.loading(lines: 4),
       StateKind.empty => StateMessage.empty(
-        message:
-            widget.stateDetail ?? 'No active work items on the factory floor.',
+        message: widget.stateDetail ?? 'No active work items.',
         action: StateAction(
           widget.onNewWorkOrder != null ? 'New work item' : 'Try again',
           onTap: widget.onNewWorkOrder ?? widget.onRetry ?? () {},
@@ -1098,7 +1223,7 @@ class _FloorScreenState extends State<FloorScreen> {
         detail: widget.stateDetail,
       ),
       StateKind.error => StateMessage.error(
-        message: widget.stateDetail ?? 'The factory floor could not be read.',
+        message: widget.stateDetail ?? 'Work could not be read.',
         retry: retry,
       ),
       StateKind.unavailable => StateMessage.unavailable(
@@ -1110,7 +1235,7 @@ class _FloorScreenState extends State<FloorScreen> {
         host: widget.stateDetail,
       ),
       StateKind.planned => const StateMessage.planned(
-        name: 'Factory floor',
+        name: 'Work',
         note: 'Not built yet.',
       ),
     };
@@ -1122,7 +1247,7 @@ class _FloorScreenState extends State<FloorScreen> {
   /// The list does not draw it, so it is never missing because no rows exist.
   Widget _healthLine() => Padding(
     padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
-    child: FloorHealthBar(health: widget.health, onOpenTimeline: _openTimeline),
+    child: FloorHealthBar(health: widget.health),
   );
 
   /// The factory's own troubles, drawn under the telemetry bar (legibility spec
@@ -1255,7 +1380,11 @@ class _FloorScreenState extends State<FloorScreen> {
     required bool showPrimaryAction,
     bool showAttention = true,
   }) {
-    final title = 'Factory floor';
+    // The list's own header says Work, with its count and grouping; the bar
+    // repeats it only where it has no header beside it (Timeline and Queue) or
+    // is the compact bar, which has no room for a header of its own.
+    final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final title = _shownView == FloorView.list && !compact ? '' : 'Work';
     final subtitle = showAttention ? attentionLine(model.allOrders) : null;
     final extras = [
       for (final h in model.hosts)
@@ -1733,9 +1862,6 @@ class _FloorScreenState extends State<FloorScreen> {
     widget.onViewChanged?.call(view);
   }
 
-  /// Opens the Timeline view from the health line's link (D9).
-  void _openTimeline() => _showView(1);
-
   /// The Timeline view (D8): every item's time over the chosen window, grouped
   /// by programme.
   Widget _timelineSection(FloorModel model) => FloorTimeline(
@@ -1764,8 +1890,13 @@ class _FloorScreenState extends State<FloorScreen> {
     // The item opens as a modal unless it is pinned and the window is wide
     // enough to have a side to pin to (D5, D6). Below `Layout.medium` a pinned
     // preference opens as a modal too, because there is no side.
-    final openSheet = !(widget.pinned && isWide);
+    final openSheet = !_detailOn && !(widget.pinned && isWide);
+    final target = _detailTarget;
     return FloorList(
+      selected: _detailOn && target != null
+          ? (host: target.$1, id: target.$2)
+          : null,
+      actionsFor: widget.rowActions,
       groups: groups,
       rowKey: _rowKey,
       grouping: widget.grouping,
@@ -1856,7 +1987,7 @@ class _FloorScreenState extends State<FloorScreen> {
               widget.onSelectProject?.call(null);
               widget.onSelectOrder?.call(host, id);
             } else {
-              _selectOrder(order, openSheet: !_panelShows);
+              _selectOrder(order, openSheet: !_panelShows && !_detailOn);
             }
           },
     onShowList: () => _showView(0),
@@ -2005,7 +2136,9 @@ class _FloorScreenState extends State<FloorScreen> {
     bool scrollToAsk = false,
   }) {
     widget.seen?.markSeen(order.host, order.item.id);
+    if (_detailOn) _detailTarget = (order.host, order.item.id);
     widget.onSelectOrder?.call(order.host, order.item.id);
+    if (_detailOn && mounted) setState(() {});
     if (!openSheet || widget.itemBuilder == null) return;
     unawaited(_openItemSheet(order, scrollToAsk: scrollToAsk));
   }

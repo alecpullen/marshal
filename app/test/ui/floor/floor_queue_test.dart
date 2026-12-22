@@ -139,6 +139,7 @@ void main() {
   }) => FloorScreen(
     model: model,
     now: now,
+    foldOverrides: const {'rack': true},
     showQueue: true,
     initialQueueView: view,
     onSelectOrder: onOpenOrder ?? (_, _) {},
@@ -162,7 +163,7 @@ void main() {
 
     await pumpKit(
       tester,
-      FloorScreen(model: model, now: now),
+      FloorScreen(model: model, now: now, foldOverrides: const {'rack': true}),
       width: 1440,
       height: 900,
     );
@@ -309,6 +310,7 @@ void main() {
       FloorScreen(
         model: model,
         now: now,
+        foldOverrides: const {'rack': true},
         showQueue: true,
         queueState: StateKind.stale,
         queueDetail: 'queue is down',
@@ -349,6 +351,7 @@ void main() {
       FloorScreen(
         model: model,
         now: now,
+        foldOverrides: const {'rack': true},
         showQueue: true,
         queueState: StateKind.unavailable,
       ),

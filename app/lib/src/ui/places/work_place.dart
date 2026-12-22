@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../model/age.dart';
 import '../../model/composer_model.dart';
 import '../../model/factory_store.dart';
+import '../../model/factory_usage_model.dart' show formatUsageMicroUSD;
 import '../../model/fleet_store.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
@@ -28,6 +29,8 @@ import '../factory/stop_confirm.dart';
 import '../floor/floor_item_view.dart';
 import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
+import '../floor/work_desk.dart';
+import '../now/now_asks.dart' show NowItemAsks;
 import '../floor/parked_transcript_body.dart';
 import '../floor/transcript_modal.dart';
 import '../kit/kit.dart';
@@ -184,7 +187,13 @@ class WorkPlace extends StatelessWidget {
     required this.onSelectProject,
     required this.onSelectHost,
     required this.onPinned,
+    this.itemAsksFor,
   });
+
+  /// A work item's asks, wired to the factory store as the item's page wires
+  /// them: what Work's row actions and its detail pane answer through. Null
+  /// leaves an item's decisions to its page.
+  final NowItemAsks? itemAsksFor;
 
   final PlaceNavigation navigation;
   final FleetAudit audit;
@@ -401,7 +410,9 @@ class WorkPlace extends StatelessWidget {
         store,
         hostFilter: hostFilter,
         hasOrders:
-            floorModel.allOrders.isNotEmpty || floorModel.unreadable.isNotEmpty,
+            floorModel.allOrders.isNotEmpty ||
+            floorModel.pausedOrders.isNotEmpty ||
+            floorModel.unreadable.isNotEmpty,
       );
       // The Timeline view's rows (D8) and the health line's lost time (D9),
       // both read from the timelines the store already holds. Nothing is
@@ -420,276 +431,313 @@ class WorkPlace extends StatelessWidget {
         floorModel.allOrders,
         (host, id) => services.factory.factory?.timelineOf(host, id),
       );
-      return FloorScreen(
-        model: floorModel,
+      final factory = services.factory.factory;
+      final inboxModel = services.attention.inbox;
+      // The list draws the paused items beside the rest; no count does.
+      final listed = [...floorModel.allOrders, ...floorModel.pausedOrders];
+      return WorkDesk(
+        orders: listed,
+        statuses: statuses,
+        asks: inboxModel.asks,
         now: store.now,
-        seen: services.places.seen,
-        usage: services.attention.plans,
-        showQueue: floorView == FloorView.queue,
-        showTimeline: floorView == FloorView.timeline,
-        initialQueueView: floorQueueView,
-        queueChainItem: floorQueueChain,
-        onQueueChainChanged: onQueueChainChanged,
-        onQueueViewChanged: onQueueViewChanged,
-        state: state,
-        stateDetail: detail,
-        staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,
-        // The attention list's three groupings, its folded groups and its one
-        // health line (D3, D4, D9).
-        groups: floorListGroups(
-          floorModel.allOrders,
-          statuses,
-          floorGrouping,
-          store.now,
-          unreadable: floorModel.unreadable,
-        ),
-        grouping: floorGrouping,
-        foldOverrides: floorFoldOverrides,
-        health: floorHealthLine(
-          scheduler: queueHost == null
-              ? null
-              : services.factory.factory?.healthOf(queueHost)?.scheduler,
-          orders: floorModel.allOrders,
-          statuses: statuses,
-          lanes: queue?.lanes ?? 0,
-          held: queue?.held ?? 0,
-          idleSlots: queue?.idleSlots ?? 0,
-          lostRecent: lostRecent ?? Duration.zero,
-          lostRecentKnown: lostRecent != null,
-        ),
-        onGrouping: onGrouping,
-        onFolded: onFolded,
-        // The Timeline view (D8): its rows, its window and its read, which
-        // starts when the view opens and stops when the person leaves it.
-        timelineGroups: timelineGroups,
-        timelineRange: floorRange,
-        onTimelineRange: (range) {
-          onTimelineRange(range);
-          unawaited(_readFloorTimelines(context, floorModel, store.now));
+        itemAsksFor: itemAsksFor,
+        onAnswer: (ask, action, {reply, answers}) =>
+            inboxModel.answer(ask, action, reply: reply, answers: answers),
+        onSelect: showFloorItem,
+        onOpenFullPage: (host, id) =>
+            navigation.go(Place(PlaceKind.thread, host: host, id: id)),
+        onOpenItem: (host, id) =>
+            navigation.go(Place(PlaceKind.thread, host: host, id: id)),
+        modelFor: (entry) {
+          final order = entry.order;
+          if (order == null) return null;
+          final route = statuses[(order.host, order.item.id)]?.route;
+          final model = route?.model.trim() ?? '';
+          return model.isEmpty ? null : model;
         },
-        timelineState: _floorTimelineState(context, floorModel, store.now),
-        timelineDetail: _floorTimelineDetail(context, floorModel, store.now),
-        timelineStaleAge: _floorStaleAge(store),
-        onRetryTimeline: () =>
-            unawaited(_readFloorTimelines(context, floorModel, store.now)),
-        onViewChanged: (view) {
-          onViewChanged(view);
-          // The Timeline draws items merged on earlier days, which the hot
-          // list leaves out once they are archived (spec D3): it asks the
-          // bridge for closed items while it is the one shown.
-          services.factory.factory?.includeClosed(view == FloorView.timeline);
-          if (view == FloorView.timeline) {
+        spendFor: (entry) {
+          final order = entry.order;
+          if (order == null) return null;
+          final totals = factory?.usageOf(order.host, order.item.id)?.totals;
+          if (totals == null) return null;
+          if (totals.costMicroUSD == 0 && (totals.unpricedTurns ?? 0) > 0) {
+            return 'Unpriced';
+          }
+          return formatUsageMicroUSD(totals.costMicroUSD);
+        },
+        builder: (deskContext, tools) => FloorScreen(
+          rowActions: tools.rowActions,
+          detailBuilder: tools.detail,
+          model: floorModel,
+          now: store.now,
+          seen: services.places.seen,
+          usage: services.attention.plans,
+          showQueue: floorView == FloorView.queue,
+          showTimeline: floorView == FloorView.timeline,
+          initialQueueView: floorQueueView,
+          queueChainItem: floorQueueChain,
+          onQueueChainChanged: onQueueChainChanged,
+          onQueueViewChanged: onQueueViewChanged,
+          state: state,
+          stateDetail: detail,
+          staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,
+          // The attention list's three groupings, its folded groups and its one
+          // health line (D3, D4, D9).
+          groups: floorListGroups(
+            listed,
+            statuses,
+            floorGrouping,
+            store.now,
+            unreadable: floorModel.unreadable,
+          ),
+          grouping: floorGrouping,
+          foldOverrides: floorFoldOverrides,
+          health: floorHealthLine(
+            scheduler: queueHost == null
+                ? null
+                : services.factory.factory?.healthOf(queueHost)?.scheduler,
+            orders: floorModel.allOrders,
+            statuses: statuses,
+            lanes: queue?.lanes ?? 0,
+            held: queue?.held ?? 0,
+            idleSlots: queue?.idleSlots ?? 0,
+            lostRecent: lostRecent ?? Duration.zero,
+            lostRecentKnown: lostRecent != null,
+          ),
+          onGrouping: onGrouping,
+          onFolded: onFolded,
+          // The Timeline view (D8): its rows, its window and its read, which
+          // starts when the view opens and stops when the person leaves it.
+          timelineGroups: timelineGroups,
+          timelineRange: floorRange,
+          onTimelineRange: (range) {
+            onTimelineRange(range);
             unawaited(_readFloorTimelines(context, floorModel, store.now));
-          } else {
-            _hideFloorTimelines(context);
-          }
-        },
-        onRetry: () {
-          unawaited(reread());
-          if (detail != null) {
-            unawaited(services.factory.factory?.refresh(hostFilter));
-          }
-        },
-        // The restart row is a link to the host's Daemon update, and the
-        // pause it offers is the host's own route (fast restart, R5/R8).
-        onOpenHostUpdate: (host) =>
-            go(Place(PlaceKind.settings, section: 'hosts', host: host)),
-        onPauseRunningWork: services.factory.pauseRunningWork == null
-            ? null
-            : (pause) => services.factory.pauseRunningWork!(pause.host),
-        queueState: _queueStateOf(queue, store, queueHost),
-        queueDetail: _queueDetailOf(queue),
-        onMoveQueueRow: queue == null
-            ? null
-            : (itemID, {before, after}) =>
-                  unawaited(queue.move(itemID, before: before, after: after)),
-        onSetQueuePriority: queue == null
-            ? null
-            : (itemID, priority) =>
-                  unawaited(queue.setPriority(itemID, priority)),
-        onMoveQueueRowTop: queue == null
-            ? null
-            : (itemID) => unawaited(queue.moveToTop(itemID)),
-        onMoveQueueRowBottom: queue == null
-            ? null
-            : (itemID) => unawaited(queue.moveToBottom(itemID)),
-        queueMoveFailure: queue?.moveFailure,
-        onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
-        onApproveTogether: queue == null || services.factory.factory == null
-            ? null
-            : (submissionID) => openApproveTogether(queue.host, submissionID),
-        // Changing the models on the work in flight (factory-model-routes) is a
-        // host's own operation, so it is offered only when the floor reads one
-        // host's queue and has a factory to send it with.
-        onChangeModels: queue == null || services.factory.factory == null
-            ? null
-            : (roles) => services.factory.factory!.repointRoutes(
-                queue.host,
-                roles: roles,
-              ),
-        readModels: queue == null
-            ? null
-            : () => retryModelChoices(
-                services.attention.inbox.client(queue.host),
-              ),
-        // Pausing is the host's decision, so it goes to the host whose queue
-        // this floor reads, and the queue is read again afterwards: its flag is
-        // what the banner is drawn from (factory-pause).
-        onPause: queue == null || services.factory.factory == null
-            ? null
-            : (reason) async {
-                await services.factory.factory!.pause(
+          },
+          timelineState: _floorTimelineState(context, floorModel, store.now),
+          timelineDetail: _floorTimelineDetail(context, floorModel, store.now),
+          timelineStaleAge: _floorStaleAge(store),
+          onRetryTimeline: () =>
+              unawaited(_readFloorTimelines(context, floorModel, store.now)),
+          onViewChanged: (view) {
+            onViewChanged(view);
+            // The Timeline draws items merged on earlier days, which the hot
+            // list leaves out once they are archived (spec D3): it asks the
+            // bridge for closed items while it is the one shown.
+            services.factory.factory?.includeClosed(view == FloorView.timeline);
+            if (view == FloorView.timeline) {
+              unawaited(_readFloorTimelines(context, floorModel, store.now));
+            } else {
+              _hideFloorTimelines(context);
+            }
+          },
+          onRetry: () {
+            unawaited(reread());
+            if (detail != null) {
+              unawaited(services.factory.factory?.refresh(hostFilter));
+            }
+          },
+          // The restart row is a link to the host's Daemon update, and the
+          // pause it offers is the host's own route (fast restart, R5/R8).
+          onOpenHostUpdate: (host) =>
+              go(Place(PlaceKind.settings, section: 'hosts', host: host)),
+          onPauseRunningWork: services.factory.pauseRunningWork == null
+              ? null
+              : (pause) => services.factory.pauseRunningWork!(pause.host),
+          queueState: _queueStateOf(queue, store, queueHost),
+          queueDetail: _queueDetailOf(queue),
+          onMoveQueueRow: queue == null
+              ? null
+              : (itemID, {before, after}) =>
+                    unawaited(queue.move(itemID, before: before, after: after)),
+          onSetQueuePriority: queue == null
+              ? null
+              : (itemID, priority) =>
+                    unawaited(queue.setPriority(itemID, priority)),
+          onMoveQueueRowTop: queue == null
+              ? null
+              : (itemID) => unawaited(queue.moveToTop(itemID)),
+          onMoveQueueRowBottom: queue == null
+              ? null
+              : (itemID) => unawaited(queue.moveToBottom(itemID)),
+          queueMoveFailure: queue?.moveFailure,
+          onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
+          onApproveTogether: queue == null || services.factory.factory == null
+              ? null
+              : (submissionID) => openApproveTogether(queue.host, submissionID),
+          // Changing the models on the work in flight (factory-model-routes) is a
+          // host's own operation, so it is offered only when the floor reads one
+          // host's queue and has a factory to send it with.
+          onChangeModels: queue == null || services.factory.factory == null
+              ? null
+              : (roles) => services.factory.factory!.repointRoutes(
                   queue.host,
-                  reason: reason,
-                );
-                await queue.refresh();
-              },
-        onResume: queue == null || services.factory.factory == null
-            ? null
-            : (reason) async {
-                await services.factory.factory!.resume(
-                  queue.host,
-                  reason: reason,
-                );
-                await queue.refresh();
-              },
-        onNewWorkOrder:
-            (services.compose.newWorkFor != null ||
-                services.factory.handoffFor != null)
-            ? () => onNewWorkOrder(floorModel)
-            : null,
-        onSelectOrder: (host, id) => showFloorItem(host, id),
-        onSelectProject: onSelectProject,
-        onSelectHost: onSelectHost,
-        onAttachTui: copyTui,
-        onOpenTranscript: (host, id) => unawaited(
-          _openFloorTranscriptModal(
-            context,
-            navigation,
-            host: host,
-            id: id,
-            // A worker's slot names its agent, not its item, so the order
-            // the slot belongs to says whether the host its work runs on is
-            // unreachable: the popup then shows the last transcript the
-            // home can read and says it is stale (multi-host factory
-            // design H9, decision 3), as the item's modal passes it.
-            unreachableHost: _floorUnreachableHost(floorModel, host, id),
-          ),
-        ),
-        // A child row opens its own transcript in the same popup, through a
-        // store that reads the child's stack and opens no session.
-        onOpenSubagent: (host, agentId, subagentId) => unawaited(
-          _openSubagentTranscript(
-            context,
-            navigation,
-            host: host,
-            agentId: agentId,
-            subagentId: subagentId,
-          ),
-        ),
-        // The one item surface (floor-attention D5, D6): the same content as a
-        // modal, as a pinned panel and as the phone's sheet. The host builds
-        // it, because the store and the commands are the shell's; the screen
-        // decides where it opens.
-        itemBuilder:
-            (
-              order, {
-              required status,
-              required pinned,
-              required twoColumns,
-              required scrollToAsk,
-              required showTitle,
-              required onOpenItem,
-              onTogglePin,
-              onClose,
-            }) => FloorItemHost(
-              key: ValueKey('floor-item/${order.host}/${order.item.id}'),
-              order: order,
-              status: status,
-              now: store.now,
-              pinned: pinned,
-              twoColumns: twoColumns,
-              scrollToAsk: scrollToAsk,
-              showTitle: showTitle,
-              onOpenItem: onOpenItem,
-              onTogglePin: onTogglePin,
-              onClose: onClose,
-              factory: services.factory.factory,
-              inbox: services.attention.inbox,
-              // The queue is read again once a worker's request is answered: its
-              // `ask` is the bridge's answer about the fleet, which no stream
-              // carries to it.
-              onWorkerAsked: () =>
-                  unawaited(queue?.refresh() ?? Future.value()),
-              onPriorityChanged: () =>
-                  unawaited(queue?.refresh() ?? Future.value()),
-              readModels: () => retryModelChoices(
-                services.attention.inbox.client(order.host),
-              ),
-              steerWorker: (sessionId, text) => steerWorker(
-                services.attention.inbox.client(order.host),
-                sessionId,
-                text,
-              ),
-              onAttachTui: copyTui,
-              onOpenTranscript: () {
-                final worker = order.item.workers.isEmpty
-                    ? null
-                    : order.item.workers.first;
-                final id = worker == null || worker.agentID.trim().isEmpty
-                    ? order.item.id
-                    : worker.agentID;
-                final orderTitle = order.item.title.trim().isEmpty
-                    ? order.code
-                    : order.item.title.trim();
-                unawaited(
-                  _openFloorTranscriptModal(
-                    context,
-                    navigation,
-                    host: order.host,
-                    id: id,
-                    title: orderTitle,
-                    subtitle: '${order.workHost} · ${order.code}',
-                    // A host the home cannot reach has no session anything
-                    // can read now: the popup shows the last transcript the
-                    // home can read and says it is stale (multi-host
-                    // factory design H9, decision 3).
-                    unreachableHost:
-                        order.unreachableSince != null &&
-                            order.placedHost.isNotEmpty
-                        ? order.placedHost
-                        : null,
-                  ),
-                );
-              },
-              // The full page keeps the tabs the item's own screen draws: the
-              // plan, the specification, the settings and the diff (D5).
-              onOpenFullPage: () => navigation.go(
-                Place(PlaceKind.thread, host: order.host, id: order.item.id),
-              ),
-              // Ask Marshal (factory-manager design D10): the conversation,
-              // opened on this item, sending nothing. It is offered only when
-              // the host serves Marshal's destination and the session may read
-              // the item's project.
-              onAskMarshal: services.marshal.marshalFor == null
-                  ? null
-                  : () => askMarshalAbout(order),
-              canAskMarshal: services.marshal.canAskMarshal == null
-                  ? null
-                  : () => services.marshal.canAskMarshal!(
-                      order.host,
-                      order.item.projectRoot,
-                    ),
+                  roles: roles,
+                ),
+          readModels: queue == null
+              ? null
+              : () => retryModelChoices(
+                  services.attention.inbox.client(queue.host),
+                ),
+          // Pausing is the host's decision, so it goes to the host whose queue
+          // this floor reads, and the queue is read again afterwards: its flag is
+          // what the banner is drawn from (factory-pause).
+          onPause: queue == null || services.factory.factory == null
+              ? null
+              : (reason) async {
+                  await services.factory.factory!.pause(
+                    queue.host,
+                    reason: reason,
+                  );
+                  await queue.refresh();
+                },
+          onResume: queue == null || services.factory.factory == null
+              ? null
+              : (reason) async {
+                  await services.factory.factory!.resume(
+                    queue.host,
+                    reason: reason,
+                  );
+                  await queue.refresh();
+                },
+          onNewWorkOrder:
+              (services.compose.newWorkFor != null ||
+                  services.factory.handoffFor != null)
+              ? () => onNewWorkOrder(floorModel)
+              : null,
+          onSelectOrder: (host, id) => showFloorItem(host, id),
+          onSelectProject: onSelectProject,
+          onSelectHost: onSelectHost,
+          onAttachTui: copyTui,
+          onOpenTranscript: (host, id) => unawaited(
+            _openFloorTranscriptModal(
+              context,
+              navigation,
+              host: host,
+              id: id,
+              // A worker's slot names its agent, not its item, so the order
+              // the slot belongs to says whether the host its work runs on is
+              // unreachable: the popup then shows the last transcript the
+              // home can read and says it is stale (multi-host factory
+              // design H9, decision 3), as the item's modal passes it.
+              unreachableHost: _floorUnreachableHost(floorModel, host, id),
             ),
-        pinned: floorPinned,
-        onPinned: onPinned,
-        onCloseOrder: () => showFloorItem(null, null),
-        // The item a link named is not on this floor: say so once, rather than
-        // opening nothing (floor-attention D10).
-        missingItem: missing,
-        // And the item it named is opened, as a row's tap opens one. A Floor
-        // reached another way names none, so it opens nothing.
-        linkedItem: missing == null ? floorItem : null,
+          ),
+          // A child row opens its own transcript in the same popup, through a
+          // store that reads the child's stack and opens no session.
+          onOpenSubagent: (host, agentId, subagentId) => unawaited(
+            _openSubagentTranscript(
+              context,
+              navigation,
+              host: host,
+              agentId: agentId,
+              subagentId: subagentId,
+            ),
+          ),
+          // The one item surface (floor-attention D5, D6): the same content as a
+          // modal, as a pinned panel and as the phone's sheet. The host builds
+          // it, because the store and the commands are the shell's; the screen
+          // decides where it opens.
+          itemBuilder:
+              (
+                order, {
+                required status,
+                required pinned,
+                required twoColumns,
+                required scrollToAsk,
+                required showTitle,
+                required onOpenItem,
+                onTogglePin,
+                onClose,
+              }) => FloorItemHost(
+                key: ValueKey('floor-item/${order.host}/${order.item.id}'),
+                order: order,
+                status: status,
+                now: store.now,
+                pinned: pinned,
+                twoColumns: twoColumns,
+                scrollToAsk: scrollToAsk,
+                showTitle: showTitle,
+                onOpenItem: onOpenItem,
+                onTogglePin: onTogglePin,
+                onClose: onClose,
+                factory: services.factory.factory,
+                inbox: services.attention.inbox,
+                // The queue is read again once a worker's request is answered: its
+                // `ask` is the bridge's answer about the fleet, which no stream
+                // carries to it.
+                onWorkerAsked: () =>
+                    unawaited(queue?.refresh() ?? Future.value()),
+                onPriorityChanged: () =>
+                    unawaited(queue?.refresh() ?? Future.value()),
+                readModels: () => retryModelChoices(
+                  services.attention.inbox.client(order.host),
+                ),
+                steerWorker: (sessionId, text) => steerWorker(
+                  services.attention.inbox.client(order.host),
+                  sessionId,
+                  text,
+                ),
+                onAttachTui: copyTui,
+                onOpenTranscript: () {
+                  final worker = order.item.workers.isEmpty
+                      ? null
+                      : order.item.workers.first;
+                  final id = worker == null || worker.agentID.trim().isEmpty
+                      ? order.item.id
+                      : worker.agentID;
+                  final orderTitle = order.item.title.trim().isEmpty
+                      ? order.code
+                      : order.item.title.trim();
+                  unawaited(
+                    _openFloorTranscriptModal(
+                      context,
+                      navigation,
+                      host: order.host,
+                      id: id,
+                      title: orderTitle,
+                      subtitle: '${order.workHost} · ${order.code}',
+                      // A host the home cannot reach has no session anything
+                      // can read now: the popup shows the last transcript the
+                      // home can read and says it is stale (multi-host
+                      // factory design H9, decision 3).
+                      unreachableHost:
+                          order.unreachableSince != null &&
+                              order.placedHost.isNotEmpty
+                          ? order.placedHost
+                          : null,
+                    ),
+                  );
+                },
+                // The full page keeps the tabs the item's own screen draws: the
+                // plan, the specification, the settings and the diff (D5).
+                onOpenFullPage: () => navigation.go(
+                  Place(PlaceKind.thread, host: order.host, id: order.item.id),
+                ),
+                // Ask Marshal (factory-manager design D10): the conversation,
+                // opened on this item, sending nothing. It is offered only when
+                // the host serves Marshal's destination and the session may read
+                // the item's project.
+                onAskMarshal: services.marshal.marshalFor == null
+                    ? null
+                    : () => askMarshalAbout(order),
+                canAskMarshal: services.marshal.canAskMarshal == null
+                    ? null
+                    : () => services.marshal.canAskMarshal!(
+                        order.host,
+                        order.item.projectRoot,
+                      ),
+              ),
+          pinned: floorPinned,
+          onPinned: onPinned,
+          onCloseOrder: () => showFloorItem(null, null),
+          // The item a link named is not on this floor: say so once, rather than
+          // opening nothing (floor-attention D10).
+          missingItem: missing,
+          // And the item it named is opened, as a row's tap opens one. A Floor
+          // reached another way names none, so it opens nothing.
+          linkedItem: missing == null ? floorItem : null,
+        ),
       );
     }
 

@@ -70,7 +70,8 @@ void main() {
   });
 
   test('the paths are the ones the design names', () {
-    expect(formatPlace(const Place.floor()), '/floor');
+    expect(formatPlace(const Place.floor()), '/work');
+    expect(formatPlace(Place.work(view: 'timeline')), '/work?view=timeline');
     expect(formatPlace(const Place.overview()), '/overview');
     expect(formatPlace(const Place(PlaceKind.inbox)), '/inbox');
     expect(formatPlace(const Place(PlaceKind.pulls)), '/pulls');
@@ -176,18 +177,18 @@ void main() {
     expect(place.kind, PlaceKind.floor);
     expect(place.floorItem, (host: floorLocalHost, id: 'wo-answer'));
 
-    // The link a person opens is the one the place writes back.
-    expect(formatPlace(place), '/floor?item=wo-answer');
+    // Work writes the item into the path, the way Now does.
+    expect(formatPlace(place), '/work/local/wo-answer');
     expect(
       formatPlace(Place.floorWithItem(floorLocalHost, 'wo-answer')),
-      '/floor?item=wo-answer',
+      '/work/local/wo-answer',
     );
   });
 
   test("a remote host's item link keeps the host", () {
     final place = parsePlace('/floor?item=strix/wo-answer');
     expect(place.floorItem, (host: 'strix', id: 'wo-answer'));
-    expect(formatPlace(place), '/floor?item=strix%2Fwo-answer');
+    expect(formatPlace(place), '/work/strix/wo-answer');
     // A host and an id that need encoding stay one host and one id.
     final encoded = Place.floorWithItem('a b', 'x/y');
     expect(encoded.floorItem, (host: 'a b', id: 'x/y'));
@@ -201,7 +202,8 @@ void main() {
     // The link keys this build honours are kept and no others, so a query a
     // person adds by hand does not make a link a different place.
     final place = parsePlace('/floor?item=wo-1&w=docked&t=changes&nope=1');
-    expect(place.query.keys.toSet(), {'item', linkWidthKey, linkTabKey});
+    expect(place.floorItem, (host: floorLocalHost, id: 'wo-1'));
+    expect(place.query.keys.toSet(), {linkWidthKey, linkTabKey});
     expect(parsePlace('/floor?nope=1'), const Place.floor());
     expect(const Place.floor().floorItem, isNull);
     // A place that is not the Floor names no item, whatever its query says.
@@ -209,5 +211,28 @@ void main() {
       const Place(PlaceKind.inbox, query: {linkItemKey: 'wo-1'}).floorItem,
       isNull,
     );
+  });
+
+  test('parses /work with a selection', () {
+    final place = parsePlace('/work/strix/wo-answer');
+    expect(place.kind, PlaceKind.work);
+    expect(place.floorItem, (host: 'strix', id: 'wo-answer'));
+    expect(place, Place.work(host: 'strix', id: 'wo-answer'));
+    expect(parsePlace('/work'), const Place.floor());
+    expect(parsePlace('/work/only-one'), const Place.floor());
+    // An id with a slash of its own stays one id, through the path.
+    final odd = Place.work(host: 'a b', id: 'x/y');
+    expect(parsePlace(formatPlace(odd)), odd);
+  });
+
+  test('parses /work with a view', () {
+    final place = parsePlace('/work?view=timeline');
+    expect(place.workView, 'timeline');
+    expect(formatPlace(place), '/work?view=timeline');
+    expect(parsePlace('/work?view=queue').workView, 'queue');
+    expect(parsePlace('/work').workView, isNull);
+    // A selection keeps its view.
+    final both = Place.work(host: 'local', id: 'wo-1', view: 'queue');
+    expect(parsePlace(formatPlace(both)), both);
   });
 }

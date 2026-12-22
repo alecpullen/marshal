@@ -116,7 +116,12 @@ void main() {
   ) async {
     await pumpKit(
       tester,
-      FloorScreen(model: sampleFloor(), now: now, groups: const []),
+      FloorScreen(
+        model: sampleFloor(),
+        now: now,
+        groups: const [],
+        foldOverrides: const {'rack': true},
+      ),
       width: 1440,
       height: 1000,
     );
@@ -211,7 +216,7 @@ void main() {
         now: now,
         // Every group open: this test is about what a row draws, and Queued
         // folds by default (D10).
-        foldOverrides: const {'queued': false, 'merged': false},
+        foldOverrides: const {'queued': false, 'merged': false, 'rack': true},
         onNewWorkOrder: () {},
         onSelectProject: (_) {},
         onAttachTui: (_) {},
@@ -220,17 +225,17 @@ void main() {
       height: 900,
     );
 
-    expect(find.text('Factory floor'), findsOneWidget);
+    expect(find.text('Work'), findsWidgets);
     // The Floor opens on the attention list (floor-attention D1): the three
     // views, the grouping control and a row per item.
     expect(find.text('List'), findsOneWidget);
     expect(find.text('Timeline'), findsOneWidget);
     expect(find.text('Queue'), findsOneWidget);
     expect(find.byType(FloorList), findsOneWidget);
-    expect(find.text('Group by'), findsOneWidget);
-    expect(find.text('Waiting on'), findsOneWidget);
-    expect(find.text('Programme'), findsOneWidget);
-    expect(find.text('Stage'), findsOneWidget);
+    // The grouping is one dropdown in the list's header, not three chips.
+    expect(find.text('Group by'), findsNothing);
+    expect(find.text('Waiting on \u25BE'), findsOneWidget);
+    expect(find.text('Programme \u25BE'), findsNothing);
     for (final title in const [
       'Draft intake workflow',
       'Stacked PR DAG & conduits',
@@ -330,7 +335,12 @@ void main() {
 
       await pumpKit(
         tester,
-        FloorScreen(model: model, now: now, onNewWorkOrder: () {}),
+        FloorScreen(
+          model: model,
+          now: now,
+          foldOverrides: const {'rack': true},
+          onNewWorkOrder: () {},
+        ),
         width: 1440,
         height: 900,
       );
@@ -349,6 +359,7 @@ void main() {
           model: model,
           now: now,
           groups: floorGroupsOf(model, now, statuses: statuses),
+          foldOverrides: const {'rack': true},
           onNewWorkOrder: () {},
         ),
         width: 1440,
@@ -364,7 +375,7 @@ void main() {
       expect(find.text('Reviewing'), findsOneWidget);
 
       // The stage is a fact about the item, so every row still shows it.
-      expect(find.byType(StageStrip), findsWidgets);
+      expect(find.byType(StageMarker), findsWidgets);
     },
   );
 
@@ -946,6 +957,7 @@ void main() {
         FloorScreen(
           model: floor,
           now: now,
+          foldOverrides: const {'rack': true},
           onNewWorkOrder: () => newWorkOrders++,
           onSelectProject: (_) {},
           onSelectHost: (host) => chosenHost = host,
@@ -960,7 +972,7 @@ void main() {
       // are, the project filter, and the one primary action.
       expect(find.byType(TopBar), findsOneWidget);
       expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
-      expect(find.text('Factory floor'), findsOneWidget);
+      expect(find.text('Work'), findsWidgets);
       expect(find.text('1 need you · 2 running'), findsOneWidget);
       expect(find.text('All projects'), findsOneWidget);
       expect(find.text('studio-box 2'), findsOneWidget);
@@ -988,7 +1000,7 @@ void main() {
           model: floor,
           now: now,
           // Every group open, so every host has a row to be named in (D10).
-          foldOverrides: const {'queued': false, 'merged': false},
+          foldOverrides: const {'queued': false, 'merged': false, 'rack': true},
           onNewWorkOrder: () {},
           onSelectProject: (_) {},
           onSelectHost: (_) {},
@@ -1047,7 +1059,7 @@ void main() {
 
       expect(find.byType(TopBar), findsOneWidget);
       expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
-      expect(find.text('Factory floor'), findsOneWidget);
+      expect(find.text('Work'), findsWidgets);
       expect(find.text('Nothing on the floor'), findsOneWidget);
       expect(find.byType(StateMessage), findsOneWidget);
       expect(find.text('New work item'), findsOneWidget);

@@ -200,6 +200,7 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
   StartPlace? startPage,
   bool routed = false,
   List<FactoryItem>? factoryItems,
+  Map<String, FactoryItemStatus> factoryStatuses = const {},
 }) async {
   tester.view.physicalSize = const Size(1440, 900);
   tester.view.devicePixelRatio = 1;
@@ -210,6 +211,7 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
       FixtureHost(
         name: 'local',
         agents: [agent(id: 'a-1')],
+        factoryStatuses: factoryStatuses,
         factoryItems:
             factoryItems ??
             [
@@ -806,7 +808,7 @@ void main() {
 
   testWidgets('Back returns to the place before Settings', (tester) async {
     // Settings is a place like any other, so its Back row leaves it for the
-    // place the person came from (F2), here the Factory floor the Studio
+    // place the person came from (F2), here Work, the place the Studio
     // opened at.
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
@@ -848,7 +850,7 @@ void main() {
           .items
           .where((item) => item.active)
           .map((item) => item.label),
-      ['Factory floor'],
+      ['Work'],
     );
 
     // Back returns wherever the person came from, not only where the Studio
@@ -1100,6 +1102,8 @@ void main() {
         EmberApp(brightness: Brightness.light, home: shell),
       );
       await tester.pump();
+      // The previous place slides out for `Motion.base` after a switch.
+      await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.textContaining('is built'), findsOneWidget);
       expect(find.textContaining('per-host bridge'), findsOneWidget);
@@ -1113,6 +1117,7 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('is built'), findsOneWidget);
     expect(find.textContaining('later phase'), findsNothing);
   });
@@ -1148,7 +1153,7 @@ void main() {
     expect(find.byTooltip('Expand the navigation'), findsOneWidget);
     for (final tip in [
       'Now',
-      'Factory floor',
+      'Work',
       'Marshal',
       'Pull requests',
       'Automations',
@@ -1591,7 +1596,8 @@ void main() {
     final bars = tester.widgetList<TopBar>(find.byType(TopBar));
     expect(bars, hasLength(1));
     final bar = bars.single;
-    expect(bar.title, 'Factory floor');
+    // The list's own header says Work; the bar does not say it again.
+    expect(bar.title, '');
     expect(bar.leading, isNull);
     expect(bar.search, isA<SearchPopover>());
     expect(bar.status, isNotNull);
@@ -3071,12 +3077,101 @@ void main() {
         .toList();
     expect(written, hasLength(1), reason: '$calls');
     final arguments = written.single.arguments! as Map<Object?, Object?>;
-    expect(arguments['uri'], '/floor?item=wo-plan');
+    expect(arguments['uri'], '/work/local/wo-plan');
     expect(
       arguments['replace'],
       isTrue,
       reason: 'Back leaves the Floor rather than closing the item',
     );
+  });
+
+  testWidgets('an item selected on Work, then the Queue, then closed, stays on '
+      'Queue', (tester) async {
+    final written = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.navigation, (call) async {
+      if (call.method == 'routeInformationUpdated') {
+        final arguments = call.arguments as Map<Object?, Object?>;
+        written.add(arguments['uri']! as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.navigation, null),
+    );
+    await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+      routed: true,
+    );
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Plan order'),
+      ),
+    );
+    await tester.pump();
+    expect(written.last, '/work/local/wo-plan');
+
+    // Moving to the Queue keeps the item, and closing it keeps the Queue.
+    await tester.tap(find.text('Queue'));
+    await tester.pump();
+    expect(written.last, '/work/local/wo-plan?view=queue');
+    expect(find.byType(FloorQueue), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Close').first);
+    await tester.pump();
+    expect(written.last, '/work?view=queue');
+    expect(find.byType(FloorQueue), findsOneWidget);
+  });
+
+  testWidgets('Resume on a paused item on Work posts resume through the '
+      'shell wiring', (tester) async {
+    final paused = factoryItem(
+      id: 'wo-paused',
+      title: 'Paused for the freeze',
+      state: 'stopped',
+    );
+    final wired = await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+      factoryItems: [paused],
+      factoryStatuses: {
+        'wo-paused': FactoryItemStatus(
+          itemID: 'wo-paused',
+          waitingSince: '2026-11-17T09:00:00Z',
+          retryNeedsRounds: false,
+          unpushed: 0,
+          unpushedKnown: false,
+          observedAt: '',
+          actions: const ['resume', 'close'],
+        ),
+      },
+    );
+    wired.fixture.servePost(
+      'local',
+      '/api/factory/items/wo-paused/commands',
+      factoryItem(id: 'wo-paused', title: 'Paused for the freeze').toJson(),
+    );
+
+    // The item is listed under Paused (folded by default, so open it).
+    expect(find.text('Paused'), findsWidgets);
+    await tester.tap(find.text('Paused').first);
+    await tester.pump();
+    expect(find.text('Paused for the freeze'), findsWidgets);
+    await tester.tap(find.text('Resume').first);
+    await settle(tester);
+
+    final posts = wired.fixture
+        .requests('local')
+        .where(
+          (r) =>
+              r.method == 'POST' &&
+              r.uri == '/api/factory/items/wo-paused/commands',
+        );
+    expect(posts, hasLength(1));
+    expect(posts.single.body, contains('"kind":"resume"'));
   });
 
   testWidgets('a link to a missing item says so', (tester) async {

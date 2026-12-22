@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/ui/routing/redirects.dart';
 
 /// The other half of the link format (factory-manager design D10): the Floor
 /// links the bridge writes are the links this parser reads, pinned against the
@@ -31,14 +32,15 @@ void main() {
       // leaving the item's host absent.
       expect(item.host, host.isEmpty ? floorLocalHost : host, reason: link);
 
-      // What the parser read is what the place writes back, so a link the
-      // bridge wrote survives a reload and a Back button.
-      expect(formatPlace(place), link, reason: link);
-      expect(
-        Place.floorWithItem(host, id).query[linkItemKey],
-        place.query[linkItemKey],
-        reason: link,
-      );
+      // The bridge still writes `/floor?item=<host>/<id>`: Work reads it, writes
+      // the item into its path, and what it wrote reads back as the same
+      // place, so a link survives a reload and a Back button.
+      final written = formatPlace(place);
+      expect(parsePlace(written), place, reason: link);
+      expect(Place.floorWithItem(host, id), place, reason: link);
+      // The router redirects the old link to the very path Work writes, with
+      // the same host and item.
+      expect(legacyRedirect(Uri.parse(link)), written, reason: link);
     }
   });
 }

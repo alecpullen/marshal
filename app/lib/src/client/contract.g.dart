@@ -18660,6 +18660,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.waitingItems,
     this.waitingReason,
     this.route,
     this.asks,
@@ -18726,11 +18727,17 @@ class FactoryItemStatus {
   /// with no drain in flight.
   final FactoryHold? held;
   /// WaitingOn is who has the item's next move, from a closed vocabulary:
-  /// person, worker, checks, forge, need, target, lane, disk, provider, none.
+  /// person, worker, checks, forge, need, not_alongside, target, lane, disk,
+  /// provider, none.
   final String? waitingOn;
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// WaitingItems names the items WaitingOn waits for when WaitingOn is need
+  /// or not_alongside, and is empty for every other wait. It is derived
+  /// from the queue's own answer, so a client names the partners without
+  /// deriving the needs graph itself.
+  final List<String>? waitingItems;
   /// WaitingReason says, in words, what the item is about to do when the
   /// scheduler has its next move and the queue names no gate: an item in
   /// checking whose checks have finished on the head it pushed and whose
@@ -18818,6 +18825,10 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      waitingItems: _listOrNull(
+        json['waitingItems'],
+        (value) => value as String,
+      ),
       waitingReason: json['waitingReason'] as String?,
       route: _objectOrNull(
         json['route'],
@@ -18891,6 +18902,9 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (waitingItems != null) {
+      json['waitingItems'] = waitingItems!;
+    }
     if (waitingReason != null) {
       json['waitingReason'] = waitingReason;
     }

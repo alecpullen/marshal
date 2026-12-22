@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart' as model;
 import '../../model/merge_order.dart';
@@ -14,6 +15,79 @@ import 'delivery_choice_sheet.dart';
 import 'merge_run_sheet.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
+import 'stop_confirm.dart';
+
+/// A work item's asks, wired to the factory store the way the item's page wires
+/// them (`WorkItemPlace`), for Now's pane and rows and for the palette (R7).
+/// Both draw them from one `ItemAskController`, so a press does what the
+/// page's does: the same confirmation, form and refusal.
+ItemAsks nowItemAsks(
+  FactoryStore store,
+  WorkItemView view, {
+  required BuildContext context,
+  required DateTime now,
+  required Future<void> Function(Future<Object?> Function() action) command,
+  String? error,
+}) {
+  final host = view.host;
+  final id = view.id;
+  return ItemAsks(
+    item: view,
+    now: now,
+    conflict: error ?? store.conflictOf(host, id),
+    outcome: store.outcomeOf(host, id),
+    onApprove: () => command(() => store.approve(host, id)),
+    onAnswer: (answer) => command(
+      () => store.answerDecision(
+        host,
+        id,
+        decisionID: view.decisionID,
+        answer: answer,
+      ),
+    ),
+    onRetryWork: (choice) => command(
+      () => store.retry(
+        host,
+        id,
+        reason: choice.note,
+        rounds: choice.rounds,
+        merges: choice.merges,
+        implementerRoute: choice.route.isEmpty ? null : choice.route,
+      ),
+    ),
+    onReconcile: ({bool stopped = false}) => command(
+      () => store.reconcile(
+        host,
+        id,
+        stoppedWorker: stopped ? view.workerID : null,
+      ),
+    ),
+    onComplete: () => command(() => store.complete(host, id)),
+    onMergeAndComplete: (runChoice) =>
+        command(() => store.mergeAndComplete(host, id, runChoice: runChoice)),
+    onReopen: () => command(() => store.reopen(host, id)),
+    onDropNeed: (needID) => command(() => store.dropNeed(host, id, needID)),
+    // Stopping from an ask takes the same confirmation the item's page does:
+    // it is destructive either way (§9).
+    onStop: () async {
+      if (!await confirmStopWork(context)) return;
+      await command(() => store.stopItem(host, id));
+    },
+    // Resume and Close are the item page's own: a paused item's row and pane
+    // on Work and Now do what its page does (factory pause and close D1, D3).
+    onResume: () => command(() => store.resumeItem(host, id)),
+    onClose: (reason, closePR) => command(
+      () => store.closeItem(host, id, reason: reason, closePR: closePR),
+    ),
+    // A refusal of these is the card's to say, in the bridge's words and
+    // with the reason the person typed kept, so it is thrown to the card.
+    onAccept: (reason) => store.accept(host, id, view.decisionID, reason),
+    onAdoptHead: (reason) => store.adoptHead(host, id, view.decisionID, reason),
+    onStopWorker: () => store.stopWorker(host, id, view.decisionID),
+    onDeliveryChoice: (choice, brief) =>
+        store.deliveryChoice(host, id, view.decisionID, choice, brief: brief),
+  );
+}
 
 /// Why an item stopped, as the one box that also carries its decision says it.
 @immutable
@@ -465,6 +539,7 @@ class ItemAskController extends ChangeNotifier {
         AskAction(
           card.label,
           primary: index == 0 && card.primary,
+          destructive: card.destructive,
           note: card.note,
           onTap: tap == null
               ? null
@@ -476,6 +551,41 @@ class ItemAskController extends ChangeNotifier {
       );
     }
     return rows;
+  }
+
+  /// Every action the item's asks admit right now, in the asks' order and
+  /// each ask's own order (R7): the palette lists these and the list's `a`
+  /// key presses the selected row's primary. Each is built exactly as the
+  /// card builds it — through [_action], so its confirmation, form, pending
+  /// state and refusal are the controller's — and [onNeedsCard] still asks
+  /// the screen to show where the confirmation or the form is drawn.
+  List<AskAction> allActions(BuildContext context) {
+    final out = <AskAction>[];
+    for (final ask in _w.item.asks) {
+      final pending = _draft.isPending(ask.id);
+      final merging =
+          ask.kind == model.AskKind.completion && _w.item.activeMerge != null;
+      final enabled = !pending && !merging;
+      for (final action in _actions(ask)) {
+        final card = _action(context, ask, action, enabled);
+        final tap = card.onTap;
+        out.add(
+          AskAction(
+            card.label,
+            primary: card.primary,
+            destructive: card.destructive,
+            note: card.note,
+            onTap: tap == null
+                ? null
+                : () {
+                    tap();
+                    _toCard();
+                  },
+          ),
+        );
+      }
+    }
+    return out;
   }
 
   Future<void> _run(String id, Future<void> Function() action) async {
@@ -1079,6 +1189,17 @@ class ItemAskController extends ChangeNotifier {
   /// the action is drawn disabled and says why rather than offering a control
   /// that would do nothing or a command the bridge would refuse
   /// (web/bridge/factory_completion_batch.go).
+  /// Whether [label] is an action that ends, discards or approves work: the
+  /// ones the palette and the `a` key must not take without the confirmation
+  /// their own surface gives them (R7).
+  static bool _isDestructive(String label) =>
+      label == stopLabel ||
+      label == closeLabel ||
+      label == stopWorkerLabel ||
+      label == acceptLabel ||
+      label == adoptHeadLabel ||
+      label == 'Merge and complete';
+
   AskAction _action(
     BuildContext context,
     model.Ask ask,
@@ -1122,6 +1243,7 @@ class ItemAskController extends ChangeNotifier {
     return AskAction(
       action.label,
       primary: action.primary,
+      destructive: _isDestructive(action.label),
       onTap: enabled && !blocked0 && !noNeed && !unanswered && problem == null
           ? () => _act(context, ask, action)
           : null,

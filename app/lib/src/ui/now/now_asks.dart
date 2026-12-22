@@ -251,6 +251,20 @@ class NowAskDesk {
     ];
   }
 
+  /// Every action [entry] admits right now, for the palette (R7): the item's
+  /// own asks through its [ItemAskController] (every action, not only the two
+  /// a row draws), or the inbox ask's own actions as its card offers them.
+  /// Anything whose answer needs a field or a decision the pane collects is
+  /// offered as *Answer*, which selects the row, exactly as a row offers it.
+  List<AskAction> allActions(BuildContext context, NowEntry entry) {
+    final controller = controllerFor(entry);
+    if (controller != null) {
+      final all = controller.allActions(context);
+      return all.isEmpty ? [answerAction(entry)] : all;
+    }
+    return rowActions(context, entry);
+  }
+
   /// *Answer*: it selects the row, where the pane collects the answer.
   AskAction answerAction(NowEntry entry, {String label = 'Answer'}) =>
       AskAction(label, primary: true, onTap: () => _onSelect?.call(entry));

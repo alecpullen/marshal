@@ -809,6 +809,90 @@ Widget _now({StateKind? state, String? host, String? id}) {
   );
 }
 
+/// The command palette (R7) over Now with a stopped item selected: the
+/// selected item's actions first, then the items on Now and the places.
+Widget _paletteScreen({StateKind? state}) {
+  void noop() {}
+  return Stack(
+    fit: StackFit.expand,
+    children: [
+      _shellNow(state: state, host: 'local', id: 'wo-rebase'),
+      Positioned.fill(
+        child: CommandPalette(
+          entries: [
+            PaletteEntry(
+              'Retry',
+              subtitle: 'Restack after the rebase',
+              group: 'Actions',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Change rounds or profile',
+              subtitle: 'Restack after the rebase',
+              group: 'Actions',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Close',
+              subtitle: 'Restack after the rebase',
+              group: 'Actions',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Restack after the rebase',
+              subtitle:
+                  'Stopped · main moved 3 commits since the plan was approved',
+              group: 'Items',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Now',
+              subtitle: '/now',
+              group: 'Places',
+              shortcut: '⌘1',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Work',
+              subtitle: '/work',
+              group: 'Places',
+              shortcut: '⌘2',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Pull requests',
+              subtitle: '/pulls',
+              group: 'Places',
+              shortcut: '⌘3',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Settings › Models and routing',
+              subtitle: '/settings/models',
+              group: 'Places',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'New work item',
+              subtitle: 'Start an agent',
+              group: 'Commands',
+              shortcut: '⌘N',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Search conversations for …',
+              subtitle: 'Find a thread, project, work item or worker',
+              group: 'Commands',
+              onRun: noop,
+            ),
+          ],
+          onClose: noop,
+        ),
+      ),
+    ],
+  );
+}
+
 /// Work (Studio redesign D14): the Floor's list drawn as `WorkRow`s over the
 /// Now fixture's items, with one queued item, and [host] and [id] selecting one
 /// item's detail pane. [grouping] is how the list is grouped.
@@ -3634,6 +3718,16 @@ final screens = <ScreenCase>[
           kind: () => _now(state: kind, host: host, id: id),
       },
     ),
+  // The command palette (R7) over Now with an item selected: centred over a
+  // dimmed page at 1440, full screen at 390, the selected item's actions first.
+  ScreenCase(
+    name: 'palette · an item selected',
+    ready: () => _paletteScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _paletteScreen(state: kind),
+    },
+  ),
   // A plan change proposed for an item whose assessment never ran (revision
   // visibility D1, D2): the ask the bridge reports, which blocks the work
   // until the person decides the change.

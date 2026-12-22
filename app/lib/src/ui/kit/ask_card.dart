@@ -46,6 +46,7 @@ class AskAction {
     required this.onTap,
     this.note,
     this.primary = false,
+    this.destructive = false,
   });
 
   final String label;
@@ -54,6 +55,10 @@ class AskAction {
   /// The one action drawn primary. At most one action of a card is, and it
   /// is the first; a card may have none.
   final bool primary;
+
+  /// Irreversible or costly to undo (R7): the palette and the `a` key never
+  /// run one without the confirmation its own surface gives it.
+  final bool destructive;
 
   /// Why an action with no [onTap] cannot be taken, drawn as its tooltip
   /// (§9). An action the app cannot perform says so rather than offering a

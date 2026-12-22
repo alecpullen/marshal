@@ -10,11 +10,31 @@ import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../factory/priority_control.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';
+import '../shell/keys.dart';
 import 'floor_wait.dart';
 
 /// The key the narrow list gives the group that holds the worker rack, so a
 /// folded Workers group stays folded like any other.
 const floorWorkersGroupKey = 'workers';
+
+/// The Waiting on grouping, in the order the person reads it: what needs
+/// them, then what is running, then what is ready to merge, then what is
+/// queued. The model lists ready first; the order is decided where it is
+/// drawn. Another grouping's groups keep the order they came in.
+List<FloorListGroup> _drawnFloorOrder(List<FloorListGroup> groups) {
+  const order = [
+    floorYouGroupKey,
+    floorWorkingGroupKey,
+    floorChecksGroupKey,
+    floorReadyGroupKey,
+    floorQueuedGroupKey,
+    floorPausedGroupKey,
+    floorMergedGroupKey,
+  ];
+  if (groups.any((group) => !order.contains(group.key))) return groups;
+  return [...groups]
+    ..sort((a, b) => order.indexOf(a.key).compareTo(order.indexOf(b.key)));
+}
 
 /// Work's list (Studio redesign D14, over floor-attention D1, D3, D4, D10): a
 /// header with the grouping in one dropdown, a coloured label per group, and a
@@ -23,7 +43,11 @@ const floorWorkersGroupKey = 'workers';
 /// The list draws; it decides nothing. Which group a row is in, how long it has
 /// waited and what to call its action were all worked out by
 /// `floorListGroups`, and the parties it waits on came from the bridge.
-class FloorList extends StatelessWidget {
+///
+/// It owns the list keys (R7): `j`/`k` or the arrows move the selection as a
+/// click does, Enter opens the full page, Escape closes the detail pane and
+/// `a` takes the selected row's primary action when it is not destructive.
+class FloorList extends StatefulWidget {
   const FloorList({
     super.key,
     required this.groups,
@@ -39,6 +63,8 @@ class FloorList extends StatelessWidget {
     this.moved,
     this.selected,
     this.actionsFor,
+    this.onOpenFullPage,
+    this.onCloseDetail,
   });
 
   /// The groups, already ordered by the grouping in force.
@@ -86,24 +112,285 @@ class FloorList extends StatelessWidget {
   /// was not looking (spec B.2).
   final MovedMark? Function(FloorListRow row)? moved;
 
-  /// The Waiting on grouping, in the order the person reads it: what needs
-  /// them, then what is running, then what is ready to merge, then what is
-  /// queued. The model lists ready first; the order is decided where it is
-  /// drawn. Another grouping's groups keep the order they came in.
-  static List<FloorListGroup> _drawnOrder(List<FloorListGroup> groups) {
-    const order = [
-      floorYouGroupKey,
-      floorWorkingGroupKey,
-      floorChecksGroupKey,
-      floorReadyGroupKey,
-      floorQueuedGroupKey,
-      floorPausedGroupKey,
-      floorMergedGroupKey,
-    ];
-    if (groups.any((group) => !order.contains(group.key))) return groups;
-    return [...groups]
-      ..sort((a, b) => order.indexOf(a.key).compareTo(order.indexOf(b.key)));
+  /// Enter on the selected row (R7): opens its full page.
+  final void Function(FloorListRow row)? onOpenFullPage;
+
+  /// Escape on the list (R7): closes the detail pane.
+  final VoidCallback? onCloseDetail;
+
+  @override
+  State<FloorList> createState() => _FloorListState();
+}
+
+class _FloorListState extends State<FloorList> {
+  /// The list's own focus node: the keys fire only while it holds the primary
+  /// focus, so a text field keeps its letters (R7).
+  final _focus = FocusNode(debugLabel: 'Work list');
+
+  /// One key per row, so moving the selection scrolls it into view (R7).
+  final _rowKeys = <(String, String), GlobalKey>{};
+
+  /// One line shown after `a` declines a destructive or multi-choice row.
+  String? _notice;
+
+  @override
+  void initState() {
+    super.initState();
+    // The list takes the keyboard on open unless a text field already holds
+    // it, so `j`/`k` and `a` work as soon as Work is shown (R7).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _focus.hasFocus) return;
+      final focused = FocusManager.instance.primaryFocus?.context;
+      if (focused != null &&
+          focused.findAncestorWidgetOfExactType<EditableText>() != null) {
+        return;
+      }
+      _focus.requestFocus();
+    });
   }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  /// The rows the list draws now, in drawing order (folded groups left out).
+  List<FloorListRow> _visible() => [
+    for (final group in _drawnFloorOrder(widget.groups))
+      if (!widget.folded.contains(group.key)) ...group.rows,
+  ];
+
+  FloorListRow? _selectedRow() {
+    final selected = widget.selected;
+    if (selected == null) return null;
+    for (final row in _visible()) {
+      if (row.order.host == selected.host && row.order.item.id == selected.id) {
+        return row;
+      }
+    }
+    return null;
+  }
+
+  void _move(int step) {
+    if (!_focus.hasPrimaryFocus) return;
+    final rows = _visible();
+    if (rows.isEmpty) return;
+    final selected = _selectedRow();
+    final index = selected == null ? -1 : rows.indexOf(selected);
+    final next = index < 0
+        ? (step > 0 ? 0 : -1)
+        : (index + step).clamp(0, rows.length - 1);
+    if (next < 0 || next == index) return;
+    final target = rows[next];
+    setState(() => _notice = null);
+    widget.onOpen(target);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final context =
+          _rowKeys[(target.order.host, target.order.item.id)]?.currentContext;
+      if (context == null) return;
+      Scrollable.ensureVisible(
+        context,
+        duration: Motion.of(context, Motion.fast),
+        curve: Motion.curve,
+      );
+    });
+  }
+
+  void _openRow() {
+    if (!_focus.hasPrimaryFocus) return;
+    final row = _selectedRow();
+    if (row == null) return;
+    widget.onOpenFullPage?.call(row);
+  }
+
+  void _closeDetail() {
+    if (!_focus.hasPrimaryFocus) return;
+    widget.onCloseDetail?.call();
+  }
+
+  void _primaryAction() {
+    if (!_focus.hasPrimaryFocus) return;
+    final row = _selectedRow();
+    if (row == null) return;
+    final actions =
+        widget.actionsFor?.call(context, row) ??
+        [
+          if (row.action != null)
+            AskAction(
+              row.action!,
+              primary: true,
+              onTap: () => widget.onAct(row),
+            ),
+        ];
+    if (actions.isEmpty) return;
+    final destructive =
+        actions.length > 1 || actions.any((action) => action.destructive);
+    if (destructive) {
+      setState(() => _notice = 'Choose in the detail pane');
+      return;
+    }
+    final tap = actions.first.onTap;
+    if (tap == null) {
+      setState(() => _notice = 'Choose in the detail pane');
+      return;
+    }
+    setState(() => _notice = null);
+    tap();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Shortcuts(
+      shortcuts: listShortcuts,
+      child: Actions(
+        actions: {
+          NextRowIntent: CallbackAction<NextRowIntent>(
+            onInvoke: (_) {
+              _move(1);
+              return null;
+            },
+          ),
+          PreviousRowIntent: CallbackAction<PreviousRowIntent>(
+            onInvoke: (_) {
+              _move(-1);
+              return null;
+            },
+          ),
+          OpenRowIntent: CallbackAction<OpenRowIntent>(
+            onInvoke: (_) {
+              _openRow();
+              return null;
+            },
+          ),
+          CloseDetailIntent: CallbackAction<CloseDetailIntent>(
+            onInvoke: (_) {
+              _closeDetail();
+              return null;
+            },
+          ),
+          PrimaryActionIntent: CallbackAction<PrimaryActionIntent>(
+            onInvoke: (_) {
+              _primaryAction();
+              return null;
+            },
+          ),
+        },
+        child: Focus(
+          focusNode: _focus,
+          autofocus: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_notice case final notice?)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    Space.s12,
+                    0,
+                    Space.s12,
+                    Space.s8,
+                  ),
+                  child: Notice(text: notice),
+                ),
+              _FloorListView(
+                groups: widget.groups,
+                grouping: widget.grouping,
+                folded: widget.folded,
+                onOpen: (row) {
+                  _focus.requestFocus();
+                  widget.onOpen(row);
+                },
+                onAct: widget.onAct,
+                onGrouping: widget.onGrouping,
+                onToggleGroup: widget.onToggleGroup,
+                showHosts: widget.showHosts,
+                rowKey: widget.rowKey,
+                scrollKey: (row) => _rowKeys.putIfAbsent((
+                  row.order.host,
+                  row.order.item.id,
+                ), GlobalKey.new),
+                workers: widget.workers,
+                moved: widget.moved,
+                selected: widget.selected,
+                actionsFor: widget.actionsFor,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FloorListView extends StatelessWidget {
+  const _FloorListView({
+    required this.groups,
+    required this.grouping,
+    required this.folded,
+    required this.onOpen,
+    required this.onAct,
+    required this.onGrouping,
+    required this.onToggleGroup,
+    this.showHosts = false,
+    this.rowKey,
+    this.scrollKey,
+    this.workers,
+    this.moved,
+    this.selected,
+    this.actionsFor,
+  });
+
+  /// The groups, already ordered by the grouping in force.
+  final List<FloorListGroup> groups;
+
+  final FloorGrouping grouping;
+
+  /// The keys of the groups that are folded: their rows are counted in the
+  /// heading and not drawn.
+  final Set<String> folded;
+
+  /// Whether a row names the host its item lives on. Two daemons can hold work
+  /// whose project roots read the same, so a floor showing more than one host
+  /// says which one each row is about (remote-studio F06).
+  final bool showHosts;
+
+  final Key Function(FloorListRow row)? rowKey;
+
+  /// One key per row for the list's own scroll-into-view after a key press
+  /// (R7). Separate from [rowKey] so the screen's own anchor keys stay on the
+  /// rows they were built for.
+  final Key Function(FloorListRow row)? scrollKey;
+
+  /// Opens the item a row is about.
+  final void Function(FloorListRow row) onOpen;
+
+  /// The row's primary action when [actionsFor] is not given: it opens the item
+  /// at its ask (D3). It never answers one itself.
+  final void Function(FloorListRow row) onAct;
+
+  /// The selected row's host and id, drawn with the `selected` fill.
+  final ({String host, String id})? selected;
+
+  /// A row's inline actions, at most two, built from the one set of ask rules
+  /// the item's page, the Inbox and Now use (`ItemAskController`), so a row
+  /// never offers what the pane would not do. Null draws the row's own
+  /// [FloorListRow.action] as one button that opens the item.
+  final List<AskAction> Function(BuildContext context, FloorListRow row)?
+  actionsFor;
+
+  final ValueChanged<FloorGrouping> onGrouping;
+
+  final ValueChanged<String> onToggleGroup;
+
+  /// The worker rack. At and above `Layout.narrow` the Floor keeps it under
+  /// the list; below, it folds into a "Workers" group at the end.
+  final Widget? workers;
+
+  /// The `Moved` mark a row draws, when its item changed while the person
+  /// was not looking (spec B.2).
+  final MovedMark? Function(FloorListRow row)? moved;
 
   @override
   Widget build(BuildContext context) {
@@ -115,7 +402,7 @@ class FloorList extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             _header(context),
-            for (final group in _drawnOrder(groups))
+            for (final group in _drawnFloorOrder(groups))
               _group(context, group, narrow: narrow),
             if (narrow && workers != null) _workers(context),
           ],
@@ -195,7 +482,10 @@ class FloorList extends StatelessWidget {
                     key:
                         rowKey?.call(row) ??
                         ValueKey((row.order.host, row.order.item.id)),
-                    child: _row(context, row, narrow: narrow),
+                    child: KeyedSubtree(
+                      key: scrollKey?.call(row),
+                      child: _row(context, row, narrow: narrow),
+                    ),
                   ),
                 for (final row in group.unreadable)
                   _unreadableRow(context, row),

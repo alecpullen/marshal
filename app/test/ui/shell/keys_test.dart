@@ -461,7 +461,9 @@ void main() {
   testWidgets('⌘K from the composer keeps draft and does not navigate', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(800, 900);
+    // At or above Layout.medium the search is in the labelled sidebar; below
+    // it the sidebar is the rail and holds no search (D8).
+    tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 

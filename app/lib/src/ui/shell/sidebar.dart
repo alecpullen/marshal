@@ -5,8 +5,8 @@ import '../../model/nav_model.dart';
 import '../../model/place.dart';
 import '../../model/thread_ref.dart' as model;
 import '../kit/kit.dart';
+import '../kit/press.dart';
 import '../settings/settings_place.dart';
-import 'host_switcher.dart';
 
 /// The Studio's navigation (design-system.md §5, Navigation): one [NavPanel],
 /// slim or expanded. Every fixed place is an item of it, once, with its icon
@@ -119,8 +119,12 @@ class _SidebarState extends State<Sidebar> {
       expanded: widget.expanded,
       onToggle: widget.onToggle,
       docked: widget.docked,
-      items: [for (final place in fixed) _item(place)],
-      header: widget.expanded ? _header(fixed, tree) : null,
+      lead: widget.expanded ? _lead(fixed, tree) : null,
+      items: [
+        for (final place
+            in widget.expanded ? fixed.take(navAboveProjects) : fixed)
+          _item(place),
+      ],
       body: !widget.expanded
           ? const []
           : found != null
@@ -149,6 +153,7 @@ class _SidebarState extends State<Sidebar> {
               ),
               for (final project in tree) ..._project(project),
             ],
+      foot: widget.expanded ? _foot(fixed) : null,
       footer: [
         if (widget.onOpenFleetInTui case final open?)
           NavPanelItem(
@@ -160,26 +165,29 @@ class _SidebarState extends State<Sidebar> {
     );
   }
 
-  /// The host switcher and the search field with the plus beside it.
+  /// The workspace name and the search field with the plus beside it
+  /// (Studio redesign D5).
   ///
   /// The search finds by title: what is typed narrows the tree to the places,
   /// threads and projects whose words it holds, and Enter opens the first of
   /// them. The plus beside it starts work, the way a page header's New does
   /// (F9 B3).
-  Widget _header(List<NavPlace> fixed, List<NavProject> tree) {
-    final now = widget.now ?? DateTime.now();
+  Widget _lead(List<NavPlace> fixed, List<NavProject> tree) {
+    final e = Ember.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(Space.s8, 0, Space.s8, Space.s8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          HostSwitcher(
-            hosts: widget.hosts,
-            selected: widget.host,
-            onSelect: widget.onHost ?? (_) {},
-            now: now,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s4,
+              Space.s2,
+              Space.s4,
+              Space.s8,
+            ),
+            child: Text('Marshal', style: e.bodyStrong),
           ),
-          const SizedBox(height: Space.s8),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -211,6 +219,105 @@ class _SidebarState extends State<Sidebar> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  /// The foot of the labelled sidebar (Studio redesign D5): Settings,
+  /// Automations and Library in `small` `muted`, above the *Hosts* label and
+  /// one row per host with its reachability.
+  Widget _foot(List<NavPlace> fixed) {
+    final now = widget.now ?? DateTime.now();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final place in fixed.skip(navAboveProjects)) _footPlace(place),
+        const SizedBox(height: Space.s8),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(
+            Space.s12,
+            Space.s4,
+            Space.s12,
+            Space.s4,
+          ),
+          child: Label('Hosts'),
+        ),
+        for (final host in widget.hosts) _hostRow(host, now),
+      ],
+    );
+  }
+
+  /// One of the foot's places: a small muted row, still opening the place it
+  /// names.
+  Widget _footPlace(NavPlace place) {
+    final e = Ember.of(context);
+    return Press(
+      onTap: () => _open(Place(place.kind)),
+      selected: place.active,
+      builder: (context, state) => SizedBox(
+        height: Sizes.row,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.s4),
+          child: Row(
+            children: [
+              Icon(
+                _icon(place.kind),
+                size: Sizes.iconInline,
+                color: place.active ? e.accent : e.muted,
+              ),
+              const SizedBox(width: Space.s8),
+              Expanded(
+                child: Text(
+                  place.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.small.tint(place.active ? e.fg : e.muted),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// One host at the foot (Studio redesign D5): its reachability dot, its
+  /// name, and the reachability in words — muted when it is answering and
+  /// `err` when it is not.
+  Widget _hostRow(HostView host, DateTime now) {
+    final e = Ember.of(context);
+    final status = switch (host.reach.name) {
+      'live' => Status.ready,
+      'unreachable' || 'unauthorized' => Status.failed,
+      _ => Status.idle,
+    };
+    final onHost = widget.onHost;
+    final words = host.reachWords(now);
+    return Press(
+      onTap: onHost == null
+          ? null
+          : () => onHost(host.name == widget.host ? null : host.name),
+      builder: (context, state) => SizedBox(
+        height: Sizes.row,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.s4),
+          child: Row(
+            children: [
+              Dot(status, tooltip: words),
+              const SizedBox(width: Space.s8),
+              Expanded(
+                child: Text(
+                  host.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.body.tint(host.live ? e.fg : e.muted),
+                ),
+              ),
+              const SizedBox(width: Space.s8),
+              Text(words, style: e.caption.tint(host.live ? e.muted : e.err)),
+            ],
+          ),
+        ),
       ),
     );
   }

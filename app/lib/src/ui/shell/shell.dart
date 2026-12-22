@@ -343,9 +343,15 @@ class _ShellState extends State<Shell> {
 
   DateTime get _now => widget.now ?? DateTime.now();
 
+  /// Whether the window is wide enough for the labelled sidebar to stand
+  /// beside the page (Studio redesign D8): at or above `Layout.medium`. Between
+  /// `Layout.narrow` and `Layout.medium` the sidebar is the rail, and below
+  /// `Layout.narrow` it is a drawer over the page.
+  bool get _wide => MediaQuery.sizeOf(context).width >= Layout.medium;
+
   /// Whether the window is wide enough for the panel to stand beside the page
   /// rather than be a drawer over it.
-  bool get _wide => MediaQuery.sizeOf(context).width >= Layout.narrow;
+  bool get _docked => MediaQuery.sizeOf(context).width >= Layout.narrow;
 
   /// Whether the first place's panel has been settled; see
   /// [didChangeDependencies].
@@ -397,7 +403,8 @@ class _ShellState extends State<Shell> {
     if (host != null && !widget.hosts.any((each) => each.name == host)) {
       _host = null;
     }
-    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final narrow = !_docked;
+    final labelled = _panel && _wide;
     final layout = narrow
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -419,11 +426,11 @@ class _ShellState extends State<Shell> {
             ],
           )
         : ShellDesktop(
-            panel: _panel,
+            panel: labelled,
             sidebar: _shellSidebar(
-              expanded: _panel,
+              expanded: labelled,
               docked: true,
-              onToggle: _togglePanel,
+              onToggle: _wide ? _togglePanel : null,
             ),
             content: _content(),
           );
@@ -782,7 +789,13 @@ class Studio extends StatefulWidget {
     required this.services,
     required this.initialPlace,
     this.startPage,
+    this.routed = false,
   });
+
+  /// Whether the router built this screen for its address (architecture.md §3).
+  /// A routed screen does not adopt a start page the router redirected away
+  /// from (D4: `/overview` is Now).
+  final bool routed;
 
   /// Everything a place needs from outside the UI (architecture.md §1).
   final StudioServices services;
@@ -1399,6 +1412,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   void _adoptStartPage() {
     final page = widget.startPage;
     if (page == null) return;
+    // A redirected start page (D4: `/overview` is Now) is not adopted: the
+    // router already opened the place it redirected to, and re-adopting here
+    // would draw the old place. A later push builds this screen again, so
+    // this is also what keeps a stale start page from overriding it.
+    if (widget.routed && widget.initialPlace != page.place) return;
     _place = page.place;
     _written = page.place;
     _notice = page.notice;

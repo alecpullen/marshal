@@ -409,6 +409,12 @@ model.ThreadRef _shellThread(
 NavModel shellNavFor(Place place) => NavModel(
   fixed: [
     NavPlace(
+      kind: PlaceKind.now,
+      label: 'Now',
+      count: 3,
+      active: place.kind == PlaceKind.now,
+    ),
+    NavPlace(
       kind: PlaceKind.floor,
       label: 'Factory floor',
       active: place.kind == PlaceKind.floor,

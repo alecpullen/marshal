@@ -620,7 +620,7 @@ String formatPlace(Place place) {
   if (place.query.isEmpty && show == null) return path;
   final entries = <String, String>{
     ...place.query,
-    if (show != null) linkShowKey: show,
+    linkShowKey: ?show,
   };
   final keys = entries.keys.toList()..sort();
   final query = [

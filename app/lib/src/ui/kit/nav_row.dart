@@ -20,6 +20,7 @@ class NavRow extends StatelessWidget {
     required this.onTap,
     this.icon,
     this.count,
+    this.countTone,
     this.selected = false,
     this.expanded,
     this.onToggle,
@@ -42,6 +43,11 @@ class NavRow extends StatelessWidget {
 
   /// What the row counts, drawn at its right end in mono: the Inbox's queue.
   final int? count;
+
+  /// The count's status colour, when it is drawn as a badge rather than plain
+  /// mono (Studio redesign D5: Now's needs-you count is `warn`). Null leaves
+  /// the count in mono.
+  final Status? countTone;
 
   /// This row is where the person is.
   final bool selected;
@@ -102,10 +108,22 @@ class NavRow extends StatelessWidget {
             ),
             if (count != null) ...[
               const SizedBox(width: Space.s8),
-              Text(
-                '$count',
-                style: e.monoSmall.tint(selected ? e.fg : e.muted),
-              ),
+              if (countTone case final tone?)
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: tone.color(e),
+                    borderRadius: BorderRadius.circular(Radii.full),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: Space.s4),
+                    child: Text('$count', style: e.monoSmall.tint(e.onAccent)),
+                  ),
+                )
+              else
+                Text(
+                  '$count',
+                  style: e.monoSmall.tint(selected ? e.fg : e.muted),
+                ),
             ],
           ],
         ),

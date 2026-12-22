@@ -143,7 +143,8 @@ void main() {
         .where((call) => call.method == 'routeInformationUpdated')
         .toList();
     expect(written, hasLength(1), reason: '$calls');
-    expect(written.single.arguments['uri'], '/inbox');
+    // `/inbox` redirects to `/now?show=needs` (Studio redesign D4).
+    expect(written.single.arguments['uri'], '/now?show=needs');
     expect(
       written.single.arguments['replace'],
       isFalse,
@@ -164,6 +165,9 @@ void main() {
 
     // What Back delivers: the address the place before this one had.
     await tester.binding.handlePushRoute('/thread/local/a-1');
+    // The initial redirect resolves over a microtask, so the pushed address
+    // lands a frame later (D4: `/overview` is Now).
+    await tester.pump();
     await tester.pump();
 
     // The router answers the path itself: every Studio path is a place, so a
@@ -186,7 +190,7 @@ void main() {
     );
   });
 
-  testWidgets('Back to the Overview opens it, not a second screen', (
+  testWidgets('Back to the Overview opens Now, not a second screen', (
     tester,
   ) async {
     final calls = recordNavigation(tester);
@@ -196,16 +200,16 @@ void main() {
       fixture,
       startPage: const StartPlace(Place.overview()),
     );
-    // The Overview is on screen, and leaving it takes it off.
-    expect(find.byType(Overview), findsOneWidget);
+    // `/overview` redirects to Now (D4): the Overview is not on screen.
+    expect(find.byType(Overview), findsNothing);
     await tester.tap(find.byTooltip('Needs you'));
     await tester.pump();
     calls.clear();
     expect(find.byType(Overview), findsNothing);
 
-    // The Overview names itself `/overview`, not the root: the app around the
-    // Studio answers a root `/` itself by pushing its home route, which would
-    // stack a second Studio and leave this one unable to follow the address.
+    // The Overview's address redirects to `/now`, not the root: the app around
+    // the Studio answers a root `/` itself by pushing its home route, which
+    // would stack a second Studio and leave this one unable to follow it.
     await tester.binding.handlePushRoute('/overview');
     await tester.pump();
 
@@ -217,8 +221,8 @@ void main() {
     );
     expect(
       find.byType(Overview),
-      findsOneWidget,
-      reason: 'the Overview the address names is what is drawn',
+      findsNothing,
+      reason: 'the Overview redirects to Now (D4)',
     );
     // A platform-delivered address is reported back to the engine with
     // replace, never a new history entry (architecture.md §7).
@@ -227,7 +231,7 @@ void main() {
         .toList();
     expect(replaced, hasLength(1), reason: '$calls');
     final arguments = replaced.single.arguments! as Map<Object?, Object?>;
-    expect(arguments['uri'], '/overview');
+    expect(arguments['uri'], '/now');
     expect(
       arguments['replace'],
       isTrue,

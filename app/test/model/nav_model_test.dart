@@ -51,6 +51,7 @@ void main() {
     expect(
       [for (final place in model.fixed) place.label],
       [
+        'Now',
         'Factory floor',
         'Marshal',
         'Overview',
@@ -64,6 +65,7 @@ void main() {
     expect(
       [for (final place in model.fixed) place.kind],
       [
+        PlaceKind.now,
         PlaceKind.floor,
         PlaceKind.marshal,
         PlaceKind.overview,
@@ -74,11 +76,12 @@ void main() {
         PlaceKind.settings,
       ],
     );
-    // All eight open a place now: FF-5 brought Factory floor, F5 brought Pull
-    // requests, F7 brought Automations, Library and Settings, and the
-    // agent-first Studio brought Marshal. The model carries no "planned" flag —
-    // a place that cannot be drawn says so on the screen, not in the sidebar.
-    expect(navAboveProjects, 5);
+    // All nine open a place now: FF-5 brought Factory floor, F5 brought Pull
+    // requests, F7 brought Automations, Library and Settings, the agent-first
+    // Studio brought Marshal, and the Studio redesign brought Now. The model
+    // carries no "planned" flag — a place that cannot be drawn says so on the
+    // screen, not in the sidebar.
+    expect(navAboveProjects, 6);
   });
 
   test('the current place is the active row', () async {
@@ -316,7 +319,7 @@ void main() {
         ).fixed)
           if (row.count != null) row.label,
       ],
-      ['Needs you'],
+      ['Now', 'Needs you'],
     );
   });
 
@@ -338,18 +341,25 @@ void main() {
     expect(active.single.label, 'Needs you');
   });
 
-  test('Factory floor, Marshal, Overview, Needs you and Pull requests are primary navigation', () async {
+  test('Now, Factory floor, Marshal, Overview, Needs you and Pull requests are primary navigation', () async {
     final fixture = await ModelFixture.start([
       const FixtureHost(name: 'local', projects: []),
     ], now: now);
     final fixed = buildNavModel(const Place.overview(), fixture.store).fixed;
 
-    // Factory floor, Marshal and the fleet screens sit above the project
+    // Now, Factory floor, Marshal and the fleet screens sit above the project
     // tree, and the management places stay reachable at its foot rather than
     // competing with them.
     expect(
       [for (final row in fixed.take(navAboveProjects)) row.label],
-      ['Factory floor', 'Marshal', 'Overview', 'Needs you', 'Pull requests'],
+      [
+        'Now',
+        'Factory floor',
+        'Marshal',
+        'Overview',
+        'Needs you',
+        'Pull requests',
+      ],
     );
     expect(
       [for (final row in fixed.skip(navAboveProjects)) row.kind],

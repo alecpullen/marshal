@@ -415,7 +415,7 @@ void main() {
     final nav = shellNavFor(place);
     return (
       SizedBox(
-        width: Layout.sidebar,
+        width: Layout.sidebarLabelled,
         child: Sidebar(
           nav: nav,
           hosts: shellHosts,
@@ -662,6 +662,9 @@ void main() {
   testWidgets('in Settings the sidebar lists its sections in order', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final (shell, _) = shellAt(const Place(PlaceKind.settings), expanded: true);
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
@@ -702,6 +705,9 @@ void main() {
   testWidgets('a section opens through the guard', (tester) async {
     // A section holding an edit: opening another would lose what was typed, so
     // a section row asks the one guard every way out of a place asks.
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final edits = HostsModel.fixture(shellHosts)
       ..edit(shellHosts.first)
       ..change(shellHosts.first);
@@ -731,6 +737,9 @@ void main() {
   testWidgets('Settings draws no list of its own', (tester) async {
     // The sidebar is Settings' list, so the page beside it draws the open
     // section alone: one column of section rows, never two (F2).
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final (shell, _) = shellAt(
       const Place(PlaceKind.settings, section: 'secrets'),
       expanded: true,
@@ -1091,12 +1100,9 @@ void main() {
       EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
-    await tester.tap(find.text('All hosts'));
-    // The popover has no animation, but the anchor rebuilds over two frames;
-    // settling would wait for the running dot's pulse forever.
-    await tester.pump();
-    await tester.pump();
-
+    // The hosts sit at the foot of the labelled sidebar with their
+    // reachability, so no host switcher needs opening first (D5).
+    expect(find.text('Hosts'), findsOneWidget);
     expect(find.text('studio'), findsOneWidget);
     expect(find.text('unreachable 4m'), findsOneWidget);
     // The host that is answering says so, in the same words.
@@ -1106,6 +1112,9 @@ void main() {
   testWidgets('the wide layout draws one slim panel and no app bar', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final (shell, _) = shellAt(const Place.floor());
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
@@ -1115,6 +1124,7 @@ void main() {
     expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
     expect(find.byTooltip('Expand the navigation'), findsOneWidget);
     for (final tip in [
+      'Now',
       'Factory floor',
       'Marshal',
       'Overview',
@@ -1130,7 +1140,25 @@ void main() {
     expect(find.text('Projects'), findsNothing);
   });
 
-  for (final width in [390.0, 800.0, 1440.0]) {
+  testWidgets('between narrow and medium the sidebar is the rail', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final (shell, _) = shellAt(const Place.floor());
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+
+    expect(find.byType(NavPanel), findsOneWidget);
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
+    // It is the rail: no toggle offers a labelled panel and no label draws.
+    expect(find.byTooltip('Expand the navigation'), findsNothing);
+    expect(find.text('Projects'), findsNothing);
+  });
+
+  for (final width in [390.0, 1440.0]) {
     testWidgets('the shared navigation shows projects and work at $width', (
       tester,
     ) async {
@@ -1154,7 +1182,6 @@ void main() {
           find.descendant(of: sidebar, matching: find.text(name));
 
       for (final name in [
-        'Marshal',
         'Overview',
         'Projects',
         'Automations',
@@ -1163,6 +1190,8 @@ void main() {
       ]) {
         expect(row(name), findsOneWidget);
       }
+      // `Marshal` is the workspace name and the place row.
+      expect(row('Marshal'), findsNWidgets(2));
       final running = find.widgetWithText(
         ThreadRow,
         'Reliable session recovery',
@@ -1172,7 +1201,10 @@ void main() {
       await tester.pump();
       expect(opened, [const Place(PlaceKind.thread, host: 'local', id: 'a-1')]);
       if (!narrow) {
-        expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebar);
+        expect(
+          tester.getSize(find.byType(NavPanel)).width,
+          Layout.sidebarLabelled,
+        );
         await tester.tap(find.byTooltip('Collapse the navigation'));
         await tester.pump();
         expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
@@ -1201,13 +1233,15 @@ void main() {
         .descendant(of: find.byType(Sidebar), matching: find.byType(Scrollable))
         .first;
     // The foot is the last thing in the one scroll, and the places are the
-    // first: both are a scroll away on a short phone.
+    // first: both are a scroll away on a short phone. Library sits in the
+    // foot above the TUI row, so it is visible once the foot is reached.
     await tester.scrollUntilVisible(
       find.text('Open Fleet in TUI'),
       160,
       scrollable: scrollable,
     );
-    await tester.scrollUntilVisible(library, -160, scrollable: scrollable);
+    await tester.ensureVisible(library);
+    await tester.pump();
     await tester.tap(library);
     await tester.pump();
 
@@ -1400,13 +1434,13 @@ void main() {
     double left(Finder finder) => tester.getTopLeft(finder).dx;
     double right(Finder finder) => tester.getTopRight(finder).dx;
 
-    // One inset for everything the sidebar draws: the switcher, the search
-    // and a place's row start at the same edge, and the `Projects` label sits
-    // at the inset a row's own content has.
-    expect(find.byType(HostSwitcher), findsOneWidget);
-    final edge = left(find.byType(HostSwitcher));
-    expect(left(find.byType(Field)), edge);
+    // One inset for everything the sidebar draws: the search and a place's row
+    // start at the same edge, and the workspace name and the `Projects` label
+    // sit at the inset a row's own content has.
+    expect(find.byType(HostSwitcher), findsNothing);
+    final edge = left(find.byType(Field));
     expect(left(find.byType(NavRow).first), edge);
+    expect(left(find.text('Marshal').first), edge + Space.s4);
     expect(left(find.text('Projects')), edge + Space.s4);
 
     // And one inset on the right: the search's plus and the `Projects` plus

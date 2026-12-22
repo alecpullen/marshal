@@ -11,7 +11,7 @@ import 'work_item_model.dart' show threadOfItem;
 /// [NavModel.fixed] sits below them (Factory floor, Marshal, Overview, Needs you
 /// and Pull requests above the tree; Automations, Library and Settings at its
 /// foot).
-const navAboveProjects = 5;
+const navAboveProjects = 6;
 
 /// How old an idle thread must be to count as earlier (F2 Decisions): an
 /// agent that is idle and was last active more than a day ago.
@@ -241,6 +241,12 @@ NavModel buildNavModel(
   final now = store.now;
   final inboxCount = store.inbox().length;
   final fixed = [
+    NavPlace(
+      kind: PlaceKind.now,
+      label: _label(PlaceKind.now),
+      count: _countOrNull(inboxCount),
+      active: place.kind == PlaceKind.now,
+    ),
     NavPlace(
       kind: PlaceKind.floor,
       label: _label(PlaceKind.floor),

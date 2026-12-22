@@ -348,7 +348,7 @@ String? _roundTooltip(FloorOrderSummary order) {
       ? null
       : order.item.approvals.last;
   final config = approval?.config ?? order.item.draft.config;
-  final max = config.maxRounds ?? 0;
+  final max = config.maxRounds;
   if (rounds <= 0 || max <= 0) return null;
   return '$word · round $rounds of $max';
 }

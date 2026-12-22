@@ -635,7 +635,7 @@ class _ProjectPageState extends State<ProjectPage> {
   static String _watchState(WatchInfo watch) => switch (watch.state) {
     'watching' => 'Watching',
     'fired' => 'Tripped',
-    'stopped' => 'Stopped',
+    'stopped' => 'Paused',
     'error' => 'Failed',
     _ => watch.state.isEmpty ? 'Unknown' : watch.state,
   };

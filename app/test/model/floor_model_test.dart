@@ -1332,7 +1332,7 @@ void main() {
       // Ended work keeps its own word.
       expect(
         endStateWord(factoryItem(state: 'stopped'), held: true),
-        'Stopped',
+        'Paused',
       );
     });
 

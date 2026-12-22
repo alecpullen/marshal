@@ -152,7 +152,7 @@ String? endStateWord(
   FactoryHold? hold,
 }) => switch (item.state) {
   'stopping' => 'Stopping',
-  'stopped' => 'Stopped',
+  'stopped' => 'Paused',
   'closed' => 'Closed',
   'discarded' => 'Discarded',
   _ => held ? heldWords(hold) : null,
@@ -424,7 +424,7 @@ String _headline(FactoryItem item, bool held, [FactoryHold? hold]) {
     'reviewing' =>
       checksRunBesideReview(item) ? reviewingWithChecksWords : 'Reviewing',
     'ready' => 'Ready for review',
-    'stopped' => 'Stopped',
+    'stopped' => 'Paused',
     'closed' => 'Closed',
     'discarded' => 'Discarded',
     _ => '',
@@ -1770,6 +1770,10 @@ List<AskAction>? askActionsFromServed(
         card.add(AskAction(dropNeedLabel, primary: first));
       case 'stop':
         card.add(AskAction(stopLabel, primary: first));
+      case 'resume':
+        card.add(AskAction(resumeLabel, primary: first));
+      case 'close':
+        card.add(AskAction(closeLabel, primary: first));
       case 'adopt_head':
         card.add(AskAction(adoptHeadLabel, primary: first));
       case 'recover':
@@ -1801,7 +1805,7 @@ List<AskAction>? askActionsFromServed(
 Set<String> _cardKinds(FactoryDecision decision) => switch (decision.kind) {
   'recovery' => const {'reconcile', 'recover', 'stop_worker'},
   'delivery_decision' => const {'delivery_choice'},
-  _ => const {'retry', 'stop', 'drop_need', 'adopt_head'},
+  _ => const {'retry', 'stop', 'resume', 'close', 'drop_need', 'adopt_head'},
 };
 
 /// Whether a retry's rounds and profile are worth a form: every stop but the
@@ -3701,7 +3705,9 @@ NeedState needStateOf(FactoryItem? need, {bool merged = false}) {
 /// The words the item's need asks are built with, so the screen matches on
 /// them rather than spelling them again (factory-queue decision 4).
 const dropNeedLabel = 'Drop this need';
-const stopLabel = 'Stop';
+const stopLabel = 'Pause';
+const resumeLabel = 'Resume';
+const closeLabel = 'Close';
 const needFailedAskTitle = 'The work this builds on has stopped';
 const needConflictAskTitle = 'The work this builds on has moved';
 const retargetAskTitle = 'The pull request has to move to another base';

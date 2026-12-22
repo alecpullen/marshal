@@ -215,8 +215,8 @@ void main() {
     // The stage the item reached is still the one it is drawn at.
     expect(strip.current, 4);
     // Stopping, stopped and closed are words beside the strip.
-    expect(strip.endWord, 'Stopped');
-    expect(find.text('Stopped'), findsWidgets);
+    expect(strip.endWord, 'Paused');
+    expect(find.text('Paused'), findsWidgets);
   });
 
   testWidgets('activity names who acted', (tester) async {

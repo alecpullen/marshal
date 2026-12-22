@@ -31,6 +31,7 @@ class Sidebar extends StatefulWidget {
     this.expanded = true,
     this.onToggle,
     this.docked = true,
+    this.projectsOnly = false,
   });
 
   final NavModel nav;
@@ -71,6 +72,10 @@ class Sidebar extends StatefulWidget {
   /// layout's panel.
   final bool docked;
 
+  /// Draws the projects and their threads as a page of their own, with no
+  /// places and no hosts: the phone's *Chats* tab.
+  final bool projectsOnly;
+
   @override
   State<Sidebar> createState() => _SidebarState();
 }
@@ -89,6 +94,32 @@ class _SidebarState extends State<Sidebar> {
     if (widget.place.kind == PlaceKind.settings) return _settings();
     final fixed = widget.nav.fixed;
     final tree = _tree();
+
+    if (widget.projectsOnly) {
+      return PageBody(
+        title: 'Chats',
+        actions: [
+          if (widget.onAddProject != null)
+            IconBtn(
+              Glyphs.plus,
+              tooltip: 'Add a project',
+              onTap: widget.onAddProject,
+            ),
+        ],
+        children: [
+          if (tree.isEmpty)
+            StateMessage.empty(
+              message:
+                  'No projects yet: a project appears here once a daemon '
+                  'reports one.',
+              action: widget.onAddProject == null
+                  ? null
+                  : StateAction('Add a project', onTap: widget.onAddProject!),
+            ),
+          for (final project in tree) ..._project(project),
+        ],
+      );
+    }
 
     return NavPanel(
       expanded: widget.expanded,
@@ -420,6 +451,8 @@ class _SidebarState extends State<Sidebar> {
     PlaceKind.run => Glyphs.gauge,
     PlaceKind.project => Glyphs.folder,
     PlaceKind.thread => Glyphs.chat_bubble,
+    PlaceKind.chats => Glyphs.chat_bubble,
+    PlaceKind.more => Glyphs.ellipsis,
   };
 
   /// The mark each of Settings' sections carries.

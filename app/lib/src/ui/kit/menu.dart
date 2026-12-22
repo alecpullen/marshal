@@ -148,7 +148,8 @@ class _Item extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(choice.name, style: e.body),
-            Text(choice.explanation, style: e.small.tint(e.muted)),
+            if (choice.explanation.isNotEmpty)
+              Text(choice.explanation, style: e.small.tint(e.muted)),
           ],
         ),
       ),

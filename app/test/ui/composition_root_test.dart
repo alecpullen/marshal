@@ -367,10 +367,22 @@ void main() {
 
     // Opening the thread is a navigation, and the shell remembers a
     // destination there: the row opens the place it is already showing, which
-    // is the place it records. A narrow window keeps the navigation panel
-    // behind its control, so the row is reached the way a person reaches it.
-    await tester.tap(find.byTooltip('Projects and threads'));
-    await tester.pump();
+    // is the place it records. A phone keeps the threads under Chats, so the
+    // row is reached the way a person reaches it.
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBarBottom),
+        matching: find.text('Chats'),
+      ),
+    );
+    await settle(tester);
+    if (find
+        .widgetWithText(ThreadRow, 'Fix the login bug')
+        .evaluate()
+        .isEmpty) {
+      await tester.tap(find.widgetWithText(NavRow, 'Earlier'));
+      await tester.pump();
+    }
     await tester.tap(find.widgetWithText(ThreadRow, 'Fix the login bug'));
     await settle(tester);
 

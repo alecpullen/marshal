@@ -704,27 +704,25 @@ void main() {
     );
     await settleIo(tester);
 
-    // Below 760 the navigation is behind the app bar's button, and the fleet
-    // screens are all in it.
-    await tester.tap(find.byTooltip('Projects and threads').first);
-    await tester.pump();
-    for (final label in ['Now', 'Pull requests']) {
+    // Below 760 the fleet screens are the tab bar's.
+    for (final label in ['Now', 'PRs']) {
       expect(
-        find.descendant(of: find.byType(Sidebar), matching: find.text(label)),
+        find.descendant(
+          of: find.byType(TabBarBottom),
+          matching: find.text(label),
+        ),
         findsOneWidget,
-        reason: '$label is one tap away in the narrow navigation',
       );
     }
 
-    // Choosing it closes the panel and opens the place.
+    // Choosing it opens the place.
     await tester.tap(
       find.descendant(
-        of: find.byType(Sidebar),
-        matching: find.text('Pull requests'),
+        of: find.byType(TabBarBottom),
+        matching: find.text('PRs'),
       ),
     );
     await tester.pump();
     expect(find.byType(NowPlace), findsNothing);
-    expect(find.byType(Sidebar), findsNothing);
   });
 }

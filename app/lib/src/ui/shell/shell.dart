@@ -22,11 +22,13 @@ import '../../model/marshal_model.dart';
 import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/new_work_model.dart';
+import '../../model/now_model.dart' show FactoryItemStatus, NowGroupKind, nowGroups;
 import '../../model/fleet_store.dart';
 import '../../model/inspector_state.dart';
 import '../../model/nav_model.dart';
 import '../../model/overview_model.dart'
     show FleetAudit, FleetUsage, buildOverview;
+import '../../model/phone_tabs.dart';
 import '../../model/place.dart';
 import '../../model/place_host.dart' show placeHost;
 import '../../model/per_host.dart';
@@ -62,6 +64,7 @@ import '../pulls/pulls_place.dart';
 export '../places/work_place.dart'
     show fleetStateKind, floorStateKind, queueFailureState;
 import '../places/marshal_place.dart';
+import '../places/more_place.dart';
 import '../places/place_content.dart';
 import '../places/thread_place.dart';
 import '../places/work_item_place.dart';
@@ -70,14 +73,18 @@ import '../routing/router.dart';
 import '../routing/routes.dart';
 import '../scope/studio_scope.dart';
 import '../sections/unsaved_guard.dart';
+import '../settings/settings_place.dart';
+import '../shared/phone_back.dart';
 import '../new_work/project_composer.dart';
 import 'new_project_sheet.dart';
 import 'frame.dart';
 import 'host_switcher.dart';
 import 'keys.dart';
+import 'phone_stage.dart';
 import 'placeholder.dart';
 import 'place_slide.dart';
 import 'search_popover.dart';
+import 'sidebar.dart';
 
 /// Builds the handoff review for a plan (F6 decision 8), bound to the frozen
 /// capture the review was opened from when the caller has one.
@@ -176,8 +183,8 @@ typedef ChildThreadBuilder = ChildThreadModel Function(
 );
 
 /// The Studio's frame (design-system.md §4): the sidebar, and the place's
-/// content beside it. Below 760 the navigation becomes a panel over the
-/// content, opened from the app bar the narrow layout needs.
+/// content beside it. Below 760 it is a phone app: the content, with the tab
+/// bar under a tab's own page (Studio redesign D15).
 ///
 /// It takes data and callbacks and never a store: the same [NavModel] and
 /// content make the same shell in a test as on screen (§5).
@@ -214,7 +221,22 @@ class Shell extends StatefulWidget {
     this.workItems = const [],
     this.workers = const [],
     this.onOpenWorkItem,
+    this.tabs,
+    this.itemPage = false,
+    this.needsYou,
   });
+
+  /// Where the person is in each phone tab. The Studio keeps one so Android's
+  /// Back reads the same stacks; a shell handed none keeps its own.
+  final PhoneTabs? tabs;
+
+  /// Whether [place] is a work item's page, named by its thread: a phone draws
+  /// it over the tabs, with its own actions where the tab bar would be.
+  final bool itemPage;
+
+  /// How many entries Now's *Needs you* holds: the phone's badge. Null takes
+  /// the sidebar's count.
+  final int? needsYou;
 
   final NavModel nav;
   final List<HostView> hosts;
@@ -376,6 +398,16 @@ class _ShellState extends State<Shell> {
 
   DateTime get _now => widget.now ?? DateTime.now();
 
+  late final PhoneTabs _ownTabs = PhoneTabs();
+  PhoneTabs get _tabs => widget.tabs ?? _ownTabs;
+
+  /// One key per page, so a page keeps its state when the window crosses the
+  /// phone width and the frame around it changes shape.
+  final _pageKeys = <(PhoneTab, Object), GlobalKey>{};
+
+  (PhoneTab, Object) get _page =>
+      (_tabs.current, PhoneTabs.pageOf(widget.place));
+
   @override
   void dispose() {
     _search.dispose();
@@ -397,11 +429,10 @@ class _ShellState extends State<Shell> {
   /// Whether the window is wide enough for the labelled sidebar to stand
   /// beside the page (Studio redesign D8): at or above `Layout.medium`. Between
   /// `Layout.narrow` and `Layout.medium` the sidebar is the rail, and below
-  /// `Layout.narrow` it is a drawer over the page.
+  /// `Layout.narrow` there is none: the phone's tabs take its place.
   bool get _wide => MediaQuery.sizeOf(context).width >= Layout.medium;
 
-  /// Whether the window is wide enough for the panel to stand beside the page
-  /// rather than be a drawer over it.
+  /// Whether the window is wide enough for the panel to stand beside the page.
   bool get _docked => MediaQuery.sizeOf(context).width >= Layout.narrow;
 
   /// Whether the first place's panel has been settled; see
@@ -461,36 +492,22 @@ class _ShellState extends State<Shell> {
       _host = null;
     }
     final narrow = !_docked;
-    // A panel open by default is not a drawer: on a narrow window it is shut.
-    final open = _open;
-    final labelled = open && _wide;
-    final layout = narrow
-        ? Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // The open drawer sits beneath the compact bar (design-system.md
-              // §5): no page body stands above it to supply one, so the shell
-              // draws the bar for the place the drawer covers. Now draws its
-              // own header (Studio redesign D10), so the shell draws the bar
-              // for it on a narrow window too.
-              if (open || widget.place.kind == PlaceKind.now)
-                _bar(title: placeTitle(widget.place, widget.nav)),
-              Expanded(
-                child: open
-                    ? _shellSidebar(expanded: true, docked: false)
-                    : TopBarScope(bar: _bar, child: _content()),
-              ),
-            ],
-          )
-        : ShellDesktop(
-            panel: labelled,
-            sidebar: _shellSidebar(
-              expanded: labelled,
-              docked: true,
-              onToggle: _wide ? _togglePanel : null,
-            ),
-            content: TopBarScope(bar: _bar, child: _content()),
-          );
+    _tabs.visit(widget.place, workItem: widget.itemPage);
+    final Widget layout;
+    if (narrow) {
+      layout = _phone(context);
+    } else {
+      final labelled = _open && _wide;
+      layout = ShellDesktop(
+        panel: labelled,
+        sidebar: _shellSidebar(
+          expanded: labelled,
+          docked: true,
+          onToggle: _wide ? _togglePanel : null,
+        ),
+        content: TopBarScope(bar: _bar, child: _content()),
+      );
+    }
     return Actions(
       actions: {
         FocusSearchIntent: CallbackAction<FocusSearchIntent>(
@@ -508,25 +525,82 @@ class _ShellState extends State<Shell> {
   /// a narrow window.
   bool get _open => _panel && !(_byDefault && !_wide);
 
-  String get _panelTooltip =>
-      _open ? 'Close the navigation' : 'Projects and threads';
-
   void _togglePanel() => setState(() {
     _panel = !_open;
     _byDefault = false;
   });
 
-  void _closeNarrowPanel() {
-    if (_panel && MediaQuery.sizeOf(context).width < Layout.narrow) {
-      setState(() {
-        _panel = false;
-        _byDefault = false;
-      });
-    }
+  /// Whether the page on screen is one a tab opens at, or a conversation in it:
+  /// the tab bar is drawn under those, and every other page covers it.
+  bool get _tabBarShown {
+    final place = widget.place;
+    return PhoneTabs.isRoot(place) ||
+        (place.kind == PlaceKind.thread && !widget.itemPage) ||
+        (place.kind == PlaceKind.project && place.conversation);
+  }
+
+  /// The place Back returns to from the page on screen, and what to call it.
+  PhoneBack _phoneBack(Widget child, {required bool phone}) {
+    final back = phone && !PhoneTabs.isRoot(widget.place) ? _tabs.back : null;
+    return PhoneBack(
+      label: switch (back?.kind) {
+        PlaceKind.now => 'Now',
+        PlaceKind.floor => 'Work',
+        PlaceKind.pulls => 'PRs',
+        PlaceKind.chats => 'Chats',
+        PlaceKind.more => 'More',
+        PlaceKind.marshal => 'Marshal',
+        _ => 'Back',
+      },
+      onBack: back == null ? null : () => _leave(() => widget.onSelect(back)),
+      child: child,
+    );
+  }
+
+  /// The phone (Studio redesign D15): the page, and the tab bar under it.
+  Widget _phone(BuildContext context) {
+    final media = MediaQuery.of(context);
+    // The keyboard takes the tab bar's room: a composer pads itself by it.
+    final bar = _tabBarShown && media.viewInsets.bottom == 0;
+    final needs =
+        widget.needsYou ??
+        widget.nav.fixed
+            .where((place) => place.kind == PlaceKind.now)
+            .firstOrNull
+            ?.count;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(height: media.padding.top),
+        Expanded(
+          child: MediaQuery(
+            data: media.removePadding(removeTop: true, removeBottom: bar),
+            child: TopBarScope(bar: _bar, child: _content(phone: true)),
+          ),
+        ),
+        if (bar)
+          TabBarBottom(
+            current: _tabs.current.index,
+            onSelect: (index) => _leave(
+              () => widget.onSelect(_tabs.destination(PhoneTab.values[index])),
+            ),
+            tabs: [
+              BottomTab(
+                'Now',
+                Glyphs.clock,
+                badge: needs == null || needs == 0 ? null : needs,
+              ),
+              const BottomTab('Work', Glyphs.square_grid_2x2),
+              const BottomTab('PRs', Glyphs.arrow_merge),
+              const BottomTab('Chats', Glyphs.chat_bubble),
+              const BottomTab('More', Glyphs.ellipsis),
+            ],
+          ),
+      ],
+    );
   }
 
   void _openFleetInTui() {
-    _closeNarrowPanel();
     final command = tuiFleetCommand(host: _host);
     final onAttach = widget.onAttachTui;
     if (onAttach != null) {
@@ -659,14 +733,13 @@ class _ShellState extends State<Shell> {
       }
     }
     if (!mounted) return;
-    _closeNarrowPanel();
     go();
   }
 
   /// The one bar above the page, with the shell's own chrome filled in
-  /// (design-system.md §5): the drawer toggle on the narrow bar, the search
-  /// field (wide) or its icon (narrow), the usage indicator and the
-  /// needs-you tray, and the place-level New.
+  /// (design-system.md §5): Back on a phone's pushed page, the search field
+  /// (wide) or its icon (narrow), the usage indicator, the needs-you tray on a
+  /// wide window (a phone has the Now tab), and the place-level New.
   ///
   /// A page that draws a `PageBody`, the `FloorScreen` or a `ThreadHeader`
   /// calls it through the scope it reads from [TopBarScope].
@@ -699,13 +772,16 @@ class _ShellState extends State<Shell> {
     );
     return TopBar(
       compact: narrow,
-      leading: narrow
-          ? IconBtn(
-              _open ? Glyphs.xmark : Glyphs.sidebar_left,
-              tooltip: _panelTooltip,
-              onTap: _togglePanel,
-            )
-          : null,
+      leading: switch (narrow && !PhoneTabs.isRoot(widget.place)
+          ? _tabs.back
+          : null) {
+        final back? => IconBtn(
+          Glyphs.chevron_left,
+          tooltip: 'Back',
+          onTap: () => _leave(() => widget.onSelect(back)),
+        ),
+        null => null,
+      },
       search: narrow
           ? IconBtn(
               Glyphs.search,
@@ -715,7 +791,7 @@ class _ShellState extends State<Shell> {
           : _searchPopover(),
       status: Row(
         mainAxisSize: MainAxisSize.min,
-        children: [tray, ?widget.usage],
+        children: [if (!narrow) tray, ?widget.usage],
       ),
       title: title,
       subtitle: subtitle,
@@ -785,11 +861,26 @@ class _ShellState extends State<Shell> {
   }
 
   /// The place's content, or the state that stands in for it (§7).
-  Widget _content() => PlaceSlide(
-    placeKey: widget.place.kind,
-    rank: placeRank(widget.place.kind),
-    child: _contentOf(),
-  );
+  ///
+  /// Each page is keyed by its tab and what it shows, so it keeps its state
+  /// across tabs and across the phone width.
+  Widget _content({bool phone = false}) {
+    final page = _page;
+    final live = _tabs.pages;
+    _pageKeys.removeWhere((key, _) => key != page && !live.contains(key));
+    final child = KeyedSubtree(
+      key: _pageKeys.putIfAbsent(page, GlobalKey.new),
+      child: _phoneBack(_contentOf(), phone: phone),
+    );
+    if (phone) {
+      return PhoneStage(current: page, live: live, child: child);
+    }
+    return PlaceSlide(
+      placeKey: widget.place.kind,
+      rank: placeRank(widget.place.kind),
+      child: child,
+    );
+  }
 
   Widget _contentOf() {
     final body = _body();
@@ -864,11 +955,19 @@ class _ShellState extends State<Shell> {
           // label, as it is in the sidebar.
           child: Align(
             alignment: Alignment.centerLeft,
-            child: HostSwitcher(
-              hosts: widget.hosts,
-              selected: host,
-              onSelect: _setHost,
-              now: _now,
+            child: Wrap(
+              spacing: Space.s8,
+              runSpacing: Space.s8,
+              children: [
+                HostSwitcher(
+                  hosts: widget.hosts,
+                  selected: host,
+                  onSelect: _setHost,
+                  now: _now,
+                ),
+                // The sidebar lists Settings' sections; a phone has none.
+                if (kind == PlaceKind.settings && !_docked) _sectionMenu(),
+              ],
             ),
           ),
         ),
@@ -877,11 +976,63 @@ class _ShellState extends State<Shell> {
     );
   }
 
+  /// Settings' sections as one menu, for a phone.
+  Widget _sectionMenu() {
+    final open = sectionIndex(widget.place);
+    return Menu(
+      choices: [
+        for (final (index, kind) in SettingsSectionKind.values.indexed)
+          MenuChoice(
+            kind.label,
+            '',
+            onSelect: () => _leave(
+              () => widget.onSelect(
+                Place(PlaceKind.settings, section: settingsSections[index]),
+              ),
+            ),
+          ),
+      ],
+      anchor: (context, toggle) => Btn(
+        '${SettingsSectionKind.values[open].label} \u25BE',
+        onTap: toggle,
+      ),
+    );
+  }
+
+  /// The phone's own tab pages, which the sidebar draws on a wide window.
+  Widget? _tabPage() => switch (widget.place.kind) {
+    PlaceKind.more => MorePlace(
+      hosts: widget.hosts,
+      host: _host,
+      now: _now,
+      onHost: _setHost,
+      onOpenFleetInTui: _openFleetInTui,
+      onSelect: (place) => _leave(() => widget.onSelect(place)),
+    ),
+    PlaceKind.chats => Sidebar(
+      nav: widget.nav,
+      hosts: widget.hosts,
+      place: widget.place,
+      host: _host,
+      projectsOnly: true,
+      onAddProject: widget.onAddProject,
+      onSelect: (place) => _leave(() => _select(place)),
+    ),
+    _ => null,
+  };
+
   /// The place's content, without the notice.
   Widget _body() {
-    final content = _hostPlace() ?? _place();
+    final content = _tabPage() ?? _hostPlace() ?? _place();
     final state = widget.state;
     if (state == null) return content;
+    // A phone's Now draws its own states under its large title, and its Chats
+    // and More are the navigation, which is drawn whatever the fleet says.
+    if ((!_docked && widget.place.kind == PlaceKind.now) ||
+        widget.place.kind == PlaceKind.chats ||
+        widget.place.kind == PlaceKind.more) {
+      return content;
+    }
     if (state == StateKind.stale) {
       // Stale keeps the last data and marks it: never present old data as
       // current, and never infer failure from a lost connection.
@@ -1031,6 +1182,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _notice;
   String? _tuiNotice;
   Timer? _tuiNoticeTimer;
+
+  /// Where the person is in each phone tab (Studio redesign D15): the shell's
+  /// tab bar and Android's Back read the same stacks.
+  final _phoneTabs = PhoneTabs();
 
   /// The Floor's open item, with the host it lives on: a reading id can exist on
   /// two hosts, so the selection names the pair (floor-attention D5, D6).
@@ -1864,7 +2019,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             factory: widget.services.factory.factory,
           );
           final activeNotice = _tuiNotice ?? _notice;
+          final itemPage = _isItemPage(place);
+          _phoneTabs.visit(place, workItem: itemPage);
           final shell = Shell(
+            tabs: _phoneTabs,
+            itemPage: itemPage,
+            needsYou: _phone ? _needsYou() : null,
             nav: nav,
             hosts: store.hosts,
             place: place,
@@ -2002,6 +2162,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   VoidCallback? _backAction() {
     if (kIsWeb) return null;
     if (defaultTargetPlatform != TargetPlatform.android) return null;
+    // A phone goes back through its tab's pages, then to Now, then out.
+    if (_phone) {
+      if (!PhoneTabs.isRoot(_place)) {
+        final back = _phoneTabs.back;
+        if (back != null) return () => _go(back);
+      }
+      if (_place.kind != PlaceKind.now) return () => _go(const Place.now());
+      return null;
+    }
     if (_floorSelection != null) return () => _showFloorItem(null, null);
     if (_place.kind == PlaceKind.settings) return _leaveSettings;
     if (_place.kind != PlaceKind.floor) return () => _go(const Place.floor());
@@ -2587,19 +2756,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       final store = widget.services.fleet.store;
       final inbox = widget.services.attention.inbox;
       final factory = widget.services.factory.factory;
-      final items = [
-        if (factory != null)
-          for (final host in store.hosts)
-            for (final item in factory.items(host: host.name))
-              (host: host.name, item: item),
-      ];
-      final statuses = {
-        for (final entry in items)
-          (entry.host, entry.item.id): ?factory?.statusOf(
-            entry.host,
-            entry.item.id,
-          ),
-      };
+      final (:floor, :statuses) = _nowData();
       final overview = buildOverview(
         store,
         inbox,
@@ -2608,15 +2765,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         usageByProject: _spendByProject,
         usageByDay: _spendByDay,
         usageByRole: _spendByRole,
-      );
-      final floor = buildFloorModel(
-        items: items,
-        independentAgents: const [],
-        hosts: const [],
-        needsYouCount: inbox.asks.length,
-        readyPullCount: widget.services.attention.pulls?.readyCount ?? 0,
-        statuses: statuses,
-        now: store.now,
       );
       final spend = overview.spend;
       return NowPlace(
@@ -3005,6 +3153,58 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     return plannedPlace(place, nav);
   }
+
+  /// The factory's items and their statuses, as Now draws them.
+  ({FloorModel floor, Map<(String, String), FactoryItemStatus> statuses})
+  _nowData() {
+    final store = widget.services.fleet.store;
+    final inbox = widget.services.attention.inbox;
+    final factory = widget.services.factory.factory;
+    final items = [
+      if (factory != null)
+        for (final host in store.hosts)
+          for (final item in factory.items(host: host.name))
+            (host: host.name, item: item),
+    ];
+    final statuses = {
+      for (final entry in items)
+        (entry.host, entry.item.id): ?factory?.statusOf(
+          entry.host,
+          entry.item.id,
+        ),
+    };
+    final floor = buildFloorModel(
+      items: items,
+      independentAgents: const [],
+      hosts: const [],
+      needsYouCount: inbox.asks.length,
+      readyPullCount: widget.services.attention.pulls?.readyCount ?? 0,
+      statuses: statuses,
+      now: store.now,
+    );
+    return (floor: floor, statuses: statuses);
+  }
+
+  /// How many entries Now's *Needs you* holds, for the phone's badge.
+  int _needsYou() {
+    final (:floor, :statuses) = _nowData();
+    return nowGroups(
+          asks: widget.services.attention.inbox.asks,
+          orders: floor.allOrders,
+          statuses: statuses,
+          now: widget.services.fleet.store.now,
+        )
+        .where((g) => g.kind == NowGroupKind.needsYou)
+        .fold(0, (total, group) => total + group.entries.length);
+  }
+
+  /// Whether the window is a phone's.
+  bool get _phone => MediaQuery.sizeOf(context).width < Layout.narrow;
+
+  /// Whether [place] is a work item's page named by its thread.
+  bool _isItemPage(Place place) =>
+      place.kind == PlaceKind.thread &&
+      _threadRef(place)?.kind == model.ThreadKind.workItem;
 
   /// The thread a place names: a work item the factory reports, or an agent the
   /// fleet lists. A work item is looked up first, because its ids are their own

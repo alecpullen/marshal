@@ -433,6 +433,8 @@ String _label(PlaceKind kind) => switch (kind) {
   PlaceKind.automations => 'Automations',
   PlaceKind.library => 'Library',
   PlaceKind.settings => 'Settings',
+  PlaceKind.chats => 'Chats',
+  PlaceKind.more => 'More',
 };
 
 /// Gathers one project's threads from every host it lives on before it is

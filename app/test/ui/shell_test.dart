@@ -918,7 +918,7 @@ void main() {
   });
 
   testWidgets('an open earlier thread shows its group open', (tester) async {
-    tester.view.physicalSize = const Size(600, 900);
+    tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -927,8 +927,6 @@ void main() {
     // navigation panel.
     final fixture = await _fixtureListingSession(tester, open: false);
     await _pumpSessionPlace(tester, fixture, storeFor: _emptyStore);
-    await tester.tap(find.byTooltip('Projects and threads'));
-    await tester.pump();
 
     final earlier = tester
         .widgetList<NavRow>(find.byType(NavRow))
@@ -1019,7 +1017,9 @@ void main() {
     expect(find.text('Beta and quiet'), findsOneWidget);
   });
 
-  testWidgets('drawer below 760', (tester) async {
+  testWidgets('below 760 the tab bar stands in for the sidebar', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(390, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -1028,19 +1028,15 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    // The navigation is behind the app bar's button, not beside the content.
-    expect(find.text('Projects'), findsNothing);
-    expect(find.text('Pull requests'), findsNothing);
-
-    await tester.tap(find.byTooltip('Projects and threads').first);
-    await tester.pump();
-    expect(find.text('Projects'), findsOneWidget);
-
-    // Choosing a place closes the panel and opens it.
-    await tester.tap(find.text('Pull requests'));
+    expect(find.byType(Sidebar), findsNothing);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBarBottom),
+        matching: find.text('PRs'),
+      ),
+    );
     await tester.pump();
     expect(opened, [const Place(PlaceKind.pulls)]);
-    expect(find.text('Projects'), findsNothing);
   });
 
   testWidgets('planned places say so', (tester) async {
@@ -1206,27 +1202,35 @@ void main() {
       );
 
       final narrow = width < Layout.narrow;
-      await tester.tap(
-        find.byTooltip(
-          narrow ? 'Projects and threads' : 'Expand the navigation',
-        ),
-      );
-      await tester.pump();
+      if (!narrow) {
+        await tester.tap(find.byTooltip('Expand the navigation'));
+        await tester.pump();
+      } else {
+        // A phone keeps the projects and their threads under Chats.
+        await tester.pumpWidget(
+          EmberApp(
+            brightness: Brightness.light,
+            home: shellAt(const Place(PlaceKind.chats)).$1,
+          ),
+        );
+      }
       final sidebar = find.byType(Sidebar);
       Finder row(String name) =>
           find.descendant(of: sidebar, matching: find.text(name));
 
-      for (final name in [
-        'Now',
-        'Projects',
-        'Automations',
-        'Library',
-        'Open Fleet in TUI',
-      ]) {
-        expect(row(name), findsOneWidget);
+      if (!narrow) {
+        for (final name in [
+          'Now',
+          'Projects',
+          'Automations',
+          'Library',
+          'Open Fleet in TUI',
+        ]) {
+          expect(row(name), findsOneWidget);
+        }
+        // `Marshal` is the workspace name and the place row.
+        expect(row('Marshal'), findsNWidgets(2));
       }
-      // `Marshal` is the workspace name and the place row.
-      expect(row('Marshal'), findsNWidgets(2));
       final running = find.widgetWithText(
         ThreadRow,
         'Reliable session recovery',
@@ -1234,8 +1238,10 @@ void main() {
       expect(tester.widget<ThreadRow>(running).status, Status.running);
       await tester.tap(running);
       await tester.pump();
-      expect(opened, [const Place(PlaceKind.thread, host: 'local', id: 'a-1')]);
       if (!narrow) {
+        expect(opened, [
+          const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
+        ]);
         expect(
           tester.getSize(find.byType(NavPanel)).width,
           Layout.sidebarLabelled,
@@ -1244,44 +1250,26 @@ void main() {
         await tester.pump();
         expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
         expect(row('Projects'), findsNothing);
-      } else {
-        expect(sidebar, findsNothing);
       }
     });
   }
 
-  testWidgets('navigation footer is reachable on a short phone', (
-    tester,
-  ) async {
+  testWidgets('More is reachable to its end on a short phone', (tester) async {
     tester.view.physicalSize = const Size(390, 430);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final (shell, opened) = shellAt(const Place.floor());
+    final (shell, opened) = shellAt(const Place(PlaceKind.more));
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.ensureVisible(find.text('Open Fleet in TUI'));
+    await tester.ensureVisible(find.text('Library'));
     await tester.pump();
-    final library = find.text('Library');
-    final scrollable = find
-        .descendant(of: find.byType(Sidebar), matching: find.byType(Scrollable))
-        .first;
-    // The foot is the last thing in the one scroll, and the places are the
-    // first: both are a scroll away on a short phone. Library sits in the
-    // foot above the TUI row, so it is visible once the foot is reached.
-    await tester.scrollUntilVisible(
-      find.text('Open Fleet in TUI'),
-      160,
-      scrollable: scrollable,
-    );
-    await tester.ensureVisible(library);
-    await tester.pump();
-    await tester.tap(library);
+    await tester.tap(find.text('Library'));
     await tester.pump();
 
     expect(opened, [const Place(PlaceKind.library)]);
-    expect(find.byType(Sidebar), findsNothing);
   });
 
   /// The popover's list, inside the bar's search.
@@ -1394,7 +1382,7 @@ void main() {
     );
   });
 
-  testWidgets('the narrow bar has New, the drawer toggle and the search', (
+  testWidgets('the narrow bar has New and the search, and no drawer', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(600, 900);
@@ -1405,13 +1393,13 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    // The compact bar draws the shell's chrome: the drawer toggle, the search
-    // icon and the needs-you tray, with the page's New in its second row.
+    // The compact bar draws the shell's chrome: the search icon and the page's
+    // New in its second row. The Now tab stands for the needs-you tray.
     expect(find.byType(TopBar), findsOneWidget);
     expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
-    expect(find.byTooltip('Projects and threads'), findsOneWidget);
+    expect(find.byTooltip('Projects and threads'), findsNothing);
     expect(find.byTooltip('Search'), findsOneWidget);
-    expect(find.byTooltip('Needs you'), findsOneWidget);
+    expect(find.byTooltip('Needs you'), findsNothing);
     expect(find.byTooltip('New'), findsOneWidget);
     expect(find.byType(Wrap), findsOneWidget);
   });

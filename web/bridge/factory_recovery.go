@@ -434,6 +434,42 @@ func recoveryStopConfirmed(item FactoryItem, obs FactoryObservation) bool {
 	return true
 }
 
+// factoryStopUnsettled reports whether the item is stopping and its last
+// effect is a worker turn whose outcome is uncertain. The scheduler skips
+// an item with an uncertain effect, so nothing else finishes this stop
+// before the next daemon start (factory stop settles D1).
+func factoryStopUnsettled(i FactoryItem) bool {
+	if i.State != "stopping" || len(i.Effects) == 0 || len(i.Workers) == 0 {
+		return false
+	}
+	e := i.Effects[len(i.Effects)-1]
+	return e.Status == "uncertain" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review")
+}
+
+// settleCancelledStops finishes each stopping item whose last step is an
+// uncertain worker turn, once its workers are observed idle. Without that
+// proof the item is left as it is for the next pass: reconcile is not
+// called, because it would raise a recovery decision over the person's stop
+// (factory stop settles D1, D2).
+func (c *FactoryController) settleCancelledStops(ctx context.Context) error {
+	for _, item := range c.store.List() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !factoryStopUnsettled(item) || c.executing(item.Effects[len(item.Effects)-1].ID) {
+			continue
+		}
+		obs, err := c.effects.Observe(ctx, item)
+		if err != nil || !recoveryStopConfirmed(item, obs) {
+			continue
+		}
+		if _, err := c.reconcile(ctx, item, false, ""); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			c.logItemError(item.ID, err)
+		}
+	}
+	return nil
+}
+
 // factoryStaleReviewerProved reports whether the item and observation prove the
 // exact reviewer one review effect names is owned, its runtime, turn and active
 // work idle, and its checkout head readable and other than the one the review

@@ -3861,6 +3861,29 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A stopped item nobody is asked about: the chip and the Why block take the
+  // failed tone (red), not the attention one.
+  ScreenCase(
+    name: 'work item · a stopped run in the failed tone',
+    ready: () => _workItemScreen(
+      itemState: 'stopped',
+      decisionKind: null,
+      resumedWorker: true,
+      progressed: true,
+      failedStop: true,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'stopped',
+          decisionKind: null,
+          resumedWorker: true,
+          progressed: true,
+          failedStop: true,
+        ),
+    },
+  ),
   // An implementer that was parked and then resumed and is working: its spawn
   // completed long ago, so the Studio reads its newest effect
   // (resumed-worker-transcript).
@@ -7084,9 +7107,19 @@ contract.FactoryItem _workItem({
   // The newest round's Open Code Review shadow evidence (factory OCR D4): the
   // Checks tab draws it beside the verdict, and the legacy fixture carries none.
   contract.FactoryOCRRun? ocrRun,
+  // A stop the factory itself recorded as failed (a merge that did not land),
+  // which is the one stop that reads red.
+  bool failedStop = false,
 }) => contract.FactoryItem.fromJson({
   'id': id,
   'title': title,
+  if (failedStop)
+    'completion': {
+      'status': 'failed',
+      'links': <Object?>[],
+      'records': <Object?>[],
+      'stopState': 'failed',
+    },
   'state': reviewingBesideChecks ? 'reviewing' : itemState,
   'stage': reviewingBesideChecks ? 'review' : 'implement',
   'repoId': 'repo-1',
@@ -7676,6 +7709,7 @@ Widget _workItemScreen({
   // model the implementer runs on, a plan with one step done and the next one
   // where it stopped, and the files its branch changes.
   bool progressed = false,
+  bool failedStop = false,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -7701,6 +7735,7 @@ Widget _workItemScreen({
       named: named,
       resumedWorker: resumedWorker,
       proposals: proposals,
+      failedStop: failedStop,
     ),
     items: items.isNotEmpty
         ? items

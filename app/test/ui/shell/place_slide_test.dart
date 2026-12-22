@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -90,19 +91,121 @@ void main() {
     }
   });
 
-  testWidgets('a second switch starts from where the first is', (tester) async {
+  testWidgets('a second switch carries on from where the pages are', (
+    tester,
+  ) async {
     await pumpSlide(tester, PlaceKind.now);
     await pumpSlide(tester, PlaceKind.floor);
     await tester.pump(const Duration(milliseconds: 100));
+    final floorBefore = centre(tester, 'floor');
+    final nowBefore = centre(tester, 'now');
     await pumpSlide(tester, PlaceKind.pulls);
+    // The frame the second switch is built in: nobody has moved yet.
+    expect(centre(tester, 'floor'), closeTo(floorBefore, 0.01));
+    expect(centre(tester, 'now'), closeTo(nowBefore, 0.01));
+    expect(centre(tester, 'pulls'), greaterThan(width));
     await tester.pump(const Duration(milliseconds: 60));
-    // Pull requests is the one coming in; Work, which was coming in, is the one
-    // leaving. Nothing of Now is left to overlap them.
-    expect(find.text('now'), findsNothing);
+    // Pull requests comes in, and Work, which was coming in, leaves to the left
+    // of it.
     expect(centre(tester, 'pulls'), greaterThan(centre(tester, 'floor')));
+    expect(centre(tester, 'floor'), lessThan(floorBefore + 0.01));
     await tester.pumpAndSettle();
     expect(find.text('floor'), findsNothing);
+    expect(find.text('now'), findsNothing);
     expect(centre(tester, 'pulls'), closeTo(width / 2, 0.5));
+  });
+
+  testWidgets('a switch back to the page still leaving turns it round', (
+    tester,
+  ) async {
+    await pumpSlide(tester, PlaceKind.now);
+    await pumpSlide(tester, PlaceKind.floor);
+    await tester.pump(const Duration(milliseconds: 100));
+    final nowBefore = centre(tester, 'now');
+    final floorBefore = centre(tester, 'floor');
+    await pumpSlide(tester, PlaceKind.now);
+    expect(centre(tester, 'now'), closeTo(nowBefore, 0.01));
+    expect(centre(tester, 'floor'), closeTo(floorBefore, 0.01));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(centre(tester, 'now'), greaterThan(nowBefore));
+    expect(centre(tester, 'floor'), greaterThan(floorBefore));
+    await tester.pumpAndSettle();
+    expect(find.text('floor'), findsNothing);
+    expect(centre(tester, 'now'), closeTo(width / 2, 0.5));
+  });
+
+  for (final (from, to) in [
+    (PlaceKind.now, PlaceKind.floor),
+    (PlaceKind.floor, PlaceKind.now),
+  ]) {
+    testWidgets('a page is built once and keeps its state across a slide, '
+        '${from.name} to ${to.name}', (tester) async {
+      _Probe.builds.clear();
+      Widget probes(PlaceKind kind) => SizedBox(
+        width: width - 32,
+        height: 568,
+        child: PlaceSlide(
+          placeKey: kind,
+          rank: placeRank(kind),
+          child: _Probe(kind.name),
+        ),
+      );
+      await pumpKit(tester, probes(from), width: width);
+      await tester.drag(find.byType(ListView), const Offset(0, -300));
+      await tester.pump();
+      final offset = tester
+          .widget<ListView>(find.byType(ListView))
+          .controller!
+          .offset;
+      expect(offset, greaterThan(0));
+
+      await pumpKit(tester, probes(to), width: width);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      // The page that left was built once, the one that arrived once, and the
+      // one that left kept its scroll offset while it was on its way out.
+      expect(_Probe.builds[from.name], 1);
+      expect(_Probe.builds[to.name], 1);
+
+      // Back again, and then to the page that is still leaving: it is turned
+      // round, not built again; the one that had gone is built anew.
+      await pumpKit(tester, probes(from), width: width);
+      await tester.pump(const Duration(milliseconds: 100));
+      await pumpKit(tester, probes(to), width: width);
+      await tester.pumpAndSettle();
+      expect(_Probe.builds[to.name], 1);
+      expect(_Probe.builds[from.name], 2);
+    });
+  }
+
+  testWidgets('a leaving page keeps its scroll offset until it is gone', (
+    tester,
+  ) async {
+    _Probe.builds.clear();
+    Widget probes(PlaceKind kind) => SizedBox(
+      width: width - 32,
+      height: 568,
+      child: PlaceSlide(
+        placeKey: kind,
+        rank: placeRank(kind),
+        child: _Probe(kind.name),
+      ),
+    );
+    await pumpKit(tester, probes(PlaceKind.now), width: width);
+    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    await tester.pump();
+    final before = tester
+        .widget<ListView>(find.byType(ListView))
+        .controller!
+        .offset;
+    await pumpKit(tester, probes(PlaceKind.floor), width: width);
+    await tester.pump(const Duration(milliseconds: 100));
+    final controller = tester
+        .widgetList<ListView>(find.byType(ListView))
+        .firstWhere((view) => view.controller!.offset == before)
+        .controller!;
+    expect(controller.offset, before);
+    await tester.pumpAndSettle();
   });
 
   testWidgets('a change inside a place moves nothing', (tester) async {
@@ -136,4 +239,40 @@ void main() {
     await pumpSlide(tester, PlaceKind.floor);
     expect(find.text('thread'), findsNothing);
   });
+}
+
+/// A page with state to lose: it counts its builds of State and scrolls.
+class _Probe extends StatefulWidget {
+  const _Probe(this.name);
+
+  final String name;
+  static final builds = <String, int>{};
+
+  @override
+  State<_Probe> createState() => _ProbeState();
+}
+
+class _ProbeState extends State<_Probe> {
+  final controller = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _Probe.builds[widget.name] = (_Probe.builds[widget.name] ?? 0) + 1;
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    controller: controller,
+    children: [
+      Text(widget.name),
+      for (var i = 0; i < 60; i++) Text('${widget.name} row $i'),
+    ],
+  );
 }

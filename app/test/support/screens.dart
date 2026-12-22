@@ -99,6 +99,7 @@ import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/host_grants_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/library_model.dart';
+import 'package:marshal_app/src/model/suggestions_model.dart' as suggestions;
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/marshal_activity.dart';
 import 'package:marshal_app/src/model/marshal_blocker.dart';
@@ -161,6 +162,7 @@ import 'package:marshal_app/src/ui/library/memory_tab.dart';
 import 'package:marshal_app/src/ui/library/plugins_tab.dart';
 import 'package:marshal_app/src/ui/library/sessions_tab.dart';
 import 'package:marshal_app/src/ui/library/skills_tab.dart';
+import 'package:marshal_app/src/ui/library/suggestions_section.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
 import 'package:marshal_app/src/ui/settings/environments_section.dart';
@@ -1159,6 +1161,16 @@ Widget _library({StateKind? state, int tab = 0}) {
       project: '/home/u/marshal',
       projects: const ['/home/u/marshal', '/home/u/other'],
       modelFor: memoryFor,
+      suggestions: suggestions.SuggestionsModel.fixture(
+        const [_pendingSuggestion],
+        const [_approvedSuggestion],
+        project: '/home/u/marshal',
+      ),
+      suggestionsFor: (root) => suggestions.SuggestionsModel.fixture(
+        const [_pendingSuggestion],
+        const [_approvedSuggestion],
+        project: root,
+      ),
     ),
     sessions: (tabs, state) =>
         SessionsTab(model: sessions, tabs: tabs, state: state),
@@ -1166,6 +1178,149 @@ Widget _library({StateKind? state, int tab = 0}) {
     state: state,
   );
 }
+
+/// One pending suggestion: a cited turn that resolves, and an original lesson
+/// the reviewer can edit without changing.
+const _pendingSuggestion = suggestions.SuggestionEntry(
+  id: 1,
+  kind: 'fact',
+  state: 'pending',
+  originalLesson: 'check the package first',
+  lesson: 'check the package first',
+  revision: 1,
+  sources: [
+    suggestions.SuggestionSource(
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      rationale: 'user asked and test passed',
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 1', accessible: true),
+      ],
+    ),
+  ],
+  sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+);
+
+/// One pending suggestion whose every cited turn is gone.
+const _unavailableSourceSuggestion = suggestions.SuggestionEntry(
+  id: 2,
+  kind: 'architecture',
+  state: 'pending',
+  originalLesson: 'run the tests twice',
+  lesson: 'run the tests twice',
+  revision: 1,
+  sources: [
+    suggestions.SuggestionSource(
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      rationale: 'user asked and test passed',
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 2', accessible: false),
+      ],
+    ),
+  ],
+  sourceAvailable: false,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+);
+
+const _approvedSuggestion = suggestions.SuggestionEntry(
+  id: 3,
+  kind: 'decision',
+  state: 'approved',
+  originalLesson: 'use the shared cache',
+  lesson: 'use the shared cache',
+  revision: 2,
+  memoryID: 9,
+  sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+  resolvedAt: '2026-11-17T03:06:00Z',
+);
+
+const _dismissedSuggestion = suggestions.SuggestionEntry(
+  id: 4,
+  kind: 'fact',
+  state: 'dismissed',
+  originalLesson: 'keep the build cache warm',
+  lesson: 'keep the build cache warm',
+  revision: 2,
+  sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+  resolvedAt: '2026-11-17T03:06:00Z',
+);
+
+const _coveredSuggestion = suggestions.SuggestionEntry(
+  id: 5,
+  kind: 'fact',
+  state: 'covered',
+  originalLesson: 'lock the toolchain version',
+  lesson: 'lock the toolchain version',
+  revision: 2,
+  sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+  resolvedAt: '2026-11-17T03:06:00Z',
+);
+
+const _undoneSuggestion = suggestions.SuggestionEntry(
+  id: 6,
+  kind: 'fact',
+  state: 'undone',
+  originalLesson: 'pin the linter version',
+  lesson: 'pin the linter version',
+  revision: 3,
+  memoryID: 10,
+  sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+  resolvedAt: '2026-11-17T03:06:00Z',
+);
+
+/// The Suggestions section pumped inside the app, with one fixture.
+Widget _suggestions({
+  StateKind? state,
+  List<suggestions.SuggestionEntry> pending = const [_pendingSuggestion],
+  List<suggestions.SuggestionEntry> resolved = const [_approvedSuggestion],
+  String? error,
+}) {
+  final model = suggestions.SuggestionsModel.fixture(
+    pending,
+    resolved,
+    project: '/home/u/marshal',
+    error: error,
+  );
+  return EmberApp(
+    brightness: Brightness.light,
+    home: SingleChildScrollView(
+      padding: const EdgeInsets.all(Space.s20),
+      child: SuggestionsSection(model: model, state: state),
+    ),
+  );
+}
+
+/// One registered Suggestions screen case, with every required state.
+ScreenCase _suggestionsCase(
+  String name, {
+  List<suggestions.SuggestionEntry> pending = const [_pendingSuggestion],
+  List<suggestions.SuggestionEntry> resolved = const [_approvedSuggestion],
+  String? error,
+}) => ScreenCase(
+  name: name,
+  ready: () => _suggestions(pending: pending, resolved: resolved, error: error),
+  states: {
+    for (final kind in requiredStates)
+      kind: () => _suggestions(
+        state: kind,
+        pending: pending,
+        resolved: resolved,
+        error: error,
+      ),
+  },
+);
 
 /// One pull request the enforcement tests draw: a record and the view a card
 /// reads, so the place and the card are pumped together.
@@ -4696,6 +4851,46 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates)
         kind: () => _library(tab: 4, state: kind),
     },
+  ),
+  _suggestionsCase('library · suggestions'),
+  _suggestionsCase('library · suggestions · pending'),
+  _suggestionsCase(
+    'library · suggestions · empty',
+    pending: const [],
+    resolved: const [],
+  ),
+  _suggestionsCase(
+    'library · suggestions · approved',
+    pending: const [],
+    resolved: const [_approvedSuggestion],
+  ),
+  _suggestionsCase(
+    'library · suggestions · dismissed',
+    pending: const [],
+    resolved: const [_dismissedSuggestion],
+  ),
+  _suggestionsCase(
+    'library · suggestions · covered',
+    pending: const [],
+    resolved: const [_coveredSuggestion],
+  ),
+  _suggestionsCase(
+    'library · suggestions · undone',
+    pending: const [],
+    resolved: const [_undoneSuggestion],
+  ),
+  _suggestionsCase(
+    'library · suggestions · unavailable source',
+    pending: const [_unavailableSourceSuggestion],
+    resolved: const [],
+  ),
+  _suggestionsCase(
+    'library · suggestions · stale revision',
+    error: 'suggestion revision is stale',
+  ),
+  _suggestionsCase(
+    'library · suggestions · unavailable ledger',
+    error: 'The daemon has no database for this project.',
   ),
   ScreenCase(
     name: 'settings · hosts',

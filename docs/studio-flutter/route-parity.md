@@ -155,6 +155,11 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/library/skills/preview` | previewSkill |  |
 | POST | `/api/library/skills/type` | setSkillType |  |
 | POST | `/api/library/skills/type/undo` | undoSkillType |  |
+| GET | `/api/library/suggestions` | suggestions |  |
+| PATCH | `/api/library/suggestions/X` | editSuggestion |  |
+| POST | `/api/library/suggestions/X/approve` | approveSuggestion |  |
+| POST | `/api/library/suggestions/X/dismiss` | dismissSuggestion |  |
+| POST | `/api/library/suggestions/X/undo` | undoSuggestion |  |
 | GET | `/api/marshal/access?host=…` | marshalAccess | the project page's section and a task's access row |
 | PUT | `/api/marshal/access/default` | putMarshalAccessDefault | the project page sets what Marshal may do |
 | PUT | `/api/marshal/access/override` | putMarshalAccessOverride |  |

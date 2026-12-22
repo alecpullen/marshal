@@ -181,9 +181,11 @@ func TestCompletionLinksSameRepo(t *testing.T) {
 		t.Fatalf("re-link journalled a second link: %d events became %d", len(two.History), len(again.History))
 	}
 
-	// An identical request replays the journalled item rather than writing.
+	// An identical request replays without writing: a patch record answers the
+	// item at its current version, which the re-link above has left as again
+	// (design D5).
 	replay := linkCommand(t, c, i.ID, "link-url", "link_pr", i.Version, &FactoryCompletionCommand{Link: "https://github.com/owner/repo/pull/12"})
-	if !reflect.DeepEqual(replay, linked) {
+	if !reflect.DeepEqual(replay, again) {
 		t.Fatalf("replay: %+v", replay.Completion)
 	}
 

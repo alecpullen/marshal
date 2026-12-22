@@ -153,7 +153,13 @@ func TestRetriedRequestReturnsTheItemItProduced(t *testing.T) {
 		t.Fatal(e)
 	}
 	first := json.RawMessage(`{"kind":"note","n":1}`)
-	b, e := s.Update(a.ID, "u1", 1, first, func(i *FactoryItem) error { i.Title = "two"; return nil }, now)
+	b, e := s.Update(a.ID, "u1", 1, first, func(i *FactoryItem) error {
+		i.Title = "two"
+		// A large change stays a whole record, so its retry reads the item it
+		// produced from the journal (design D5).
+		i.History = append(i.History, FactoryEvent{Sequence: 2, At: now, Kind: "note", Message: strings.Repeat("x", 6000)})
+		return nil
+	}, now)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -211,7 +217,13 @@ func TestItemForRequestReadsItsRecord(t *testing.T) {
 		t.Fatal(e)
 	}
 	first := json.RawMessage(`{"kind":"note","n":1}`)
-	b, e := s.Update(a.ID, "u1", 1, first, func(i *FactoryItem) error { i.Title = "two"; return nil }, now)
+	b, e := s.Update(a.ID, "u1", 1, first, func(i *FactoryItem) error {
+		i.Title = "two"
+		// A large change stays a whole record, so its retry reads the item it
+		// produced from the journal (design D5).
+		i.History = append(i.History, FactoryEvent{Sequence: 2, At: now, Kind: "note", Message: strings.Repeat("x", 6000)})
+		return nil
+	}, now)
 	if e != nil {
 		t.Fatal(e)
 	}

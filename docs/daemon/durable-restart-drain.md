@@ -162,3 +162,9 @@ A roll stops the old process before it starts the new one, so a restart that the
 - Drive Studio against direct and forwarded fixture hosts. Start on one device, close it, answer an existing approval on another device, and verify the original drain and final build there. Exercise withdrawal, a lost mutation response, an alias repointed to another daemon, and a target replaced while its sheet is open. Verify the destination refuses Studio mutations with its opt-in off even over a forwarded socket. Register host-detail fixtures for staged, draining, reconnecting, completed, failed, legacy and read-only states alongside the usual loading, empty, stale, error and unavailable cases. Cover narrow layouts, keyboard access and draft retention.
 
 The implementation plan should identify every existing admission point and its owner, choose the portable mechanism for pinning and launching the target, and exercise Linux and macOS service layouts. The existing stdlib-only bridge boundary and ACP wire contracts apply throughout.
+
+## Factory journal patches
+
+The Factory journal now writes format 3 patch records for small changes; see
+[`factory-journal.md`](factory-journal.md) for `MARSHAL_FACTORY_PATCH=never`
+and the rollback path across format 3.

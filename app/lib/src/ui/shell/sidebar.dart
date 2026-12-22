@@ -436,6 +436,7 @@ class _SidebarState extends State<Sidebar> {
   /// and a place is its icon here).
   static IconData _icon(PlaceKind kind) => switch (kind) {
     PlaceKind.floor => Glyphs.square_grid_2x2,
+    PlaceKind.now => Glyphs.clock,
     PlaceKind.marshal => Glyphs.chat_bubble_2,
     PlaceKind.overview => Glyphs.gauge,
     PlaceKind.inbox => Glyphs.tray,

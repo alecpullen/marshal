@@ -355,6 +355,7 @@ int? _countOrNull(int count) => count == 0 ? null : count;
 /// their names, and only the visible words say Needs you.
 String _label(PlaceKind kind) => switch (kind) {
   PlaceKind.floor => 'Factory floor',
+  PlaceKind.now => 'Now',
   PlaceKind.overview => 'Overview',
   PlaceKind.inbox => 'Needs you',
   PlaceKind.pulls => 'Pull requests',

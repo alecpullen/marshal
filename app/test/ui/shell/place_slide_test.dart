@@ -125,4 +125,15 @@ void main() {
     expect(find.text('now'), findsNothing);
     expect(centre(tester, 'floor'), closeTo(width / 2, 0.5));
   });
+
+  testWidgets('a place the sidebar does not list changes at once', (
+    tester,
+  ) async {
+    await pumpSlide(tester, PlaceKind.now);
+    await pumpSlide(tester, PlaceKind.thread);
+    expect(find.text('now'), findsNothing);
+    expect(centre(tester, 'thread'), closeTo(width / 2, 0.5));
+    await pumpSlide(tester, PlaceKind.floor);
+    expect(find.text('thread'), findsNothing);
+  });
 }

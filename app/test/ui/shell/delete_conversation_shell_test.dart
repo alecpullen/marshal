@@ -62,8 +62,6 @@ void main() {
       );
     }
     await tester.pump();
-    // A switch of place slides for `Motion.base`; the old page is gone after it.
-    await tester.pump(const Duration(milliseconds: 300));
   }
 
   /// Records what this build asked the page to name, as the address test does.

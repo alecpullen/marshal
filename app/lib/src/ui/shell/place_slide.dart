@@ -14,6 +14,8 @@ int placeRank(PlaceKind kind) => switch (kind) {
   _ => 10 + kind.index,
 };
 
+const int _listed = 10;
+
 /// Slides the shell's content across when the place changes kind, and does
 /// nothing when it only changes what it shows: selecting an item, opening a
 /// view or a link inside a place keeps [placeKey], so nothing moves.
@@ -21,7 +23,8 @@ int placeRank(PlaceKind kind) => switch (kind) {
 /// The page the person leaves slides out as the new one slides in, in the
 /// direction the sidebar order gives. A second switch before the first has
 /// finished starts from where the first one is: the page on its way in becomes
-/// the one on its way out. [Motion.of] is zero for reduced motion, and then the
+/// the one on its way out. Only the four places the sidebar lists slide among
+/// themselves. [Motion.of] is zero for reduced motion, and then the
 /// page changes at once.
 class PlaceSlide extends StatefulWidget {
   const PlaceSlide({
@@ -62,6 +65,13 @@ class _PlaceSlideState extends State<PlaceSlide>
   void didUpdateWidget(PlaceSlide old) {
     super.didUpdateWidget(old);
     if (old.placeKey == widget.placeKey) return;
+    // Only the places the sidebar lists slide. A thread, a project or Settings
+    // is reached from inside one of them and changes at once.
+    if (old.rank >= _listed || widget.rank >= _listed) {
+      _controller.stop();
+      _outgoing = null;
+      return;
+    }
     final duration = Motion.of(context, Motion.base);
     if (duration == Duration.zero) {
       _controller.stop();

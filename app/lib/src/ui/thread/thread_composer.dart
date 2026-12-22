@@ -66,6 +66,8 @@ class ThreadComposer extends StatefulWidget {
     this.referenceSlot,
     this.referenceBlock,
     this.onReferenceSent,
+    this.hint,
+    this.consume,
   });
 
   final ComposerModel model;
@@ -83,6 +85,14 @@ class ThreadComposer extends StatefulWidget {
   /// Called once a send carrying the reference block was acknowledged, so
   /// the chips are cleared only then and never on a failure.
   final VoidCallback? onReferenceSent;
+
+  /// What the empty field says, for a conversation that asks for something else
+  /// than a reply. Null keeps a thread's own words.
+  final String? hint;
+
+  /// Offered what is about to be sent, when it is the text alone. True says it
+  /// was acted on here, so the field is cleared and nothing is sent.
+  final bool Function(String text)? consume;
 
   /// Who the next turn is addressed to, named above the field. Null draws no
   /// name, which is what a host that does not know the recipient leaves.
@@ -195,6 +205,13 @@ class _ThreadComposerState extends State<ThreadComposer> {
     if (model.readOnly || _sending) return;
     final text = _text.text;
     final block = widget.referenceBlock?.call().trim() ?? '';
+    if (block.isEmpty &&
+        model.mentions.isEmpty &&
+        model.attachments.isEmpty &&
+        (widget.consume?.call(text) ?? false)) {
+      widget.view.draft = '';
+      return;
+    }
     final message = block.isEmpty
         ? text
         : withMarshalReferenceBlock(text, block);
@@ -257,9 +274,11 @@ class _ThreadComposerState extends State<ThreadComposer> {
               Composer(
                 controller: _text,
                 focusNode: _focus,
-                hint: model.running
-                    ? 'Steer the agent…'
-                    : 'Reply to the agent…',
+                hint:
+                    widget.hint ??
+                    (model.running
+                        ? 'Steer the agent…'
+                        : 'Reply to the agent…'),
                 running: model.running,
                 readOnly: model.readOnly,
                 readOnlyReason: model.readOnlyReason,

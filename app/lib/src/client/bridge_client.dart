@@ -1049,6 +1049,70 @@ class BridgeClient {
     query: {'project': project},
   );
 
+  /// GET /api/library/suggestions?project=…: the project's suggestions,
+  /// pending first and then resolved history.
+  Future<SuggestionsResult> suggestions({required String project}) => _objectOf(
+    '/api/library/suggestions',
+    SuggestionsResult.fromJson,
+    query: {'project': project},
+  );
+
+  /// PATCH /api/library/suggestions/{id}?project=…: changes a pending
+  /// suggestion's lesson and kind at its revision.
+  Future<SuggestionResult> editSuggestion({
+    required String project,
+    required int id,
+    required int revision,
+    required String lesson,
+    required String kind,
+  }) => _objectOf(
+    '/api/library/suggestions/$id',
+    SuggestionResult.fromJson,
+    method: 'PATCH',
+    query: {'project': project},
+    body: SuggestionEdit(revision: revision, lesson: lesson, kind: kind),
+  );
+
+  /// POST /api/library/suggestions/{id}/approve?project=…: applies a
+  /// pending suggestion to project memory at its revision.
+  Future<SuggestionResult> approveSuggestion({
+    required String project,
+    required int id,
+    required int revision,
+  }) => _objectOf(
+    '/api/library/suggestions/$id/approve',
+    SuggestionResult.fromJson,
+    method: 'POST',
+    query: {'project': project},
+    body: SuggestionDecision(revision: revision),
+  );
+
+  /// POST /api/library/suggestions/{id}/dismiss?project=…: resolves a
+  /// pending suggestion as dismissed at its revision.
+  Future<SuggestionResult> dismissSuggestion({
+    required String project,
+    required int id,
+    required int revision,
+  }) => _objectOf(
+    '/api/library/suggestions/$id/dismiss',
+    SuggestionResult.fromJson,
+    method: 'POST',
+    query: {'project': project},
+    body: SuggestionDecision(revision: revision),
+  );
+
+  /// POST /api/library/suggestions/{id}/undo?project=…: undoes an approved
+  /// suggestion when its linked memory is unchanged.
+  Future<SuggestionResult> undoSuggestion({
+    required String project,
+    required int id,
+  }) => _objectOf(
+    '/api/library/suggestions/$id/undo',
+    SuggestionResult.fromJson,
+    method: 'POST',
+    query: {'project': project},
+  );
+
   // MCP clients and their factory grants (F7).
 
   /// GET /api/clients: every registered MCP client.
@@ -2969,6 +3033,37 @@ class BridgeClient {
     CoordinatorStopResult.fromJson,
     method: 'POST',
   );
+
+  // The always-on Marshal (docs/marshal-always-on). A daemon older than these
+  // routes answers 404, which the page reads as "this daemon can't run Marshal
+  // yet" rather than as an error.
+
+  /// GET /api/marshal/home: this host's one Marshal conversation, and whether
+  /// an agent is behind it.
+  Future<MarshalHome> marshalHome() =>
+      _objectOf('/api/marshal/home', MarshalHome.fromJson);
+
+  /// GET /api/marshal/watch: what Marshal is watching, asking and has done.
+  Future<MarshalWatch> marshalWatch() =>
+      _objectOf('/api/marshal/watch', MarshalWatch.fromJson);
+
+  /// POST /api/marshal/decisions/{id}/answer: presses one of a decision's
+  /// options, as the person who is signed in.
+  Future<void> answerMarshalDecision(
+    String decisionId,
+    MarshalAnswerRequest request,
+  ) => _post(
+    '/api/marshal/decisions/${Uri.encodeComponent(decisionId)}/answer',
+    request,
+  );
+
+  /// POST /api/marshal/watching: pauses the watch, or resumes it.
+  Future<void> setMarshalWatching(MarshalWatchingRequest request) =>
+      _post('/api/marshal/watching', request);
+
+  /// POST /api/marshal/commitments/{id}/drop: stops watching one commitment.
+  Future<void> dropMarshalCommitment(String id) =>
+      _post('/api/marshal/commitments/${Uri.encodeComponent(id)}/drop', null);
 
   /// One settings read or write, with the ETag the answer named.
   Future<ProjectSettingsVersion> _settingsOf(

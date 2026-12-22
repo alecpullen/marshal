@@ -61,6 +61,15 @@
     ]
   },
   {
+    "method": "answerMarshalDecision",
+    "http": "POST",
+    "path": "/api/marshal/decisions/decision-1/answer",
+    "query": [],
+    "body": [
+      "optionId"
+    ]
+  },
+  {
     "method": "answerPermission",
     "http": "POST",
     "path": "/api/permissions/tool-1",
@@ -102,6 +111,17 @@
     "path": "/api/pending/id-1/approve",
     "query": [],
     "body": []
+  },
+  {
+    "method": "approveSuggestion",
+    "http": "POST",
+    "path": "/api/library/suggestions/1/approve",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "revision"
+    ]
   },
   {
     "method": "audit",
@@ -595,6 +615,24 @@
     ]
   },
   {
+    "method": "dismissSuggestion",
+    "http": "POST",
+    "path": "/api/library/suggestions/1/dismiss",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "revision"
+    ]
+  },
+  {
+    "method": "dropMarshalCommitment",
+    "http": "POST",
+    "path": "/api/marshal/commitments/commitment-1/drop",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "editReviewDraft",
     "http": "PUT",
     "path": "/api/automations/review/drafts/draft-1",
@@ -612,6 +650,19 @@
     "body": [
       "content",
       "id",
+      "revision"
+    ]
+  },
+  {
+    "method": "editSuggestion",
+    "http": "PATCH",
+    "path": "/api/library/suggestions/1",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "kind",
+      "lesson",
       "revision"
     ]
   },
@@ -1033,6 +1084,20 @@
     "query": [
       "projectId"
     ],
+    "body": []
+  },
+  {
+    "method": "marshalHome",
+    "http": "GET",
+    "path": "/api/marshal/home",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "marshalWatch",
+    "http": "GET",
+    "path": "/api/marshal/watch",
+    "query": [],
     "body": []
   },
   {
@@ -1969,6 +2034,15 @@
     ]
   },
   {
+    "method": "setMarshalWatching",
+    "http": "POST",
+    "path": "/api/marshal/watching",
+    "query": [],
+    "body": [
+      "paused"
+    ]
+  },
+  {
     "method": "setMemoryConfidence",
     "http": "POST",
     "path": "/api/library/memory/1/confidence",
@@ -2178,6 +2252,15 @@
     ]
   },
   {
+    "method": "suggestions",
+    "http": "GET",
+    "path": "/api/library/suggestions",
+    "query": [
+      "project"
+    ],
+    "body": []
+  },
+  {
     "method": "terminalEvents",
     "http": "GET",
     "path": "/api/agents/agent-1/terminal/terminal-1/events",
@@ -2241,6 +2324,15 @@
       "source",
       "type"
     ]
+  },
+  {
+    "method": "undoSuggestion",
+    "http": "POST",
+    "path": "/api/library/suggestions/1/undo",
+    "query": [
+      "project"
+    ],
+    "body": []
   },
   {
     "method": "updateBacklogEntry",

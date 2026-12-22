@@ -367,6 +367,9 @@ class FloorList extends StatelessWidget {
         waitWord(row.group),
       row.nowLine,
       if (row.blockingQueuedLabel.isNotEmpty) row.blockingQueuedLabel,
+      // The narrow row has no where column, and two daemons can hold work that
+      // reads the same: the sentence names the host instead (F06, F13).
+      if (narrow && showHosts && order.host.isNotEmpty) order.host,
       if (placed.isNotEmpty) 'on $placed',
       if (lost) hostLossWords(loss),
       if (unreachable)

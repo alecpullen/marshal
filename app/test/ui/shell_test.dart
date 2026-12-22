@@ -1100,6 +1100,8 @@ void main() {
         EmberApp(brightness: Brightness.light, home: shell),
       );
       await tester.pump();
+      // The previous place slides out for `Motion.base` after a switch.
+      await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.textContaining('is built'), findsOneWidget);
       expect(find.textContaining('per-host bridge'), findsOneWidget);
@@ -1113,6 +1115,7 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('is built'), findsOneWidget);
     expect(find.textContaining('later phase'), findsNothing);
   });

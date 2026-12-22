@@ -359,6 +359,7 @@ void main() {
           model: model,
           now: now,
           groups: floorGroupsOf(model, now, statuses: statuses),
+          foldOverrides: const {'rack': true},
           onNewWorkOrder: () {},
         ),
         width: 1440,
@@ -374,7 +375,7 @@ void main() {
       expect(find.text('Reviewing'), findsOneWidget);
 
       // The stage is a fact about the item, so every row still shows it.
-      expect(find.byType(StageStrip), findsWidgets);
+      expect(find.byType(StageMarker), findsWidgets);
     },
   );
 

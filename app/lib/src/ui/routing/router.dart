@@ -13,25 +13,19 @@ GoRouter studioRouter({
 }) => GoRouter(
   initialLocation: locationOf(initial),
   redirect: (context, state) => legacyRedirect(state.uri),
-  // One page for every place: the shell stays where it is, and the place's
-  // own content slides in it (`PlaceSlide`). A route that built a page of its
-  // own slid the whole shell, the sidebar with it, and a selection under
+  // One route, so one page, for every place: the shell stays where it is, and
+  // the place's own content slides in it (`PlaceSlide`). A route of its own for
+  // `/now` and `/work` slid the whole shell, the sidebar with it, a switch
+  // between two other places did not slide at all, and a selection under
   // `/now/<host>/<id>` pushed a second page on `/now`.
   routes: [
-    for (final path in const [
-      '/now',
-      '/now/:host/:id',
-      '/work',
-      '/work/:host/:id',
-      '/:rest(.*)',
-    ])
-      GoRoute(
-        path: path,
-        pageBuilder: (context, state) => NoTransitionPage<void>(
-          key: const ValueKey<String>('studio'),
-          child: buildPlace(context, placeOf(state.uri)),
-        ),
+    GoRoute(
+      path: '/:rest(.*)',
+      pageBuilder: (context, state) => NoTransitionPage<void>(
+        key: state.pageKey,
+        child: buildPlace(context, placeOf(state.uri)),
       ),
+    ),
   ],
 );
 

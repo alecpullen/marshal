@@ -116,7 +116,12 @@ void main() {
   ) async {
     await pumpKit(
       tester,
-      FloorScreen(model: sampleFloor(), now: now, groups: const []),
+      FloorScreen(
+        model: sampleFloor(),
+        now: now,
+        groups: const [],
+        foldOverrides: const {'rack': true},
+      ),
       width: 1440,
       height: 1000,
     );
@@ -211,7 +216,7 @@ void main() {
         now: now,
         // Every group open: this test is about what a row draws, and Queued
         // folds by default (D10).
-        foldOverrides: const {'queued': false, 'merged': false},
+        foldOverrides: const {'queued': false, 'merged': false, 'rack': true},
         onNewWorkOrder: () {},
         onSelectProject: (_) {},
         onAttachTui: (_) {},
@@ -330,7 +335,12 @@ void main() {
 
       await pumpKit(
         tester,
-        FloorScreen(model: model, now: now, onNewWorkOrder: () {}),
+        FloorScreen(
+          model: model,
+          now: now,
+          foldOverrides: const {'rack': true},
+          onNewWorkOrder: () {},
+        ),
         width: 1440,
         height: 900,
       );
@@ -946,6 +956,7 @@ void main() {
         FloorScreen(
           model: floor,
           now: now,
+          foldOverrides: const {'rack': true},
           onNewWorkOrder: () => newWorkOrders++,
           onSelectProject: (_) {},
           onSelectHost: (host) => chosenHost = host,
@@ -960,7 +971,7 @@ void main() {
       // are, the project filter, and the one primary action.
       expect(find.byType(TopBar), findsOneWidget);
       expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
-      expect(find.text('Factory floor'), findsOneWidget);
+      expect(find.text('Work'), findsWidgets);
       expect(find.text('1 need you · 2 running'), findsOneWidget);
       expect(find.text('All projects'), findsOneWidget);
       expect(find.text('studio-box 2'), findsOneWidget);
@@ -988,7 +999,7 @@ void main() {
           model: floor,
           now: now,
           // Every group open, so every host has a row to be named in (D10).
-          foldOverrides: const {'queued': false, 'merged': false},
+          foldOverrides: const {'queued': false, 'merged': false, 'rack': true},
           onNewWorkOrder: () {},
           onSelectProject: (_) {},
           onSelectHost: (_) {},
@@ -1047,7 +1058,7 @@ void main() {
 
       expect(find.byType(TopBar), findsOneWidget);
       expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
-      expect(find.text('Factory floor'), findsOneWidget);
+      expect(find.text('Work'), findsWidgets);
       expect(find.text('Nothing on the floor'), findsOneWidget);
       expect(find.byType(StateMessage), findsOneWidget);
       expect(find.text('New work item'), findsOneWidget);

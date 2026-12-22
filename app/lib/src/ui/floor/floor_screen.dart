@@ -635,8 +635,20 @@ class _FloorScreenState extends State<FloorScreen> {
 
   /// Whether the item opens in the detail pane: the caller gave one, and a link
   /// that named an item this host does not have opens nothing (D10).
+  ///
+  /// A person who pinned the item to the side (D6) chose that panel, so on a
+  /// window wide enough to hold it the pinned panel is what opens and the pane
+  /// stays out of its way: two panels for one item would be one too many.
   bool get _detailOn =>
-      widget.detailBuilder != null && widget.missingItem == null;
+      widget.detailBuilder != null &&
+      widget.missingItem == null &&
+      !_pinnedPanelWanted;
+
+  bool get _pinnedPanelWanted {
+    if (!widget.pinned || widget.itemBuilder == null) return false;
+    final width = _width > 0 ? _width : MediaQuery.sizeOf(context).width;
+    return width >= Layout.medium;
+  }
 
   /// Whether the item is the pinned panel: pinned, and wide enough that the
   /// Floor has a side.

@@ -6,42 +6,32 @@ import 'redirects.dart';
 import 'routes.dart';
 
 /// The Studio's router: one catch-all route, so every place keeps the path it
-/// has today (architecture.md §3.1). The fine-grained tree comes in R2.
+/// has today (architecture.md §3.1).
 GoRouter studioRouter({
   required Place initial,
   required Widget Function(BuildContext context, Place place) buildPlace,
 }) => GoRouter(
   initialLocation: locationOf(initial),
   redirect: (context, state) => legacyRedirect(state.uri),
+  // One page for every place: the shell stays where it is, and the place's
+  // own content slides in it (`PlaceSlide`). A route that built a page of its
+  // own slid the whole shell, the sidebar with it, and a selection under
+  // `/now/<host>/<id>` pushed a second page on `/now`.
   routes: [
-    // Now's selection: `/now/<host>/<id>` opens the same place with that row
-    // selected (Studio redesign D8, D10).
-    GoRoute(
-      path: '/now',
-      builder: (context, state) => buildPlace(context, placeOf(state.uri)),
-      routes: [
-        GoRoute(
-          path: ':host/:id',
-          builder: (context, state) => buildPlace(context, placeOf(state.uri)),
+    for (final path in const [
+      '/now',
+      '/now/:host/:id',
+      '/work',
+      '/work/:host/:id',
+      '/:rest(.*)',
+    ])
+      GoRoute(
+        path: path,
+        pageBuilder: (context, state) => NoTransitionPage<void>(
+          key: const ValueKey<String>('studio'),
+          child: buildPlace(context, placeOf(state.uri)),
         ),
-      ],
-    ),
-    // Work's selection: `/work/<host>/<id>` is the same place with that item
-    // selected (Studio redesign D14).
-    GoRoute(
-      path: '/work',
-      builder: (context, state) => buildPlace(context, placeOf(state.uri)),
-      routes: [
-        GoRoute(
-          path: ':host/:id',
-          builder: (context, state) => buildPlace(context, placeOf(state.uri)),
-        ),
-      ],
-    ),
-    GoRoute(
-      path: '/:rest(.*)',
-      builder: (context, state) => buildPlace(context, placeOf(state.uri)),
-    ),
+      ),
   ],
 );
 

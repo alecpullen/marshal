@@ -198,4 +198,34 @@ void main() {
       expect(find.text(labelOf(parsePlace(want))), findsOneWidget);
     }
   });
+
+  testWidgets('every place is the one page, so a switch or a selection pushes '
+      'none', (tester) async {
+    final router = studioRouter(
+      initial: const Place.now(),
+      buildPlace: buildPlace,
+    );
+    addTearDown(router.dispose);
+    await pumpRouter(tester, router);
+
+    for (final location in const [
+      '/now/strix/wo-1',
+      '/work',
+      '/work/strix/wo-1',
+      '/pulls',
+      '/now',
+      '/floor/strix/wo-1',
+    ]) {
+      router.go(location);
+      await tester.pumpAndSettle();
+      // One match, so the framework's own page transition has nothing to run:
+      // the place slides inside the shell instead (`PlaceSlide`).
+      expect(
+        router.routerDelegate.currentConfiguration.matches,
+        hasLength(1),
+        reason: location,
+      );
+      expect(find.byType(Text), findsOneWidget, reason: location);
+    }
+  });
 }

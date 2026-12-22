@@ -76,6 +76,7 @@ import 'frame.dart';
 import 'host_switcher.dart';
 import 'keys.dart';
 import 'placeholder.dart';
+import 'place_slide.dart';
 import 'search_popover.dart';
 
 /// Builds the handoff review for a plan (F6 decision 8), bound to the frozen
@@ -784,7 +785,13 @@ class _ShellState extends State<Shell> {
   }
 
   /// The place's content, or the state that stands in for it (§7).
-  Widget _content() {
+  Widget _content() => PlaceSlide(
+    placeKey: widget.place.kind,
+    rank: placeRank(widget.place.kind),
+    child: _contentOf(),
+  );
+
+  Widget _contentOf() {
     final body = _body();
     final notice = widget.notice;
     if (notice == null) return body;

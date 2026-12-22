@@ -556,8 +556,8 @@ abstract final class Layout {
   /// Slim vertical icon rail on desktop.
   static const double rail = 52;
 
-  /// Top Factory Floor telemetry bar height.
-  static const double telemetryBar = 48;
+  /// The Studio's top bar height: above every page.
+  static const double topBar = 48;
 
   /// Fixed width and height of one DAG node card: the height carries its
   /// status word as well as its title (design-system.md §4, §10).

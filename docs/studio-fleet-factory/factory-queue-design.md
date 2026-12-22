@@ -154,13 +154,17 @@ All read from `main` at `47c62b8a`. Nothing was run.
     are tested together.
 15. **When B needs several items**, the factory merges their ready heads into a
     base branch of B's own (`marshal/factory/<B>/base`) and stacks B on that. If
-    the heads conflict, B does not start: it gets a decision naming the
-    conflicting needs.
+    the heads conflict and every conflicting need is settled, B does not start:
+    it gets a decision naming the conflicting needs. While any conflicting need
+    is still unmerged and owned by the factory, B waits in the queue instead,
+    and stacking is tried again when a need's head moves or merges.
 16. **When A moves, B is restacked.** A's head can change after B started: a
     repair round, a revision, a push. B finishes its current step, then its
     own commits are rebased onto A's new head before its next publish, and
     pushed with a lease on B's old head. A clean rebase needs only CI again. A
-    conflicted one becomes an implementer turn on B, and then a review.
+    conflicted one becomes an implementer turn on B, and then a review. Before
+    a restack or a target merge, untracked ignored files under `.gotmp/` are
+    removed; no other untracked file is touched.
 17. **B can be ready only while its needs are.** If A drops out of ready, B
     keeps working, but cannot be marked ready until A is ready again or merged.
 18. **When A merges, B is moved onto the target branch.** The factory retargets

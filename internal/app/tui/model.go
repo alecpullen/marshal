@@ -49,6 +49,7 @@ import (
 	"marshal/internal/app/tui/picker"
 	"marshal/internal/app/tui/postmortempanel"
 	"marshal/internal/app/tui/probe"
+	"marshal/internal/app/tui/recall"
 	"marshal/internal/app/tui/sddreview"
 	"marshal/internal/app/tui/sessionsheet"
 	"marshal/internal/app/tui/settings"
@@ -557,6 +558,10 @@ type Model struct {
 	// it apart from other docked panels. The zero value (nil) means the panel
 	// is closed.
 	tasksPanel *tasksPanelModel
+	// recallPanel is the Recall panel. It outlives a dock close so view state
+	// (query, page, inspection, selection) survives a reconnect to the same
+	// session; SetSession resets it for a different session.
+	recallPanel *recall.Model
 	// panelSeq is the monotonic source of dock panel IDs. A new panel takes
 	// the next value; IDs are never derived from a label and never reused, so
 	// a result from a closed panel can be told apart from its replacement.
@@ -794,6 +799,15 @@ func (m *Model) note(text string) {
 	if err := m.sess.AddNote(m.ctx, acpwire.Note{Text: text, ContentType: acpwire.ContentTypePlain}); err != nil {
 		m.log().Warn("note dropped", "error", err)
 	}
+}
+
+// applyRecallQuote writes a quoted block into the unsent composer. The Recall
+// panel calls it only after the server composed the whole new draft, so existing
+// text is kept and no in-flight prompt is touched: quoting never sends.
+func (m *Model) applyRecallQuote(text string) error {
+	m.input.SetValue(text)
+	m.refreshViewport()
+	return nil
 }
 
 func relPath(workingDir, path string) string {
@@ -2174,6 +2188,19 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.note("✗ delete failed: " + msg.Err.Error())
 		} else {
 			m.note("✓ deleted memory: " + msg.Title)
+		}
+		m.refreshViewport()
+		return m, nil
+	case memory.SuggestionActionMsg:
+		switch {
+		case msg.Err != nil:
+			m.note("✗ " + msg.Action + " failed: " + msg.Err.Error())
+		case msg.Action == "source":
+			m.note("Source: " + msg.Text)
+		case msg.Action == "edit":
+			m.note("✓ edited suggestion: " + msg.Text)
+		default:
+			m.note("✓ " + msg.Action + "d suggestion: " + msg.Text)
 		}
 		m.refreshViewport()
 		return m, nil
@@ -4521,6 +4548,27 @@ func (m *Model) startSessionRun(refusal string, quietBusy bool, run func(context
 	return *m, tea.Batch(sessionRunCmd(ctx, refusal, quietBusy, run), tickCmd(), spinnerTickCmd())
 }
 
+// startSessionRunSummary is startSessionRun whose run also returns a
+// result-time summary, carried on its agentFinishedMsg and noted on success.
+func (m *Model) startSessionRunSummary(refusal string, quietBusy bool, run func(context.Context) (string, error)) (tea.Model, tea.Cmd) {
+	if m.endStage != endIdle {
+		m.note("The conversation is ending; this request was not started.")
+		m.busy = false
+		m.refreshViewport()
+		return *m, nil
+	}
+	ctx := m.beginTurn()
+	return *m, tea.Batch(sessionRunSummaryCmd(ctx, refusal, quietBusy, run), tickCmd(), spinnerTickCmd())
+}
+
+// sessionRunSummaryCmd runs run under ctx and reports its end and summary.
+func sessionRunSummaryCmd(ctx context.Context, refusal string, quietBusy bool, run func(context.Context) (string, error)) tea.Cmd {
+	return func() tea.Msg {
+		summary, err := run(ctx)
+		return agentFinishedMsg{err: err, refusal: refusal, quietBusy: quietBusy, summary: summary}
+	}
+}
+
 // sessionRunCmd runs run under ctx and reports its end.
 func sessionRunCmd(ctx context.Context, refusal string, quietBusy bool, run func(context.Context) error) tea.Cmd {
 	return func() tea.Msg {
@@ -4889,8 +4937,9 @@ func (m *Model) startSDDAuthoring(parsed parsedSDDArgs) (tea.Model, tea.Cmd) {
 type agentFinishedMsg struct {
 	err       error
 	refusal   string
-	quietBusy bool // a follow-on start: a CodeBusy refusal writes no note
-	followed  bool // the end of a followed run, built from lastRun
+	quietBusy bool   // a follow-on start: a CodeBusy refusal writes no note
+	followed  bool   // the end of a followed run, built from lastRun
+	summary   string // a run's result-time summary, noted on success
 }
 type agentTickMsg struct{}
 type spinnerTickMsg struct{}
@@ -5885,6 +5934,9 @@ func (m Model) handleAgentFinished(msg agentFinishedMsg) (Model, tea.Cmd) {
 		// A completed turn proves the provider is reachable again — clear
 		// any stale provider notice from an earlier failed turn.
 		_ = m.sess.ClearNotice(m.ctx, acpwire.NoticeProvider)
+		if msg.summary != "" {
+			m.note(msg.summary)
+		}
 		m.successPulse = true
 		m.successPulseAt = m.now()
 		// A completed turn is the single point where the final assistant
@@ -7572,6 +7624,12 @@ func (m *Model) openMemory(fromKey bool) bool {
 	// failed listing did before the browser went through the seam.
 	m.dock.Open(memory.NewPanel(entries, err, func(id int64) error {
 		return sess.DeleteMemory(ctx, id)
+	}).WithSuggestions(memory.SuggestionSource{
+		List:    sess.Suggestions,
+		Edit:    sess.EditSuggestion,
+		Approve: sess.ApproveSuggestion,
+		Dismiss: sess.DismissSuggestion,
+		Undo:    sess.UndoSuggestion,
 	}))
 	return true
 }

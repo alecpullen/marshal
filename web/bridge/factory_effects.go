@@ -118,6 +118,16 @@ func (f *factoryEffects) CheckpointWorkerWorktree(ctx context.Context, item Fact
 	return f.git.checkpointWorkerWorktree(ctx, item, worker, effect)
 }
 
+// SweepWorkerTmpFor reclaims worker temp space for a worker whose turn failed
+// because a filesystem was full: the orphan and stale go-build sweep, and the
+// failed attempt's own root (factory-worker-tmp, R4).
+func (f *factoryEffects) SweepWorkerTmpFor(agentID string) {
+	if f == nil || f.fleet == nil {
+		return
+	}
+	f.fleet.SweepWorkerTmpFor(agentID)
+}
+
 // factoryHosts answers the host map the controller holds beside its effects.
 func (f *factoryEffects) factoryHosts() map[string]factoryHost {
 	if f == nil {
@@ -1463,6 +1473,13 @@ func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e
 	}
 	head, tree, err := f.pushResult(ctx, item, *e.Worker, res, factoryRoundBase(item), factoryPublishExpected(item), false)
 	if err != nil {
+		if errors.Is(err, errFactoryPublishRewind) {
+			// The refusal is definite and keeps its identity through the
+			// uncertain classification, so the controller settles the rewind
+			// as the failed publication it is rather than an uncertain
+			// outcome.
+			return out, fmt.Errorf("%w: publish: %w", ErrFactoryUncertain, err)
+		}
 		return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 	}
 	out.HeadSHA, out.TreeSHA = head, tree

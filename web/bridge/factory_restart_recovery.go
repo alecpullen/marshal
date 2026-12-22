@@ -76,6 +76,9 @@ func (c *FactoryController) reprepareRestartCasualty(item FactoryItem, e Factory
 		}
 		last.Status = "prepared"
 		last.Outcome = nil
+		// A re-run review starts a fresh turn with no continuation the
+		// restart abandoned: the delegated turn is cleared with the effect.
+		last.Delegated = nil
 		if dst.Decision != nil && dst.Decision.Kind == "recovery" {
 			dst.Decision = nil
 		}

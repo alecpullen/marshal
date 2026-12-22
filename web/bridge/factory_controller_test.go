@@ -1146,7 +1146,7 @@ func convergenceRound(number, count int, finished time.Time) FactoryRound {
 	}
 	findings := make([]ReviewFinding, 0, count)
 	for n := 0; n < count; n++ {
-		findings = append(findings, ReviewFinding{Title: fmt.Sprintf("finding %d of round %d", n+1, number), Severity: "should-fix", Path: fmt.Sprintf("web/round%d/finding%d.go", number, n+1)})
+		findings = append(findings, ReviewFinding{Title: fmt.Sprintf("finding %d", n+1), Severity: "should-fix", Path: fmt.Sprintf("web/finding%d.go", n+1)})
 	}
 	r.Review = &FactoryReport{OperationID: fmt.Sprintf("review-%d", number), Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: r.HeadSHA, Findings: findings}
 	return r
@@ -1243,8 +1243,10 @@ func TestFactoryNotConvergingStopsRoundsThatDoNotFall(t *testing.T) {
 // bounded so the reason stays one line.
 func TestFactoryNotConvergingReasonNamesTheCountsAndOpenFindings(t *testing.T) {
 	rounds := convergenceRounds(2, 1, 1, 1)
+	longFinding := "a title a reviewer wrote at length " + strings.Repeat("and on ", 60)
+	rounds[1].Review.Findings = []ReviewFinding{{Title: longFinding, Severity: "blocking"}}
 	rounds[len(rounds)-1].Review.Findings = []ReviewFinding{
-		{Title: "a title a reviewer wrote at length " + strings.Repeat("and on ", 60), Severity: "blocking"},
+		{Title: longFinding, Severity: "blocking"},
 		{Title: "tidy the comment", Severity: "nit"},
 	}
 	got, e, err := AdvanceFactory(convergenceItem(rounds...), FactoryObservation{}, factoryConvergenceNow)

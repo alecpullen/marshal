@@ -8,6 +8,7 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
+import 'package:marshal_app/src/ui/shell/sidebar.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
 import '../../model/support.dart';
@@ -19,6 +20,12 @@ import '../../support/studio_app.dart';
 /// screen the page handed no place leaves the address alone.
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
+
+  /// The panel's own Needs you row: the bar's tray says Needs you too.
+  Finder needsYouRow() => find.descendant(
+    of: find.byType(Sidebar),
+    matching: find.byTooltip('Needs you'),
+  );
 
   /// Lets an answer's real round trip run, and the fleet's reads settle: the
   /// store has a live stream and a clock, so nothing ever settles by itself
@@ -136,7 +143,8 @@ void main() {
     // screen asks for is what follows.
     calls.clear();
 
-    await tester.tap(find.byTooltip('Needs you'));
+    // The bar's tray says Needs you too, so the panel's own row is tapped.
+    await tester.tap(needsYouRow());
     await tester.pump();
 
     final written = calls
@@ -198,7 +206,7 @@ void main() {
     );
     // The Overview is on screen, and leaving it takes it off.
     expect(find.byType(Overview), findsOneWidget);
-    await tester.tap(find.byTooltip('Needs you'));
+    await tester.tap(needsYouRow());
     await tester.pump();
     calls.clear();
     expect(find.byType(Overview), findsNothing);
@@ -244,7 +252,7 @@ void main() {
 
     calls.clear();
 
-    await tester.tap(find.byTooltip('Needs you'));
+    await tester.tap(needsYouRow());
     await tester.pump();
 
     expect(calls, isEmpty);

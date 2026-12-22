@@ -1229,6 +1229,45 @@ func (r *Registry) Stack(ctx context.Context, id string, subagentID int64) (json
 	return r.call(ctx, id, "session/stack", "stack", params)
 }
 
+// Recall proxies session/recall: the active project's live and archived turns
+// matching one literal phrase, with the corpus warning and the next cursor.
+func (r *Registry) Recall(ctx context.Context, id, query, cursor string) (json.RawMessage, error) {
+	params := map[string]any{"query": query}
+	if cursor != "" {
+		params["cursor"] = cursor
+	}
+	return r.call(ctx, id, "session/recall", "recall", params)
+}
+
+// RecallContext proxies session/recall_context: the matching turn and its
+// eligible neighbours, or the next five on the requested side.
+func (r *Registry) RecallContext(ctx context.Context, id string, body json.RawMessage) (json.RawMessage, error) {
+	var req contract.RecallContextRequest
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			return nil, fmt.Errorf("recall_context params: %w", err)
+		}
+	}
+	params := map[string]any{"ref": req.Ref}
+	if req.LoadMore != "" {
+		params["loadMore"] = req.LoadMore
+	}
+	return r.call(ctx, id, "session/recall_context", "recall_context", params)
+}
+
+// RecallQuote proxies session/recall_quote: the selected turns appended with
+// citations to the client's unsent draft, capped by the agent.
+func (r *Registry) RecallQuote(ctx context.Context, id string, body json.RawMessage) (json.RawMessage, error) {
+	var req contract.RecallQuoteRequest
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			return nil, fmt.Errorf("recall_quote params: %w", err)
+		}
+	}
+	params := map[string]any{"refs": req.Refs, "existingDraft": req.ExistingDraft}
+	return r.call(ctx, id, "session/recall_quote", "recall_quote", params)
+}
+
 // StackNode proxies session/stack_node: one node's wire form and full detail.
 func (r *Registry) StackNode(ctx context.Context, id, nodeID string, subagentID int64) (json.RawMessage, error) {
 	params := map[string]any{"nodeId": nodeID}

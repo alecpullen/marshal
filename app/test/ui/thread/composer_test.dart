@@ -535,4 +535,56 @@ void main() {
     view.dispose();
     composer.dispose();
   });
+
+  testWidgets('a running steer is queued with its receipt on the coordinator', (
+    tester,
+  ) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final steered = <String>[];
+    final composer = ComposerModel(
+      prompt: (text) async => throw StateError('a running turn is steered'),
+      steer: (text) async => throw StateError('the recorded steer is used'),
+      cancel: () async {},
+      setMode: (mode) async {},
+      access: () async => const AccessState(
+        mode: 'act',
+        auto: false,
+        system: false,
+        revision: 1,
+      ),
+      view: view,
+      running: true,
+      host: 'local',
+      recordSteer: (text, requestID) async {
+        steered.add('$text|$requestID');
+        return SendReply(
+          queuedID: 'q-1',
+          receipt: _receipt(requestID, SendReceiptState.sendAccepted),
+        );
+      },
+      recordsSends: () async => true,
+      newRequestID: () => 'req-1',
+    );
+    addTearDown(composer.dispose);
+    addTearDown(view.dispose);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+
+    await tester.enterText(find.byType(EditableText), 'check the queue first');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Steer'));
+    await tester.pumpAndSettle();
+
+    // The steer was recorded against the coordinator session under its own
+    // request ID, and the receipt names the host that queued it.
+    expect(steered, ['check the queue first|req-1']);
+    expect(find.text('Queued on local'), findsOneWidget);
+
+    store.dispose();
+  });
 }

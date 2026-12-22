@@ -16,7 +16,7 @@ import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/marshal_access_model.dart';
-import '../../model/marshal_activity.dart' show MarshalAuditSource;
+import '../../model/marshal_asks.dart';
 import '../../model/marshal_model.dart';
 import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
@@ -32,6 +32,7 @@ import '../../model/per_host.dart';
 import '../../model/plan_handoff_model.dart';
 import '../../model/plan_snapshot.dart';
 import '../../model/project_model.dart';
+import '../../model/rack_model.dart' show RackSlot;
 import '../../model/queue_model.dart';
 import '../../model/route_translation.dart';
 import '../../model/selection.dart' show ProjectMemory, SharedPlace;
@@ -53,7 +54,6 @@ import '../factory/approve_together_sheet.dart';
 import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
 import '../kit/kit.dart';
-import '../marshal/supervisor_panel.dart' show SupervisorPanelMemory;
 import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
 import '../pulls/fix_control.dart';
@@ -75,6 +75,7 @@ import 'frame.dart';
 import 'host_switcher.dart';
 import 'keys.dart';
 import 'placeholder.dart';
+import 'search_popover.dart';
 
 /// Builds the handoff review for a plan (F6 decision 8), bound to the frozen
 /// capture the review was opened from when the caller has one.
@@ -207,6 +208,10 @@ class Shell extends StatefulWidget {
     this.onNavigation,
     this.subagentStore,
     this.childThreadFor,
+    this.usage,
+    this.workItems = const [],
+    this.workers = const [],
+    this.onOpenWorkItem,
   });
 
   final NavModel nav;
@@ -329,6 +334,20 @@ class Shell extends StatefulWidget {
   /// 1). Null leaves a child place drawn as its parent's thread.
   final ChildThreadBuilder? childThreadFor;
 
+  /// The usage indicator the bar's `status` slot shows (design-system.md §5).
+  /// Null leaves the slot to the needs-you tray alone.
+  final Widget? usage;
+
+  /// The work orders the bar's search finds. The composition root already
+  /// holds the Floor's model, so it passes these too.
+  final List<FloorOrderSummary> workItems;
+
+  /// The worker agents the bar's search finds.
+  final List<RackSlot> workers;
+
+  /// Opens a work item a search result names: the Floor's own card opener.
+  final void Function(String host, String itemID)? onOpenWorkItem;
+
   @override
   State<Shell> createState() => _ShellState();
 }
@@ -338,10 +357,34 @@ class _ShellState extends State<Shell> {
   String? _host;
 
   /// The navigation panel is expanded on the wide layout, or open on the narrow
-  /// one, where it is a drawer beneath the app bar.
+  /// one, where it is a drawer beneath the bar.
   late bool _panel = widget.initiallyExpanded;
 
+  /// The bar's search: its field, what was typed in it, and whether the
+  /// narrow layout's search sheet is open.
+  final _search = TextEditingController();
+  String _searchQuery = '';
+  bool _searchOpen = false;
+
   DateTime get _now => widget.now ?? DateTime.now();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  /// Empties the search and closes the narrow search sheet, if it is open.
+  void _closeSearch() {
+    _search.clear();
+    setState(() {
+      _searchQuery = '';
+      _searchOpen = false;
+    });
+  }
+
+  /// Opens the narrow layout's search sheet.
+  void _openSearch() => setState(() => _searchOpen = true);
 
   /// Whether the window is wide enough for the panel to stand beside the page
   /// rather than be a drawer over it.
@@ -402,19 +445,14 @@ class _ShellState extends State<Shell> {
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              ShellAppBar(
-                panel: _panel,
-                panelTooltip: _panelTooltip,
-                onTogglePanel: _togglePanel,
-                title: placeTitle(widget.place, widget.nav),
-                onNew: widget.onNew,
-                onNeedsYou: () =>
-                    _leave(() => widget.onSelect(const Place(PlaceKind.inbox))),
-              ),
+              // The open drawer sits beneath the compact bar (design-system.md
+              // §5): no page body stands above it to supply one, so the shell
+              // draws the bar for the place the drawer covers.
+              if (_panel) _bar(title: placeTitle(widget.place, widget.nav)),
               Expanded(
                 child: _panel
                     ? _shellSidebar(expanded: true, docked: false)
-                    : _content(),
+                    : TopBarScope(bar: _bar, child: _content()),
               ),
             ],
           )
@@ -425,18 +463,13 @@ class _ShellState extends State<Shell> {
               docked: true,
               onToggle: _togglePanel,
             ),
-            content: _content(),
+            content: TopBarScope(bar: _bar, child: _content()),
           );
     return Actions(
       actions: {
         FocusSearchIntent: CallbackAction<FocusSearchIntent>(
           onInvoke: (_) {
-            final search = widget.searchFocus;
-            if (search == null || widget.place.kind == PlaceKind.settings) {
-              return null;
-            }
-            if (!_panel) setState(() => _panel = true);
-            search.requestFocus();
+            widget.searchFocus?.requestFocus();
             return null;
           },
         ),
@@ -479,7 +512,6 @@ class _ShellState extends State<Shell> {
     onHost: _setHost,
     onSelect: (place) => _leave(() => _select(place)),
     onAddProject: widget.onAddProject,
-    onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
     onOpenFleetInTui: _openFleetInTui,
     // Settings' Back row is a way out of a place like any other, so it asks
     // the one guard through [_leave] as the rows do (design-system.md §9).
@@ -490,7 +522,6 @@ class _ShellState extends State<Shell> {
     expanded: expanded,
     docked: docked,
     onToggle: onToggle,
-    searchFocus: widget.searchFocus,
   );
 
   /// The place's content, handed the shell's one way of leaving: the sidebar,
@@ -594,6 +625,127 @@ class _ShellState extends State<Shell> {
     if (!mounted) return;
     _closeNarrowPanel();
     go();
+  }
+
+  /// The one bar above the page, with the shell's own chrome filled in
+  /// (design-system.md §5): the drawer toggle on the narrow bar, the search
+  /// field (wide) or its icon (narrow), the usage indicator and the
+  /// needs-you tray, and the place-level New.
+  ///
+  /// A page that draws a `PageBody`, the `FloorScreen` or a `ThreadHeader`
+  /// calls it through the scope it reads from [TopBarScope].
+  TopBar _bar({
+    required String title,
+    String? subtitle,
+    List<Widget> extras = const [],
+    List<Widget> facts = const [],
+    List<Widget> actions = const [],
+    TelemetryUsage? usage,
+  }) {
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final tray = IconBtn(
+      Glyphs.tray,
+      tooltip: 'Needs you',
+      onTap: () => _leave(() => widget.onSelect(const Place(PlaceKind.inbox))),
+    );
+    // A page that already supplies a primary "New" action of its own — the
+    // Overview's New, the Project page's New, a PageBody page passing
+    // `Btn.primary('New', …)` — keeps its own actions; the shell adds the
+    // place-level New only where the bar has none. The Floor's "New work item"
+    // is a different action, so the place-level New stays beside it.
+    bool hasOwnNew(List<Widget> supplied) => supplied.any(
+      (action) =>
+          (action is Btn && action.primary && action.label == 'New') ||
+          (action is Row &&
+              action.children.any(
+                (c) => c is Btn && c.primary && c.label == 'New',
+              )),
+    );
+    return TopBar(
+      compact: narrow,
+      leading: narrow
+          ? IconBtn(
+              _panel ? Glyphs.xmark : Glyphs.sidebar_left,
+              tooltip: _panelTooltip,
+              onTap: _togglePanel,
+            )
+          : null,
+      search: narrow
+          ? IconBtn(
+              Glyphs.search,
+              tooltip: 'Search',
+              onTap: () => _openSearchSheet(context),
+            )
+          : _searchPopover(),
+      status: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [tray, ?widget.usage],
+      ),
+      title: title,
+      subtitle: subtitle,
+      extras: extras,
+      facts: facts,
+      usage: usage,
+      actions: [
+        ...actions,
+        if (widget.onNew != null && !hasOwnNew(actions))
+          IconBtn(
+            Glyphs.plus,
+            tooltip: 'New',
+            onTap: () => _leave(widget.onNew!),
+          ),
+      ],
+    );
+  }
+
+  /// The wide bar's search: one field with its popover below it.
+  Widget _searchPopover() => SearchPopover(
+    controller: _search,
+    focusNode: widget.searchFocus,
+    query: _searchQuery,
+    fixed: widget.nav.fixed,
+    projects: widget.nav.projects,
+    workItems: widget.workItems,
+    workers: widget.workers,
+    onQuery: (text) => setState(() => _searchQuery = text),
+    onSelect: (place) => _leave(() => _select(place)),
+    onOpenWorkItem: widget.onOpenWorkItem ?? (_, _) {},
+    onClose: _closeSearch,
+  );
+
+  /// Opens the narrow layout's search: the same popover in a `Sheet`.
+  Future<void> _openSearchSheet(BuildContext context) async {
+    if (_searchOpen) return;
+    _openSearch();
+    try {
+      await Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'Search',
+          child: SearchPopover(
+            controller: _search,
+            focusNode: widget.searchFocus,
+            query: _searchQuery,
+            fixed: widget.nav.fixed,
+            projects: widget.nav.projects,
+            workItems: widget.workItems,
+            workers: widget.workers,
+            onQuery: (text) => setState(() => _searchQuery = text),
+            onSelect: (place) => _leave(() => _select(place)),
+            onOpenWorkItem: widget.onOpenWorkItem ?? (_, _) {},
+            onClose: () {
+              _closeSearch();
+              Navigator.of(context).maybePop();
+            },
+          ),
+        ),
+      );
+    } finally {
+      // A barrier tap or a back gesture dismisses the sheet without calling
+      // the popover's onClose: clear the open flag here too, or the next tap
+      // on the search icon returns at the guard forever.
+      if (mounted && _searchOpen) _closeSearch();
+    }
   }
 
   /// The place's content, or the state that stands in for it (§7).
@@ -850,31 +1002,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       widget.services.preferences.readPreference?.call(floorPinnedPreference) ==
       'true';
 
-  /// The text *Ask Marshal* put in a draft's composer, by draft or task id
-  /// (factory-manager design D10). It is kept here rather than in the place
-  /// because the address carries an id, not prose; the Marshal region applies
-  /// it to its own model and sends nothing.
-  final _marshalAbout = <String, String>{};
-
-  /// The typed reference *Ask Marshal* or *Discuss with Marshal* attaches
-  /// with that draft or task (supervisor design D3). It is context, never
-  /// consent: the region attaches it to the model at attach and send, and
-  /// nothing here is sent by opening a conversation.
-  final _marshalReferences = <String, MarshalReference>{};
-
-  /// The supervisor panel's tab and Activity row focus for each conversation,
-  /// kept by this screen so returning after a place change reopens the tab and
-  /// returns focus to the initiating row (supervisor design D1).
-  final _marshalPanelMemories = <String, SupervisorPanelMemory>{};
-
-  SupervisorPanelMemory _marshalPanelMemory(Place place, String host) {
-    final key = '$host\u0000${place.id ?? ''}\u0000${place.draft ?? ''}';
-    return _marshalPanelMemories.putIfAbsent(key, SupervisorPanelMemory.new);
-  }
-
-  /// How many drafts *Ask Marshal* has opened, so each has its own id: a reused
-  /// draft id would replay whatever task it first created.
-  int _askMarshalDrafts = 0;
+  /// What *Ask Marshal* and *Discuss with Marshal* are bringing to each host's
+  /// conversation. It is kept here because the address carries an id and not
+  /// prose; the conversation takes it once, and nothing here is sent.
+  final _marshalAsks = MarshalAsks();
 
   /// What each thread's screen keeps between visits: the density, the browse
   /// cursor, the folds and the draft a person chose, by host, thread and child
@@ -962,11 +1093,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// read time: the Overview's activity feed. Empty when no read has
   /// succeeded.
   FleetAudit _audit = const FleetAudit();
-
-  /// Each host's accessible who-did-what audit records the last read
-  /// answered: the supervisor's Activity view. Empty when no read has
-  /// succeeded.
-  List<MarshalAuditSource> _auditRecords = const [];
 
   /// The spend figures' day series and role split, over the hosts the last
   /// read asked; null when no read has succeeded.
@@ -1444,10 +1570,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       view.dispose();
     }
     _threadViews.clear();
-    for (final memory in _marshalPanelMemories.values) {
-      memory.dispose();
-    }
-    _marshalPanelMemories.clear();
+    _marshalAsks.dispose();
     super.dispose();
   }
 
@@ -1595,7 +1718,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       setState(() {
         _reportHosts = selected;
         _audit = const FleetAudit();
-        _auditRecords = const [];
         _spendByProject = null;
         _spendByDay = null;
         _spendByRole = null;
@@ -1610,17 +1732,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           () => readAudit(selected),
           const FleetAudit(),
           (audit) => _audit = audit,
-        ),
-      );
-    }
-    final readAuditRecords = widget.services.places.readAuditRecords;
-    if (readAuditRecords != null) {
-      unawaited(
-        _readReport<List<MarshalAuditSource>>(
-          generation,
-          () => readAuditRecords(selected),
-          const [],
-          (records) => _auditRecords = records,
         ),
       );
     }
@@ -1726,6 +1837,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             onOpenProject: widget.services.compose.newWorkFor == null
                 ? null
                 : _openProject,
+            // The bar's search finds both places and work from every page: the
+            // composition root hands it the store's items and workers, and a
+            // work-item result opens the Floor's own inspector.
+            workItems: _searchOrders(),
+            workers: _searchWorkers(),
+            onOpenWorkItem: _showFloorItem,
             onLeaveSettings: _leaveSettings,
             searchFocus: _searchFocus,
             // A narrowed scope re-reads the fleet's figures for the hosts it now
@@ -1889,6 +2006,53 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _writeAddress(next, replace: true);
   }
 
+  /// The work orders the bar's search finds: every host's items, built from
+  /// what the store holds rather than from the Floor's place, so the search
+  /// works on every page.
+  List<FloorOrderSummary> _searchOrders() => buildFloorModel(
+    items: [
+      if (widget.services.factory.factory != null)
+        for (final host in widget.services.fleet.store.hosts)
+          for (final item in widget.services.factory.factory!.items(
+            host: host.name,
+          ))
+            (host: host.name, item: item),
+    ],
+    independentAgents: const [],
+    hosts: const [],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    now: widget.services.fleet.store.now,
+  ).allOrders;
+
+  /// The worker agents the bar's search finds: the store's agents whose host's
+  /// factory says they work an item, from the rack the Floor's model builds,
+  /// independent of the Floor's place.
+  List<RackSlot> _searchWorkers() {
+    final factory = widget.services.factory.factory;
+    final workerIds = factory?.workerAgentIds ?? const <String>{};
+    return buildFloorModel(
+      items: [
+        if (factory != null)
+          for (final host in widget.services.fleet.store.hosts)
+            for (final item in factory.items(host: host.name))
+              (host: host.name, item: item),
+      ],
+      independentAgents: const [],
+      workerAgents: [
+        for (final host in widget.services.fleet.store.hosts)
+          for (final agent in widget.services.fleet.store.agents(
+            host: host.name,
+          ))
+            if (workerIds.contains(agent.id)) model.threadFor(host.name, agent),
+      ],
+      hosts: const [],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      now: widget.services.fleet.store.now,
+    ).rack;
+  }
+
   /// Opens Marshal on the item's host with the item in the composer, and sends
   /// nothing (factory-manager design D10).
   ///
@@ -1945,35 +2109,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return '';
   }
 
-  /// Opens Marshal about one reference: a conversation already open on that
-  /// host is used as it is (its scope is checked by the region, which opens
-  /// a new draft when the reference is outside it), and otherwise a new draft
-  /// starts on the item's host.
-  ///
-  /// The text and the reference are kept here and handed to the region,
-  /// which applies them to the composer the place names and sends nothing.
+  /// Opens Marshal about one reference, on the host that holds it: a
+  /// conversation on the wrong daemon could not answer for it (factory-manager
+  /// D10). The words and the reference join whatever is in its composer, and
+  /// nothing is sent.
   void _openMarshalAbout({
     required String host,
     required String text,
     required MarshalReference reference,
   }) {
-    final open = _place.kind == PlaceKind.marshal && _place.host == host
-        ? _place.id
-        : null;
-    if (open != null) {
-      _marshalAbout[open] = text;
-      _marshalReferences[open] = reference;
-      _go(Place.marshal(host: host, id: open));
-      return;
-    }
-    final draft = 'marshal-about-${++_askMarshalDrafts}';
-    _marshalAbout[draft] = text;
-    _marshalReferences[draft] = reference;
-    // The item's host travels with the draft: on a fleet-wide Floor the
-    // selected scope (or the first live host) is not necessarily the host
-    // that holds the item, and a conversation opened on the wrong daemon
-    // could not answer for it (factory-manager D10).
-    _go(Place.marshalDraft(draft, host: host));
+    _marshalAsks.add(host, MarshalAsk(text: text, reference: reference));
+    _go(Place.marshal(host: host));
   }
 
   /// Opens Marshal about one pull request: *Discuss with Marshal* offers it
@@ -2229,11 +2375,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         place: place,
         nav: nav,
         navigation: navigation,
-        about: _marshalAbout,
-        references: _marshalReferences,
-        audit: _auditRecords,
-        panelMemory: _marshalPanelMemory,
-        openMarshalAbout: _openMarshalAbout,
+        asks: _marshalAsks,
         openApproveTogether: _openApproveTogether,
         queueFor: _queueFor,
         canonicalProjectId: _canonicalProjectId,

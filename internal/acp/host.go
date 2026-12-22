@@ -356,7 +356,7 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 					}
 					return rt.State.InteractionState(), true
 				},
-				SetEffort:        rt.SetSessionEffort,
+				SetEffort: rt.SetSessionEffort,
 				ApplyTurnRoute: func(r acpwire.TurnRouting) (func(), error) {
 					return rt.SetSessionTurnRoute(r.Model, r.Thinking)
 				},
@@ -899,6 +899,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		Marshal: srv.marshalClient,
 	})
 	registerTranscript(srv, turns, sheets, manager.Service)
+	registerRecall(srv, manager.Service)
 	registerRequests(srv, requests)
 
 	// The settings manager serves the user's and the session's config, the
@@ -1138,6 +1139,13 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		acpwire.MethodSkillsRemove:          skillsMgr.SkillsRemove,
 	})
 
+	// The suggestion handlers serve a marshal client's project suggestion
+	// ledger on the session's service. They are new-only: no older peer
+	// serves them, so registerSuggestions gives them no marshalOr branch and
+	// no entry in others.
+	suggestions := NewSuggestionManager(SuggestionManagerConfig{Lookup: manager.Service})
+	registerSuggestions(srv, suggestions)
+
 	// session/command runs a slash command, and a command can start independent
 	// work of its own. It is registered here, after the fence above ran, so it
 	// is fenced by name: a submission after the fence is refused with the typed
@@ -1206,6 +1214,14 @@ func commandRuntimeFor(rt *app.Runtime) *CommandRuntime {
 	}
 	if auth := rt.AuthResolver; auth != nil {
 		crt.OpenStore = func() (credentials.Store, error) { return auth.OpenStore("marshal") }
+	}
+	// The headless /learn command runs on the session's service seam, so it
+	// sees the same tool-free drafting call and repository view the TUI and
+	// Studio do.
+	crt.Learn = func(ctx context.Context, params acpwire.LearnParams) (acpwire.LearnResult, error) {
+		deps := rt.ServiceDeps(ctx)
+		_, sess := service.New(deps)
+		return sess.Learn(ctx, params)
 	}
 	return crt
 }

@@ -11294,6 +11294,7 @@ class FactoryCheck {
     required this.conclusion,
     required this.url,
     required this.logTail,
+    this.logRef,
     required this.observedAt,
     this.completedAt,
     this.runBase,
@@ -11306,6 +11307,10 @@ class FactoryCheck {
   final String conclusion;
   final String url;
   final String logTail;
+  /// LogRef names the blob holding the check's full log tail when LogTail is
+  /// only the last factoryLogExcerpt bytes: "sha256:&lt;hex&gt;". It is omitted
+  /// when empty, so a record journalled before it existed replays unchanged.
+  final String? logRef;
   final String observedAt;
   /// CompletedAt is when the forge says the check finished, when it reports
   /// one. A forge that re-runs a check in place keeps its id and moves this;
@@ -11334,6 +11339,7 @@ class FactoryCheck {
       conclusion: json['conclusion'] as String,
       url: json['url'] as String,
       logTail: json['logTail'] as String,
+      logRef: json['logRef'] as String?,
       observedAt: json['observedAt'] as String,
       completedAt: json['completedAt'] as String?,
       runBase: json['runBase'] as String?,
@@ -11349,6 +11355,9 @@ class FactoryCheck {
     json['conclusion'] = conclusion;
     json['url'] = url;
     json['logTail'] = logTail;
+    if (logRef != null) {
+      json['logRef'] = logRef;
+    }
     json['observedAt'] = observedAt;
     if (completedAt != null) {
       json['completedAt'] = completedAt;
@@ -13188,6 +13197,7 @@ class FactoryOutcome {
     required this.error,
     this.output,
     this.prePush,
+    this.publishRewind,
     required this.headSHA,
     required this.treeSHA,
     required this.baseSHA,
@@ -13212,6 +13222,13 @@ class FactoryOutcome {
   /// copies it onto the round, where the item's activity and timeline read it.
   /// It is omitted when no check ran.
   final FactoryPrePush? prePush;
+  /// PublishRewind is the refusal of a publication that would rewind the
+  /// delivery branch: the checkout's head is an ancestor of the branch's head,
+  /// so nothing was pushed and the outcome is a definite failure. The
+  /// implementer's prompt names both heads so it can catch its checkout up.
+  /// It is omitted on every other outcome, so a record journalled before it
+  /// existed keeps its bytes.
+  final FactoryPublishRewind? publishRewind;
   final String headSHA;
   final String treeSHA;
   final String baseSHA;
@@ -13247,6 +13264,10 @@ class FactoryOutcome {
       prePush: _objectOrNull(
         json['prePush'],
         FactoryPrePush.fromJson,
+      ),
+      publishRewind: _objectOrNull(
+        json['publishRewind'],
+        FactoryPublishRewind.fromJson,
       ),
       headSHA: json['headSha'] as String,
       treeSHA: json['treeSha'] as String,
@@ -13290,6 +13311,9 @@ class FactoryOutcome {
     if (prePush != null) {
       json['prePush'] = prePush!.toJson();
     }
+    if (publishRewind != null) {
+      json['publishRewind'] = publishRewind!.toJson();
+    }
     json['headSha'] = headSHA;
     json['treeSha'] = treeSHA;
     json['baseSha'] = baseSHA;
@@ -13308,6 +13332,35 @@ class FactoryOutcome {
         for (final value in verification!) value.toJson(),
       ];
     }
+    return json;
+  }
+}
+
+/// FactoryPublishRewind is a publication the bridge refused because the
+/// checkout's head is an ancestor of the delivery branch's head: publishing it
+/// would move the branch backwards and discard the remote's commits. Nothing was
+/// pushed. Remote is the head the delivery branch stood on and Head the
+/// checkout's head that is its ancestor.
+class FactoryPublishRewind {
+  const FactoryPublishRewind({
+    required this.remote,
+    required this.head,
+  });
+
+  final String remote;
+  final String head;
+
+  factory FactoryPublishRewind.fromJson(Map<String, dynamic> json) {
+    return FactoryPublishRewind(
+      remote: json['remote'] as String,
+      head: json['head'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['remote'] = remote;
+    json['head'] = head;
     return json;
   }
 }
@@ -13354,6 +13407,7 @@ class FactoryDecision {
     required this.createdAt,
     this.choices,
     this.personOnly,
+    this.workerRequest,
   });
 
   final String id;
@@ -13383,6 +13437,12 @@ class FactoryDecision {
   /// kind, and on every decision journalled before it existed, so replay is
   /// unchanged and an absent flag reads as "the factory may answer it".
   final bool? personOnly;
+  /// WorkerRequest names the pending mid-turn question a factory worker's
+  /// agent parked, when the decision was raised to surface it (factory worker
+  /// questions D3). Answering the decision resolves that request instead of
+  /// starting a new turn. It is absent on every other kind, and on every
+  /// decision journalled before it existed, so replay is unchanged.
+  final FactoryWorkerRequest? workerRequest;
 
   factory FactoryDecision.fromJson(Map<String, dynamic> json) {
     return FactoryDecision(
@@ -13402,6 +13462,10 @@ class FactoryDecision {
         (value) => _object(value, FactoryChoice.fromJson),
       ),
       personOnly: json['personOnly'] as bool?,
+      workerRequest: _objectOrNull(
+        json['workerRequest'],
+        FactoryWorkerRequest.fromJson,
+      ),
     );
   }
 
@@ -13427,6 +13491,36 @@ class FactoryDecision {
     if (personOnly != null) {
       json['personOnly'] = personOnly;
     }
+    if (workerRequest != null) {
+      json['workerRequest'] = workerRequest!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryWorkerRequest names one pending mid-turn question a factory worker's
+/// agent parked: the session that issued the request and the question's id, so
+/// answering the item's decision resolves that request and no other.
+class FactoryWorkerRequest {
+  const FactoryWorkerRequest({
+    required this.sessionID,
+    required this.questionID,
+  });
+
+  final String sessionID;
+  final String questionID;
+
+  factory FactoryWorkerRequest.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerRequest(
+      sessionID: json['sessionId'] as String,
+      questionID: json['questionId'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    json['questionId'] = questionID;
     return json;
   }
 }
@@ -18556,6 +18650,7 @@ class FactoryItemStatus {
     this.continuing,
     required this.retryNeedsRounds,
     this.retryNeedsMerges,
+    this.retryBrief,
     this.worker,
     this.checkoutHead,
     required this.unpushed,
@@ -18601,6 +18696,11 @@ class FactoryItemStatus {
   /// refused (design D3, D7). It is omitted when false, so a status a client
   /// reads from an older bridge keeps its shape.
   final bool? retryNeedsMerges;
+  /// RetryBrief is the instruction the bridge suggests for a retry of the
+  /// item's current decision: the findings that keep it from converging, or
+  /// the failure that stopped it. Empty when there is none. A client
+  /// pre-fills its retry reason with it.
+  final String? retryBrief;
   /// Worker is the item's newest worker as the fleet holds it, or nil when
   /// the item has none.
   final FactoryWorkerStatus? worker;
@@ -18702,6 +18802,7 @@ class FactoryItemStatus {
       continuing: (json['continuing'] as num?)?.toInt(),
       retryNeedsRounds: json['retryNeedsRounds'] as bool,
       retryNeedsMerges: json['retryNeedsMerges'] as bool?,
+      retryBrief: json['retryBrief'] as String?,
       worker: _objectOrNull(
         json['worker'],
         FactoryWorkerStatus.fromJson,
@@ -18767,6 +18868,9 @@ class FactoryItemStatus {
     json['retryNeedsRounds'] = retryNeedsRounds;
     if (retryNeedsMerges != null) {
       json['retryNeedsMerges'] = retryNeedsMerges;
+    }
+    if (retryBrief != null) {
+      json['retryBrief'] = retryBrief;
     }
     if (worker != null) {
       json['worker'] = worker!.toJson();
@@ -19170,6 +19274,8 @@ class FactoryHealth {
     required this.scheduler,
     required this.lastPassAt,
     this.passStartedAt,
+    this.passWork,
+    this.stuckDump,
     required this.failures,
     this.lastError,
     required this.lastErrorAt,
@@ -19184,7 +19290,8 @@ class FactoryHealth {
   });
 
   /// Scheduler is "waiting" (start-up recovery has not admitted it),
-  /// "running" or "stopped".
+  /// "running", "paused", "stuck" (a pass is stuck past the self-restart
+  /// cap and a person must look) or "stopped".
   final String scheduler;
   /// LastPassAt is when a pass last completed without failing, or zero when
   /// none has. It is the last good pass and not the last attempt, so an
@@ -19196,6 +19303,13 @@ class FactoryHealth {
   /// threshold and says the scheduler is stuck past it (reliability finding
   /// 2). Absent rather than zero, so an older client ignores it.
   final String? passStartedAt;
+  /// PassWork names the step or item the running pass is on, or empty when a
+  /// pass is not running. It is what the log's stuck-pass warning says, so a
+  /// Studio reading health names the same step.
+  final String? passWork;
+  /// StuckDump is the newest stack dump a stuck pass left, or empty when
+  /// there is none.
+  final String? stuckDump;
   /// Failures is the run of consecutive passes that failed, or 0 when the
   /// last pass was good.
   final int failures;
@@ -19250,6 +19364,8 @@ class FactoryHealth {
       scheduler: json['scheduler'] as String,
       lastPassAt: json['lastPassAt'] as String,
       passStartedAt: json['passStartedAt'] as String?,
+      passWork: json['passWork'] as String?,
+      stuckDump: json['stuckDump'] as String?,
       failures: (json['failures'] as num).toInt(),
       lastError: json['lastError'] as String?,
       lastErrorAt: json['lastErrorAt'] as String,
@@ -19285,6 +19401,12 @@ class FactoryHealth {
     json['lastPassAt'] = lastPassAt;
     if (passStartedAt != null) {
       json['passStartedAt'] = passStartedAt;
+    }
+    if (passWork != null) {
+      json['passWork'] = passWork;
+    }
+    if (stuckDump != null) {
+      json['stuckDump'] = stuckDump;
     }
     json['failures'] = failures;
     if (lastError != null) {
@@ -21863,12 +21985,18 @@ class SkillEntry {
     required this.description,
     required this.risk,
     required this.scope,
+    this.source,
+    this.type,
+    this.typeLabel,
   });
 
   final String name;
   final String description;
   final String risk;
   final String scope;
+  final String? source;
+  final String? type;
+  final String? typeLabel;
 
   factory SkillEntry.fromJson(Map<String, dynamic> json) {
     return SkillEntry(
@@ -21876,6 +22004,9 @@ class SkillEntry {
       description: json['description'] as String,
       risk: json['risk'] as String,
       scope: json['scope'] as String,
+      source: json['source'] as String?,
+      type: json['type'] as String?,
+      typeLabel: json['typeLabel'] as String?,
     );
   }
 
@@ -21885,6 +22016,15 @@ class SkillEntry {
     json['description'] = description;
     json['risk'] = risk;
     json['scope'] = scope;
+    if (source != null) {
+      json['source'] = source;
+    }
+    if (type != null) {
+      json['type'] = type;
+    }
+    if (typeLabel != null) {
+      json['typeLabel'] = typeLabel;
+    }
     return json;
   }
 }
@@ -21949,6 +22089,485 @@ class SkillList {
     json['skills'] = [
       for (final value in skills) value.toJson(),
     ];
+    return json;
+  }
+}
+
+/// SkillDraftCitation names one piece of evidence: a session turn by its
+/// reference, or a captured file excerpt by path and 1-based line range.
+class SkillDraftCitation {
+  const SkillDraftCitation({
+    this.ref,
+    this.path,
+    this.startLine,
+    this.endLine,
+    this.text,
+    this.available,
+    this.stale,
+  });
+
+  final String? ref;
+  final String? path;
+  final int? startLine;
+  final int? endLine;
+  final String? text;
+  final bool? available;
+  final bool? stale;
+
+  factory SkillDraftCitation.fromJson(Map<String, dynamic> json) {
+    return SkillDraftCitation(
+      ref: json['ref'] as String?,
+      path: json['path'] as String?,
+      startLine: (json['startLine'] as num?)?.toInt(),
+      endLine: (json['endLine'] as num?)?.toInt(),
+      text: json['text'] as String?,
+      available: json['available'] as bool?,
+      stale: json['stale'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (ref != null) {
+      json['ref'] = ref;
+    }
+    if (path != null) {
+      json['path'] = path;
+    }
+    if (startLine != null) {
+      json['startLine'] = startLine;
+    }
+    if (endLine != null) {
+      json['endLine'] = endLine;
+    }
+    if (text != null) {
+      json['text'] = text;
+    }
+    if (available != null) {
+      json['available'] = available;
+    }
+    if (stale != null) {
+      json['stale'] = stale;
+    }
+    return json;
+  }
+}
+
+/// SkillDraft is one /learn draft as the Studio shows and acts on it.
+class SkillDraft {
+  const SkillDraft({
+    required this.id,
+    required this.revision,
+    required this.status,
+    required this.kind,
+    this.type,
+    this.typeLabel,
+    this.purpose,
+    this.rationale,
+    this.turns,
+    this.files,
+    this.original,
+    this.content,
+    this.targetScope,
+    this.targetSource,
+    this.targetPath,
+    this.shadowing,
+    this.stale,
+    this.staleReason,
+    this.sourceUnavailable,
+    this.error,
+    this.canRevert,
+  });
+
+  final int id;
+  final int revision;
+  final String status;
+  final String kind;
+  final String? type;
+  final String? typeLabel;
+  final String? purpose;
+  final String? rationale;
+  final List<SkillDraftCitation>? turns;
+  final List<SkillDraftCitation>? files;
+  final String? original;
+  final String? content;
+  final String? targetScope;
+  final String? targetSource;
+  final String? targetPath;
+  final String? shadowing;
+  final bool? stale;
+  final String? staleReason;
+  final bool? sourceUnavailable;
+  final String? error;
+  final bool? canRevert;
+
+  factory SkillDraft.fromJson(Map<String, dynamic> json) {
+    return SkillDraft(
+      id: (json['id'] as num).toInt(),
+      revision: (json['revision'] as num).toInt(),
+      status: json['status'] as String,
+      kind: json['kind'] as String,
+      type: json['type'] as String?,
+      typeLabel: json['typeLabel'] as String?,
+      purpose: json['purpose'] as String?,
+      rationale: json['rationale'] as String?,
+      turns: _listOrNull(
+        json['turns'],
+        (value) => _object(value, SkillDraftCitation.fromJson),
+      ),
+      files: _listOrNull(
+        json['files'],
+        (value) => _object(value, SkillDraftCitation.fromJson),
+      ),
+      original: json['original'] as String?,
+      content: json['content'] as String?,
+      targetScope: json['targetScope'] as String?,
+      targetSource: json['targetSource'] as String?,
+      targetPath: json['targetPath'] as String?,
+      shadowing: json['shadowing'] as String?,
+      stale: json['stale'] as bool?,
+      staleReason: json['staleReason'] as String?,
+      sourceUnavailable: json['sourceUnavailable'] as bool?,
+      error: json['error'] as String?,
+      canRevert: json['canRevert'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['revision'] = revision;
+    json['status'] = status;
+    json['kind'] = kind;
+    if (type != null) {
+      json['type'] = type;
+    }
+    if (typeLabel != null) {
+      json['typeLabel'] = typeLabel;
+    }
+    if (purpose != null) {
+      json['purpose'] = purpose;
+    }
+    if (rationale != null) {
+      json['rationale'] = rationale;
+    }
+    if (turns != null) {
+      json['turns'] = [
+        for (final value in turns!) value.toJson(),
+      ];
+    }
+    if (files != null) {
+      json['files'] = [
+        for (final value in files!) value.toJson(),
+      ];
+    }
+    if (original != null) {
+      json['original'] = original;
+    }
+    if (content != null) {
+      json['content'] = content;
+    }
+    if (targetScope != null) {
+      json['targetScope'] = targetScope;
+    }
+    if (targetSource != null) {
+      json['targetSource'] = targetSource;
+    }
+    if (targetPath != null) {
+      json['targetPath'] = targetPath;
+    }
+    if (shadowing != null) {
+      json['shadowing'] = shadowing;
+    }
+    if (stale != null) {
+      json['stale'] = stale;
+    }
+    if (staleReason != null) {
+      json['staleReason'] = staleReason;
+    }
+    if (sourceUnavailable != null) {
+      json['sourceUnavailable'] = sourceUnavailable;
+    }
+    if (error != null) {
+      json['error'] = error;
+    }
+    if (canRevert != null) {
+      json['canRevert'] = canRevert;
+    }
+    return json;
+  }
+}
+
+/// SkillDraftList is GET /api/library/skills/drafts' body.
+class SkillDraftList {
+  const SkillDraftList({
+    required this.drafts,
+  });
+
+  final List<SkillDraft> drafts;
+
+  factory SkillDraftList.fromJson(Map<String, dynamic> json) {
+    return SkillDraftList(
+      drafts: _list(
+        json['drafts'],
+        (value) => _object(value, SkillDraft.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['drafts'] = [
+      for (final value in drafts) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// SkillDraftManualBody, SkillDraftEditBody, SkillDraftApplyBody and
+/// SkillDraftResolveBody are the bodies the draft routes take.
+class SkillDraftManualBody {
+  const SkillDraftManualBody({
+    this.template,
+    this.target,
+    this.scope,
+    this.project,
+  });
+
+  final String? template;
+  final String? target;
+  final String? scope;
+  final String? project;
+
+  factory SkillDraftManualBody.fromJson(Map<String, dynamic> json) {
+    return SkillDraftManualBody(
+      template: json['template'] as String?,
+      target: json['target'] as String?,
+      scope: json['scope'] as String?,
+      project: json['project'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (template != null) {
+      json['template'] = template;
+    }
+    if (target != null) {
+      json['target'] = target;
+    }
+    if (scope != null) {
+      json['scope'] = scope;
+    }
+    if (project != null) {
+      json['project'] = project;
+    }
+    return json;
+  }
+}
+
+class SkillDraftEditBody {
+  const SkillDraftEditBody({
+    required this.id,
+    required this.revision,
+    this.content,
+    this.type,
+    this.scope,
+    this.project,
+  });
+
+  final int id;
+  final int revision;
+  final String? content;
+  final String? type;
+  final String? scope;
+  final String? project;
+
+  factory SkillDraftEditBody.fromJson(Map<String, dynamic> json) {
+    return SkillDraftEditBody(
+      id: (json['id'] as num).toInt(),
+      revision: (json['revision'] as num).toInt(),
+      content: json['content'] as String?,
+      type: json['type'] as String?,
+      scope: json['scope'] as String?,
+      project: json['project'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['revision'] = revision;
+    if (content != null) {
+      json['content'] = content;
+    }
+    if (type != null) {
+      json['type'] = type;
+    }
+    if (scope != null) {
+      json['scope'] = scope;
+    }
+    if (project != null) {
+      json['project'] = project;
+    }
+    return json;
+  }
+}
+
+class SkillDraftApplyBody {
+  const SkillDraftApplyBody({
+    required this.id,
+    required this.revision,
+    required this.content,
+    this.targetPath,
+    this.ackStale,
+    this.scope,
+    this.project,
+  });
+
+  final int id;
+  final int revision;
+  final String content;
+  final String? targetPath;
+  final bool? ackStale;
+  final String? scope;
+  final String? project;
+
+  factory SkillDraftApplyBody.fromJson(Map<String, dynamic> json) {
+    return SkillDraftApplyBody(
+      id: (json['id'] as num).toInt(),
+      revision: (json['revision'] as num).toInt(),
+      content: json['content'] as String,
+      targetPath: json['targetPath'] as String?,
+      ackStale: json['ackStale'] as bool?,
+      scope: json['scope'] as String?,
+      project: json['project'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['revision'] = revision;
+    json['content'] = content;
+    if (targetPath != null) {
+      json['targetPath'] = targetPath;
+    }
+    if (ackStale != null) {
+      json['ackStale'] = ackStale;
+    }
+    if (scope != null) {
+      json['scope'] = scope;
+    }
+    if (project != null) {
+      json['project'] = project;
+    }
+    return json;
+  }
+}
+
+class SkillDraftResolveBody {
+  const SkillDraftResolveBody({
+    required this.id,
+    this.scope,
+    this.project,
+  });
+
+  final int id;
+  final String? scope;
+  final String? project;
+
+  factory SkillDraftResolveBody.fromJson(Map<String, dynamic> json) {
+    return SkillDraftResolveBody(
+      id: (json['id'] as num).toInt(),
+      scope: json['scope'] as String?,
+      project: json['project'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (scope != null) {
+      json['scope'] = scope;
+    }
+    if (project != null) {
+      json['project'] = project;
+    }
+    return json;
+  }
+}
+
+/// SkillTypeBody and SkillTypeView are the bodies the skill type routes take
+/// and answer.
+class SkillTypeBody {
+  const SkillTypeBody({
+    required this.scope,
+    required this.source,
+    required this.type,
+    this.project,
+  });
+
+  final String scope;
+  final String source;
+  final String type;
+  final String? project;
+
+  factory SkillTypeBody.fromJson(Map<String, dynamic> json) {
+    return SkillTypeBody(
+      scope: json['scope'] as String,
+      source: json['source'] as String,
+      type: json['type'] as String,
+      project: json['project'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['scope'] = scope;
+    json['source'] = source;
+    json['type'] = type;
+    if (project != null) {
+      json['project'] = project;
+    }
+    return json;
+  }
+}
+
+class SkillTypeView {
+  const SkillTypeView({
+    required this.scope,
+    required this.source,
+    required this.type,
+    required this.typeLabel,
+    this.canUndo,
+  });
+
+  final String scope;
+  final String source;
+  final String type;
+  final String typeLabel;
+  final bool? canUndo;
+
+  factory SkillTypeView.fromJson(Map<String, dynamic> json) {
+    return SkillTypeView(
+      scope: json['scope'] as String,
+      source: json['source'] as String,
+      type: json['type'] as String,
+      typeLabel: json['typeLabel'] as String,
+      canUndo: json['canUndo'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['scope'] = scope;
+    json['source'] = source;
+    json['type'] = type;
+    json['typeLabel'] = typeLabel;
+    if (canUndo != null) {
+      json['canUndo'] = canUndo;
+    }
     return json;
   }
 }
@@ -22506,6 +23125,669 @@ class MemoryConfidence {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['confidence'] = confidence;
+    return json;
+  }
+}
+
+/// CoordinatorAgentState is whether Marshal's conversation has a running agent.
+enum CoordinatorAgentState {
+  coordinatorAgentStarting('starting'),
+  coordinatorAgentRunning('running'),
+  coordinatorAgentFailed('failed'),
+  unknown('unknown');
+
+  const CoordinatorAgentState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static CoordinatorAgentState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// MarshalHome is GET /api/marshal/home's answer: this host's one Marshal
+/// conversation, and whether an agent is behind it.
+class MarshalHome {
+  const MarshalHome({
+    required this.task,
+    required this.agent,
+    this.detail,
+    this.rawEnums = const {},
+  });
+
+  final CoordinatorTask task;
+  final CoordinatorAgentState agent;
+  /// Detail is why the agent is not running, in words. Empty when it is.
+  final String? detail;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory MarshalHome.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final agentWire = json['agent'] as String;
+    final agent = CoordinatorAgentState.fromWire(agentWire);
+    if (agent == CoordinatorAgentState.unknown) {
+      rawEnums['agent'] = agentWire;
+    }
+    return MarshalHome(
+      task: _object(
+        json['task'],
+        CoordinatorTask.fromJson,
+      ),
+      agent: agent,
+      detail: json['detail'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['task'] = task.toJson();
+    json['agent'] = rawEnums['agent'] ?? agent.wire;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    return json;
+  }
+}
+
+/// MarshalCommitmentStatus is where a commitment stands.
+enum MarshalCommitmentStatus {
+  marshalCommitmentWatching('watching'),
+  marshalCommitmentDone('done'),
+  marshalCommitmentDropped('dropped'),
+  unknown('unknown');
+
+  const MarshalCommitmentStatus(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static MarshalCommitmentStatus fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// MarshalCommitment is something Marshal watches until it is done.
+class MarshalCommitment {
+  const MarshalCommitment({
+    required this.id,
+    required this.title,
+    required this.goal,
+    this.waitingOn,
+    this.next,
+    this.itemIDs,
+    required this.status,
+    this.outcome,
+    required this.createdAt,
+    required this.updatedAt,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  /// at most 80 characters
+  final String title;
+  /// at most 500
+  final String goal;
+  /// one sentence, at most 160
+  final String? waitingOn;
+  /// at most 160
+  final String? next;
+  /// at most 30
+  final List<String>? itemIDs;
+  final MarshalCommitmentStatus status;
+  final String? outcome;
+  final String createdAt;
+  final String updatedAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory MarshalCommitment.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final statusWire = json['status'] as String;
+    final status = MarshalCommitmentStatus.fromWire(statusWire);
+    if (status == MarshalCommitmentStatus.unknown) {
+      rawEnums['status'] = statusWire;
+    }
+    return MarshalCommitment(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      goal: json['goal'] as String,
+      waitingOn: json['waitingOn'] as String?,
+      next: json['next'] as String?,
+      itemIDs: _listOrNull(
+        json['itemIds'],
+        (value) => value as String,
+      ),
+      status: status,
+      outcome: json['outcome'] as String?,
+      createdAt: json['createdAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
+    json['goal'] = goal;
+    if (waitingOn != null) {
+      json['waitingOn'] = waitingOn;
+    }
+    if (next != null) {
+      json['next'] = next;
+    }
+    if (itemIDs != null) {
+      json['itemIds'] = itemIDs!;
+    }
+    json['status'] = rawEnums['status'] ?? status.wire;
+    if (outcome != null) {
+      json['outcome'] = outcome;
+    }
+    json['createdAt'] = createdAt;
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// MarshalDecisionStatus is where a decision stands.
+enum MarshalDecisionStatus {
+  marshalDecisionOpen('open'),
+  marshalDecisionAnswered('answered'),
+  marshalDecisionSuperseded('superseded'),
+  unknown('unknown');
+
+  const MarshalDecisionStatus(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static MarshalDecisionStatus fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// MarshalDecisionBasis is one fact a decision rests on. When it stops being
+/// true, the decision lapses.
+class MarshalDecisionBasis {
+  const MarshalDecisionBasis({
+    required this.itemID,
+    required this.state,
+  });
+
+  final String itemID;
+  final String state;
+
+  factory MarshalDecisionBasis.fromJson(Map<String, dynamic> json) {
+    return MarshalDecisionBasis(
+      itemID: json['itemId'] as String,
+      state: json['state'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['state'] = state;
+    return json;
+  }
+}
+
+/// MarshalDecisionOption is one way to answer a decision.
+class MarshalDecisionOption {
+  const MarshalDecisionOption({
+    required this.id,
+    required this.label,
+    this.command,
+    this.openItem,
+    this.reply,
+  });
+
+  final String id;
+  /// a verb and an object, at most 32 characters
+  final String label;
+  /// Exactly one of the three. Command runs as the person who presses it.
+  final MarshalDecisionCommand? command;
+  final String? openItem;
+  final String? reply;
+
+  factory MarshalDecisionOption.fromJson(Map<String, dynamic> json) {
+    return MarshalDecisionOption(
+      id: json['id'] as String,
+      label: json['label'] as String,
+      command: _objectOrNull(
+        json['command'],
+        MarshalDecisionCommand.fromJson,
+      ),
+      openItem: json['openItem'] as String?,
+      reply: json['reply'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['label'] = label;
+    if (command != null) {
+      json['command'] = command!.toJson();
+    }
+    if (openItem != null) {
+      json['openItem'] = openItem;
+    }
+    if (reply != null) {
+      json['reply'] = reply;
+    }
+    return json;
+  }
+}
+
+/// MarshalDecisionCommand is a factory command an option runs as the person.
+class MarshalDecisionCommand {
+  const MarshalDecisionCommand({
+    required this.kind,
+    required this.itemID,
+    required this.reason,
+  });
+
+  /// approve, retry, reconcile, stop, merge_pr
+  final String kind;
+  final String itemID;
+  final String reason;
+
+  factory MarshalDecisionCommand.fromJson(Map<String, dynamic> json) {
+    return MarshalDecisionCommand(
+      kind: json['kind'] as String,
+      itemID: json['itemId'] as String,
+      reason: json['reason'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['itemId'] = itemID;
+    json['reason'] = reason;
+    return json;
+  }
+}
+
+/// MarshalDecision is one question Marshal asks, with its recommendation.
+class MarshalDecision {
+  const MarshalDecision({
+    required this.id,
+    required this.question,
+    required this.why,
+    required this.recommended,
+    required this.options,
+    required this.basis,
+    required this.status,
+    this.answer,
+    this.detail,
+    required this.createdAt,
+    this.settledAt,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  /// at most 120
+  final String question;
+  /// at most 400
+  final String why;
+  /// an option id
+  final String recommended;
+  /// 2 or 3
+  final List<MarshalDecisionOption> options;
+  final List<MarshalDecisionBasis> basis;
+  final MarshalDecisionStatus status;
+  /// the option pressed
+  final String? answer;
+  /// why it was superseded
+  final String? detail;
+  final String createdAt;
+  final String? settledAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory MarshalDecision.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final statusWire = json['status'] as String;
+    final status = MarshalDecisionStatus.fromWire(statusWire);
+    if (status == MarshalDecisionStatus.unknown) {
+      rawEnums['status'] = statusWire;
+    }
+    return MarshalDecision(
+      id: json['id'] as String,
+      question: json['question'] as String,
+      why: json['why'] as String,
+      recommended: json['recommended'] as String,
+      options: _list(
+        json['options'],
+        (value) => _object(value, MarshalDecisionOption.fromJson),
+      ),
+      basis: _list(
+        json['basis'],
+        (value) => _object(value, MarshalDecisionBasis.fromJson),
+      ),
+      status: status,
+      answer: json['answer'] as String?,
+      detail: json['detail'] as String?,
+      createdAt: json['createdAt'] as String,
+      settledAt: json['settledAt'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['question'] = question;
+    json['why'] = why;
+    json['recommended'] = recommended;
+    json['options'] = [
+      for (final value in options) value.toJson(),
+    ];
+    json['basis'] = [
+      for (final value in basis) value.toJson(),
+    ];
+    json['status'] = rawEnums['status'] ?? status.wire;
+    if (answer != null) {
+      json['answer'] = answer;
+    }
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    json['createdAt'] = createdAt;
+    if (settledAt != null) {
+      json['settledAt'] = settledAt;
+    }
+    return json;
+  }
+}
+
+/// MarshalAction is something Marshal did without being asked, as the bridge
+/// recorded it.
+class MarshalAction {
+  const MarshalAction({
+    required this.id,
+    required this.at,
+    required this.kind,
+    required this.itemID,
+    required this.title,
+    required this.reason,
+  });
+
+  final String id;
+  final String at;
+  /// the factory command kind, or create_draft
+  final String kind;
+  final String itemID;
+  final String title;
+  final String reason;
+
+  factory MarshalAction.fromJson(Map<String, dynamic> json) {
+    return MarshalAction(
+      id: json['id'] as String,
+      at: json['at'] as String,
+      kind: json['kind'] as String,
+      itemID: json['itemId'] as String,
+      title: json['title'] as String,
+      reason: json['reason'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['at'] = at;
+    json['kind'] = kind;
+    json['itemId'] = itemID;
+    json['title'] = title;
+    json['reason'] = reason;
+    return json;
+  }
+}
+
+/// MarshalWatch is GET /api/marshal/watch.
+class MarshalWatch {
+  const MarshalWatch({
+    required this.commitments,
+    required this.decisions,
+    required this.actions,
+    required this.watching,
+  });
+
+  final List<MarshalCommitment> commitments;
+  final List<MarshalDecision> decisions;
+  /// newest first, at most 50
+  final List<MarshalAction> actions;
+  final MarshalWatching watching;
+
+  factory MarshalWatch.fromJson(Map<String, dynamic> json) {
+    return MarshalWatch(
+      commitments: _list(
+        json['commitments'],
+        (value) => _object(value, MarshalCommitment.fromJson),
+      ),
+      decisions: _list(
+        json['decisions'],
+        (value) => _object(value, MarshalDecision.fromJson),
+      ),
+      actions: _list(
+        json['actions'],
+        (value) => _object(value, MarshalAction.fromJson),
+      ),
+      watching: _object(
+        json['watching'],
+        MarshalWatching.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['commitments'] = [
+      for (final value in commitments) value.toJson(),
+    ];
+    json['decisions'] = [
+      for (final value in decisions) value.toJson(),
+    ];
+    json['actions'] = [
+      for (final value in actions) value.toJson(),
+    ];
+    json['watching'] = watching.toJson();
+    return json;
+  }
+}
+
+/// MarshalUpdate is one turn the bridge started because something changed.
+class MarshalUpdate {
+  const MarshalUpdate({
+    required this.id,
+    required this.at,
+    this.items,
+    required this.cause,
+  });
+
+  final String id;
+  final String at;
+  final List<String>? items;
+  /// "changes", "factory_stopped"
+  final String cause;
+
+  factory MarshalUpdate.fromJson(Map<String, dynamic> json) {
+    return MarshalUpdate(
+      id: json['id'] as String,
+      at: json['at'] as String,
+      items: _listOrNull(
+        json['items'],
+        (value) => value as String,
+      ),
+      cause: json['cause'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['at'] = at;
+    if (items != null) {
+      json['items'] = items!;
+    }
+    json['cause'] = cause;
+    return json;
+  }
+}
+
+/// MarshalWatching is the state of the watch itself.
+class MarshalWatching {
+  const MarshalWatching({
+    required this.paused,
+    required this.lastCheckAt,
+    this.quietSince,
+    required this.quietChecks,
+    required this.held,
+    required this.updates,
+  });
+
+  final bool paused;
+  final String lastCheckAt;
+  final String? quietSince;
+  final int quietChecks;
+  /// changes waiting to be told
+  final int held;
+  /// newest 100
+  final List<MarshalUpdate> updates;
+
+  factory MarshalWatching.fromJson(Map<String, dynamic> json) {
+    return MarshalWatching(
+      paused: json['paused'] as bool,
+      lastCheckAt: json['lastCheckAt'] as String,
+      quietSince: json['quietSince'] as String?,
+      quietChecks: (json['quietChecks'] as num).toInt(),
+      held: (json['held'] as num).toInt(),
+      updates: _list(
+        json['updates'],
+        (value) => _object(value, MarshalUpdate.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['paused'] = paused;
+    json['lastCheckAt'] = lastCheckAt;
+    if (quietSince != null) {
+      json['quietSince'] = quietSince;
+    }
+    json['quietChecks'] = quietChecks;
+    json['held'] = held;
+    json['updates'] = [
+      for (final value in updates) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// MarshalWatchDelta says the watch changed and should be read again.
+class MarshalWatchDelta {
+  const MarshalWatchDelta({
+    required this.kind,
+    this.rawEnums = const {},
+  });
+
+  final DeltaKind kind;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory MarshalWatchDelta.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = DeltaKind.fromWire(kindWire);
+    if (kind == DeltaKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return MarshalWatchDelta(
+      kind: kind,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    return json;
+  }
+}
+
+/// MarshalAnswerRequest is POST /api/marshal/decisions/{id}/answer.
+class MarshalAnswerRequest {
+  const MarshalAnswerRequest({
+    required this.optionID,
+  });
+
+  final String optionID;
+
+  factory MarshalAnswerRequest.fromJson(Map<String, dynamic> json) {
+    return MarshalAnswerRequest(
+      optionID: json['optionId'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['optionId'] = optionID;
+    return json;
+  }
+}
+
+/// MarshalWatchingRequest is POST /api/marshal/watching.
+class MarshalWatchingRequest {
+  const MarshalWatchingRequest({
+    required this.paused,
+  });
+
+  final bool paused;
+
+  factory MarshalWatchingRequest.fromJson(Map<String, dynamic> json) {
+    return MarshalWatchingRequest(
+      paused: json['paused'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['paused'] = paused;
     return json;
   }
 }
@@ -25811,6 +27093,7 @@ class FactoryDefaults {
     this.autoAnswerRecommendation,
     this.prePublishProfile,
     this.ocr,
+    this.scheduleConcurrency,
   });
 
   final String? targetBranch;
@@ -25843,6 +27126,11 @@ class FactoryDefaults {
   /// states none (factory OCR D1-D4). A profile's resolved descriptor is
   /// never stored here: resolution reads host/ocr_profiles for the project.
   final FactoryOCRConfig? ocr;
+  /// ScheduleConcurrency is how many items one scheduler pass handles at a
+  /// time (factory concurrent schedule D1). One is the sequential pass the
+  /// scheduler always ran; zero is the documented default of six. A value
+  /// outside 1..32 is refused by validation rather than clamped.
+  final int? scheduleConcurrency;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -25875,6 +27163,7 @@ class FactoryDefaults {
         json['ocr'],
         FactoryOCRConfig.fromJson,
       ),
+      scheduleConcurrency: (json['scheduleConcurrency'] as num?)?.toInt(),
     );
   }
 
@@ -25932,6 +27221,9 @@ class FactoryDefaults {
     }
     if (ocr != null) {
       json['ocr'] = ocr!.toJson();
+    }
+    if (scheduleConcurrency != null) {
+      json['scheduleConcurrency'] = scheduleConcurrency;
     }
     return json;
   }
@@ -27526,6 +28818,367 @@ class PushDeviceEdit {
     final json = <String, dynamic>{};
     json['name'] = name;
     json['events'] = events;
+    return json;
+  }
+}
+
+/// RecallRef names one eligible turn canonically. Live turns set MessageID and
+/// Live; archived turns set GenerationID and GenerationSeq. CreatedAt is
+/// RFC3339.
+class RecallRef {
+  const RecallRef({
+    required this.sessionID,
+    this.generationID,
+    this.generationSeq,
+    required this.turnSeq,
+    this.messageID,
+    required this.role,
+    required this.createdAt,
+    this.live,
+  });
+
+  final String sessionID;
+  final String? generationID;
+  final int? generationSeq;
+  final int turnSeq;
+  final int? messageID;
+  final String role;
+  final String createdAt;
+  final bool? live;
+
+  factory RecallRef.fromJson(Map<String, dynamic> json) {
+    return RecallRef(
+      sessionID: json['sessionId'] as String,
+      generationID: json['generationId'] as String?,
+      generationSeq: (json['generationSeq'] as num?)?.toInt(),
+      turnSeq: (json['turnSeq'] as num).toInt(),
+      messageID: (json['messageId'] as num?)?.toInt(),
+      role: json['role'] as String,
+      createdAt: json['createdAt'] as String,
+      live: json['live'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    if (generationID != null) {
+      json['generationId'] = generationID;
+    }
+    if (generationSeq != null) {
+      json['generationSeq'] = generationSeq;
+    }
+    json['turnSeq'] = turnSeq;
+    if (messageID != null) {
+      json['messageId'] = messageID;
+    }
+    json['role'] = role;
+    json['createdAt'] = createdAt;
+    if (live != null) {
+      json['live'] = live;
+    }
+    return json;
+  }
+}
+
+/// RecallSnippet is the bounded snippet around a match: OmittedBefore and
+/// OmittedAfter mark ellipsis the server inserted rather than text it sent.
+class RecallSnippet {
+  const RecallSnippet({
+    this.before,
+    required this.match,
+    this.after,
+    this.omittedBefore,
+    this.omittedAfter,
+  });
+
+  final String? before;
+  final String match;
+  final String? after;
+  final bool? omittedBefore;
+  final bool? omittedAfter;
+
+  factory RecallSnippet.fromJson(Map<String, dynamic> json) {
+    return RecallSnippet(
+      before: json['before'] as String?,
+      match: json['match'] as String,
+      after: json['after'] as String?,
+      omittedBefore: json['omittedBefore'] as bool?,
+      omittedAfter: json['omittedAfter'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (before != null) {
+      json['before'] = before;
+    }
+    json['match'] = match;
+    if (after != null) {
+      json['after'] = after;
+    }
+    if (omittedBefore != null) {
+      json['omittedBefore'] = omittedBefore;
+    }
+    if (omittedAfter != null) {
+      json['omittedAfter'] = omittedAfter;
+    }
+    return json;
+  }
+}
+
+/// RecallHit is one result: its canonical ref, its snippet and its score.
+class RecallHit {
+  const RecallHit({
+    required this.ref,
+    required this.snippet,
+    required this.score,
+  });
+
+  final RecallRef ref;
+  final RecallSnippet snippet;
+  final int score;
+
+  factory RecallHit.fromJson(Map<String, dynamic> json) {
+    return RecallHit(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      snippet: _object(
+        json['snippet'],
+        RecallSnippet.fromJson,
+      ),
+      score: (json['score'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    json['snippet'] = snippet.toJson();
+    json['score'] = score;
+    return json;
+  }
+}
+
+/// RecallResponse is the GET /api/sessions/{id}/recall answer.
+class RecallResponse {
+  const RecallResponse({
+    this.hits,
+    this.nextCursor,
+    this.unavailable,
+    required this.total,
+  });
+
+  final List<RecallHit>? hits;
+  final String? nextCursor;
+  final List<String>? unavailable;
+  final int total;
+
+  factory RecallResponse.fromJson(Map<String, dynamic> json) {
+    return RecallResponse(
+      hits: _listOrNull(
+        json['hits'],
+        (value) => _object(value, RecallHit.fromJson),
+      ),
+      nextCursor: json['nextCursor'] as String?,
+      unavailable: _listOrNull(
+        json['unavailable'],
+        (value) => value as String,
+      ),
+      total: (json['total'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (hits != null) {
+      json['hits'] = [
+        for (final value in hits!) value.toJson(),
+      ];
+    }
+    if (nextCursor != null) {
+      json['nextCursor'] = nextCursor;
+    }
+    if (unavailable != null) {
+      json['unavailable'] = unavailable!;
+    }
+    json['total'] = total;
+    return json;
+  }
+}
+
+/// RecallContextRequest is the POST /api/sessions/{id}/recall/context body.
+class RecallContextRequest {
+  const RecallContextRequest({
+    required this.ref,
+    this.loadMore,
+  });
+
+  final RecallRef ref;
+  final String? loadMore;
+
+  factory RecallContextRequest.fromJson(Map<String, dynamic> json) {
+    return RecallContextRequest(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      loadMore: json['loadMore'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    if (loadMore != null) {
+      json['loadMore'] = loadMore;
+    }
+    return json;
+  }
+}
+
+/// RecallTurn is one inspected eligible turn, Matched for the result's own turn.
+class RecallTurn {
+  const RecallTurn({
+    required this.ref,
+    required this.content,
+    this.matched,
+  });
+
+  final RecallRef ref;
+  final String content;
+  final bool? matched;
+
+  factory RecallTurn.fromJson(Map<String, dynamic> json) {
+    return RecallTurn(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      content: json['content'] as String,
+      matched: json['matched'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    json['content'] = content;
+    if (matched != null) {
+      json['matched'] = matched;
+    }
+    return json;
+  }
+}
+
+/// RecallContextResponse is the POST /api/sessions/{id}/recall/context answer.
+class RecallContextResponse {
+  const RecallContextResponse({
+    required this.ref,
+    this.turns,
+    this.moreBefore,
+    this.moreAfter,
+  });
+
+  final RecallRef ref;
+  final List<RecallTurn>? turns;
+  final bool? moreBefore;
+  final bool? moreAfter;
+
+  factory RecallContextResponse.fromJson(Map<String, dynamic> json) {
+    return RecallContextResponse(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      turns: _listOrNull(
+        json['turns'],
+        (value) => _object(value, RecallTurn.fromJson),
+      ),
+      moreBefore: json['moreBefore'] as bool?,
+      moreAfter: json['moreAfter'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    if (turns != null) {
+      json['turns'] = [
+        for (final value in turns!) value.toJson(),
+      ];
+    }
+    if (moreBefore != null) {
+      json['moreBefore'] = moreBefore;
+    }
+    if (moreAfter != null) {
+      json['moreAfter'] = moreAfter;
+    }
+    return json;
+  }
+}
+
+/// RecallQuoteRequest is the POST /api/sessions/{id}/recall/quote body.
+class RecallQuoteRequest {
+  const RecallQuoteRequest({
+    required this.refs,
+    required this.existingDraft,
+  });
+
+  final List<RecallRef> refs;
+  final String existingDraft;
+
+  factory RecallQuoteRequest.fromJson(Map<String, dynamic> json) {
+    return RecallQuoteRequest(
+      refs: _list(
+        json['refs'],
+        (value) => _object(value, RecallRef.fromJson),
+      ),
+      existingDraft: json['existingDraft'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['refs'] = [
+      for (final value in refs) value.toJson(),
+    ];
+    json['existingDraft'] = existingDraft;
+    return json;
+  }
+}
+
+/// RecallQuoteResponse is the POST /api/sessions/{id}/recall/quote answer.
+class RecallQuoteResponse {
+  const RecallQuoteResponse({
+    required this.text,
+    this.truncated,
+    this.omitted,
+  });
+
+  final String text;
+  final bool? truncated;
+  final int? omitted;
+
+  factory RecallQuoteResponse.fromJson(Map<String, dynamic> json) {
+    return RecallQuoteResponse(
+      text: json['text'] as String,
+      truncated: json['truncated'] as bool?,
+      omitted: (json['omitted'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['text'] = text;
+    if (truncated != null) {
+      json['truncated'] = truncated;
+    }
+    if (omitted != null) {
+      json['omitted'] = omitted;
+    }
     return json;
   }
 }
@@ -30820,6 +32473,7 @@ class StatusLinkCreated {
 /// DeltaKind is the discriminator of a fleet-stream delta.
 enum DeltaKind {
   deltaCoordinator('coordinator'),
+  deltaMarshalWatch('marshal_watch'),
   deltaActivity('activity'),
   deltaMode('mode'),
   deltaTelemetry('telemetry'),
@@ -31339,6 +32993,278 @@ class FactoryItemDelta {
     if (resync != null) {
       json['resync'] = resync;
     }
+    return json;
+  }
+}
+
+/// SuggestionCitation is one cited source turn, with whether it was accessible
+/// at the read.
+class SuggestionCitation {
+  const SuggestionCitation({
+    this.generation,
+    required this.turn,
+    required this.accessible,
+  });
+
+  final String? generation;
+  final String turn;
+  final bool accessible;
+
+  factory SuggestionCitation.fromJson(Map<String, dynamic> json) {
+    return SuggestionCitation(
+      generation: json['generation'] as String?,
+      turn: json['turn'] as String,
+      accessible: json['accessible'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    json['turn'] = turn;
+    json['accessible'] = accessible;
+    return json;
+  }
+}
+
+/// SuggestionSource is one suggestion's provenance. Rationale is untrusted
+/// display text.
+class SuggestionSource {
+  const SuggestionSource({
+    this.reflectionID,
+    this.sessionID,
+    this.generation,
+    this.rationale,
+    this.citations,
+  });
+
+  final int? reflectionID;
+  final String? sessionID;
+  final String? generation;
+  final String? rationale;
+  final List<SuggestionCitation>? citations;
+
+  factory SuggestionSource.fromJson(Map<String, dynamic> json) {
+    return SuggestionSource(
+      reflectionID: (json['reflectionId'] as num?)?.toInt(),
+      sessionID: json['sessionId'] as String?,
+      generation: json['generation'] as String?,
+      rationale: json['rationale'] as String?,
+      citations: _listOrNull(
+        json['citations'],
+        (value) => _object(value, SuggestionCitation.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (reflectionID != null) {
+      json['reflectionId'] = reflectionID;
+    }
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    if (rationale != null) {
+      json['rationale'] = rationale;
+    }
+    if (citations != null) {
+      json['citations'] = [
+        for (final value in citations!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// SuggestionEntry is one project suggestion: GET /api/library/suggestions's
+/// entry. Times are RFC 3339 strings, as MemoryEntry's are.
+class SuggestionEntry {
+  const SuggestionEntry({
+    required this.id,
+    required this.kind,
+    required this.state,
+    required this.originalLesson,
+    required this.lesson,
+    required this.revision,
+    this.sources,
+    this.memoryID,
+    required this.sourceAvailable,
+    required this.createdAt,
+    required this.updatedAt,
+    this.resolvedAt,
+  });
+
+  final int id;
+  final String kind;
+  final String state;
+  final String originalLesson;
+  final String lesson;
+  final int revision;
+  final List<SuggestionSource>? sources;
+  final int? memoryID;
+  final bool sourceAvailable;
+  final String createdAt;
+  final String updatedAt;
+  final String? resolvedAt;
+
+  factory SuggestionEntry.fromJson(Map<String, dynamic> json) {
+    return SuggestionEntry(
+      id: (json['id'] as num).toInt(),
+      kind: json['kind'] as String,
+      state: json['state'] as String,
+      originalLesson: json['originalLesson'] as String,
+      lesson: json['lesson'] as String,
+      revision: (json['revision'] as num).toInt(),
+      sources: _listOrNull(
+        json['sources'],
+        (value) => _object(value, SuggestionSource.fromJson),
+      ),
+      memoryID: (json['memoryId'] as num?)?.toInt(),
+      sourceAvailable: json['sourceAvailable'] as bool,
+      createdAt: json['createdAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+      resolvedAt: json['resolvedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['kind'] = kind;
+    json['state'] = state;
+    json['originalLesson'] = originalLesson;
+    json['lesson'] = lesson;
+    json['revision'] = revision;
+    if (sources != null) {
+      json['sources'] = [
+        for (final value in sources!) value.toJson(),
+      ];
+    }
+    if (memoryID != null) {
+      json['memoryId'] = memoryID;
+    }
+    json['sourceAvailable'] = sourceAvailable;
+    json['createdAt'] = createdAt;
+    json['updatedAt'] = updatedAt;
+    if (resolvedAt != null) {
+      json['resolvedAt'] = resolvedAt;
+    }
+    return json;
+  }
+}
+
+/// SuggestionsResult is GET /api/library/suggestions's answer.
+class SuggestionsResult {
+  const SuggestionsResult({
+    required this.pending,
+    required this.resolved,
+  });
+
+  final List<SuggestionEntry> pending;
+  final List<SuggestionEntry> resolved;
+
+  factory SuggestionsResult.fromJson(Map<String, dynamic> json) {
+    return SuggestionsResult(
+      pending: _list(
+        json['pending'],
+        (value) => _object(value, SuggestionEntry.fromJson),
+      ),
+      resolved: _list(
+        json['resolved'],
+        (value) => _object(value, SuggestionEntry.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['pending'] = [
+      for (final value in pending) value.toJson(),
+    ];
+    json['resolved'] = [
+      for (final value in resolved) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// SuggestionResult is every suggestion write's answer.
+class SuggestionResult {
+  const SuggestionResult({
+    required this.entry,
+  });
+
+  final SuggestionEntry entry;
+
+  factory SuggestionResult.fromJson(Map<String, dynamic> json) {
+    return SuggestionResult(
+      entry: _object(
+        json['entry'],
+        SuggestionEntry.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['entry'] = entry.toJson();
+    return json;
+  }
+}
+
+/// SuggestionEdit is PATCH /api/library/suggestions/{id}'s body.
+class SuggestionEdit {
+  const SuggestionEdit({
+    required this.revision,
+    required this.lesson,
+    required this.kind,
+  });
+
+  final int revision;
+  final String lesson;
+  final String kind;
+
+  factory SuggestionEdit.fromJson(Map<String, dynamic> json) {
+    return SuggestionEdit(
+      revision: (json['revision'] as num).toInt(),
+      lesson: json['lesson'] as String,
+      kind: json['kind'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['revision'] = revision;
+    json['lesson'] = lesson;
+    json['kind'] = kind;
+    return json;
+  }
+}
+
+/// SuggestionDecision is the body the approve and dismiss writes take. The
+/// undo write takes no body.
+class SuggestionDecision {
+  const SuggestionDecision({
+    required this.revision,
+  });
+
+  final int revision;
+
+  factory SuggestionDecision.fromJson(Map<String, dynamic> json) {
+    return SuggestionDecision(
+      revision: (json['revision'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['revision'] = revision;
     return json;
   }
 }

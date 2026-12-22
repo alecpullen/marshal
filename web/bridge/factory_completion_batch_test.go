@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -349,19 +350,25 @@ func TestCompletionBatchNextPassIsNotPacedByThePollDelay(t *testing.T) {
 			c.obsMu.Unlock()
 		}
 
-		waits := make(chan time.Duration, 64)
+		var waitsMu sync.Mutex
+		var waits []time.Duration
 		// Every wait asked for while the batch still has work is recorded and
 		// then answered at once, so no test sleeps a real poll delay. Once the
 		// batch has finished, the wait parks until the test cancels it.
+		//
+		// The recording is a guarded slice and not a buffered channel: the
+		// loop's wait and the ready monitor's wait both come through this seam
+		// (monitorReady calls c.after too), and the monitor spins on a channel
+		// that answers at once — a buffered channel would drop the loop's own
+		// wait the moment the buffer filled.
 		c.after = func(d time.Duration) <-chan time.Time {
 			ch := make(chan time.Time, 1)
 			if current, err := s.Get(item.ID); err == nil && factoryCompletionStatus(current) == "complete" {
 				return ch
 			}
-			select {
-			case waits <- d:
-			default:
-			}
+			waitsMu.Lock()
+			waits = append(waits, d)
+			waitsMu.Unlock()
 			ch <- time.Now()
 			return ch
 		}
@@ -385,12 +392,11 @@ func TestCompletionBatchNextPassIsNotPacedByThePollDelay(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("Run did not return on cancel")
 		}
-		close(waits)
-		var got []time.Duration
-		for d := range waits {
-			got = append(got, d)
-		}
-		return got
+		// The monitor's goroutine is joined before Run returns, so nothing
+		// records past this point: the slice is read whole here.
+		waitsMu.Lock()
+		defer waitsMu.Unlock()
+		return append([]time.Duration(nil), waits...)
 	}
 
 	t.Run("follows the batch at once", func(t *testing.T) {

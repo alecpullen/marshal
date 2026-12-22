@@ -92,16 +92,16 @@ import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/floor_timeline_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/host_grants_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/library_model.dart';
-import 'package:marshal_app/src/model/marshal_model.dart';
-import 'package:marshal_app/src/model/marshal_activity.dart';
+import 'package:marshal_app/src/model/suggestions_model.dart' as suggestions;
 import 'package:marshal_app/src/model/marshal_blocker.dart';
-import 'package:marshal_app/src/model/marshal_supervisor.dart';
+import 'package:marshal_app/src/model/marshal_proposal.dart';
 import 'package:marshal_app/src/model/marshal_work.dart';
 import 'package:marshal_app/src/model/models_model.dart';
 import 'package:marshal_app/src/model/network_model.dart';
@@ -113,6 +113,7 @@ import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/preview_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/recall_model.dart';
 import 'package:marshal_app/src/model/terminal_session.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
@@ -151,12 +152,14 @@ import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
+import 'package:marshal_app/src/ui/library/learn_tab.dart';
 import 'package:marshal_app/src/ui/library/library_place.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
 import 'package:marshal_app/src/ui/library/memory_tab.dart';
 import 'package:marshal_app/src/ui/library/plugins_tab.dart';
 import 'package:marshal_app/src/ui/library/sessions_tab.dart';
 import 'package:marshal_app/src/ui/library/skills_tab.dart';
+import 'package:marshal_app/src/ui/library/suggestions_section.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
 import 'package:marshal_app/src/ui/settings/environments_section.dart';
@@ -175,12 +178,8 @@ import 'package:marshal_app/src/ui/settings/agents_section.dart';
 import 'package:marshal_app/src/ui/settings/agent_registry_sheet.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/inbox/inbox.dart';
-import 'package:marshal_app/src/ui/marshal/activity_panel.dart';
 import 'package:marshal_app/src/ui/marshal/blocker_detail.dart';
-import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
-import 'package:marshal_app/src/ui/marshal/supervisor_overview.dart';
-import 'package:marshal_app/src/ui/marshal/supervisor_panel.dart';
-import 'package:marshal_app/src/ui/marshal/work_panel.dart';
+import 'package:marshal_app/src/ui/marshal/proposal_review.dart';
 import 'package:marshal_app/src/ui/marshal/worker_detail.dart';
 import 'package:marshal_app/src/ui/inspector/changes_tab.dart';
 import 'package:marshal_app/src/ui/inspector/files_tab.dart';
@@ -193,6 +192,7 @@ import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
+import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -214,7 +214,6 @@ import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
-import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
     show BridgeClient, ProjectSettingsVersion;
@@ -245,6 +244,7 @@ import '../ui/floor/rack_fixture.dart'
     show busyRackFloor, manyParkedRackFloor, partnerWaitFloor;
 import 'floor_list.dart'
     show factoryStatusOf, floorGroupsOf, floorItemBuilder, floorItemFor;
+import 'marshal_screens.dart';
 import 'queue_fixture.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
@@ -652,6 +652,72 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
+/// One proposal as the bridge holds it when no planner assessed it (revision
+/// visibility D2): the candidate awaits the person with no judgement on it.
+final Map<String, Object?> _planChangeProposal = {
+  'id': 'rev-plan',
+  'version': 3,
+  'baseRevision': 1,
+  'baseHash': 'hash-1',
+  'plan':
+      '## Task 1\nRead the plan change.\n## Task 2\nAuthorize it.\n'
+      '## Task 3\nShip it.\n',
+  'spec': 'Ship the work item thread.',
+  'candidateHash': 'candidate-rev-plan',
+  'createdBy': 'studio',
+  'autoAssess': false,
+  'status': 'proposed',
+  'assessmentState': 'not_requested',
+  'createdAt': '2026-11-17T04:10:00Z',
+  'updatedAt': '2026-11-17T04:10:00Z',
+};
+
+/// What the bridge derives about one item whose plan change waits for the
+/// person: the pending revision is the person's next move.
+contract.FactoryItemStatus _planChangeStatus(String id) =>
+    contract.FactoryItemStatus(
+      itemID: id,
+      retryNeedsRounds: false,
+      unpushed: 0,
+      unpushedKnown: false,
+      observedAt: shellNow.toIso8601String(),
+      waitingOn: 'person',
+      waitingSince: shellNow
+          .subtract(const Duration(minutes: 12))
+          .toIso8601String(),
+      pendingRevision: contract.FactoryPendingPlanChange.fromJson(
+        _planChangeProposal,
+      ),
+    );
+
+/// The ask one proposed plan change raises (revision visibility D1).
+model.Ask _planChangeAsk() => wmodel
+    .asksOf(
+      'local',
+      factoryItem(
+        id: 'wo-plan',
+        title: 'Ship the plan change',
+        state: 'implementing',
+        proposals: [
+          contract.FactoryRevisionProposal.fromJson(_planChangeProposal),
+        ],
+      ),
+      status: _planChangeStatus('wo-plan'),
+      now: shellNow,
+    )
+    .single;
+
+/// The inbox over the one plan change waiting for the person.
+Widget _inboxPlanChange({StateKind? state}) => Inbox(
+  asks: [_planChangeAsk()],
+  now: shellNow,
+  state: state,
+  sources: state == StateKind.stale ? _staleSources : const [],
+  onRetry: () {},
+  onSelect: (_) {},
+  onAnswer: (_, _, {reply, answers}) {},
+);
+
 Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
     Overview(
       overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
@@ -928,6 +994,44 @@ Widget _automations({StateKind? state, int tab = 1}) {
 
 /// The Library fixture: one skill, one plugin, one client and one memory, with
 /// the memory a promotion is suggested for.
+/// The /learn drafts tab: one pending draft with a cited turn and a stale
+/// file, so its evidence, stale warning, destination and shadowing preview
+/// are all rendered.
+Widget _learn({StateKind? state}) => LearnTab(
+  model: LearnModel.fixture(const [
+    SkillDraft(
+      id: 1,
+      revision: 2,
+      status: 'pending',
+      kind: 'new',
+      type: 'troubleshooting',
+      typeLabel: 'Troubleshooting',
+      purpose: 'Fix a broken build',
+      rationale: 'the turn showed the failure',
+      turns: [
+        SkillDraftCitation(ref: '1', text: 'the build failed', available: true),
+      ],
+      files: [
+        SkillDraftCitation(
+          path: 'internal/build.go',
+          startLine: 1,
+          endLine: 3,
+          text: 'package build',
+          stale: true,
+        ),
+      ],
+      content: '+++\nname = "fix-build"\n+++\n\nBody.\n',
+      targetScope: 'project',
+      targetSource: 'fix-build.md',
+      targetPath: '/repo/.marshal/skills/fix-build.md',
+      shadowing: 'builtin copy brainstorming currently wins',
+      stale: true,
+      staleReason: 'internal/build.go changed since it was captured',
+    ),
+  ], scope: 'global'),
+  state: state,
+);
+
 Widget _library({StateKind? state, int tab = 0}) {
   final skills = SkillsModel.fixture(const [
     SkillEntry(
@@ -1048,6 +1152,16 @@ Widget _library({StateKind? state, int tab = 0}) {
       project: '/home/u/marshal',
       projects: const ['/home/u/marshal', '/home/u/other'],
       modelFor: memoryFor,
+      suggestions: suggestions.SuggestionsModel.fixture(
+        const [_pendingSuggestion],
+        const [_approvedSuggestion],
+        project: '/home/u/marshal',
+      ),
+      suggestionsFor: (root) => suggestions.SuggestionsModel.fixture(
+        const [_pendingSuggestion],
+        const [_approvedSuggestion],
+        project: root,
+      ),
     ),
     sessions: (tabs, state) =>
         SessionsTab(model: sessions, tabs: tabs, state: state),
@@ -1055,6 +1169,149 @@ Widget _library({StateKind? state, int tab = 0}) {
     state: state,
   );
 }
+
+/// One pending suggestion: a cited turn that resolves, and an original lesson
+/// the reviewer can edit without changing.
+const _pendingSuggestion = suggestions.SuggestionEntry(
+  id: 1,
+  kind: 'fact',
+  state: 'pending',
+  originalLesson: 'check the package first',
+  lesson: 'check the package first',
+  revision: 1,
+  sources: [
+    suggestions.SuggestionSource(
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      rationale: 'user asked and test passed',
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 1', accessible: true),
+      ],
+    ),
+  ],
+  sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+);
+
+/// One pending suggestion whose every cited turn is gone.
+const _unavailableSourceSuggestion = suggestions.SuggestionEntry(
+  id: 2,
+  kind: 'architecture',
+  state: 'pending',
+  originalLesson: 'run the tests twice',
+  lesson: 'run the tests twice',
+  revision: 1,
+  sources: [
+    suggestions.SuggestionSource(
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      rationale: 'user asked and test passed',
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 2', accessible: false),
+      ],
+    ),
+  ],
+  sourceAvailable: false,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+);
+
+const _approvedSuggestion = suggestions.SuggestionEntry(
+  id: 3,
+  kind: 'decision',
+  state: 'approved',
+  originalLesson: 'use the shared cache',
+  lesson: 'use the shared cache',
+  revision: 2,
+  memoryID: 9,
+  sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+  resolvedAt: '2026-11-17T03:06:00Z',
+);
+
+const _dismissedSuggestion = suggestions.SuggestionEntry(
+  id: 4,
+  kind: 'fact',
+  state: 'dismissed',
+  originalLesson: 'keep the build cache warm',
+  lesson: 'keep the build cache warm',
+  revision: 2,
+  sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+  resolvedAt: '2026-11-17T03:06:00Z',
+);
+
+const _coveredSuggestion = suggestions.SuggestionEntry(
+  id: 5,
+  kind: 'fact',
+  state: 'covered',
+  originalLesson: 'lock the toolchain version',
+  lesson: 'lock the toolchain version',
+  revision: 2,
+  sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+  resolvedAt: '2026-11-17T03:06:00Z',
+);
+
+const _undoneSuggestion = suggestions.SuggestionEntry(
+  id: 6,
+  kind: 'fact',
+  state: 'undone',
+  originalLesson: 'pin the linter version',
+  lesson: 'pin the linter version',
+  revision: 3,
+  memoryID: 10,
+  sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+  resolvedAt: '2026-11-17T03:06:00Z',
+);
+
+/// The Suggestions section pumped inside the app, with one fixture.
+Widget _suggestions({
+  StateKind? state,
+  List<suggestions.SuggestionEntry> pending = const [_pendingSuggestion],
+  List<suggestions.SuggestionEntry> resolved = const [_approvedSuggestion],
+  String? error,
+}) {
+  final model = suggestions.SuggestionsModel.fixture(
+    pending,
+    resolved,
+    project: '/home/u/marshal',
+    error: error,
+  );
+  return EmberApp(
+    brightness: Brightness.light,
+    home: SingleChildScrollView(
+      padding: const EdgeInsets.all(Space.s20),
+      child: SuggestionsSection(model: model, state: state),
+    ),
+  );
+}
+
+/// One registered Suggestions screen case, with every required state.
+ScreenCase _suggestionsCase(
+  String name, {
+  List<suggestions.SuggestionEntry> pending = const [_pendingSuggestion],
+  List<suggestions.SuggestionEntry> resolved = const [_approvedSuggestion],
+  String? error,
+}) => ScreenCase(
+  name: name,
+  ready: () => _suggestions(pending: pending, resolved: resolved, error: error),
+  states: {
+    for (final kind in requiredStates)
+      kind: () => _suggestions(
+        state: kind,
+        pending: pending,
+        resolved: resolved,
+        error: error,
+      ),
+  },
+);
 
 /// One pull request the enforcement tests draw: a record and the view a card
 /// reads, so the place and the card are pumped together.
@@ -2874,6 +3131,52 @@ const _tailscaleNotTrusted = contract.CallerIdentity(
 /// `states_test.dart` and `overflow_test.dart` then hold them to the design
 /// system without being edited.
 final screens = <ScreenCase>[
+  // The Recall panel (ML-05): each state the panel draws has its own case,
+  // built from a fixture instead of a call, so a screen test pumps it alone.
+  ScreenCase(
+    name: 'recall',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [
+        _recallHit(3, 'daemon reconnect'),
+        _recallHit(7, 'later decision'),
+      ],
+      nextCursor: 'cursor-2',
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · opening',
+    ready: () => _recall(),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · partial',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      unavailable: const ['live'],
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · inspection',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      inspection: _recallContext(),
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · quote failed',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      quoteFailure: 'The draft has no room for a quote.',
+    ),
+    states: _recallStates(),
+  ),
   ScreenCase(
     name: 'gallery',
     ready: () => const Gallery(),
@@ -2934,90 +3237,37 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _inbox(state: kind),
     },
   ),
+  // A plan change proposed for an item whose assessment never ran (revision
+  // visibility D1, D2): the ask the bridge reports, which blocks the work
+  // until the person decides the change.
   ScreenCase(
-    name: 'marshal',
-    ready: () => _marshalPlace(),
-    states: {
-      for (final kind in requiredStates) kind: () => _marshalPlace(state: kind),
-    },
-  ),
-  ScreenCase(
-    name: 'marshal · factory access',
-    ready: () => _marshalAccessPlace(),
+    name: 'inbox · a plan change proposed',
+    ready: () => _inboxPlanChange(),
     states: {
       for (final kind in requiredStates)
-        kind: () => _marshalAccessPlace(state: kind),
+        kind: () => _inboxPlanChange(state: kind),
     },
   ),
-  ScreenCase(
-    name: 'marshal · supervisor overview',
-    ready: () => _supervisorScreen(SupervisorView.overview),
-    states: _supervisorStates(),
-  ),
-  ScreenCase(
-    name: 'marshal · supervisor overview · loading',
-    ready: () => _supervisorScreen(SupervisorView.overview, loading: true),
-    states: _supervisorStates(),
-  ),
-  ScreenCase(
-    name: 'marshal · supervisor overview · empty',
-    ready: () => _supervisorScreen(
-      SupervisorView.overview,
-      snapshot: _supervisorSnapshot(allClear: true),
-    ),
-    states: _supervisorStates(),
-  ),
-  ScreenCase(
-    name: 'marshal · supervisor overview · error',
-    ready: () => _supervisorScreen(
-      SupervisorView.overview,
-      failure: 'The read failed: the host did not answer',
-    ),
-    states: _supervisorStates(),
-  ),
-  ScreenCase(
-    name: 'marshal · supervisor overview · cached',
-    ready: () => _supervisorScreen(
-      SupervisorView.overview,
-      snapshot: _supervisorSnapshot(cached: true),
-    ),
-    states: _supervisorStates(),
-  ),
-  ScreenCase(
-    name: 'marshal · supervisor work',
-    ready: () => _supervisorScreen(SupervisorView.work),
-    states: _supervisorStates(),
-  ),
-  ScreenCase(
-    name: 'marshal · supervisor work · detail',
-    ready: () => _supervisorScreen(
-      SupervisorView.work,
-      selected: _supervisorWork().items.firstWhere((item) => item.id == '05'),
-    ),
-    states: _supervisorStates(),
-  ),
-  ScreenCase(
-    name: 'marshal · supervisor work · limits',
-    ready: () => _supervisorScreen(
-      SupervisorView.work,
-      work: _supervisorWork(limited: true),
-    ),
-    states: _supervisorStates(),
-  ),
-  ScreenCase(
-    name: 'marshal · supervisor activity',
-    ready: () => _supervisorScreen(SupervisorView.activity),
-    states: _supervisorStates(),
-  ),
+  ...marshalScreens,
   ScreenCase(
     name: 'marshal · blocker detail',
     ready: _blockerDetail,
-    states: _supervisorStates(),
+    states: marshalStates(),
   ),
   ScreenCase(
     name: 'marshal · worker detail',
     ready: _workerDetail,
-    states: _supervisorStates(),
+    states: marshalStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · proposal review',
+    ready: () => _proposalReview(),
+    states: marshalStates(),
+  ),
+  ScreenCase(
+    name: 'marshal · proposal review · partial approval',
+    ready: () => _proposalReview(partialApproval: true),
+    states: marshalStates(),
   ),
   ScreenCase(
     name: 'overview',
@@ -3092,6 +3342,17 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
+    },
+  ),
+  // The plan-usage popover the indicator opens (usage UI design §2.6, §3.5),
+  // drawn open on its own: no other case shows it, so a broken popover passed
+  // every state gauntlet while the indicator beside it looked fine.
+  ScreenCase(
+    name: 'factory floor · plan usage popover',
+    ready: () => _usageMenuScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _usageMenuScreen(state: kind),
     },
   ),
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
@@ -3355,6 +3616,17 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorWorkerAsk(question: true, state: kind),
+    },
+  ),
+  // An item with a plan change waiting for the person (revision visibility
+  // D1, D2): the bridge reports a pending revision for it, so the Floor row
+  // says the change is theirs and the item's panel draws the ask.
+  ScreenCase(
+    name: 'floor · a plan change proposed',
+    ready: () => _floorPlanChange(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorPlanChange(state: kind),
     },
   ),
   ScreenCase(
@@ -4057,6 +4329,48 @@ final screens = <ScreenCase>[
         kind: () => _stoppedScreen(state: kind),
     },
   ),
+  // The retry's reason pre-filled from the bridge's brief (retry guidance):
+  // the form opens with the findings that keep the item from converging,
+  // and opens with `Continue` when the bridge serves none.
+  ScreenCase(
+    name: 'work item · retry brief',
+    ready: () => _stoppedScreen(
+      status: _workItemStatus(
+        retryNeedsRounds: true,
+        retryBrief:
+            'The reviews keep finding the following. Fix each one, and say '
+            'in your report how each is fixed:\n'
+            '- [should-fix] A finding the rounds kept finding '
+            '(app/lib/src/ui/factory/item_asks.dart:130): the body.\n',
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(
+            retryNeedsRounds: true,
+            retryBrief:
+                'The reviews keep finding the following. Fix each one, and '
+                'say in your report how each is fixed:\n'
+                '- [should-fix] A finding the rounds kept finding '
+                '(app/lib/src/ui/factory/item_asks.dart:130): the body.\n',
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · no retry brief',
+    ready: () =>
+        _stoppedScreen(status: _workItemStatus(retryNeedsRounds: true)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(retryNeedsRounds: true),
+        ),
+    },
+  ),
   ScreenCase(
     name: 'work item · exhausted with a blocking finding',
     ready: () => _stoppedScreen(item: _exhaustedOnABlocker()),
@@ -4361,6 +4675,13 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'library · learn',
+    ready: () => _learn(),
+    states: {
+      for (final kind in requiredStates) kind: () => _learn(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'library · plugins',
     ready: () => _library(tab: 1),
     states: {
@@ -4391,6 +4712,46 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates)
         kind: () => _library(tab: 4, state: kind),
     },
+  ),
+  _suggestionsCase('library · suggestions'),
+  _suggestionsCase('library · suggestions · pending'),
+  _suggestionsCase(
+    'library · suggestions · empty',
+    pending: const [],
+    resolved: const [],
+  ),
+  _suggestionsCase(
+    'library · suggestions · approved',
+    pending: const [],
+    resolved: const [_approvedSuggestion],
+  ),
+  _suggestionsCase(
+    'library · suggestions · dismissed',
+    pending: const [],
+    resolved: const [_dismissedSuggestion],
+  ),
+  _suggestionsCase(
+    'library · suggestions · covered',
+    pending: const [],
+    resolved: const [_coveredSuggestion],
+  ),
+  _suggestionsCase(
+    'library · suggestions · undone',
+    pending: const [],
+    resolved: const [_undoneSuggestion],
+  ),
+  _suggestionsCase(
+    'library · suggestions · unavailable source',
+    pending: const [_unavailableSourceSuggestion],
+    resolved: const [],
+  ),
+  _suggestionsCase(
+    'library · suggestions · stale revision',
+    error: 'suggestion revision is stale',
+  ),
+  _suggestionsCase(
+    'library · suggestions · unavailable ledger',
+    error: 'The daemon has no database for this project.',
   ),
   ScreenCase(
     name: 'settings · hosts',
@@ -6464,503 +6825,58 @@ Widget _commandComposer({
   return ThreadComposer(model: model, view: view);
 }
 
-/// One coordinated task as the Marshal fixture names it.
-MarshalTask _marshalTask(
-  String id,
-  String title, {
-  Duration age = Duration.zero,
-  MarshalTaskState state = MarshalTaskState.open,
-}) => MarshalTask(
-  id: id,
-  sessionId: 'coord-$id',
-  title: title,
-  state: state,
-  updatedAt: shellNow.subtract(age),
-);
-
-/// The attention result the Marshal fixture draws: an ask in a thread, a
-/// review that is ready, and a project whose read was refused — so the case
-/// shows the links beside the limit rather than an all-clear.
-MarshalRead _marshalRead({bool clear = false}) => MarshalRead(
-  entries: clear
-      ? const []
-      : [
-          MarshalEntry(
-            kind: MarshalEntryKind.ask,
-            text: 'Reliable session recovery is waiting for approval',
-            age: const Duration(minutes: 12),
-            source: const MarshalSourceRef(
-              projectId: 'p-alpha',
-              kind: 'agent',
-              id: 'a-1',
-            ),
-            place: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          ),
-          MarshalEntry(
-            kind: MarshalEntryKind.review,
-            text: 'Quiet capture mode is ready to review',
-            age: const Duration(hours: 2),
-            source: const MarshalSourceRef(
-              projectId: 'p-beta',
-              kind: 'review',
-              id: 'pr-2',
-            ),
-            place: const Place(PlaceKind.pulls),
-          ),
-          // A factory item whose next move is the person's (factory-manager
-          // design D1): it draws as an ask and is named for the factory.
-          MarshalEntry(
-            kind: MarshalEntryKind.decision,
-            text: 'Work item thread stopped on a question',
-            age: const Duration(hours: 5),
-            source: const MarshalSourceRef(
-              projectId: 'p-alpha',
-              kind: 'item',
-              id: 'item-8',
-            ),
-            place: const Place(PlaceKind.thread, host: 'local', id: 'item-8'),
-          ),
-        ],
-  sources: const [
-    MarshalSource(freshness: MarshalFreshness.fresh),
-    MarshalSource(
-      freshness: MarshalFreshness.unauthorized,
-      reason: 'the task’s read access to the project is not granted',
-    ),
-  ],
-  allClear: clear,
-  partial: !clear,
-  observedAt: shellNow,
-);
-
-/// The Marshal destination with its fixture data: one task, its answer, and the
-/// thread's transcript for it.
-Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
-  final m =
-      model ??
-      MarshalModel.seeded(
-        host: 'local',
-        tasks: [
-          _marshalTask(
-            't-1',
-            'Which project needs a decision?',
-            age: const Duration(minutes: 4),
-          ),
-        ],
-        task: _marshalTask(
-          't-1',
-          'Which project needs a decision?',
-          age: const Duration(minutes: 4),
-        ),
-        read: _marshalRead(),
-        readAt: shellNow,
-        now: () => shellNow,
-      );
-  return MarshalPlace(
-    model: m,
-    host: 'local',
-    state: state,
-    now: shellNow,
-    transcript: Transcript(
-      store: StackStore.seeded(_threadSnapshot()),
-      view: ThreadViewState(),
-      now: shellNow,
-    ),
-    onOpen: (_) {},
-    onRetry: () {},
-  );
-}
-
-/// The Marshal destination on a task whose factory access can be read: the
-/// task's Factory access row (access findings 1-2, decision 2).
-Widget _marshalAccessPlace({StateKind? state}) {
-  final task = MarshalTask(
-    id: 't-1',
-    sessionId: 'sess-1',
-    title: 'Which project needs a decision?',
-    state: MarshalTaskState.open,
-    updatedAt: shellNow.subtract(const Duration(minutes: 4)),
-    host: 'local',
-    scope: const [MarshalTarget(host: 'local', projectId: 'p-alpha')],
-  );
-  return _marshalPlace(
-    state: state,
-    model: MarshalModel.seeded(
-      host: 'local',
-      tasks: [task],
-      task: task,
-      read: _marshalRead(),
-      readAt: shellNow,
-      now: () => shellNow,
-      access: ({required projectId, sessionId}) async =>
-          contract.MarshalAccessView(
-            state: 'connected',
-            projectID: projectId,
-            default_: contract.MarshalAccessLayer(
-              access: const contract.MarshalFactoryAccess(
-                read: true,
-                createDraft: true,
-              ),
-              version: 'v1',
-            ),
-            override: contract.MarshalAccessLayer(
-              access: const contract.MarshalFactoryAccess(editDraft: true),
-              version: 'v2',
-            ),
-            effective: const contract.MarshalFactoryAccess(
-              read: true,
-              createDraft: true,
-              editDraft: true,
-              approvalAuthority: 'user_directed',
-            ),
-            editable: true,
-          ),
-    ),
-  );
-}
-
-/// One supervisor attention row the Overview fixture draws.
-SupervisorAttention _supervisorAttention() => SupervisorAttention(
-  key: 'ask|d-a|a-1|ask',
-  kind: MarshalEntryKind.ask,
-  text: 'Approve the push',
-  age: const Duration(minutes: 2),
-  host: 'alpha',
-  instance: 'd-a',
-  projectId: 'p-a',
-  projectRoot: '/home/u/alpha',
-  sourceKind: 'agent',
-  sourceId: 'a-1',
-  place: const Place(PlaceKind.thread, host: 'alpha', id: 'a-1'),
-);
-
-/// The supervisor snapshot the Overview fixture screens draw.
-SupervisorSnapshot _supervisorSnapshot({
-  bool allClear = false,
-  bool cached = false,
-}) => SupervisorSnapshot(
-  scope: const MarshalScope(
-    servingHost: 'alpha',
-    servingInstance: 'd-a',
-    kind: MarshalScopeKind.task,
-    taskId: 't-1',
-    hostLocal: false,
-    entries: [
-      MarshalScopeEntry(
-        instance: 'd-a',
-        host: 'alpha',
-        projectId: 'p-a',
-        projectRoot: '/home/u/alpha',
-      ),
-    ],
-    unresolved: [],
-  ),
-  observedAt: shellNow,
-  readAt: shellNow,
-  age: const Duration(minutes: 3),
-  attention: allClear ? const [] : [_supervisorAttention()],
-  sources: cached
-      ? const [
-          SupervisorSource(
-            instance: 'd-a',
-            source: MarshalSource(
-              freshness: MarshalFreshness.unauthorized,
-              reason: 'Reading it was refused',
-              projectId: 'p-a',
-              host: 'alpha',
-            ),
-          ),
-        ]
-      : const [],
-  hosts: [
-    SupervisorHost(
-      host: 'alpha',
-      instance: 'd-a',
-      reach: HostReach.live,
-      lastContact: shellNow,
-      sources: const [],
-      lanes: const SupervisorLanes(
-        host: 'alpha',
-        instance: 'd-a',
-        occupied: 4,
-        known: 5,
-        read: true,
-      ),
-    ),
-  ],
-  assignments: const [],
-  assignmentsAt: shellNow,
-  assignmentsFailure: null,
-  totals: const SupervisorFactoryTotals(
-    running: 4,
-    queued: 3,
-    waiting: 2,
-    blocked: 1,
-    inReview: 5,
-  ),
-  capacity: const SupervisorCapacity(
-    occupied: 5,
-    known: 8,
-    hostWide: false,
-    owners: [
-      SupervisorLanes(
-        host: 'alpha',
-        instance: 'd-a',
-        occupied: 4,
-        known: 5,
-        read: true,
-      ),
-      SupervisorLanes(
-        host: 'beta',
-        instance: 'd-b',
-        occupied: 1,
-        known: 3,
-        read: true,
-      ),
-    ],
-  ),
-  allClear: allClear,
-  partial: cached,
-  limited: cached,
-  cachedOnly: cached,
-  readFailure: cached ? 'The host on beta did not answer' : null,
-);
-
-/// One supervisor work item the Work fixture draws.
-MarshalWorkItem _supervisorWorkItem({
-  required String id,
-  required String title,
-  MarshalWorkOwnership ownership = MarshalWorkOwnership.submission,
-  String submissionId = 'sub-1',
-  String submissionTitle = 'Nine plans',
-  int position = 1,
-  int size = 3,
-  MarshalReadiness readiness = MarshalReadiness.runnable,
-  List<String> needs = const [],
-  List<String> neededBy = const [],
-}) => MarshalWorkItem(
-  id: id,
-  instance: 'd-a',
-  host: 'alpha',
-  projectId: 'p-a',
-  projectRoot: '/home/u/alpha',
-  title: title,
-  state: 'queued',
-  stage: wmodel.Stage.implement,
-  ownership: ownership,
-  submissionId: submissionId,
-  submissionTitle: submissionTitle,
-  position: position,
-  size: size,
-  readiness: readiness,
-  needs: needs,
-  neededBy: neededBy,
-  notAlongside: const [],
-  unresolvedNeeds: const [],
-  blockers: const [],
-  completion: const MarshalWorkCompletion(status: 'complete', records: ['r-1']),
-  worker: const MarshalWorkWorker(
-    agentId: 'agent-7',
-    sessionId: 's-7',
-    role: 'implementer',
-    parked: false,
-    stale: false,
-  ),
-  detail: true,
-);
-
-/// One Factory submission the Work fixture draws.
-MarshalSubmission _supervisorSubmission() => MarshalSubmission(
-  id: 'sub-1',
-  instance: 'd-a',
-  host: 'alpha',
-  projectId: 'p-a',
-  projectRoot: '/home/u/alpha',
-  title: 'Nine plans',
-  members: [
-    _supervisorWorkItem(
-      id: '03',
-      title: 'Prerequisite plan',
-      position: 1,
-      neededBy: const ['05'],
-      readiness: MarshalReadiness.approved,
-    ),
-    _supervisorWorkItem(
-      id: '05',
-      title: 'Ship the panel',
-      position: 2,
-      needs: const ['03'],
-      neededBy: const ['06'],
-    ),
-  ],
-  declaredSize: 3,
-  countedSize: 2,
-  incomplete: false,
-  verified: true,
-  linked: false,
-);
-
-/// The Work projection the Work fixture screens draw.
-MarshalWork _supervisorWork({bool limited = false}) {
-  final submission = _supervisorSubmission();
-  final single = _supervisorWorkItem(
-    id: '07',
-    title: 'Single item',
-    ownership: MarshalWorkOwnership.single,
-    submissionId: '',
-    submissionTitle: '',
-    position: 0,
-    size: 0,
-    readiness: MarshalReadiness.noDependencies,
-  );
-  return MarshalWork(
-    scope: _supervisorSnapshot().scope,
-    observedAt: shellNow,
-    ownedAssignments: [
-      SupervisorAssignment(
-        assignment: MarshalAssignment(
-          id: 'as-1',
-          projectId: 'p-a',
-          projectName: 'Alpha',
-          state: MarshalAssignmentState.running,
-          updatedAt: shellNow,
-        ),
-        instance: 'd-a',
-      ),
-    ],
-    observedLinks: const [],
-    submissions: [submission],
-    items: [...submission.members, single],
-    needs: const [
-      MarshalWorkEdge(from: '03', to: '05', instance: 'd-a', projectId: 'p-a'),
-    ],
-    notAlongside: const [],
-    unresolvedNeeds: limited
-        ? const [
-            MarshalWorkUnresolvedNeed(
-              itemId: '05',
-              needId: '99',
-              instance: 'd-a',
-              projectId: 'p-a',
-            ),
-          ]
-        : const [],
-    cycles: limited
-        ? const [
-            MarshalWorkCycle(
-              items: ['03', '05'],
-              instance: 'd-a',
-              projectId: 'p-a',
-            ),
-          ]
-        : const [],
-    partial: limited,
-    limited: limited,
-    cachedOnly: limited,
-    readFailure: limited ? 'The host on beta did not answer' : null,
-    assignmentsFailure: null,
-    assignmentsAt: shellNow,
-  );
-}
-
-/// The Activity history the Activity fixture screens draw.
-MarshalActivityHistory _supervisorHistory() => MarshalActivityHistory(
-  rows: [
-    MarshalActivity(
-      id: 's-1',
-      origin: MarshalActivityOrigin.assignment,
-      kind: 'running',
-      text: 'Assignment to Alpha is running',
-      at: shellNow.subtract(const Duration(minutes: 3)),
-      ageWords: '3m',
-      host: 'alpha',
-      instance: 'd-a',
-    ),
-    MarshalActivity(
-      id: 'audit-1',
-      origin: MarshalActivityOrigin.audit,
-      kind: 'approve',
-      text: 'approved the plan',
-      who: 'alice',
-      at: shellNow.subtract(const Duration(minutes: 5)),
-      ageWords: '5m',
-      host: 'alpha',
-      instance: 'd-a',
-    ),
-    MarshalActivity(
-      id: 'item-1',
-      origin: MarshalActivityOrigin.item,
-      kind: 'create',
-      text: 'draft created',
-      who: 'implementer',
-      at: shellNow.subtract(const Duration(minutes: 6)),
-      ageWords: '6m',
-      host: 'alpha',
-      instance: 'd-a',
-    ),
-    MarshalActivity(
-      id: 'pull-1',
-      origin: MarshalActivityOrigin.pull,
-      kind: 'pull',
-      text: 'Pull request #412 opened',
-      at: shellNow.subtract(const Duration(minutes: 7)),
-      ageWords: '7m',
-      host: 'alpha',
-      instance: 'd-a',
-    ),
-  ],
-  partial: true,
-  limited: true,
-  cachedOnly: true,
-  missingAges: true,
-  failure: 'The host on beta did not answer',
-  unavailable: const ['The host on gamma was revoked'],
-  observedAt: shellNow,
-);
-
-/// The supervisor panel with one of the new views for the registered screens.
-Widget _supervisorScreen(
-  SupervisorView view, {
-  SupervisorSnapshot? snapshot,
-  MarshalWork? work,
-  MarshalActivityHistory? history,
-  MarshalWorkItem? selected,
-  bool loading = false,
-  String? failure,
-}) {
-  final model = MarshalModel.seeded(host: 'alpha', now: () => shellNow);
-  return SupervisorPanel(
-    model: model,
+/// The nine-plan proposal the acceptance fixture draws: the dependencies
+/// 01→03, {02,03,04}→05 and 05→06→07→08→09 (supervisor plan 10, D6). With
+/// [partialApproval] two plans were approved already, so the review offers the
+/// remaining seven.
+MarshalProposal _supervisionProposal({bool partialApproval = false}) {
+  const needs = <String, List<String>>{
+    '01': [],
+    '02': [],
+    '03': ['01'],
+    '04': [],
+    '05': ['02', '03', '04'],
+    '06': ['05'],
+    '07': ['06'],
+    '08': ['07'],
+    '09': ['08'],
+  };
+  return MarshalProposal(
     host: 'alpha',
-    now: shellNow,
-    initialView: view,
-    overview: SupervisorOverview(
-      snapshot: loading || failure != null
-          ? null
-          : snapshot ?? _supervisorSnapshot(),
-      host: 'alpha',
-      now: shellNow,
-      loading: loading,
-      failure: failure,
-    ),
-    work: WorkPanel(
-      work: work ?? _supervisorWork(),
-      host: 'alpha',
-      now: shellNow,
-      initialItem: selected,
-    ),
-    activity: ActivityPanel(
-      history: history ?? _supervisorHistory(),
-      host: 'alpha',
-      now: shellNow,
-    ),
+    instance: 'd-a',
+    projectId: 'p-a',
+    projectRoot: '/home/u/alpha',
+    submissionId: 'sub-1',
+    title: 'Nine plans',
+    steps: [
+      for (final entry in needs.entries)
+        MarshalProposalStep(
+          id: entry.key,
+          title: 'Plan ${entry.key}',
+          version: 1,
+          state: partialApproval && (entry.key == '08' || entry.key == '09')
+              ? 'approved'
+              : 'draft',
+          position: int.parse(entry.key),
+          priority: const PriorityInfo.normal(),
+          needs: entry.value,
+        ),
+    ],
+    externalNeeds: const [],
+    cycles: const [],
+    blockers: const [],
+    partial: false,
+    observedAt: shellNow,
   );
 }
 
-/// The required states every registered screen handles.
-Map<StateKind, Widget Function()> _supervisorStates() => {
-  for (final kind in requiredStates) kind: () => _marshalPlace(state: kind),
-};
+/// One proposal's review, as a link to its draft opens it beside Marshal.
+Widget _proposalReview({bool partialApproval = false}) => ProposalReview(
+  proposal: _supervisionProposal(partialApproval: partialApproval),
+  now: shellNow,
+  onApprove: (_) {},
+  onOpen: (_) {},
+);
 
 /// One blocked work item's detail fixture: the failing check with a verified
 /// source, its failure tail, age and two dependents, and the reviewable retry
@@ -7941,6 +7857,7 @@ contract.FactoryItemStatus _workItemStatus({
   int nextRound = 0,
   bool retryNeedsRounds = false,
   bool retryNeedsMerges = false,
+  String retryBrief = '',
   int unpushed = 0,
   bool unpushedKnown = false,
   String mergeable = '',
@@ -7954,6 +7871,7 @@ contract.FactoryItemStatus _workItemStatus({
   nextRound: nextRound,
   retryNeedsRounds: retryNeedsRounds,
   retryNeedsMerges: retryNeedsMerges,
+  retryBrief: retryBrief,
   unpushed: unpushed,
   unpushedKnown: unpushedKnown,
   mergeable: mergeable,
@@ -9940,6 +9858,69 @@ FloorItemView _workerAskPanelView(
   onOpenFullPage: () {},
 );
 
+/// One item whose plan change waits for the person: the bridge reports a
+/// pending revision for it, and its item view carries the ask the plan change
+/// raises (revision visibility D1, D2).
+Widget _floorPlanChange({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-plan',
+    title: 'Ship the plan change',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    proposals: [contract.FactoryRevisionProposal.fromJson(_planChangeProposal)],
+  );
+  final statuses = {('local', item.id): _planChangeStatus(item.id)};
+  final model = buildFloorModel(
+    items: [(host: 'local', item: item)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 1,
+    readyPullCount: 0,
+    now: shellNow,
+  );
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorGroupsOf(model, shellNow, statuses: statuses),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 0,
+      lanes: 0,
+      lostRecent: Duration.zero,
+    ),
+    itemBuilder:
+        (
+          order, {
+          required status,
+          required pinned,
+          required twoColumns,
+          required scrollToAsk,
+          required showTitle,
+          required onOpenItem,
+          onTogglePin,
+          onClose,
+        }) => floorItemFor(
+          order,
+          now: shellNow,
+          status: statuses[(order.host, order.item.id)],
+          twoColumns: twoColumns,
+          pinned: pinned,
+          onOpenItem: onOpenItem,
+        ),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
+
 Widget _floorWorkerAsk({required bool question, StateKind? state}) {
   final (:model, :order) = _workerAskFloor(question: question);
   final statuses = {
@@ -10099,11 +10080,13 @@ Widget _floorWith(
   Map<String, bool>? foldOverrides,
   bool pinned = false,
   bool itemBuilder = false,
+  FloorSeenModel? seen,
   ProviderUsageModel? usage,
   bool pauseWired = false,
 }) => FloorScreen(
   model: model,
   now: shellNow,
+  seen: seen,
   usage: usage,
   groups: floorGroupsOf(model, shellNow),
   foldOverrides: foldOverrides,
@@ -11424,6 +11407,82 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
   ),
 );
 
+/// The Recall panel's fixture source: none of these run, because every case
+/// seeds the panel's own view state instead of calling a bridge.
+final _recallSource = RecallSource(
+  search: (query, cursor) async => const contract.RecallResponse(total: 0),
+  inspect: (ref, loadMore) async => contract.RecallContextResponse(ref: ref),
+  quote: (refs, existing) async => contract.RecallQuoteResponse(text: existing),
+);
+
+contract.RecallRef _recallRef(int turnSeq) => contract.RecallRef(
+  sessionID: 's-1',
+  generationID: 'g-1',
+  generationSeq: 2,
+  turnSeq: turnSeq,
+  role: 'user',
+  createdAt: '2026-12-21T10:00:00Z',
+);
+
+contract.RecallHit _recallHit(int turnSeq, String match) => contract.RecallHit(
+  ref: _recallRef(turnSeq),
+  snippet: contract.RecallSnippet(
+    before: 'we ',
+    match: match,
+    after: ' again',
+    omittedBefore: true,
+    omittedAfter: true,
+  ),
+  score: 1,
+);
+
+contract.RecallContextResponse _recallContext() =>
+    contract.RecallContextResponse(
+      ref: _recallRef(3),
+      turns: [
+        contract.RecallTurn(ref: _recallRef(2), content: 'before the phrase'),
+        contract.RecallTurn(
+          ref: _recallRef(3),
+          content: 'the matching turn',
+          matched: true,
+        ),
+        contract.RecallTurn(ref: _recallRef(4), content: 'after the phrase'),
+      ],
+      moreBefore: true,
+      moreAfter: true,
+    );
+
+Widget _recall({
+  StateKind? state,
+  String query = '',
+  List<contract.RecallHit> hits = const [],
+  List<String> unavailable = const [],
+  String? nextCursor,
+  bool loading = false,
+  String? failure,
+  contract.RecallContextResponse? inspection,
+  String? quoteFailure,
+}) => RecallPanel(
+  source: _recallSource,
+  draft: () => 'prior text',
+  onQuote: (_) {},
+  fixture: RecallFixture(
+    query: query,
+    hits: hits,
+    unavailable: unavailable,
+    nextCursor: nextCursor,
+    loading: loading,
+    failure: failure,
+    inspection: inspection,
+    quoteFailure: quoteFailure,
+  ),
+  state: state,
+);
+
+Map<StateKind, Widget Function()> _recallStates() => {
+  for (final kind in requiredStates) kind: () => _recall(state: kind),
+};
+
 /// The change-models sheet as a person opens it (factory-model-routes): the
 /// routes the floor's orders run on now, three of them in flight, and the
 /// primary action disabled because no role has moved yet.
@@ -11492,3 +11551,91 @@ RouteChangeReport _routeChangeReport() => const RouteChangeReport(
     ),
   ],
 );
+
+/// The usage popover as the Floor draws it, open under the top bar's right
+/// edge, with rows shaped like the readings [_planHosts] reports.
+Widget _usageMenuScreen({StateKind? state}) {
+  const rows = [
+    UsageMenuRow(
+      provider: 'ollama-cloud',
+      age: '4m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .72, resetAt: '14:00'),
+        UsageMenuWindow(label: 'week', fraction: .31, resetAt: 'Fri'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'ollama-cloud-pro',
+      plan: 'pro',
+      age: '4m',
+      windows: [
+        UsageMenuWindow(label: 'month', fraction: .275, resetAt: 'Jan 10'),
+      ],
+      balances: [
+        UsageMenuBalance(label: 'included', remaining: 72.5, currency: 'USD'),
+        UsageMenuBalance(label: 'purchased', remaining: 25, currency: 'USD'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'chatgpt',
+      plan: 'plus',
+      age: '2m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .94, resetAt: '12:41'),
+        UsageMenuWindow(label: 'week', fraction: .5, resetAt: 'Wed'),
+      ],
+    ),
+  ];
+  Widget menu(double cap) => switch (state) {
+    StateKind.loading => UsageMenu(
+      rows: const [],
+      loading: true,
+      maxHeight: cap,
+    ),
+    StateKind.empty => UsageMenu(rows: const [], maxHeight: cap),
+    StateKind.stale => UsageMenu(
+      rows: rows,
+      stale: true,
+      staleAge: '12m',
+      maxHeight: cap,
+    ),
+    StateKind.error => UsageMenu(
+      rows: const [],
+      error: 'the host did not answer',
+      onRetry: () {},
+      maxHeight: cap,
+    ),
+    // The two states the popover has no message of its own for: a host that
+    // does not answer or refuses the page takes the whole Floor with it, so
+    // the case draws the kit's message in the popover's frame.
+    StateKind.unavailable => const SizedBox(
+      width: Layout.sidebar,
+      child: Box(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [StateMessage.unavailable(host: 'local')],
+        ),
+      ),
+    ),
+    StateKind.unauthorized => const SizedBox(
+      width: Layout.sidebar,
+      child: Box(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [StateMessage.unauthorized(host: 'local')],
+        ),
+      ),
+    ),
+    _ => UsageMenu(rows: rows, maxHeight: cap),
+  };
+  return LayoutBuilder(
+    builder: (context, box) => Align(
+      alignment: Alignment.topRight,
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s16),
+        // The room under the anchor, as the Floor passes it on.
+        child: menu(box.maxHeight - Space.s16 * 2),
+      ),
+    ),
+  );
+}

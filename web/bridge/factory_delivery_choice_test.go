@@ -51,6 +51,9 @@ func deliveryController(s *FactoryStore, forge *batchForge, obs FactoryObservati
 func deliveryRun(t *testing.T, now time.Time) (*FactoryStore, *FactoryController, *runEffects, FactoryItem) {
 	t.Helper()
 	s, item := runJournal(t, now, 12)
+	// The store's clock is the fixture's, so the items this run closes are not
+	// archived against the wall clock when a test lists them (spec D2).
+	s.now = func() time.Time { return now }
 	item = seedMergedRound(t, s, item, now)
 	item = seedBatch(t, s, item, FactoryMergeBatch{
 		ID: "batch-run", RequestID: "merge-run", State: "complete", RunChoice: "continue",
@@ -845,6 +848,7 @@ func TestDeliveryChoiceHandOverReplaysFromTheJournal(t *testing.T) {
 		t.Fatalf("reopening the journal: %v", err)
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
+	reopened.now = func() time.Time { return now }
 	items := reopened.List()
 	if len(items) != 2 {
 		t.Fatalf("the reopened journal holds %d items, want the closed run and the draft", len(items))

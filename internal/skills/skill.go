@@ -21,6 +21,51 @@ const DefaultSkillRisk = string(registry.RiskReadOnly)
 // BundleFileName is the file that marks a directory as a skill bundle.
 const BundleFileName = "SKILL.md"
 
+// The six recognized skill types, as stored in frontmatter.
+const (
+	TypeWorkflow           = "workflow"
+	TypeChecklist          = "checklist"
+	TypeTemplate           = "template"
+	TypeTroubleshooting    = "troubleshooting"
+	TypeTechnicalReference = "technical-reference"
+	TypeCommandToolRecipe  = "command-tool-recipe"
+)
+
+// NormalizeType maps a stored value to one of the six recognized types, or ""
+// when the value is absent or unrecognized. An unknown value is never an
+// error: the skill loads and displays as Uncategorized.
+func NormalizeType(raw string) string {
+	switch raw {
+	case TypeWorkflow, TypeChecklist, TypeTemplate,
+		TypeTroubleshooting, TypeTechnicalReference, TypeCommandToolRecipe:
+		return raw
+	default:
+		return ""
+	}
+}
+
+// TypeLabel is the display label of a normalized type: Workflow, Checklist,
+// Template, Troubleshooting, Technical reference, Command or tool recipe, and
+// Uncategorized for "".
+func TypeLabel(typ string) string {
+	switch typ {
+	case TypeWorkflow:
+		return "Workflow"
+	case TypeChecklist:
+		return "Checklist"
+	case TypeTemplate:
+		return "Template"
+	case TypeTroubleshooting:
+		return "Troubleshooting"
+	case TypeTechnicalReference:
+		return "Technical reference"
+	case TypeCommandToolRecipe:
+		return "Command or tool recipe"
+	default:
+		return "Uncategorized"
+	}
+}
+
 // Parse parses a skill file's TOML frontmatter and body.
 func Parse(raw string) (Skill, error) {
 	return parseFrontmatter(raw)
@@ -30,6 +75,7 @@ type Skill struct {
 	Name        string
 	Description string
 	Risk        string
+	Type        string
 	Body        string
 }
 
@@ -79,6 +125,7 @@ type frontmatter struct {
 	Name        string `toml:"name"        yaml:"name"`
 	Description string `toml:"description" yaml:"description"`
 	Risk        string `toml:"risk"        yaml:"risk"`
+	Type        string `toml:"type"        yaml:"type"`
 }
 
 func parseFrontmatter(raw string) (Skill, error) {
@@ -153,6 +200,7 @@ func validateSkill(fm frontmatter, body string) (Skill, error) {
 		Name:        fm.Name,
 		Description: fm.Description,
 		Risk:        fm.Risk,
+		Type:        NormalizeType(fm.Type),
 		Body:        body,
 	}, nil
 }

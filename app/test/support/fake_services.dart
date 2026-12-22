@@ -8,6 +8,7 @@ import 'package:marshal_app/src/model/backlog_model.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
+import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart' show HostDrain;
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/marshal_access_model.dart';
@@ -68,6 +69,7 @@ StudioServices fakeServices({
   Listenable? drainUpdates,
   QueueModel Function(String host)? queueFor,
   Future<void> Function()? read,
+  FloorSeenModel? seen,
   Future<void> Function()? onResumed,
   Future<FleetAudit> Function(Set<String> hosts)? readAudit,
   Future<List<MarshalAuditSource>> Function(Set<String> hosts)?
@@ -170,6 +172,7 @@ StudioServices fakeServices({
       libraryFor: libraryFor,
       settingsFor: settingsFor,
       read: read,
+      seen: seen,
       onResumed: onResumed,
       readAudit: readAudit,
       readAuditRecords: readAuditRecords,

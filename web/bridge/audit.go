@@ -41,16 +41,22 @@ const (
 	AuditPluginInstalled = "plugin_installed"
 	AuditPluginRemoved   = "plugin_removed"
 	AuditMemoryDeleted   = "memory_deleted"
-	AuditModelsChanged   = "models_changed"
-	AuditBudgetsChanged  = "budgets_changed"
-	AuditBudgetOverride  = "budget_override"
-	AuditWatchStarted    = "watch_started"
-	AuditWatchStopped    = "watch_stopped"
-	AuditRerouteFailed   = "reroute_failed"
-	AuditSecretSet       = "secret_set"
-	AuditSecretDeleted   = "secret_deleted"
-	AuditCARotated       = "ca_rotated"
-	AuditNetworkDecision = "network_decision"
+	// The project suggestion ledger: a person edits, approves, dismisses or
+	// undoes one suggestion. The detail is the suggestion's id.
+	AuditSuggestionApproved  = "suggestion_approved"
+	AuditSuggestionDismissed = "suggestion_dismissed"
+	AuditSuggestionUndone    = "suggestion_undone"
+	AuditSuggestionEdited    = "suggestion_edited"
+	AuditModelsChanged       = "models_changed"
+	AuditBudgetsChanged      = "budgets_changed"
+	AuditBudgetOverride      = "budget_override"
+	AuditWatchStarted        = "watch_started"
+	AuditWatchStopped        = "watch_stopped"
+	AuditRerouteFailed       = "reroute_failed"
+	AuditSecretSet           = "secret_set"
+	AuditSecretDeleted       = "secret_deleted"
+	AuditCARotated           = "ca_rotated"
+	AuditNetworkDecision     = "network_decision"
 
 	// The external agents a project's own starts may run on. An agent's
 	// change carries no detail — a command line can hold anything — and a

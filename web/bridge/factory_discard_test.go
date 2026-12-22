@@ -480,6 +480,9 @@ func TestDiscardManyFinishesAPartialWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 12, 11, 0, 0, 0, time.UTC)
+	// The store's clock is the fixture's, so a discarded item is not archived
+	// against the wall clock when the test lists it (spec D2).
+	s.now = func() time.Time { return now }
 	first := queueDraft(t, s, "first", now)
 	second := queueDraft(t, s, "second", now)
 	req := discardRequest(t, s, "discard-partial", first.ID, second.ID)
@@ -515,6 +518,7 @@ func TestDiscardManyFinishesAPartialWrite(t *testing.T) {
 		t.Fatalf("reopen factory store: %v", err)
 	}
 	defer s.Close()
+	s.now = func() time.Time { return now.Add(time.Minute) }
 	items, err := s.Discard(req, nil, now.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("a repeat of an interrupted discard was refused: %v", err)
@@ -728,6 +732,9 @@ func TestSubmissionSizeIsCountedOnRead(t *testing.T) {
 func TestRepeatedSubmissionStillMatchesAfterADiscard(t *testing.T) {
 	s := submissionStore(t)
 	now := time.Date(2026, 12, 12, 13, 0, 0, 0, time.UTC)
+	// The store's clock is the fixture's, so the discarded plan is not
+	// archived against the wall clock when the test lists it (spec D2).
+	s.now = func() time.Time { return now }
 	sub := submissionOf(
 		submittedPlan("alpha", "repo", nil, nil),
 		submittedPlan("beta", "repo", nil, nil),
@@ -766,6 +773,9 @@ func TestRepeatedSubmissionStillMatchesAfterADiscard(t *testing.T) {
 func TestCreateReplayReturnsTheDiscardedItem(t *testing.T) {
 	s := submissionStore(t)
 	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	// The store's clock is the fixture's, so the discarded draft is not
+	// archived against the wall clock when the test lists it (spec D2).
+	s.now = func() time.Time { return now }
 	req := factoryReq()
 	original, err := s.Create(req, now)
 	if err != nil {

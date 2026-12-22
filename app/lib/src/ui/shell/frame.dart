@@ -60,11 +60,9 @@ class ShellSidebar extends StatelessWidget {
     required this.onOpenFleetInTui,
     this.host,
     this.onAddProject,
-    this.onNew,
     this.onLeaveSettings,
     this.now,
     this.onToggle,
-    this.searchFocus,
   });
 
   final NavModel nav;
@@ -77,11 +75,9 @@ class ShellSidebar extends StatelessWidget {
   final VoidCallback onOpenFleetInTui;
   final String? host;
   final VoidCallback? onAddProject;
-  final VoidCallback? onNew;
   final VoidCallback? onLeaveSettings;
   final DateTime? now;
   final VoidCallback? onToggle;
-  final FocusNode? searchFocus;
 
   @override
   Widget build(BuildContext context) => Sidebar(
@@ -92,7 +88,6 @@ class ShellSidebar extends StatelessWidget {
     onHost: onHost,
     onSelect: onSelect,
     onAddProject: onAddProject,
-    onNew: onNew,
     onOpenFleetInTui: onOpenFleetInTui,
     // Settings' Back row is a way out of a place like any other, so it asks
     // the one guard through [_leave] as the rows do (design-system.md §9).
@@ -101,68 +96,7 @@ class ShellSidebar extends StatelessWidget {
     expanded: expanded,
     docked: docked,
     onToggle: onToggle,
-    searchFocus: searchFocus,
   );
-}
-
-/// The bar the narrow layout needs: the way into the navigation, the place
-/// it is showing, and Needs you one tap away.
-class ShellAppBar extends StatelessWidget {
-  const ShellAppBar({
-    super.key,
-    required this.panel,
-    required this.panelTooltip,
-    required this.onTogglePanel,
-    required this.title,
-    required this.onNew,
-    required this.onNeedsYou,
-  });
-
-  final bool panel;
-  final String panelTooltip;
-  final VoidCallback onTogglePanel;
-  final String title;
-  final VoidCallback? onNew;
-  final VoidCallback onNeedsYou;
-
-  @override
-  Widget build(BuildContext context) {
-    final e = Ember.of(context);
-    return Column(
-      children: [
-        SizedBox(
-          height: Sizes.touch,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Space.s8),
-            child: Row(
-              children: [
-                IconBtn(
-                  panel ? Glyphs.xmark : Glyphs.sidebar_left,
-                  tooltip: panelTooltip,
-                  onTap: onTogglePanel,
-                ),
-                const SizedBox(width: Space.s6),
-                Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.bodyStrong,
-                  ),
-                ),
-                if (onNew != null) ...[
-                  IconBtn(Glyphs.plus, tooltip: 'New', onTap: onNew),
-                  const SizedBox(width: Space.s6),
-                ],
-                IconBtn(Glyphs.tray, tooltip: 'Needs you', onTap: onNeedsYou),
-              ],
-            ),
-          ),
-        ),
-        const Hairline(),
-      ],
-    );
-  }
 }
 
 /// The line a link from the old Studio or a TUI handoff confirmation shows.

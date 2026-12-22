@@ -1,0 +1,371 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"marshal/internal/acpwire"
+	"marshal/internal/db"
+	"marshal/internal/recall"
+)
+
+// Recall searches the active project's live transcripts and archived generations
+// for one literal phrase. It never calls a model or embedding.
+func (s *Session) Recall(ctx context.Context, query, cursor string) (acpwire.RecallResult, error) {
+	phrase := strings.TrimSpace(query)
+	if phrase == "" {
+		return acpwire.RecallResult{}, recall.ErrEmptyQuery
+	}
+	var result acpwire.RecallResult
+	database := s.state.DB()
+	if database == nil || s.projectID == 0 {
+		return acpwire.RecallResult{}, fmt.Errorf("recall unavailable: live, archived")
+	}
+
+	liveTurns, liveErr := recallLiveTurns(database, s.projectID, phrase)
+	if liveErr != nil {
+		result.Unavailable = append(result.Unavailable, "live")
+	}
+	archivedTurns, archivedErr := recallArchivedTurns(database, s.projectID, phrase)
+	if archivedErr != nil {
+		result.Unavailable = append(result.Unavailable, "archived")
+	}
+	if liveErr != nil && archivedErr != nil {
+		return acpwire.RecallResult{}, fmt.Errorf("recall unavailable: live, archived")
+	}
+
+	ranked := recall.Rank(recall.Dedupe(liveTurns, archivedTurns), phrase)
+	result.Total = len(ranked)
+
+	remaining := recall.After(ranked, cursor)
+	page := remaining
+	if len(page) > recall.PageSize {
+		page = page[:recall.PageSize]
+	}
+	for _, t := range page {
+		snippet, ok := recall.Snippet(t.Content, phrase)
+		if !ok {
+			continue
+		}
+		result.Hits = append(result.Hits, acpwire.RecallHit{
+			Ref: recallRefOf(t),
+			Snippet: acpwire.RecallSnippet{
+				Before:        snippet.Before,
+				Match:         snippet.Match,
+				After:         snippet.After,
+				OmittedBefore: snippet.OmittedBefore,
+				OmittedAfter:  snippet.OmittedAfter,
+			},
+			Score: recall.Score(t.Content, phrase),
+		})
+	}
+	if len(remaining) > len(page) {
+		result.NextCursor = recall.Cursor(ranked, page)
+	}
+	return result, nil
+}
+
+// recallLiveTurns reads the project's eligible live turns that contain phrase.
+func recallLiveTurns(database *db.DB, projectID int64, phrase string) ([]recall.Turn, error) {
+	hits, err := database.RecallLiveTurns(projectID)
+	if err != nil {
+		return nil, err
+	}
+	var out []recall.Turn
+	for _, h := range hits {
+		t := recall.Turn{
+			SessionID: h.SessionID,
+			MessageID: h.MessageID,
+			Role:      h.Role,
+			Content:   h.Content,
+			CreatedAt: h.CreatedAt,
+			Live:      true,
+		}
+		if recall.Score(t.Content, phrase) > 0 {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+// recallArchivedTurns reads the project's eligible archived turns that
+// contain phrase, resolving each generation whose FTS hit the phrase.
+func recallArchivedTurns(database *db.DB, projectID int64, phrase string) ([]recall.Turn, error) {
+	hits, err := database.RecallArchivedPhrase(projectID, phrase, 200)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []recall.Turn
+	for _, h := range hits {
+		if seen[h.GenerationID] {
+			continue
+		}
+		seen[h.GenerationID] = true
+		turns, err := database.RecallGenerationTurns(h.GenerationID)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range recallEligibleArchived(h.SessionID, h.GenerationSeq, turns) {
+			t.Ref.GenerationID = h.GenerationID
+			turn := recall.Turn{
+				SessionID:     t.Ref.SessionID,
+				GenerationID:  h.GenerationID,
+				GenerationSeq: t.Ref.GenerationSeq,
+				TurnSeq:       t.Ref.TurnSeq,
+				Role:          t.Ref.Role,
+				Content:       t.Content,
+				CreatedAt:     recallTime(t.Ref.CreatedAt),
+				Live:          false,
+			}
+			if recall.Score(turn.Content, phrase) > 0 {
+				out = append(out, turn)
+			}
+		}
+	}
+	return out, nil
+}
+
+// RecallContext returns the matching turn with one eligible preceding and
+// following turn of the same session and generation, or five more with
+// loadMore ("before" or "after"). A source that no longer resolves is refused
+// with recall.ErrSourceUnavailable.
+func (s *Session) RecallContext(ctx context.Context, ref acpwire.RecallRef, loadMore string) (acpwire.RecallContext, error) {
+	database := s.state.DB()
+	if database == nil || s.projectID == 0 {
+		return acpwire.RecallContext{}, recall.ErrSourceUnavailable
+	}
+	turns, index, err := s.recallListing(database, ref)
+	if err != nil {
+		return acpwire.RecallContext{}, err
+	}
+	resp := acpwire.RecallContext{Ref: recallRefOf(turns[index])}
+	switch loadMore {
+	case "before":
+		start := index - recall.ChunkSize
+		if start < 0 {
+			start = 0
+		}
+		for _, t := range turns[start:index] {
+			resp.Turns = append(resp.Turns, recallWireTurn(t, false))
+		}
+		resp.MoreBefore = start > 0
+		resp.MoreAfter = index < len(turns)-1
+		return resp, nil
+	case "after":
+		end := index + 1 + recall.ChunkSize
+		if end > len(turns) {
+			end = len(turns)
+		}
+		for _, t := range turns[index+1 : end] {
+			resp.Turns = append(resp.Turns, recallWireTurn(t, false))
+		}
+		resp.MoreBefore = index > 0
+		resp.MoreAfter = end < len(turns)
+		return resp, nil
+	}
+	if index > 0 {
+		resp.Turns = append(resp.Turns, recallWireTurn(turns[index-1], false))
+	}
+	resp.Turns = append(resp.Turns, recallWireTurn(turns[index], true))
+	if index+1 < len(turns) {
+		resp.Turns = append(resp.Turns, recallWireTurn(turns[index+1], false))
+	}
+	resp.MoreBefore = index > 1
+	resp.MoreAfter = index+2 < len(turns)
+	return resp, nil
+}
+
+// RecallQuote re-resolves every ref and returns the client's existing draft
+// with the cited quote appended, capped at recall.QuoteMax bytes of turn text.
+func (s *Session) RecallQuote(ctx context.Context, refs []acpwire.RecallRef, existingDraft string) (acpwire.RecallQuoteResult, error) {
+	database := s.state.DB()
+	if database == nil || s.projectID == 0 {
+		return acpwire.RecallQuoteResult{}, recall.ErrSourceUnavailable
+	}
+	selected := make([]recall.Turn, 0, len(refs))
+	for _, ref := range refs {
+		turns, index, err := s.recallListing(database, ref)
+		if err != nil {
+			return acpwire.RecallQuoteResult{}, err
+		}
+		selected = append(selected, turns[index])
+	}
+	text, truncated, omitted, err := recall.Quote(selected, existingDraft)
+	if err != nil {
+		return acpwire.RecallQuoteResult{}, err
+	}
+	return acpwire.RecallQuoteResult{Text: text, Truncated: truncated, Omitted: omitted}, nil
+}
+
+// recallListing returns the eligible turns of ref's corpus (the live transcript
+// of ref's session, or ref's archived generation) in order, and the index of ref
+// within it. Every lookup is scoped to the active project's sessions, so another
+// project's or a deleted source resolves to recall.ErrSourceUnavailable.
+func (s *Session) recallListing(database *db.DB, ref acpwire.RecallRef) ([]recall.Turn, int, error) {
+	sessions, err := database.RecallProjectSessionIDs(s.projectID)
+	if err != nil {
+		return nil, 0, recall.ErrSourceUnavailable
+	}
+	if !slices.Contains(sessions, ref.SessionID) {
+		return nil, 0, recall.ErrSourceUnavailable
+	}
+	if ref.Live {
+		hits, err := database.RecallLiveTurns(s.projectID)
+		if err != nil {
+			return nil, 0, recall.ErrSourceUnavailable
+		}
+		var turns []recall.Turn
+		index := -1
+		for _, h := range hits {
+			if h.SessionID != ref.SessionID {
+				continue
+			}
+			turns = append(turns, recall.Turn{
+				SessionID: h.SessionID,
+				MessageID: h.MessageID,
+				Role:      h.Role,
+				Content:   h.Content,
+				CreatedAt: h.CreatedAt,
+				Live:      true,
+			})
+			if h.MessageID == ref.MessageID && h.Role == ref.Role {
+				index = len(turns) - 1
+			}
+		}
+		if index < 0 {
+			return nil, 0, recall.ErrSourceUnavailable
+		}
+		return turns, index, nil
+	}
+
+	gens, err := database.GenerationsForSession(ref.SessionID)
+	if err != nil {
+		return nil, 0, recall.ErrSourceUnavailable
+	}
+	foundGen := false
+	for _, g := range gens {
+		if g.ID == ref.GenerationID && g.Seq == ref.GenerationSeq {
+			foundGen = true
+			break
+		}
+	}
+	if !foundGen {
+		return nil, 0, recall.ErrSourceUnavailable
+	}
+	archived, err := database.RecallGenerationTurns(ref.GenerationID)
+	if err != nil {
+		return nil, 0, recall.ErrSourceUnavailable
+	}
+	var turns []recall.Turn
+	index := -1
+	for _, t := range recallEligibleArchived(ref.SessionID, ref.GenerationSeq, archived) {
+		t.Ref.GenerationID = ref.GenerationID
+		turns = append(turns, recall.Turn{
+			SessionID:     ref.SessionID,
+			GenerationID:  ref.GenerationID,
+			GenerationSeq: ref.GenerationSeq,
+			TurnSeq:       t.Ref.TurnSeq,
+			Role:          t.Ref.Role,
+			Content:       t.Content,
+			CreatedAt:     recallTime(t.Ref.CreatedAt),
+			Live:          false,
+		})
+		if t.Ref.TurnSeq == ref.TurnSeq && t.Ref.Role == ref.Role {
+			index = len(turns) - 1
+		}
+	}
+	if index < 0 {
+		return nil, 0, recall.ErrSourceUnavailable
+	}
+	return turns, index, nil
+}
+
+// recallEligibleArchived turns a generation's archived turns into candidates:
+// user turns, and the last assistant turn with an empty tool_calls before the
+// next user turn. Its neighbours are the same rule applied to the same turns.
+func recallEligibleArchived(sessionID string, genSeq int, turns []db.ArchivedTurn) []acpwire.RecallTurn {
+	var out []acpwire.RecallTurn
+	var segment []db.ArchivedTurn
+	flush := func() {
+		var last *db.ArchivedTurn
+		for i := range segment {
+			t := segment[i]
+			if t.Role != "assistant" {
+				continue
+			}
+			if strings.TrimSpace(t.ToolCalls) != "" {
+				continue
+			}
+			if strings.TrimSpace(t.Content) == "" {
+				continue
+			}
+			last = &segment[i]
+		}
+		if last != nil {
+			out = append(out, recallArchivedTurn(sessionID, genSeq, *last))
+		}
+		segment = nil
+	}
+	for _, t := range turns {
+		if t.Role == "user" {
+			flush()
+			if strings.TrimSpace(t.Content) != "" {
+				out = append(out, recallArchivedTurn(sessionID, genSeq, t))
+			}
+			continue
+		}
+		segment = append(segment, t)
+	}
+	flush()
+	return out
+}
+
+func recallArchivedTurn(sessionID string, genSeq int, t db.ArchivedTurn) acpwire.RecallTurn {
+	return acpwire.RecallTurn{
+		Ref: acpwire.RecallRef{
+			SessionID:     sessionID,
+			GenerationSeq: genSeq,
+			TurnSeq:       t.TurnSeq,
+			Role:          t.Role,
+			CreatedAt:     t.CreatedAt.UTC().Format(time.RFC3339),
+		},
+		Content: t.Content,
+	}
+}
+
+func recallWireTurn(t recall.Turn, matched bool) acpwire.RecallTurn {
+	return acpwire.RecallTurn{
+		Ref:     recallRefOf(t),
+		Content: t.Content,
+		Matched: matched,
+	}
+}
+
+func recallRefOf(t recall.Turn) acpwire.RecallRef {
+	ref := acpwire.RecallRef{
+		SessionID: t.SessionID,
+		Role:      t.Role,
+		CreatedAt: t.CreatedAt.UTC().Format(time.RFC3339),
+	}
+	if t.Live {
+		ref.MessageID = t.MessageID
+		ref.Live = true
+		return ref
+	}
+	ref.GenerationID = t.GenerationID
+	ref.GenerationSeq = t.GenerationSeq
+	ref.TurnSeq = t.TurnSeq
+	return ref
+}
+
+func recallTime(s string) time.Time {
+	parsed, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return parsed.UTC()
+}

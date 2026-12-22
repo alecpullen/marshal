@@ -845,6 +845,108 @@ class BridgeClient {
     ),
   );
 
+  /// GET /api/library/skills/drafts: the session's /learn drafts, pending
+  /// and resolved, with each citation recomputed now.
+  Future<List<SkillDraft>> skillDrafts({
+    String scope = 'global',
+    String? project,
+  }) async {
+    final body = await _objectOf(
+      '/api/library/skills/drafts',
+      SkillDraftList.fromJson,
+      query: {'scope': scope, 'project': ?project},
+    );
+    return body.drafts;
+  }
+
+  /// POST /api/library/skills/drafts/manual: creates one pending draft with
+  /// no model call, from a named template or as a refinement of one skill.
+  Future<SkillDraft> manualSkillDraft(SkillDraftManualBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/drafts/manual',
+        body: body,
+      ),
+    );
+    return SkillDraft.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/drafts/edit: replaces a pending draft's content
+  /// or type when its revision still matches.
+  Future<SkillDraft> editSkillDraft(SkillDraftEditBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/drafts/edit',
+        body: body,
+      ),
+    );
+    return SkillDraft.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/drafts/apply: writes a pending draft's reviewed
+  /// content into the trusted project's skill store after the person confirms
+  /// the displayed content and destination.
+  Future<SkillDraft> applySkillDraft(SkillDraftApplyBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/drafts/apply',
+        body: body,
+      ),
+    );
+    return SkillDraft.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/drafts/dismiss: marks a pending draft dismissed.
+  Future<SkillDraft> dismissSkillDraft(SkillDraftResolveBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/drafts/dismiss',
+        body: body,
+      ),
+    );
+    return SkillDraft.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/drafts/revert: removes an applied new-skill
+  /// file or restores the bytes a refinement replaced, while the target
+  /// still matches what ML-04 wrote.
+  Future<SkillDraft> revertSkillDraft(SkillDraftResolveBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/drafts/revert',
+        body: body,
+      ),
+    );
+    return SkillDraft.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/type: writes a Marshal-managed copy's optional
+  /// type into its skill file.
+  Future<SkillTypeView> setSkillType(SkillTypeBody body) async {
+    final response = await _send(
+      Request(method: 'POST', path: '/api/library/skills/type', body: body),
+    );
+    return SkillTypeView.fromJson(_object(response));
+  }
+
+  /// POST /api/library/skills/type/undo: restores the type the last change
+  /// replaced, while the stored type still equals what it set.
+  Future<SkillTypeView> undoSkillType(SkillTypeBody body) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: '/api/library/skills/type/undo',
+        body: body,
+      ),
+    );
+    return SkillTypeView.fromJson(_object(response));
+  }
+
   /// GET /api/library/plugins: the installed plugins of [scope].
   Future<List<PluginEntry>> plugins({
     required String scope,
@@ -944,6 +1046,70 @@ class BridgeClient {
   }) => _post(
     '/api/library/memory/$id/confidence',
     confidence,
+    query: {'project': project},
+  );
+
+  /// GET /api/library/suggestions?project=…: the project's suggestions,
+  /// pending first and then resolved history.
+  Future<SuggestionsResult> suggestions({required String project}) => _objectOf(
+    '/api/library/suggestions',
+    SuggestionsResult.fromJson,
+    query: {'project': project},
+  );
+
+  /// PATCH /api/library/suggestions/{id}?project=…: changes a pending
+  /// suggestion's lesson and kind at its revision.
+  Future<SuggestionResult> editSuggestion({
+    required String project,
+    required int id,
+    required int revision,
+    required String lesson,
+    required String kind,
+  }) => _objectOf(
+    '/api/library/suggestions/$id',
+    SuggestionResult.fromJson,
+    method: 'PATCH',
+    query: {'project': project},
+    body: SuggestionEdit(revision: revision, lesson: lesson, kind: kind),
+  );
+
+  /// POST /api/library/suggestions/{id}/approve?project=…: applies a
+  /// pending suggestion to project memory at its revision.
+  Future<SuggestionResult> approveSuggestion({
+    required String project,
+    required int id,
+    required int revision,
+  }) => _objectOf(
+    '/api/library/suggestions/$id/approve',
+    SuggestionResult.fromJson,
+    method: 'POST',
+    query: {'project': project},
+    body: SuggestionDecision(revision: revision),
+  );
+
+  /// POST /api/library/suggestions/{id}/dismiss?project=…: resolves a
+  /// pending suggestion as dismissed at its revision.
+  Future<SuggestionResult> dismissSuggestion({
+    required String project,
+    required int id,
+    required int revision,
+  }) => _objectOf(
+    '/api/library/suggestions/$id/dismiss',
+    SuggestionResult.fromJson,
+    method: 'POST',
+    query: {'project': project},
+    body: SuggestionDecision(revision: revision),
+  );
+
+  /// POST /api/library/suggestions/{id}/undo?project=…: undoes an approved
+  /// suggestion when its linked memory is unchanged.
+  Future<SuggestionResult> undoSuggestion({
+    required String project,
+    required int id,
+  }) => _objectOf(
+    '/api/library/suggestions/$id/undo',
+    SuggestionResult.fromJson,
+    method: 'POST',
     query: {'project': project},
   );
 
@@ -1461,6 +1627,50 @@ class BridgeClient {
         StackSnapshot.fromJson,
         query: {if (subagentId != 0) 'subagent': '$subagentId'},
       );
+
+  /// GET /api/sessions/{id}/recall?q=&cursor=: the active project's live
+  /// transcripts and archived generations searched for one literal phrase.
+  /// [cursor] is a previous answer's `nextCursor`.
+  Future<RecallResponse> recall(
+    String sessionId, {
+    String query = '',
+    String? cursor,
+  }) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/recall',
+    RecallResponse.fromJson,
+    query: {
+      'q': query,
+      if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+    },
+  );
+
+  /// POST /api/sessions/{id}/recall/context: the matching turn with one
+  /// eligible neighbour each side, or five more with [loadMore] ("before" or
+  /// "after").
+  Future<RecallContextResponse> recallContext(
+    String sessionId,
+    RecallRef ref, {
+    String? loadMore,
+  }) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/recall/context',
+    RecallContextResponse.fromJson,
+    method: 'POST',
+    body: RecallContextRequest(ref: ref, loadMore: loadMore),
+  );
+
+  /// POST /api/sessions/{id}/recall/quote: the whole new draft text, the
+  /// client's [existingDraft] with the cited turns appended. Quoting never
+  /// sends.
+  Future<RecallQuoteResponse> recallQuote(
+    String sessionId,
+    List<RecallRef> refs,
+    String existingDraft,
+  ) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/recall/quote',
+    RecallQuoteResponse.fromJson,
+    method: 'POST',
+    body: RecallQuoteRequest(refs: refs, existingDraft: existingDraft),
+  );
 
   /// GET /api/events?sessionId=: one session's stream, whose `session/update`
   /// notifications carry its stack patches. The caller starts it.
@@ -1986,11 +2196,18 @@ class BridgeClient {
   /// [FactoryItemList.unchanged], with no items: the caller keeps what it has.
   /// A bridge that predates the summary view answers the whole records, which
   /// read the same way.
-  Future<FactoryItemList> factoryItemSummaries({String? etag}) async {
+  ///
+  /// [includeClosed] asks for the closed items the bridge archives after a
+  /// day, which the default list leaves out (spec D3): the views that show
+  /// done or history items ask with it.
+  Future<FactoryItemList> factoryItemSummaries({
+    String? etag,
+    bool includeClosed = false,
+  }) async {
     final response = await _transport.send(
       Request(
         path: '/api/factory/items',
-        query: const {'view': 'summary'},
+        query: {'view': 'summary', if (includeClosed) 'include': 'closed'},
         headers: {'If-None-Match': ?etag},
       ),
     );
@@ -2816,6 +3033,37 @@ class BridgeClient {
     CoordinatorStopResult.fromJson,
     method: 'POST',
   );
+
+  // The always-on Marshal (docs/marshal-always-on). A daemon older than these
+  // routes answers 404, which the page reads as "this daemon can't run Marshal
+  // yet" rather than as an error.
+
+  /// GET /api/marshal/home: this host's one Marshal conversation, and whether
+  /// an agent is behind it.
+  Future<MarshalHome> marshalHome() =>
+      _objectOf('/api/marshal/home', MarshalHome.fromJson);
+
+  /// GET /api/marshal/watch: what Marshal is watching, asking and has done.
+  Future<MarshalWatch> marshalWatch() =>
+      _objectOf('/api/marshal/watch', MarshalWatch.fromJson);
+
+  /// POST /api/marshal/decisions/{id}/answer: presses one of a decision's
+  /// options, as the person who is signed in.
+  Future<void> answerMarshalDecision(
+    String decisionId,
+    MarshalAnswerRequest request,
+  ) => _post(
+    '/api/marshal/decisions/${Uri.encodeComponent(decisionId)}/answer',
+    request,
+  );
+
+  /// POST /api/marshal/watching: pauses the watch, or resumes it.
+  Future<void> setMarshalWatching(MarshalWatchingRequest request) =>
+      _post('/api/marshal/watching', request);
+
+  /// POST /api/marshal/commitments/{id}/drop: stops watching one commitment.
+  Future<void> dropMarshalCommitment(String id) =>
+      _post('/api/marshal/commitments/${Uri.encodeComponent(id)}/drop', null);
 
   /// One settings read or write, with the ETag the answer named.
   Future<ProjectSettingsVersion> _settingsOf(

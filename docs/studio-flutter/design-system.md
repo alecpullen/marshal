@@ -42,7 +42,7 @@ other file contains a colour value.
 | Token | Dark | Light | Use |
 |---|---|---|---|
 | `bg` | `#0C0D10` | `#F7F4EE` | Ground canvas (DAG floor, app root) |
-| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: navigation panel, telemetry bar, worker rack, item panel |
+| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: navigation panel, top bar, worker rack, item panel |
 | `card` | `#181B23` | `#FFFFFF` | Selectable objects: list rows, DAG nodes, rack slots |
 | `border` | `#262B36` | `#DDD6CA` | Every 1px border and hairline |
 | `fg` | `#ECE9E4` | `#1E1B18` | Primary text and neutral data marks |
@@ -175,7 +175,7 @@ Rules:
 |---|---|
 | Navigation panel, expanded | 252 wide |
 | Navigation panel, slim | 52 wide |
-| Telemetry bar | 48 tall |
+| Top bar | 48 tall, full width right of the `Rail` and the sidebar, above the page content |
 | DAG node | 200 × 96 |
 | DAG column, least width | 176 wide (200 less one spacing step); narrower, the canvas pans inside its own frame (§10) |
 | Worker rack | 96 tall |
@@ -238,7 +238,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
 | `PropertyList` | A two-column list of facts | The label in `small` `muted` at `labelWidth` (120), the value in `small` `fg` or `mono`. Rows are `Space.s8` apart. A value with `onTap` is `accent` and underlined; a `tone` colours the value |
-| `WorkRow` | One row drawing a work item, an ask or a stopped item | D6. The status dot leads in a `Space.s16` lead; the title is `bodyStrong` on one line, ellipsised; the state sentence is `small` — `err` for `Status.failed`, `fg` for `Status.needsYou`, `muted` otherwise — one line wide and up to two on a phone. Then the `StageMarker` (if any), the where column (`small` `muted`) and the age (`monoSmall` `muted`) at the right. At most two actions, as `Btn`s `Space.s8` apart under the sentence; the first is primary when `AskAction.primary` is set. Padding `Space.s8` vertical and `Space.s12` horizontal, no border, `selected` or `hover` fill, radius `Radii.control`. Narrow: no stage marker, no where column, sentence may wrap to two lines, padding `Space.s12` vertical, touch target at least 44 |
+| `WorkRow` | One row drawing a work item, an ask or a stopped item | D6. The status dot leads in a `Space.s16` lead; the title is `bodyStrong` on one line, ellipsised; the state sentence is `small` — `err` for `Status.failed`, `fg` for `Status.needsYou`, `muted` otherwise — one line wide and up to two on a phone. Then the `StageMarker` (if any), the where column (`small` `muted`) and the age (`monoSmall` `muted`) at the right. At most two actions, as `Btn`s `Space.s8` apart under the sentence; the first is primary when `AskAction.primary` is set. Padding `Space.s8` vertical and `Space.s12` horizontal, no border, `selected` or `hover` fill, radius `Radii.control`. Narrow: no stage marker, no where column, sentence may wrap to two lines, padding `Space.s12` vertical, touch target at least 44. `statusTip` replaces the dot's word for a row whose mark stands for something the five words do not name — something watched, something already done |
 | `Rows` | A list of name, description, value, and optionally a day's `Spark` or a row-local `trailing` control | Every settings-style list |
 | `RankedList` | A ranked list of work, with a drag handle and Move up/Move down on each row | The only list whose order a person sets. A row is its rank, its title and why it sits there in words; the list never re-sorts itself, and a move is reported to its caller as `from`/`to`. Dragging is never the only way: every row's arrows move it one place, so ranking works without a pointer. A row may name a `group` — a quiet `Label` separates it from a different neighbour's group, while one index space still spans every row — and may carry a `trailing` control, which sits beside the arrows on a wide row and under the title below `Layout.narrow`. Not for a list whose order someone else owns — that is `Rows` |
 | `NavRow` | A row of the sidebar | An icon, a label, an optional count; a project's row has a disclosure chevron instead of an icon. Only threads carry a status, in a `ThreadRow` |
@@ -257,7 +257,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `TurnPrompt` | What the user said | Right-aligned, bordered, no fill. A row of the transcript, never a chat bubble |
 | `StepHeader` | A step's ordinal, headline and duration | The running dot while it is worked on. Its disclosure folds the step's rows; the duration is mono |
 | `ToolRow` | One tool call | Verb and target in mono, the result at the right. Indented to the step's text; `err` colours only a failed result |
-| `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour |
+| `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour. A link is its words alone unless `linkFor` answers what following it does: then it is `accent` and underlined, as a `PropertyList` value that opens something is |
 | `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, the agent's thinking, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |
 | `OutputBlock` | Output the agent produced | The only filled block: `codeBg`, mono at every density. A capped block says so in words |
 | `LiveRow` | The row work is happening on | One running dot, the headline, the latest line. The only row that moves |
@@ -270,7 +270,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why. The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
 | `NavPanel` | The one navigation panel, slim (52) or expanded (252) | The same `NavPanelItem`s in both states: a labelled `NavRow` expanded, an icon with a required tooltip and a count badge slim. The toggle sits first and every icon keeps its place across it. Expanded adds a `header` and a `body` below the items and a pinned `footer`; slim draws the items alone. The app's places and Settings' sections are both drawn by it, so they share width, padding, row height, type and selection. With no toggle it fills its parent: the narrow layout's drawer. Never draws a second column beside itself |
-| `TelemetryBar` | A 48px Factory Floor header bar | Title, optional subtitle, host status chips, optional spend `Meter`, filter chip slot, and single primary action button |
+| `TopBar` | A 48px Studio header bar, above every page | The page's title, optional subtitle, flexible extras (running pill, host chips), fixed facts (spend `Meter`, filter menu), at most one primary action first among its actions, and the shell's leading, search and status chrome. Compact draws two rows. `TopBarScope` carries the shell's chrome into every `PageBody` |
 | `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Status conduits run on their own vertical track in each gap, with gaps sized by the lines crossing them, and each node card carries its status dot, its status in words, and its own open control. A card's tap (or keyboard activation) highlights its chain and fades the rest; tapping it again or tapping the background clears it. Columns are at least `Layout.dagNodeMinWidth` wide and the canvas pans horizontally inside its own frame when they do not fit — by a drag, a horizontal wheel or a chevron at the frame's edge, and clipped there, so it is no `Scrollable` — a chevron at the frame's edge saying there is more. Below `Layout.narrow` it draws one item's chain — its needs above, the item, and its dependents below — and says to pick an item with nothing selected (see "A readable `DagCanvas`" in §10) |
 | `WorkerRack` | The Factory Floor's workers, folded to one line | Closed it is a `Press` line: a chevron, the label ("Workers") and one summary of facts the caller wrote — "8 of 8 lanes busy · 1 needs you · 5 running · 31 parked" — with a dot beside the label only while a worker needs the person or has failed. Opened, it lists the running workers first, then the lanes as compact chips, then the parked group (see "The worker rack folds" in §10). A worker is a card: the status dot, the role, a word for any state but running, its age, then the item, what it is doing, one progress row for each thing counted (`RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero), the children line (`RackSlotData.childrenLine`, see §10), and one faint mono line for its host and model route. Wide, the cards are tiles up to `Layout.rackSlotMax`; below `Layout.narrow` the rack is a list, one full-width card for each worker, whose lines wrap, and every line that opens something meets the 44 target. The rack is controlled: `open`/`onToggle` and `parkedOpen`/`onToggleParked`, which the Floor keeps with its attention list's folding choices (`rack`, `rack:parked`; closed unless a person opens them). With no `onToggle` it is always open |
 | `TuiAttachBtn` | A standardized `Open in TUI` handoff button | Required tooltip naming the exact `marshal attach …` command |
@@ -327,14 +327,18 @@ anywhere else. Existing deep links (`/overview`, `/inbox`, `/pulls`,
 `/project/...`, `/conversation/...`, `/thread/...`, `/marshal/...`) continue to
 resolve.
 
-Marshal is the agent-first Studio's own conversation (task 5): a host-local
-coordinated task whose links name the task (`/marshal/<host>/<task>`) and whose
-drafts name themselves (`/marshal/new/<draft>`), so a reload and Back land on
-the conversation they were written for. Its screen names the recipient above
-the composer, shows the read-only attention result as rows that open the ask or
-review at its own host and project, and never says "nothing needs you" over a
-source it could not read; the transcript and composer are the thread's, not a
-second pair.
+Marshal is the host's one supervising conversation
+([`docs/marshal-always-on`](../marshal-always-on/feature-spec.md)). `/marshal`
+opens it, `/marshal/<host>/home` opens a named host's, and `/marshal/<host>/<task>` opens an earlier conversation read only;
+an old draft link (`/marshal/new/<draft>`) opens the one conversation. It is the
+thread's own transcript and composer, dressed as a briefing: a turn Marshal
+started itself opens with its time where a prompt would be, a decision is an
+`AskCard` on a `card` surface after the turn that raised it, and a settled one is
+one quiet line. Beside it, on `surface`, are the things it watches — never the
+factory totals, lanes or hosts, which are Work's and Now's. From `Layout.medium`
+the panel is docked; below it, one bar under the title opens it as a sheet. A
+decision's buttons are disabled whenever what it rests on could not be read
+again.
 
 Renaming a place is a change to this document and to the label the model
 gives it (`nav_model.dart`), never a second spelling in a screen: every row,
@@ -908,6 +912,46 @@ What it must not be used for:
   something in the field it belongs to; anything else is `Rows`.
 - A picker of a value the field already holds. A suggestion list never
   re-selects what is already written.
+
+### The top bar above every page (added for the unified Studio bar)
+
+`TelemetryBar` was promoted to `TopBar` (`kit/top_bar.dart`) and
+`Layout.telemetryBar` became `Layout.topBar`, still 48. One `TopBar` sits
+above every Studio page: the page's title, optional subtitle, flexible extras
+and fixed facts, at most one primary action first among its actions, and the
+shell's leading, search and status chrome. `TopBar` and `TopBarBuilder` also
+take `TelemetryUsage? usage`, the plan-usage indicator landed on main by the
+unified usage-tracking plan (this parameter is beyond the plan's Contracts and
+is recorded here): the kit's own `TelemetryUsage`, drawn beside the facts and
+before the actions in the wide row and after the facts in the compact bar's
+second-row `Wrap`, with a fault drawn in `err`; null draws none. The shell
+hands its chrome to the pages through `TopBarScope` (`Layout.narrow`'s value,
+read with `TopBarScope.maybeOf`), so `PageBody`, `FloorScreen` and
+`ThreadHeader` take the bar from the scope instead of drawing a heading of
+their own; with no scope above them — the gallery, the kit's own tests — they
+draw exactly what they drew before. At enlarged text the bar gives way rather
+than growing on itself: measured in the text's own units, a bar too narrow
+for its full row drops its usage meter, and a compact bar too narrow in text
+units keeps only its actions in the second row, so the screen's content keeps
+its room (§4, §11). The sidebar's search field left the sidebar: the shell
+owns the one `Field.search` once, and `⌘K` focuses it on every place,
+Settings included.
+
+`docs/provider-usage/usage-ui-design.md`, which the plan's Task 1 would amend,
+is not in this repository (its only copy is the factory's plan-inputs
+snapshot): Task 1's amendment to that file is therefore skipped, and the
+`usage` parameter above is how the usage-tracking plan's indicator is
+recorded here. The shell's bar appends the place-level `New` only when the
+page supplies no primary `Btn` labelled `New` of its own, so the Overview's,
+the Project page's and a `PageBody` page's `New` are not doubled; the Floor's
+distinct `New work item` stays beside the place-level `New`.
+
+What it must not be used for:
+
+- A second heading inside a page's scrolling content when a `TopBarScope` is
+  above it. The page title is the bar's title.
+- A page's own bar drawn beside the shell's. There is one bar per screen, and
+  the page contributes to it.
 
 ## 11. Enforcement
 

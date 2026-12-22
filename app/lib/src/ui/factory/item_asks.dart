@@ -269,7 +269,13 @@ class ItemAsksState extends State<ItemAsks> {
   void initState() {
     super.initState();
     _adopt(widget.draft);
+    _choice = RecoveryChoice(note: _initialNote);
   }
+
+  /// What the retry's fields open with: the bridge's suggested instruction
+  /// when there is one, else `Continue`.
+  String get _initialNote =>
+      widget.item.retryBrief.isEmpty ? 'Continue' : widget.item.retryBrief;
 
   void _adopt(WorkItemAskDraft? draft) {
     _draft = draft ?? WorkItemAskDraft();
@@ -537,6 +543,7 @@ class ItemAsksState extends State<ItemAsks> {
             models: widget.models,
             enabled: enabled,
             limit: _limit(),
+            initialNote: _initialNote,
             onChanged: (choice) => setState(() => _choice = choice),
           ),
         ],
@@ -1143,6 +1150,14 @@ class ItemAsksState extends State<ItemAsks> {
           default:
             return;
         }
+      case model.AskKind.planChange:
+        // The one action opens the item's Plan change card, which is the same
+        // navigation action the item's other asks use (revision visibility
+        // D1).
+        if (action.kind == model.AskActionKind.open) {
+          widget.onOpenItem?.call(widget.item.id);
+        }
+        return;
       case model.AskKind.approval:
       case model.AskKind.question:
       case model.AskKind.intake:
@@ -1161,6 +1176,7 @@ class ItemAsksState extends State<ItemAsks> {
     model.AskKind.decision => AskKind.decision,
     model.AskKind.recovery => AskKind.decision,
     model.AskKind.completion => AskKind.decision,
+    model.AskKind.planChange => AskKind.decision,
     model.AskKind.approval => AskKind.approval,
     model.AskKind.question => AskKind.question,
     model.AskKind.intake => AskKind.intake,

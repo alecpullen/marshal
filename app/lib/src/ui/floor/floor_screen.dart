@@ -9,6 +9,7 @@ import '../../model/factory_store.dart' show RouteChangeReport;
 import '../../model/floor_list_model.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/floor_model.dart';
+import '../../model/floor_seen_model.dart';
 import '../../model/floor_timeline_model.dart';
 import '../../model/model_choices.dart' show ModelChoice, RouteRole, RouteSpec;
 import '../../model/overview_model.dart' show HostCapacity;
@@ -34,6 +35,7 @@ class FloorScreen extends StatefulWidget {
     super.key,
     required this.model,
     required this.now,
+    this.seen,
     this.state,
     this.stateDetail,
     this.staleAge,
@@ -106,6 +108,9 @@ class FloorScreen extends StatefulWidget {
 
   final FloorModel model;
   final DateTime now;
+
+  /// What the person last saw of each item (spec B.2). Null draws no marks.
+  final FloorSeenModel? seen;
   final StateKind? state;
   final String? stateDetail;
   final String? staleAge;
@@ -335,6 +340,13 @@ class _FloorScreenState extends State<FloorScreen> {
   (FloorView, FloorQueueView?) get _scrollView =>
       (_shownView, _shownView == FloorView.queue ? _queueView : null);
 
+  /// Whether a look is running: started on a post-frame callback and ended
+  /// when the Floor is left or the document goes behind.
+  bool _looking = false;
+
+  /// Whether a look step is already queued for the next frame.
+  bool _lookQueued = false;
+
   void _rememberViewOffset() {
     if (_bodyScroll.hasClients) _viewOffsets[_scrollView] = _bodyScroll.offset;
   }
@@ -435,6 +447,7 @@ class _FloorScreenState extends State<FloorScreen> {
   @override
   void initState() {
     super.initState();
+    widget.seen?.addListener(_onSeen);
     // A Floor a link opened on an item opens that item once it is laid out
     // (floor-attention D10). A Floor reached another way opens nothing.
     if (widget.linkedItem != null) _openLinkedItem();
@@ -512,6 +525,42 @@ class _FloorScreenState extends State<FloorScreen> {
     return rows;
   }
 
+  /// The seen model changed: a mark appeared or cleared, or the document
+  /// went behind or came back. A document that went behind ends the look; a
+  /// foreground one starts or keeps it (spec B.2).
+  void _onSeen() {
+    if (!mounted || widget.seen == null) return;
+    final seen = widget.seen!;
+    if (!seen.foreground && _looking) {
+      seen.endLook();
+      _looking = false;
+    }
+    setState(() {});
+    if (seen.foreground) _scheduleLook();
+  }
+
+  /// Queues one look step for the next frame. The first call starts a look
+  /// (compare and latch), later ones witness it (stamp silently). The flag
+  /// coalesces several rebuilds into one step.
+  void _scheduleLook() {
+    final seen = widget.seen;
+    if (_lookQueued || seen == null || !seen.foreground) return;
+    _lookQueued = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _lookQueued = false;
+      if (!mounted) return;
+      final seen = widget.seen;
+      if (seen == null || !seen.foreground) return;
+      if (_looking) {
+        seen.witness(widget.model.allOrders);
+      } else {
+        _looking = true;
+        seen.beginLook(widget.model.allOrders);
+      }
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
   /// Folds or unfolds one group, keeping the choice for the caller's own store.
   void _toggleGroup(String key, Set<String> current) {
     final next = {..._foldOverrides, key: !current.contains(key)};
@@ -573,6 +622,7 @@ class _FloorScreenState extends State<FloorScreen> {
     // notice above the list says so (D10).
     final link = widget.linkedItem;
     if (link == null || widget.missingItem != null) return;
+    widget.seen?.markSeen(link.host, link.id);
     // The newest link wins: an address that names another item while the sheet
     // is open moves the sheet to it, rather than being dropped and then
     // rewritten away when the sheet closes.
@@ -598,6 +648,10 @@ class _FloorScreenState extends State<FloorScreen> {
   @override
   void didUpdateWidget(FloorScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.seen != widget.seen) {
+      oldWidget.seen?.removeListener(_onSeen);
+      widget.seen?.addListener(_onSeen);
+    }
     if (!identical(oldWidget.groups, widget.groups) ||
         !identical(oldWidget.model, widget.model)) {
       _keepVisibleRow(oldWidget);
@@ -606,6 +660,7 @@ class _FloorScreenState extends State<FloorScreen> {
         oldWidget.now != widget.now) {
       _publishView();
     }
+    if (!identical(oldWidget.model, widget.model)) _scheduleLook();
     if (!identical(oldWidget.usage, widget.usage)) {
       oldWidget.usage?.removeListener(_usageChanged);
       widget.usage?.addListener(_usageChanged);
@@ -651,6 +706,8 @@ class _FloorScreenState extends State<FloorScreen> {
 
   @override
   void dispose() {
+    widget.seen?.removeListener(_onSeen);
+    if (_looking) widget.seen?.endLook();
     widget.usage?.removeListener(_usageChanged);
     _view.dispose();
     _bodyScroll.dispose();
@@ -659,6 +716,7 @@ class _FloorScreenState extends State<FloorScreen> {
 
   @override
   Widget build(BuildContext context) {
+    _scheduleLook();
     final model = widget.model;
     final state = widget.state;
 
@@ -690,18 +748,12 @@ class _FloorScreenState extends State<FloorScreen> {
           // give: "Nothing on the floor" would claim the floor was read and
           // found empty, beside a message saying it could not be read.
           final unread = _isUnread(state);
-          final bar = isNarrow
-              ? _narrowStatusStrip(
-                  context,
-                  model,
-                  showPrimaryAction: !isEmpty,
-                  showAttention: !unread,
-                )
-              : _telemetryBar(
-                  model,
-                  showPrimaryAction: !isEmpty,
-                  showAttention: !unread,
-                );
+          final bar = _bar(
+            context,
+            model,
+            showPrimaryAction: !isEmpty,
+            showAttention: !unread,
+          );
 
           // A paused factory says so under its header, on every branch that has
           // read the factory: a host that could not be read is not reported as
@@ -713,7 +765,11 @@ class _FloorScreenState extends State<FloorScreen> {
                       state == StateKind.empty)
               ? _pauseBanner(model)
               : null;
-          final top = banner == null
+          // Below `Layout.narrow` the banner is page content and scrolls with
+          // the rest: the compact bar above it plus a fixed banner, the health
+          // line and the view tabs would exceed a phone at a doubled text scale
+          // and overflow instead of scrolling (legibility spec D8).
+          final top = banner == null || isNarrow
               ? bar
               : Column(
                   mainAxisSize: MainAxisSize.min,
@@ -809,6 +865,10 @@ class _FloorScreenState extends State<FloorScreen> {
           // scrolling (legibility spec D8).
           final listCount = groups.fold(0, (n, group) => n + group.count);
           final header = <Widget>[
+            if (isNarrow && banner != null) ...[
+              banner,
+              const SizedBox(height: Space.s16),
+            ],
             // A link that named an item this host does not have says so, in one
             // line, rather than opening nothing and saying nothing (D10).
             if (widget.missingItem != null) ...[
@@ -1167,25 +1227,41 @@ class _FloorScreenState extends State<FloorScreen> {
       state == StateKind.unauthorized ||
       state == StateKind.planned;
 
-  Widget _telemetryBar(
+  /// The one bar above the Floor: the compact bar below `Layout.narrow`, the
+  /// wide one above it, with the shell's own chrome when the screen is under
+  /// a [TopBarScope]. With no scope — the Floor's own widget tests and the
+  /// gallery — the screen is the whole window and draws the bar itself.
+  ///
+  /// The plan usage indicator sits beside the spend meter (usage UI design
+  /// §2.6), and tapping it opens its popover under the bar.
+  Widget _bar(
+    BuildContext context,
     FloorModel model, {
     required bool showPrimaryAction,
     bool showAttention = true,
   }) {
-    final spend = model.spend;
-    final spendLabel = spend != null
-        ? '\$${spend.spentUSD.toStringAsFixed(2)}'
-        : null;
-    final spendFraction = spend != null && spend.capUSD > 0
-        ? spend.fraction
-        : null;
-    final spendTooltip = spend != null
-        ? (spend.capUSD > 0
-              ? 'Daily spend: \$${spend.spentUSD.toStringAsFixed(2)} '
-                    'of \$${spend.capUSD.toStringAsFixed(2)}'
-              : 'Daily spend: \$${spend.spentUSD.toStringAsFixed(2)}')
-        : null;
-
+    final title = 'Factory floor';
+    final subtitle = showAttention ? attentionLine(model.allOrders) : null;
+    final extras = [
+      for (final h in model.hosts)
+        HostChip(
+          label: '${h.host} ${h.threads}',
+          status: _hostStatus(h),
+          tooltip: _hostTooltip(
+            h,
+            lanes: h.host == model.queueHost ? model.lanes.length : null,
+            held: h.host == model.queueHost ? model.held : null,
+          ),
+          // A chip already showing narrows back to every host: the bar is the
+          // host selection here, and it must offer the way back
+          // (remote-studio F06).
+          onTap: widget.onSelectHost != null
+              ? () => widget.onSelectHost!(
+                  widget.hostFilter == h.host ? null : h.host,
+                )
+              : null,
+        ),
+    ];
     final usageModel = widget.usage;
     final figure = usageModel?.fullest;
     final usage = usageModel == null || figure == null
@@ -1195,36 +1271,27 @@ class _FloorScreenState extends State<FloorScreen> {
             fault: figure.fault,
             onTap: () => _toggleUsageMenu(usageModel),
           );
-    final bar = TelemetryBar(
-      title: 'Factory floor',
-      subtitle: showAttention ? attentionLine(model.allOrders) : null,
-      hosts: [
-        for (final h in model.hosts)
-          HostChip(
-            label: '${h.host} ${h.threads}',
-            status: _hostStatus(h),
-            tooltip: _hostTooltip(
-              h,
-              lanes: h.host == model.queueHost ? model.lanes.length : null,
-              held: h.host == model.queueHost ? model.held : null,
-            ),
-            // A chip already showing narrows back to every host: the wide bar
-            // is the host selection here, and it must offer the way back
-            // (remote-studio F06).
-            onTap: widget.onSelectHost != null
-                ? () => widget.onSelectHost!(
-                    widget.hostFilter == h.host ? null : h.host,
-                  )
-                : null,
-          ),
-      ],
-      spendLabel: spendLabel,
-      spendFraction: spendFraction,
-      spendTooltip: spendTooltip,
-      usage: usage,
-      filter: _filterMenu(model),
-      primaryAction: showPrimaryAction ? _workOrderAction(model) : null,
-    );
+    final facts = <Widget>[?_spendMeter(model), ?_filterMenu(model)];
+    final actions = <Widget>[if (showPrimaryAction) ?_workOrderAction(model)];
+    final scope = TopBarScope.maybeOf(context);
+    final bar = scope != null
+        ? scope.bar(
+            title: title,
+            subtitle: subtitle,
+            extras: extras,
+            facts: facts,
+            actions: actions,
+            usage: usage,
+          )
+        : TopBar(
+            compact: MediaQuery.sizeOf(context).width < Layout.narrow,
+            title: title,
+            subtitle: subtitle,
+            extras: extras,
+            facts: facts,
+            actions: actions,
+            usage: usage,
+          );
     if (usageModel == null) return bar;
     return RawMenuAnchor(
       controller: _usageMenu,
@@ -1244,6 +1311,8 @@ class _FloorScreenState extends State<FloorScreen> {
             child: AnimatedBuilder(
               animation: usageModel,
               builder: (context, _) => UsageMenu(
+                maxHeight: (info.overlaySize.height - below.dy - Space.s16)
+                    .clamp(0.0, double.infinity),
                 rows: _usageRows(usageModel),
                 loading: !usageModel.loaded && usageModel.error == null,
                 error: usageModel.error,
@@ -1259,10 +1328,28 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  /// The telemetry bar's work-order actions: the primary button that starts
-  /// one, and the menu beside it for the actions that are not the one primary —
-  /// approving drafts together, and re-pointing the models on the work already
-  /// in flight.
+  /// The spend meter the bar carries among its facts, or null when nothing was
+  /// read to draw.
+  Widget? _spendMeter(FloorModel model) {
+    final spend = model.spend;
+    if (spend == null) return null;
+    final spendLabel = '\$${spend.spentUSD.toStringAsFixed(2)}';
+    final spendFraction = spend.capUSD > 0 ? spend.fraction : null;
+    final spendTooltip = spend.capUSD > 0
+        ? 'Daily spend: \$${spend.spentUSD.toStringAsFixed(2)} '
+              'of \$${spend.capUSD.toStringAsFixed(2)}'
+        : 'Daily spend: \$${spend.spentUSD.toStringAsFixed(2)}';
+    return SpendMeter(
+      label: spendLabel,
+      fraction: spendFraction,
+      tooltip: spendTooltip,
+    );
+  }
+
+  /// The top bar's work-order actions: the primary button that starts one,
+  /// and the menu beside it for the actions that are not the one primary —
+  /// approving drafts together, re-pointing the models on the work already in
+  /// flight, and pausing or resuming the factory.
   Widget? _workOrderAction(FloorModel model) {
     final newWork = widget.onNewWorkOrder;
     final approve = widget.onApproveTogether;
@@ -1543,103 +1630,6 @@ class _FloorScreenState extends State<FloorScreen> {
     return relativeAge(parsed, widget.now);
   }
 
-  Widget _narrowStatusStrip(
-    BuildContext context,
-    FloorModel model, {
-    required bool showPrimaryAction,
-    bool showAttention = true,
-  }) {
-    final e = Ember.of(context);
-    final filterMenu = _filterMenu(model);
-    final hostMenu = _hostMenu(model);
-    final summary = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (showAttention)
-          Flexible(
-            child: Text(
-              attentionLine(model.allOrders),
-              // At 390 the line is four counts wide: it wraps rather than
-              // ellipsizing, because a count cut off ("1 queu…") is exactly
-              // the attention the line exists to give (legibility D10).
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: e.monoSmall.tint(e.muted),
-            ),
-          ),
-      ],
-    );
-    // The controls the wide bar keeps in its row: the host whose orders show
-    // (remote-studio F06), the project filter, and the work-order action
-    // (with its "Approve drafts together" menu once two drafts exist). A
-    // populated floor keeps all three at 390 as well, and they wrap rather
-    // than overflow when the window is narrow or the text is large.
-    final workOrderAction = showPrimaryAction ? _workOrderAction(model) : null;
-    final controls = <Widget>[?hostMenu, ?filterMenu, ?workOrderAction];
-
-    return Surface.flush(
-      level: SurfaceLevel.surface,
-      bordered: false,
-      radius: Radii.bar,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: Space.s16,
-              vertical: Space.s8,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                summary,
-                if (controls.isNotEmpty) ...[
-                  const SizedBox(height: Space.s8),
-                  Wrap(
-                    spacing: Space.s8,
-                    runSpacing: Space.s8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: controls,
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const Hairline(),
-        ],
-      ),
-    );
-  }
-
-  /// The host selector the narrow layout needs (remote-studio F06): a floor
-  /// showing one daemon says which, and choosing another is one tap away.
-  /// Null when the fleet lists no host to choose between, because a menu of
-  /// one answer is noise.
-  Widget? _hostMenu(FloorModel model) {
-    if (model.hosts.length < 2 || widget.onSelectHost == null) return null;
-    return Menu(
-      choices: [
-        MenuChoice(
-          'All hosts',
-          'Show work items from every host',
-          onSelect: () => widget.onSelectHost!(null),
-        ),
-        for (final host in model.hosts)
-          MenuChoice(
-            host.host,
-            _hostTooltip(host),
-            onSelect: () => widget.onSelectHost!(host.host),
-          ),
-      ],
-      anchor: (context, toggle) => Btn(
-        widget.hostFilter ?? 'All hosts',
-        icon: Glyphs.chevron_down,
-        onTap: toggle,
-      ),
-    );
-  }
-
   Widget? _filterMenu(FloorModel model) {
     if (model.projects.length <= 1 || widget.onSelectProject == null) {
       return null;
@@ -1757,6 +1747,9 @@ class _FloorScreenState extends State<FloorScreen> {
       // whose project roots read the same are never confused (F06).
       showHosts: model.hosts.length > 1,
       workers: isNarrow ? rack : null,
+      moved: widget.seen == null
+          ? null
+          : (row) => widget.seen!.movedFor(row.order.host, row.order.item.id),
     );
   }
 
@@ -1976,6 +1969,7 @@ class _FloorScreenState extends State<FloorScreen> {
     required bool openSheet,
     bool scrollToAsk = false,
   }) {
+    widget.seen?.markSeen(order.host, order.item.id);
     widget.onSelectOrder?.call(order.host, order.item.id);
     if (!openSheet || widget.itemBuilder == null) return;
     unawaited(_openItemSheet(order, scrollToAsk: scrollToAsk));
@@ -2009,6 +2003,7 @@ class _FloorScreenState extends State<FloorScreen> {
   /// Opens another item in the same surface (D5's needs and needed by): the
   /// selection moves, and the panel or the sheet follows it.
   void _openItemFromItem(String host, String id) {
+    widget.seen?.markSeen(host, id);
     widget.onSelectOrder?.call(host, id);
     _sheetTarget = (host, id);
   }

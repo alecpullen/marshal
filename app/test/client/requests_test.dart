@@ -623,6 +623,45 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('discardSkill', () => c.discardSkill('stage-1'));
   await r.call('removeSkill', () => c.removeSkill('skill-1', scope: 'user'));
+  await r.call('skillDrafts', () => c.skillDrafts(scope: 'project'));
+  await r.call(
+    'manualSkillDraft',
+    () => c.manualSkillDraft(
+      const SkillDraftManualBody(template: 'checklist', scope: 'project'),
+    ),
+  );
+  await r.call(
+    'editSkillDraft',
+    () => c.editSkillDraft(
+      const SkillDraftEditBody(id: 1, revision: 1, content: 'edited'),
+    ),
+  );
+  await r.call(
+    'applySkillDraft',
+    () => c.applySkillDraft(
+      const SkillDraftApplyBody(id: 1, revision: 1, content: 'applied'),
+    ),
+  );
+  await r.call(
+    'dismissSkillDraft',
+    () => c.dismissSkillDraft(const SkillDraftResolveBody(id: 1)),
+  );
+  await r.call(
+    'revertSkillDraft',
+    () => c.revertSkillDraft(const SkillDraftResolveBody(id: 1)),
+  );
+  await r.call(
+    'setSkillType',
+    () => c.setSkillType(
+      const SkillTypeBody(scope: 'project', source: 's', type: 'workflow'),
+    ),
+  );
+  await r.call(
+    'undoSkillType',
+    () => c.undoSkillType(
+      const SkillTypeBody(scope: 'project', source: 's', type: 'workflow'),
+    ),
+  );
   await r.call('plugins', () => c.plugins(scope: 'user'));
   await r.call(
     'scanPlugin',
@@ -653,6 +692,26 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
       project: root,
     ),
   );
+  await r.call('suggestions', () => c.suggestions(project: root));
+  await r.call(
+    'editSuggestion',
+    () => c.editSuggestion(
+      project: root,
+      id: 1,
+      revision: 1,
+      lesson: 'check the package first',
+      kind: 'fact',
+    ),
+  );
+  await r.call(
+    'approveSuggestion',
+    () => c.approveSuggestion(project: root, id: 1, revision: 1),
+  );
+  await r.call(
+    'dismissSuggestion',
+    () => c.dismissSuggestion(project: root, id: 1, revision: 1),
+  );
+  await r.call('undoSuggestion', () => c.undoSuggestion(project: root, id: 1));
 
   // MCP clients and the factory grants.
   await r.call('clients', c.clients);
@@ -830,6 +889,31 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // Sessions and the fleet's own screen.
   await r.call('stack', () => c.stack('session-1'));
+  await r.call(
+    'recall',
+    () => c.recall('session-1', query: 'daemon reconnect'),
+  );
+  await r.call(
+    'recall',
+    () => c.recall('session-1', query: 'daemon reconnect', cursor: 'c-1'),
+  );
+  const ref = RecallRef(
+    sessionID: 'session-1',
+    generationID: 'gen-1',
+    generationSeq: 1,
+    turnSeq: 2,
+    role: 'assistant',
+    createdAt: '2026-01-01T00:00:00Z',
+  );
+  await r.call('recallContext', () => c.recallContext('session-1', ref));
+  await r.call(
+    'recallContext',
+    () => c.recallContext('session-1', ref, loadMore: 'before'),
+  );
+  await r.call(
+    'recallQuote',
+    () => c.recallQuote('session-1', const [ref], 'existing draft'),
+  );
   await r.call('commands', () => c.commands('session-1'));
   await r.call('runCommand', () => c.runCommand('session-1', 'plan', const []));
   await r.stream('sessionEvents', c.sessionEvents('session-1'));
@@ -1068,6 +1152,23 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('coordinatorAttention', () => c.coordinatorAttention('task-1'));
   await r.call('coordinatorPeerGrants', c.coordinatorPeerGrants);
+  await r.call('marshalHome', c.marshalHome);
+  await r.call('marshalWatch', c.marshalWatch);
+  await r.call(
+    'answerMarshalDecision',
+    () => c.answerMarshalDecision(
+      'decision-1',
+      const MarshalAnswerRequest(optionID: 'merge'),
+    ),
+  );
+  await r.call(
+    'setMarshalWatching',
+    () => c.setMarshalWatching(const MarshalWatchingRequest(paused: true)),
+  );
+  await r.call(
+    'dropMarshalCommitment',
+    () => c.dropMarshalCommitment('commitment-1'),
+  );
   await r.call(
     'issueCoordinatorPeerGrant',
     () => c.issueCoordinatorPeerGrant(

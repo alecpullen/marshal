@@ -452,6 +452,30 @@ func TestMarshalAloneRetryRecordsItsOwnReason(t *testing.T) {
 	if reason == "" || strings.Contains(reason, "the person directed") {
 		t.Fatalf("an unattended retry recorded %q, want the limits' own words", reason)
 	}
+	if reason != marshalAloneReason("retry") {
+		t.Fatalf("an unattended retry recorded %q, want %q", reason, marshalAloneReason("retry"))
+	}
+}
+
+// TestMarshalAloneReconcileRecordsItsOwnReason pins the other arm of the same
+// rule: a reconcile's command carries no reason of its own (the journal does
+// not demand one), so an unattended reconcile with no reason of the caller's
+// own is recorded with the limits' words rather than a blank card.
+func TestMarshalAloneReconcileRecordsItsOwnReason(t *testing.T) {
+	fx := newMarshalWatchFixture(t)
+	fx.withEffects(t)
+	item := fx.stopped(t, "reconcile-reason")
+	args := actArgs(fx.projectID, "reconcile-no-reason", "reconcile", actItem(item.ID, item.Version, nil))
+	if out, value := runFactoryTool(t, fx.s, fx.token, factoryToolAct, args); out.IsError {
+		t.Fatalf("a reconcile of the day was refused: %v", value)
+	}
+	watch := fx.watch(t)
+	if len(watch.Actions) != 1 {
+		t.Fatalf("the watch holds %d actions after one reconcile, want one: %+v", len(watch.Actions), watch.Actions)
+	}
+	if got, want := watch.Actions[0].Reason, marshalAloneReason("reconcile"); got != want {
+		t.Fatalf("an unattended reconcile recorded %q, want %q", got, want)
+	}
 }
 
 // TestMarshalJournalIdentityNamesLimitsOrigin pins that the origin the limits

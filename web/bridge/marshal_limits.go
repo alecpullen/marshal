@@ -140,20 +140,24 @@ func (s *Server) recordMarshalCommandActions(binding MarshalSessionBinding, comm
 		return
 	}
 	now := s.coordinatorNow()
+	callerWords := strings.TrimSpace(callReason)
 	for n, item := range saved {
 		cmd := FactoryCommand{Kind: "act", RequestID: item.ID}
 		if n < len(commands) {
 			cmd = commands[n]
 		}
 		reason := strings.TrimSpace(cmd.Reason)
-		if alone && reason == factoryActReason("", cmd.Kind) {
-			// The bridge defaulted the command's reason so the journal would
-			// accept it; nobody directed this one, so the record says what the
-			// limits admitted instead of attributing the person's direction.
+		if alone && callerWords == "" && (reason == "" || reason == factoryActReason("", cmd.Kind)) {
+			// Nobody behind this one. The bridge either defaulted the
+			// command's reason so the journal would accept it (retry) or set
+			// none at all (reconcile), so the record says what the limits
+			// admitted: not the person's direction, and never blank on the
+			// card the person reads. The caller's own words are kept when it
+			// gave any, even ones that read like the bridge's default.
 			reason = marshalAloneReason(cmd.Kind)
 		}
 		if reason == "" {
-			reason = strings.TrimSpace(callReason)
+			reason = callerWords
 		}
 		if err := store.RecordAction(contract.MarshalAction{
 			ID:     "act/" + cmd.RequestID,

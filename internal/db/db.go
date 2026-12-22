@@ -309,14 +309,15 @@ func (db *DB) runMigrations(tx execer) error {
 // tableColumns. The list is the union of every table referenced by
 // Migrate()'s column-add backfill branches.
 var allowedTableInfo = map[string]bool{
-	"tool_calls":     true,
-	"files":          true,
-	"messages":       true,
-	"agent_sessions": true,
-	"turn_metrics":   true,
-	"symbols":        true,
-	"file_writes":    true,
-	"file_reads":     true,
+	"tool_calls":          true,
+	"files":               true,
+	"messages":            true,
+	"agent_sessions":      true,
+	"turn_metrics":        true,
+	"symbols":             true,
+	"file_writes":         true,
+	"file_reads":          true,
+	"project_suggestions": true,
 }
 
 // tableColumns returns the set of column names for the given table, read

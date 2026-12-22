@@ -1049,6 +1049,70 @@ class BridgeClient {
     query: {'project': project},
   );
 
+  /// GET /api/library/suggestions?project=…: the project's suggestions,
+  /// pending first and then resolved history.
+  Future<SuggestionsResult> suggestions({required String project}) => _objectOf(
+    '/api/library/suggestions',
+    SuggestionsResult.fromJson,
+    query: {'project': project},
+  );
+
+  /// PATCH /api/library/suggestions/{id}?project=…: changes a pending
+  /// suggestion's lesson and kind at its revision.
+  Future<SuggestionResult> editSuggestion({
+    required String project,
+    required int id,
+    required int revision,
+    required String lesson,
+    required String kind,
+  }) => _objectOf(
+    '/api/library/suggestions/$id',
+    SuggestionResult.fromJson,
+    method: 'PATCH',
+    query: {'project': project},
+    body: SuggestionEdit(revision: revision, lesson: lesson, kind: kind),
+  );
+
+  /// POST /api/library/suggestions/{id}/approve?project=…: applies a
+  /// pending suggestion to project memory at its revision.
+  Future<SuggestionResult> approveSuggestion({
+    required String project,
+    required int id,
+    required int revision,
+  }) => _objectOf(
+    '/api/library/suggestions/$id/approve',
+    SuggestionResult.fromJson,
+    method: 'POST',
+    query: {'project': project},
+    body: SuggestionDecision(revision: revision),
+  );
+
+  /// POST /api/library/suggestions/{id}/dismiss?project=…: resolves a
+  /// pending suggestion as dismissed at its revision.
+  Future<SuggestionResult> dismissSuggestion({
+    required String project,
+    required int id,
+    required int revision,
+  }) => _objectOf(
+    '/api/library/suggestions/$id/dismiss',
+    SuggestionResult.fromJson,
+    method: 'POST',
+    query: {'project': project},
+    body: SuggestionDecision(revision: revision),
+  );
+
+  /// POST /api/library/suggestions/{id}/undo?project=…: undoes an approved
+  /// suggestion when its linked memory is unchanged.
+  Future<SuggestionResult> undoSuggestion({
+    required String project,
+    required int id,
+  }) => _objectOf(
+    '/api/library/suggestions/$id/undo',
+    SuggestionResult.fromJson,
+    method: 'POST',
+    query: {'project': project},
+  );
+
   // MCP clients and their factory grants (F7).
 
   /// GET /api/clients: every registered MCP client.

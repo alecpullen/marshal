@@ -2664,6 +2664,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     if (place.kind == PlaceKind.floor) {
       return WorkPlace(
         navigation: navigation,
+        itemPageFor: (host, id) => _itemPageFor(host, id, navigation),
+        draftFor: _askDraft,
         audit: _audit,
         spendByProject: _spendByProject,
         spendByDay: _spendByDay,

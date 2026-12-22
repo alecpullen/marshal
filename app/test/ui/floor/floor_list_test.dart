@@ -614,20 +614,23 @@ void main() {
 
     await pumpKit(
       tester,
-      screen(
-        model,
-        statuses: decemberStatuses(),
-        onFolded: (overrides) {
-          reported.add(overrides);
-          // What the shell does with it, under the same key.
-          store.write(floorFoldedPreference, floorFoldedValue(overrides));
-        },
+      SizedBox(
+        width: 700,
+        child: screen(
+          model,
+          statuses: decemberStatuses(),
+          onFolded: (overrides) {
+            reported.add(overrides);
+            // What the shell does with it, under the same key.
+            store.write(floorFoldedPreference, floorFoldedValue(overrides));
+          },
+        ),
       ),
-      width: 390,
+      width: 1440,
       height: 900,
     );
 
-    // Below `Layout.narrow` the rack is a group of the list, and it starts
+    // In a column below `Layout.narrow` the rack is a group of the list, and it starts
     // open: it folds by no default.
     expect(find.byType(WorkerRack), findsOneWidget);
 

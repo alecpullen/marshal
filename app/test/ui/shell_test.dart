@@ -1829,7 +1829,7 @@ void main() {
               host: 'local',
             ),
           ),
-          initialPlace: const Place.floor(),
+          initialPlace: const Place(PlaceKind.chats),
         ),
       ),
     );
@@ -3264,9 +3264,8 @@ void main() {
     tester.view.physicalSize = const Size(600, 900);
     await repump(Brightness.dark);
     expectHolds(beforeTheme);
-    // The narrow layout keeps the one compact bar; the inspector is a sheet.
-    expect(find.byType(TopBar), findsOneWidget);
-    expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
+    // A phone draws Work under its large title; the inspector is not docked.
+    expect(find.byType(TopBar), findsNothing);
     expect(find.byType(FloorItemView), findsNothing);
     expectOneRowPerItem();
     expectCurrentSelection(docked: false);

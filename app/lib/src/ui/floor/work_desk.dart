@@ -2,6 +2,7 @@ import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart' show FloorOrderSummary;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
+import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../kit/kit.dart';
 import '../now/now_asks.dart';
 import '../now/now_detail.dart';
@@ -9,7 +10,15 @@ import 'floor_wait.dart';
 
 /// What Work's screen draws its rows' actions and its detail pane from.
 class WorkDeskTools {
-  const WorkDeskTools({required this.rowActions, required this.detail});
+  const WorkDeskTools({
+    required this.rowActions,
+    required this.allActions,
+    required this.detail,
+  });
+
+  /// Every action a row admits, for a phone's long press.
+  final List<AskAction> Function(BuildContext context, FloorListRow row)
+  allActions;
 
   /// A row's inline actions, from the ask rules Now and the item's page use.
   final List<AskAction> Function(BuildContext context, FloorListRow row)
@@ -49,7 +58,15 @@ class WorkDesk extends StatefulWidget {
     this.onOpenItem,
     this.modelFor,
     this.spendFor,
+    this.draftFor,
+    this.selected = false,
   });
+
+  /// What a person has typed on an item's asks, kept by the Studio.
+  final WorkItemAskDraft Function(String host, String itemID)? draftFor;
+
+  /// Whether an item is selected, whose page a phone shows over the list.
+  final bool selected;
 
   /// Every order Work lists, and the bridge's status for each host and item.
   final List<FloorOrderSummary> orders;
@@ -190,7 +207,16 @@ class _WorkDeskState extends State<WorkDesk> {
     );
   }
 
+  List<AskAction> _allActions(BuildContext context, FloorListRow row) {
+    if (row.group == FloorWaitGroup.merged) return const [];
+    _configure();
+    return _desk.allActions(context, _entryOf(row));
+  }
+
   void _configure() => _desk.configure(
+    phone: MediaQuery.sizeOf(context).width < Layout.narrow ? context : null,
+    pageOpen: widget.selected,
+    draftFor: widget.draftFor,
     itemAsksFor: widget.itemAsksFor,
     orders: widget.orders,
     statuses: widget.statuses,
@@ -208,7 +234,11 @@ class _WorkDeskState extends State<WorkDesk> {
     _configure();
     return widget.builder(
       context,
-      WorkDeskTools(rowActions: _rowActions, detail: _detail),
+      WorkDeskTools(
+        rowActions: _rowActions,
+        allActions: _allActions,
+        detail: _detail,
+      ),
     );
   }
 }

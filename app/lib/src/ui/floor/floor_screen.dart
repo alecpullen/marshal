@@ -20,6 +20,8 @@ import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
 import '../factory/route_change_sheet.dart';
 import '../kit/kit.dart';
+import '../shared/phone_back.dart';
+import '../shared/phone_filters_sheet.dart';
 import 'floor_item_view.dart';
 import 'floor_list.dart';
 import 'floor_plan_changes.dart';
@@ -59,7 +61,9 @@ class FloorScreen extends StatefulWidget {
     this.missingItem,
     this.linkedItem,
     this.rowActions,
+    this.allActions,
     this.detailBuilder,
+    this.itemPageFor,
     this.showQueue = false,
     this.initialQueueView = FloorQueueView.waiting,
     this.showTimeline = false,
@@ -198,6 +202,14 @@ class FloorScreen extends StatefulWidget {
   detailBuilder;
 
   /// Whether the screen opens on the queue rather than the list.
+  /// Every action a row admits, for a phone's long press.
+  final List<AskAction> Function(BuildContext context, FloorListRow row)?
+  allActions;
+
+  /// A work item's own page, which a phone shows for the selected item (D18).
+  /// Null, or null for an item, covers the list with the detail pane.
+  final Widget? Function(String host, String itemID)? itemPageFor;
+
   final bool showQueue;
   final FloorQueueView initialQueueView;
 
@@ -850,6 +862,15 @@ class _FloorScreenState extends State<FloorScreen> {
               state == StateKind.unavailable ||
               state == StateKind.unauthorized ||
               state == StateKind.planned) {
+            if (MediaQuery.sizeOf(context).width < Layout.narrow) {
+              return _phonePage(context, model, [
+                _healthLine(),
+                Padding(
+                  padding: const EdgeInsets.all(Space.s16),
+                  child: _stateMessage(state!, model),
+                ),
+              ]);
+            }
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -915,6 +936,8 @@ class _FloorScreenState extends State<FloorScreen> {
             // folded.
             extraKeys: const {floorWorkersGroupKey},
           );
+          final phone = MediaQuery.sizeOf(context).width < Layout.narrow;
+          _keepOffset(phone);
           final list = _floorList(
             model,
             isWide: isWide,
@@ -922,6 +945,7 @@ class _FloorScreenState extends State<FloorScreen> {
             rack: rack,
             groups: groups,
             folded: folded,
+            phone: phone,
           );
           // What the floor says above its two views: the factory's own
           // troubles, then any submission of drafts waiting for one person's
@@ -1050,6 +1074,27 @@ class _FloorScreenState extends State<FloorScreen> {
                   ),
                 );
 
+          if (phone) {
+            return _phone(
+              context,
+              model,
+              groups: groups,
+              allGroups: allGroups,
+              width: width,
+              count: listCount,
+              header: header,
+              body: switch (_shownView) {
+                FloorView.list =>
+                  isEmpty
+                      ? _emptyBody(emptyMessage, isNarrow: false, rack: null)
+                      : list,
+                FloorView.timeline => _timelineSection(model),
+                FloorView.queue => _queueSection(model),
+              },
+              hasRack: rack != null,
+            );
+          }
+
           final selectedOrder = model.selectedOrder;
           // The item is pinned to the side (D6) only where there is a side to
           // pin to: at `Layout.medium` and up, on a Floor that was given
@@ -1151,6 +1196,244 @@ class _FloorScreenState extends State<FloorScreen> {
       ),
     );
   }
+
+  /// Whether the last build was a phone's, so the scroll offset is carried
+  /// across the width change.
+  bool? _wasPhone;
+
+  void _keepOffset(bool phone) {
+    final was = _wasPhone;
+    _wasPhone = phone;
+    if (was == null || was == phone || !_bodyScroll.hasClients) return;
+    final at = _bodyScroll.positions.first.pixels;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_bodyScroll.hasClients) return;
+      final position = _bodyScroll.positions.last;
+      position.jumpTo(at.clamp(0, position.maxScrollExtent));
+    });
+  }
+
+  /// Work's phone page: the large title, its buttons, and [children] under it.
+  Widget _phonePage(
+    BuildContext context,
+    FloorModel model,
+    List<Widget> children,
+  ) {
+    final choices = _floorChoices(model);
+    final newWork = widget.onNewWorkOrder;
+    return LargeTitleScaffold(
+      title: 'Work',
+      controller: _bodyScroll,
+      scrollKey: _viewportKey,
+      actions: [
+        if (choices.isNotEmpty)
+          Menu(
+            choices: choices,
+            anchor: (context, toggle) => TitleButton(
+              Glyphs.ellipsis,
+              tooltip: 'More floor actions',
+              onTap: toggle,
+            ),
+          ),
+        if (newWork != null)
+          TitleButton(
+            Glyphs.plus,
+            tooltip: 'New work item',
+            primary: true,
+            onTap: newWork,
+          ),
+      ],
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Work on a phone (Studio redesign D16): the list under a large title, with
+  /// the grouping, the filters and the view switch above it and the workers in
+  /// one line at its foot. A selected item's page covers it, and the list
+  /// stays mounted underneath.
+  Widget _phone(
+    BuildContext context,
+    FloorModel model, {
+    required List<FloorListGroup> groups,
+    required List<FloorListGroup> allGroups,
+    required double width,
+    required int count,
+    required List<Widget> header,
+    required Widget body,
+    required bool hasRack,
+  }) {
+    final e = Ember.of(context);
+    final state = widget.state;
+    final said = attentionLine(model.allOrders);
+    const inset = EdgeInsets.symmetric(horizontal: Space.s16);
+    final spend = model.spend;
+    final list = _phonePage(context, model, [
+      Padding(
+        padding: inset,
+        child: Row(
+          children: [
+            Expanded(child: Text(said, style: e.small.tint(e.muted))),
+            if (spend != null)
+              Text(
+                '\$${spend.spentUSD.toStringAsFixed(2)} today',
+                style: e.mono.tint(e.muted),
+              ),
+          ],
+        ),
+      ),
+      _healthLine(),
+      if (state == StateKind.stale)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              StateMessage.stale(
+                age: widget.staleAge ?? '1m',
+                detail: widget.stateDetail,
+              ),
+              if (widget.onRetry != null)
+                Btn('Try again', onTap: widget.onRetry),
+            ],
+          ),
+        ),
+      if (header.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Space.s16,
+            Space.s12,
+            Space.s16,
+            0,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: header,
+          ),
+        ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
+        child: Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            if (_shownView == FloorView.list) _groupingMenu(),
+            PhoneFilters(
+              hosts: [for (final host in model.hosts) host.host],
+              projects: [for (final name in model.projects) (name, name)],
+              host: widget.hostFilter,
+              project: model.projectFilter,
+              onHost: (host) => widget.onSelectHost?.call(host),
+              onProject: (project) => widget.onSelectProject?.call(project),
+            ),
+          ],
+        ),
+      ),
+      Padding(
+        padding: inset,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _viewTabs(count),
+            if (_shownView == FloorView.queue) _queueTabs(model),
+            const Hairline(),
+          ],
+        ),
+      ),
+      if (_shownView == FloorView.list)
+        body
+      else
+        Padding(padding: const EdgeInsets.all(Space.s16), child: body),
+      if (hasRack) _rackLine(context, model),
+      const SizedBox(height: Space.s32),
+    ]);
+
+    final page = _phoneItemPage(context, allGroups, width: width);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Offstage(offstage: page != null, child: list),
+        ?page,
+      ],
+    );
+  }
+
+  Widget? _phoneItemPage(
+    BuildContext context,
+    List<FloorListGroup> groups, {
+    required double width,
+  }) {
+    final target = _detailTarget;
+    if (!_detailOn || target == null) return null;
+    final page =
+        widget.itemPageFor?.call(target.$1, target.$2) ??
+        _detailPane(groups, isWide: false, width: width);
+    if (page == null) return null;
+    return PhoneBack(
+      label: 'Work',
+      onBack: () {
+        setState(() => _detailTarget = null);
+        widget.onCloseOrder?.call();
+      },
+      child: page,
+    );
+  }
+
+  Widget _groupingMenu() => Menu(
+    choices: [
+      for (final value in FloorGrouping.values)
+        MenuChoice(
+          FloorList.groupingWords(value),
+          '',
+          onSelect: () => widget.onGrouping?.call(value),
+        ),
+    ],
+    anchor: (context, toggle) => Btn(
+      '${FloorList.groupingWords(widget.grouping)} \u25BE',
+      onTap: toggle,
+    ),
+  );
+
+  /// The worker rack as one line: a phone has no room for it, so a tap opens
+  /// it in a sheet.
+  Widget _rackLine(BuildContext context, FloorModel model) => Padding(
+    padding: const EdgeInsets.only(top: Space.s16),
+    child: Rows([
+      RowItem(
+        name: 'Workers',
+        description: model.rackSummary.line,
+        onTap: () => unawaited(_openRack(context)),
+      ),
+    ]),
+  );
+
+  Future<void> _openRack(BuildContext context) async {
+    _publishView();
+    // Its own flag: a lane tapped in it opens the item's sheet as it closes.
+    _rackSheetOpen = true;
+    await Sheet.showLive<void>(
+      context,
+      listenable: _view,
+      build: (context) => Sheet(
+        title: 'Workers',
+        fullHeightNarrow: true,
+        child: _workerRack(
+          _view.value.model,
+          openSheet: !_detailOn,
+          inSheet: true,
+        ),
+      ),
+    );
+    _rackSheetOpen = false;
+  }
+
+  bool _rackSheetOpen = false;
 
   /// The detail pane for the selected item (Studio redesign D14), or null when
   /// the screen draws none: the caller gave no builder, nothing is selected, or
@@ -1505,13 +1788,39 @@ class _FloorScreenState extends State<FloorScreen> {
   /// flight, and pausing or resuming the factory.
   Widget? _workOrderAction(FloorModel model) {
     final newWork = widget.onNewWorkOrder;
+    final primary = newWork == null
+        ? null
+        : Btn.primary('New work item', onTap: newWork);
+    final choices = _floorChoices(model, usage: false);
+    if (choices.isEmpty) return primary;
+    final menu = Menu(
+      choices: choices,
+      anchor: (context, toggle) => IconBtn(
+        Glyphs.chevron_down,
+        tooltip: 'More floor actions',
+        onTap: toggle,
+      ),
+    );
+    if (primary == null) return menu;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        primary,
+        const SizedBox(width: Space.s8),
+        menu,
+      ],
+    );
+  }
+
+  /// The floor's actions that are not the one primary. [usage] adds the plan
+  /// usage, which a phone has no bar indicator for.
+  List<MenuChoice> _floorChoices(FloorModel model, {bool usage = true}) {
+    final usageModel = widget.usage;
+    final figure = usageModel?.fullest;
     final approve = widget.onApproveTogether;
     final changeModels = widget.onChangeModels;
     final pause = widget.onPause;
     final resume = widget.onResume;
-    final primary = newWork == null
-        ? null
-        : Btn.primary('New work item', onTap: newWork);
     final choices = <MenuChoice>[
       if (approve != null && _draftsOf(model).length >= 2)
         MenuChoice(
@@ -1541,24 +1850,33 @@ class _FloorScreenState extends State<FloorScreen> {
           'Start no new step until a person resumes it; running turns settle',
           onSelect: () => unawaited(_openPauseSheet(model)),
         ),
+      if (usage && usageModel != null && figure != null)
+        MenuChoice(
+          'Plan usage',
+          '${(figure.fraction * 100).round()}% of the fullest window',
+          onSelect: () => unawaited(_openUsage(usageModel)),
+        ),
     ];
-    if (choices.isEmpty) return primary;
-    final menu = Menu(
-      choices: choices,
-      anchor: (context, toggle) => IconBtn(
-        Glyphs.chevron_down,
-        tooltip: 'More floor actions',
-        onTap: toggle,
+    return choices;
+  }
+
+  Future<void> _openUsage(ProviderUsageModel model) {
+    unawaited(model.read());
+    return Sheet.showLive<void>(
+      context,
+      listenable: model,
+      build: (context) => Sheet(
+        title: 'Plan usage',
+        child: UsageMenu(
+          maxHeight: MediaQuery.sizeOf(context).height / 2,
+          rows: _usageRows(model),
+          loading: !model.loaded && model.error == null,
+          error: model.error,
+          onRetry: () => unawaited(model.read()),
+          stale: model.stale,
+          staleAge: model.oldestAge ?? '10m',
+        ),
       ),
-    );
-    if (primary == null) return menu;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        primary,
-        const SizedBox(width: Space.s8),
-        menu,
-      ],
     );
   }
 
@@ -1886,6 +2204,7 @@ class _FloorScreenState extends State<FloorScreen> {
     required Widget? rack,
     required Set<String> folded,
     required List<FloorListGroup> groups,
+    required bool phone,
   }) {
     // The item opens as a modal unless it is pinned and the window is wide
     // enough to have a side to pin to (D5, D6). Below `Layout.medium` a pinned
@@ -1897,6 +2216,8 @@ class _FloorScreenState extends State<FloorScreen> {
           ? (host: target.$1, id: target.$2)
           : null,
       actionsFor: widget.rowActions,
+      phone: phone,
+      allActionsFor: widget.allActions,
       groups: groups,
       rowKey: _rowKey,
       grouping: widget.grouping,
@@ -2002,12 +2323,18 @@ class _FloorScreenState extends State<FloorScreen> {
     child: SingleChildScrollView(child: rack),
   );
 
-  Widget _workerRack(FloorModel model, {bool openSheet = false}) {
+  /// [inSheet] draws the rack open, with a filled lane closing the sheet as it
+  /// selects its item.
+  Widget _workerRack(
+    FloorModel model, {
+    bool openSheet = false,
+    bool inSheet = false,
+  }) {
     return WorkerRack(
       label: 'Workers',
       summary: model.rackSummary.line,
-      open: !_rackFolded.contains(workerRackKey),
-      onToggle: () => _toggleGroup(workerRackKey, _rackFolded),
+      open: inSheet || !_rackFolded.contains(workerRackKey),
+      onToggle: inSheet ? null : () => _toggleGroup(workerRackKey, _rackFolded),
       parkedOpen: !_rackFolded.contains(parkedGroupKey),
       onToggleParked: () => _toggleGroup(parkedGroupKey, _rackFolded),
       hint: 'Select a worker to inspect its transcript or copy the TUI command',
@@ -2027,7 +2354,10 @@ class _FloorScreenState extends State<FloorScreen> {
                 ? 'Lane ${lane.number} · ${lane.title ?? lane.itemID}'
                 : 'Lane ${lane.number} · empty',
             onTap: lane.filled && widget.onSelectOrder != null
-                ? () => _selectLane(model, lane, openSheet: openSheet)
+                ? () {
+                    if (inSheet) Navigator.of(context).pop();
+                    _selectLane(model, lane, openSheet: openSheet);
+                  }
                 : null,
           ),
         for (final slot in model.rack)
@@ -2054,6 +2384,7 @@ class _FloorScreenState extends State<FloorScreen> {
               setState(() {
                 if (!_openChildren.remove(key)) _openChildren.add(key);
               });
+              if (_rackSheetOpen) _publishView();
             },
             // A parked worker is not changing, so it carries no age.
             age: slot.parked || slot.activityAt == null

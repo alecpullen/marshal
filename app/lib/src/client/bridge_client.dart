@@ -3034,6 +3034,37 @@ class BridgeClient {
     method: 'POST',
   );
 
+  // The always-on Marshal (docs/marshal-always-on). A daemon older than these
+  // routes answers 404, which the page reads as "this daemon can't run Marshal
+  // yet" rather than as an error.
+
+  /// GET /api/marshal/home: this host's one Marshal conversation, and whether
+  /// an agent is behind it.
+  Future<MarshalHome> marshalHome() =>
+      _objectOf('/api/marshal/home', MarshalHome.fromJson);
+
+  /// GET /api/marshal/watch: what Marshal is watching, asking and has done.
+  Future<MarshalWatch> marshalWatch() =>
+      _objectOf('/api/marshal/watch', MarshalWatch.fromJson);
+
+  /// POST /api/marshal/decisions/{id}/answer: presses one of a decision's
+  /// options, as the person who is signed in.
+  Future<void> answerMarshalDecision(
+    String decisionId,
+    MarshalAnswerRequest request,
+  ) => _post(
+    '/api/marshal/decisions/${Uri.encodeComponent(decisionId)}/answer',
+    request,
+  );
+
+  /// POST /api/marshal/watching: pauses the watch, or resumes it.
+  Future<void> setMarshalWatching(MarshalWatchingRequest request) =>
+      _post('/api/marshal/watching', request);
+
+  /// POST /api/marshal/commitments/{id}/drop: stops watching one commitment.
+  Future<void> dropMarshalCommitment(String id) =>
+      _post('/api/marshal/commitments/${Uri.encodeComponent(id)}/drop', null);
+
   /// One settings read or write, with the ETag the answer named.
   Future<ProjectSettingsVersion> _settingsOf(
     String path, {

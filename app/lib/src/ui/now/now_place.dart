@@ -256,7 +256,11 @@ class _NowPlaceState extends State<NowPlace> {
       return built.isEmpty ? [_answerAction(entry)] : built;
     }
     final ask = entry.ask;
-    if (ask == null || entry.kind != NowGroupKind.needsYou) return const [];
+    if (ask == null) return const [];
+    // A stopped item whose asks are not wired here is answered on its page
+    // and in the pane, which opens it: *Answer* selects the row.
+    if (entry.kind == NowGroupKind.stopped) return [_answerAction(entry)];
+    if (entry.kind != NowGroupKind.needsYou) return const [];
     final actions = ask.actions;
     final sending = ask.state == inbox.AskState.sending;
     final failed = ask.state == inbox.AskState.failed;

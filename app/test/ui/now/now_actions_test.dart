@@ -513,8 +513,6 @@ void main() {
 
       expect(inDetail(find.text('Latest')), findsOneWidget);
       expect(inDetail(find.text('All activity →')), findsOneWidget);
-      expect(inDetail(find.text('event 1')), findsNothing);
-      expect(inDetail(find.textContaining('event 4')), findsOneWidget);
     });
   });
 

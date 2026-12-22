@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime/debug"
@@ -6887,6 +6888,72 @@ func (c *FactoryController) clearNeedDecision(i FactoryItem, tag, message string
 	return nil
 }
 
+// repreparePausedWorkerCheckout prepares a paused worker's checkout again
+// when the pause retired it or its checkout directory is gone (factory pause
+// and close D1): a fresh checkout of the item's branch head is cut from the
+// mirror, the branch is left where it stands, and the retired marker is
+// cleared. A checkout that is still there is kept, so the worker's saved
+// session resumes into it unchanged.
+func (c *FactoryController) repreparePausedWorkerCheckout(ctx context.Context, item FactoryItem, w FactoryWorker) (FactoryItem, error) {
+	fx, ok := c.effects.(*factoryEffects)
+	if !ok || fx.fleet == nil || fx.fleet.git == nil || item.RepoID == "" || item.Branch == "" {
+		return item, nil
+	}
+	f := fx.fleet
+	a, ok := f.ws.Agent(w.AgentID)
+	if !ok || a.FactoryItemID != item.ID {
+		return item, nil
+	}
+	missing := a.Project == ""
+	if !missing {
+		if info, err := os.Stat(a.Project); err != nil || !info.IsDir() {
+			missing = true
+		}
+	}
+	if !missing && !w.Retired {
+		return item, nil
+	}
+	repo, ok := f.ws.Repo(item.RepoID)
+	if !ok {
+		return item, nil
+	}
+	mirror := f.mirrorDirForSource(item.RepoID)
+	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
+		return item, nil
+	}
+	out, err := newFactoryGit(f).git(ctx, mirror, "rev-parse", "--verify", "refs/heads/"+item.Branch)
+	if err != nil {
+		return item, nil
+	}
+	head := strings.TrimSpace(out)
+	dir, err := f.git.PrepareTree(f.stateDir, a.ID, mirror, repo.URL, item.Branch)
+	if err != nil {
+		return item, nil
+	}
+	if err := f.git.attachFactoryBranch(ctx, dir, item.Branch, head); err != nil {
+		_ = f.git.RemoveTree(f.stateDir, a.ID)
+		return item, nil
+	}
+	a.Project = dir
+	if err := f.ws.PutAgent(a); err != nil {
+		return item, nil
+	}
+	saved, err := c.internalUpdate(item, "checkout_reprepared", func(dst *FactoryItem) error {
+		for n := range dst.Workers {
+			if dst.Workers[n].AgentID == w.AgentID {
+				dst.Workers[n].Retired = false
+				dst.Workers[n].Parked = true
+			}
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "checkout_reprepared", Message: "worker " + w.AgentID + ": the checkout was prepared again from the branch head " + factorySeedShortSHA(head) + "; the branch is unchanged"})
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrFactoryConflict) {
+		return item, err
+	}
+	return saved, nil
+}
+
 // scheduleItem advances one item as far as this tick allows it: it dispatches
 // the prepared effect the item holds, settles a stop, or derives the item's
 // next effect and dispatches that.
@@ -6895,6 +6962,19 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// The item's own effect is being reconciled. Nothing new is dispatched
 		// for it, and it does not hold up the items behind it.
 		return nil
+	}
+	for _, w := range i.Workers {
+		if !w.Parked || (w.Retired && i.State == "stopped") {
+			continue
+		}
+		if updated, err := c.repreparePausedWorkerCheckout(ctx, i, w); err != nil {
+			return err
+		} else if updated.Version != i.Version {
+			// A retired worker's checkout is prepared again from the item's
+			// branch before the scheduler resumes it (factory pause and close
+			// D1). The write is this pass's whole work for the item.
+			return nil
+		}
 	}
 	if host := factoryPlacedHost(i); host != "" {
 		if _, unreachable := c.hostUnreachable(host); unreachable {
@@ -9382,6 +9462,29 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			message += ": " + reason
 		}
 		i.History = append(i.History, p.event("stop_requested", message, "", now))
+	case "resume":
+		// Only a paused item resumes (factory pause and close D1): a running
+		// item, one waiting on a decision, or a ready one has nothing the
+		// person paused.
+		if i.State != "stopped" {
+			return fmt.Errorf("%w: only a paused item can be resumed; the item is %s", ErrFactoryConflict, i.State)
+		}
+		// The item continues in the state its newest effect implies, or queued
+		// when it has none: the ordinary derivation works the next step out
+		// from the PR, checks and review, and the rounds and approvals it
+		// already holds are unchanged.
+		state := "queued"
+		if n := len(i.Effects); n > 0 {
+			state = factoryStateAfterRecovery(i.Effects[n-1])
+		}
+		i.State = state
+		i.Decision = nil
+		reason := strings.TrimSpace(c.Reason)
+		message := "the person resumed the item"
+		if reason != "" {
+			message += ": " + reason
+		}
+		i.History = append(i.History, p.event("resumed", message, "", now))
 	case "rank":
 		return factoryApplyRank(i, c, items, p, now)
 	case "set_priority":

@@ -587,6 +587,11 @@ type FactoryWorker struct {
 	// carries no host and reads as local. It is omitted when empty, so an
 	// older record keeps the bytes it always wrote.
 	Host string `json:"host,omitempty"`
+	// Retired marks a paused worker whose checkout the pause reclaimed: the
+	// record is kept so a resume prepares the checkout again from the item's
+	// branch (factory pause and close D6). It is omitted when false, so a
+	// record written before it existed keeps its bytes.
+	Retired bool `json:"retired,omitempty"`
 }
 
 type FactoryPR struct {

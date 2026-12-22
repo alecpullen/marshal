@@ -1,7 +1,10 @@
 package bridge
 
 import (
+	"fmt"
 	"log/slog"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,10 +31,16 @@ type factorySchedulerHealth struct {
 	// one whose pass has not returned: the first has no start and no good
 	// pass, the second keeps a start that only grows (reliability finding 2).
 	passStartedAt time.Time
-	// passWork names what that pass was doing when it last said: the item it
-	// was scheduling, or the phase it had reached. It is empty when the pass
-	// has said nothing, and it is only read by the stuck-pass warning.
-	passWork string
+	// passStep names the step that pass was in when it last said: a step of
+	// the pass, or the loop the scheduler runs its items in. It is empty when
+	// the pass has said nothing, and it is only read by the stuck-pass
+	// warning.
+	passStep string
+	// passItems is the set of items the pass has in flight, by item id. The
+	// concurrent schedule runs several at once (spec D3), so a stuck-pass
+	// warning names the items as well as the step. It is guarded by healthMu,
+	// and it is nil for a pass that said nothing.
+	passItems map[string]bool
 	// passWarnedAt is when the stuck-pass warning last fired for the running
 	// pass, or zero when it has not. A pass that stays blocked repeats the
 	// warning no more often than factoryPassStuckRepeat.
@@ -110,7 +119,7 @@ func (c *FactoryController) Health() FactoryHealth {
 	if !h.passStartedAt.IsZero() {
 		started := h.passStartedAt
 		out.PassStartedAt = &started
-		out.PassWork = h.passWork
+		out.PassWork = h.passWorkText()
 	}
 	switch {
 	case h.stopped:
@@ -219,7 +228,8 @@ func (c *FactoryController) beginPass() (end func()) {
 	done := make(chan struct{})
 	factoryLocked(&c.healthMu, func() {
 		c.health.passStartedAt = start
-		c.health.passWork = ""
+		c.health.passStep = ""
+		c.health.passItems = nil
 		c.health.passWarnedAt = time.Time{}
 		c.health.stuck = false
 		c.health.restartAsked = false
@@ -231,24 +241,87 @@ func (c *FactoryController) beginPass() (end func()) {
 			close(done)
 			factoryLocked(&c.healthMu, func() {
 				c.health.passStartedAt = time.Time{}
-				c.health.passWork = ""
+				c.health.passStep = ""
+				c.health.passItems = nil
 				c.health.passWarnedAt = time.Time{}
 			})
 		})
 	}
 }
 
-// notePassWork names what the pass now running is doing, so the warning about a
-// pass that does not return says which item it was on rather than only how long
-// it has been. It does nothing when no pass is running, and it is the caller's
-// job not to hold obsMu when it calls: a health read takes healthMu and then
-// obsMu, never the other way round.
+// notePassWork names the step the pass now running is in, so the warning
+// about a pass that does not return says where it stopped rather than only how
+// long it has been. It does nothing when no pass is running, and it is the
+// caller's job not to hold obsMu when it calls: a health read takes healthMu
+// and then obsMu, never the other way round.
 func (c *FactoryController) notePassWork(what string) {
 	factoryLocked(&c.healthMu, func() {
 		if !c.health.passStartedAt.IsZero() {
-			c.health.passWork = what
+			c.health.passStep = what
 		}
 	})
+}
+
+// notePassItem marks one item as in flight in the pass now running, or out of
+// flight when active is false. The concurrent schedule runs several items at
+// once (spec D3), so the stuck-pass warning lists the items still running.
+//
+// It does nothing when no pass is running, and it is idempotent: a
+// goroutine that recovers a panic and the defer that releases the item both
+// mark it out of flight, and the second is a no-op.
+func (c *FactoryController) notePassItem(id string, active bool) {
+	if c == nil || id == "" {
+		return
+	}
+	factoryLocked(&c.healthMu, func() {
+		if c.health.passStartedAt.IsZero() {
+			return
+		}
+		if !active {
+			delete(c.health.passItems, id)
+			return
+		}
+		if c.health.passItems == nil {
+			c.health.passItems = map[string]bool{}
+		}
+		c.health.passItems[id] = true
+	})
+}
+
+// factoryPassWorkItems is how many in-flight items a stuck-pass warning names
+// (spec D3). A pass with more than this many stuck says how many of the first
+// ones it lists, and the count is not cut off: the warning lists the sorted
+// ids up to this many.
+const factoryPassWorkItems = 10
+
+// passWorkText is what the stuck-pass warning and health say the pass is
+// doing: the step it is in, then the items it has in flight, sorted by id and
+// capped at factoryPassWorkItems. A pass that said nothing answers empty.
+func (h factorySchedulerHealth) passWorkText() string {
+	items := make([]string, 0, len(h.passItems))
+	for id := range h.passItems {
+		items = append(items, id)
+	}
+	sort.Strings(items)
+	more := 0
+	if len(items) > factoryPassWorkItems {
+		more = len(items) - factoryPassWorkItems
+		items = items[:factoryPassWorkItems]
+	}
+	listed := strings.Join(items, ", ")
+	if more > 0 {
+		listed += fmt.Sprintf(" and %d more", more)
+	}
+	switch {
+	case h.passStep == "" && len(items) == 0:
+		return ""
+	case len(items) == 0:
+		return h.passStep
+	case h.passStep == "":
+		return "items " + listed
+	default:
+		return h.passStep + " (items " + listed + ")"
+	}
 }
 
 // watchPass says in the log that the pass which began at start is still
@@ -323,7 +396,7 @@ func (c *FactoryController) noteStuckPass(start time.Time) bool {
 		}
 		c.health.lastError = factoryPassStuckError(ran)
 		c.health.lastErrorAt = now
-		return c.health.passWork, true, first
+		return c.health.passWorkText(), true, first
 	}()
 	if !reported {
 		return false

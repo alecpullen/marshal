@@ -54,6 +54,11 @@ type FactoryDefaults struct {
 	// states none (factory OCR D1-D4). A profile's resolved descriptor is
 	// never stored here: resolution reads host/ocr_profiles for the project.
 	OCR *FactoryOCRConfig `json:"ocr,omitempty"`
+	// ScheduleConcurrency is how many items one scheduler pass handles at a
+	// time (factory concurrent schedule D1). One is the sequential pass the
+	// scheduler always ran; zero is the documented default of six. A value
+	// outside 1..32 is refused by validation rather than clamped.
+	ScheduleConcurrency int `json:"scheduleConcurrency,omitempty"`
 }
 
 // FactoryOCRProfile is one safe OCR profile choice a project's settings read

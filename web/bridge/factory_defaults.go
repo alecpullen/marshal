@@ -542,6 +542,13 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 	if d.CIWaitSeconds < 0 {
 		return fmt.Errorf("factory defaults: ciWaitSeconds must not be negative")
 	}
+	if d.ScheduleConcurrency < 0 || d.ScheduleConcurrency > factoryScheduleConcurrencyMax {
+		// Zero is "unset" and keeps the documented default; a value outside
+		// 1..factoryScheduleConcurrencyMax is refused rather than clamped,
+		// because a silently reduced pool is not the setting the operator
+		// chose (factory concurrent schedule D1).
+		return fmt.Errorf("factory defaults: scheduleConcurrency must be between 1 and %d, got %d", factoryScheduleConcurrencyMax, d.ScheduleConcurrency)
+	}
 	if d.HostID != "" && d.HostID != "local" && d.HostID != factoryHostAny {
 		return fmt.Errorf("factory defaults: hostId must be local or any, got %q", d.HostID)
 	}

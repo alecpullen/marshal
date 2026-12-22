@@ -847,6 +847,11 @@ func factoryLanesHeld(items []FactoryItem) int {
 	return n
 }
 func factoryDecision(i *FactoryItem, kind, reason string, now time.Time) {
+	if factoryHeld(*i) {
+		// A hold leaves the factory as it was: an effect it leaves uncertain
+		// stays recorded and raises no decision while the item is held.
+		return
+	}
 	i.State = "needs_input"
 	i.Decision = &FactoryDecision{ID: fmt.Sprintf("decision-%s-%d", i.ID, len(i.History)+len(i.Effects)+1), Kind: kind, Reason: reason, CreatedAt: now}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: kind, Message: reason})
@@ -5499,7 +5504,7 @@ func (c *FactoryController) answerRecommendedQuestions(ctx context.Context) erro
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if item.Decision == nil || !factoryOwnsState(item.State) {
+		if item.Decision == nil || !factoryOwnsState(item.State) || factoryHeld(item) {
 			continue
 		}
 		if _, err := c.answerRecommendedQuestion(item); err != nil {
@@ -7116,7 +7121,7 @@ func (c *FactoryController) willObserveInSchedule(i FactoryItem) bool {
 			return false
 		}
 	}
-	if !factoryOwnsState(i.State) || factoryWorkPaused(i) {
+	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) {
 		return false
 	}
 	if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "prepared" && i.State != "stopping" {
@@ -7576,7 +7581,10 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			return nil
 		}
 	}
-	if !factoryOwnsState(i.State) || factoryWorkPaused(i) {
+	if factoryHeld(i) {
+		return c.scheduleHeldItem(ctx, i)
+	}
+	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) {
 		// A paused item is not dispatchable work: the scheduler starts nothing
 		// for it until a user explicitly resumes the paused worker. An item the
 		// factory does not own has nothing left to advance.
@@ -9308,6 +9316,9 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 //
 // The caller holds c.mu.
 func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffect, cause, checkpoint string) error {
+	if factoryHeld(item) {
+		return nil
+	}
 	_, err := c.internalUpdate(item, "stall_retry", func(dst *FactoryItem) error {
 		last := &dst.Effects[len(dst.Effects)-1]
 		if last.ID != e.ID || last.Status != "dispatched" {
@@ -9516,6 +9527,9 @@ func factoryRetryTransientReport(dst *FactoryItem, step FactoryEffect, w Factory
 // retry.
 func (c *FactoryController) retryTransientReport(item FactoryItem, e FactoryEffect, cause error) (int, bool, error) {
 	attempts := factoryReportRetryCount(item, e.Kind, e.Round)
+	if factoryHeld(item) {
+		return attempts, false, nil
+	}
 	if e.Worker == nil || attempts >= factoryTransientReportRetries {
 		// Nothing is written when there is no retry to journal: the decision
 		// the caller raises after this reads the journal exactly as it stands.

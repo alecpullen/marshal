@@ -43,6 +43,9 @@ func factoryEscalate(i *FactoryItem, kind string, now time.Time) (acted bool, tr
 // caller, so an allowance stop's own reason is the grant's reason when the
 // retry brief is empty.
 func factoryEscalateFrom(i *FactoryItem, kind, stopReason string, now time.Time) (acted bool, tried []string, err error) {
+	if factoryHeld(*i) {
+		return false, nil, nil
+	}
 	cfg := factoryEscalationConfig(*i)
 	if cfg == nil {
 		return false, nil, nil

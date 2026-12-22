@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -40,6 +41,28 @@ func factoryHeld(i FactoryItem) bool { return i.Hold != nil }
 // item: a plan revision paused its work, or a person or agent holds it.
 func factoryWorkPaused(i FactoryItem) bool {
 	return factoryRevisionWorkPaused(i) || factoryHeld(i)
+}
+
+// factoryPrincipalActor is the actor a request is attributed to for a hold: the
+// actor the request already carries, or the client or session identity the
+// principal names.
+func factoryPrincipalActor(p *factoryPrincipal) contract.Actor {
+	if p == nil {
+		return contract.Actor{Kind: contract.ActorFactory}
+	}
+	if p.Actor.Kind != "" {
+		return p.Actor
+	}
+	if p.ClientID != "" {
+		return contract.Actor{Kind: contract.ActorClient, Name: p.ClientID}
+	}
+	if p.SessionID != "" {
+		return contract.Actor{Kind: contract.ActorAgent, Name: p.SessionID}
+	}
+	if p.InstanceID != "" {
+		return contract.Actor{Kind: contract.ActorAgent, Name: p.SessionID}
+	}
+	return contract.Actor{Kind: contract.ActorUnidentified}
 }
 
 // factoryHoldOwnedBy reports whether a is the owner a hold names. An
@@ -106,6 +129,38 @@ func factoryHoldHead(i FactoryItem) string {
 
 // factoryHoldCap bounds an end time a client or agent may ask for.
 func factoryHoldCap(now time.Time) time.Time { return now.Add(24 * time.Hour) }
+
+// scheduleHeldItem observes a held item and records what its pull request
+// reports, without deriving any effect or raising a decision. A merged or
+// closed pull request closes the item and removes the hold through the same
+// closure the scheduler uses.
+func (c *FactoryController) scheduleHeldItem(ctx context.Context, i FactoryItem) error {
+	r := c.observeFor(ctx, i)
+	if r.skipped {
+		return nil
+	}
+	obs, err := r.obs, r.err
+	if err != nil && obs.PR != nil && (obs.PR.State == "closed" || obs.PR.State == "merged") {
+		next, _, advanceErr := AdvanceFactory(i, obs, c.now())
+		if advanceErr != nil {
+			return advanceErr
+		}
+		_, updateErr := c.internalUpdate(i, "closed_observe", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
+		return updateErr
+	}
+	if err != nil {
+		return nil
+	}
+	next, _, err := advanceFactoryGated(c.factoryNeedView(), i, obs, c.now(), func(string, string) bool { return false })
+	if err != nil {
+		return err
+	}
+	if reflect.DeepEqual(next, i) {
+		return nil
+	}
+	_, err = c.internalUpdate(i, "hold_observe", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
+	return err
+}
 
 // settleHoldTaking parks each unparked worker of a taking hold one at a time,
 // through the path a stop uses to park, and then makes the hold in force.
@@ -187,7 +242,7 @@ func factoryApplyHold(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now
 	until := (*time.Time)(nil)
 	var stopStep bool
 	if p != nil {
-		owner = p.Actor
+		owner = factoryPrincipalActor(p)
 		if owner.Kind == contract.ActorAgent {
 			forName = strings.TrimSpace(p.ActorFor)
 		}
@@ -256,7 +311,7 @@ func factoryApplyTakeOver(i *FactoryItem, c FactoryCommand, p *factoryPrincipal,
 	previous := i.Hold.Owner
 	owner := contract.Actor{Kind: contract.ActorFactory}
 	if p != nil {
-		owner = p.Actor
+		owner = factoryPrincipalActor(p)
 	}
 	if owner.Kind == "" {
 		owner.Kind = contract.ActorUnidentified
@@ -319,7 +374,7 @@ func factoryHoldAdmits(i FactoryItem, cmd FactoryCommand, p *factoryPrincipal) e
 	if p == nil {
 		return fmt.Errorf("%w: authenticated principal required", ErrFactoryConflict)
 	}
-	if factoryHoldOwnedBy(*i.Hold, p.Actor) {
+	if factoryHoldOwnedBy(*i.Hold, factoryPrincipalActor(p)) {
 		switch cmd.Kind {
 		case "retry", "recover", "approve", "accept", "soft_start":
 			return fmt.Errorf("%w: Release the hold first: this would start the factory on the item", ErrFactoryConflict)

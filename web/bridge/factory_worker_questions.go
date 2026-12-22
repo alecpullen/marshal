@@ -213,6 +213,9 @@ func (c *FactoryController) handleWorkerQuestions(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if factoryHeld(item) {
+			continue
+		}
 		if err := c.handleWorkerQuestion(ctx, item); err != nil {
 			if errors.Is(err, ErrFactoryConflict) {
 				// The item moved under this pass. It is read again next

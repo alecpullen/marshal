@@ -451,6 +451,9 @@ func (c *FactoryController) carryMergeRequests(ctx context.Context) error {
 		return nil
 	}
 	for _, item := range c.store.List() {
+		if factoryHeld(item) {
+			continue
+		}
 		if _, _, ok := factoryMergeCarry(item); !ok {
 			continue
 		}

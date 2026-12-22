@@ -311,6 +311,9 @@ const floorStageMergedGroupKey = 'stage:merged';
 /// to decide the change, not to merge what the change would replace.
 const planChangeWaitingLabel = 'Plan change waiting for you';
 
+/// How many plan changes the Floor's card names before it counts the rest.
+const planChangesShown = 5;
+
 /// The Floor's orders and statuses as the attention list's groups.
 ///
 /// [statuses] is what each host's bridge derived, keyed by host and item id; an

@@ -1,11 +1,9 @@
 import '../../model/age.dart';
+import '../../model/floor_list_model.dart' show planChangesShown;
 import '../../model/floor_model.dart';
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../kit/kit.dart';
 import '../kit/press.dart';
-
-/// How many plan changes the Floor's card names before it counts the rest.
-const planChangesShown = 5;
 
 /// [orders] with the plan change that has waited longest first. One whose time
 /// could not be read comes last.
@@ -72,21 +70,21 @@ class PlanChangesCard extends StatelessWidget {
       detail: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (final (index, order) in orders.take(planChangesShown).indexed)
-            Padding(
-              padding: EdgeInsets.only(top: index == 0 ? 0 : Space.s4),
-              child: Press(
-                onTap: () => onOpen(order),
-                builder: (context, state) => Text(
-                  _titleOf(order),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.small
-                      .tint(e.accent)
-                      .copyWith(decoration: TextDecoration.underline),
-                ),
+          for (final (index, order)
+              in orders.take(planChangesShown).indexed) ...[
+            if (index > 0) const SizedBox(height: Space.s4),
+            Press(
+              onTap: () => onOpen(order),
+              builder: (context, state) => Text(
+                _titleOf(order),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: e.small
+                    .tint(e.accent)
+                    .copyWith(decoration: TextDecoration.underline),
               ),
             ),
+          ],
           if (more > 0) ...[
             const SizedBox(height: Space.s4),
             Text('and $more more', style: e.small.tint(e.muted)),

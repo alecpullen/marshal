@@ -1021,12 +1021,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           const SizedBox(height: Space.s16),
           const Label('Activity'),
           const SizedBox(height: Space.s8),
-          ActivityBlock(
-            entries: item.activity,
+          ActivityLines(
+            entries: item.activity.reversed.take(3).toList(),
             now: _now,
-            latest: true,
-            count: 3,
-            onShowAll: () => unawaited(_showAllActivity()),
+            onAllActivity: () => unawaited(_showAllActivity()),
           ),
         ],
         const SizedBox(height: Space.s16),

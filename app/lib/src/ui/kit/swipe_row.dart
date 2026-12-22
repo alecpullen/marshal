@@ -263,7 +263,7 @@ class _SwipeRowState extends State<SwipeRow>
           ],
           Text(
             action.label,
-            maxLines: 2,
+            maxLines: 3,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: e.caption.tint(e.onAccent),

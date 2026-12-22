@@ -139,7 +139,7 @@ class WorkRow extends StatelessWidget {
         // On a phone the actions sit under the sentence, in thumb reach
         // (Studio redesign D16); on desktop they sit inline at the row's right
         // (desktop-now.html), below.
-        if (narrow && actions.isNotEmpty) ...[
+        if (narrow && !flush && actions.isNotEmpty) ...[
           const SizedBox(height: Space.s8),
           _actionRow(),
         ],
@@ -208,7 +208,22 @@ class WorkRow extends StatelessWidget {
                       horizontal: Space.s16,
                       vertical: Space.s12,
                     ),
-                    child: row,
+                    child: actions.isEmpty
+                        ? row
+                        // Under the age too: the pills take the row's whole
+                        // width, however long the age is.
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              row,
+                              const SizedBox(height: Space.s8),
+                              Padding(
+                                padding: const EdgeInsets.only(left: Space.s16),
+                                child: _actionRow(),
+                              ),
+                            ],
+                          ),
                   ),
                   const Hairline(),
                 ],

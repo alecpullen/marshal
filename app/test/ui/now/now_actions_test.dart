@@ -507,6 +507,7 @@ void main() {
           withStopped: true,
           host: 'local',
           id: 'wo-rebase',
+          onOpenFullPage: (_) {},
           itemAsksFor: wired([]),
         ),
       );

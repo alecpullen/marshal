@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -169,4 +170,259 @@ func (h *factoryPeerHost) AnswerQuestion(ctx context.Context, item FactoryItem, 
 		QuestionID: questionID,
 		Answers:    &a,
 	}, nil)
+}
+
+// factoryWorkerQuestionRecommended finds the option the agent marked as its own
+// pick: the one label that ends with "(recommended)", matched
+// case-insensitively. It returns the label the option is answered with — the
+// suffix ignored — and false when no option or more than one is marked, or the
+// label names nothing but the suffix.
+func factoryWorkerQuestionRecommended(choices []FactoryChoice) (string, bool) {
+	const suffix = "(recommended)"
+	label := ""
+	found := false
+	for _, choice := range choices {
+		trimmed := strings.TrimSpace(choice.Label)
+		if len(trimmed) < len(suffix) || !strings.EqualFold(trimmed[len(trimmed)-len(suffix):], suffix) {
+			continue
+		}
+		if found {
+			return "", false
+		}
+		found = true
+		label = strings.TrimSpace(trimmed[:len(trimmed)-len(suffix)])
+	}
+	if !found || label == "" {
+		return "", false
+	}
+	return label, true
+}
+
+// handleWorkerQuestions reads each live worker's pending mid-turn question: it
+// is answered with the worker's own recommendation when the project lets the
+// factory do so, and otherwise surfaced on the item as a decision whose answer
+// resolves the request. A decision whose request has gone is cleared.
+//
+// It runs each pass beside answerRecommendedQuestions, before the journal is
+// listed below the pass, so the rest of the pass reads the answered item.
+func (c *FactoryController) handleWorkerQuestions(ctx context.Context) error {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	for _, item := range c.store.List() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := c.handleWorkerQuestion(ctx, item); err != nil {
+			if errors.Is(err, ErrFactoryConflict) {
+				// The item moved under this pass. It is read again next
+				// pass, and the items beside it are still visited.
+				continue
+			}
+			c.logItemError(item.ID, err)
+		}
+	}
+	return nil
+}
+
+// handleWorkerQuestion handles one item at a time, so an item whose journal
+// moved cannot have a second write journalled against a stale version. The next
+// pass handles any that remain.
+func (c *FactoryController) handleWorkerQuestion(ctx context.Context, item FactoryItem) error {
+	if !factoryOwnsState(item.State) || len(item.Effects) == 0 {
+		return nil
+	}
+	e := item.Effects[len(item.Effects)-1]
+	if e.Status != "dispatched" || e.Worker == nil {
+		return nil
+	}
+	switch e.Kind {
+	case "implement", "review", "describe":
+	default:
+		return nil
+	}
+	host, err := c.hostForWorker(item, e.Worker)
+	if err != nil {
+		return err
+	}
+	questions, ok := host.(factoryWorkerQuestions)
+	if !ok {
+		// A host that cannot read a worker question is skipped, as the
+		// optional seam says.
+		return nil
+	}
+	q, ok, err := questions.PendingQuestion(ctx, item, *e.Worker)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		if item.Decision == nil || item.Decision.WorkerRequest == nil {
+			return nil
+		}
+		// The request has gone, because the turn ended: the decision is
+		// cleared at the next pass and the item goes back to the state its
+		// effect runs in.
+		_, err := c.internalUpdate(item, "worker_question_gone", func(dst *FactoryItem) error {
+			if dst.Decision == nil || dst.Decision.WorkerRequest == nil {
+				return ErrFactoryConflict
+			}
+			if len(dst.Effects) == 0 || dst.Effects[len(dst.Effects)-1].ID != e.ID {
+				return ErrFactoryConflict
+			}
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "worker_question_gone", EffectID: e.ID,
+				Message: "the question the worker asked is no longer pending; the decision is cleared"})
+			dst.Decision = nil
+			dst.State = factoryStateAfterRecovery(e)
+			return nil
+		})
+		return err
+	}
+	question := "A question for you"
+	if len(q.Questions) > 0 {
+		if text := strings.TrimSpace(q.Questions[0].Question); text != "" {
+			question = text
+		}
+	}
+	// The recommended option is the agent's own pick, marked with a
+	// "(recommended)" suffix in its label: exactly one question, one option
+	// marked, and the project's policy on answers it for the turn, which just
+	// carries on.
+	if len(q.Questions) == 1 {
+		if label, ok := factoryWorkerQuestionRecommended(q.Questions[0].Options); ok && c.answersRecommendation(item.ProjectRoot) {
+			a := Answers{Answers: []contract.Answer{{Question: question, Answer: label}}}
+			if err := questions.AnswerQuestion(ctx, item, *e.Worker, q.ID, a); err != nil {
+				return err
+			}
+			_, err := c.internalUpdate(item, "worker_question_answered", func(dst *FactoryItem) error {
+				if len(dst.Effects) == 0 || dst.Effects[len(dst.Effects)-1].ID != e.ID {
+					return ErrFactoryConflict
+				}
+				if dst.Decision != nil && dst.Decision.WorkerRequest != nil && dst.Decision.WorkerRequest.QuestionID == q.ID {
+					// An earlier pass surfaced this question; the answer
+					// clears the decision and restores the state the
+					// effect runs in.
+					dst.Decision = nil
+					dst.State = factoryStateAfterRecovery(dst.Effects[len(dst.Effects)-1])
+				}
+				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "worker_question_answered", EffectID: e.ID,
+					Message: question + " → " + label})
+				return nil
+			})
+			return err
+		}
+	}
+	if item.Decision != nil {
+		return nil
+	}
+	var choices []FactoryChoice
+	if len(q.Questions) > 0 {
+		choices = q.Questions[0].Options
+	}
+	sessionID := q.SessionID
+	if sessionID == "" {
+		sessionID = e.Worker.SessionID
+	}
+	_, err = c.internalUpdate(item, "worker_question", func(dst *FactoryItem) error {
+		if dst.Decision != nil {
+			return ErrFactoryConflict
+		}
+		if len(dst.Effects) == 0 || dst.Effects[len(dst.Effects)-1].ID != e.ID || dst.Effects[len(dst.Effects)-1].Status != "dispatched" {
+			return ErrFactoryConflict
+		}
+		factoryQuestionDecision(dst, question, "", c.now())
+		dst.Decision.EffectID = e.ID
+		dst.Decision.Choices = choices
+		dst.Decision.WorkerRequest = &contract.FactoryWorkerRequest{SessionID: sessionID, QuestionID: q.ID}
+		dst.State = "needs_input"
+		return nil
+	})
+	return err
+}
+
+// answerWorkerQuestion answers a question decision raised for a worker's
+// mid-turn question: it resolves the pending request instead of preparing a
+// new turn, then clears the decision and returns the item to the state its
+// effect runs in. It reports handled false for any other answer, which the
+// command path applies as it always did.
+//
+// The host call runs before the journal write. A request that has already gone
+// clears the decision anyway, with an event saying so.
+func (c *FactoryController) answerWorkerQuestion(ctx context.Context, itemID string, cmd FactoryCommand, p *factoryPrincipal) (FactoryItem, bool, error) {
+	before, err := c.store.Get(itemID)
+	if err != nil {
+		return FactoryItem{}, true, err
+	}
+	if before.Decision == nil || before.Decision.WorkerRequest == nil {
+		return FactoryItem{}, false, nil
+	}
+	if before.Decision.ID != cmd.DecisionID {
+		return FactoryItem{}, true, fmt.Errorf("%w: the decision you answered was already answered; the item now asks a %s decision", ErrFactoryConflict, before.Decision.Kind)
+	}
+	if before.Decision.Kind != "question" {
+		return FactoryItem{}, true, fmt.Errorf("%w: the decision is a %s decision, and only a question takes an answer", ErrFactoryConflict, before.Decision.Kind)
+	}
+	answer := strings.TrimSpace(cmd.Answer)
+	if answer == "" {
+		return FactoryItem{}, true, fmt.Errorf("%w: an answer needs text", ErrFactoryConflict)
+	}
+	var e *FactoryEffect
+	for n := len(before.Effects) - 1; n >= 0; n-- {
+		if before.Effects[n].ID == before.Decision.EffectID {
+			e = &before.Effects[n]
+			break
+		}
+	}
+	if e == nil || e.Worker == nil {
+		return FactoryItem{}, true, fmt.Errorf("%w: the step that asked the question cannot be found in the journal", ErrFactoryConflict)
+	}
+	host, err := c.hostForWorker(before, e.Worker)
+	if err != nil {
+		return FactoryItem{}, true, err
+	}
+	questions, ok := host.(factoryWorkerQuestions)
+	if !ok {
+		return FactoryItem{}, true, fmt.Errorf("%w: this factory cannot answer a worker's question", ErrFactoryUnavailable)
+	}
+	question := strings.TrimSpace(before.Decision.Question)
+	if question == "" {
+		question = "A question for you"
+	}
+	a := Answers{Answers: []contract.Answer{{Question: question, Answer: answer}}}
+	gone := false
+	if err := questions.AnswerQuestion(ctx, before, *e.Worker, before.Decision.WorkerRequest.QuestionID, a); err != nil {
+		if !errors.Is(err, ErrGone) {
+			return FactoryItem{}, true, err
+		}
+		gone = true
+	}
+	raw, err := factoryCommandJournal(cmd, p)
+	if err != nil {
+		return FactoryItem{}, true, err
+	}
+	saved, err := c.store.UpdateWithView(itemID, cmd.RequestID, cmd.ExpectedVersion, raw, func(dst *FactoryItem, _ factoryItemView, _ factoryItems) error {
+		if dst.Decision == nil || dst.Decision.WorkerRequest == nil || dst.Decision.ID != cmd.DecisionID {
+			return ErrFactoryConflict
+		}
+		if len(dst.Effects) == 0 || dst.Effects[len(dst.Effects)-1].ID != e.ID {
+			return ErrFactoryConflict
+		}
+		if gone {
+			dst.Decision = nil
+			dst.State = factoryStateAfterRecovery(dst.Effects[len(dst.Effects)-1])
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "worker_question_gone", EffectID: e.ID,
+				Message: "the question the worker asked is no longer pending; the decision is cleared"})
+			return nil
+		}
+		answered := p.event(factoryAnswerKind, answer, cmd.DecisionID, c.now())
+		answered.EffectID = e.ID
+		dst.History = append(dst.History, answered)
+		dst.Decision = nil
+		dst.State = factoryStateAfterRecovery(dst.Effects[len(dst.Effects)-1])
+		return nil
+	}, c.now())
+	if err == nil {
+		c.noteItem(saved)
+		c.Wake()
+	}
+	return saved, true, err
 }

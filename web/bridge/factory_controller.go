@@ -861,6 +861,22 @@ func factoryCIBlockedDecision(d *FactoryDecision) bool {
 
 // factoryApplyAnswer applies a person's answer to the item's open question.
 func factoryApplyAnswer(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
+	if i.Decision != nil && i.Decision.WorkerRequest != nil {
+		// A decision raised for a worker's mid-turn question is answered
+		// through the host before the journal write, on the controller's own
+		// command path (answerWorkerQuestion). This apply only admits the
+		// probe, so the item's status still offers the answer command.
+		if i.Decision.Kind != "question" {
+			return fmt.Errorf("%w: the decision is a %s decision, and only a question takes an answer", ErrFactoryConflict, i.Decision.Kind)
+		}
+		if i.Decision.ID != c.DecisionID {
+			return fmt.Errorf("%w: the decision you answered was already answered", ErrFactoryConflict)
+		}
+		if strings.TrimSpace(c.Answer) == "" {
+			return fmt.Errorf("%w: an answer needs text", ErrFactoryConflict)
+		}
+		return nil
+	}
 	return factoryAnswerQuestion(i, c.DecisionID, c.Answer, factoryAnswerKind, p, now)
 }
 
@@ -5779,6 +5795,14 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if err := c.passStep("answerRecommendedQuestions", func() error { return c.answerRecommendedQuestions(ctx) }); err != nil {
 		return err
 	}
+	// A worker's mid-turn question is answered with its own recommendation
+	// when the project lets the factory take it, and otherwise surfaced as a
+	// decision whose answer resolves the request (factory worker questions
+	// D1–D3). It runs before the journal is listed below, so the rest of this
+	// pass reads the answered item.
+	if err := c.passStep("handleWorkerQuestions", func() error { return c.handleWorkerQuestions(ctx) }); err != nil {
+		return err
+	}
 	// A request the factory itself answers — a reviewer's mode request, a child
 	// on a model its approval does not allow — is refused here, before the
 	// journal is listed, so this pass reads the answered item and the queue never
@@ -8673,6 +8697,13 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 	}
 	if cmd.Kind == "move" {
 		return c.moveItem(ctx, itemID, cmd, p)
+	}
+	if cmd.Kind == "answer" {
+		// A decision raised for a worker's mid-turn question resolves the
+		// pending request instead of preparing a new turn.
+		if item, handled, err := c.answerWorkerQuestion(ctx, itemID, cmd, p); handled {
+			return item, err
+		}
 	}
 	if cmd.Kind == "reconcile" || cmd.Kind == "recover" {
 		before, err := c.store.Get(itemID)

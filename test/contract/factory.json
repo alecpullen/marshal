@@ -328,6 +328,10 @@
       }
     ]
   },
+  "FactoryWorkerRequest": {
+    "sessionId": "session-1",
+    "questionId": "question-1"
+  },
   "FactoryEvent": {
     "sequence": 1,
     "at": "2026-11-17T09:30:00Z",

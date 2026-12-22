@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -830,4 +831,125 @@ func TestFactoryLiveDurability(t *testing.T) {
 		liveFactoryItemDelta(b.ID, 1),
 		liveFactoryItemDelta(a.ID, 2),
 	)
+}
+
+// hotSetItem appends one item under id at the given state, submission and
+// version, so a test can set what the archive and the submission index read.
+func hotSetItem(t *testing.T, s *FactoryStore, id, state, submission string, version uint64, at time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	i := FactoryItem{
+		ID: id, Title: req.Title, State: state, Version: version,
+		Draft: factoryStoredDraft(req), RepoID: req.Config.RepoID,
+		Branch: "marshal/factory/" + id, CreatedAt: at, UpdatedAt: at,
+	}
+	if submission != "" {
+		i.Submission = &contract.FactorySubmissionRef{ID: submission, Title: submission, Position: 1, Size: 1}
+	}
+	got, err := s.append("req-"+id+"-"+state+"-"+strconv.FormatUint(version, 10), "hash-"+id+"-"+strconv.FormatUint(version, 10), i)
+	if err != nil {
+		t.Fatalf("append %s v%d: %v", id, version, err)
+	}
+	return got
+}
+
+func hotSetIDs(items []FactoryItem) []string {
+	ids := make([]string, 0, len(items))
+	for _, i := range items {
+		ids = append(ids, i.ID)
+	}
+	return ids
+}
+
+// TestListSkipsArchived pins the hot set (spec D2): an item closed more than
+// factoryArchiveAfter ago is listed only by ListAll; one closed an hour ago is in
+// both, and a live item is never archived however old it is.
+func TestListSkipsArchived(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	old := hotSetItem(t, s, "archived", "closed", "", 1, now.Add(-25*time.Hour))
+	hotSetItem(t, s, "recent", "closed", "", 1, now.Add(-time.Hour))
+	hotSetItem(t, s, "live", "queued", "", 1, now.Add(-48*time.Hour))
+	discarded := hotSetItem(t, s, "gone", "discarded", "", 1, now.Add(-25*time.Hour))
+	s.now = func() time.Time { return now }
+
+	if got := strings.Join(hotSetIDs(s.List()), ","); got != "live,recent" {
+		t.Fatalf("List = %q, want live,recent", got)
+	}
+	if got := strings.Join(hotSetIDs(s.ListAll()), ","); got != "archived,gone,live,recent" {
+		t.Fatalf("ListAll = %q, want every item", got)
+	}
+	for _, want := range []FactoryItem{old, discarded} {
+		got, err := s.Get(want.ID)
+		if err != nil || got.ID != want.ID {
+			t.Fatalf("Get(%s) = %+v, %v", want.ID, got, err)
+		}
+	}
+}
+
+// TestGetAnswersArchived pins that Get answers an archived item by its id.
+func TestGetAnswersArchived(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	old := hotSetItem(t, s, "archived", "closed", "sub-a", 1, now.Add(-25*time.Hour))
+	s.now = func() time.Time { return now }
+	got, err := s.Get(old.ID)
+	if err != nil || got.ID != old.ID || got.Version != old.Version {
+		t.Fatalf("Get(%s) = %+v, %v", old.ID, got, err)
+	}
+	if _, sizes, err := s.GetWithSizes(old.ID); err != nil || sizes["sub-a"] != 1 {
+		t.Fatalf("GetWithSizes(%s) = %v, %v", old.ID, sizes, err)
+	}
+}
+
+// TestSubmissionSizesIndexMatchesCount pins the submission index (spec D3): after
+// replay and after a sequence of appends that moves a member's submission and
+// discards one, the index equals a count over every item.
+func TestSubmissionSizesIndexMatchesCount(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	check := func(where string) {
+		t.Helper()
+		index := s.SubmissionSizes()
+		want := factorySubmissionSizes(s.ListAll())
+		if len(index) != len(want) {
+			t.Fatalf("%s: index = %v, want %v", where, index, want)
+		}
+		for id, n := range want {
+			if index[id] != n {
+				t.Fatalf("%s: index[%s] = %d, want %d", where, id, index[id], n)
+			}
+		}
+	}
+	hotSetItem(t, s, "one", "queued", "sub-a", 1, at)
+	hotSetItem(t, s, "two", "queued", "sub-a", 1, at)
+	hotSetItem(t, s, "three", "queued", "sub-b", 1, at)
+	check("after create")
+	hotSetItem(t, s, "two", "queued", "sub-b", 2, at)
+	check("after moving a member")
+	hotSetItem(t, s, "three", "discarded", "sub-b", 2, at)
+	check("after a discard")
+	hotSetItem(t, s, "one", "closed", "sub-a", 2, at)
+	check("after a close")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check("after replay")
 }

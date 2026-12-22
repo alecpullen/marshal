@@ -4457,6 +4457,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             unawaited(_readFloorTimelines(floorModel, store.now)),
         onViewChanged: (view) {
           _floorView = view;
+          // The Timeline draws items merged on earlier days, which the hot
+          // list leaves out once they are archived (spec D3): it asks the
+          // bridge for closed items while it is the one shown.
+          widget.factory?.includeClosed(view == FloorView.timeline);
           if (view == FloorView.timeline) {
             unawaited(_readFloorTimelines(floorModel, store.now));
           } else {

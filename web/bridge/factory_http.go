@@ -1587,6 +1587,34 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
+	// The code half of the plan check (background lanes 5.1): the files and
+	// symbols an item's plan names that its target branch does not have. It
+	// writes nothing, so a moved target branch is seen on the next read.
+	s.mux.HandleFunc("GET /api/factory/items/{id}/plan-check", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		item, err := api.Get(id)
+		if err != nil {
+			if errors.Is(err, ErrFactoryNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown factory item"})
+				return
+			}
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		concrete, ok := api.(*factoryAPI)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "the plan check is not available"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		out, err := concrete.PlanCheck(ctx, item)
+		if err != nil {
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
 	// The bounded project/window usage projection across items, paginated. Every
 	// stopped and exhausted item is included, late rows are deduplicated by
 	// durable identity, and a window wider than the cap is clamped.

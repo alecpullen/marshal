@@ -7330,7 +7330,7 @@ func (c *FactoryController) retryNeedConflictStack(ctx context.Context, i Factor
 	stack.State = factoryStackWaiting
 	next := factoryCopy(i)
 	next.Stack = &stack
-	next.History = append(next.History, FactoryEvent{At: now, Kind: "need_conflict_retry", Message: "a need moved or merged; stacking is tried again"})
+	next.History = append(next.History, FactoryEvent{At: now, Kind: "need_conflict_retry", Message: "a need moved or merged; stacking is tried again", Auto: true})
 	retried, err := c.internalUpdate(i, "need_conflict_retry", func(dst *FactoryItem) error {
 		*dst = next
 		dst.Version = i.Version

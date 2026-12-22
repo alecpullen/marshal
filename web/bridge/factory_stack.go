@@ -436,7 +436,7 @@ func factoryWaitNeedConflict(i *FactoryItem, view factoryItemView, ids []string,
 	stack := factoryNeedConflictStackSnapshot(view, *i)
 	i.State = "queued"
 	i.Stack = &stack
-	i.History = append(i.History, FactoryEvent{At: now, Kind: "need_conflict_waiting", Message: factoryNeedConflictWaitingMessage(view, ids)})
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "need_conflict_waiting", Message: factoryNeedConflictWaitingMessage(view, ids), Auto: true})
 }
 
 // factoryNeedConflictWaiting reports whether the item's newest need-conflict

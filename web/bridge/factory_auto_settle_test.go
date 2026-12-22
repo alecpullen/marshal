@@ -348,3 +348,53 @@ func TestNeedConflictResolvedEventIsAuto(t *testing.T) {
 		t.Fatalf("no need_conflict_resolved event was journalled: %+v", resolved.History)
 	}
 }
+
+// TestSelfResolvingStopEventsAreAuto: waiting on a need the factory still owns
+// and retrying the stack when it merges are actions the factory takes in place
+// of a person, so both history events are marked auto.
+func TestSelfResolvingStopEventsAreAuto(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	firstHead := f.branch(first, "docs/first.md", "the first need\n")
+	secondHead := f.branch(second, "docs/second.md", "the second need\n")
+	first = f.ready(first, firstHead)
+	second = f.ready(second, secondHead)
+	first = needConflictWaitState(t, f, first, "implementing")
+	second = needConflictWaitState(t, f, second, "reviewing")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	dependent = needConflictWaitItem(t, f, dependent, []FactoryItem{first, second}, []string{firstHead, secondHead})
+
+	waited, err := completeFactoryEffectWithView(dependent, "stack-2", FactoryOutcome{
+		EffectID: "stack-2", Confirmed: true, Error: "conflict", StackConflict: []string{firstHead, secondHead},
+	}, f.now, needConflictWaitView(f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAuto := func(item FactoryItem, kind string) {
+		t.Helper()
+		for _, ev := range item.History {
+			if ev.Kind != kind {
+				continue
+			}
+			if !ev.Auto {
+				t.Fatalf("%s is not marked auto: %+v", kind, ev)
+			}
+			return
+		}
+		t.Fatalf("no %s event was journalled: %+v", kind, item.History)
+	}
+	assertAuto(waited, "need_conflict_waiting")
+
+	saved, err := f.store.Update(waited.ID, "save-wait", waited.Version, json.RawMessage(`{"saved":true}`), func(dst *FactoryItem) error {
+		*dst = waited
+		return nil
+	}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first = f.merged(first, firstHead)
+	second = f.merged(second, secondHead)
+	stacked := f.schedule(saved)
+	assertAuto(stacked, "need_conflict_retry")
+}

@@ -3,6 +3,8 @@ package bridge
 import (
 	"fmt"
 	"strings"
+
+	"marshal/web/bridge/contract"
 )
 
 // Factory provider pools (factory provider pools design, task 1).
@@ -81,6 +83,14 @@ func factoryValidateProviderBudgets(budgets map[string]FactoryProviderBudget) er
 		}
 		if budget.Requests < 0 {
 			return fmt.Errorf("host settings provider budget %q request limit %d, want a positive limit or absent", name, budget.Requests)
+		}
+		switch budget.Kind {
+		case "", contract.FactoryProviderMetered, contract.FactoryProviderUnlimited:
+		default:
+			return fmt.Errorf("host settings provider budget %q kind %q, want metered or unlimited", name, budget.Kind)
+		}
+		if budget.Kind == contract.FactoryProviderUnlimited && budget.Turns == 0 {
+			return fmt.Errorf("host settings provider budget %q is unlimited and needs a turn limit: its lane count", name)
 		}
 		if budget.Namespace != "" {
 			if strings.TrimSpace(budget.Namespace) != budget.Namespace {

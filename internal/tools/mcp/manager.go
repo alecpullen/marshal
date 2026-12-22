@@ -120,6 +120,12 @@ type Manager struct {
 	config  *config.Config
 	clients []caller
 
+	// builtinStudio holds the clients AttachMarshalStudio attached, so
+	// RegisterTools records their tools' provenance as the built-in Studio
+	// surface rather than matching a server name a configured server could
+	// share. Nil holds none.
+	builtinStudio map[caller]bool
+
 	// Images stores the image blocks an MCP result carries. Nil means
 	// "skip image content" — the manager keeps returning text-only results,
 	// exactly as it did before image support existed.
@@ -361,11 +367,16 @@ func (m *Manager) RegisterTools(reg *registry.Registry) error {
 		description string
 		schema      []byte
 		client      caller
+		source      string
 		mcpToolName string
 	}
 	var pending []pendingTool
 
 	for _, client := range m.clients {
+		source := ""
+		if m.builtinStudio[client] {
+			source = registry.ToolSourceMarshalStudio
+		}
 		srvCtx, cancel := context.WithTimeout(context.Background(), mcpServerTimeout)
 		var res ListToolsResult
 		if err := client.Call(srvCtx, "tools/list", nil, &res); err != nil {
@@ -383,6 +394,7 @@ func (m *Manager) RegisterTools(reg *registry.Registry) error {
 				description: tool.Description,
 				schema:      tool.InputSchema,
 				client:      client,
+				source:      source,
 				mcpToolName: tool.Name,
 			})
 		}
@@ -398,6 +410,7 @@ func (m *Manager) RegisterTools(reg *registry.Registry) error {
 			Schema:      p.schema,
 			Risk:        registry.RiskWorkspaceWrite, // secure default; configurable via policy
 			Deferred:    deferred,
+			Source:      p.source,
 			Handler:     m.makeHandler(p.client, p.client.ServerName(), p.mcpToolName),
 		}); err != nil {
 			// A third-party server may advertise a schema we cannot compile.
@@ -533,6 +546,10 @@ func (m *Manager) AttachMarshalStudio(ctx context.Context, opts MarshalStudioOpt
 		return marshalStudioError(err)
 	}
 	m.clients = append(m.clients, client)
+	if m.builtinStudio == nil {
+		m.builtinStudio = map[caller]bool{}
+	}
+	m.builtinStudio[client] = true
 	m.log().Info("mcp connect", "name", MarshalStudioServerName, "transport", "http")
 	return nil
 }

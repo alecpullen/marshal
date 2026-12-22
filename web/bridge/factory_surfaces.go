@@ -69,6 +69,8 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	// TestEveryCommandKindHasASurface exists to catch.
 	"retry":           {Tool: factoryToolAct},
 	"stop":            {Tool: factoryToolAct},
+	"resume":          {Tool: factoryToolAct},
+	"close":           {Tool: factoryToolAct},
 	"drop_need":       {Tool: factoryToolAct},
 	"adopt_head":      {Tool: factoryToolAct},
 	"soft_start":      {Tool: factoryToolAct},
@@ -210,6 +212,12 @@ var factoryReadSurfaces = map[string]factorySurface{
 	},
 	"GET /api/factory/usage": {
 		StudioOnly: "the Studio's bounded project/window usage projection over the local usage ledger; it is a human-facing report, not a work command",
+	},
+	// The plan check is the Studio's line beside Approve (background lanes
+	// 5.1); a client reads the same check on the factory_create_draft and
+	// factory_update_draft answers, which carry planCheck.
+	"GET /api/factory/items/{id}/plan-check": {
+		StudioOnly: "the plan check beside the Studio's Approve button; a client reads the same check on the factory_create_draft and factory_update_draft answers rather than its own read tool",
 	},
 }
 

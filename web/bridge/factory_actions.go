@@ -26,7 +26,7 @@ import (
 // capability. delivery_choice answers the delivery decision a continued run
 // raises, and is offered for that decision alone.
 var factoryRunControls = []string{
-	"retry", "stop", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
+	"retry", "stop", "resume", "close", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
 	"set_route",
 }
 
@@ -36,7 +36,7 @@ var factoryRunControls = []string{
 // (factory-manager design D6). A client renders them in this order rather than
 // rediscovering one.
 var factoryActionKinds = []string{
-	"retry", "stop", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
+	"retry", "stop", "resume", "close", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
 	"set_route", "approve", "answer", "accept",
 	"merge_pr", "merge_and_complete", "complete", "reopen",
 }
@@ -79,11 +79,25 @@ func factoryIsHostAction(kind string) bool {
 var factoryHostActions = []string{"set_routes", "pause", "resume"}
 
 // factoryActActions is every kind factory_act accepts, in the order the tool
-// advertises them: the run controls, then the host-scoped kinds.
+// advertises them: the run controls, then the host-scoped kinds that are not
+// already one of them.
+//
+// A kind in both lists is advertised once: `resume` is the host's pause release
+// and an item's run control (factory pause and close D1), and a client that
+// validates the enum against it must not read the same word twice.
 func factoryActActions() []string {
 	out := make([]string, 0, len(factoryRunControls)+len(factoryHostActions))
-	out = append(out, factoryRunControls...)
-	out = append(out, factoryHostActions...)
+	seen := make(map[string]bool, len(factoryRunControls)+len(factoryHostActions))
+	for _, kind := range factoryRunControls {
+		out = append(out, kind)
+		seen[kind] = true
+	}
+	for _, kind := range factoryHostActions {
+		if seen[kind] {
+			continue
+		}
+		out = append(out, kind)
+	}
 	return out
 }
 
@@ -256,6 +270,12 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		// the person will name, so the probe names one of its own. It is never
 		// journalled: the probe runs on a copy of the item.
 		cmd.ReviewerRouting = json.RawMessage(`{"model":"probe/probe"}`)
+		cmd.Reason = factoryActionProbeText
+	case "close":
+		// A close is the one manual end (factory pause and close D3), and it
+		// demands the person's reason: the probe supplies one of its own, as
+		// the answer and accept probes do, so a stopped, waiting or ready item
+		// is offered Close.
 		cmd.Reason = factoryActionProbeText
 	case "delivery_choice":
 		// The choice is the person's, and the default one is probed: it is the
@@ -529,6 +549,10 @@ func factoryActionWords(action string) (verb, noun string) {
 		return "Retry", "work items"
 	case "stop":
 		return "Stop", "work items"
+	case "resume":
+		return "Resume", "work items"
+	case "close":
+		return "Close", "work items"
 	case "reconcile":
 		return "Check again on", "work items"
 	case "drop_need":

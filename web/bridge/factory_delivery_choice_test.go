@@ -887,3 +887,204 @@ func TestDeliveryChoiceHandOverReplaysFromTheJournal(t *testing.T) {
 		t.Fatalf("the replayed command left %d items, want the same two", len(items))
 	}
 }
+
+// questionParked journals an item parked on a decision other than the delivery
+// question: its in-flight step settled, a worker of role parked at the item (when
+// a role is named), and the decision raised the way the controller raises it.
+func questionParked(t *testing.T, s *FactoryStore, item FactoryItem, kind, question, reason, role string, now time.Time) FactoryItem {
+	t.Helper()
+	saved, err := s.Update(item.ID, "parked-"+kind, item.Version, json.RawMessage(`{"parked":true}`), func(dst *FactoryItem) error {
+		for n := range dst.Effects {
+			if dst.Effects[n].Status != "completed" {
+				dst.Effects[n].Status = "completed"
+			}
+		}
+		if role != "" {
+			dst.Workers = []FactoryWorker{{AgentID: dst.ID + "-" + role, SessionID: "session", Role: role, Parked: true}}
+		}
+		if kind == "question" {
+			factoryQuestionDecision(dst, question, reason, now)
+		} else {
+			factoryDecision(dst, kind, reason, now)
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatalf("park on %s: %v", kind, err)
+	}
+	return saved
+}
+
+// mergedRunObservation is the observation of an item whose delivery pull request
+// merged while the run is still going: the forge's answer the closure pass reads.
+func mergedRunObservation(number int, now time.Time) FactoryObservation {
+	merged := reviewedPR(number)
+	merged.State = "merged"
+	return FactoryObservation{
+		RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &merged,
+	}
+}
+
+// TestMergeSupersedesReviewQuestion covers the item the Studio redesign round
+// was left in: parked on its reviewer's question with nothing running, and then
+// its pull request merged on the forge. The question about work on that pull
+// request is replaced by the delivery question (design D1, D2), the history
+// keeps the reviewer's words with the pull request's number, and nothing else
+// is derived.
+func TestMergeSupersedesReviewQuestion(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, item := runJournal(t, now, 12)
+	question := "How should the visual lane be completed?"
+	parked := questionParked(t, s, item, "question", question, "the reviewer asks before finishing the review", "reviewer", now)
+
+	next, e, err := AdvanceFactory(parked, mergedRunObservation(12, now), now)
+	if err != nil || e != nil {
+		t.Fatalf("a merge over the reviewer's question derived %+v (err %v), want the delivery question alone", e, err)
+	}
+	if next.State != "needs_input" || next.Decision == nil || next.Decision.Kind != "delivery_decision" {
+		t.Fatalf("the merged item = %s %+v, want the delivery question", next.State, next.Decision)
+	}
+	if len(next.PRs) != 1 || next.PRs[0].State != "merged" {
+		t.Fatalf("the merge was not journalled: %+v", next.PRs)
+	}
+	superseded, ok := historyOf(next, "question_superseded")
+	if !ok || superseded.Message != "pull request #12 merged, so this no longer needs an answer: "+question {
+		t.Fatalf("the superseded question = %+v, want the reviewer's words with the pull request's number", superseded)
+	}
+	if !strings.Contains(next.Decision.Reason, "#12") || next.Decision.Question != "" {
+		t.Fatalf("the delivery question = %+v, want a reason naming pull request #12", next.Decision)
+	}
+}
+
+// TestMergeSupersedesRecoveryDecision covers a merge over a recovery hold with
+// no uncertain effect left: the hold is about work on the merged pull request,
+// so it is superseded too (design D2), and the question a decision with no
+// question text keeps is its reason.
+func TestMergeSupersedesRecoveryDecision(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, item := runJournal(t, now, 12)
+	reason := "the factory cannot confirm whether the implement finished"
+	held := questionParked(t, s, item, "recovery", "", reason, "implementer", now)
+
+	next, e, err := AdvanceFactory(held, mergedRunObservation(12, now), now)
+	if err != nil || e != nil {
+		t.Fatalf("a merge over a recovery hold derived %+v (err %v), want the delivery question alone", e, err)
+	}
+	if next.State != "needs_input" || next.Decision == nil || next.Decision.Kind != "delivery_decision" {
+		t.Fatalf("the merged item = %s %+v, want the delivery question", next.State, next.Decision)
+	}
+	superseded, ok := historyOf(next, "question_superseded")
+	if !ok || superseded.Message != "pull request #12 merged, so this no longer needs an answer: "+reason {
+		t.Fatalf("the superseded recovery = %+v, want its reason with the pull request's number", superseded)
+	}
+}
+
+// TestMergeDuringStepAsksAfterItSettles covers a merge first seen while a
+// step is still in flight: the merge is journalled and the question stands,
+// exactly as before (design D3), and the supersede waits for the step to
+// settle on the pass after it.
+func TestMergeDuringStepAsksAfterItSettles(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, item := runJournal(t, now, 12)
+	question := "which branch should the fix land on?"
+	running, err := s.Update(item.ID, "question-in-flight", item.Version, json.RawMessage(`{"question":true}`), func(dst *FactoryItem) error {
+		dst.Workers = []FactoryWorker{{AgentID: dst.ID + "-implementer", SessionID: "session", Role: "implementer", Parked: true}}
+		factoryQuestionDecision(dst, question, "the implementer asks mid-turn", now)
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waiting, e, err := AdvanceFactory(running, mergedRunObservation(12, now), now)
+	if err != nil || e != nil {
+		t.Fatalf("a merge during a running step derived %+v (err %v), want the merge journalled and nothing asked yet", e, err)
+	}
+	if waiting.Decision == nil || waiting.Decision.Kind != "question" {
+		t.Fatalf("the merge replaced the question while its step was in flight: %+v", waiting.Decision)
+	}
+	if waiting.PRs[len(waiting.PRs)-1].State != "merged" {
+		t.Fatalf("the merge was not journalled: %+v", waiting.PRs)
+	}
+	if _, ok := historyOf(waiting, "question_superseded"); ok {
+		t.Fatalf("the question was superseded before its step settled: %+v", waiting.History)
+	}
+
+	// The step settles; the next pass supersedes the question it was waiting on.
+	settled := factoryCopy(waiting)
+	for n := range settled.Effects {
+		if settled.Effects[n].Status != "completed" {
+			settled.Effects[n].Status = "completed"
+		}
+	}
+	asked, e, err := AdvanceFactory(settled, mergedRunObservation(12, now), now)
+	if err != nil || e != nil {
+		t.Fatalf("after the step settled the scheduler derived %+v (err %v), want the delivery question alone", e, err)
+	}
+	if asked.Decision == nil || asked.Decision.Kind != "delivery_decision" {
+		t.Fatalf("the merged item = %s %+v, want the delivery question", asked.State, asked.Decision)
+	}
+	superseded, ok := historyOf(asked, "question_superseded")
+	if !ok || superseded.Message != "pull request #12 merged, so this no longer needs an answer: "+question {
+		t.Fatalf("the superseded question = %+v, want the worker's words with the pull request's number", superseded)
+	}
+}
+
+// TestAnsweredDeliveryChoiceIsNotAskedAgain covers the delivery choice the
+// person made: the new_pr record names the branch the continued work stands
+// on, and the merged pull request on the branch the work left is not asked
+// about again. Only the delivery question counts as the merged closure dealt
+// with, and the record counts in the same way.
+func TestAnsweredDeliveryChoiceIsNotAskedAgain(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	_, c, _, item := deliveryRun(t, now)
+	continued, err := c.Command(context.Background(), item.ID, deliveryCommand("delivery-new-pr-answered", item, "new_pr", "Add retries to the client"))
+	if err != nil {
+		t.Fatalf("new_pr: %v", err)
+	}
+	if continued.Decision != nil || continued.Delivery == nil || continued.Delivery.Choice != "new_pr" {
+		t.Fatalf("the new_pr choice left decision %+v and record %+v", continued.Decision, continued.Delivery)
+	}
+
+	// The merged pull request the choice answered is read back: the item is not
+	// asked about it again, and the run carries on the branch it moved to.
+	next, e, err := AdvanceFactory(continued, mergedRunObservation(12, now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Decision != nil {
+		t.Fatalf("the answered delivery choice was asked again: %s %+v", next.State, next.Decision)
+	}
+	if _, ok := historyOf(next, "question_superseded"); ok {
+		t.Fatalf("an answered delivery choice was superseded: %+v", next.History)
+	}
+	if next.Delivery == nil || next.Delivery.Choice != "new_pr" || next.Branch != continued.Branch {
+		t.Fatalf("the item left its answered choice: branch %q, record %+v (e %+v)", next.Branch, next.Delivery, e)
+	}
+}
+
+// TestDeliveryDecisionIsNotSuperseded covers the delivery question itself: a
+// merge of the pull request it asked about is never a reason to supersede it,
+// and a second derivation changes nothing.
+func TestDeliveryDecisionIsNotSuperseded(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	_, _, _, item := deliveryRun(t, now)
+	if item.Decision == nil || item.Decision.Kind != "delivery_decision" {
+		t.Fatalf("the fixture did not stop on the delivery question: %s %+v", item.State, item.Decision)
+	}
+
+	next, e, err := AdvanceFactory(item, mergedRunObservation(12, now), now)
+	if err != nil || e != nil {
+		t.Fatalf("the delivery question under its own merge derived %+v (err %v), want nothing", e, err)
+	}
+	if next.Decision == nil || next.Decision.Kind != "delivery_decision" || next.Decision.ID != item.Decision.ID {
+		t.Fatalf("the delivery question = %+v, want the one it already asked (%s)", next.Decision, item.Decision.ID)
+	}
+	if _, ok := historyOf(next, "question_superseded"); ok {
+		t.Fatalf("the delivery question was superseded: %+v", next.History)
+	}
+	if len(next.History) != len(item.History) || len(next.PRs) != len(item.PRs) {
+		t.Fatalf("a second pass moved the asked item: history %d→%d, pull requests %d→%d",
+			len(item.History), len(next.History), len(item.PRs), len(next.PRs))
+	}
+}

@@ -153,7 +153,7 @@ String? endStateWord(
   FactoryHold? hold,
 }) => switch (item.state) {
   'stopping' => 'Stopping',
-  'stopped' => 'Stopped',
+  'stopped' => 'Paused',
   'closed' => 'Closed',
   'discarded' => 'Discarded',
   _ => held ? heldWords(hold) : null,
@@ -425,7 +425,7 @@ String _headline(FactoryItem item, bool held, [FactoryHold? hold]) {
     'reviewing' =>
       checksRunBesideReview(item) ? reviewingWithChecksWords : 'Reviewing',
     'ready' => 'Ready for review',
-    'stopped' => 'Stopped',
+    'stopped' => 'Paused',
     'closed' => 'Closed',
     'discarded' => 'Discarded',
     _ => '',
@@ -878,6 +878,10 @@ String whoActed(FactoryItem item, FactoryEvent event) {
       event.kind == 'publish_failed') {
     return 'The factory';
   }
+  // An entry the factory wrote on its own carries `auto`: an escalation grant,
+  // fallback or restore has no effect and no role prefix, so without this it
+  // would be shown as the person's own action (factory stop escalation).
+  if (event.auto == true) return 'The factory';
   final named = actorWords(event.provenance?.actor);
   if (named != null) return named;
   for (final effect in item.effects) {
@@ -1771,6 +1775,10 @@ List<AskAction>? askActionsFromServed(
         card.add(AskAction(dropNeedLabel, primary: first));
       case 'stop':
         card.add(AskAction(stopLabel, primary: first));
+      case 'resume':
+        card.add(AskAction(resumeLabel, primary: first));
+      case 'close':
+        card.add(AskAction(closeLabel, primary: first));
       case 'adopt_head':
         card.add(AskAction(adoptHeadLabel, primary: first));
       case 'recover':
@@ -1802,7 +1810,7 @@ List<AskAction>? askActionsFromServed(
 Set<String> _cardKinds(FactoryDecision decision) => switch (decision.kind) {
   'recovery' => const {'reconcile', 'recover', 'stop_worker'},
   'delivery_decision' => const {'delivery_choice'},
-  _ => const {'retry', 'stop', 'drop_need', 'adopt_head'},
+  _ => const {'retry', 'stop', 'resume', 'close', 'drop_need', 'adopt_head'},
 };
 
 /// Whether a retry's rounds and profile are worth a form: every stop but the
@@ -1859,6 +1867,41 @@ List<Ask> asksOf(
         scope: AskScope.projectWide,
       ),
     );
+  }
+
+  // A paused item has nothing to answer: the bridge clears the decision when
+  // it stops, and admits Resume and Close on the stopped item alone
+  // (factory pause and close D1, D3). The card offers exactly those two, in
+  // the order the bridge served them, with Resume never Close as the primary:
+  // a close cannot be undone.
+  if (item.state == 'stopped') {
+    final served = [
+      for (final action in status?.actions ?? const <String>[])
+        if (action == 'resume' || action == 'close') action,
+    ];
+    if (served.isNotEmpty) {
+      asks.add(
+        Ask(
+          host: host,
+          id: '${item.id}:paused',
+          kind: AskKind.recovery,
+          thread: thread,
+          title: pausedAskTitle,
+          body: pausedAskBody,
+          actions: [
+            for (final kind in served)
+              AskAction(
+                kind == 'resume' ? resumeLabel : closeLabel,
+                primary: kind == served.first,
+              ),
+          ],
+          since: since,
+          source: AskSource.factory,
+          project: item.projectRoot,
+          scope: AskScope.projectWide,
+        ),
+      );
+    }
   }
 
   // The bridge answers a decision only when its kind is exactly a question
@@ -3842,8 +3885,14 @@ NeedState needStateOf(FactoryItem? need, {bool merged = false}) {
 /// The words the item's need asks are built with, so the screen matches on
 /// them rather than spelling them again (factory-queue decision 4).
 const dropNeedLabel = 'Drop this need';
-const stopLabel = 'Stop';
+const stopLabel = 'Pause';
+const resumeLabel = 'Resume';
+const closeLabel = 'Close';
 const needFailedAskTitle = 'The work this builds on has stopped';
+const pausedAskTitle = 'The work is paused';
+const pausedAskBody =
+    'Resume it to go on from where it stopped, or close it to end it for '
+    'good.';
 const needConflictAskTitle = 'The work this builds on has moved';
 const retargetAskTitle = 'The pull request has to move to another base';
 

@@ -3588,6 +3588,7 @@ class CoordinatorTask {
     this.scope,
     this.host,
     this.factoryCursor,
+    this.primary,
     required this.createdAt,
     required this.updatedAt,
     this.rawEnums = const {},
@@ -3618,6 +3619,9 @@ class CoordinatorTask {
   /// factory_changes stores the cursor it answers when a session bound to this
   /// task asks without one — and it is absent from a task that has never read.
   final String? factoryCursor;
+  /// Primary is the host's one Marshal conversation: the task the daemon runs
+  /// its coordinator agent under. No other task carries it.
+  final bool? primary;
   final String createdAt;
   final String updatedAt;
 
@@ -3652,6 +3656,7 @@ class CoordinatorTask {
       ),
       host: json['host'] as String?,
       factoryCursor: json['factoryCursor'] as String?,
+      primary: json['primary'] as bool?,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
       rawEnums: rawEnums,
@@ -3681,6 +3686,9 @@ class CoordinatorTask {
     }
     if (factoryCursor != null) {
       json['factoryCursor'] = factoryCursor;
+    }
+    if (primary != null) {
+      json['primary'] = primary;
     }
     json['createdAt'] = createdAt;
     json['updatedAt'] = updatedAt;
@@ -10467,6 +10475,7 @@ class FactoryConfig {
     this.implementerPool,
     this.earlyStart,
     this.touches,
+    this.escalation,
   });
 
   final String repoID;
@@ -10538,6 +10547,10 @@ class FactoryConfig {
   /// It is normalized where a draft is made and omitted when empty, so a
   /// configuration written before touches existed keeps its bytes.
   final List<String>? touches;
+  /// Escalation is the budget the factory spends before a convergence or
+  /// allowance stop reaches a person. It is optional and omitted when unset,
+  /// so a configuration written before escalation existed keeps its bytes.
+  final FactoryEscalation? escalation;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -10583,6 +10596,10 @@ class FactoryConfig {
       touches: _listOrNull(
         json['touches'],
         (value) => value as String,
+      ),
+      escalation: _objectOrNull(
+        json['escalation'],
+        FactoryEscalation.fromJson,
       ),
     );
   }
@@ -10635,6 +10652,50 @@ class FactoryConfig {
     }
     if (touches != null) {
       json['touches'] = touches!;
+    }
+    if (escalation != null) {
+      json['escalation'] = escalation!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryEscalation is the budget the factory spends before a convergence or
+/// allowance stop reaches a person.
+class FactoryEscalation {
+  const FactoryEscalation({
+    this.rounds,
+    this.implementerFallback,
+    this.fallbackRounds,
+  });
+
+  /// Rounds is how many guided rounds to grant, each carrying the retry brief.
+  final int? rounds;
+  /// ImplementerFallback is the implementer route to try once the guided
+  /// rounds are spent; empty means no fallback.
+  final Object? implementerFallback;
+  /// FallbackRounds is how many rounds the fallback route gets (default 1
+  /// when a fallback is set).
+  final int? fallbackRounds;
+
+  factory FactoryEscalation.fromJson(Map<String, dynamic> json) {
+    return FactoryEscalation(
+      rounds: (json['rounds'] as num?)?.toInt(),
+      implementerFallback: json['implementerFallback'],
+      fallbackRounds: (json['fallbackRounds'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (rounds != null) {
+      json['rounds'] = rounds;
+    }
+    if (implementerFallback != null) {
+      json['implementerFallback'] = implementerFallback;
+    }
+    if (fallbackRounds != null) {
+      json['fallbackRounds'] = fallbackRounds;
     }
     return json;
   }
@@ -11124,6 +11185,7 @@ class FactoryWorker {
     this.approvalRevision,
     this.subagents,
     this.host,
+    this.retired,
   });
 
   final String agentID;
@@ -11143,6 +11205,11 @@ class FactoryWorker {
   /// carries no host and reads as local. It is omitted when empty, so an
   /// older record keeps the bytes it always wrote.
   final String? host;
+  /// Retired marks a paused worker whose checkout the pause reclaimed: the
+  /// record is kept so a resume prepares the checkout again from the item's
+  /// branch (factory pause and close D6). It is omitted when false, so a
+  /// record written before it existed keeps its bytes.
+  final bool? retired;
 
   factory FactoryWorker.fromJson(Map<String, dynamic> json) {
     return FactoryWorker(
@@ -11157,6 +11224,7 @@ class FactoryWorker {
         FactorySubagentSettings.fromJson,
       ),
       host: json['host'] as String?,
+      retired: json['retired'] as bool?,
     );
   }
 
@@ -11175,6 +11243,9 @@ class FactoryWorker {
     }
     if (host != null) {
       json['host'] = host;
+    }
+    if (retired != null) {
+      json['retired'] = retired;
     }
     return json;
   }
@@ -12899,10 +12970,12 @@ class FactoryEffect {
     this.yieldRequested,
     this.directCIRepair,
     this.poolRoute,
+    this.poolReason,
     this.stallRetries,
     this.stallCause,
     this.checkpoint,
     this.failureCode,
+    this.comment,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -12969,6 +13042,10 @@ class FactoryEffect {
   /// It is absent for a turn outside a pool and for an older effect, which
   /// keeps its bytes.
   final FactoryProviderPoolRoute? poolRoute;
+  /// PoolReason says why PoolRoute was chosen, in words a person reads
+  /// (background lanes D4). It is recorded in the same append as PoolRoute,
+  /// and omitted for a turn outside a pool and for an older effect.
+  final String? poolReason;
   /// StallRetries counts how many times this effect has been re-dispatched
   /// after its model provider's stream stalled, and StallCause is the
   /// transport cause that stalled it last. Both are journalled with the
@@ -12991,6 +13068,10 @@ class FactoryEffect {
   /// so a record journalled before it existed keeps its bytes and a client
   /// falls back to the decision's own prose.
   final String? failureCode;
+  /// Comment is the person's words a `close_pr` effect writes on the pull
+  /// request before closing it (factory pause and close D3). Every other kind
+  /// leaves it empty, so an earlier record keeps its bytes.
+  final String? comment;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -13035,10 +13116,12 @@ class FactoryEffect {
         json['poolRoute'],
         FactoryProviderPoolRoute.fromJson,
       ),
+      poolReason: json['poolReason'] as String?,
       stallRetries: (json['stallRetries'] as num?)?.toInt(),
       stallCause: json['stallCause'] as String?,
       checkpoint: json['checkpoint'] as String?,
       failureCode: json['failureCode'] as String?,
+      comment: json['comment'] as String?,
     );
   }
 
@@ -13082,6 +13165,9 @@ class FactoryEffect {
     if (poolRoute != null) {
       json['poolRoute'] = poolRoute!.toJson();
     }
+    if (poolReason != null) {
+      json['poolReason'] = poolReason;
+    }
     if (stallRetries != null) {
       json['stallRetries'] = stallRetries;
     }
@@ -13093,6 +13179,9 @@ class FactoryEffect {
     }
     if (failureCode != null) {
       json['failureCode'] = failureCode;
+    }
+    if (comment != null) {
+      json['comment'] = comment;
     }
     return json;
   }
@@ -13709,6 +13798,7 @@ class FactoryEvent {
     this.provenance,
     this.targetSHA,
     this.hostLoss,
+    this.auto,
   });
 
   final int sequence;
@@ -13730,6 +13820,10 @@ class FactoryEvent {
   /// what was unpublished (multi-host factory design H7, decision 3). It is
   /// omitted on every other event, so an earlier record keeps its bytes.
   final FactoryHostLoss? hostLoss;
+  /// Auto marks an entry the factory wrote on its own, without a person: an
+  /// escalation grant or fallback (factory auto-settle). It is appended last
+  /// and omitted when false, so every earlier record keeps its bytes.
+  final bool? auto;
 
   factory FactoryEvent.fromJson(Map<String, dynamic> json) {
     return FactoryEvent(
@@ -13747,6 +13841,7 @@ class FactoryEvent {
         json['hostLoss'],
         FactoryHostLoss.fromJson,
       ),
+      auto: json['auto'] as bool?,
     );
   }
 
@@ -13765,6 +13860,9 @@ class FactoryEvent {
     }
     if (hostLoss != null) {
       json['hostLoss'] = hostLoss!.toJson();
+    }
+    if (auto != null) {
+      json['auto'] = auto;
     }
     return json;
   }
@@ -14852,6 +14950,30 @@ class FactoryItemPage {
   }
 }
 
+/// FactoryCloseCommand is what the person chose about the pull request of an
+/// item they closed: ClosePR asks the factory to comment the reason on the pull
+/// request and close it (factory pause and close D3). A close without it leaves
+/// the pull request open.
+class FactoryCloseCommand {
+  const FactoryCloseCommand({
+    required this.closePR,
+  });
+
+  final bool closePR;
+
+  factory FactoryCloseCommand.fromJson(Map<String, dynamic> json) {
+    return FactoryCloseCommand(
+      closePR: json['closePR'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['closePR'] = closePR;
+    return json;
+  }
+}
+
 class FactoryCommand {
   const FactoryCommand({
     required this.requestID,
@@ -14869,6 +14991,7 @@ class FactoryCommand {
     this.revision,
     this.completion,
     this.delivery,
+    this.close,
     this.queue,
     this.settingsVersion,
     this.head,
@@ -14910,6 +15033,11 @@ class FactoryCommand {
   /// choice and the brief. Every other kind leaves it nil, so a command those
   /// kinds do not carry marshals as it always did.
   final FactoryDeliveryChoice? delivery;
+  /// Close is the optional payload of the `close` command: whether the person
+  /// also chose to close the pull request (factory pause and close D3). Every
+  /// other kind leaves it nil, so a command those kinds do not carry marshals
+  /// as it always did.
+  final FactoryCloseCommand? close;
   /// Queue is the structured payload of the `rank` command: the neighbour the
   /// item is placed beside, or neither for the bottom of the queue. Every
   /// other kind leaves it nil, so a command those kinds do not carry marshals
@@ -14967,6 +15095,10 @@ class FactoryCommand {
         json['delivery'],
         FactoryDeliveryChoice.fromJson,
       ),
+      close: _objectOrNull(
+        json['close'],
+        FactoryCloseCommand.fromJson,
+      ),
       queue: _objectOrNull(
         json['queue'],
         FactoryQueueCommand.fromJson,
@@ -15005,6 +15137,9 @@ class FactoryCommand {
     }
     if (delivery != null) {
       json['delivery'] = delivery!.toJson();
+    }
+    if (close != null) {
+      json['close'] = close!.toJson();
     }
     if (queue != null) {
       json['queue'] = queue!.toJson();
@@ -16215,6 +16350,7 @@ class FactoryHostSettings {
     this.pausedAt,
     this.pausedBy,
     this.pausedReason,
+    this.providerSpillPercent,
   });
 
   final int lanes;
@@ -16294,6 +16430,11 @@ class FactoryHostSettings {
   final String? pausedAt;
   final String? pausedBy;
   final String? pausedReason;
+  /// ProviderSpillPercent is the used percentage of a metered provider's
+  /// fullest window at which ordinary turns stop spilling onto it: 0 to 100.
+  /// Absent (0) is the default of 50 (background lanes D3). It is omitted
+  /// when zero, so a host that never wrote it keeps the bytes it had.
+  final int? providerSpillPercent;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -16322,6 +16463,7 @@ class FactoryHostSettings {
       pausedAt: json['pausedAt'] as String?,
       pausedBy: json['pausedBy'] as String?,
       pausedReason: json['pausedReason'] as String?,
+      providerSpillPercent: (json['providerSpillPercent'] as num?)?.toInt(),
     );
   }
 
@@ -16374,6 +16516,9 @@ class FactoryHostSettings {
     }
     if (pausedReason != null) {
       json['pausedReason'] = pausedReason;
+    }
+    if (providerSpillPercent != null) {
+      json['providerSpillPercent'] = providerSpillPercent;
     }
     return json;
   }
@@ -16462,12 +16607,18 @@ class FactoryProviderBudget {
     this.requests,
     this.capacityErrorCodes,
     this.namespace,
+    this.kind,
   });
 
   final int? turns;
   final int? requests;
   final List<String>? capacityErrorCodes;
   final String? namespace;
+  /// Kind says how the provider is limited: "metered" (the default, also
+  /// when absent) spends a quota, and "unlimited" is limited only by its
+  /// lanes (background lanes D1). Nothing is inferred from the provider's
+  /// name.
+  final String? kind;
 
   factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
     return FactoryProviderBudget(
@@ -16478,6 +16629,7 @@ class FactoryProviderBudget {
         (value) => value as String,
       ),
       namespace: json['namespace'] as String?,
+      kind: json['kind'] as String?,
     );
   }
 
@@ -16494,6 +16646,9 @@ class FactoryProviderBudget {
     }
     if (namespace != null) {
       json['namespace'] = namespace;
+    }
+    if (kind != null) {
+      json['kind'] = kind;
     }
     return json;
   }
@@ -18410,6 +18565,93 @@ class FactoryPause {
   }
 }
 
+/// FactoryPlanCheck is which names in an item's plan are on its target branch.
+class FactoryPlanCheck {
+  const FactoryPlanCheck({
+    required this.itemID,
+    required this.targetBranch,
+    required this.commit,
+    required this.checked,
+    this.truncated,
+    required this.missing,
+  });
+
+  final String itemID;
+  final String targetBranch;
+  final String commit;
+  /// Checked is how many distinct names were looked up.
+  final int checked;
+  /// Truncated is true when the plan names more than the check looks up.
+  final bool? truncated;
+  /// Missing are the names not found, in the plan's order.
+  final List<FactoryPlanCheckName> missing;
+
+  factory FactoryPlanCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryPlanCheck(
+      itemID: json['itemId'] as String,
+      targetBranch: json['targetBranch'] as String,
+      commit: json['commit'] as String,
+      checked: (json['checked'] as num).toInt(),
+      truncated: json['truncated'] as bool?,
+      missing: _list(
+        json['missing'],
+        (value) => _object(value, FactoryPlanCheckName.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['targetBranch'] = targetBranch;
+    json['commit'] = commit;
+    json['checked'] = checked;
+    if (truncated != null) {
+      json['truncated'] = truncated;
+    }
+    json['missing'] = [
+      for (final value in missing) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryPlanCheckName is one name the target branch does not have.
+class FactoryPlanCheckName {
+  const FactoryPlanCheckName({
+    required this.kind,
+    required this.name,
+    required this.line,
+    required this.section,
+  });
+
+  /// "path" or "symbol"
+  final String kind;
+  final String name;
+  /// the plan's own line number, from 1
+  final int line;
+  /// the nearest heading above it
+  final String section;
+
+  factory FactoryPlanCheckName.fromJson(Map<String, dynamic> json) {
+    return FactoryPlanCheckName(
+      kind: json['kind'] as String,
+      name: json['name'] as String,
+      line: (json['line'] as num).toInt(),
+      section: json['section'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['name'] = name;
+    json['line'] = line;
+    json['section'] = section;
+    return json;
+  }
+}
+
 /// FactoryWorkerProgress is how far a work item's implementer has got through
 /// the plan's tasks, as its retained checkout's own commits say.
 ///
@@ -18734,6 +18976,7 @@ class FactoryItemStatus {
     this.waitingItems,
     this.waitingReason,
     this.route,
+    this.routeReason,
     this.asks,
     this.pendingRevision,
     this.actions,
@@ -18824,6 +19067,9 @@ class FactoryItemStatus {
   /// and an older effect that selected none, so a Studio screen says which
   /// model the turn runs on instead of inferring it.
   final FactoryProviderPoolRoute? route;
+  /// RouteReason is the PoolReason of the turn Route belongs to (background
+  /// lanes D4), and empty when Route is absent.
+  final String? routeReason;
   /// Asks are the requests the item's worker agents are parked on when
   /// empty: what each asks, which worker asks it, and the session and id an
   /// answer names. More than one is possible — an implementer and a reviewer
@@ -18905,6 +19151,7 @@ class FactoryItemStatus {
         json['route'],
         FactoryProviderPoolRoute.fromJson,
       ),
+      routeReason: json['routeReason'] as String?,
       asks: _listOrNull(
         json['asks'],
         (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
@@ -18981,6 +19228,9 @@ class FactoryItemStatus {
     }
     if (route != null) {
       json['route'] = route!.toJson();
+    }
+    if (routeReason != null) {
+      json['routeReason'] = routeReason;
     }
     if (asks != null) {
       json['asks'] = [
@@ -26002,9 +26252,11 @@ class NotifyTestResult {
 /// host alias, a public URL or a socket, so a relabeled host or a new origin
 /// keeps naming the same ask, and a replacement daemon at the same alias names a
 /// different one. Kind is the request kind: "approval", "question", "intake",
-/// "pull" or "factory" — a work item stopped on a decision, whose ID is the
-/// decision's. ID is the request's own identifier, which is also its generation:
-/// a new request on the same thread is a new occurrence.
+/// "pull", "factory" — a work item stopped on a decision, whose ID is the
+/// decision's — or "marshal" — a question Marshal asks on its watch, whose ID is
+/// the decision's too (marshal-always-on D25). ID is the request's own
+/// identifier, which is also its generation: a new request on the same thread is
+/// a new occurrence.
 class NotifyOccurrenceRef {
   const NotifyOccurrenceRef({
     required this.instanceID,
@@ -27411,6 +27663,7 @@ class FactoryDefaults {
     this.prePublishProfile,
     this.ocr,
     this.scheduleConcurrency,
+    this.escalation,
   });
 
   final String? targetBranch;
@@ -27448,6 +27701,10 @@ class FactoryDefaults {
   /// scheduler always ran; zero is the documented default of six. A value
   /// outside 1..32 is refused by validation rather than clamped.
   final int? scheduleConcurrency;
+  /// Escalation is the budget the factory spends before a convergence or
+  /// allowance stop reaches a person. It is optional and omitted when unset,
+  /// so an existing settings record keeps its bytes.
+  final FactoryEscalation? escalation;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -27481,6 +27738,10 @@ class FactoryDefaults {
         FactoryOCRConfig.fromJson,
       ),
       scheduleConcurrency: (json['scheduleConcurrency'] as num?)?.toInt(),
+      escalation: _objectOrNull(
+        json['escalation'],
+        FactoryEscalation.fromJson,
+      ),
     );
   }
 
@@ -27541,6 +27802,9 @@ class FactoryDefaults {
     }
     if (scheduleConcurrency != null) {
       json['scheduleConcurrency'] = scheduleConcurrency;
+    }
+    if (escalation != null) {
+      json['escalation'] = escalation!.toJson();
     }
     return json;
   }

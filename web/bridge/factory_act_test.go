@@ -367,9 +367,27 @@ func TestFactoryActIsAdvertised(t *testing.T) {
 		t.Fatalf("the action enum = %v, want the run controls and host actions %v", action["enum"], factoryActActions())
 	}
 	// The host-scoped kinds are advertised, because a client that validates the
-	// enum against what the tool accepts would otherwise never offer them.
-	if enum, _ := action["enum"].([]string); !reflect.DeepEqual(enum[len(enum)-len(factoryHostActions):], factoryHostActions) {
-		t.Fatalf("the action enum does not end with the host actions: %v", action["enum"])
+	// enum against what the tool accepts would otherwise never offer them. A
+	// kind that is both a run control and host-scoped — `resume` — is named
+	// once, so no word appears twice in the enum.
+	enum, _ := action["enum"].([]string)
+	for _, kind := range factoryHostActions {
+		named := false
+		for _, candidate := range enum {
+			if candidate == kind {
+				named = true
+			}
+		}
+		if !named {
+			t.Fatalf("the action enum does not name the host action %q: %v", kind, enum)
+		}
+	}
+	seen := make(map[string]bool, len(enum))
+	for _, kind := range enum {
+		if seen[kind] {
+			t.Fatalf("the action enum names %q twice: %v", kind, enum)
+		}
+		seen[kind] = true
 	}
 	for _, name := range []string{"projectId", "requestId", "action", "items"} {
 		if _, ok := properties[name]; !ok {

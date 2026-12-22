@@ -394,6 +394,51 @@ func (g *githubForge) UpdateFactoryPRDescription(ctx context.Context, repo Repo,
 // has merged (spec §4.5). The response is read back and checked: a forge that
 // answered with a different branch, or with no pull request at all, did not
 // retarget anything.
+// CloseFactoryPR comments the person's reason on the pull request and closes
+// it, then confirms the response names the pull request it was asked to close
+// (factory pause and close D3).
+func (g *githubForge) CloseFactoryPR(ctx context.Context, repo Repo, number int, comment string, cred Credential) error {
+	if number <= 0 {
+		return fmt.Errorf("GitHub close requires a pull request number")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return err
+	}
+	if text := strings.TrimSpace(comment); text != "" {
+		payload, err := json.Marshal(map[string]string{"body": text})
+		if err != nil {
+			return err
+		}
+		req, err := g.newRequest(repo, "POST", root+"/issues/"+strconv.Itoa(number)+"/comments", bytes.NewReader(payload), cred)
+		if err != nil {
+			return err
+		}
+		var c struct {
+			ID int `json:"id"`
+		}
+		if err := doJSON(ctx, g.client, req, &c); err != nil {
+			return err
+		}
+	}
+	payload, err := json.Marshal(map[string]string{"state": "closed"})
+	if err != nil {
+		return err
+	}
+	req, err := g.newRequest(repo, "PATCH", root+"/pulls/"+strconv.Itoa(number), bytes.NewReader(payload), cred)
+	if err != nil {
+		return err
+	}
+	var p factoryGitHubPR
+	if err := doJSON(ctx, g.client, req, &p); err != nil {
+		return err
+	}
+	if p.Number != number {
+		return fmt.Errorf("GitHub close returned mismatched pull request confirmation")
+	}
+	return nil
+}
+
 func (g *githubForge) SetFactoryPRBase(ctx context.Context, repo Repo, number int, base string, cred Credential) error {
 	if number <= 0 || strings.TrimSpace(base) == "" {
 		return fmt.Errorf("incomplete factory retarget request")

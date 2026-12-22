@@ -38,7 +38,6 @@ void main() {
   /// The places the slim rail offered, with the words each is called.
   final destinations = {
     Glyphs.square_grid_2x2: 'Factory floor',
-    Glyphs.tray: 'Needs you',
     Glyphs.arrow_merge: 'Pull requests',
     Glyphs.bolt: 'Automations',
     Glyphs.book: 'Library',
@@ -70,7 +69,7 @@ void main() {
     await tester.pump();
     // In place: still the one panel, wider, and no icon column beside it.
     expect(find.byType(NavPanel), findsOneWidget);
-    expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebar);
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebarLabelled);
     expect(tester.getTopLeft(find.byType(NavPanel)).dx, 0);
     for (final icon in destinations.keys) {
       // The panel's own icon: the bar's tray carries the tray icon too.
@@ -97,21 +96,24 @@ void main() {
       expect(inPanel(find.text(label)), findsOneWidget, reason: label);
       expect(inPanel(find.byIcon(icon)), findsOneWidget, reason: label);
     }
-    // The places the sidebar always had, and the foot, are there too.
-    for (final label in ['Marshal', 'Overview', 'Open Fleet in TUI']) {
+    // The places the sidebar always had, and the foot, are there too. Marshal
+    // is the workspace name as well as the place, so it is drawn twice.
+    expect(inPanel(find.text('Marshal')), findsNWidgets(2));
+    for (final label in ['Now', 'Open Fleet in TUI']) {
       expect(inPanel(find.text(label)), findsOneWidget, reason: label);
     }
-    // Counts survive the move: Needs you carries its queue, and a pull
-    // request its ready count.
+    // Counts survive the move: Now carries the queue, and a pull request
+    // its ready count.
     expect(inPanel(find.text('3')), findsOneWidget);
     expect(inPanel(find.text('1')), findsOneWidget);
-    // The host switcher, search and tree come below the places.
-    expect(find.text('All hosts'), findsOneWidget);
+    // The workspace name, search and tree come in the labelled sidebar: the
+    // name and search above the places, Projects below them.
+    expect(find.text('Marshal'), findsNWidgets(2));
     expect(find.byType(Field), findsOneWidget);
     expect(find.text('Projects'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('All hosts')).dy,
-      greaterThan(tester.getBottomLeft(find.text('Settings')).dy),
+      tester.getTopLeft(find.text('Projects')).dy,
+      greaterThan(tester.getBottomLeft(find.text('Now')).dy),
     );
 
     await tester.tap(find.text('Library'));
@@ -129,9 +131,9 @@ void main() {
       tester.widget<Icon>(find.byIcon(Glyphs.arrow_merge)).color,
       e.accent,
     );
-    // The panel's own Needs you icon: the bar's tray carries one too.
+    // The panel's own Factory floor icon: the bar carries none of its own.
     expect(
-      tester.widget<Icon>(inPanel(find.byIcon(Glyphs.tray))).color,
+      tester.widget<Icon>(inPanel(find.byIcon(Glyphs.square_grid_2x2))).color,
       e.muted,
     );
 
@@ -171,7 +173,7 @@ void main() {
         expect(find.byType(Sidebar), findsOneWidget);
         expect(
           tester.getSize(find.byType(NavPanel)).width,
-          expanded ? Layout.sidebar : Layout.rail,
+          expanded ? Layout.sidebarLabelled : Layout.rail,
         );
         for (final kind in SettingsSectionKind.values) {
           if (expanded) {
@@ -199,7 +201,7 @@ void main() {
       shellAt(const Place(PlaceKind.settings, section: 'models')),
     );
     await tester.pump();
-    expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebar);
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebarLabelled);
     expect(inPanel(find.text('Agents')), findsOneWidget);
 
     // Moving between sections keeps the person's choice.
@@ -227,9 +229,9 @@ void main() {
   testWidgets('Settings rows have the main panel\'s metrics', (tester) async {
     await window(tester, 1440);
     await tester.pumpWidget(shellAt(const Place.floor(), expanded: true));
-    final main = tester.getRect(find.widgetWithText(NavRow, 'Library'));
+    final main = tester.getRect(find.widgetWithText(NavRow, 'Now'));
     final mainPanel = tester.getRect(find.byType(NavPanel));
-    final mainIcon = tester.getCenter(find.byIcon(Glyphs.gear));
+    final mainIcon = tester.getCenter(find.byIcon(Glyphs.clock));
 
     await tester.pumpWidget(
       shellAt(

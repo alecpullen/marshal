@@ -106,7 +106,7 @@ class ConversationCard extends StatelessWidget {
                 Btn(
                   card.review!.kind == PlaceKind.pulls
                       ? 'Review'
-                      : card.review!.kind == PlaceKind.inbox
+                      : card.review!.showNeeds
                       ? 'Needs you'
                       : 'Open',
                   onTap: () => onOpen!(card.review!),

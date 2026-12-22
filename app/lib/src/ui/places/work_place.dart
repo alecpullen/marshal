@@ -1599,10 +1599,23 @@ class _FloorItemHostState extends State<FloorItemHost> {
       onStopWorker: store == null
           ? null
           : () => store.stopWorker(host, item.id, view.decisionID),
-      // The ask's own Stop: the page's stop of the item (a convergence ask draws
-      // it), wired here so the control a person sees does what it says. It
-      // takes the page's confirmation: one tap must not end a run (§9).
+      // The ask's own Pause: the page's stop of the item (a convergence ask
+      // draws it), wired here so the control a person sees does what it says.
+      // It takes the page's confirmation: one tap must not end a run (§9).
       onStop: store == null ? null : () => _confirmStop(store),
+      onResume: store == null
+          ? null
+          : () => _command(() => store.resumeItem(host, item.id)),
+      onCloseWork: store == null
+          ? null
+          : (reason, closePR) => _command(
+              () => store.closeItem(
+                host,
+                item.id,
+                reason: reason,
+                closePR: closePR,
+              ),
+            ),
       onDropNeed: store == null
           ? null
           : (needID) => _command(() => store.dropNeed(host, item.id, needID)),

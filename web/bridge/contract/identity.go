@@ -20,6 +20,9 @@ const (
 	ActorClient = "client"
 	// ActorAgent is a built-in session acting through its own tools.
 	ActorAgent = "agent"
+	// ActorFactory is the factory itself acting with no caller behind the
+	// operation, as its own stop of an item does (factory pause and close D4).
+	ActorFactory = "factory"
 )
 
 // Actor is who a request is attributed to. Name is the person's name as the

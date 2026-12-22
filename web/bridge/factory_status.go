@@ -707,6 +707,7 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		// The route the implementer turn runs on, when its approved pool
 		// admitted it on one (factory provider pools design).
 		Route:              factoryItemPoolRoute(item),
+		RouteReason:        factoryItemPoolReason(item),
 		HostReach:          queue.hostReach(item),
 		BlockedQueuedCount: blockedQueuedCount,
 		BlockedQueuedIDs:   blockedQueuedIDs,
@@ -736,6 +737,15 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	if a.controller != nil {
 		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
+		if next == "" && st.WaitingOn == contract.FactoryWaitingNeed {
+			if id, paused := factoryPausedNeed(queue.needView(), item); paused {
+				// The item waits on a need that is paused: the status says
+				// which need it is and offers resume, rather than leaving the
+				// person to read it from the queue's reason (factory pause
+				// and close D5).
+				st.WaitingReason = factoryNeedPausedReason(queue.needView(), id)
+			}
+		}
 		if st.WaitingOn == contract.FactoryWaitingNeed || st.WaitingOn == contract.FactoryWaitingNotAlongside {
 			// The queue names the items a need or a not-alongside wait waits
 			// for, so the status carries them (design D3).

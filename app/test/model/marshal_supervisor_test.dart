@@ -57,7 +57,7 @@ void main() {
     String projectId = 'p-1',
     String sourceKind = 'agent',
     String id = 'a-1',
-    Place? place = const Place(PlaceKind.inbox),
+    Place? place = const Place.now(show: 'needs'),
   }) => MarshalEntry(
     kind: kind,
     text: text,
@@ -752,7 +752,7 @@ void main() {
       expect(attention.first.instance, 'd-1');
       expect(attention.first.projectId, 'p-1');
       expect(attention.first.projectRoot, '/home/u/alpha');
-      expect(attention.first.place?.kind, PlaceKind.inbox);
+      expect(attention.first.place?.kind, PlaceKind.now);
       expect(attention.first.age, const Duration(minutes: 5));
     });
 
@@ -838,7 +838,7 @@ void main() {
         expect(one.single.sourceKind, 'ask');
         expect(one.single.sourceId, 'tc-1');
         expect(one.single.projectRoot, '/home/u/alpha');
-        expect(one.single.place?.kind, PlaceKind.inbox);
+        expect(one.single.place?.kind, PlaceKind.now);
 
         // A host-local task covers the serving daemon's own projects, so every
         // ask on that daemon is in scope.

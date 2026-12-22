@@ -170,11 +170,11 @@ until the work it names lands.
 | POST | `/api/library/suggestions/X/approve` | approveSuggestion |  |
 | POST | `/api/library/suggestions/X/dismiss` | dismissSuggestion |  |
 | POST | `/api/library/suggestions/X/undo` | undoSuggestion |  |
-| GET | `/api/marshal/home` | marshalHome | unavailable: 501 until marshal-always-on MA-1; the page then says this daemon can't run Marshal yet |
-| GET | `/api/marshal/watch` | marshalWatch | unavailable: 501 until marshal-always-on MA-2 |
-| POST | `/api/marshal/decisions/X/answer` | answerMarshalDecision | unavailable: 501 until marshal-always-on MA-2 |
+| GET | `/api/marshal/home` | marshalHome | the host's one primary Marshal conversation and its agent state (marshal-always-on MA-1) |
+| GET | `/api/marshal/watch` | marshalWatch | what Marshal is watching, asking and has done (marshal-always-on MA-2) |
+| POST | `/api/marshal/decisions/X/answer` | answerMarshalDecision | the person presses one option on a decision card (marshal-always-on MA-2) |
 | POST | `/api/marshal/watching` | setMarshalWatching | unavailable: 501 until marshal-always-on MA-3 |
-| POST | `/api/marshal/commitments/X/drop` | dropMarshalCommitment | unavailable: 501 until marshal-always-on MA-2 |
+| POST | `/api/marshal/commitments/X/drop` | dropMarshalCommitment | the person stops Marshal watching one commitment (marshal-always-on MA-2) |
 | GET | `/api/marshal/access?host=…` | marshalAccess | the project page's section and a task's access row |
 | PUT | `/api/marshal/access/default` | putMarshalAccessDefault | the project page sets what Marshal may do |
 | PUT | `/api/marshal/access/override` | putMarshalAccessOverride |  |

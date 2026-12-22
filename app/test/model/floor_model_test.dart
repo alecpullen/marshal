@@ -1330,10 +1330,7 @@ void main() {
         ThreadStatus.needsYou,
       );
       // Ended work keeps its own word.
-      expect(
-        endStateWord(factoryItem(state: 'stopped'), held: true),
-        'Stopped',
-      );
+      expect(endStateWord(factoryItem(state: 'stopped'), held: true), 'Paused');
     });
 
     test('keeps its lane and runs nothing in it', () {

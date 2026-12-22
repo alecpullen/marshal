@@ -36,6 +36,11 @@ type projectChild struct {
 	child   *Child
 	reg     *Registry
 	version string
+	// coordinator marks the host's one Marshal conversation's child: it is
+	// rooted in a coordinator task's working directory, is never reported as
+	// a project, and is never reaped for being idle (D1). It is fixed when
+	// the child is created.
+	coordinator bool
 	// envWarning is why the environment the started child runs with fell
 	// back, empty when it resolved (P4 D7). It belongs to the generation
 	// that was built, so a restart keeps it.
@@ -171,13 +176,40 @@ func (f *Fleet) projectChildForRoot(root, socket string) (*Child, error) {
 	if f.newProjectChild != nil {
 		return f.newProjectChild(root, socket)
 	}
+	args := []string{"--viewers", "unix://" + socket}
+	if f.isCoordinatorRoot(root) {
+		// A coordinator child composes Marshal's coordinator conversation
+		// (D1): the agent takes the coordination role and its session
+		// opens under the task's own working directory.
+		args = append(args, "--coordinator")
+	}
 	return &Child{
 		MarshalBin: f.marshalBin,
-		Args:       []string{"--viewers", "unix://" + socket},
+		Args:       args,
 		Dir:        root,
 		Socket:     f.socketOptions(root),
 		Owner:      "project " + root,
 	}, nil
+}
+
+// isCoordinatorRoot reports whether root is a coordinator task's own
+// daemon-managed working directory. A fleet whose server opened no
+// coordinator store has none.
+func (f *Fleet) isCoordinatorRoot(root string) bool {
+	svc := f.coordinator.Load()
+	if svc == nil || svc.store == nil || root == "" {
+		return false
+	}
+	_, ok := svc.store.ByWorkDir(root)
+	return ok
+}
+
+// projectChild reports one already-created project child entry without
+// starting anything. It is nil for a root no child has been built for.
+func (f *Fleet) projectChild(root string) *projectChild {
+	f.projMu.Lock()
+	defer f.projMu.Unlock()
+	return f.projects[filepath.Clean(root)]
 }
 
 // projectChildFor returns root's project child, starting it on first use.
@@ -199,7 +231,7 @@ func (f *Fleet) projectChildFor(ctx context.Context, root string) (*projectChild
 	}
 	pc, ok := f.projects[root]
 	if !ok {
-		pc = &projectChild{root: root, socket: viewerSocketPath(f.stateDir, root)}
+		pc = &projectChild{root: root, socket: viewerSocketPath(f.stateDir, root), coordinator: f.isCoordinatorRoot(root)}
 		f.projects[root] = pc
 	}
 	f.projMu.Unlock()
@@ -228,8 +260,9 @@ func (f *Fleet) projectChildFor(ctx context.Context, root string) (*projectChild
 // caller brought up.
 func (f *Fleet) projectChildLive(pc *projectChild) bool {
 	pc.mu.Lock()
-	defer pc.mu.Unlock()
-	return pc.child != nil && pc.ready
+	child, ready := pc.child, pc.ready
+	pc.mu.Unlock()
+	return child != nil && ready && !child.ended()
 }
 
 // forgetProjectChild removes pc from the map, if it is still the entry there.
@@ -336,8 +369,12 @@ func (f *Fleet) startProjectChild(ctx context.Context, pc *projectChild) error {
 // process.
 func (f *Fleet) projectChildReady(pc *projectChild) bool {
 	pc.mu.Lock()
-	defer pc.mu.Unlock()
-	return pc.ready
+	child, ready := pc.child, pc.ready
+	pc.mu.Unlock()
+	// A child whose supervision has ended is not ready: its process is gone
+	// and requests fail, so the next caller has to build a replacement
+	// rather than reuse it.
+	return child != nil && ready && !child.ended()
 }
 
 // projectChildUsable reports whether pc is still the fleet's live entry for
@@ -370,10 +407,17 @@ func (f *Fleet) projectChildUsable(pc *projectChild) error {
 func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (*Child, error) {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	if pc.ready {
+	if pc.ready && pc.child != nil && !pc.child.ended() {
 		return nil, nil
 	}
 	child := pc.child
+	if child != nil && child.ended() {
+		// A child whose supervision gave up (its process died and no
+		// replacement could start, or its stop finished) cannot be reused:
+		// drop it and its registry so the next generation is built fresh.
+		pc.child, pc.reg, pc.ready = nil, nil, false
+		child = nil
+	}
 	if child == nil {
 		built, warning, err := f.buildProjectChild(ctx, pc.root, pc.socket)
 		if err != nil {
@@ -393,8 +437,10 @@ func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (
 		pc.reg = NewRegistry(child)
 		// A project child's sessions belong to a marshal client (the fleet's
 		// viewers, or the TUI over the attach relay), so the child lets that
-		// client answer the trust question (P4 D8).
-		pc.reg.ClientTrust = true
+		// client answer the trust question (P4 D8). A coordinator child has
+		// no attached client to answer: the daemon opens its session, so
+		// nobody may answer a trust question (D1).
+		pc.reg.ClientTrust = !pc.coordinator
 		// One event log and one classifier for the child, installed before
 		// it starts, as Attach requires (P4 D10 decision 3). The log keeps
 		// every session the child serves, the fleet's and a client's alike:
@@ -576,6 +622,11 @@ func (f *Fleet) lingerDuration() time.Duration {
 // running, so nothing reaps it (decision 2). The caller holds pc.mu.
 func (f *Fleet) armLinger(pc *projectChild) {
 	if pc.linger != nil {
+		return
+	}
+	if pc.coordinator {
+		// Marshal's conversation has an agent behind it for the host's
+		// lifetime (D1): its child is never stopped for being idle.
 		return
 	}
 	if f.pinned(pc.root) {

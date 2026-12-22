@@ -47,6 +47,9 @@ const (
 	ActorClient ActorKind = contract.ActorClient
 	// ActorAgent is a built-in session acting through its own tools.
 	ActorAgent ActorKind = contract.ActorAgent
+	// ActorFactory is the factory itself acting with no caller behind the
+	// operation, as its own stop of an item does.
+	ActorFactory ActorKind = contract.ActorFactory
 )
 
 // proxySecretHeader is the header the proxy adds [daemon] web_proxy_secret in.

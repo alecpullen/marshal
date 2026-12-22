@@ -24,7 +24,7 @@ void main() {
       'recovering': (Stage.implement, ThreadStatus.running, null),
       'ready': (Stage.ready, ThreadStatus.ready, null),
       'stopping': (Stage.plan, ThreadStatus.running, 'Stopping'),
-      'stopped': (Stage.plan, ThreadStatus.idle, 'Stopped'),
+      'stopped': (Stage.plan, ThreadStatus.idle, 'Paused'),
       'closed': (Stage.plan, ThreadStatus.idle, 'Closed'),
       // A draft thrown away before it was approved: terminal, at the end
       // stage, and idle because nothing will run for it (factory-authoring 1
@@ -570,6 +570,24 @@ void main() {
         'The tree',
         reason: 'nothing was passed over, so the bridge’s message stands',
       );
+    });
+
+    test('an escalation step the factory took is its own, not the person’s', () {
+      // An `auto` entry matches no role prefix and points at no effect, so
+      // without reading the flag it would be attributed to the person reading.
+      final entry = activityOf(
+        factoryItem(
+          history: [
+            factoryEvent(
+              1,
+              'escalation_grant',
+              'guided round granted instead of not_converging',
+              auto: true,
+            ),
+          ],
+        ),
+      ).single;
+      expect(entry.who, 'The factory');
     });
 
     test('a provider limit says which provider stopped which turn', () {

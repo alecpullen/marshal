@@ -12,7 +12,7 @@ import 'package:marshal_app/src/model/selection.dart' show ProjectMemory;
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
-import 'package:marshal_app/src/ui/overview/overview.dart';
+import 'package:marshal_app/src/ui/now/now_place.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart' show Sidebar;
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
@@ -61,6 +61,11 @@ void main() {
 
   /// Lets an answer's real round trip run: a pump advances the widget-side
   /// futures, and the delay gives the in-process bridge its time.
+  ///
+  /// The last pump advances the clock past a page transition: `/now` is a route
+  /// of its own (Studio redesign D8), so opening a project's conversation
+  /// from it runs one, and the page it leaves stays in the tree until the
+  /// transition lands.
   Future<void> settleIo(WidgetTester tester) async {
     for (var i = 0; i < 8; i++) {
       await tester.pump();
@@ -69,6 +74,7 @@ void main() {
       );
     }
     await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
   }
 
   /// A memory over a map this test can read back: the preference store's own
@@ -153,7 +159,7 @@ void main() {
           ),
         ),
         startPage: startPage,
-        initialPlace: initialPlace ?? const Place.overview(),
+        initialPlace: initialPlace ?? const Place.now(),
       ),
     );
     await settleIo(tester);
@@ -380,24 +386,26 @@ void main() {
       tester,
       fixture!,
       memory: store.memory,
-      startPage: const StartPlace(Place.overview()),
+      startPage: const StartPlace(Place.now()),
     );
-    expect(find.byType(Overview), findsOneWidget);
+    expect(find.byType(NowPlace), findsOneWidget);
 
     await openDrawer(tester);
     await tester.tap(sidebarRow('marshal'));
     await settleIo(tester);
     expect(find.byType(ProjectComposer), findsOneWidget);
-    expect(find.byType(Overview), findsNothing);
+    expect(find.byType(NowPlace), findsNothing);
 
     // Back delivers the address of the place before the conversation.
-    await tester.binding.handlePushRoute('/overview');
-    await tester.pump();
+    await tester.binding.handlePushRoute('/now');
     // The router answers the path itself; the screen opens the place the
-    // address names (architecture.md §3).
+    // address names (architecture.md §3), and the router resolves the
+    // address over a frame and runs the page transition.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(tester.takeException(), isNull);
 
-    expect(find.byType(Overview), findsOneWidget);
+    expect(find.byType(NowPlace), findsOneWidget);
     expect(find.byType(ProjectComposer), findsNothing);
   });
 

@@ -3,12 +3,10 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/transport.dart';
-import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/watches_model.dart';
 import 'package:marshal_app/src/ui/automations/watch_form.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
-import 'package:marshal_app/src/ui/overview/overview.dart';
 
 /// A transport that answers canned routes and records what was asked.
 class _Scripted implements Transport {
@@ -585,51 +583,5 @@ void main() {
     await tester.tap(find.text('the queue'));
     await tester.pumpAndSettle();
     expect(find.text('Open agent'), findsNothing);
-  });
-
-  testWidgets('a tripped watch appears in the Overview card', (tester) async {
-    final model = WatchesModel(
-      BridgeClient(
-        _Scripted({
-          'GET /api/watches': const Response(status: 200, body: '[]'),
-        }),
-      ),
-      now: now,
-      host: 'local',
-    );
-    addTearDown(model.dispose);
-
-    await pump(
-      tester,
-      Overview(
-        overview: OverviewModel(
-          needsYou: const [],
-          running: const [],
-          needsYouTotal: 0,
-          sources: const [],
-          projects: const [],
-          capacity: const [],
-          spend: null,
-        ),
-        now: now,
-        automations: model.tripped.isEmpty
-            ? const [
-                TrippedWatch(
-                  host: 'local',
-                  name: 'the gate',
-                  agent: 'Agent a-1',
-                  action: 'Reroutes default to local/deepseek',
-                  age: '4m',
-                ),
-              ]
-            : model.tripped,
-      ),
-    );
-    expect(find.text('Automations'), findsOneWidget);
-    expect(find.text('the gate'), findsOneWidget);
-    expect(
-      find.text('Agent a-1 · Reroutes default to local/deepseek'),
-      findsOneWidget,
-    );
   });
 }

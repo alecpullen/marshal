@@ -348,6 +348,23 @@ type FactoryConfig struct {
 	// It is normalized where a draft is made and omitted when empty, so a
 	// configuration written before touches existed keeps its bytes.
 	Touches []string `json:"touches,omitempty"`
+	// Escalation is the budget the factory spends before a convergence or
+	// allowance stop reaches a person. It is optional and omitted when unset,
+	// so a configuration written before escalation existed keeps its bytes.
+	Escalation *FactoryEscalation `json:"escalation,omitempty"`
+}
+
+// FactoryEscalation is the budget the factory spends before a convergence or
+// allowance stop reaches a person.
+type FactoryEscalation struct {
+	// Rounds is how many guided rounds to grant, each carrying the retry brief.
+	Rounds int `json:"rounds,omitempty"`
+	// ImplementerFallback is the implementer route to try once the guided
+	// rounds are spent; empty means no fallback.
+	ImplementerFallback json.RawMessage `json:"implementerFallback,omitempty"`
+	// FallbackRounds is how many rounds the fallback route gets (default 1
+	// when a fallback is set).
+	FallbackRounds int `json:"fallbackRounds,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -587,6 +604,11 @@ type FactoryWorker struct {
 	// carries no host and reads as local. It is omitted when empty, so an
 	// older record keeps the bytes it always wrote.
 	Host string `json:"host,omitempty"`
+	// Retired marks a paused worker whose checkout the pause reclaimed: the
+	// record is kept so a resume prepares the checkout again from the item's
+	// branch (factory pause and close D6). It is omitted when false, so a
+	// record written before it existed keeps its bytes.
+	Retired bool `json:"retired,omitempty"`
 }
 
 type FactoryPR struct {
@@ -1160,6 +1182,10 @@ type FactoryEffect struct {
 	// It is absent for a turn outside a pool and for an older effect, which
 	// keeps its bytes.
 	PoolRoute *FactoryProviderPoolRoute `json:"poolRoute,omitempty"`
+	// PoolReason says why PoolRoute was chosen, in words a person reads
+	// (background lanes D4). It is recorded in the same append as PoolRoute,
+	// and omitted for a turn outside a pool and for an older effect.
+	PoolReason string `json:"poolReason,omitempty"`
 	// StallRetries counts how many times this effect has been re-dispatched
 	// after its model provider's stream stalled, and StallCause is the
 	// transport cause that stalled it last. Both are journalled with the
@@ -1182,6 +1208,10 @@ type FactoryEffect struct {
 	// so a record journalled before it existed keeps its bytes and a client
 	// falls back to the decision's own prose.
 	FailureCode string `json:"failureCode,omitempty"`
+	// Comment is the person's words a `close_pr` effect writes on the pull
+	// request before closing it (factory pause and close D3). Every other kind
+	// leaves it empty, so an earlier record keeps its bytes.
+	Comment string `json:"comment,omitempty"`
 }
 
 // FactoryDirectCIRepair is the compact evidence a direct CI repair carries: the
@@ -1438,6 +1468,10 @@ type FactoryEvent struct {
 	// what was unpublished (multi-host factory design H7, decision 3). It is
 	// omitted on every other event, so an earlier record keeps its bytes.
 	HostLoss *FactoryHostLoss `json:"hostLoss,omitempty"`
+	// Auto marks an entry the factory wrote on its own, without a person: an
+	// escalation grant or fallback (factory auto-settle). It is appended last
+	// and omitted when false, so every earlier record keeps its bytes.
+	Auto bool `json:"auto,omitempty"`
 }
 
 // FactoryUnpublished is what a lost host had produced and the home had not
@@ -1806,6 +1840,14 @@ type FactoryItemPage struct {
 	ClosedWorkerIDs []string `json:"closedWorkerIds,omitempty"`
 }
 
+// FactoryCloseCommand is what the person chose about the pull request of an
+// item they closed: ClosePR asks the factory to comment the reason on the pull
+// request and close it (factory pause and close D3). A close without it leaves
+// the pull request open.
+type FactoryCloseCommand struct {
+	ClosePR bool `json:"closePR"`
+}
+
 type FactoryCommand struct {
 	RequestID        string `json:"requestId"`
 	Kind             string `json:"kind"`
@@ -1841,6 +1883,11 @@ type FactoryCommand struct {
 	// choice and the brief. Every other kind leaves it nil, so a command those
 	// kinds do not carry marshals as it always did.
 	Delivery *FactoryDeliveryChoice `json:"delivery,omitempty"`
+	// Close is the optional payload of the `close` command: whether the person
+	// also chose to close the pull request (factory pause and close D3). Every
+	// other kind leaves it nil, so a command those kinds do not carry marshals
+	// as it always did.
+	Close *FactoryCloseCommand `json:"close,omitempty"`
 	// Queue is the structured payload of the `rank` command: the neighbour the
 	// item is placed beside, or neither for the bottom of the queue. Every
 	// other kind leaves it nil, so a command those kinds do not carry marshals
@@ -2346,6 +2393,12 @@ type FactoryHostSettings struct {
 	PausedAt     string `json:"pausedAt,omitempty"`
 	PausedBy     string `json:"pausedBy,omitempty"`
 	PausedReason string `json:"pausedReason,omitempty"`
+
+	// ProviderSpillPercent is the used percentage of a metered provider's
+	// fullest window at which ordinary turns stop spilling onto it: 0 to 100.
+	// Absent (0) is the default of 50 (background lanes D3). It is omitted
+	// when zero, so a host that never wrote it keeps the bytes it had.
+	ProviderSpillPercent int `json:"providerSpillPercent,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical
@@ -2385,7 +2438,19 @@ type FactoryProviderBudget struct {
 	Requests           int      `json:"requests,omitempty"`
 	CapacityErrorCodes []string `json:"capacityErrorCodes,omitempty"`
 	Namespace          string   `json:"namespace,omitempty"`
+	// Kind says how the provider is limited: "metered" (the default, also
+	// when absent) spends a quota, and "unlimited" is limited only by its
+	// lanes (background lanes D1). Nothing is inferred from the provider's
+	// name.
+	Kind string `json:"kind,omitempty"`
 }
+
+// FactoryProviderBudget.Kind values: a metered provider spends a quota, and an
+// unlimited provider is limited only by its lanes (background lanes D1).
+const (
+	FactoryProviderMetered   = "metered"
+	FactoryProviderUnlimited = "unlimited"
+)
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
 // stored settings, the host's agent-slot limit, the lanes actually in use —

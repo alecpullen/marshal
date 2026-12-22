@@ -44,9 +44,10 @@ const (
 	// newer build is refused rather than guessed at. Version 2 added
 	// assignments and their dispatch identity; version 3 added the delivery a
 	// task posts back to its source thread; version 4 added the per-destination
-	// observation state reconciliation resumes from. Each addition is additive:
-	// an older document loads with none of what it predates.
-	coordinatorVersion = 4
+	// observation state reconciliation resumes from; version 5 added the host's
+	// one primary task and its stored session. Each addition is additive: an
+	// older document loads with none of what it predates.
+	coordinatorVersion = 5
 	// coordinatorDocumentLimit bounds the document this build will read, so a
 	// corrupt or hostile file cannot allocate without limit. It is also the
 	// bound a mutation is refused at (see persistLocked): a document this build
@@ -264,12 +265,21 @@ func openCoordinatorStore(dir string, now func() time.Time) (*coordinatorStore, 
 	if doc.Version < 1 {
 		return s, nil
 	}
+	primary := ""
 	for _, rec := range doc.Tasks {
 		if rec.Task.ID == "" {
 			return nil, fmt.Errorf("%w: coordinator record with no task id", ErrCoordinatorUnavailable)
 		}
 		if _, dup := s.tasks[rec.Task.ID]; dup {
 			return nil, fmt.Errorf("%w: coordinator task %s appears twice", ErrCoordinatorUnavailable, rec.Task.ID)
+		}
+		// One host has one primary conversation: a document holding two is
+		// corrupt, and choosing between them would silently drop one.
+		if rec.Task.Primary {
+			if primary != "" {
+				return nil, fmt.Errorf("%w: coordinator tasks %s and %s both name the primary conversation", ErrCoordinatorUnavailable, primary, rec.Task.ID)
+			}
+			primary = rec.Task.ID
 		}
 		if rec.RequestID != "" {
 			if _, dup := s.requests[rec.RequestID]; dup {
@@ -620,6 +630,123 @@ func (s *coordinatorStore) BySession(sessionID string) (contract.CoordinatorTask
 		}
 	}
 	return contract.CoordinatorTask{}, false
+}
+
+// EnsurePrimary returns the host's one primary task, creating it when none
+// exists, and reports whether this call created it. It never promotes an older
+// task: a store holding tasks but no primary gains a new task titled "Marshal"
+// with host-local scope and an empty session, which the daemon opens.
+func (s *coordinatorStore) EnsurePrimary() (contract.CoordinatorTask, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.writable(); err != nil {
+		return contract.CoordinatorTask{}, false, err
+	}
+	for _, rec := range s.tasks {
+		if rec.Task.Primary {
+			return rec.Task, false, nil
+		}
+	}
+	id, err := coordinatorRandomID()
+	if err != nil {
+		return contract.CoordinatorTask{}, false, err
+	}
+	workDir := filepath.Join(s.dir, coordinatorWorkSubpath, id)
+	if err := os.MkdirAll(workDir, coordinatorDirMode); err != nil {
+		return contract.CoordinatorTask{}, false, fmt.Errorf("%w: create coordinator working directory: %v", ErrCoordinatorUnavailable, err)
+	}
+	now := s.now().UTC()
+	rec := coordinatorRecord{
+		Task: contract.CoordinatorTask{
+			ID:        id,
+			Title:     "Marshal",
+			Status:    contract.CoordinatorTaskOpen,
+			Revision:  1,
+			Primary:   true,
+			Projects:  []string{},
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		WorkDir: workDir,
+	}
+	// Write first, then publish: a primary that could not be made durable is
+	// never reported as one the host has.
+	if err := s.persistLocked(func(doc *coordinatorDocument) bool {
+		doc.Tasks = append(doc.Tasks, rec)
+		return true
+	}); err != nil {
+		return contract.CoordinatorTask{}, false, err
+	}
+	s.tasks[rec.Task.ID] = rec
+	return rec.Task, true, nil
+}
+
+// SetTaskSession stores the ACP session the coordinator agent opened for one
+// task, so a restarted daemon resumes the same conversation.
+func (s *coordinatorStore) SetTaskSession(taskID, sessionID string) (contract.CoordinatorTask, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.writable(); err != nil {
+		return contract.CoordinatorTask{}, err
+	}
+	rec, ok := s.tasks[taskID]
+	if !ok {
+		return contract.CoordinatorTask{}, ErrCoordinatorNotFound
+	}
+	if rec.Task.SessionID == sessionID {
+		return rec.Task, nil
+	}
+	rec.Task.SessionID = sessionID
+	rec.Task.Revision++
+	rec.Task.UpdatedAt = s.now().UTC()
+	if err := s.persistLocked(func(doc *coordinatorDocument) bool {
+		for n := range doc.Tasks {
+			if doc.Tasks[n].Task.ID == taskID {
+				doc.Tasks[n] = rec
+				return true
+			}
+		}
+		return false
+	}); err != nil {
+		return contract.CoordinatorTask{}, err
+	}
+	s.tasks[taskID] = rec
+	return rec.Task, nil
+}
+
+// ByWorkDir returns the task whose daemon-managed working directory is root,
+// comparing cleaned absolute paths. It is how the bridge recognises a
+// coordinator task's own directory when a child reports it.
+func (s *coordinatorStore) ByWorkDir(root string) (contract.CoordinatorTask, bool) {
+	root = coordinatorCleanPath(root)
+	if s == nil || root == "" {
+		return contract.CoordinatorTask{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return contract.CoordinatorTask{}, false
+	}
+	for _, rec := range s.tasks {
+		if coordinatorCleanPath(rec.WorkDir) == root {
+			return rec.Task, true
+		}
+	}
+	return contract.CoordinatorTask{}, false
+}
+
+// coordinatorCleanPath canonicalises a path for comparison: trimmed, absolute
+// when it resolves, and cleaned. An empty path stays empty, so no task answers
+// for it.
+func coordinatorCleanPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return filepath.Clean(path)
 }
 
 // Create stores a new task, or replays the one an earlier identical request

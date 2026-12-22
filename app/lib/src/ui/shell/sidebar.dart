@@ -3,12 +3,12 @@ import '../../model/nav_model.dart';
 import '../../model/place.dart';
 import '../../model/thread_ref.dart' as model;
 import '../kit/kit.dart';
+import '../kit/press.dart';
 import '../settings/settings_place.dart';
-import 'host_switcher.dart';
 
 /// The Studio's navigation (design-system.md §5, Navigation): one [NavPanel],
 /// slim or expanded. Every fixed place is an item of it, once, with its icon
-/// and its label; expanded, the host switcher, the projects with their threads
+/// and its label; expanded, the workspace name, the projects with their threads
 /// and the foot's *Open Fleet in TUI* follow them. In Settings the items are
 /// its sections under a Back row (F7 decision 7), drawn by the same panel at
 /// the same width, padding, row height and selection.
@@ -59,12 +59,12 @@ class Sidebar extends StatefulWidget {
   /// What a host's age is measured against.
   final DateTime? now;
 
-  /// Drawn with labels, the host switcher and tree; false draws the slim,
+  /// Drawn with labels, the workspace name and tree; false draws the slim,
   /// icons-only panel.
   final bool expanded;
 
   /// Collapses or expands the panel. Null leaves the toggle out: the narrow
-  /// layout's panel is opened and closed by the bar.
+  /// layout's panel is opened and closed by the app bar.
   final VoidCallback? onToggle;
 
   /// Takes the panel's own width. False fills the parent, which is the narrow
@@ -94,14 +94,18 @@ class _SidebarState extends State<Sidebar> {
       expanded: widget.expanded,
       onToggle: widget.onToggle,
       docked: widget.docked,
-      items: [for (final place in fixed) _item(place)],
-      header: widget.expanded ? _header() : null,
+      lead: widget.expanded ? _lead() : null,
+      items: [
+        for (final place
+            in widget.expanded ? fixed.take(navAboveProjects) : fixed)
+          _item(place),
+      ],
       body: !widget.expanded
           ? const []
           : [
               Padding(
                 // The label is inset as a row's content is; the plus ends at
-                // the edge the panel's plus does.
+                // the edge the search's plus does.
                 padding: const EdgeInsets.fromLTRB(
                   Space.s4,
                   Space.s6,
@@ -122,6 +126,7 @@ class _SidebarState extends State<Sidebar> {
               ),
               for (final project in tree) ..._project(project),
             ],
+      foot: widget.expanded ? _foot(fixed) : null,
       footer: [
         if (widget.onOpenFleetInTui case final open?)
           NavPanelItem(
@@ -133,21 +138,132 @@ class _SidebarState extends State<Sidebar> {
     );
   }
 
-  /// The host switcher above the projects.
-  Widget _header() {
-    final now = widget.now ?? DateTime.now();
+  /// The workspace name at the top of the labelled sidebar (Studio redesign
+  /// D5). The search field below it comes with R7, which wires `⌘K`; the top
+  /// bar carries the search until then.
+  Widget _lead() {
+    final e = Ember.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(Space.s8, 0, Space.s8, Space.s8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          HostSwitcher(
-            hosts: widget.hosts,
-            selected: widget.host,
-            onSelect: widget.onHost ?? (_) {},
-            now: now,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s4,
+              Space.s2,
+              Space.s4,
+              Space.s8,
+            ),
+            child: Text('Marshal', style: e.bodyStrong),
           ),
         ],
+      ),
+    );
+  }
+
+  /// The foot of the labelled sidebar (Studio redesign D5): Settings,
+  /// Automations and Library in `small` `muted`, above the *Hosts* label and
+  /// one row per host with its reachability.
+  Widget _foot(List<NavPlace> fixed) {
+    final now = widget.now ?? DateTime.now();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final place in fixed.skip(navAboveProjects)) _footPlace(place),
+        const SizedBox(height: Space.s8),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(
+            Space.s12,
+            Space.s4,
+            Space.s12,
+            Space.s4,
+          ),
+          child: Label('Hosts'),
+        ),
+        for (final host in widget.hosts) _hostRow(host, now),
+      ],
+    );
+  }
+
+  /// One of the foot's places: a small muted row, still opening the place it
+  /// names.
+  Widget _footPlace(NavPlace place) {
+    final e = Ember.of(context);
+    return Press(
+      onTap: () => _open(Place(place.kind)),
+      selected: place.active,
+      builder: (context, state) => SizedBox(
+        height: Sizes.row,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.s4),
+          child: Row(
+            children: [
+              Icon(
+                _icon(place.kind),
+                size: Sizes.iconInline,
+                color: place.active ? e.accent : e.muted,
+              ),
+              const SizedBox(width: Space.s8),
+              Expanded(
+                child: Text(
+                  place.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.small.tint(place.active ? e.fg : e.muted),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// One host at the foot (Studio redesign D5): its reachability dot, its
+  /// name, and the reachability in words — muted when it is answering and
+  /// `err` when it is not.
+  Widget _hostRow(HostView host, DateTime now) {
+    final e = Ember.of(context);
+    final status = switch (host.reach.name) {
+      'live' => Status.ready,
+      'unreachable' || 'unauthorized' => Status.failed,
+      _ => Status.idle,
+    };
+    final onHost = widget.onHost;
+    final words = host.reachWords(now);
+    return Press(
+      onTap: onHost == null
+          ? null
+          : () => onHost(host.name == widget.host ? null : host.name),
+      builder: (context, state) => SizedBox(
+        height: Sizes.row,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.s4),
+          child: Row(
+            children: [
+              Dot(status, tooltip: words),
+              const SizedBox(width: Space.s8),
+              Expanded(
+                child: Text(
+                  host.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.body.tint(host.live ? e.fg : e.muted),
+                ),
+              ),
+              const SizedBox(width: Space.s8),
+              Flexible(
+                child: Text(
+                  words,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.caption.tint(host.live ? e.muted : e.err),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -291,6 +407,7 @@ class _SidebarState extends State<Sidebar> {
   /// and a place is its icon here).
   static IconData _icon(PlaceKind kind) => switch (kind) {
     PlaceKind.floor => Glyphs.square_grid_2x2,
+    PlaceKind.now => Glyphs.clock,
     PlaceKind.marshal => Glyphs.chat_bubble_2,
     PlaceKind.overview => Glyphs.gauge,
     PlaceKind.inbox => Glyphs.tray,

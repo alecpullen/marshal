@@ -182,13 +182,49 @@ func TestCoordinationRoleIsNotAUserEditableRole(t *testing.T) {
 // shell tool is told why it is absent instead of retrying.
 func TestCoordinationPromptStatesTheBoundary(t *testing.T) {
 	composed := withCoordinationAddendum("repo instructions")
-	for _, want := range []string{"repo instructions", "coordinator", "all clear"} {
+	for _, want := range []string{"repo instructions", "host's factory", "all clear"} {
 		if !containsFold(composed, want) {
 			t.Fatalf("the composed addendum lacks %q:\n%s", want, composed)
 		}
 	}
 	if got := withCoordinationAddendum(""); got != coordinationPromptAddendum {
 		t.Fatal("an empty addendum was not replaced by the coordination directive")
+	}
+}
+
+// TestCoordinationPromptStatesLimits pins the sentences that state the split
+// Marshal may act under (marshal-always-on D10): what it is, that it reports
+// what changed and never that nothing did, the two tools it records and asks
+// with, what it may do alone, what it must ask about, what is only ever the
+// person's, and that it says what it could not read. The bridge enforces all of
+// it; the prompt only explains it, so a model that is refused knows why.
+func TestCoordinationPromptStatesLimits(t *testing.T) {
+	for _, want := range []string{
+		"supervises this host's factory",
+		"Never spend a turn saying that nothing did",
+		"marshal_commit",
+		"marshal_decide",
+		"one question at a time",
+		"recommended option first",
+		"What you may do alone",
+		"reconcile",
+		"retry an item that stopped on a retryable cause, at most twice a day per item",
+		"create a draft fix plan",
+		"What needs a decision",
+		"stopping or closing an item",
+		"changing priorities or dependencies",
+		"revising an approved plan",
+		"granting extra rounds",
+		"What is only ever the person's",
+		"merging",
+		"approving a plan to start",
+		"changing what you may do",
+		"Say what you could not read",
+		"You cannot run commands or edit files",
+	} {
+		if !containsFold(coordinationPromptAddendum, want) {
+			t.Errorf("the coordination directive does not say %q:\n%s", want, coordinationPromptAddendum)
+		}
 	}
 }
 

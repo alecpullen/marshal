@@ -74,6 +74,8 @@ var auditFragments = map[string]auditFragment{
 			"cancel":                    "cancelled an agent",
 			"coordinator_assign":        "dispatched a coordinated task",
 			"marshal_handoff":           "handed work to Marshal",
+			"marshal_commit":            "recorded what Marshal is watching",
+			"marshal_decide":            "asked the person a question",
 			"factory_create_draft":      "created a draft",
 			"factory_update_draft":      "edited a draft",
 			"factory_approve_and_queue": "approved and queued work",

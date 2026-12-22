@@ -279,6 +279,8 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/coordinator/peers/factory/collect-turn":          {Fragment: "collected a factory turn on a peer host"},
 	"POST /api/coordinator/peers/factory/observe-children":      {Fragment: "read a peer worker's children"},
 	"POST /api/coordinator/peers/factory/cancel-children":       {Fragment: "stopped a peer worker's children"},
+	"POST /api/coordinator/peers/factory/pending-question":      {Fragment: "read a peer worker's pending question"},
+	"POST /api/coordinator/peers/factory/answer-question":       {Fragment: "answered a peer worker's question"},
 	"POST /api/coordinator/peers/factory/continuation-evidence": {Fragment: "read a peer worker's continuation evidence"},
 	"POST /api/coordinator/peers/factory/park":                  {Fragment: "parked a factory worker on a peer host"},
 	"POST /api/coordinator/peers/factory/resume":                {Fragment: "resumed a factory worker on a peer host"},

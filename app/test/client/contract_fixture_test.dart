@@ -143,6 +143,8 @@ final _codecs = <String, _Codec>{
   'FactoryCreate': (json) => FactoryCreate.fromJson(_object(json)).toJson(),
   'FactoryApproval': (json) => FactoryApproval.fromJson(_object(json)).toJson(),
   'FactoryWorker': (json) => FactoryWorker.fromJson(_object(json)).toJson(),
+  'FactoryWorkerRequest': (json) =>
+      FactoryWorkerRequest.fromJson(_object(json)).toJson(),
   'FactoryPR': (json) => FactoryPR.fromJson(_object(json)).toJson(),
   'FactoryCheckKey': (json) => FactoryCheckKey.fromJson(_object(json)).toJson(),
   'FactoryCheck': (json) => FactoryCheck.fromJson(_object(json)).toJson(),

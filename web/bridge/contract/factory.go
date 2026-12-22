@@ -1328,6 +1328,20 @@ type FactoryDecision struct {
 	// kind, and on every decision journalled before it existed, so replay is
 	// unchanged and an absent flag reads as "the factory may answer it".
 	PersonOnly bool `json:"personOnly,omitempty"`
+	// WorkerRequest names the pending mid-turn question a factory worker's
+	// agent parked, when the decision was raised to surface it (factory worker
+	// questions D3). Answering the decision resolves that request instead of
+	// starting a new turn. It is absent on every other kind, and on every
+	// decision journalled before it existed, so replay is unchanged.
+	WorkerRequest *FactoryWorkerRequest `json:"workerRequest,omitempty"`
+}
+
+// FactoryWorkerRequest names one pending mid-turn question a factory worker's
+// agent parked: the session that issued the request and the question's id, so
+// answering the item's decision resolves that request and no other.
+type FactoryWorkerRequest struct {
+	SessionID  string `json:"sessionId"`
+	QuestionID string `json:"questionId"`
 }
 
 // FactoryProvenance attributes one journaled factory mutation to the MCP

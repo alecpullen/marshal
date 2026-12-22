@@ -13363,6 +13363,7 @@ class FactoryDecision {
     required this.createdAt,
     this.choices,
     this.personOnly,
+    this.workerRequest,
   });
 
   final String id;
@@ -13392,6 +13393,12 @@ class FactoryDecision {
   /// kind, and on every decision journalled before it existed, so replay is
   /// unchanged and an absent flag reads as "the factory may answer it".
   final bool? personOnly;
+  /// WorkerRequest names the pending mid-turn question a factory worker's
+  /// agent parked, when the decision was raised to surface it (factory worker
+  /// questions D3). Answering the decision resolves that request instead of
+  /// starting a new turn. It is absent on every other kind, and on every
+  /// decision journalled before it existed, so replay is unchanged.
+  final FactoryWorkerRequest? workerRequest;
 
   factory FactoryDecision.fromJson(Map<String, dynamic> json) {
     return FactoryDecision(
@@ -13411,6 +13418,10 @@ class FactoryDecision {
         (value) => _object(value, FactoryChoice.fromJson),
       ),
       personOnly: json['personOnly'] as bool?,
+      workerRequest: _objectOrNull(
+        json['workerRequest'],
+        FactoryWorkerRequest.fromJson,
+      ),
     );
   }
 
@@ -13436,6 +13447,36 @@ class FactoryDecision {
     if (personOnly != null) {
       json['personOnly'] = personOnly;
     }
+    if (workerRequest != null) {
+      json['workerRequest'] = workerRequest!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryWorkerRequest names one pending mid-turn question a factory worker's
+/// agent parked: the session that issued the request and the question's id, so
+/// answering the item's decision resolves that request and no other.
+class FactoryWorkerRequest {
+  const FactoryWorkerRequest({
+    required this.sessionID,
+    required this.questionID,
+  });
+
+  final String sessionID;
+  final String questionID;
+
+  factory FactoryWorkerRequest.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerRequest(
+      sessionID: json['sessionId'] as String,
+      questionID: json['questionId'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    json['questionId'] = questionID;
     return json;
   }
 }

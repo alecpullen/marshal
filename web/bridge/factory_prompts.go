@@ -2054,6 +2054,12 @@ const factoryImplementerFactoryStepsPrompt = "The factory's own steps: pushing y
 // recommendation never widens the work.
 const factoryChoicesOfferPrompt = "When you stop for the person and know the ways forward, list two to four of them under your question, each a short label to tap with an optional one-sentence note, and mark your own pick \"(recommended)\", so the person can choose one instead of typing it. Mark a recommendation only for an option that stays inside this item's approved plan and scope; never recommend one that widens the work.\n"
 
+// factoryMidTurnQuestionPrompt is the rule both roles share for a question a
+// worker would ask mid-turn: the factory only reads a final report's question,
+// so a decision commits what is done and ends the turn with the question and
+// its options in the report (factory worker questions D5).
+const factoryMidTurnQuestionPrompt = "Do not ask the person questions mid-turn. When you need a decision, commit what is done and end the turn with your question and options in the report.\n"
+
 // factoryChoicesPersonOnlyPrompt is the half that says which questions are the
 // person's alone. A reviewer may name access it does not have: an input it
 // cannot read is a review that cannot be given. An implementer may not — design
@@ -2086,7 +2092,7 @@ func factoryChoicesPersonOnlyPrompt(kind string) string {
 // question is one the worker would have answered itself had it been allowed to
 // continue, so the factory takes the recommendation and carries on.
 func factoryChoicesPrompt(kind string) string {
-	return factoryChoicesOfferPrompt + factoryChoicesPersonOnlyPrompt(kind)
+	return factoryChoicesOfferPrompt + factoryMidTurnQuestionPrompt + factoryChoicesPersonOnlyPrompt(kind)
 }
 
 // factoryRoundCauses is every reason a repair round exists, derived in one place

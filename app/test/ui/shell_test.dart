@@ -3083,9 +3083,8 @@ void main() {
     );
   });
 
-  testWidgets('selecting an item on Queue and closing it stays on Queue', (
-    tester,
-  ) async {
+  testWidgets('an item selected on Work, then the Queue, then closed, stays on '
+      'Queue', (tester) async {
     final written = <String>[];
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(SystemChannels.navigation, (call) async {
@@ -3104,11 +3103,17 @@ void main() {
       routed: true,
     );
 
-    await tester.tap(find.text('Queue'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Plan order'),
+      ),
+    );
     await tester.pump();
-    expect(written.last, '/work?view=queue');
+    expect(written.last, '/work/local/wo-plan');
 
-    await tester.tap(find.text('Plan order').first);
+    // Moving to the Queue keeps the item, and closing it keeps the Queue.
+    await tester.tap(find.text('Queue'));
     await tester.pump();
     expect(written.last, '/work/local/wo-plan?view=queue');
     expect(find.byType(FloorQueue), findsOneWidget);

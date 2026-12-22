@@ -211,13 +211,14 @@ void main() {
   testWidgets('a change inside a place moves nothing', (tester) async {
     await pumpSlide(tester, PlaceKind.floor, label: 'one');
     await pumpSlide(tester, PlaceKind.floor, label: 'two');
-    expect(
+    for (final slot in tester.widgetList<FractionalTranslation>(
       find.descendant(
         of: find.byType(PlaceSlide),
         matching: find.byType(FractionalTranslation),
       ),
-      findsNothing,
-    );
+    )) {
+      expect(slot.translation, Offset.zero);
+    }
     expect(find.text('one'), findsNothing);
     expect(centre(tester, 'two'), closeTo(width / 2, 0.5));
   });

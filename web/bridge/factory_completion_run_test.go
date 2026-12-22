@@ -607,17 +607,15 @@ func historyKinds(before, after []FactoryEvent) []string {
 	return kinds
 }
 
-// TestTickContinuedMergeUnderAnotherDecisionJournalsNothing covers the other half
-// of the closure skip: the merge is recorded once, and the item is not rewritten
-// while it waits for the person for some other reason.
-//
-// A run kept by a completion that merged the delivery pull request but did not
-// complete it — a Merge only — settles into a worker's question with the merged
-// pull request in its journal and nothing in flight. Only the delivery question
-// counted as recorded, so every pass re-entered the closure, changed nothing,
-// and bumped the version: the journal grew for as long as the person took to
-// answer.
-func TestTickContinuedMergeUnderAnotherDecisionJournalsNothing(t *testing.T) {
+// TestStuckMergedItemIsAskedOnNextPass covers an item stuck exactly the way
+// the Studio redesign round was: a run kept by a completion that merged the
+// delivery pull request but did not complete it — a Merge only — settles into a
+// worker's question with the merged pull request in its journal and nothing in
+// flight. Only the delivery question counts as the closure having been dealt
+// with (design D1, D4), so the next pass replaces that question with the
+// delivery question instead of leaving the item asking about work that has
+// merged. Once it is asked, later passes write nothing at all.
+func TestStuckMergedItemIsAskedOnNextPass(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	s, item := runJournal(t, now, 12)
 	item = seedBatch(t, s, item, FactoryMergeBatch{
@@ -654,31 +652,31 @@ func TestTickContinuedMergeUnderAnotherDecisionJournalsNothing(t *testing.T) {
 		BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &merged,
 	}, func() time.Time { return current })
 
-	// One pass lets the scheduler settle the waiting item — its worker parks and
-	// the question stands. The item is re-read only every
-	// factoryWaitingObserveEvery, and the first read after that hold is the one
-	// that brings the delivery association up to date, so it is spent before the
-	// baseline: what follows must write nothing at all.
+	// One pass finds the merge journalled and the item with nothing in flight:
+	// the question it was parked on is superseded by the delivery question.
 	runTick(t, c)
-	settled := currentItem(t, s, waiting.ID)
-	if settled.Decision == nil || settled.Decision.Kind != "question" {
-		t.Fatalf("the continued run lost its question: %s %+v", settled.State, settled.Decision)
+	asked := currentItem(t, s, waiting.ID)
+	if asked.State != "needs_input" || asked.Decision == nil || asked.Decision.Kind != "delivery_decision" {
+		t.Fatalf("a merged item stuck on a question was not asked what the run does next: %s %+v", asked.State, asked.Decision)
 	}
-	current = current.Add(factoryWaitingObserveEvery + time.Minute)
-	runTick(t, c)
-	settled = currentItem(t, s, waiting.ID)
-	version := settled.Version
+	superseded, ok := historyOf(asked, "question_superseded")
+	if !ok || superseded.Message != "pull request #12 merged, so this no longer needs an answer: which base does the continued run target?" {
+		t.Fatalf("the superseded question = %+v, want the worker's words with the pull request's number", superseded)
+	}
+	// Once the item is asked, nothing about it is written again: the delivery
+	// question is the closure dealt with, so the journal stays put.
+	version, history := asked.Version, len(asked.History)
 	for pass := 0; pass < 3; pass++ {
 		current = current.Add(factoryWaitingObserveEvery + time.Minute)
 		runTick(t, c)
 	}
 	after := currentItem(t, s, waiting.ID)
 	if after.Version != version {
-		t.Fatalf("a continued merge under another decision was journalled again: version %d→%d, state %s, new history %v",
-			version, after.Version, after.State, historyKinds(settled.History, after.History))
+		t.Fatalf("the asked merge was journalled again: version %d→%d, state %s, new history %v",
+			version, after.Version, after.State, historyKinds(asked.History, after.History))
 	}
-	if after.Decision == nil || after.Decision.Kind != "question" {
-		t.Fatalf("the question was replaced while the merge was re-read: %s %+v", after.State, after.Decision)
+	if after.Decision == nil || after.Decision.Kind != "delivery_decision" || len(after.History) != history {
+		t.Fatalf("the delivery question was replaced on a later pass: %s %+v", after.State, after.Decision)
 	}
 }
 

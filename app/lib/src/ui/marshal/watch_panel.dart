@@ -151,6 +151,10 @@ class _WatchPanelState extends State<WatchPanel> {
     final since = c.since;
     final expandable = !c.isFactory;
     final open = expandable && _open == c.id;
+    final motion = Motion.of(context, Motion.base);
+    final detail = open
+        ? _detail(context, c)
+        : const SizedBox(width: double.infinity);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -176,14 +180,17 @@ class _WatchPanelState extends State<WatchPanel> {
                 : () => setState(() => _open = open ? null : c.id),
           ),
         ),
-        AnimatedSize(
-          duration: Motion.of(context, Motion.base),
-          curve: Motion.curve,
-          alignment: Alignment.topCenter,
-          child: open
-              ? _detail(context, c)
-              : const SizedBox(width: double.infinity),
-        ),
+        // An animated size of no length asks for a layout during one, so under
+        // Reduce Motion the detail is simply there.
+        if (motion == Duration.zero)
+          detail
+        else
+          AnimatedSize(
+            duration: motion,
+            curve: Motion.curve,
+            alignment: Alignment.topCenter,
+            child: detail,
+          ),
       ],
     );
   }

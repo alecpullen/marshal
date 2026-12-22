@@ -2239,6 +2239,9 @@ func validateFactoryItem(i FactoryItem) error {
 	if _, _, e := factoryNormalizePriority(i.Priority); e != nil {
 		return fmt.Errorf("invalid priority")
 	}
+	if e := validateFactoryHold(i.Hold); e != nil {
+		return e
+	}
 	unsettled := 0
 	for _, e := range i.Effects {
 		switch e.Status {

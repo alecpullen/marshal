@@ -80,7 +80,11 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	"stop_worker":     {Tool: factoryToolAct},
 	// set_route changes an approved item's routes without a retry, so it
 	// is a run control too, offered wherever the item is not over.
-	"set_route": {Tool: factoryToolAct},
+	"set_route":    {Tool: factoryToolAct},
+	"hold":         {Tool: factoryToolAct},
+	"extend_hold":  {Tool: factoryToolAct},
+	"release_hold": {Tool: factoryToolAct},
+	"take_over":    {Tool: factoryToolAct},
 	// move changes which host an item runs on between rounds: it is an
 	// operator's placement decision made from the Studio's Floor, not a client's
 	// action over a run it was granted (multi-host factory design H5).

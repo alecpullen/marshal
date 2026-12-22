@@ -453,6 +453,11 @@ func factoryNeedStateOf(need FactoryItem, ok bool) factoryNeedState {
 	if len(need.PRs) > 0 && need.PRs[len(need.PRs)-1].State == "merged" {
 		return factoryNeedMet
 	}
+	// A held item is not done, whatever its state: its branch may still move.
+	// Only a merged delivery pull request meets a need.
+	if factoryHeld(need) {
+		return factoryNeedWaiting
+	}
 	switch need.State {
 	case "ready":
 		return factoryNeedMet

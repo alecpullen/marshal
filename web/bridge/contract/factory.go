@@ -1563,6 +1563,9 @@ type FactoryItem struct {
 	// empty, so an item journalled before placement existed replays
 	// unchanged.
 	Placement *FactoryPlacement `json:"placement,omitempty"`
+	// Hold is the owner-record while one person or agent has this item. It is
+	// optional, so an item journalled before holds existed replays unchanged.
+	Hold      *FactoryItemHold  `json:"hold,omitempty"`
 	Branch    string            `json:"branch"`
 	BaseSHA   string            `json:"baseSha"`
 	Version   uint64            `json:"version"`
@@ -1765,9 +1768,11 @@ type FactoryItemSummary struct {
 	// design H5, decision 3). It is absent for an item placed on no host yet,
 	// and for a journal written before placement existed.
 	Placement *FactoryPlacement `json:"placement,omitempty"`
-	Branch    string            `json:"branch"`
-	BaseSHA   string            `json:"baseSha"`
-	Version   uint64            `json:"version"`
+	// Hold is the owner-record while one person or agent has this item.
+	Hold    *FactoryItemHold `json:"hold,omitempty"`
+	Branch  string           `json:"branch"`
+	BaseSHA string           `json:"baseSha"`
+	Version uint64           `json:"version"`
 	// Priority is the item's own tier, as FactoryItem carries it: urgent, high,
 	// normal or low, and "" for an item authored before priorities existed. A
 	// list read can arrive before the status route has answered for the item,
@@ -1888,6 +1893,9 @@ type FactoryCommand struct {
 	// other kind leaves it nil, so a command those kinds do not carry marshals
 	// as it always did.
 	Close *FactoryCloseCommand `json:"close,omitempty"`
+	// Hold is the structured payload of the hold commands. Every other
+	// kind leaves it nil, so those commands marshal as they always did.
+	Hold *FactoryHoldCommand `json:"hold,omitempty"`
 	// Queue is the structured payload of the `rank` command: the neighbour the
 	// item is placed beside, or neither for the bottom of the queue. Every
 	// other kind leaves it nil, so a command those kinds do not carry marshals

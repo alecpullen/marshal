@@ -119,6 +119,10 @@ func factoryNeedStartSatisfied(need FactoryItem) bool {
 	if factoryNeedMerged(need) {
 		return true
 	}
+	if factoryHeld(need) {
+		// A held item's branch may still move, so it is no head to start on.
+		return false
+	}
 	// A failed need is the one factoryNeedStateOf already names: reading that
 	// rule here keeps the start gate and the needs gate from drifting apart.
 	if factoryNeedStateOf(need, true) == factoryNeedFailed {
@@ -193,7 +197,7 @@ func factoryNeedsStart(settings FactoryHostSettings, view factoryItemView, i Fac
 		case factoryNeedFailed:
 			failed = append(failed, id)
 		default:
-			if early && factoryNeedStartSatisfied(need) {
+			if early && !factoryHeld(need) && factoryNeedStartSatisfied(need) {
 				continue
 			}
 			waiting = append(waiting, id)

@@ -625,7 +625,7 @@ func (q *factoryQueueContext) laneClaimants() []factoryLaneClaimant {
 // step gate applies before a lane, in the order it applies them; the lane count
 // itself is left to the caller.
 func (q *factoryQueueContext) laneClaimant(i FactoryItem) (factoryLaneClaimant, bool) {
-	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) || q.lanesH[i.ID] || factoryEffectInFlight(i) {
+	if !factoryOwnsState(i.State) || factoryWorkPaused(i) || q.lanesH[i.ID] || factoryEffectInFlight(i) {
 		return factoryLaneClaimant{}, false
 	}
 	// A decision, and a worker parked on a request only a person answers, are
@@ -862,7 +862,7 @@ func (q *factoryQueueContext) notAlongsideBlocked(i FactoryItem) []string {
 // that is not held. A draft is never approved by this pass, and a paused item or
 // one whose provider is held is left for the scheduler's own gates.
 func (q *factoryQueueContext) backfillEligible(i FactoryItem) bool {
-	if q == nil || i.State != "queued" || factoryRevisionWorkPaused(i) || factoryEffectInFlight(i) {
+	if q == nil || i.State != "queued" || factoryWorkPaused(i) || factoryEffectInFlight(i) {
 		return false
 	}
 	if len(i.Needs) > 0 {
@@ -1084,6 +1084,15 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	// continued run does next, which is the person's move, not nobody's.
 	if !factoryOwnsState(i.State) || factoryNeedMerged(i) && i.Decision == nil {
 		return contract.FactoryWaitingNone, time.Time{}
+	}
+	if factoryHeld(i) {
+		// A held item waits on its hold, never on the person: the owner has
+		// the next move, and what the item might otherwise be asking waits.
+		since := i.Hold.Since
+		if since.IsZero() {
+			since = i.UpdatedAt
+		}
+		return contract.FactoryWaitingHeld, since
 	}
 	if i.Decision != nil {
 		return contract.FactoryWaitingPerson, i.Decision.CreatedAt

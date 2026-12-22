@@ -1058,7 +1058,7 @@ func buildAgentRunner(ctx context.Context, cfg config.Config, state *session.Sta
 	// runtime's too: the wrapper wires the tools to an empty one and returns
 	// it.
 	lspHandle := lsp.NewHandle(nil, nil, state.Logger())
-	runner, reg, swarmRunner, mcpMgr, snapSvc, commandService, _, desktopCloser, subagentFactory, pipelineFactory, planAuthorFactory, swarmOverrideFactory, err := buildAgentRunnerWithLock(ctx, cfg, state, database, projectID, skillIndex, dataDir, nil, additionalDirs, jobBroker, nil, nil, configReloader, homeDir, &swarm.WriteLock{}, nil, lspHandle, nil, auth...)
+	runner, reg, swarmRunner, mcpMgr, snapSvc, commandService, _, desktopCloser, subagentFactory, pipelineFactory, planAuthorFactory, swarmOverrideFactory, err := buildAgentRunnerWithLock(ctx, cfg, state, database, projectID, skillIndex, dataDir, nil, additionalDirs, jobBroker, nil, nil, configReloader, homeDir, &swarm.WriteLock{}, nil, lspHandle, nil, nil, auth...)
 	var jobMgr *native.JobManager
 	if commandService != nil {
 		jobMgr = commandService.manager
@@ -1121,7 +1121,7 @@ func subagentDefaultsFor(cfg config.Config, route routing.Route) session.Subagen
 // and the diagnostics checker are wired to. The build never creates or
 // starts a language server: the runtime points the handle at the project
 // host's pooled servers (Runtime.bindLSP). A nil handle wires no LSP.
-func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *session.State, database *db.DB, projectID int64, skillIndex *skills.Index, dataDir string, images *imagepayload.Store, additionalDirs []string, jobBroker *pubsub.Broker[native.JobEvent], watchBroker *pubsub.Broker[watch.Event], watchResumeCell *WatchResumeHook, configReloader func(config.Config) error, homeDir string, writeLock *swarm.WriteLock, service *conversationCommandService, lspHandle *lsp.Handle, studio *marshalStudioCredential, auth ...provider.AuthResolver) (*agent.Runner, *registry.Registry, *swarm.Orchestrator, *mcp.Manager, *snapshot.Rooted, *conversationCommandService, *watch.Manager, func(), agent.SubagentRunnerFactory, func(planPath string, overrides map[routing.AgentRole]string) PipelineRunner, sddauthor.Factory, SwarmOverrideFactory, error) {
+func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *session.State, database *db.DB, projectID int64, skillIndex *skills.Index, dataDir string, images *imagepayload.Store, additionalDirs []string, jobBroker *pubsub.Broker[native.JobEvent], watchBroker *pubsub.Broker[watch.Event], watchResumeCell *WatchResumeHook, configReloader func(config.Config) error, homeDir string, writeLock *swarm.WriteLock, service *conversationCommandService, lspHandle *lsp.Handle, studio *marshalStudioCredential, preferenceProvider agent.PreferenceProvider, auth ...provider.AuthResolver) (*agent.Runner, *registry.Registry, *swarm.Orchestrator, *mcp.Manager, *snapshot.Rooted, *conversationCommandService, *watch.Manager, func(), agent.SubagentRunnerFactory, func(planPath string, overrides map[routing.AgentRole]string) PipelineRunner, sddauthor.Factory, SwarmOverrideFactory, error) {
 	authResolver := effectiveAuthResolver(firstAuthResolver(auth))
 	resolver := newRoutedProviderResolver(cfg, dataDir, authResolver).withSessionID(state.SessionID())
 	modelProbe := modelProbeFunc(cfg, dataDir)
@@ -1502,7 +1502,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	// writes must serialize on the same gate. The lock is the caller's
 	// (buildAgentRunnerWithLock passes the runtime's stable lock so a config
 	// reload reuses the same gate in-flight children already hold).
-	subagentFactory, subagentResolver := buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, parentPricing, parentPricingKnown, writeLock, nativeOpts, watchManager, commandService)
+	subagentFactory, subagentResolver := buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, parentPricing, parentPricingKnown, writeLock, nativeOpts, watchManager, commandService, preferenceProvider)
 	if err := reg.Register(agent.NewSubagentTool(
 		subagentFactory,
 		subagentResolver,
@@ -1574,6 +1574,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	runner.SkillIndex = skillIndex
 	runner.RouteResolver = resolver
 	runner.MemoryProvider = newDBMemoryProvider(database)
+	runner.PreferenceProvider = preferenceProvider
 	runner.ProjectID = projectID
 	recorder := metricsRecorder(database, projectID, state.SessionID(), state.Logger())
 	runner.MetricsObserver = recorder
@@ -1842,7 +1843,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 			runner.Classifier = agent.NewModelClassifier(routerProvider, routerRoute.Preset.Model)
 		}
 	}
-	swarmRunner := buildSwarmRunner(cfg, state, reg, pol, resolver, database, projectID, skillIndex, modelProbe)
+	swarmRunner := buildSwarmRunner(cfg, state, reg, pol, resolver, database, projectID, skillIndex, modelProbe, preferenceProvider)
 	// swarmOverrideFactory builds a per-run RunnerFactory with role→preset
 	// overrides applied to a copy of the routing config. The provider cache
 	// is shared with the startup resolver so providers are not rebuilt per
@@ -1851,21 +1852,22 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	swarmOverrideFactory := func(overrides map[routing.AgentRole]string) swarm.RunnerFactory {
 		perRunResolver := resolver.withRoleOverrides(overrides)
 		spec := roleRunnerSpec{
-			cfg:              cfg,
-			state:            state,
-			pol:              pol,
-			resolver:         perRunResolver,
-			reg:              reg,
-			readOnlyReg:      registry.ReadOnlyView(reg),
-			testerReg:        registry.TesterView(reg),
-			skillIndex:       skillIndex,
-			memory:           newDBMemoryProvider(database),
-			projectID:        projectID,
-			modelProbe:       modelProbe,
-			database:         database,
-			writeGate:        &swarm.WriteLock{},
-			metricsObserver:  metricsRecorder(database, projectID, state.SessionID(), state.Logger()),
-			applyAgentLimits: true,
+			cfg:                cfg,
+			state:              state,
+			pol:                pol,
+			resolver:           perRunResolver,
+			reg:                reg,
+			readOnlyReg:        registry.ReadOnlyView(reg),
+			testerReg:          registry.TesterView(reg),
+			skillIndex:         skillIndex,
+			memory:             newDBMemoryProvider(database),
+			preferenceProvider: preferenceProvider,
+			projectID:          projectID,
+			modelProbe:         modelProbe,
+			database:           database,
+			writeGate:          &swarm.WriteLock{},
+			metricsObserver:    metricsRecorder(database, projectID, state.SessionID(), state.Logger()),
+			applyAgentLimits:   true,
 		}
 		return spec.newRunner
 	}
@@ -1889,9 +1891,9 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		desktopCloser = closer
 	}
 
-	subagentFactory, _ = buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger()), pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing), writeLock, nativeOpts, watchManager, commandService)
+	subagentFactory, _ = buildSubagentFactoryWithLock(cfg, state, resolvedProvider, reg, pol, route.Preset.Model, router, resolver, database, projectID, pricing.Lookup(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing, state.Logger()), pricing.Known(route.Preset.Provider, route.Preset.Model, route.Preset.Pricing), writeLock, nativeOpts, watchManager, commandService, preferenceProvider)
 	pipelineFactory := func(planPath string, overrides map[routing.AgentRole]string) PipelineRunner {
-		controller := buildPipelineController(cfg, state, reg, pol, resolver, database, projectID, skillIndex, commandRunner, planPath, modelProbe, overrides, commandService, images)
+		controller := buildPipelineController(cfg, state, reg, pol, resolver, database, projectID, skillIndex, commandRunner, planPath, modelProbe, overrides, commandService, preferenceProvider, images)
 		// A plan the controller cannot build must come back as a true nil
 		// interface: callers branch on == nil to report "could not build a
 		// runner" instead of running a non-nil interface wrapping nil.
@@ -1900,7 +1902,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		}
 		return controller
 	}
-	planAuthorFactory := buildPlanAuthorFactory(cfg, state, reg, pol, resolver, database, projectID, skillIndex, commandRunner, commandService, images)
+	planAuthorFactory := buildPlanAuthorFactory(cfg, state, reg, pol, resolver, database, projectID, skillIndex, commandRunner, commandService, images, preferenceProvider)
 
 	// The generation is committed last, and only on the success path: every
 	// candidate above has been built and validated, so this is the point at
@@ -2022,18 +2024,19 @@ func modelProbeFunc(cfg config.Config, dataDir string) func(provider, model stri
 // role-runner factories. The final three fields are the intentional
 // differences between the two orchestrators; everything else is shared.
 type roleRunnerSpec struct {
-	cfg         config.Config
-	state       *session.State
-	pol         *policy.PolicyEngine
-	resolver    *routedProviderResolver
-	reg         *registry.Registry
-	readOnlyReg *registry.Registry
-	testerReg   *registry.Registry // nil for SDD: ScopeTester falls back to reg
-	skillIndex  *skills.Index
-	memory      *dbMemoryProvider
-	projectID   int64
-	modelProbe  func(provider, model string) agent.ModelProbe
-	database    *db.DB // nil-safe: only used for pipeline child rollover (Task 7)
+	cfg                config.Config
+	state              *session.State
+	pol                *policy.PolicyEngine
+	resolver           *routedProviderResolver
+	reg                *registry.Registry
+	readOnlyReg        *registry.Registry
+	testerReg          *registry.Registry // nil for SDD: ScopeTester falls back to reg
+	skillIndex         *skills.Index
+	memory             *dbMemoryProvider
+	preferenceProvider agent.PreferenceProvider
+	projectID          int64
+	modelProbe         func(provider, model string) agent.ModelProbe
+	database           *db.DB // nil-safe: only used for pipeline child rollover (Task 7)
 
 	writeGate        agent.WriteGate         // swarm only; nil for SDD
 	metricsObserver  func(agent.TurnMetrics) // swarm only; nil for SDD
@@ -2134,6 +2137,7 @@ func (s roleRunnerSpec) newRunner(role agent.AgentRole, scope swarm.RegistryScop
 	r.WriteGate = s.writeGate
 	r.SkillIndex = s.skillIndex
 	r.MemoryProvider = s.memory
+	r.PreferenceProvider = s.preferenceProvider
 	r.ProjectID = s.projectID
 	r.MetricsObserver = s.metricsObserver
 	if s.cfg.Agent.ReconnectMaxWaitSeconds > 0 {
@@ -2242,20 +2246,21 @@ func (s roleRunnerSpec) newRunner(role agent.AgentRole, scope swarm.RegistryScop
 // the filtered registry view; each role's provider/model comes from the
 // routing profile via ResolveRole (falling back to the implementer preset
 // for unconfigured roles).
-func buildSwarmRunner(cfg config.Config, state *session.State, reg *registry.Registry, pol *policy.PolicyEngine, resolver *routedProviderResolver, database *db.DB, projectID int64, skillIndex *skills.Index, modelProbe func(provider, model string) agent.ModelProbe) *swarm.Orchestrator {
+func buildSwarmRunner(cfg config.Config, state *session.State, reg *registry.Registry, pol *policy.PolicyEngine, resolver *routedProviderResolver, database *db.DB, projectID int64, skillIndex *skills.Index, modelProbe func(provider, model string) agent.ModelProbe, preferenceProvider agent.PreferenceProvider) *swarm.Orchestrator {
 	spec := roleRunnerSpec{
-		cfg:         cfg,
-		state:       state,
-		pol:         pol,
-		resolver:    resolver,
-		reg:         reg,
-		readOnlyReg: registry.ReadOnlyView(reg),
-		testerReg:   registry.TesterView(reg),
-		skillIndex:  skillIndex,
-		memory:      newDBMemoryProvider(database),
-		projectID:   projectID,
-		modelProbe:  modelProbe,
-		database:    database,
+		cfg:                cfg,
+		state:              state,
+		pol:                pol,
+		resolver:           resolver,
+		reg:                reg,
+		readOnlyReg:        registry.ReadOnlyView(reg),
+		testerReg:          registry.TesterView(reg),
+		skillIndex:         skillIndex,
+		memory:             newDBMemoryProvider(database),
+		preferenceProvider: preferenceProvider,
+		projectID:          projectID,
+		modelProbe:         modelProbe,
+		database:           database,
 
 		writeGate:        &swarm.WriteLock{},
 		metricsObserver:  metricsRecorder(database, projectID, state.SessionID(), state.Logger()),
@@ -2301,23 +2306,24 @@ func pipelineRegistryView(resolve func(routing.AgentRole) (routing.Route, provid
 // buildPipelineController wires a plan-execution controller for one plan.
 // It is built per run, not at startup: the controller is bound to a single
 // plan file.
-func buildPipelineController(cfg config.Config, state *session.State, reg *registry.Registry, pol *policy.PolicyEngine, resolver *routedProviderResolver, database *db.DB, projectID int64, skillIndex *skills.Index, commandRunner native.CommandRunner, planPath string, modelProbe func(provider, model string) agent.ModelProbe, overrides map[routing.AgentRole]string, commandService *conversationCommandService, images ...*imagepayload.Store) *pipeline.ControllerAdapter {
+func buildPipelineController(cfg config.Config, state *session.State, reg *registry.Registry, pol *policy.PolicyEngine, resolver *routedProviderResolver, database *db.DB, projectID int64, skillIndex *skills.Index, commandRunner native.CommandRunner, planPath string, modelProbe func(provider, model string) agent.ModelProbe, overrides map[routing.AgentRole]string, commandService *conversationCommandService, preferenceProvider agent.PreferenceProvider, images ...*imagepayload.Store) *pipeline.ControllerAdapter {
 	// Apply per-run role overrides to a copy of the routing config. The
 	// provider cache is shared with the startup resolver so providers are
 	// not rebuilt per run. Overrides are never written to disk.
 	perRunResolver := resolver.withRoleOverrides(overrides)
 	spec := roleRunnerSpec{
-		cfg:         cfg,
-		state:       state,
-		pol:         pol,
-		resolver:    perRunResolver,
-		reg:         reg,
-		readOnlyReg: registry.ReadOnlyView(reg),
-		skillIndex:  skillIndex,
-		memory:      newDBMemoryProvider(database),
-		projectID:   projectID,
-		modelProbe:  modelProbe,
-		database:    database,
+		cfg:                cfg,
+		state:              state,
+		pol:                pol,
+		resolver:           perRunResolver,
+		reg:                reg,
+		readOnlyReg:        registry.ReadOnlyView(reg),
+		skillIndex:         skillIndex,
+		memory:             newDBMemoryProvider(database),
+		preferenceProvider: preferenceProvider,
+		projectID:          projectID,
+		modelProbe:         modelProbe,
+		database:           database,
 
 		childSession: true,
 	}
@@ -2392,7 +2398,7 @@ func resolveAuthorPlansDir(workingDir, plansDirRel string) string {
 // plan-authoring runner for one request. The child may inspect the
 // repository and write exactly one plan artifact; it cannot modify source
 // files, run commands, spawn agents, or ask the user.
-func buildPlanAuthorFactory(cfg config.Config, state *session.State, reg *registry.Registry, pol *policy.PolicyEngine, resolver *routedProviderResolver, database *db.DB, projectID int64, skillIndex *skills.Index, commandRunner native.CommandRunner, commandService *conversationCommandService, images *imagepayload.Store) sddauthor.Factory {
+func buildPlanAuthorFactory(cfg config.Config, state *session.State, reg *registry.Registry, pol *policy.PolicyEngine, resolver *routedProviderResolver, database *db.DB, projectID int64, skillIndex *skills.Index, commandRunner native.CommandRunner, commandService *conversationCommandService, images *imagepayload.Store, preferenceProvider agent.PreferenceProvider) sddauthor.Factory {
 	repoInstructionsForPlanAuthor, _ := loadRepoInstructions(state.WorkingDir)
 	return func(req sddauthor.Request) (*sddauthor.Runner, error) {
 		route, p, err := resolver.ResolveRole(routing.RoleSDDPlanAuthor)
@@ -2462,6 +2468,7 @@ func buildPlanAuthorFactory(cfg config.Config, state *session.State, reg *regist
 		childRunner.IntentNudge = cfg.Agent.IntentNudge
 		childRunner.SkillIndex = skillIndex
 		childRunner.MemoryProvider = newDBMemoryProvider(database)
+		childRunner.PreferenceProvider = preferenceProvider
 		childRunner.ProjectID = projectID
 		if cfg.Agent.ReconnectMaxWaitSeconds > 0 {
 			childRunner.ReconnectMaxWait = time.Duration(cfg.Agent.ReconnectMaxWaitSeconds) * time.Second
@@ -2653,7 +2660,7 @@ func roleToolIterations(cfg config.Config, role agent.AgentRole) int {
 // children fall back to a filtered view of the parent registry (no native
 // command tools of their own), and those tests never execute a tool.
 func buildSubagentFactory(cfg config.Config, parentState *session.State, parentProvider provider.Provider, parentReg *registry.Registry, pol *policy.PolicyEngine, defaultModel string, router *routing.StaticRouter, resolver *routedProviderResolver, database *db.DB, projectID int64, parentPricing pricing.ModelPricing) (agent.SubagentRunnerFactory, agent.SubagentModelResolver) {
-	return buildSubagentFactoryWithLock(cfg, parentState, parentProvider, parentReg, pol, defaultModel, router, resolver, database, projectID, parentPricing, false, &swarm.WriteLock{}, native.Options{}, nil, nil)
+	return buildSubagentFactoryWithLock(cfg, parentState, parentProvider, parentReg, pol, defaultModel, router, resolver, database, projectID, parentPricing, false, &swarm.WriteLock{}, native.Options{}, nil, nil, nil)
 }
 
 // buildSubagentFactoryWithLock returns a closure that constructs a fresh
@@ -2716,7 +2723,7 @@ func builtinRoleForAgentParam(req agent.SubagentRequest) (agent.AgentRole, bool)
 	return builtinSubagentRole(req.Agent)
 }
 
-func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State, parentProvider provider.Provider, parentReg *registry.Registry, pol *policy.PolicyEngine, defaultModel string, router *routing.StaticRouter, resolver *routedProviderResolver, database *db.DB, projectID int64, parentPricing pricing.ModelPricing, parentPricingKnown bool, writeLock *swarm.WriteLock, baseNativeOpts native.Options, watchTransferrer agent.WatchTransferrer, commandService *conversationCommandService) (agent.SubagentRunnerFactory, agent.SubagentModelResolver) {
+func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State, parentProvider provider.Provider, parentReg *registry.Registry, pol *policy.PolicyEngine, defaultModel string, router *routing.StaticRouter, resolver *routedProviderResolver, database *db.DB, projectID int64, parentPricing pricing.ModelPricing, parentPricingKnown bool, writeLock *swarm.WriteLock, baseNativeOpts native.Options, watchTransferrer agent.WatchTransferrer, commandService *conversationCommandService, preferenceProvider agent.PreferenceProvider) (agent.SubagentRunnerFactory, agent.SubagentModelResolver) {
 	// A child tool ceiling is opt-in. An unset value, like an explicit zero,
 	// leaves the child unlimited. Negative values are treated as unset.
 	subtaskIters := cfg.Agent.SubtaskIterations
@@ -3051,6 +3058,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 		}
 		child := agent.NewRunner(childProvider, roReg, childPol, childState, model)
 		child.Role = role
+		child.PreferenceProvider = preferenceProvider
 		// Without this the child's image.view stores an image its own request
 		// then cannot resolve: the encoder fails with ErrVisionUnsupported
 		// before anything is sent.
@@ -3357,7 +3365,7 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	// The build uses effectiveCfg, not cfg: a session mode override must
 	// survive the reload, so the rebuilt policy engine has to agree with what
 	// the session reports.
-	newRunner, newReg, newSwarmRunner, newMCP, newSnap, newJobMgr, newWatchMgr, newDesktopCloser, newSubagentFactory, newPipelineFactory, newPlanAuthorFactory, newSwarmOverrideFactory, err := buildAgentRunnerWithLock(rt.workCtx, effectiveCfg, rt.State, db, rt.ProjectID, rt.SkillIndex, rt.DataDir, rt.Images, rt.additionalDirs, jb, must[*pubsub.Broker[watch.Event]](rt.WatchBroker), rt.WatchResume, rt.ConfigReloader, rt.HomeDir, lock, service, rt.LSPManager, rt.marshalStudio, rt.AuthResolver)
+	newRunner, newReg, newSwarmRunner, newMCP, newSnap, newJobMgr, newWatchMgr, newDesktopCloser, newSubagentFactory, newPipelineFactory, newPlanAuthorFactory, newSwarmOverrideFactory, err := buildAgentRunnerWithLock(rt.workCtx, effectiveCfg, rt.State, db, rt.ProjectID, rt.SkillIndex, rt.DataDir, rt.Images, rt.additionalDirs, jb, must[*pubsub.Broker[watch.Event]](rt.WatchBroker), rt.WatchResume, rt.ConfigReloader, rt.HomeDir, lock, service, rt.LSPManager, rt.marshalStudio, preferenceProviderFor(rt.preferencesLedger), rt.AuthResolver)
 	if err != nil {
 		// A failed dry run leaves the configured baseline, the override, the
 		// system flag and the existing runner exactly as they were.

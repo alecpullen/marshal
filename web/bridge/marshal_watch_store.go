@@ -337,6 +337,22 @@ func (s *marshalWatchStore) RecentActions() []contract.MarshalAction {
 	return append([]contract.MarshalAction(nil), s.actions...)
 }
 
+// Decision returns one decision by its id, or false when the store does not hold
+// it. It is what the answer route reads under the decision's lock before it runs
+// anything.
+func (s *marshalWatchStore) Decision(id string) (contract.MarshalDecision, bool) {
+	if s == nil {
+		return contract.MarshalDecision{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return contract.MarshalDecision{}, false
+	}
+	rec, ok := s.decisions[strings.TrimSpace(id)]
+	return rec, ok
+}
+
 // PutCommitment creates or updates one commitment and reports the record the
 // store now holds.
 //

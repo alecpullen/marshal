@@ -552,6 +552,10 @@ func writeSections(file *configFile, cfg Config, def Config) {
 	if cfg.Postmortem != def.Postmortem {
 		file.Postmortem = &filePostmortem{OnExit: strutil.Ptr(cfg.Postmortem.OnExit)}
 	}
+	// [learning] is user-global only and writeSections never writes it:
+	// whether the agent learns locally is the user's choice, not a
+	// repository's. writeGlobalSections emits it into the user config, and
+	// applyProjectLayer clears a project file that still carries one.
 	// A pristine file omits a default-valued section, and since the default
 	// rule set is no longer empty, "has rules" no longer means "differs from
 	// the default". The file clause keeps a cleared rule set explicit: the
@@ -712,6 +716,14 @@ func writeGlobalSections(file *configFile, cfg Config, writeModelSlots bool, bas
 		file.Credentials = nil
 	} else {
 		file.Credentials = &fileCredentials{AgentKeys: &cfg.Credentials.AgentKeys}
+	}
+	// [learning] is user-global only: a project file never chooses what the
+	// user's agent learns locally. The table is removed when it holds the
+	// default so a reset writes no stale value.
+	if cfg.Learning == Default().Learning {
+		file.Learning = nil
+	} else {
+		file.Learning = &fileLearning{PreferenceInference: strutil.Ptr(cfg.Learning.PreferenceInference)}
 	}
 	// [verification] is user-global only. The catalog owns the commands the
 	// host may run for an approved Factory check, so it is persisted only in

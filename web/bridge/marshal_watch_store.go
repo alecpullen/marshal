@@ -125,11 +125,53 @@ type marshalWatchDocument struct {
 	Commitments []contract.MarshalCommitment `json:"commitments,omitempty"`
 	Decisions   []contract.MarshalDecision   `json:"decisions,omitempty"`
 	Actions     []contract.MarshalAction     `json:"actions,omitempty"`
-	// Watching is the state of the watch itself. It is the zero value until the
-	// watcher lands (MA-3); it is stored here so that the watch read is one
-	// document rather than two, and so a later build's fields survive a
-	// round trip through this one only as far as this build knows them.
+	// Watching is the state of the watch itself. It is the zero value until
+	// the watcher's first pass; MA-3 keeps the visible half here and the
+	// durable half in Watcher.
 	Watching contract.MarshalWatching `json:"watching"`
+	// Watcher is the watcher's durable half (MA-3): the cursor it reads the
+	// factory from, the last state it read for each item, and the changes it
+	// holds until an update tells them. Absent in a document MA-2 wrote.
+	Watcher marshalWatcherState `json:"watcher,omitempty"`
+}
+
+// marshalWatcherState is the watcher's durable half. One watcher pass is one
+// of these in one write beside the visible half, so a bridge that restarts
+// holds what it held, and the two kinds of state are never half a pass apart.
+type marshalWatcherState struct {
+	// Cursor is the opaque factory cursor the next pass reads from. Empty
+	// until the first ever pass, which records the current state of
+	// everything and tells nothing.
+	Cursor string `json:"cursor,omitempty"`
+	// States is the state the last pass read for each item, the value the
+	// next pass's notables are judged against.
+	States map[string]string `json:"states,omitempty"`
+	// Held is the changes waiting to be told, oldest first.
+	Held []marshalNotable `json:"held,omitempty"`
+	// FirstHeldAt is when the oldest held change was held. It is what the
+	// gather is read against, and it does not move while any hold stands.
+	FirstHeldAt time.Time `json:"firstHeldAt,omitempty"`
+	// LastUpdateAt is when an update last went out, and LastUpdateID its id.
+	LastUpdateAt time.Time `json:"lastUpdateAt,omitempty"`
+	LastUpdateID string    `json:"lastUpdateId,omitempty"`
+	// LastPersonAt is when the person last sent their own word to the
+	// conversation (D7). A prompt or steer from anyone else does not set it.
+	LastPersonAt time.Time `json:"lastPersonAt,omitempty"`
+	// SchedulerSaid is what the watcher last told Marshal about the
+	// scheduler's machinery, held until the health read says it has cleared.
+	SchedulerSaid string `json:"schedulerSaid,omitempty"`
+	// PendingUpdateID is the update the bridge reserved a send identity for
+	// and has not yet admitted. A bridge that died between the reservation
+	// and the admission sends the same request the next time, so the turn is
+	// one and the receipts answer it again.
+	PendingUpdateID string `json:"pendingUpdateId,omitempty"`
+	// FirstPassDone says the watcher has taken its first ever pass, whatever
+	// the factory held then. It is not the cursor: a first pass on an empty
+	// factory encodes a cursor this store keeps empty, and the flag is what
+	// keeps the next pass from reading the whole first pass over again and
+	// telling nothing, then and later, about the items that appear from an
+	// empty journal.
+	FirstPassDone bool `json:"firstPassDone,omitempty"`
 }
 
 // marshalWatchStore owns the watch on disk. Every mutation is serialized under
@@ -149,6 +191,9 @@ type marshalWatchStore struct {
 	// actions is newest first.
 	actions  []contract.MarshalAction
 	watching contract.MarshalWatching
+	// watcher is the durable half of the watch the MA-3 pass keeps, read back
+	// whole on open so a restart holds what it held.
+	watcher marshalWatcherState
 }
 
 // openMarshalWatchStore opens or creates the watch store in dir. A missing
@@ -210,6 +255,7 @@ func openMarshalWatchStore(dir string, now func() time.Time) (*marshalWatchStore
 	}
 	s.actions = append([]contract.MarshalAction(nil), doc.Actions...)
 	s.watching = doc.Watching
+	s.watcher = doc.Watcher
 	return s, nil
 }
 
@@ -287,6 +333,9 @@ func (s *marshalWatchStore) Snapshot() contract.MarshalWatch {
 		out.Actions = append(out.Actions, action)
 	}
 	out.Watching = s.watching
+	// The held count is the durable half's: the visible state never carries a
+	// number of its own for the reader to disagree with.
+	out.Watching.Held = len(s.watcher.Held)
 	if len(out.Watching.Updates) > marshalWatchSnapshotUpdateLimit {
 		out.Watching.Updates = append([]contract.MarshalUpdate(nil), out.Watching.Updates[:marshalWatchSnapshotUpdateLimit]...)
 	}
@@ -685,6 +734,7 @@ func (s *marshalWatchStore) documentLocked() marshalWatchDocument {
 		Decisions:   make([]contract.MarshalDecision, 0, len(s.decisions)),
 		Actions:     append([]contract.MarshalAction(nil), s.actions...),
 		Watching:    s.watching,
+		Watcher:     s.watcher,
 	}
 	for _, commitment := range s.commitments {
 		doc.Commitments = append(doc.Commitments, commitment)
@@ -713,6 +763,7 @@ func (s *marshalWatchStore) publishLocked(next marshalWatchDocument) {
 	s.decisions = decisions
 	s.actions = append([]contract.MarshalAction(nil), next.Actions...)
 	s.watching = next.Watching
+	s.watcher = next.Watcher
 }
 
 // writeLocked writes the document atomically. The caller holds the mutex.
@@ -1020,4 +1071,127 @@ func marshalWatchClip(s string, limit int) string {
 	}
 	runes := []rune(s)
 	return string(runes[:limit])
+}
+
+// marshalWatcherEdit is what one watcher mutation may touch, under the store's
+// mutex: its durable half, and the visible state a client reads. The caller
+// says whether the visible state changed.
+type marshalWatcherEdit struct {
+	Watcher  *marshalWatcherState
+	Watching *contract.MarshalWatching
+}
+
+// WatcherRead answers the watch's two halves as they stand: the durable state
+// the pass reads and advances, and the visible state the client sees. The
+// visible held count is the durable half's, as the snapshot serves it.
+func (s *marshalWatchStore) WatcherRead() (marshalWatcherState, contract.MarshalWatching) {
+	if s == nil {
+		return marshalWatcherState{}, contract.MarshalWatching{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return marshalWatcherState{}, contract.MarshalWatching{}
+	}
+	state := copyWatcherState(s.watcher)
+	visible := s.watching
+	visible.Held = len(state.Held)
+	return state, visible
+}
+
+// WatcherApply runs fn under the store's mutex and writes the document when fn
+// says it wrote. The second boolean is what announces a delta: only a change
+// in the visible state does, never a cursor that moved alone.
+//
+// It is the one mutation path the watch itself has, so the pass, the pause and
+// the update that was sent are serialised against each other and land in one
+// durable write each.
+func (s *marshalWatchStore) WatcherApply(fn func(w *marshalWatcherEdit) (wrote, visible bool)) (bool, error) {
+	if s == nil {
+		return false, errMarshalWatchUnavailable
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false, errMarshalWatchUnavailable
+	}
+	edit := marshalWatcherEdit{Watcher: &s.watcher, Watching: &s.watching}
+	wrote, visible := fn(&edit)
+	if !wrote {
+		s.mu.Unlock()
+		return false, nil
+	}
+	if err := s.writeLocked(s.documentLocked()); err != nil {
+		s.mu.Unlock()
+		return false, err
+	}
+	announce := visible
+	s.mu.Unlock()
+	if announce {
+		s.notify()
+	}
+	return visible, nil
+}
+
+// WatcherPause is the person's pause or resume of the watch (D9). It records
+// it and leaves everything else as it stands: paused watching still records
+// changes, and holds them for the resume.
+func (s *marshalWatchStore) WatcherPause(paused bool) error {
+	_, err := s.WatcherApply(func(w *marshalWatcherEdit) (wrote, visible bool) {
+		if w.Watching.Paused == paused {
+			return false, false
+		}
+		w.Watching.Paused = paused
+		return true, true
+	})
+	return err
+}
+
+// openCommitmentItems is every work item an open commitment names, the set the
+// notables read as "committed" (D5). A settled one is not watched any more.
+func (s *marshalWatchStore) openCommitmentItems() map[string]bool {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.openCommitmentItemsLocked()
+}
+
+// openCommitmentItemsLocked is openCommitmentItems for a caller already under
+// the store's mutex — the watch pass inside its own WatcherApply — which
+// cannot lock again and must not race the commitments it reads.
+func (s *marshalWatchStore) openCommitmentItemsLocked() map[string]bool {
+	if s == nil || s.closed {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, commitment := range s.commitments {
+		if commitment.Status != contract.MarshalCommitmentWatching {
+			continue
+		}
+		for _, id := range commitment.ItemIDs {
+			id = strings.TrimSpace(id)
+			if id != "" {
+				out[id] = true
+			}
+		}
+	}
+	return out
+}
+
+// copyWatcherState answers the state whole: a pass edits on a copy and writes
+// it back, so a refused write leaves what was there.
+func copyWatcherState(state marshalWatcherState) marshalWatcherState {
+	out := state
+	if state.States != nil {
+		out.States = make(map[string]string, len(state.States))
+		for id, st := range state.States {
+			out.States[id] = st
+		}
+	}
+	if state.Held != nil {
+		out.Held = append([]marshalNotable(nil), state.Held...)
+	}
+	return out
 }

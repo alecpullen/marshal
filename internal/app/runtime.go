@@ -36,6 +36,7 @@ import (
 	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 	"marshal/internal/lsp"
+	"marshal/internal/preferences"
 	"marshal/internal/progress"
 	"marshal/internal/pubsub"
 	"marshal/internal/repo"
@@ -149,6 +150,10 @@ type Runtime struct {
 	// request. Set by startRuntime and replaced on config reload.
 	PlanAuthorFactory sddauthor.Factory
 	DB                DBCloser
+	// preferencesLedger is the host-local personal preference ledger,
+	// opened once at startup under the data directory. Nil when opening
+	// failed: no turn and no /reflect depends on it.
+	preferencesLedger preferences.Ledger
 	ProjectID         int64
 	SessionID         string
 	JobBroker         BrokerCloser
@@ -1662,6 +1667,13 @@ func (rt *Runtime) Close(ctx context.Context) error {
 				errs = append(errs, fmt.Errorf("db close: %w", err))
 			}
 		}
+		// 7a. host-local preference ledger, closed beside the project
+		// database it was opened with.
+		if closer, ok := rt.preferencesLedger.(interface{ Close() error }); ok {
+			if err := closer.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("preferences ledger close: %w", err))
+			}
+		}
 
 		// 7b. desktop browser session.
 		if rt.DesktopCloser != nil {
@@ -2096,6 +2108,25 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	slog.SetDefault(logger)
 	logSessionRouting(logger, cfg, sessionID, runOpts.existingSessionID != "")
 
+	// The host-local preference ledger is opened once beside the project
+	// database and is never fatal: on failure it stays nil, so every
+	// engineering turn and /reflect keep working with no preferences.
+	openedLedger, ledgerErr := preferences.Open(preferences.OpenInput{Path: config.PreferenceLedgerPath(homeDir)})
+	if ledgerErr != nil {
+		logger.Warn("preference ledger unavailable; personal preferences are off", "error", ledgerErr)
+		openedLedger = nil
+	}
+	var preferencesLedger preferences.Ledger
+	if openedLedger != nil {
+		preferencesLedger = openedLedger
+	}
+	ledgerTransferred := false
+	defer func() {
+		if !ledgerTransferred && openedLedger != nil {
+			_ = openedLedger.Close()
+		}
+	}()
+
 	globalSkillsDir := filepath.Join(config.UserDir(homeDir), "skills")
 	projectSkillsDir := filepath.Join(workingDir, ".marshal", "skills")
 	// The shared root belongs to the agent user on the machine running the
@@ -2182,7 +2213,7 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// a prompt, a tool result, a notice or a child's environment.
 	marshalStudio := newMarshalStudioCredential(homeDir, workingDir, sessionID)
 	marshalStudio.enroll()
-	runner, toolReg, swarmRunner, mcpMgr, snapSvc, commandService, watchMgr, desktopCloser, subagentFactory, pipelineFactory, planAuthorFactory, swarmOverrideFactory, err := buildAgentRunnerWithLock(workCtx, cfg, state, database, projectID, skillIndex, dataDir, images, runOpts.additionalDirs, jobBroker, watchBroker, watchResumeCell, runOpts.configReloader, homeDir, writeLock, nil, lspHandle, marshalStudio, authResolver)
+	runner, toolReg, swarmRunner, mcpMgr, snapSvc, commandService, watchMgr, desktopCloser, subagentFactory, pipelineFactory, planAuthorFactory, swarmOverrideFactory, err := buildAgentRunnerWithLock(workCtx, cfg, state, database, projectID, skillIndex, dataDir, images, runOpts.additionalDirs, jobBroker, watchBroker, watchResumeCell, runOpts.configReloader, homeDir, writeLock, nil, lspHandle, marshalStudio, preferenceProviderFor(preferencesLedger), authResolver)
 	// A coordinator conversation is composed after the standard build rather
 	// than inside it: the coordination role replaces what the session may do,
 	// so it is applied once, at the one place every runtime passes through.
@@ -2241,6 +2272,7 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		SwarmOverrideFactory: swarmOverrideFactory,
 		PlanAuthorFactory:    planAuthorFactory,
 		DB:                   database,
+		preferencesLedger:    preferencesLedger,
 		ProjectID:            projectID,
 		SessionID:            sessionID,
 		JobBroker:            jobBroker,
@@ -2276,6 +2308,9 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		workCancel:           workCancel,
 		externalDial:         runOpts.externalDial,
 	}
+	// The runtime owns the ledger from here on: its Close closes it with
+	// the project database, so the startup failure defer must not.
+	ledgerTransferred = true
 	// A session bound to an external agent runs its turns on that agent's own
 	// process, not on Marshal's runner. The engine reads Config under rt.mu at
 	// each turn and the allow-list each turn, so a reload and an `agents
@@ -2952,7 +2987,7 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 		lock = &swarm.WriteLock{}
 	}
 	newRunner, newReg, newSwarmRunner, newMCP, newSnap, newJobMgr, newWatchMgr, newDesktopCloser, newSubagentFactory, newPipelineFactory, newPlanAuthorFactory, newSwarmOverrideFactory, err := buildAgentRunnerWithLock(
-		rt.workCtx, rt.Config, newState, db, rt.ProjectID, rt.SkillIndex, rt.DataDir, rt.Images, rt.additionalDirs, jb, must[*pubsub.Broker[watch.Event]](rt.WatchBroker), rt.WatchResume, rt.ConfigReloader, rt.HomeDir, lock, nil, rt.LSPManager, rt.marshalStudio, rt.AuthResolver,
+		rt.workCtx, rt.Config, newState, db, rt.ProjectID, rt.SkillIndex, rt.DataDir, rt.Images, rt.additionalDirs, jb, must[*pubsub.Broker[watch.Event]](rt.WatchBroker), rt.WatchResume, rt.ConfigReloader, rt.HomeDir, lock, nil, rt.LSPManager, rt.marshalStudio, preferenceProviderFor(rt.preferencesLedger), rt.AuthResolver,
 	)
 	if err != nil {
 		// Roll back the empty session row so /sessions stays clean.

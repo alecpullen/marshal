@@ -58,6 +58,56 @@ func TestSaveReflectionMessageAppendsAndTips(t *testing.T) {
 	}
 }
 
+func TestLoadReflectionRowsReturnsCandidatesNewestFirst(t *testing.T) {
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer d.Close()
+	if err := d.Migrate(); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	pid, err := d.GetOrCreateProject("/tmp/proj-reflect-rows", "proj-reflect-rows")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject: %v", err)
+	}
+	const sid = "reflect-rows"
+	t0 := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	if err := d.CreateSession(sid, pid, "reflect", t0); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	first := `{"generation":"g1","lessons":[{"lesson":"first","rationale":"because","turns":["1"]}]}`
+	second := `{"generation":"g1","lessons":[{"lesson":"second","rationale":"because","turns":["2"]}]}`
+	id1, err := d.SaveReflectionMessage(sid, "First", t0, 0, first)
+	if err != nil {
+		t.Fatalf("SaveReflectionMessage first: %v", err)
+	}
+	id2, err := d.SaveReflectionMessage(sid, "Second", t0.Add(time.Minute), id1, second)
+	if err != nil {
+		t.Fatalf("SaveReflectionMessage second: %v", err)
+	}
+	rows, err := d.LoadReflectionRows(sid)
+	if err != nil {
+		t.Fatalf("LoadReflectionRows: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want 2", rows)
+	}
+	if rows[0].MessageID != id2 || rows[0].SessionID != sid || rows[0].ReflectionJSON != second || !rows[0].CreatedAt.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("newest row = %+v", rows[0])
+	}
+	if rows[1].MessageID != id1 || rows[1].SessionID != sid || rows[1].ReflectionJSON != first || !rows[1].CreatedAt.Equal(t0) {
+		t.Fatalf("oldest row = %+v", rows[1])
+	}
+	none, err := d.LoadReflectionRows("other-session")
+	if err != nil {
+		t.Fatalf("LoadReflectionRows empty: %v", err)
+	}
+	if len(none) != 0 {
+		t.Fatalf("rows for a session with none = %+v, want empty", none)
+	}
+}
+
 func TestSaveReflectionMessageLeavesNoRowOnTipFailure(t *testing.T) {
 	d, err := Open(":memory:")
 	if err != nil {

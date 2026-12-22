@@ -2204,6 +2204,17 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.refreshViewport()
 		return m, nil
+	case memory.PreferenceTabMsg:
+		m.refreshViewport()
+		return m, nil
+	case memory.PreferenceActionMsg:
+		if msg.Err != nil {
+			m.note("✗ " + msg.Action + " failed: " + msg.Err.Error())
+		} else {
+			m.note("✓ " + msg.Action + " preference: " + msg.Text)
+		}
+		m.refreshViewport()
+		return m, nil
 	case memory.ClosedMsg:
 		m.dock.CloseNow()
 		m.refreshViewport()
@@ -7624,6 +7635,24 @@ func (m *Model) openMemory(fromKey bool) bool {
 	// failed listing did before the browser went through the seam.
 	m.dock.Open(memory.NewPanel(entries, err, func(id int64) error {
 		return sess.DeleteMemory(ctx, id)
+	}, memory.PreferenceSource{
+		List:   func() (acpwire.PreferencesResult, error) { return sess.Preferences(ctx) },
+		Create: func(text string) (acpwire.PreferenceMutationResult, error) { return sess.CreatePreference(ctx, text) },
+		Edit: func(id string, revision int64, text string) (acpwire.PreferenceMutationResult, error) {
+			return sess.EditPreference(ctx, id, revision, text)
+		},
+		Approve: func(id string, revision int64, text string) (acpwire.PreferenceMutationResult, error) {
+			return sess.ApprovePreference(ctx, id, revision, text)
+		},
+		Dismiss: func(id string, revision int64) (acpwire.PreferenceMutationResult, error) {
+			return sess.DismissPreference(ctx, id, revision)
+		},
+		Forget: func(id string, revision int64) (acpwire.PreferenceMutationResult, error) {
+			return sess.ForgetPreference(ctx, id, revision)
+		},
+		Convert: func(suggestionID int64) (acpwire.PreferenceMutationResult, error) {
+			return sess.ConvertSuggestionToPreference(ctx, suggestionID)
+		},
 	}).WithSuggestions(memory.SuggestionSource{
 		List:    sess.Suggestions,
 		Edit:    sess.EditSuggestion,

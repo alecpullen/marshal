@@ -759,7 +759,7 @@ func TestStudioAttachManagerGate(t *testing.T) {
 	resolver, _ := memoryAuthResolver(t)
 	_, _, _, mcpMgr, _, _, _, _, _, _, _, _, err := buildAgentRunnerWithLock(
 		context.Background(), cfg, state, nil, 0, nil, t.TempDir(), nil, nil, nil, nil, nil, nil, "",
-		&swarm.WriteLock{}, nil, nil, studio, resolver,
+		&swarm.WriteLock{}, nil, nil, studio, nil, resolver,
 	)
 	if err != nil {
 		t.Fatalf("buildAgentRunnerWithLock: %v", err)

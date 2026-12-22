@@ -58,6 +58,11 @@ type coordinatorService struct {
 	// to keep coordination in, and on a test fixture that drives passes itself.
 	mu     sync.Mutex
 	worker *coordinatorWorker
+	// agentMu guards agents, the state each coordinator task's agent was last
+	// reported in, its backoff and when a failed start may be tried again
+	// (coordinator_agent.go). The agent is serialized per task with lockTask.
+	agentMu sync.Mutex
+	agents  map[string]*coordinatorAgentStatus
 }
 
 // lockAssignment serializes one assignment's dispatch attempts and returns the
@@ -121,6 +126,9 @@ func (s *Server) coordinatorSetup(fleet *Fleet) {
 		return
 	}
 	s.coordinator = newCoordinatorService(fleet, fleet.stateDir, fleet.now)
+	// The fleet reads the store when it builds a child, so a coordinator
+	// task's own working directory is recognised before the child exists (D1).
+	fleet.coordinator.Store(s.coordinator)
 	s.coordinatorRoutes()
 	// The daemon-to-daemon half lives beside it: the grants a destination issued,
 	// the receipts it holds for an origin's assignments, and the credentials it
@@ -150,6 +158,10 @@ func (s *Server) coordinatorRoutes() {
 	// intent made durable before a child is cancelled. It is one request and one
 	// answer, so a screen shows the stop as pending until this returns.
 	s.mux.HandleFunc("POST /api/coordinator/tasks/{id}/stop", s.coordinatorStop)
+	// Marshal's own conversation: the host's one primary task and whether an
+	// agent is behind it (MA-1 D16, D17). It ensures the task exists; the
+	// daemon's worker is what opens the agent session (D2).
+	s.mux.HandleFunc("GET /api/marshal/home", s.marshalHome)
 }
 
 // available reports the service and its store, or why it cannot answer.

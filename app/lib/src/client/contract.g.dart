@@ -25927,9 +25927,11 @@ class NotifyTestResult {
 /// host alias, a public URL or a socket, so a relabeled host or a new origin
 /// keeps naming the same ask, and a replacement daemon at the same alias names a
 /// different one. Kind is the request kind: "approval", "question", "intake",
-/// "pull" or "factory" — a work item stopped on a decision, whose ID is the
-/// decision's. ID is the request's own identifier, which is also its generation:
-/// a new request on the same thread is a new occurrence.
+/// "pull", "factory" — a work item stopped on a decision, whose ID is the
+/// decision's — or "marshal" — a question Marshal asks on its watch, whose ID is
+/// the decision's too (marshal-always-on D25). ID is the request's own
+/// identifier, which is also its generation: a new request on the same thread is
+/// a new occurrence.
 class NotifyOccurrenceRef {
   const NotifyOccurrenceRef({
     required this.instanceID,

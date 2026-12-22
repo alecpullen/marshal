@@ -44,7 +44,14 @@ type coordinatorService struct {
 	// openErr is why the store could not be opened, reported by every route so
 	// a client sees an unavailable store rather than an empty one.
 	openErr error
-	now     func() time.Time
+	// watch is what Marshal is watching, asking and has done
+	// (marshal_watch_store.go). watchErr is why it could not be opened: it is
+	// kept apart from openErr so a watch document this build cannot read does
+	// not take the conversation's own routes with it, and it is still never
+	// reported as an empty watch.
+	watch    *marshalWatchStore
+	watchErr error
+	now      func() time.Time
 	// dispatchMu guards dispatchLocks. One lock per assignment serializes the
 	// attempts to dispatch it, so a retry racing the original — or two identical
 	// requests — cannot both run its side effects. Entries are kept for the
@@ -146,7 +153,97 @@ func newCoordinatorService(fleet *Fleet, stateDir string, now func() time.Time) 
 		return svc
 	}
 	svc.store = store
+	// The watch lives in the same private directory as the conversation's own
+	// store. It is opened beside it and fails apart from it.
+	svc.watch, svc.watchErr = openMarshalWatchStore(dir, svc.now)
 	return svc
+}
+
+// marshalWatchAvailable is the watch store, or why it cannot answer.
+func (s *Server) marshalWatchAvailable() (*marshalWatchStore, error) {
+	if s == nil || s.coordinator == nil {
+		return nil, errMarshalWatchUnavailable
+	}
+	if s.coordinator.watchErr != nil {
+		return nil, s.coordinator.watchErr
+	}
+	if s.coordinator.watch == nil {
+		return nil, errMarshalWatchUnavailable
+	}
+	return s.coordinator.watch, nil
+}
+
+// marshalWatchChanged announces on the fleet stream that Marshal's watch
+// changed. It carries no rows: a client reads GET /api/marshal/watch again,
+// which is why a delta that was missed costs a read rather than a wrong page.
+func (s *Server) marshalWatchChanged() {
+	if s == nil || s.fleet == nil {
+		return
+	}
+	s.fleet.emit(contract.MarshalWatchDelta{Kind: contract.DeltaMarshalWatch})
+}
+
+// marshalWatch answers GET /api/marshal/watch: what Marshal is watching, what
+// it asks and what the bridge did on its own.
+//
+// A store this build cannot read answers unavailable rather than an empty
+// watch: "Marshal is watching nothing" would then be a claim the evidence does
+// not support.
+func (s *Server) marshalWatch(w http.ResponseWriter, _ *http.Request) {
+	store, err := s.marshalWatchAvailable()
+	if err != nil {
+		writeMarshalWatchError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, store.Snapshot())
+}
+
+// marshalDropCommitment answers POST /api/marshal/commitments/{id}/drop: the
+// person stops Marshal watching one thing.
+//
+// It is the person's own act and it is not an MCP tool: Marshal records what it
+// is asked to follow, and the person — never the model — decides it is no longer
+// followed. The commitment is settled as dropped, and a repeat answers the same
+// record rather than settling it twice.
+func (s *Server) marshalDropCommitment(w http.ResponseWriter, r *http.Request) {
+	store, err := s.marshalWatchAvailable()
+	if err != nil {
+		writeMarshalWatchError(w, err)
+		return
+	}
+	rec, err := store.DropCommitment(strings.TrimSpace(r.PathValue("id")))
+	if err != nil {
+		writeMarshalWatchError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
+}
+
+// writeMarshalWatchError maps a watch store error onto the statuses a client
+// distinguishes. A store that cannot be read is never reported as an empty one,
+// and a refusal carries the bridge's own words in detail so a card can show why.
+func writeMarshalWatchError(w http.ResponseWriter, err error) {
+	status, code := http.StatusBadRequest, "invalid_input"
+	detail := strings.TrimPrefix(err.Error(), errMarshalWatchInput.Error()+": ")
+	switch {
+	case errors.Is(err, errMarshalWatchNotFound):
+		status, code, detail = http.StatusNotFound, "not_found", ""
+	case errors.Is(err, errMarshalWatchUnavailable):
+		status, code, detail = http.StatusServiceUnavailable, "unavailable", ""
+	case errors.Is(err, errMarshalWatchSettled):
+		status, code = http.StatusConflict, "conflict"
+	case errors.Is(err, errMarshalWatchDuplicateDecision):
+		status, code = http.StatusConflict, "conflict"
+	case errors.Is(err, errMarshalWatchDecisionsFull):
+		// The refusal is said in the person's words: a model reads it, and
+		// "settle one first" is what it needs to do next.
+		status, code, detail = http.StatusConflict, "conflict", errMarshalWatchDecisionsFull.Error()
+	}
+	body := map[string]string{"error": code}
+	if detail != "" {
+		body["detail"] = detail
+	}
+	writeJSON(w, status, body)
 }
 
 // coordinatorSetup opens the store beside the daemon's other state and registers
@@ -157,6 +254,21 @@ func (s *Server) coordinatorSetup(fleet *Fleet) {
 		return
 	}
 	s.coordinator = newCoordinatorService(fleet, fleet.stateDir, fleet.now)
+	// Every durable change to the watch is announced on the fleet stream, so a
+	// Studio following the fleet reads the new state without polling for it.
+	if s.coordinator.watch != nil {
+		s.coordinator.watch.onChange = s.marshalWatchChanged
+	}
+	// The policy resolves the primary conversation's base access against the
+	// coordinator store (marshal-always-on D10): the store is the only thing
+	// that says which task is primary.
+	if s.factoryAuth != nil && s.coordinator.store != nil {
+		store := s.coordinator.store
+		s.factoryAuth.primaryTask = func(taskID string) bool {
+			task, err := store.Get(taskID)
+			return err == nil && task.Primary
+		}
+	}
 	// The fleet reads the store when it builds a child, so a coordinator
 	// task's own working directory is recognised before the child exists (D1).
 	fleet.coordinator.Store(s.coordinator)

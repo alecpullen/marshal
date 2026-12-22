@@ -346,13 +346,41 @@ func marshalFactoryAccessDefault() MarshalFactoryAccess {
 	}
 }
 
+// marshalCoordinatorFactoryAccessDefault is the base access of this host's one
+// Marshal conversation (marshal-always-on D10): the read-only default plus the
+// two capabilities its own acts need, each still under a person's direction,
+// and never a merge.
+//
+// It is a base, not a grant: the project's own stored defaults and any session
+// override are applied over it exactly as they are over the read-only default,
+// so a project that denies Marshal keeps denying it. And a person's direction is
+// what the authority names, so anything outside the limits still owes its
+// receipt.
+func marshalCoordinatorFactoryAccessDefault() MarshalFactoryAccess {
+	directed := factoryAuthorityUserDirected
+	access := marshalFactoryAccessDefault()
+	access.ApproveAndQueue = boolPtr(true)
+	access.ApprovalAuthority = &directed
+	access.Operate = boolPtr(true)
+	access.OperateAuthority = &directed
+	return access
+}
+
 // resolveMarshalFactoryAccess is the effective access of one built-in
 // principal: the read-only default, then each layer in the order it is given —
 // project defaults first, the session/worker override second. A field a layer
 // leaves unset inherits the layer beneath it; an explicit false is a denial and
 // stays one.
 func resolveMarshalFactoryAccess(layers ...MarshalFactoryAccess) MarshalFactoryAccess {
-	effective := marshalFactoryAccessDefault()
+	return resolveMarshalFactoryAccessFrom(marshalFactoryAccessDefault(), layers...)
+}
+
+// resolveMarshalFactoryAccessFrom is resolveMarshalFactoryAccess over a base
+// other than the read-only default: the host's one Marshal conversation resolves
+// over its own base (marshalCoordinatorFactoryAccessDefault), and every other
+// binding over the default. The layers decide the same way either way.
+func resolveMarshalFactoryAccessFrom(base MarshalFactoryAccess, layers ...MarshalFactoryAccess) MarshalFactoryAccess {
+	effective := base
 	for _, layer := range layers {
 		if layer.Read != nil {
 			effective.Read = copyBool(layer.Read)

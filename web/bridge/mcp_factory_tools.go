@@ -1291,6 +1291,10 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	// A draft the primary conversation created is one of the things the bridge
+	// records Marshal did on its own (D11): the journal accepted it, so it is the
+	// record, once per request id.
+	s.recordMarshalDraftAction(c, a.RequestID, item)
 	result := factoryToolStored(a.ProjectID, s.factoryToolLink(item.ID), item)
 	result.PlanCheck = s.factoryToolPlanCheck(item)
 	writeFactoryToolResult(w, id, result)
@@ -3483,6 +3487,8 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 		return s.factoryToolActApply(r.Context(), action, a, items, commands, p)
 	}
 	var saved []FactoryItem
+	var actingBinding MarshalSessionBinding
+	actingPrimary, actedAlone := false, false
 	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
 		binding, bound := s.marshalBindingIn(principal.Binding, a.ProjectID)
 		if !bound {
@@ -3492,8 +3498,17 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
 			return
 		}
-		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(binding, factoryCapabilityOperate,
-			marshalUserDirectionReceiptID(r), target, a.RequestID, summary, apply)
+		actingBinding, actingPrimary = binding, s.marshalBindingPrimary(binding)
+		if s.marshalCallMayActAlone(binding, items, commands) {
+			// Every command is one the bridge's own limits let Marshal run with
+			// no person behind it (D10): admitted without a receipt, and
+			// journalled under the limits' own standing authority.
+			actedAlone = true
+			saved, err = s.factoryAuth.WithAuthorizedMarshalLimitsList(binding, factoryCapabilityOperate, apply)
+		} else {
+			saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(binding, factoryCapabilityOperate,
+				marshalUserDirectionReceiptID(r), target, a.RequestID, summary, apply)
+		}
 	} else {
 		saved, err = s.factoryAuth.WithAuthorizedListMutation(c.ID, a.ProjectID, repos, factoryCapabilityOperate,
 			func(authority string) ([]FactoryItem, error) {
@@ -3505,6 +3520,13 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 		// named — and that reason is the answer a client can act on.
 		writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
 		return
+	}
+	// The bridge records what it applied on Marshal's own behalf, where it
+	// happened: the *Did on its own* list is this record and never the model's
+	// summary of one (D11). Only what the journal accepted is recorded, once per
+	// request id.
+	if actingPrimary {
+		s.recordMarshalCommandActions(actingBinding, commands, saved, a.Reason, actedAlone)
 	}
 	result := factoryToolCommanded{ProjectID: a.ProjectID, Action: action, Items: make([]factoryToolCommandedItem, 0, len(saved))}
 	for _, item := range saved {

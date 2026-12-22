@@ -106,6 +106,10 @@ const (
 	// item's own ID is the request, and the decision's ID is what a person
 	// answers. A factory stop reaches a phone the way an approval does.
 	occurrenceKindFactory = "factory"
+	// occurrenceKindMarshal is a question Marshal asks the person on its own
+	// watch (marshal-always-on D25): the decision's id is the request, and the
+	// link is the Marshal page, where the card is.
+	occurrenceKindMarshal = "marshal"
 )
 
 // occurrenceTarget is one destination's state for one occurrence, as it is kept
@@ -1006,7 +1010,53 @@ func (l *occurrenceLedger) localRead(now time.Time) occurrenceRead {
 			})
 		}
 	}
+	// A question Marshal raises is one occurrence of its own, keyed by the
+	// decision's own id, linking to the page where the card sits (D25). A settled
+	// decision is no longer open, so it leaves the read and the ledger suppresses
+	// an undelivered one by its own rule. A question whose every item already
+	// carries a factory ask in this same read is the ask the ledger is already
+	// telling the person about, and is not sent a second time.
+	if store, err := l.s.marshalWatchAvailable(); err == nil {
+		// The key is added where the store is readable, so a daemon that keeps no
+		// watch covers no question of Marshal's.
+		read.Kinds[occurrenceKindMarshal] = true
+		asked := make(map[string]bool)
+		for _, ask := range read.Asks {
+			if ask.Ref.Kind == occurrenceKindFactory && ask.Thread != "" {
+				asked[ask.Thread] = true
+			}
+		}
+		for _, decision := range store.OpenDecisions() {
+			if marshalDecisionAlreadyAsked(decision, asked) {
+				continue
+			}
+			read.Asks = append(read.Asks, occurrenceAsk{
+				Ref:         contract.NotifyOccurrenceRef{InstanceID: instance, Kind: occurrenceKindMarshal, ID: decision.ID},
+				Host:        occurrenceLocalHost,
+				Ask:         decision.Question,
+				Destination: "/marshal",
+			})
+		}
+	}
 	return read
+}
+
+// marshalDecisionAlreadyAsked reports whether every item one question rests on
+// already carries a factory ask in the same read: the ledger is already telling
+// the person about the work the question is about, so the question is not a
+// second notification (marshal-always-on D25).
+//
+// A question that rests on no item is nobody else's ask, and is always sent.
+func marshalDecisionAlreadyAsked(decision contract.MarshalDecision, asked map[string]bool) bool {
+	if len(decision.Basis) == 0 || len(asked) == 0 {
+		return false
+	}
+	for _, basis := range decision.Basis {
+		if !asked[basis.ItemID] {
+			return false
+		}
+	}
+	return true
 }
 
 // remoteHosts reads every enrolled host's fleet snapshot. A host that is not

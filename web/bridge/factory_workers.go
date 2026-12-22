@@ -1701,7 +1701,7 @@ func factoryEffectRole(kind string) string {
 	return ""
 }
 
-// factoryDescribeDiff reads the full diff the branch carries against the item's
+// factoryDescribeDiff reads the diff the branch carries against the item's
 // base, which the describe step is shown so its narration describes the whole
 // change rather than its last round (design D7).
 func (w *factoryWorkers) factoryDescribeDiff(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) (string, error) {
@@ -1730,11 +1730,45 @@ func (w *factoryWorkers) factoryDescribeDiff(ctx context.Context, item FactoryIt
 	}
 	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
 	defer cancel()
+	// A branch that merged its target during the round stands behind the
+	// merge, so the round's base measures the target's own work too: the
+	// pull request's base moves the diff to their merge base when that is
+	// newer (design D1).
+	prBase := ""
+	if len(item.PRs) > 0 {
+		prBase = item.PRs[len(item.PRs)-1].BaseSHA
+	}
+	base = w.factoryDescribeBase(ctx, a.Project, base, prBase, head)
 	raw, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "diff", base+".."+head)
 	if err != nil {
 		return "", fmt.Errorf("%w: describe diff: %v", ErrFactoryUncertain, err)
 	}
 	return string(raw), nil
+}
+
+// factoryDescribeBase is the base the describe step's diff is measured from.
+// When the branch has since merged its target, the round's base sits behind
+// the merge and the diff would carry the target's own work; the base then
+// moves to the merge base of the pull request's base and the head when that
+// merge base is newer than the round's base (design D1). A pull request base
+// that is empty, the round's base itself or missing from this checkout
+// leaves the round's base in place.
+func (w *factoryWorkers) factoryDescribeBase(ctx context.Context, dir, base, prBase, head string) string {
+	if prBase == "" || prBase == base || w == nil || w.fleet == nil || w.fleet.git == nil {
+		return base
+	}
+	out, err := w.fleet.git.runCtx(ctx, dir, Credential{}, "merge-base", prBase, head)
+	if err != nil {
+		return base
+	}
+	mb := strings.TrimSpace(string(out))
+	if mb == "" {
+		return base
+	}
+	if _, err := w.fleet.git.runCtx(ctx, dir, Credential{}, "merge-base", "--is-ancestor", base, mb); err != nil {
+		return base
+	}
+	return mb
 }
 
 // factoryItemWorker is one recorded worker by its agent identity.

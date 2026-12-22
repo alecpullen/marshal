@@ -238,3 +238,85 @@ func TestFactoryDescribeDiffMeasuresAgainstRoundBase(t *testing.T) {
 		t.Fatalf("describe diff measured against the planned base, not the round's:\n%s", diff)
 	}
 }
+
+// describeRepoCommit writes one file into a fixture checkout and commits it,
+// answering the commit's SHA.
+func describeRepoCommit(t *testing.T, dir, name, contents, message string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, dir, "add", name)
+	gitText(t, dir, "commit", "-m", message)
+	return gitText(t, dir, "rev-parse", "HEAD")
+}
+
+// describeInitRepo makes the fixture checkout a real repository with one
+// commit on main, answering the commit's SHA.
+func describeInitRepo(t *testing.T, dir string) string {
+	t.Helper()
+	gitText(t, dir, "init", "--initial-branch=main")
+	gitText(t, dir, "config", "user.email", "test@example.com")
+	gitText(t, dir, "config", "user.name", "Test")
+	return describeRepoCommit(t, dir, "base.txt", "base\n", "base")
+}
+
+// describeMergedRepo builds a repository where main gained a file after the
+// branch left the item's base and the branch then merged main into itself.
+// It answers the round's base, the branch's head and main's tip as the pull
+// request's base.
+func describeMergedRepo(t *testing.T, dir string) (base, head, prBase string) {
+	t.Helper()
+	base = describeInitRepo(t, dir)
+	gitText(t, dir, "checkout", "-b", "feature")
+	describeRepoCommit(t, dir, "own.txt", "own work\n", "own work")
+	gitText(t, dir, "checkout", "main")
+	prBase = describeRepoCommit(t, dir, "target.txt", "target work\n", "target advanced")
+	gitText(t, dir, "checkout", "feature")
+	gitText(t, dir, "merge", "--no-ff", "--no-edit", "main")
+	head = gitText(t, dir, "rev-parse", "HEAD")
+	return base, head, prBase
+}
+
+// TestFactoryDescribeDiffAfterMergingTargetInRound pins design D1: a branch
+// that merged its target during the round is described from its own change.
+// The round's base sits behind the merge, so the diff is measured from the
+// merge base of the pull request's base and the head.
+func TestFactoryDescribeDiffAfterMergingTargetInRound(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	checkout := fx.dw.checkout(t)
+	base, _, prBase := describeMergedRepo(t, checkout)
+	fx.dw.item.BaseSHA = base
+	fx.dw.item.PRs = []FactoryPR{{Number: 1, NodeID: "node", HeadRef: "feature", BaseRef: "main", State: "open", HeadSHA: "HEAD", BaseSHA: prBase}}
+	worker := fx.dw.workers[0]
+	effect := FactoryEffect{ID: "describe-1", Kind: "describe", WorkerRole: "implementer", ExpectedBase: base, ExpectedHead: "HEAD"}
+	diff, err := fx.workers.factoryDescribeDiff(context.Background(), fx.dw.item, worker, effect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(diff, "own.txt") {
+		t.Fatalf("describe diff lacks the branch's own file:\n%s", diff)
+	}
+	if strings.Contains(diff, "target.txt") {
+		t.Fatalf("describe diff carries main's work the merge brought in:\n%s", diff)
+	}
+}
+
+// TestFactoryDescribeDiffUnknownPRBaseFallsBack pins design D1's fallback: a
+// pull request's base that is not in this checkout leaves the round's base
+// in place rather than failing the description.
+func TestFactoryDescribeDiffUnknownPRBaseFallsBack(t *testing.T) {
+	fx := newSynthFixture(t, "s1")
+	base, head, _ := delegatedRepo(t, fx.dw)
+	fx.dw.item.BaseSHA = base
+	fx.dw.item.PRs = []FactoryPR{{Number: 1, NodeID: "node", HeadRef: "feature", BaseRef: "main", State: "open", HeadSHA: head, BaseSHA: "0000000000000000000000000000000000000000"}}
+	worker := fx.dw.workers[0]
+	effect := FactoryEffect{ID: "describe-1", Kind: "describe", WorkerRole: "implementer", ExpectedBase: base, ExpectedHead: head}
+	diff, err := fx.workers.factoryDescribeDiff(context.Background(), fx.dw.item, worker, effect)
+	if err != nil {
+		t.Fatalf("an unknown pull request base failed the description: %v", err)
+	}
+	if !strings.Contains(diff, "head.txt") {
+		t.Fatalf("describe diff did not fall back to the round's base:\n%s", diff)
+	}
+}

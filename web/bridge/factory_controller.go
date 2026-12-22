@@ -6353,6 +6353,11 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if err := c.passStep("settleCompletionStops", func() error { return c.settleCompletionStops(ctx) }); err != nil {
 		return err
 	}
+	// A stop that cancelled a turn being collected leaves that step uncertain,
+	// and the scheduler below skips it, so it is finished here.
+	if err := c.passStep("settleCancelledStops", func() error { return c.settleCancelledStops(ctx) }); err != nil {
+		return err
+	}
 	// One tick reads each item once: the closure pass below and the scheduler
 	// after it share what the first read, for as long as the item has not
 	// moved under it. Each read is two forge calls and a git ls-remote.

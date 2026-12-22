@@ -297,9 +297,15 @@ func TestMarshalNeverMerges(t *testing.T) {
 func TestProjectDenialBeatsMarshalDefault(t *testing.T) {
 	fx := newMarshalWatchFixture(t)
 	binding := fx.binding(t)
-	// The denial is written against the project this binding resolves in, which
-	// is the project the call below acts in.
-	denied := binding.ProjectID
+	// The denial is written against the item's own project — the project the
+	// call below acts in — and the binding is resolved in it, so neither half of
+	// the check depends on which scoped project a coordinator binding happens to
+	// name first.
+	denied := fx.projectID
+	resolved, ok := fx.srv.marshalBindingIn(binding, denied)
+	if !ok {
+		t.Fatalf("the primary conversation does not reach the item's project %s", denied)
+	}
 	version := func() string {
 		if state, ok := fx.fleet.ws.marshalAccessDefault(denied); ok {
 			return state.Version
@@ -310,7 +316,7 @@ func TestProjectDenialBeatsMarshalDefault(t *testing.T) {
 	if err != nil || !wrote {
 		t.Fatalf("deny operate on the project: wrote %v, err %v", wrote, err)
 	}
-	status, err := fx.s.factoryAuth.marshalStatus(binding)
+	status, err := fx.s.factoryAuth.marshalStatus(resolved)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -423,5 +429,81 @@ func TestActionRecordedOnce(t *testing.T) {
 	}
 	if drafts != 1 {
 		t.Fatalf("one draft and its replay recorded %d actions, want one: %+v", drafts, watch.Actions)
+	}
+}
+
+// TestMarshalAloneRetryRecordsItsOwnReason pins that a retry the limits
+// admitted with no person behind it and no reason of the caller's own is not
+// recorded under *Did on its own* as one "the person directed": the journal
+// needs a reason, but the record the person reads must say what the limits
+// admitted.
+func TestMarshalAloneRetryRecordsItsOwnReason(t *testing.T) {
+	fx := newMarshalWatchFixture(t)
+	item := fx.stopped(t, "retry-reason")
+	args := actArgs(fx.projectID, "retry-reason", "retry", actItem(item.ID, item.Version, nil))
+	if out, value := runFactoryTool(t, fx.s, fx.token, factoryToolAct, args); out.IsError {
+		t.Fatalf("a first retry of the day was refused: %v", value)
+	}
+	watch := fx.watch(t)
+	if len(watch.Actions) != 1 {
+		t.Fatalf("the watch holds %d actions after one retry, want one: %+v", len(watch.Actions), watch.Actions)
+	}
+	reason := watch.Actions[0].Reason
+	if reason == "" || strings.Contains(reason, "the person directed") {
+		t.Fatalf("an unattended retry recorded %q, want the limits' own words", reason)
+	}
+	if reason != marshalAloneReason("retry") {
+		t.Fatalf("an unattended retry recorded %q, want %q", reason, marshalAloneReason("retry"))
+	}
+}
+
+// TestMarshalAloneReconcileRecordsItsOwnReason pins the other arm of the same
+// rule: a reconcile's command carries no reason of its own (the journal does
+// not demand one), so an unattended reconcile with no reason of the caller's
+// own is recorded with the limits' words rather than a blank card.
+func TestMarshalAloneReconcileRecordsItsOwnReason(t *testing.T) {
+	fx := newMarshalWatchFixture(t)
+	fx.withEffects(t)
+	item := fx.stopped(t, "reconcile-reason")
+	args := actArgs(fx.projectID, "reconcile-no-reason", "reconcile", actItem(item.ID, item.Version, nil))
+	if out, value := runFactoryTool(t, fx.s, fx.token, factoryToolAct, args); out.IsError {
+		t.Fatalf("a reconcile of the day was refused: %v", value)
+	}
+	watch := fx.watch(t)
+	if len(watch.Actions) != 1 {
+		t.Fatalf("the watch holds %d actions after one reconcile, want one: %+v", len(watch.Actions), watch.Actions)
+	}
+	if got, want := watch.Actions[0].Reason, marshalAloneReason("reconcile"); got != want {
+		t.Fatalf("an unattended reconcile recorded %q, want %q", got, want)
+	}
+}
+
+// TestMarshalJournalIdentityNamesLimitsOrigin pins that the origin the limits
+// admission stamps is durable in the journal: the replay identity the store
+// keeps for a command distinguishes a retry the bridge's limits admitted from
+// one a project configured in advance, even though both carry standing
+// authority.
+func TestMarshalJournalIdentityNamesLimitsOrigin(t *testing.T) {
+	cmd := FactoryCommand{Kind: "retry", RequestID: "retry-journal-1", ExpectedVersion: 2, Reason: "retried within the one-day allowance"}
+	configured := &factoryPrincipal{
+		InstanceID: "4242:1700000000000", ProjectID: "project-1", SessionID: "s-1",
+		Action: factoryCapabilityOperate, Authority: factoryAuthorityStanding,
+		AuthorityOrigin: factoryAuthorityOriginStanding,
+	}
+	alone := *configured
+	alone.AuthorityOrigin = factoryAuthorityOriginMarshalLimits
+	plain, err := factoryCommandJournal(cmd, configured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited, err := factoryCommandJournal(cmd, &alone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(plain) == string(limited) {
+		t.Fatalf("the journal identity does not name the origin: %s", limited)
+	}
+	if !strings.Contains(string(limited), factoryAuthorityOriginMarshalLimits) {
+		t.Fatalf("the limits admission journalled without its origin: %s", limited)
 	}
 }

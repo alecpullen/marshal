@@ -599,12 +599,14 @@ FactoryEvent factoryEvent(
   String message, {
   String effectId = '',
   String at = '2026-11-17T09:30:00Z',
+  bool? auto,
 }) => FactoryEvent.fromJson({
   'sequence': sequence,
   'at': at,
   'kind': kind,
   'message': message,
   'effectId': effectId,
+  'auto': ?auto,
 });
 
 /// A store over in-process fake bridges, one per host: the fixture every

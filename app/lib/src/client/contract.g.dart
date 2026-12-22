@@ -10475,6 +10475,7 @@ class FactoryConfig {
     this.implementerPool,
     this.earlyStart,
     this.touches,
+    this.escalation,
   });
 
   final String repoID;
@@ -10546,6 +10547,10 @@ class FactoryConfig {
   /// It is normalized where a draft is made and omitted when empty, so a
   /// configuration written before touches existed keeps its bytes.
   final List<String>? touches;
+  /// Escalation is the budget the factory spends before a convergence or
+  /// allowance stop reaches a person. It is optional and omitted when unset,
+  /// so a configuration written before escalation existed keeps its bytes.
+  final FactoryEscalation? escalation;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -10591,6 +10596,10 @@ class FactoryConfig {
       touches: _listOrNull(
         json['touches'],
         (value) => value as String,
+      ),
+      escalation: _objectOrNull(
+        json['escalation'],
+        FactoryEscalation.fromJson,
       ),
     );
   }
@@ -10643,6 +10652,50 @@ class FactoryConfig {
     }
     if (touches != null) {
       json['touches'] = touches!;
+    }
+    if (escalation != null) {
+      json['escalation'] = escalation!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryEscalation is the budget the factory spends before a convergence or
+/// allowance stop reaches a person.
+class FactoryEscalation {
+  const FactoryEscalation({
+    this.rounds,
+    this.implementerFallback,
+    this.fallbackRounds,
+  });
+
+  /// Rounds is how many guided rounds to grant, each carrying the retry brief.
+  final int? rounds;
+  /// ImplementerFallback is the implementer route to try once the guided
+  /// rounds are spent; empty means no fallback.
+  final Object? implementerFallback;
+  /// FallbackRounds is how many rounds the fallback route gets (default 1
+  /// when a fallback is set).
+  final int? fallbackRounds;
+
+  factory FactoryEscalation.fromJson(Map<String, dynamic> json) {
+    return FactoryEscalation(
+      rounds: (json['rounds'] as num?)?.toInt(),
+      implementerFallback: json['implementerFallback'],
+      fallbackRounds: (json['fallbackRounds'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (rounds != null) {
+      json['rounds'] = rounds;
+    }
+    if (implementerFallback != null) {
+      json['implementerFallback'] = implementerFallback;
+    }
+    if (fallbackRounds != null) {
+      json['fallbackRounds'] = fallbackRounds;
     }
     return json;
   }
@@ -13717,6 +13770,7 @@ class FactoryEvent {
     this.provenance,
     this.targetSHA,
     this.hostLoss,
+    this.auto,
   });
 
   final int sequence;
@@ -13738,6 +13792,10 @@ class FactoryEvent {
   /// what was unpublished (multi-host factory design H7, decision 3). It is
   /// omitted on every other event, so an earlier record keeps its bytes.
   final FactoryHostLoss? hostLoss;
+  /// Auto marks an entry the factory wrote on its own, without a person: an
+  /// escalation grant or fallback (factory auto-settle). It is appended last
+  /// and omitted when false, so every earlier record keeps its bytes.
+  final bool? auto;
 
   factory FactoryEvent.fromJson(Map<String, dynamic> json) {
     return FactoryEvent(
@@ -13755,6 +13813,7 @@ class FactoryEvent {
         json['hostLoss'],
         FactoryHostLoss.fromJson,
       ),
+      auto: json['auto'] as bool?,
     );
   }
 
@@ -13773,6 +13832,9 @@ class FactoryEvent {
     }
     if (hostLoss != null) {
       json['hostLoss'] = hostLoss!.toJson();
+    }
+    if (auto != null) {
+      json['auto'] = auto;
     }
     return json;
   }
@@ -27189,6 +27251,7 @@ class FactoryDefaults {
     this.prePublishProfile,
     this.ocr,
     this.scheduleConcurrency,
+    this.escalation,
   });
 
   final String? targetBranch;
@@ -27226,6 +27289,10 @@ class FactoryDefaults {
   /// scheduler always ran; zero is the documented default of six. A value
   /// outside 1..32 is refused by validation rather than clamped.
   final int? scheduleConcurrency;
+  /// Escalation is the budget the factory spends before a convergence or
+  /// allowance stop reaches a person. It is optional and omitted when unset,
+  /// so an existing settings record keeps its bytes.
+  final FactoryEscalation? escalation;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -27259,6 +27326,10 @@ class FactoryDefaults {
         FactoryOCRConfig.fromJson,
       ),
       scheduleConcurrency: (json['scheduleConcurrency'] as num?)?.toInt(),
+      escalation: _objectOrNull(
+        json['escalation'],
+        FactoryEscalation.fromJson,
+      ),
     );
   }
 
@@ -27319,6 +27390,9 @@ class FactoryDefaults {
     }
     if (scheduleConcurrency != null) {
       json['scheduleConcurrency'] = scheduleConcurrency;
+    }
+    if (escalation != null) {
+      json['escalation'] = escalation!.toJson();
     }
     return json;
   }

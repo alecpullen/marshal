@@ -3,7 +3,7 @@ package routing
 import "testing"
 
 // The marshal slot is Marshal's own conversation's model: RoleCoordinator
-// resolves through [models] marshall before falling back to the default slot,
+// resolves through [models] marshal before falling back to the default slot,
 // and no other role reads it.
 
 // TestCoordinatorUsesMarshalSlot pins that RoleCoordinator takes the marshal

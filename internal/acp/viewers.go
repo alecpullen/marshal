@@ -255,9 +255,7 @@ func RunWithViewersOptions(ctx context.Context, stdin io.Reader, stdout, stderr 
 	}
 	cfg.startRuntime = func(ctx context.Context, opts ...app.Option) (*app.Runtime, error) {
 		opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
-		if runOpts.Coordinator {
-			opts = append(opts, app.WithCoordinatorRole())
-		}
+		opts = appendCoordinatorOptions(opts, runOpts.Coordinator)
 		return app.StartRuntime(ctx, opts...)
 	}
 	cfg.lister = newPerCwdLister()

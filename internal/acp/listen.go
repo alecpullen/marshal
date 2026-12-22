@@ -82,9 +82,7 @@ func ListenAndServeWithOptions(ctx context.Context, network, addr string, opts L
 	err = listenAndServeWithConfig(ctx, ln, runConfig{
 		startRuntime: func(_ context.Context, runtimeOpts ...app.Option) (*app.Runtime, error) {
 			runtimeOpts = append(runtimeOpts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
-			if opts.Coordinator {
-				runtimeOpts = append(runtimeOpts, app.WithCoordinatorRole())
-			}
+			runtimeOpts = appendCoordinatorOptions(runtimeOpts, opts.Coordinator)
 			// The runtime is rooted in the host, not in the connection that
 			// asked for the session: this listener serves successive
 			// connections, and a session's turn must keep running when the one

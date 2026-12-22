@@ -3485,7 +3485,7 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	}
 	var saved []FactoryItem
 	var actingBinding MarshalSessionBinding
-	actingPrimary := false
+	actingPrimary, actedAlone := false, false
 	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
 		binding, bound := s.marshalBindingIn(principal.Binding, a.ProjectID)
 		if !bound {
@@ -3500,6 +3500,7 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 			// Every command is one the bridge's own limits let Marshal run with
 			// no person behind it (D10): admitted without a receipt, and
 			// journalled under the limits' own standing authority.
+			actedAlone = true
 			saved, err = s.factoryAuth.WithAuthorizedMarshalLimitsList(binding, factoryCapabilityOperate, apply)
 		} else {
 			saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(binding, factoryCapabilityOperate,
@@ -3522,7 +3523,7 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	// summary of one (D11). Only what the journal accepted is recorded, once per
 	// request id.
 	if actingPrimary {
-		s.recordMarshalCommandActions(actingBinding, commands, saved, a.Reason)
+		s.recordMarshalCommandActions(actingBinding, commands, saved, a.Reason, actedAlone)
 	}
 	result := factoryToolCommanded{ProjectID: a.ProjectID, Action: action, Items: make([]factoryToolCommandedItem, 0, len(saved))}
 	for _, item := range saved {
@@ -6025,6 +6026,11 @@ func (s *Server) factoryBusinessOutcome(r *http.Request, c MCPClient, projectID 
 		if projectID != principal.Binding.ProjectID {
 			// A session is scoped by the project its binding names; an argument
 			// may not move it to another one.
+			//
+			// This check stays on the binding's own project even for a
+			// coordinator binding whose scope covers other projects: a merge or
+			// completion is always the person's own act (D10), so Marshal must
+			// not merge in any scoped project either.
 			return FactoryItem{}, errFactoryDenied
 		}
 		return s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,

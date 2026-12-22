@@ -161,9 +161,7 @@ func RunWithOptions(ctx context.Context, stdin io.Reader, stdout, stderr io.Writ
 	err = runWithConfig(ctx, stdin, stdout, runConfig{
 		startRuntime: func(ctx context.Context, opts ...app.Option) (*app.Runtime, error) {
 			opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
-			if runOpts.Coordinator {
-				opts = append(opts, app.WithCoordinatorRole())
-			}
+			opts = appendCoordinatorOptions(opts, runOpts.Coordinator)
 			return app.StartRuntime(ctx, opts...)
 		},
 		lister:   newPerCwdLister(),
@@ -171,6 +169,16 @@ func RunWithOptions(ctx context.Context, stdin io.Reader, stdout, stderr io.Writ
 		logger:   log,
 	})
 	return errors.Join(err, closeHosts(hosts))
+}
+
+// appendCoordinatorOptions appends the option that composes the runtime as
+// Marshal's coordinator conversation when the run asked for it. Every ACP runner
+// uses this one plain append rather than each deciding for itself.
+func appendCoordinatorOptions(opts []app.Option, coordinator bool) []app.Option {
+	if coordinator {
+		return append(opts, app.WithCoordinatorRole())
+	}
+	return opts
 }
 
 // closeHosts closes the process's project hosts within the shutdown bound.

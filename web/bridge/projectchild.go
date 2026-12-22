@@ -260,8 +260,9 @@ func (f *Fleet) projectChildFor(ctx context.Context, root string) (*projectChild
 // caller brought up.
 func (f *Fleet) projectChildLive(pc *projectChild) bool {
 	pc.mu.Lock()
-	defer pc.mu.Unlock()
-	return pc.child != nil && pc.ready
+	child, ready := pc.child, pc.ready
+	pc.mu.Unlock()
+	return child != nil && ready && !child.ended()
 }
 
 // forgetProjectChild removes pc from the map, if it is still the entry there.
@@ -368,8 +369,12 @@ func (f *Fleet) startProjectChild(ctx context.Context, pc *projectChild) error {
 // process.
 func (f *Fleet) projectChildReady(pc *projectChild) bool {
 	pc.mu.Lock()
-	defer pc.mu.Unlock()
-	return pc.ready
+	child, ready := pc.child, pc.ready
+	pc.mu.Unlock()
+	// A child whose supervision has ended is not ready: its process is gone
+	// and requests fail, so the next caller has to build a replacement
+	// rather than reuse it.
+	return child != nil && ready && !child.ended()
 }
 
 // projectChildUsable reports whether pc is still the fleet's live entry for
@@ -402,10 +407,17 @@ func (f *Fleet) projectChildUsable(pc *projectChild) error {
 func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (*Child, error) {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	if pc.ready {
+	if pc.ready && pc.child != nil && !pc.child.ended() {
 		return nil, nil
 	}
 	child := pc.child
+	if child != nil && child.ended() {
+		// A child whose supervision gave up (its process died and no
+		// replacement could start, or its stop finished) cannot be reused:
+		// drop it and its registry so the next generation is built fresh.
+		pc.child, pc.reg, pc.ready = nil, nil, false
+		child = nil
+	}
 	if child == nil {
 		built, warning, err := f.buildProjectChild(ctx, pc.root, pc.socket)
 		if err != nil {

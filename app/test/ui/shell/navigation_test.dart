@@ -73,7 +73,8 @@ void main() {
     expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebar);
     expect(tester.getTopLeft(find.byType(NavPanel)).dx, 0);
     for (final icon in destinations.keys) {
-      expect(find.byIcon(icon), findsOneWidget, reason: '$icon is drawn once');
+      // The panel's own icon: the bar's tray carries the tray icon too.
+      expect(inPanel(find.byIcon(icon)), findsOneWidget, reason: '$icon once');
     }
 
     await tester.tap(find.byTooltip('Collapse the navigation'));
@@ -128,7 +129,11 @@ void main() {
       tester.widget<Icon>(find.byIcon(Glyphs.arrow_merge)).color,
       e.accent,
     );
-    expect(tester.widget<Icon>(find.byIcon(Glyphs.tray)).color, e.muted);
+    // The panel's own Needs you icon: the bar's tray carries one too.
+    expect(
+      tester.widget<Icon>(inPanel(find.byIcon(Glyphs.tray))).color,
+      e.muted,
+    );
 
     await tester.tap(find.byTooltip('Expand the navigation'));
     await tester.pump();

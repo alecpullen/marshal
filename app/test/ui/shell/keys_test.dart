@@ -8,6 +8,7 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/keys.dart';
+import 'package:marshal_app/src/ui/shell/search_popover.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
@@ -200,9 +201,7 @@ void main() {
     expect(find.text('Start a new agent'), findsNothing);
   });
 
-  testWidgets('New in the sidebar opens with the composer focused', (
-    tester,
-  ) async {
+  testWidgets('New in the bar opens with the composer focused', (tester) async {
     tester.view.physicalSize = const Size(600, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -253,7 +252,7 @@ void main() {
     await settleIo(tester);
 
     // A tap does not take the keyboard from the composer (kit/Press), so the
-    // sidebar's plus arrives while the field still holds it: the button opens
+    // bar's plus arrives while the field still holds it: the button opens
     // the dialog anyway, and only `⌘N` is guarded.
     await tester.tap(
       find.descendant(
@@ -262,13 +261,8 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.byTooltip('Projects and threads'));
-    await tester.pump();
     await tester.tap(
-      find.descendant(
-        of: find.byType(Sidebar),
-        matching: find.byTooltip('New'),
-      ),
+      find.descendant(of: find.byType(TopBar), matching: find.byTooltip('New')),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -400,7 +394,7 @@ void main() {
   });
 
   testWidgets('⌘K focuses search', (tester) async {
-    tester.view.physicalSize = const Size(600, 900);
+    tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -419,15 +413,20 @@ void main() {
     );
     await settleIo(tester);
 
-    await tester.tap(find.byTooltip('Projects and threads'));
-    await tester.pump();
-
-    // The search field holds no keyboard until it is asked for.
+    // The bar's search field holds no keyboard until it is asked for, and the
+    // sidebar has no field of its own.
     final search = find.descendant(
-      of: find.byType(Sidebar),
+      of: find.byType(SearchPopover),
       matching: find.byType(EditableText),
     );
     expect(tester.widget<EditableText>(search).focusNode.hasFocus, isFalse);
+    expect(
+      find.descendant(
+        of: find.byType(Sidebar),
+        matching: find.byType(EditableText),
+      ),
+      findsNothing,
+    );
 
     await sendMeta(tester, LogicalKeyboardKey.keyK);
 
@@ -491,7 +490,7 @@ void main() {
     expect(find.byType(ThreadComposer), findsOneWidget);
     expect(find.text('half a thought'), findsOneWidget);
     final search = find.descendant(
-      of: find.byType(Sidebar),
+      of: find.byType(SearchPopover),
       matching: find.byType(EditableText),
     );
     expect(tester.widget<EditableText>(search).focusNode.hasFocus, isTrue);

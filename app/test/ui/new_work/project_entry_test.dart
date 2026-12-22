@@ -472,10 +472,13 @@ void main() {
     await settleIo(tester);
 
     await tester.enterText(
-      find.descendant(
-        of: find.byType(ProjectComposer),
-        matching: find.byType(EditableText),
-      ),
+      // The last field is the composer's: the bar's search comes first.
+      find
+          .descendant(
+            of: find.byType(ProjectComposer),
+            matching: find.byType(EditableText),
+          )
+          .last,
       'Fix the login redirect',
     );
     await tester.pump();

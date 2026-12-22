@@ -653,6 +653,72 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
+/// One proposal as the bridge holds it when no planner assessed it (revision
+/// visibility D2): the candidate awaits the person with no judgement on it.
+final Map<String, Object?> _planChangeProposal = {
+  'id': 'rev-plan',
+  'version': 3,
+  'baseRevision': 1,
+  'baseHash': 'hash-1',
+  'plan':
+      '## Task 1\nRead the plan change.\n## Task 2\nAuthorize it.\n'
+      '## Task 3\nShip it.\n',
+  'spec': 'Ship the work item thread.',
+  'candidateHash': 'candidate-rev-plan',
+  'createdBy': 'studio',
+  'autoAssess': false,
+  'status': 'proposed',
+  'assessmentState': 'not_requested',
+  'createdAt': '2026-11-17T04:10:00Z',
+  'updatedAt': '2026-11-17T04:10:00Z',
+};
+
+/// What the bridge derives about one item whose plan change waits for the
+/// person: the pending revision is the person's next move.
+contract.FactoryItemStatus _planChangeStatus(String id) =>
+    contract.FactoryItemStatus(
+      itemID: id,
+      retryNeedsRounds: false,
+      unpushed: 0,
+      unpushedKnown: false,
+      observedAt: shellNow.toIso8601String(),
+      waitingOn: 'person',
+      waitingSince: shellNow
+          .subtract(const Duration(minutes: 12))
+          .toIso8601String(),
+      pendingRevision: contract.FactoryPendingPlanChange.fromJson(
+        _planChangeProposal,
+      ),
+    );
+
+/// The ask one proposed plan change raises (revision visibility D1).
+model.Ask _planChangeAsk() => wmodel
+    .asksOf(
+      'local',
+      factoryItem(
+        id: 'wo-plan',
+        title: 'Ship the plan change',
+        state: 'implementing',
+        proposals: [
+          contract.FactoryRevisionProposal.fromJson(_planChangeProposal),
+        ],
+      ),
+      status: _planChangeStatus('wo-plan'),
+      now: shellNow,
+    )
+    .single;
+
+/// The inbox over the one plan change waiting for the person.
+Widget _inboxPlanChange({StateKind? state}) => Inbox(
+  asks: [_planChangeAsk()],
+  now: shellNow,
+  state: state,
+  sources: state == StateKind.stale ? _staleSources : const [],
+  onRetry: () {},
+  onSelect: (_) {},
+  onAnswer: (_, _, {reply, answers}) {},
+);
+
 Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
     Overview(
       overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
@@ -2973,6 +3039,17 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _inbox(state: kind),
     },
   ),
+  // A plan change proposed for an item whose assessment never ran (revision
+  // visibility D1, D2): the ask the bridge reports, which blocks the work
+  // until the person decides the change.
+  ScreenCase(
+    name: 'inbox · a plan change proposed',
+    ready: () => _inboxPlanChange(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _inboxPlanChange(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'marshal',
     ready: () => _marshalPlace(),
@@ -3394,6 +3471,17 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorWorkerAsk(question: true, state: kind),
+    },
+  ),
+  // An item with a plan change waiting for the person (revision visibility
+  // D1, D2): the bridge reports a pending revision for it, so the Floor row
+  // says the change is theirs and the item's panel draws the ask.
+  ScreenCase(
+    name: 'floor · a plan change proposed',
+    ready: () => _floorPlanChange(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorPlanChange(state: kind),
     },
   ),
   ScreenCase(
@@ -9985,6 +10073,69 @@ FloorItemView _workerAskPanelView(
   onOpenTranscript: () {},
   onOpenFullPage: () {},
 );
+
+/// One item whose plan change waits for the person: the bridge reports a
+/// pending revision for it, and its item view carries the ask the plan change
+/// raises (revision visibility D1, D2).
+Widget _floorPlanChange({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-plan',
+    title: 'Ship the plan change',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    proposals: [contract.FactoryRevisionProposal.fromJson(_planChangeProposal)],
+  );
+  final statuses = {('local', item.id): _planChangeStatus(item.id)};
+  final model = buildFloorModel(
+    items: [(host: 'local', item: item)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 1,
+    readyPullCount: 0,
+    now: shellNow,
+  );
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorGroupsOf(model, shellNow, statuses: statuses),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 0,
+      lanes: 0,
+      lostRecent: Duration.zero,
+    ),
+    itemBuilder:
+        (
+          order, {
+          required status,
+          required pinned,
+          required twoColumns,
+          required scrollToAsk,
+          required showTitle,
+          required onOpenItem,
+          onTogglePin,
+          onClose,
+        }) => floorItemFor(
+          order,
+          now: shellNow,
+          status: statuses[(order.host, order.item.id)],
+          twoColumns: twoColumns,
+          pinned: pinned,
+          onOpenItem: onOpenItem,
+        ),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
 
 Widget _floorWorkerAsk({required bool question, StateKind? state}) {
   final (:model, :order) = _workerAskFloor(question: question);

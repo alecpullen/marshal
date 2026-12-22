@@ -8785,8 +8785,10 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 		return FactoryItem{}, err
 	}
 	// The effective automatic-assessment preference is read before the
-	// journal append and recorded on the proposal in that same mutation.
-	autoAssess := c.autoAssess(before.ProjectRoot)
+	// journal append and recorded on the proposal in that same mutation. A host
+	// with no planner installed records no intent, because no pass could honour
+	// it: the proposal then reaches the person in the same request.
+	autoAssess := c.autoAssess(before.ProjectRoot) && c.plannerInstalled()
 	// Every command is applied with the journal's other items in view: an
 	// approval reads where the queue ends, and the queue commands read the
 	// neighbour they name. Both are read under the store's lock, so neither can

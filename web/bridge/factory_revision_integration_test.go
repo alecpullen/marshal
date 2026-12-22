@@ -1144,11 +1144,11 @@ func TestFactoryRevisionEndToEndFollowUp(t *testing.T) {
 
 // TestFactoryRevisionEndToEndLegacyReplay proves an item journalled before
 // proposals existed keeps its bytes and accepts the whole lifecycle afterwards,
-// including the manual path a project with no planner is left with: the
-// assessment intent is recorded as unavailable, the user chooses the delivery
-// strategy explicitly, and the candidate activates at the safe boundary. An
-// activation grants no round, so the existing allowance still decides whether a
-// new implementation may run.
+// including the manual path a project with no planner is left with: no
+// assessment intent is recorded, the user chooses the delivery strategy
+// explicitly, and the candidate activates at the safe boundary. An activation
+// grants no round, so the existing allowance still decides whether a new
+// implementation may run.
 func TestFactoryRevisionEndToEndLegacyReplay(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -1218,44 +1218,44 @@ func TestFactoryRevisionEndToEndLegacyReplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("propose on a legacy item: %v", err)
 	}
-	if p := proposed.Proposals[0]; !p.AutoAssess || p.AssessmentState != "pending" {
+	if p := proposed.Proposals[0]; p.AutoAssess || p.AssessmentState != "not_requested" || p.AssessmentAttemptID != "" {
 		t.Fatalf("the legacy item's proposal = %+v", p)
 	}
 
-	// No planner is configured: the intent is recorded unavailable and nothing
-	// is contacted or retried.
+	// No planner is configured, so no intent was recorded: a pass contacts
+	// nothing, records nothing and moves nothing.
 	if err := ctl.assessPending(ctx); err != nil {
 		t.Fatal(err)
 	}
-	unavailable := mustRevisionItem(t, store, implementing.ID)
-	if p := unavailable.Proposals[0]; p.AssessmentState != "unavailable" || p.Status != "proposed" {
+	unassessed := mustRevisionItem(t, store, implementing.ID)
+	if p := unassessed.Proposals[0]; p.AssessmentState != "not_requested" || p.Status != "proposed" {
 		t.Fatalf("a project with no planner = %+v", p)
 	}
-	if countRevisionEvents(unavailable, "revision_assessment_unavailable") != 1 {
-		t.Fatalf("the unavailable assessment was not journaled: %+v", unavailable.History)
+	if countRevisionEvents(unassessed, "revision_assessment_unavailable") != 0 {
+		t.Fatalf("a host with no planner journalled an assessment: %+v", unassessed.History)
 	}
 	if err := ctl.assessPending(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if again := mustRevisionItem(t, store, implementing.ID); again.Version != unavailable.Version {
-		t.Fatal("an unavailable planner was retried in the background")
+	if again := mustRevisionItem(t, store, implementing.ID); again.Version != unassessed.Version {
+		t.Fatal("a pass with no planner moved the proposal")
 	}
 
 	// Without an assessment there is no recommended strategy, so the user has
 	// to choose one; the choice is recorded and then authorized.
 	if _, err := ctl.Command(ctx, implementing.ID, FactoryCommand{
-		RequestID: "rev-authorize-no-strategy", Kind: "revision_authorize", ExpectedVersion: unavailable.Version,
+		RequestID: "rev-authorize-no-strategy", Kind: "revision_authorize", ExpectedVersion: unassessed.Version,
 		Revision: &FactoryRevisionCommand{
-			ProposalID: unavailable.Proposals[0].ID, ProposalVersion: unavailable.Proposals[0].Version,
-			BaseRevision: unavailable.Proposals[0].BaseRevision, BaseHash: unavailable.Proposals[0].BaseHash,
-			CandidateHash: unavailable.Proposals[0].CandidateHash, Routing: "amend",
+			ProposalID: unassessed.Proposals[0].ID, ProposalVersion: unassessed.Proposals[0].Version,
+			BaseRevision: unassessed.Proposals[0].BaseRevision, BaseHash: unassessed.Proposals[0].BaseHash,
+			CandidateHash: unassessed.Proposals[0].CandidateHash, Routing: "amend",
 		},
 	}); !errors.Is(err, errFactoryInput) {
 		t.Fatalf("an authorization without a strategy = %v", err)
 	}
 	chosen, err := ctl.Command(ctx, implementing.ID, FactoryCommand{
-		RequestID: "rev-choice", Kind: "revision_delivery_choice", ExpectedVersion: unavailable.Version,
-		Revision: &FactoryRevisionCommand{ProposalID: unavailable.Proposals[0].ID, ProposalVersion: unavailable.Proposals[0].Version, CandidateHash: unavailable.Proposals[0].CandidateHash, Strategy: "wait_safe"},
+		RequestID: "rev-choice", Kind: "revision_delivery_choice", ExpectedVersion: unassessed.Version,
+		Revision: &FactoryRevisionCommand{ProposalID: unassessed.Proposals[0].ID, ProposalVersion: unassessed.Proposals[0].Version, CandidateHash: unassessed.Proposals[0].CandidateHash, Strategy: "wait_safe"},
 	})
 	if err != nil {
 		t.Fatalf("manual delivery choice: %v", err)

@@ -102,7 +102,7 @@ class _PlanChangeCardState extends State<PlanChangeCard> {
                     'for word.',
               ),
               const SizedBox(height: Space.s8),
-              Text(change.assessmentWords, style: e.small.tint(e.muted)),
+              Text(_assessmentLine(change), style: e.small.tint(e.muted)),
               if (change.recommendedRouting != null) ...[
                 const SizedBox(height: Space.s4),
                 Text(
@@ -251,7 +251,24 @@ class _PlanChangeCardState extends State<PlanChangeCard> {
     final who = change.createdBy.trim().isEmpty ? 'someone' : change.createdBy;
     return 'Proposed by $who';
   }
+
+  /// How the assessment ended, in words, or the one line that explains there
+  /// is none (revision visibility D3): a host with no planner assesses
+  /// nothing, so the card says why instead of leaving the person to wonder
+  /// whether a judgement is still on its way.
+  String _assessmentLine(PlanChangeView change) =>
+      switch (change.assessmentState) {
+        'not_requested' || 'unavailable' || 'failed' => noAssessmentLine,
+        _ => change.assessmentWords,
+      };
 }
+
+/// What the card says when nothing assessed the change: a host that wires no
+/// planner assesses nothing, and the person chooses the delivery themselves
+/// (revision visibility D3).
+const noAssessmentLine =
+    'No automatic assessment on this host. Read the change, then choose how '
+    'it’s delivered.';
 
 /// Whether [error] is the bridge refusing a proposal because the approved
 /// revision moved under it.
@@ -298,10 +315,22 @@ class PlanChangeSheet extends StatefulWidget {
 }
 
 class _PlanChangeSheetState extends State<PlanChangeSheet> {
-  late String _routing =
-      widget.change.recommendedRouting ?? planChangeDefaultRouting;
-  late String _strategy =
-      widget.change.recommendedStrategy ?? planChangeDefaultStrategy;
+  // Without an assessment there is no recommendation, so the sheet opens on the
+  // routing and the strategy a person most often wants: amend the running
+  // work, and let it reach a safe point (revision visibility D3).
+  late String _routing = _recommended(
+    widget.change.recommendedRouting,
+    planChangeDefaultRouting,
+  );
+  late String _strategy = _recommended(
+    widget.change.recommendedStrategy,
+    planChangeDefaultStrategy,
+  );
+
+  /// What the assessment recommends, or [fallback] when it recommends nothing
+  /// or recommended no choice at all.
+  static String _recommended(String? recommended, String fallback) =>
+      (recommended ?? '').trim().isEmpty ? fallback : recommended!;
 
   static const _routings = ['amend', 'follow_up'];
   static const _strategies = ['wait_safe', 'interrupt', 'hold'];

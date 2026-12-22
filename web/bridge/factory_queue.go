@@ -435,7 +435,7 @@ const (
 	// delivery pull request it stands on merged.
 	factoryNeedMet
 	// factoryNeedFailed is a need that will never satisfy the dependent: it was
-	// stopped, closed without a merged delivery pull request, or deleted.
+	// closed without a merged delivery pull request, or deleted.
 	factoryNeedFailed
 )
 
@@ -456,12 +456,18 @@ func factoryNeedStateOf(need FactoryItem, ok bool) factoryNeedState {
 	switch need.State {
 	case "ready":
 		return factoryNeedMet
-	case "stopped", "closed", "discarded":
+	case "stopped":
+		// A paused need can resume (factory pause and close D5): its dependents
+		// wait for it, exactly as they wait for a need that has not arrived
+		// yet, so it is a wait and never a failure.
+		return factoryNeedWaiting
+	case "closed", "discarded":
 		// A discarded draft never runs, so it will never satisfy the item that
 		// needs it. The discard rule refuses to leave a live item pointing at a
 		// discarded draft, so this is only reachable from a journal written by
 		// hand — and it is read as the failure it is, rather than as a need that
-		// might still arrive.
+		// might still arrive. A closed need ended without its delivery pull
+		// request merging, so it fails the dependent as it always did.
 		return factoryNeedFailed
 	}
 	return factoryNeedWaiting
@@ -643,10 +649,59 @@ func factoryNeedFailedReason(view factoryItemView, id string) string {
 	if title := strings.TrimSpace(need.Title); title != "" {
 		name = fmt.Sprintf("%s (%s)", id, title)
 	}
-	if need.State == "stopped" {
-		return fmt.Sprintf("need %s was stopped; drop the need or stop this item to go on", name)
-	}
 	return fmt.Sprintf("need %s was closed without a merged delivery PR; drop the need or stop this item to go on", name)
+}
+
+// factoryNeedPausedReason says, in words meant for a person, that a need this
+// item builds on is paused and what they can do about it (factory pause and
+// close D5). A paused need is a wait, never a failure: the reason names the
+// need, which is the name `drop_need` takes, and offers resume.
+func factoryNeedPausedReason(view factoryItemView, id string) string {
+	name := id
+	if need, ok := factoryEdgeTarget(view, id); ok {
+		if title := strings.TrimSpace(need.Title); title != "" {
+			name = fmt.Sprintf("%s (%s)", id, title)
+		}
+	}
+	return fmt.Sprintf("need %s is paused; resume it or drop the need", name)
+}
+
+// factoryPausedNeed is the need an item waits on that is paused: the first of
+// its needs that is stopped, and whether it has one. A paused need is a wait,
+// so a decision the item holds because of one can be cleared (factory pause
+// and close D5).
+func factoryPausedNeed(view factoryItemView, i FactoryItem) (string, bool) {
+	for _, id := range i.Needs {
+		need, ok := factoryEdgeTarget(view, id)
+		if !ok {
+			continue
+		}
+		if need.State == "stopped" && factoryNeedStateOf(need, ok) == factoryNeedWaiting {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// factoryNeedDecisionPaused answers the need a `need_failed` or `need_conflict`
+// decision names that is stopped, and whether it names one at all. Such a
+// decision was raised because a need was stopped, and a paused need is a wait
+// now (factory pause and close D5): the item withdraws it on its next pass.
+func factoryNeedDecisionPaused(view factoryItemView, i FactoryItem) (string, bool) {
+	d := i.Decision
+	if d == nil || (d.Kind != "need_failed" && d.Kind != "need_conflict") {
+		return "", false
+	}
+	for _, id := range i.Needs {
+		if !factoryDecisionNamesNeed(d, id) {
+			continue
+		}
+		need, ok := factoryEdgeTarget(view, id)
+		if ok && need.State == "stopped" && factoryNeedStateOf(need, ok) == factoryNeedWaiting {
+			return id, true
+		}
+	}
+	return "", false
 }
 
 // factoryApplyDropNeed removes one of an item's needs (spec §4.1). It is how a

@@ -1687,15 +1687,21 @@ func TestMCPFactoryGetShowsNeeds(t *testing.T) {
 	}
 
 	// Each need's state is derived from the item it names, never copied onto
-	// the dependent: ready starts it, a merge satisfies it, and a stopped item
-	// fails it.
+	// the dependent: ready starts it, a merge satisfies it, a closed item fails
+	// it and a paused one waits for it (factory pause and close D5).
 	f.seedNeedState(t, readyID, "ready", "open")
 	f.seedNeedState(t, stoppedID, "stopped", "")
 	f.seedNeedState(t, mergedID, "closed", "merged")
 	got = factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
 	states := edgeNeedStates(t, got)
-	if states[readyID] != "ready" || states[stoppedID] != "failed" || states[mergedID] != "merged" {
-		t.Fatalf("needs = %v, want %s ready, %s failed and %s merged", states, readyID, stoppedID, mergedID)
+	if states[readyID] != "ready" || states[stoppedID] != "waiting" || states[mergedID] != "merged" {
+		t.Fatalf("needs = %v, want %s ready, %s waiting and %s merged", states, readyID, stoppedID, mergedID)
+	}
+	// A closed need closed without merging fails the dependent.
+	f.seedNeedState(t, stoppedID, "closed", "closed")
+	got = factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	if state := edgeNeedStates(t, got)[stoppedID]; state != "failed" {
+		t.Fatalf("a need closed without a merged delivery pull request reported %q", state)
 	}
 
 	// A need whose item closed without its delivery pull request merging is
@@ -3491,5 +3497,51 @@ func TestFactoryActPauseMatchesHTTP(t *testing.T) {
 	decodeBody(t, after, &resumed)
 	if resumed.Settings.Paused || resumed.Settings.PausedBy != "" || resumed.Settings.PausedReason != "" {
 		t.Fatalf("a resume through the tool left %+v", resumed.Settings)
+	}
+}
+
+// TestFactoryActItemResumeContinuesTheItem proves an item-scoped resume over
+// MCP continues the paused items and leaves the host's own pause alone
+// (factory pause and close D1): the same word names both controls, and a call
+// that names items is the item control.
+func TestFactoryActItemResumeContinuesTheItem(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, operateGrant(factoryAuthorityStanding))
+	draft := f.createDraft(t, "c1", f.handoff("resume-item"))
+	paused, err := f.store.Update(draft.ID, "seed-paused", draft.Version, json.RawMessage(`{"seed":"stopped"}`), func(dst *FactoryItem) error {
+		dst.State = "stopped"
+		return nil
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The host is paused first: a resume that reached the host's own switch
+	// would release it instead of continuing the item.
+	factoryToolOK(t, f.srv, f.token, factoryToolAct, map[string]any{
+		"projectId": f.projectID, "requestId": "pause-host", "action": "pause",
+		"by": "alec", "reason": "investigating the disk",
+	})
+	value := factoryToolOK(t, f.srv, f.token, factoryToolAct, map[string]any{
+		"projectId": f.projectID, "requestId": "resume-item", "action": "resume",
+		"reason": "carry on",
+		"items":  []map[string]any{{"itemId": paused.ID, "expectedVersion": paused.Version}},
+	})
+	if items, _ := value["items"].([]any); len(items) != 1 {
+		t.Fatalf("the resume answered %v, want the one item", value)
+	}
+	current, err := f.store.Get(draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != "queued" || !historyHas(current, "resumed") {
+		t.Fatalf("the item is %q with history %+v, want queued and resumed", current.State, current.History)
+	}
+	read := doReq(t, f.srv, http.MethodGet, "/api/factory/host-settings", nil, f.headers())
+	if read.Code != http.StatusOK {
+		t.Fatalf("host settings: status %d, body %s", read.Code, read.Body.String())
+	}
+	var settings FactoryHostSettingsState
+	decodeBody(t, read, &settings)
+	if !settings.Settings.Paused {
+		t.Fatalf("an item-scoped resume released the host's pause: %+v", settings.Settings)
 	}
 }

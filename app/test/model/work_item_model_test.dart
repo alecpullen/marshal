@@ -24,7 +24,7 @@ void main() {
       'recovering': (Stage.implement, ThreadStatus.running, null),
       'ready': (Stage.ready, ThreadStatus.ready, null),
       'stopping': (Stage.plan, ThreadStatus.running, 'Stopping'),
-      'stopped': (Stage.plan, ThreadStatus.idle, 'Stopped'),
+      'stopped': (Stage.plan, ThreadStatus.idle, 'Paused'),
       'closed': (Stage.plan, ThreadStatus.idle, 'Closed'),
       // A draft thrown away before it was approved: terminal, at the end
       // stage, and idle because nothing will run for it (factory-authoring 1

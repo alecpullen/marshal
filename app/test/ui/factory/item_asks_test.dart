@@ -2260,4 +2260,145 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(RevisionSheet), findsNothing);
   });
+
+  // A paused item (factory pause and close D1, D3): the bridge clears the
+  // decision when it stops the item and admits resume and close alone, so
+  // the card offers exactly those two.
+  FactoryItemStatus pausedStatus() => FactoryItemStatus(
+    itemID: 'item-1',
+    retryNeedsRounds: false,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: '2026-11-17T09:45:00Z',
+    waitingSince: '2026-11-17T09:45:00Z',
+    actions: const ['resume', 'close'],
+  );
+
+  testWidgets('a paused item offers Resume and Close, and Resume sends '
+      'resume', (tester) async {
+    var resumed = 0;
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'stopped'),
+          status: pausedStatus(),
+        ),
+        now: now,
+        onResume: () async => resumed++,
+        onClose: (reason, closePR) async {},
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    expect(find.text(resumeLabel), findsOneWidget);
+    expect(find.text(closeLabel), findsOneWidget);
+    await tester.tap(find.text(resumeLabel));
+    await tester.pump();
+    expect(resumed, 1, reason: 'Resume is one click and sends resume');
+  });
+
+  testWidgets('a host that cannot resume or close draws neither action', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'stopped'),
+          status: pausedStatus(),
+        ),
+        now: now,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    expect(find.text(resumeLabel), findsNothing);
+    expect(find.text(closeLabel), findsNothing);
+  });
+
+  testWidgets('Close asks for a reason and whether to close the pull '
+      'request', (tester) async {
+    String? reason;
+    bool? closePR;
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'stopped'),
+          status: pausedStatus(),
+        ),
+        now: now,
+        onResume: () async {},
+        onClose: (r, pr) async {
+          reason = r;
+          closePR = pr;
+        },
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(find.text(closeLabel));
+    await tester.pump();
+    // The form is drawn in place, as the retry's is.
+    expect(find.text(closeWorkTitle), findsOneWidget);
+    // The primary sends nothing until there is a reason.
+    await tester.tap(find.widgetWithText(Btn, closeLabel));
+    await tester.pump();
+    expect(reason, isNull);
+
+    await tester.enterText(find.byType(EditableText), 'Superseded by #12');
+    await tester.pump();
+    await tester.tap(find.text(closePRLabel));
+    await tester.pump();
+    expect(find.text(closePRSelectedLabel), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(Btn, closeLabel));
+    await tester.pump();
+    expect(reason, 'Superseded by #12');
+    expect(closePR, isTrue);
+  });
+
+  testWidgets('a refused close says why and keeps the reason', (tester) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'stopped'),
+          status: pausedStatus(),
+        ),
+        now: now,
+        onResume: () async {},
+        onClose: (reason, closePR) async =>
+            throw StateError('the item moved on while you were deciding'),
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(find.text(closeLabel));
+    await tester.pump();
+    await tester.enterText(find.byType(EditableText), 'Superseded');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, closeLabel));
+    await tester.pumpAndSettle();
+
+    // The bridge's refusal is in its own words, and the reason stays in the
+    // field so deciding again costs no retyping.
+    expect(
+      find.textContaining('moved on while you were deciding'),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<EditableText>(find.byType(EditableText)).controller.text,
+      'Superseded',
+    );
+  });
 }

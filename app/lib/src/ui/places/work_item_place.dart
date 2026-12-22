@@ -511,6 +511,10 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       onMergeAndComplete: (runChoice) => _merge(host, item.id, runChoice),
       onReopen: () => _command(() => store.reopen(host, item.id)),
       onStop: () => _command(() => store.stopItem(host, item.id)),
+      onResume: () => _command(() => store.resumeItem(host, item.id)),
+      onClose: (reason, closePR) => _command(
+        () => store.closeItem(host, item.id, reason: reason, closePR: closePR),
+      ),
       // A discard ends the draft and everything that needs it in one request,
       // then leaves for the Floor: the item is in no list any more, so its own
       // page is the one place it cannot stay (factory-authoring 1 §4.3).

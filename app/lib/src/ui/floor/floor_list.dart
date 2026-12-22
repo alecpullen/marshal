@@ -647,7 +647,7 @@ class FloorList extends StatelessWidget {
     final terminal =
         row.group == FloorWaitGroup.merged ||
         switch (row.order.item.state) {
-          'stopped' || 'closed' || 'discarded' => true,
+          'closed' || 'discarded' => true,
           _ => false,
         };
     final text = Text(
@@ -792,7 +792,7 @@ class FloorHealthBar extends StatelessWidget {
       switch (health.scheduler) {
         'running' => (Status.running, 'Running'),
         'waiting' => (Status.ready, 'Waiting'),
-        'stopped' => (Status.failed, 'Stopped'),
+        'stopped' => (Status.idle, 'Paused'),
         'stuck' => (Status.failed, 'Stuck'),
         _ => (Status.idle, 'Unknown'),
       };

@@ -4241,6 +4241,17 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A paused item (factory pause and close D1, D3): its card offers Resume
+  // (primary) and Close, and Close asks for the reason and whether to close
+  // the pull request through the same in-place form the retry uses.
+  ScreenCase(
+    name: 'work item · paused',
+    ready: () => _workItemScreen(paused: true),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(state: state, paused: true),
+    },
+  ),
   // A delivery choice: the completion merged the delivery pull request, and
   // the person says what the continued run does next — finish here, keep going
   // in a new pull request, or hand over to a new item, the last two with a
@@ -7757,6 +7768,7 @@ Widget _workItemScreen({
   List<String> leftForPerson = const [],
   List<Map<String, Object?>> proposals = const [],
   bool planChangeActions = false,
+  bool paused = false,
   // A run the page can say a lot about: a pull request in the meta line, the
   // model the implementer runs on, a plan with one step done and the next one
   // where it stopped, and the files its branch changes.
@@ -7768,8 +7780,11 @@ Widget _workItemScreen({
     _workItem(
       id: id,
       title: title,
-      itemState: itemState,
-      decisionKind: decisionKind,
+      itemState: paused ? 'stopped' : itemState,
+      // The bridge clears the decision when it stops the item (factory pause
+      // and close D4): a paused item has none to answer, only Resume and
+      // Close, which the status admits.
+      decisionKind: paused ? null : decisionKind,
       pull: pull || adoptHead || activeRun,
       pullBaseRef: pullBaseRef,
       pullState: pullState,
@@ -7802,7 +7817,9 @@ Widget _workItemScreen({
           ],
     status:
         status ??
-        (progressed
+        (paused
+            ? _pausedStatus()
+            : progressed
             ? contract.FactoryItemStatus(
                 itemID: id,
                 retryNeedsRounds: false,
@@ -7856,6 +7873,8 @@ Widget _workItemScreen({
   ],
   onAdoptHead: adoptHead ? (_) async {} : null,
   onStopWorker: stopWorker ? () async {} : null,
+  onResume: paused ? () async {} : null,
+  onClose: paused ? (reason, closePR) async {} : null,
   onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
   // The workers parked on a request for the person, as the item page draws
   // them (factory reliability finding 7).
@@ -8051,6 +8070,11 @@ contract.FactoryItemStatus _liveWorkerStatus() => _workItemStatus(
   ),
   actions: const ['retry', 'stop', 'reconcile', 'recover', 'stop_worker'],
 );
+
+/// The status of a paused item (factory pause and close D1, D3): the bridge
+/// admits resume and close on it, and none of the other run controls.
+contract.FactoryItemStatus _pausedStatus() =>
+    _workItemStatus(actions: const ['resume', 'close']);
 
 /// One finding a review recorded (design C5): the severity the bridge kept, the
 /// file and line it names, and the reviewer's title.

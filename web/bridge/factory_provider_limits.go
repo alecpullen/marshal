@@ -581,6 +581,7 @@ func factorySettleProviderLimited(dst *FactoryItem, msg string, now time.Time) {
 	// Release the limited route's reservation so the next admission selects
 	// from the approved pool again instead of reusing the saturated route.
 	fallback.PoolRoute = nil
+	fallback.PoolReason = ""
 }
 
 // factorySettleParkedTurn settles the item's last effect as stopped by a

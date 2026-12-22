@@ -96,6 +96,43 @@ change.
   turns are admitted while its reservation and request caps allow, and a 429 on it
   pauses it under the existing policy.
 
+## A metered and an unlimited provider
+
+A **metered** provider is fast and spends a quota, and an **unlimited** provider
+is limited only by its lanes. An ordinary implementer turn runs on the unlimited
+provider first and spills onto the metered one only while the metered provider's
+fullest window is under `providerSpillPercent`. A turn something waits for keeps
+the pool's approved order, so it still reaches the fast provider.
+
+```json
+{
+  "providerPools": [
+    {"name": "default", "routes": [
+      {"model": "ollama-cloud/deepseek-v4.1-flash:1214"},
+      {"model": "openscale.so/deepseek/deepseek-v4.1-flash"}
+    ]}
+  ],
+  "providerBudgets": {
+    "ollama-cloud": {"turns": 3},
+    "openscale.so": {"turns": 14, "requests": 14, "kind": "unlimited", "capacityErrorCodes": ["plan_slots_busy"]}
+  },
+  "providerSpillPercent": 50
+}
+```
+
+- `providerBudgets.<profile>.kind` — `metered` (the default, also when absent)
+  spends a quota, and `unlimited` is limited only by its lanes. Nothing is
+  inferred from the provider's name. An `unlimited` budget needs a `turns` count:
+  its lane count.
+- `providerSpillPercent` — the used percentage of a metered provider's fullest
+  window at which ordinary turns stop spilling onto it: 0 to 100, where absent
+  (0) is the default of 50. A provider with no fresh reading is treated as over
+  this limit, so ordinary turns wait instead of spending it.
+- Set `turns` to the plan's lane count less the one or two lanes kept free for
+  your own sessions, which the factory does not count. For openscale the profile
+  also sets `X-Wait-For-Slot: false`, so an over-full plan refuses instead of
+  queueing in public.
+
 ## What the host reports
 
 - `GET /api/factory/health` lists `providerPools`: per capped or pooled profile,

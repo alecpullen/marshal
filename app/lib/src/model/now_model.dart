@@ -11,6 +11,10 @@ import 'floor_model.dart' show FloorOrderSummary;
 import 'inbox_model.dart' show Ask;
 import 'work_item_model.dart' show Stage, lastActiveOfItem, roundLineOf;
 
+// `nowGroups` names the bridge's status in its signature: the screen reads it
+// through the model, since `ui/` never imports `client/` (boundary_test).
+export '../client/contract.g.dart' show FactoryItemStatus;
+
 /// How Now's list is grouped (D9).
 enum NowGroupKind { needsYou, stopped, running, ready, doneToday }
 

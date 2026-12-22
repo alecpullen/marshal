@@ -61,6 +61,11 @@ void main() {
 
   /// Lets an answer's real round trip run: a pump advances the widget-side
   /// futures, and the delay gives the in-process bridge its time.
+  ///
+  /// The last pump advances the clock past a page transition: `/now` is a route
+  /// of its own (Studio redesign D8), so opening a project's conversation
+  /// from it runs one, and the page it leaves stays in the tree until the
+  /// transition lands.
   Future<void> settleIo(WidgetTester tester) async {
     for (var i = 0; i < 8; i++) {
       await tester.pump();
@@ -69,6 +74,7 @@ void main() {
       );
     }
     await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
   }
 
   /// A memory over a map this test can read back: the preference store's own
@@ -392,9 +398,11 @@ void main() {
 
     // Back delivers the address of the place before the conversation.
     await tester.binding.handlePushRoute('/now');
-    await tester.pump();
     // The router answers the path itself; the screen opens the place the
-    // address names (architecture.md §3).
+    // address names (architecture.md §3), and the router resolves the
+    // address over a frame and runs the page transition.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(tester.takeException(), isNull);
 
     expect(find.byType(NowPlace), findsOneWidget);

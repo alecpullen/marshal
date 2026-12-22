@@ -1,4 +1,3 @@
-import '../../client/contract.g.dart' show FactoryItemStatus;
 import '../../model/floor_model.dart' show FloorOrderSummary;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';

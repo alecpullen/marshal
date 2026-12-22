@@ -58,7 +58,7 @@ StartPlace startPlace({required String path, String hash = ''}) {
     final place = translateLegacyHash(hash);
     if (place == null) {
       return const StartPlace(
-        Place.overview(),
+        Place.now(),
         notice: outOfDateLink,
         fromHash: true,
       );
@@ -78,15 +78,15 @@ StartPlace startPlace({required String path, String hash = ''}) {
 ///
 /// A route the app has no single place for goes to the nearest place a person
 /// can carry on from: the new-work dialog's routes open the project they name
-/// (or the Overview), and the roadmap's areas open the section whose planned
+/// (or Now), and the roadmap's areas open the section whose planned
 /// row they describe.
 Place? translateLegacyHash(String hash) {
   final route = hash.trim();
   // The empty hash, `#` and `#fleet` are the fleet itself.
   if (route.isEmpty || route == '#' || route == '#fleet') {
-    return const Place.overview();
+    return const Place.now();
   }
-  if (route == '#inbox') return const Place(PlaceKind.inbox);
+  if (route == '#inbox') return const Place.now(show: 'needs');
 
   // The new-work dialog: `#new[?project=<root>]`. It opens the project it
   // names, which is that project's board: the conversation entry is the
@@ -108,7 +108,7 @@ Place? translateLegacyHash(String hash) {
   if (chat != null) return Place(PlaceKind.thread, id: _decode(chat.group(1)!));
 
   // `#sessions` is the fleet's; `#sessions/<root>` scopes it to one project.
-  if (route == '#sessions') return const Place.overview();
+  if (route == '#sessions') return const Place.now();
   final sessions = _sessions.firstMatch(route);
   if (sessions != null) {
     return Place(PlaceKind.project, id: _decode(sessions.group(1)!));
@@ -117,9 +117,9 @@ Place? translateLegacyHash(String hash) {
   // `#runs/<id>` is the run's thread: a run is an agent's session.
   final run = _run.firstMatch(route);
   if (run != null) return Place(PlaceKind.thread, id: _decode(run.group(1)!));
-  if (route == '#runs') return const Place.overview();
+  if (route == '#runs') return const Place.now();
 
-  if (_live.hasMatch(route)) return const Place.overview();
+  if (_live.hasMatch(route)) return const Place.now();
 
   final library = _library.firstMatch(route);
   if (library != null) return _libraryPlace(library.group(1));
@@ -175,9 +175,7 @@ Place _section(PlaceKind kind, String section) => Place(kind, section: section);
 /// where a person starts work when the link names no project.
 Place _scoped(String? projectRoot) {
   final root = projectRoot == null ? '' : _decode(projectRoot);
-  return root.isEmpty
-      ? const Place.overview()
-      : Place(PlaceKind.project, id: root);
+  return root.isEmpty ? const Place.now() : Place(PlaceKind.project, id: root);
 }
 
 /// The factory's hashes: the global list, a project's list, the working
@@ -187,7 +185,7 @@ Place _scoped(String? projectRoot) {
 /// `#factory/drafts` as an item called "drafts" — `routes.ts` orders them the
 /// same way.
 Place? _factory(String route) {
-  if (_factoryGlobal.hasMatch(route)) return const Place.overview();
+  if (_factoryGlobal.hasMatch(route)) return const Place.now();
 
   final scoped = _factoryScoped.firstMatch(route);
   if (scoped != null) {
@@ -248,7 +246,7 @@ Place? _roadmapPlace(String area) => switch (area) {
   'hosts' => _section(PlaceKind.settings, 'hosts'),
   'environments' => _section(PlaceKind.settings, 'environments'),
   'connections' => _section(PlaceKind.settings, 'connections'),
-  'planning' || 'voice' || 'workflow' => const Place.overview(),
+  'planning' || 'voice' || 'workflow' => const Place.now(),
   _ => null,
 };
 

@@ -122,10 +122,8 @@ import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
-import 'package:marshal_app/src/model/setup_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/session_access_model.dart';
-import 'package:marshal_app/src/model/source_state.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
@@ -177,7 +175,7 @@ import 'package:marshal_app/src/ui/settings/audit_section.dart';
 import 'package:marshal_app/src/ui/settings/agents_section.dart';
 import 'package:marshal_app/src/ui/settings/agent_registry_sheet.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
-import 'package:marshal_app/src/ui/inbox/inbox.dart';
+import 'package:marshal_app/src/ui/now/now_place.dart';
 import 'package:marshal_app/src/ui/marshal/blocker_detail.dart';
 import 'package:marshal_app/src/ui/marshal/proposal_review.dart';
 import 'package:marshal_app/src/ui/marshal/worker_detail.dart';
@@ -187,7 +185,6 @@ import 'package:marshal_app/src/ui/inspector/inspect_tab.dart';
 import 'package:marshal_app/src/ui/inspector/preview_tab.dart';
 import 'package:marshal_app/src/ui/inspector/terminal_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
-import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
@@ -204,6 +201,7 @@ import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
+import 'package:marshal_app/src/ui/factory/item_asks.dart' show ItemAsks;
 import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart'
     show RecoveryChoice;
@@ -238,6 +236,7 @@ import '../model/support.dart'
         factoryEffect,
         factoryItem,
         factoryOcrRun,
+        factoryPR,
         factoryRound,
         factoryWorker;
 import '../ui/floor/rack_fixture.dart'
@@ -410,25 +409,15 @@ model.ThreadRef _shellThread(
 NavModel shellNavFor(Place place) => NavModel(
   fixed: [
     NavPlace(
+      kind: PlaceKind.now,
+      label: 'Now',
+      count: 3,
+      active: place.kind == PlaceKind.now,
+    ),
+    NavPlace(
       kind: PlaceKind.floor,
       label: 'Factory floor',
       active: place.kind == PlaceKind.floor,
-    ),
-    NavPlace(
-      kind: PlaceKind.marshal,
-      label: 'Marshal',
-      active: place.kind == PlaceKind.marshal,
-    ),
-    NavPlace(
-      kind: PlaceKind.overview,
-      label: 'Overview',
-      active: place.kind == PlaceKind.overview,
-    ),
-    NavPlace(
-      kind: PlaceKind.inbox,
-      label: 'Needs you',
-      count: 3,
-      active: place.kind == PlaceKind.inbox,
     ),
     NavPlace(
       kind: PlaceKind.pulls,
@@ -436,6 +425,11 @@ NavModel shellNavFor(Place place) => NavModel(
       // F5: the place exists, so its row opens it and carries the ready count.
       count: 1,
       active: place.kind == PlaceKind.pulls,
+    ),
+    NavPlace(
+      kind: PlaceKind.marshal,
+      label: 'Marshal',
+      active: place.kind == PlaceKind.marshal,
     ),
     for (final kind in const [
       PlaceKind.automations,
@@ -491,7 +485,8 @@ const _settingsAt = Place(PlaceKind.settings, section: 'general');
 Widget _shell({
   StateKind? state,
   Place place = const Place.floor(),
-  bool expanded = false,
+  // Null is the shell as it boots: a wide window opens the labelled sidebar.
+  bool? expanded,
 }) {
   final nav = shellNavFor(place);
   return Shell(
@@ -509,6 +504,26 @@ Widget _shell({
     content: (_) => place.kind == PlaceKind.floor
         ? _floorScreen(state: state)
         : plannedPlace(place, nav),
+  );
+}
+
+/// The whole shell around Now, as the Studio boots it: the labelled sidebar,
+/// the Now list and the detail pane, with the sidebar left at its default.
+Widget _shellNow({StateKind? state, String? host, String? id}) {
+  final place = Place.now(host: host, id: id);
+  final nav = shellNavFor(place);
+  return Shell(
+    nav: nav,
+    hosts: shellHosts,
+    place: place,
+    state: state,
+    now: shellNow,
+    onRetry: () {},
+    onSelect: (_) {},
+    onLeaveSettings: () {},
+    onAddProject: () {},
+    onNew: () {},
+    content: (_) => _now(state: state, host: host, id: id),
   );
 }
 
@@ -540,118 +555,196 @@ model.Ask _overviewAsk(
   scope: scope,
 );
 
-/// The one fresh-but-failed source a stale screen draws: it holds a snapshot
-/// from four minutes ago and says what did not arrive.
-final List<SourceState> _staleSources = [
-  SourceState(
-    kind: SourceKind.fleet,
-    host: 'local',
-    loaded: true,
-    lastRead: shellNow.subtract(const Duration(minutes: 4)),
-    failureWords: 'offline',
-  ),
-];
+/// One bridge status as the Now fixture writes it.
+contract.FactoryItemStatus _nowStatus(
+  String id, {
+  String? waitingOn,
+  String? cause,
+  DateTime? since,
+}) => contract.FactoryItemStatus(
+  itemID: id,
+  cause: cause,
+  waitingOn: waitingOn,
+  waitingSince: (since ?? shellNow).toIso8601String(),
+  retryNeedsRounds: false,
+  unpushed: 0,
+  unpushedKnown: false,
+  observedAt: shellNow.toIso8601String(),
+);
 
-/// The Overview's fixture: two asks, one running thread, one project, two
-/// hosts and today's spend.
-OverviewModel _overviewModel({
-  bool stale = false,
-  List<HostSetup> setups = const [],
-}) => OverviewModel(
-  needsYou: [
+/// The Now screen (Studio redesign D8, D9, D10): a question, an approval, a
+/// stopped item with its retry actions, a running item, one ready to merge
+/// and one done today, with today's spend in the header. [host] and [id] select
+/// one entry's detail, and [state] asks for a data state.
+Widget _now({StateKind? state, String? host, String? id}) {
+  // The stopped item carries the bridge's own decision, so its ask is the one
+  // the item's page draws: Retry and Change rounds or profile.
+  final stopped = factoryItem(
+    id: 'wo-rebase',
+    title: 'Restack after the rebase',
+    state: 'needs_input',
+    updatedAt: shellNow.subtract(const Duration(hours: 5)),
+    decision: contract.FactoryDecision(
+      id: 'dec-rebase',
+      kind: 'restack_conflict',
+      question: '',
+      reason: 'main moved 3 commits since the plan was approved',
+      effectID: 'effect-1',
+      createdAt: shellNow.subtract(const Duration(hours: 5)).toIso8601String(),
+    ),
+    history: [
+      for (final (index, (kind, message, minutes)) in const [
+        ('created', 'created the draft', 400),
+        ('implement_started', 'started the work', 340),
+        ('review_completed', 'finished round 1', 310),
+        (
+          'restack_conflict',
+          'hit a restack conflict: main moved 3 commits',
+          300,
+        ),
+      ].indexed)
+        contract.FactoryEvent(
+          sequence: index + 1,
+          at: shellNow.subtract(Duration(minutes: minutes)).toIso8601String(),
+          kind: kind,
+          message: message,
+          effectID: '',
+        ),
+    ],
+  );
+  final stoppedStatus = _nowStatus(
+    'wo-rebase',
+    waitingOn: 'person',
+    cause: 'restack_conflict',
+    since: shellNow.subtract(const Duration(hours: 5)),
+  );
+  final asks = [
+    ...wmodel.asksOf('local', stopped, status: stoppedStatus, now: shellNow),
     _overviewAsk(
       'tc-1',
       'git push',
       model.AskKind.approval,
       const Duration(minutes: 12),
     ),
-    _overviewAsk(
-      'q-1',
-      'Which branch?',
-      model.AskKind.question,
-      const Duration(minutes: 30),
-    ),
-  ],
-  running: [
-    _shellThread(
-      'a-1',
-      'Reliable session recovery',
-      model.ThreadStatus.running,
-    ),
-  ],
-  needsYouTotal: 2,
-  sources: stale ? _staleSources : const [],
-  projects: const [
-    ProjectSummary(
-      id: '/home/u/marshal',
-      name: 'marshal',
-      needsYou: 2,
-      running: 1,
-      ready: 1,
-      failed: 0,
-      idle: 9,
-    ),
-  ],
-  capacity: [
-    HostCapacity(
+    model.Ask(
       host: 'local',
-      reach: HostReach.live,
-      lastContact: shellNow,
-      threads: 3,
-      needsYou: 2,
-    ),
-    HostCapacity(
-      host: 'studio',
-      reach: HostReach.unreachable,
-      lastContact: shellNow.subtract(const Duration(minutes: 4)),
-      threads: 1,
-      needsYou: 0,
-    ),
-  ],
-  spend: const SpendSummary(
-    day: '2026-11-17',
-    spentUSD: 4.5,
-    capUSD: 10,
-    blocked: false,
-  ),
-  setups: setups,
-);
-
-Widget _inbox({StateKind? state}) => Inbox(
-  asks: [
-    _overviewAsk(
-      'tc-1',
-      'git push',
-      model.AskKind.approval,
-      const Duration(minutes: 12),
-    ),
-    _overviewAsk(
-      's-1',
-      'Fix the flaky test',
-      model.AskKind.intake,
-      const Duration(minutes: 30),
-    ),
-  ],
-  now: shellNow,
-  pulls: [
-    _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-    _pull(
-      number: 132,
-      title: 'Fix flaky calendar test',
-      group: PullGroup.failing,
-      checkSummary: '1 failing: unit',
-      checks: const [
-        PullCheckView('build', PullCheckState.passed),
-        PullCheckView('unit', PullCheckState.failed),
+      id: 'q-question',
+      kind: model.AskKind.question,
+      thread: model.ThreadRef(
+        host: 'local',
+        id: 'wo-checks',
+        project: '/home/u/marshal',
+        title: 'Checks station on the assembly line',
+        kind: model.ThreadKind.workItem,
+        status: model.ThreadStatus.running,
+        headline: '2 of 3 checks passed',
+        lastActive: shellNow.subtract(const Duration(minutes: 4)),
+      ),
+      title: 'Restack the capture branch',
+      body:
+          'Should the capture branch keep the old shim? The plan names both: '
+          'keeping it means two code paths until 0.9; dropping it breaks the '
+          'TUI attach on older daemons.',
+      actions: const [
+        model.AskAction('Drop it (recommended)', primary: true),
+        model.AskAction('Keep the shim'),
+        model.AskAction('Reply', kind: model.AskActionKind.reply),
       ],
+      questions: const [
+        model.AskQuestion(
+          text: 'Should the capture branch keep the old shim?',
+          options: [
+            model.AskOption('Keep the shim'),
+            model.AskOption('Drop it'),
+          ],
+        ),
+      ],
+      since: shellNow.subtract(const Duration(hours: 6)),
+      source: AskSource.factory,
+      project: '/home/u/marshal',
+      scope: AskScope.everyone,
     ),
-  ],
-  state: state,
-  sources: state == StateKind.stale ? _staleSources : const [],
-  onRetry: () {},
-  onSelect: (_) {},
-  onAnswer: (_, _, {reply, answers}) {},
-);
+  ];
+  final items = [
+    (host: 'local', item: stopped),
+    (
+      host: 'local',
+      item: factoryItem(
+        id: 'wo-checks',
+        title: 'Checks station on the assembly line',
+        state: 'implementing',
+        updatedAt: shellNow.subtract(const Duration(minutes: 12)),
+      ),
+    ),
+    (
+      host: 'local',
+      item: factoryItem(
+        id: 'wo-ready',
+        title: 'Worker rack TUI attach handoff',
+        state: 'ready',
+        updatedAt: shellNow.subtract(const Duration(hours: 1)),
+      ),
+    ),
+    (
+      host: 'local',
+      item: factoryItem(
+        id: 'wo-done',
+        title: 'Keep the list scroll position',
+        state: 'ready',
+        prs: [factoryPR(number: 104, state: 'merged')],
+        updatedAt: shellNow.subtract(const Duration(hours: 2)),
+      ),
+    ),
+  ];
+  final statuses = {
+    ('local', 'wo-rebase'): stoppedStatus,
+    ('local', 'wo-checks'): _nowStatus(
+      'wo-checks',
+      waitingOn: 'worker',
+      since: shellNow.subtract(const Duration(minutes: 12)),
+    ),
+    ('local', 'wo-ready'): _nowStatus(
+      'wo-ready',
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 1)),
+    ),
+  };
+  final floor = buildFloorModel(
+    items: items,
+    independentAgents: const [],
+    hosts: const [],
+    needsYouCount: asks.length,
+    readyPullCount: 1,
+    statuses: statuses,
+    now: shellNow,
+  );
+  return NowPlace(
+    asks: asks,
+    orders: floor.allOrders,
+    statuses: statuses,
+    now: shellNow,
+    host: host,
+    id: id,
+    spendToday: '\$4.20 today',
+    state: state,
+    onSelect: (_) {},
+    onAnswer: (_, _, {reply, answers}) async {},
+    itemAsksFor: (view, {required command, error}) => ItemAsks(
+      item: view,
+      now: shellNow,
+      conflict: error,
+      onRetryWork: (_) async {},
+      onReconcile: ({bool stopped = false}) async {},
+    ),
+    onNewWork: () {},
+    onRetry: () {},
+    onOpenFullPage: (_) {},
+    onOpenActivity: (_) {},
+    onClose: () {},
+    modelFor: (_) => 'claude-sonnet-5-5',
+    spendFor: (entry) => entry.id == 'wo-rebase' ? '\$0.84' : '\$0.62',
+  );
+}
 
 /// One proposal as the bridge holds it when no planner assessed it (revision
 /// visibility D2): the candidate awaits the person with no judgement on it.
@@ -708,57 +801,24 @@ model.Ask _planChangeAsk() => wmodel
     )
     .single;
 
-/// The inbox over the one plan change waiting for the person.
-Widget _inboxPlanChange({StateKind? state}) => Inbox(
+/// The Now screen over the one plan change waiting for the person
+/// (revision visibility D1): the ask leads *Needs you*.
+Widget _nowPlanChange({StateKind? state}) => NowPlace(
   asks: [_planChangeAsk()],
+  orders: const [],
+  statuses: const {},
   now: shellNow,
+  spendToday: '\$4.20 today',
   state: state,
-  sources: state == StateKind.stale ? _staleSources : const [],
-  onRetry: () {},
   onSelect: (_) {},
-  onAnswer: (_, _, {reply, answers}) {},
+  onAnswer: (_, _, {reply, answers}) async {},
+  onNewWork: () {},
+  onRetry: () {},
+  onOpenFullPage: (_) {},
+  onOpenActivity: (_) {},
+  modelFor: (_) => 'claude-sonnet-5-5',
+  spendFor: (_) => null,
 );
-
-Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
-    Overview(
-      overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
-      now: shellNow,
-      hosts: shellHosts,
-      pulls: [
-        _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-        _pull(
-          number: 132,
-          title: 'Fix flaky calendar test',
-          group: PullGroup.failing,
-          checkSummary: '1 failing: unit',
-          checks: const [
-            PullCheckView('build', PullCheckState.passed),
-            PullCheckView('unit', PullCheckState.failed),
-          ],
-        ),
-      ],
-      automations: [
-        TrippedWatch(
-          host: 'local',
-          name: 'the gate',
-          agent: 'Agent a-1',
-          action: 'Reroutes default to local/deepseek',
-          age: '4m',
-        ),
-        TrippedWatch(
-          host: 'studio',
-          name: 'the queue',
-          agent: 'studio',
-          action: 'Notifies you',
-          age: '12m',
-        ),
-      ],
-      manyHosts: true,
-      state: state,
-      onRetry: () {},
-      onSelect: (_) {},
-      onAnswer: (_, _, {reply, answers}) {},
-    );
 
 /// The schedules the Automations fixture lists: one that ran on a project, one
 /// paused on a registered repo, and one the bridge cannot run.
@@ -3232,21 +3292,34 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'inbox',
-    ready: () => _inbox(),
-    states: {
-      for (final kind in requiredStates) kind: () => _inbox(state: kind),
-    },
+    name: 'now',
+    ready: () => _now(),
+    states: {for (final kind in requiredStates) kind: () => _now(state: kind)},
   ),
+  // The detail pane (D10): a question, an approval and a stopped item
+  // selected, each with its own pane beside the list at 1440.
+  for (final (name, host, id) in const [
+    ('question', 'local', 'q-question'),
+    ('approval', 'local', 'tc-1'),
+    ('stopped', 'local', 'wo-rebase'),
+  ])
+    ScreenCase(
+      name: 'now · $name',
+      ready: () => _now(host: host, id: id),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _now(state: kind, host: host, id: id),
+      },
+    ),
   // A plan change proposed for an item whose assessment never ran (revision
   // visibility D1, D2): the ask the bridge reports, which blocks the work
   // until the person decides the change.
   ScreenCase(
-    name: 'inbox · a plan change proposed',
-    ready: () => _inboxPlanChange(),
+    name: 'now · a plan change proposed',
+    ready: () => _nowPlanChange(),
     states: {
       for (final kind in requiredStates)
-        kind: () => _inboxPlanChange(state: kind),
+        kind: () => _nowPlanChange(state: kind),
     },
   ),
   ...marshalScreens,
@@ -3269,63 +3342,6 @@ final screens = <ScreenCase>[
     name: 'marshal · proposal review · partial approval',
     ready: () => _proposalReview(partialApproval: true),
     states: marshalStates(),
-  ),
-  ScreenCase(
-    name: 'overview',
-    ready: () => _overview(),
-    states: {
-      for (final kind in requiredStates) kind: () => _overview(state: kind),
-    },
-  ),
-  // A first run (first-run plan, task 3): the "Getting set up" card, on a new
-  // host, on a host with a provider and no default, and on two hosts in
-  // different states.
-  ScreenCase(
-    name: 'overview · getting set up',
-    ready: () =>
-        _overview(setups: const [HostSetup(host: 'laptop', reachable: true)]),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _overview(
-          state: kind,
-          setups: const [HostSetup(host: 'laptop', reachable: true)],
-        ),
-    },
-  ),
-  ScreenCase(
-    name: 'overview · a provider and no default',
-    ready: () => _overview(
-      setups: const [
-        HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
-      ],
-    ),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _overview(
-          state: kind,
-          setups: const [
-            HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
-          ],
-        ),
-    },
-  ),
-  ScreenCase(
-    name: 'overview · two hosts setting up',
-    ready: () => _overview(
-      setups: const [
-        HostSetup(host: 'laptop', reachable: true),
-        HostSetup(
-          host: 'studio',
-          reachable: true,
-          providers: {'local'},
-          defaultModel: 'local/qwen3-8b',
-        ),
-      ],
-    ),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _overview(state: kind, setups: const []),
-    },
   ),
   ScreenCase(
     name: 'factory floor',
@@ -4726,6 +4742,16 @@ final screens = <ScreenCase>[
   // §Navigation): expanded, and slim, over the app's places and over
   // Settings' sections. Below `Layout.narrow` the expanded panel is the
   // drawer beneath the app bar.
+  // The shell around Now at its boot default: the labelled sidebar, the list
+  // and the detail pane side by side.
+  ScreenCase(
+    name: 'shell · now',
+    ready: () => _shellNow(host: 'local', id: 'wo-rebase'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shellNow(state: kind, host: 'local', id: 'wo-rebase'),
+    },
+  ),
   ScreenCase(
     name: 'shell · navigation expanded',
     ready: () => _shell(expanded: true),
@@ -4744,10 +4770,10 @@ final screens = <ScreenCase>[
   ),
   ScreenCase(
     name: 'shell · settings collapsed',
-    ready: () => _shell(place: _settingsAt),
+    ready: () => _shell(place: _settingsAt, expanded: false),
     states: {
       for (final kind in requiredStates)
-        kind: () => _shell(state: kind, place: _settingsAt),
+        kind: () => _shell(state: kind, place: _settingsAt, expanded: false),
     },
   ),
   ScreenCase(

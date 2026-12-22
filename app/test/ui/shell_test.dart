@@ -35,7 +35,7 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/route_translation.dart' show StartPlace;
 import 'package:marshal_app/src/model/overview_model.dart'
-    show FleetAudit, FleetUsage, HostReading;
+    show FleetAudit, FleetUsage;
 import 'package:marshal_app/src/model/selection.dart'
     show ProjectMemory, SharedPlace, SharedPlaces;
 import 'package:marshal_app/src/model/place_host.dart'
@@ -46,7 +46,6 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/sections/unsaved_guard.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/shell/host_switcher.dart';
-import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -439,7 +438,7 @@ void main() {
     final nav = shellNavFor(place);
     return (
       SizedBox(
-        width: Layout.sidebar,
+        width: Layout.sidebarLabelled,
         child: Sidebar(
           nav: nav,
           hosts: shellHosts,
@@ -685,6 +684,9 @@ void main() {
   testWidgets('in Settings the sidebar lists its sections in order', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final (shell, _) = shellAt(const Place(PlaceKind.settings), expanded: true);
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
@@ -725,6 +727,9 @@ void main() {
   testWidgets('a section opens through the guard', (tester) async {
     // A section holding an edit: opening another would lose what was typed, so
     // a section row asks the one guard every way out of a place asks.
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final edits = HostsModel.fixture(shellHosts)
       ..edit(shellHosts.first)
       ..change(shellHosts.first);
@@ -754,6 +759,9 @@ void main() {
   testWidgets('Settings draws no list of its own', (tester) async {
     // The sidebar is Settings' list, so the page beside it draws the open
     // section alone: one column of section rows, never two (F2).
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final (shell, _) = shellAt(
       const Place(PlaceKind.settings, section: 'secrets'),
       expanded: true,
@@ -823,7 +831,8 @@ void main() {
     );
     await tester.pump();
 
-    await tester.tap(find.byTooltip('Settings'));
+    // The wide window boots with the labelled sidebar, so Settings is a word.
+    await tester.tap(find.text('Settings'));
     await tester.pump();
     // Entering Settings expands the panel, so the way out is its labelled
     // first row.
@@ -843,11 +852,11 @@ void main() {
     );
 
     // Back returns wherever the person came from, not only where the Studio
-    // opened: from Needs you, it goes back to Needs you.
+    // opened: from Pull requests, it goes back to Pull requests.
     // Settings left the panel expanded, so its rows are labelled.
     Finder row(String label) =>
         find.descendant(of: find.byType(NavPanel), matching: find.text(label));
-    await tester.tap(row('Needs you'));
+    await tester.tap(row('Pull requests'));
     await tester.pump();
     await tester.tap(row('Settings'));
     await tester.pump();
@@ -860,7 +869,7 @@ void main() {
           .items
           .where((item) => item.active)
           .map((item) => item.label),
-      ['Needs you'],
+      ['Pull requests'],
     );
   });
 
@@ -870,17 +879,10 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    // The bar's tray says Needs you too, so the sidebar's own row is the one
-    // tapped here.
-    await tester.tap(
-      find.descendant(
-        of: find.byType(Sidebar),
-        matching: find.byTooltip('Needs you'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Pull requests'));
     await tester.pump();
 
-    expect(opened, [const Place(PlaceKind.inbox)]);
+    expect(opened, [const Place(PlaceKind.pulls)]);
   });
 
   testWidgets('a thread row opens its thread', (tester) async {
@@ -1026,16 +1028,16 @@ void main() {
 
     // The navigation is behind the app bar's button, not beside the content.
     expect(find.text('Projects'), findsNothing);
-    expect(find.text('Needs you'), findsNothing);
+    expect(find.text('Pull requests'), findsNothing);
 
     await tester.tap(find.byTooltip('Projects and threads').first);
     await tester.pump();
     expect(find.text('Projects'), findsOneWidget);
 
     // Choosing a place closes the panel and opens it.
-    await tester.tap(find.text('Needs you'));
+    await tester.tap(find.text('Pull requests'));
     await tester.pump();
-    expect(opened, [const Place(PlaceKind.inbox)]);
+    expect(opened, [const Place(PlaceKind.pulls)]);
     expect(find.text('Projects'), findsNothing);
   });
 
@@ -1121,12 +1123,9 @@ void main() {
       EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
-    await tester.tap(find.text('All hosts'));
-    // The popover has no animation, but the anchor rebuilds over two frames;
-    // settling would wait for the running dot's pulse forever.
-    await tester.pump();
-    await tester.pump();
-
+    // The hosts sit at the foot of the labelled sidebar with their
+    // reachability, so no host switcher needs opening first (D5).
+    expect(find.text('Hosts'), findsOneWidget);
     expect(find.text('studio'), findsOneWidget);
     expect(find.text('unreachable 4m'), findsOneWidget);
     // The host that is answering says so, in the same words.
@@ -1136,6 +1135,9 @@ void main() {
   testWidgets('the wide layout draws one slim panel and no app bar', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final (shell, _) = shellAt(const Place.floor());
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
@@ -1145,10 +1147,9 @@ void main() {
     expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
     expect(find.byTooltip('Expand the navigation'), findsOneWidget);
     for (final tip in [
+      'Now',
       'Factory floor',
       'Marshal',
-      'Overview',
-      'Needs you',
       'Pull requests',
       'Automations',
       'Library',
@@ -1169,7 +1170,25 @@ void main() {
     expect(find.text('Projects'), findsNothing);
   });
 
-  for (final width in [390.0, 800.0, 1440.0]) {
+  testWidgets('between narrow and medium the sidebar is the rail', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final (shell, _) = shellAt(const Place.floor());
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: shell),
+    );
+
+    expect(find.byType(NavPanel), findsOneWidget);
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
+    // It is the rail: no toggle offers a labelled panel and no label draws.
+    expect(find.byTooltip('Expand the navigation'), findsNothing);
+    expect(find.text('Projects'), findsNothing);
+  });
+
+  for (final width in [390.0, 1440.0]) {
     testWidgets('the shared navigation shows projects and work at $width', (
       tester,
     ) async {
@@ -1193,8 +1212,7 @@ void main() {
           find.descendant(of: sidebar, matching: find.text(name));
 
       for (final name in [
-        'Marshal',
-        'Overview',
+        'Now',
         'Projects',
         'Automations',
         'Library',
@@ -1202,6 +1220,8 @@ void main() {
       ]) {
         expect(row(name), findsOneWidget);
       }
+      // `Marshal` is the workspace name and the place row.
+      expect(row('Marshal'), findsNWidgets(2));
       final running = find.widgetWithText(
         ThreadRow,
         'Reliable session recovery',
@@ -1211,7 +1231,10 @@ void main() {
       await tester.pump();
       expect(opened, [const Place(PlaceKind.thread, host: 'local', id: 'a-1')]);
       if (!narrow) {
-        expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebar);
+        expect(
+          tester.getSize(find.byType(NavPanel)).width,
+          Layout.sidebarLabelled,
+        );
         await tester.tap(find.byTooltip('Collapse the navigation'));
         await tester.pump();
         expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
@@ -1240,13 +1263,15 @@ void main() {
         .descendant(of: find.byType(Sidebar), matching: find.byType(Scrollable))
         .first;
     // The foot is the last thing in the one scroll, and the places are the
-    // first: both are a scroll away on a short phone.
+    // first: both are a scroll away on a short phone. Library sits in the
+    // foot above the TUI row, so it is visible once the foot is reached.
     await tester.scrollUntilVisible(
       find.text('Open Fleet in TUI'),
       160,
       scrollable: scrollable,
     );
-    await tester.scrollUntilVisible(library, -160, scrollable: scrollable);
+    await tester.ensureVisible(library);
+    await tester.pump();
     await tester.tap(library);
     await tester.pump();
 
@@ -1261,6 +1286,11 @@ void main() {
   );
 
   testWidgets('typing the bar search lists what matches', (tester) async {
+    // The labelled sidebar at or above `Layout.medium` (Studio redesign D8):
+    // the tree's `Projects` label is drawn there beside the popover.
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final (shell, _) = shellAt(const Place.overview(), expanded: true);
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
@@ -1304,6 +1334,11 @@ void main() {
   testWidgets('Escape empties the search and lets the keyboard go', (
     tester,
   ) async {
+    // The labelled sidebar at or above `Layout.medium` (Studio redesign D8):
+    // the tree's `Projects` label is drawn there beside the popover.
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final (shell, opened) = shellAt(const Place.overview(), expanded: true);
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
@@ -1628,13 +1663,12 @@ void main() {
 
     double left(Finder finder) => tester.getTopLeft(finder).dx;
 
-    // One inset for everything the sidebar draws: the switcher and a place's
-    // row start at the same edge, and the `Projects` label sits at the inset
-    // a row's own content has. The sidebar has no search field of its own.
-    expect(find.byType(HostSwitcher), findsOneWidget);
-    final edge = left(find.byType(HostSwitcher));
-    expect(find.byType(Field), findsNothing);
-    expect(left(find.byType(NavRow).first), edge);
+    // One inset for everything the sidebar draws: a place's row starts at the
+    // panel's edge, and the workspace name and the `Projects` label sit at the
+    // inset a row's own content has.
+    expect(find.byType(HostSwitcher), findsNothing);
+    final edge = left(find.byType(NavRow).first);
+    expect(left(find.text('Marshal').first), edge + Space.s4);
     expect(left(find.text('Projects')), edge + Space.s4);
     expect(find.byTooltip('Add a project'), findsOneWidget);
   });
@@ -1705,7 +1739,7 @@ void main() {
   testWidgets(
     'Studio defaults to FloorScreen and Rail TUI copies command with notice',
     (tester) async {
-      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.physicalSize = const Size(1000, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
 
@@ -2408,29 +2442,10 @@ void main() {
     },
   );
 
-  testWidgets('Overview and Factory floor use distinct icons in Sidebar', (
-    tester,
-  ) async {
-    final (sidebar, _) = sidebarAt(const Place.overview());
-    await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: sidebar),
-    );
-
-    final floorRow = tester.widget<NavRow>(
-      find.widgetWithText(NavRow, 'Factory floor'),
-    );
-    final overviewRow = tester.widget<NavRow>(
-      find.widgetWithText(NavRow, 'Overview'),
-    );
-    expect(floorRow.icon, Glyphs.square_grid_2x2);
-    expect(overviewRow.icon, isNot(floorRow.icon));
-    expect(overviewRow.icon, Glyphs.gauge);
-  });
-
   testWidgets(
     'Copied for TUI banner stays visible past 5s and dismisses at 6s',
     (tester) async {
-      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.physicalSize = const Size(1000, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
 
@@ -2560,87 +2575,6 @@ void main() {
       await tester.pump();
     },
   );
-
-  testWidgets('a newer report scope keeps its own partial usage and audit', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1440, 900);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    final fixture = (await tester.runAsync(
-      () => ModelFixture.start([
-        FixtureHost(
-          name: 'local',
-          agents: [agent(id: 'a-1')],
-        ),
-        FixtureHost(name: 'studio'),
-      ]),
-    ))!;
-    await tester.runAsync(() => fixture.refresh());
-    final asks = InboxModel(fixture.store, client: fixture.clientFor);
-    addTearDown(asks.dispose);
-    final audit = <String, Completer<FleetAudit>>{};
-    final usage = <(String, String), Completer<FleetUsage>>{};
-    String scope(Set<String> hosts) => hosts.join(',');
-    final now = DateTime.utc(2026, 12, 13);
-    // A report is awaited inside the screen, so its continuation runs after the
-    // frame a pump draws: the first pump delivers the answer, the second draws
-    // what the screen did with it.
-    Future<void> settle() async {
-      await tester.pump();
-      await tester.pump();
-    }
-
-    await tester.pumpWidget(
-      EmberApp(
-        brightness: Brightness.light,
-        home: Studio(
-          services: fakeServices(
-            store: fixture.store,
-            inbox: asks,
-            readAudit: (hosts) =>
-                (audit[scope(hosts)] = Completer<FleetAudit>()).future,
-            readUsage: (hosts, {by = 'project'}) =>
-                (usage[(scope(hosts), by)] = Completer<FleetUsage>()).future,
-          ),
-          initialPlace: const Place(PlaceKind.overview),
-        ),
-      ),
-    );
-    await tester.pump();
-    final original = audit.keys.single;
-    expect(original.split(','), unorderedEquals(['local', 'studio']));
-    tester.widget<Shell>(find.byType(Shell)).onHostScope!('studio');
-    await tester.pump();
-    final report = FleetUsage(
-      by: 'project',
-      readings: [HostReading(host: 'studio', at: now, failure: 'Offline')],
-    );
-    usage[('studio', 'project')]!.complete(report);
-    usage[('studio', 'role')]!.completeError(StateError('role read failed'));
-    await settle();
-    Overview overview() => tester.widget<Overview>(find.byType(Overview));
-    expect(overview().overview.usageByProject, same(report));
-    expect(overview().overview.usageByProject!.missing, ['studio']);
-    expect(overview().overview.usageByDay, isNull);
-
-    final latestAudit = FleetAudit(
-      readings: [
-        HostReading(host: 'studio', at: now, value: const <AuditEvent>[]),
-      ],
-    );
-    audit['studio']!.complete(latestAudit);
-    usage[('studio', 'day')]!.complete(const FleetUsage(by: 'day'));
-    audit[original]!.complete(const FleetAudit());
-    for (final by in ['project', 'day', 'role']) {
-      usage[(original, by)]!.complete(FleetUsage(by: by));
-    }
-    await settle();
-    expect(overview().overview.audit, same(latestAudit));
-    expect(overview().overview.usageByProject, same(report));
-    expect(overview().overview.usageByDay, isNotNull);
-    expect(overview().overview.usageByRole, isNull);
-  });
 
   testWidgets('New work item on Factory floor opens New work item modal', (
     tester,

@@ -8,8 +8,8 @@ import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/section_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as threads;
-import 'package:marshal_app/src/ui/inbox/inbox.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/now/now_place.dart';
 import 'package:marshal_app/src/ui/sections/section_page.dart';
 import 'package:marshal_app/src/ui/sections/unsaved_guard.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -186,9 +186,7 @@ void main() {
     expect(model.hasUnsavedEdits, isFalse);
   });
 
-  testWidgets('leaving a dirty place through the Inbox asks first', (
-    tester,
-  ) async {
+  testWidgets('leaving a dirty place through Now asks first', (tester) async {
     final model = _Section(['nightly']);
     await model.load();
     model.edit('nightly');
@@ -237,11 +235,9 @@ void main() {
     // the guard asks about.
     expect(guard.hasUnsavedEdits, isTrue);
 
-    // The Inbox's own callback leaves the place, and it asks as the sidebar
-    // does: a place's content is no way around the one guard.
-    await tester.tap(
-      find.text('marshal › Reliable session recovery · Fleet · Everyone'),
-    );
+    // Now's own callback leaves the place, and it asks as the sidebar does:
+    // a place's content is no way around the one guard.
+    await tester.tap(find.text('git push'));
     await tester.pumpAndSettle();
     expect(find.text('Leave without saving?'), findsOneWidget);
     expect(opened, isEmpty);
@@ -447,7 +443,7 @@ inbox.Ask _ask(DateTime now) => inbox.Ask(
 
 /// A place that edits [model]: it watches the model with the shell's guard
 /// while it is mounted, as every place that edits does, and draws the real
-/// Inbox so leaving happens through the Inbox's own callback.
+/// Now so leaving happens through Now's own callback (Studio redesign D3).
 class _EditingPlace extends StatefulWidget {
   const _EditingPlace({
     required this.navigation,
@@ -479,10 +475,18 @@ class _EditingPlaceState extends State<_EditingPlace> {
   }
 
   @override
-  Widget build(BuildContext context) => Inbox(
+  Widget build(BuildContext context) => NowPlace(
     asks: widget.asks,
+    orders: const [],
+    statuses: const {},
     now: widget.now,
-    onSelect: widget.navigation.go,
-    onAnswer: (_, _, {String? reply, List<String>? answers}) {},
+    onSelect: (entry) => widget.navigation.go(
+      Place(
+        PlaceKind.thread,
+        host: entry.ask?.thread?.host ?? entry.host,
+        id: entry.ask?.thread?.id ?? entry.id,
+      ),
+    ),
+    onAnswer: (_, _, {String? reply, List<String>? answers}) async {},
   );
 }

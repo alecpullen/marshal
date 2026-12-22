@@ -25,7 +25,9 @@ enum WorkRowForm {
 /// The status dot leads, the title is `bodyStrong` on one line, and the
 /// state sentence is the bridge's own words (D2) in `small`. A stopped row
 /// colours its sentence `err` and one that needs you `fg`; every other is
-/// `muted`. At most two actions sit under the sentence.
+/// `muted`. At most two actions are drawn: inline at the row's right on
+/// desktop (desktop-now.html), and under the sentence in the narrow form
+/// (D16).
 class WorkRow extends StatelessWidget {
   const WorkRow({
     super.key,
@@ -60,7 +62,8 @@ class WorkRow extends StatelessWidget {
   /// How long it has waited or run: "6h", "12m".
   final String age;
 
-  /// The inline actions, at most two.
+  /// The inline actions, at most two: at the right of the wide row, and
+  /// under the sentence in the narrow form.
   final List<AskAction> actions;
 
   final bool selected;
@@ -106,14 +109,12 @@ class WorkRow extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: e.small.tint(sentenceInk),
         ),
-        if (actions.isNotEmpty) ...[
+        // On a phone the actions sit under the sentence, in thumb reach
+        // (Studio redesign D16); on desktop they sit inline at the row's right
+        // (desktop-now.html), below.
+        if (narrow && actions.isNotEmpty) ...[
           const SizedBox(height: Space.s8),
-          Wrap(
-            spacing: Space.s8,
-            runSpacing: Space.s8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [for (final action in actions) _action(action)],
-          ),
+          _actionRow(),
         ],
       ],
     );
@@ -151,6 +152,10 @@ class WorkRow extends StatelessWidget {
           padding: const EdgeInsets.only(top: Space.s2),
           child: Text(age, style: e.monoSmall.tint(e.muted)),
         ),
+        if (!narrow && actions.isNotEmpty) ...[
+          const SizedBox(width: Space.s12),
+          _actionRow(),
+        ],
       ],
     );
 
@@ -175,6 +180,13 @@ class WorkRow extends StatelessWidget {
       ),
     );
   }
+
+  Widget _actionRow() => Wrap(
+    spacing: Space.s8,
+    runSpacing: Space.s8,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [for (final action in actions) _action(action)],
+  );
 
   Widget _action(AskAction action) => action.primary
       ? Btn.primary(action.label, onTap: action.onTap)

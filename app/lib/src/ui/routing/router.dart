@@ -14,6 +14,18 @@ GoRouter studioRouter({
   initialLocation: locationOf(initial),
   redirect: (context, state) => legacyRedirect(state.uri),
   routes: [
+    // Now's selection: `/now/<host>/<id>` opens the same place with that row
+    // selected (Studio redesign D8, D10).
+    GoRoute(
+      path: '/now',
+      builder: (context, state) => buildPlace(context, placeOf(state.uri)),
+      routes: [
+        GoRoute(
+          path: ':host/:id',
+          builder: (context, state) => buildPlace(context, placeOf(state.uri)),
+        ),
+      ],
+    ),
     GoRoute(
       path: '/:rest(.*)',
       builder: (context, state) => buildPlace(context, placeOf(state.uri)),

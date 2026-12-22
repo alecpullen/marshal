@@ -65,7 +65,7 @@ void main() {
   ) async {
     await pumpKit(tester, panel());
 
-    expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebar);
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebarLabelled);
     for (final label in [
       'Factory floor',
       'Needs you',
@@ -164,9 +164,9 @@ void main() {
     );
   });
 
-  testWidgets('a count is a badge when slim and a number when expanded', (
-    tester,
-  ) async {
+  testWidgets('a count is a badge in either state', (tester) async {
+    // The labelled sidebar carries its count as a badge in the item's tone,
+    // slim or expanded (Studio redesign D5): Now's needs-you count is warn.
     await pumpKit(tester, panel(expanded: false));
     expect(find.text('3'), findsOneWidget);
     expect(find.text('0'), findsNothing);
@@ -175,7 +175,7 @@ void main() {
     await pumpKit(tester, panel());
     expect(find.text('3'), findsOneWidget);
     expect(find.text('0'), findsNothing);
-    expect(styleOf(tester, '3'), e.monoSmall.tint(e.muted));
+    expect(styleOf(tester, '3'), e.monoSmall.tint(e.onAccent));
   });
 
   testWidgets('tapping an item invokes it in either state', (tester) async {

@@ -471,6 +471,30 @@ FloorWaitGroup? floorWaitGroupOf(
   );
 }
 
+/// The one status line the Floor draws for [order], given the bridge's
+/// [status] and measured against [now] (D6).
+///
+/// It is the `nowLine` a [FloorListRow] for this order carries: Now reuses it
+/// for a stopped item so both surfaces word it the same way (Studio redesign
+/// D2, D6). The row's grouping is derived the way the list derives it, so the
+/// sentence matches the Floor's own.
+String floorNowLine(
+  FloorOrderSummary order,
+  FactoryItemStatus? status,
+  DateTime now,
+) {
+  final merged = _isMerged(order.item);
+  final mergedAt = merged ? _mergedAt(order.item) : null;
+  final group = _waitGroupOf(
+    order,
+    status,
+    merged: merged,
+    mergedToday: merged && mergedAt != null && _isToday(mergedAt, now),
+  );
+  final titles = <String, String>{order.item.id: _titleOf(order)};
+  return _nowLine(order, status, group ?? FloorWaitGroup.queued, titles);
+}
+
 /// Who has [order]'s next move, as a group, or null when the list leaves it
 /// out.
 ///

@@ -1830,27 +1830,33 @@ type factoryDescribeDiffFile struct {
 
 // factoryDescribeDiffFiles splits a unified diff at the `diff --git ` lines
 // that begin each file's section, answering each file's whole diff and its
-// path. A diff that carries no such line is one chunk with no path.
+// path. A diff that carries no such line is one chunk with no path. Each
+// section is sliced out of raw once, so the split is linear in the diff's
+// size and the describe step's time budget does not grow with it.
 func factoryDescribeDiffFiles(raw string) []factoryDescribeDiffFile {
 	if raw == "" {
 		return nil
 	}
 	var files []factoryDescribeDiffFile
-	var cur *factoryDescribeDiffFile
-	for _, line := range strings.SplitAfter(raw, "\n") {
+	sectionStart := -1
+	path := ""
+	for i := 0; i < len(raw); {
+		next := len(raw)
+		if j := strings.IndexByte(raw[i:], '\n'); j >= 0 {
+			next = i + j + 1
+		}
+		line := raw[i:next]
 		if strings.HasPrefix(line, "diff --git ") {
-			if cur != nil {
-				files = append(files, *cur)
+			if sectionStart >= 0 {
+				files = append(files, factoryDescribeDiffFile{path: path, text: raw[sectionStart:i]})
 			}
-			cur = &factoryDescribeDiffFile{path: factoryDescribeDiffPath(line)}
+			sectionStart = i
+			path = factoryDescribeDiffPath(line)
 		}
-		if cur == nil {
-			continue
-		}
-		cur.text += line
+		i = next
 	}
-	if cur != nil {
-		files = append(files, *cur)
+	if sectionStart >= 0 {
+		files = append(files, factoryDescribeDiffFile{path: path, text: raw[sectionStart:]})
 	}
 	if len(files) == 0 {
 		return []factoryDescribeDiffFile{{text: raw}}

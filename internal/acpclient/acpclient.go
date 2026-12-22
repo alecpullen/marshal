@@ -1017,4 +1017,27 @@ type Session interface {
 	// ACP: session/file (exists). A marshal client's call is served by the
 	// session's service.
 	ReadFile(ctx context.Context, path string) (acpwire.FileContent, error)
+
+	// Recall searches the active project's live transcripts and archived
+	// generations for one literal phrase. An empty or whitespace-only query
+	// makes no read and fails. Unavailable names each corpus the service
+	// could not read ("live", "archived").
+	//
+	// ACP: session/recall (exists).
+	Recall(ctx context.Context, query, cursor string) (acpwire.RecallResult, error)
+
+	// RecallContext returns the matching turn with one eligible preceding and
+	// following turn of the same session and generation, or five more on the
+	// side loadMore names ("before" or "after"). A source that no longer
+	// resolves fails with recall.ErrSourceUnavailable.
+	//
+	// ACP: session/recall_context (exists).
+	RecallContext(ctx context.Context, ref acpwire.RecallRef, loadMore string) (acpwire.RecallContext, error)
+
+	// RecallQuote re-resolves every selected ref and returns existingDraft with
+	// the cited quote appended, capped at recall.QuoteMax bytes of turn text.
+	// It never sends a message.
+	//
+	// ACP: session/recall_quote (exists).
+	RecallQuote(ctx context.Context, refs []acpwire.RecallRef, existingDraft string) (acpwire.RecallQuoteResult, error)
 }

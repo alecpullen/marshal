@@ -801,6 +801,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/sessions/{id}/access", s.getAccess)
 	s.mux.HandleFunc("PATCH /api/sessions/{id}/access", s.patchAccess)
 	s.mux.HandleFunc("GET /api/sessions/{id}/stack", s.sessionStack)
+	// Recall (ML-05): a literal phrase search over the active project's live
+	// and archived history, its source inspection, and the cited quote into the
+	// unsent draft. The agent composes every answer; the bridge relays it.
+	s.mux.HandleFunc("GET /api/sessions/{id}/recall", s.sessionRecall)
+	s.mux.HandleFunc("POST /api/sessions/{id}/recall/context", s.sessionRecallContext)
+	s.mux.HandleFunc("POST /api/sessions/{id}/recall/quote", s.sessionRecallQuote)
 	s.mux.HandleFunc("GET /api/sessions/{id}/nodes/{nodeId}", s.sessionNode)
 	s.mux.HandleFunc("GET /api/sessions/{id}/last-request", s.sessionLastRequest)
 	s.mux.HandleFunc("GET /api/sessions/{id}/roster", s.sessionRoster)
@@ -2341,6 +2347,80 @@ func (s *Server) sessionStack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := reg.Stack(r.Context(), sessionID, sub)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeRaw(w, result)
+}
+
+// sessionRecall proxies the session's literal phrase search over the active
+// project's live and archived history. An empty or whitespace-only q answers
+// 400 without calling the agent.
+func (s *Server) sessionRecall(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "q is required"})
+		return
+	}
+	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	result, err := reg.Recall(r.Context(), sessionID, q, r.URL.Query().Get("cursor"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeRaw(w, result)
+}
+
+// sessionRecallContext proxies session/recall_context: the matched turn and
+// its eligible neighbours, or the next five on one side.
+func (s *Server) sessionRecallContext(w http.ResponseWriter, r *http.Request) {
+	raw, err := readBoundedBody(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	var body contract.RecallContextRequest
+	if err := decodeInto(raw, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	result, err := reg.RecallContext(r.Context(), sessionID, raw)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeRaw(w, result)
+}
+
+// sessionRecallQuote proxies session/recall_quote: the selected turns appended
+// with citations to the client's unsent draft. Quoting never sends a message.
+func (s *Server) sessionRecallQuote(w http.ResponseWriter, r *http.Request) {
+	raw, err := readBoundedBody(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	var body contract.RecallQuoteRequest
+	if err := decodeInto(raw, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	result, err := reg.RecallQuote(r.Context(), sessionID, raw)
 	if err != nil {
 		writeErr(w, err)
 		return

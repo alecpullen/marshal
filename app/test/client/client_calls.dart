@@ -327,6 +327,16 @@ const Map<String, String> clientCalls = {
   'putProjectDocument': 'live/hosts_projects_test.dart',
   'putProjectSettings': 'live/hosts_projects_test.dart',
   'putSecret': 'live/settings_test.dart',
+  'recall':
+      'requests only: search is exercised in test/ui/recall_test.dart over a '
+      'fake RecallSource, not a seeded bridge',
+  'recallContext':
+      'requests only: inspection is exercised in test/ui/recall_test.dart over '
+      'a fake RecallSource, not a seeded bridge',
+  'recallQuote':
+      'requests only: quoting is exercised in test/ui/thread/'
+      'recall_quote_test.dart and test/ui/recall_test.dart over a fake '
+      'RecallSource, not a seeded bridge',
   'recentPrompts': 'live/automations_test.dart',
   'recipes': 'live/automations_test.dart',
   'recordPrompt':

@@ -42,7 +42,7 @@ const factoryRetireKind = "retire"
 func factoryClosedAt(i FactoryItem) time.Time {
 	for n := len(i.History) - 1; n >= 0; n-- {
 		switch i.History[n].Kind {
-		case "pr_closed", "discarded", "closed_by_person":
+		case "pr_closed", "discarded", "closed_by_person", "stopped":
 			return i.History[n].At
 		}
 	}
@@ -132,7 +132,7 @@ func (c *FactoryController) retireFinishedCheckouts(ctx context.Context) error {
 		items = c.store.ListAll()
 	}
 	for _, item := range items {
-		if item.State != "closed" && item.State != "discarded" {
+		if item.State != "closed" && item.State != "discarded" && item.State != "stopped" {
 			continue
 		}
 		if factoryEffectInFlight(item) {
@@ -209,6 +209,16 @@ func completeRetirement(i FactoryItem, e FactoryEffect, effectID string, outcome
 	if e.Worker != nil && e.Worker.AgentID != "" {
 		message = e.Worker.AgentID + ": " + message
 	}
+	if i.State == "stopped" && outcome.Error == "" && e.Worker != nil && e.Worker.AgentID != "" {
+		// A paused item's worker record is kept and marked retired, so a
+		// resume prepares its checkout again from the item's branch (factory
+		// pause and close D6). The item's state does not change.
+		for n := range i.Workers {
+			if i.Workers[n].AgentID == e.Worker.AgentID {
+				i.Workers[n].Retired = true
+			}
+		}
+	}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: kind, EffectID: effectID, Message: message})
 	return i, nil
 }
@@ -240,6 +250,13 @@ func (f *Fleet) RetireOriginFactoryWorker(ctx context.Context, item FactoryItem,
 	f.dequeueRecovery(a.ID)
 	f.setRecovery(a.ID, RecoveryNone)
 	f.stopAgent(a.ID)
+	if item.State == "stopped" {
+		// A paused item's worker record is kept: a resume prepares the
+		// checkout again from the item's branch (factory pause and close
+		// D6). The checkout is reclaimed through the same ordinary path.
+		f.removeRetiredCheckout(w.AgentID)
+		return nil
+	}
 	if err := f.ws.RemoveAgent(a.ID); err != nil {
 		return err
 	}

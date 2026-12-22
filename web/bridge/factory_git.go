@@ -890,6 +890,28 @@ func (g *factoryGit) pushAt(ctx context.Context, dir string, item FactoryItem, h
 	return g.pushRefAt(ctx, dir, "HEAD", item, head, tree, expectedRemote, lease)
 }
 
+// errFactoryPublishRewind says the checkout's head is an ancestor of the
+// delivery branch's head, so publishing it would move the branch backwards.
+// Nothing was pushed: this is a definite refusal, not an uncertain outcome.
+var errFactoryPublishRewind = errors.New("factory: publish would rewind the delivery branch")
+
+// factoryPublishRewindError is the refusal errFactoryPublishRewind names: the
+// checkout's head, the delivery branch's head it is an ancestor of, and what
+// publishing it would discard. It unwraps to errFactoryPublishRewind, so a
+// caller asks for a rewind without reading its words.
+type factoryPublishRewindError struct {
+	Head    string
+	Remote  string
+	Discard string
+}
+
+func (e *factoryPublishRewindError) Error() string {
+	return fmt.Sprintf("%s: the checkout stands on %s, an ancestor of %s; publishing it would discard %s",
+		errFactoryPublishRewind, factorySeedShortSHA(e.Head), factorySeedShortSHA(e.Remote), e.Discard)
+}
+
+func (e *factoryPublishRewindError) Unwrap() error { return errFactoryPublishRewind }
+
 // pushRefAt is the one publication push: source names the local ref that
 // carries head (HEAD in a checkout, the fetched result branch in the home's
 // mirror). The remote head is read, compared with the one the controller
@@ -910,6 +932,9 @@ func (g *factoryGit) pushRefAt(ctx context.Context, dir, ref string, item Factor
 	}
 	if remote == head {
 		return head, tree, nil
+	}
+	if err := g.publishRewindRefusal(ctx, dir, item.Branch, cred, head, remote); err != nil {
+		return "", "", err
 	}
 	if remote != expectedRemote {
 		return "", "", fmt.Errorf("factory: remote branch changed from expected SHA")
@@ -946,6 +971,123 @@ func (g *factoryGit) pushRefAt(ctx context.Context, dir, ref string, item Factor
 		return "", "", fmt.Errorf("factory: pushed branch but remote verification failed: %w", readErr)
 	}
 	return "", "", fmt.Errorf("factory: remote did not reach expected head")
+}
+
+// publishRewindRefusal answers whether the checkout's head, head, is an ancestor
+// of the delivery branch's head, remote: publishing it would discard the commits
+// the branch carries past the checkout. It returns a definite refusal for that
+// case, and nil otherwise.
+//
+// The remote head is named by ls-remote and the checkout may not hold it yet, so
+// the branch is fetched before the ancestry is read. A remote commit that still
+// cannot be read is not assumed to be a rewind: the publication goes on as it
+// always did.
+func (g *factoryGit) publishRewindRefusal(ctx context.Context, dir, branch string, cred Credential, head, remote string) error {
+	if remote == "" || remote == head || !factoryCommitPattern.MatchString(remote) || !factoryCommitPattern.MatchString(head) {
+		return nil
+	}
+	if _, err := g.git(ctx, dir, "cat-file", "-e", remote+"^{commit}"); err != nil {
+		if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "--no-tags", "origin", branch); err != nil {
+			return nil
+		}
+		if _, err := g.git(ctx, dir, "cat-file", "-e", remote+"^{commit}"); err != nil {
+			return nil
+		}
+	}
+	if !g.descends(ctx, dir, head, remote) {
+		return nil
+	}
+	discard := "commits"
+	if out, err := g.git(ctx, dir, "rev-list", "--count", head+".."+remote); err == nil {
+		if n := strings.TrimSpace(out); n != "" {
+			discard = n + " commits"
+		}
+	}
+	return &factoryPublishRewindError{Head: head, Remote: remote, Discard: discard}
+}
+
+// syncAdoptedHead fast-forwards the implementer's checkout onto the head the
+// journal adopted for the delivery pull request, when the checkout stands
+// clean on the item's branch behind it. It reports whether it moved the
+// checkout.
+//
+// It only ever fast-forwards: the checkout's head must be an ancestor of the
+// adopted head, and the tree clean on the item's own branch. A dirty
+// checkout and a head with commits of its own are left alone, and the
+// implementer's prompt names both heads instead. The adopted head was pushed
+// outside the factory, so a commit the checkout does not hold is fetched
+// first.
+func (g *factoryGit) syncAdoptedHead(ctx context.Context, item FactoryItem, worker FactoryWorker) (bool, error) {
+	if len(item.PRs) == 0 {
+		return false, nil
+	}
+	adopted := strings.TrimSpace(item.PRs[len(item.PRs)-1].HeadSHA)
+	if adopted == "" || !factoryCommitPattern.MatchString(adopted) {
+		return false, nil
+	}
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return false, err
+	}
+	head, _, branch, dirty, err := g.state(ctx, a.Project)
+	if err != nil {
+		return false, err
+	}
+	if branch != item.Branch || dirty || head == adopted {
+		return false, nil
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return false, ErrUnknownRepo
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return false, err
+	}
+	if _, err := g.git(ctx, a.Project, "cat-file", "-e", adopted+"^{commit}"); err != nil {
+		if _, err := g.fleet.git.runCtx(ctx, a.Project, cred, "fetch", "--no-tags", "origin", item.Branch); err != nil {
+			return false, err
+		}
+		if _, err := g.git(ctx, a.Project, "cat-file", "-e", adopted+"^{commit}"); err != nil {
+			return false, err
+		}
+	}
+	if !g.descends(ctx, a.Project, head, adopted) {
+		// The checkout has commits of its own: merging the adopted head is
+		// the implementer's work, never a fast-forward.
+		return false, nil
+	}
+	if _, err := g.git(ctx, a.Project, "merge", "--ff-only", adopted); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// adoptedHeadBehind reads the worker's checkout and answers the two heads the
+// implementer's prompt names when the checkout could not be fast-forwarded
+// onto the adopted head: the head the journal adopted for the delivery pull
+// request and the checkout's own head. A checkout already on the adopted
+// head answers none.
+func (g *factoryGit) adoptedHeadBehind(ctx context.Context, item FactoryItem, worker FactoryWorker) (remote, head string, ok bool, err error) {
+	if len(item.PRs) == 0 {
+		return "", "", false, nil
+	}
+	remote = strings.TrimSpace(item.PRs[len(item.PRs)-1].HeadSHA)
+	if remote == "" || !factoryCommitPattern.MatchString(remote) {
+		return "", "", false, nil
+	}
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return "", "", false, err
+	}
+	head, _, branch, _, err := g.state(ctx, a.Project)
+	if err != nil {
+		return "", "", false, err
+	}
+	if branch != item.Branch || head == "" || head == remote {
+		return "", "", false, nil
+	}
+	return remote, head, true, nil
 }
 
 // descends reports whether head is expectedRemote or built on it, so that

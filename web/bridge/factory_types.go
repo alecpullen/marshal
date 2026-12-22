@@ -137,6 +137,8 @@ type (
 	FactoryPreTurn = contract.FactoryPreTurn
 	// FactoryOutcome is contract.FactoryOutcome.
 	FactoryOutcome = contract.FactoryOutcome
+	// FactoryPublishRewind is contract.FactoryPublishRewind.
+	FactoryPublishRewind = contract.FactoryPublishRewind
 	// FactoryDecision is contract.FactoryDecision.
 	FactoryDecision = contract.FactoryDecision
 	// FactoryDeliveryChoice is contract.FactoryDeliveryChoice: the payload of

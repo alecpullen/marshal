@@ -2047,6 +2047,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// failed pre-push check: that answer is the round the item already has, so
 	// no round is spent and the allowance is never consulted (design C4).
 	prePushRepair := false
+	// rewindRepair is set when the pass derives the implementer's turn that
+	// catches its checkout up after a publication was refused for a rewind: the
+	// round published nothing, so that turn is the round's own work and spends
+	// no round, exactly as a pre-push failure's answer does.
+	rewindRepair := false
 	// resumeTo names the step a resume derived for a parked worker continues
 	// into when it is not the generic implementer continuation, such as the
 	// describe step that rewrites a whole-change description.
@@ -2183,11 +2188,22 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				prePushRepair = true
 				round = len(i.Rounds)
 			} else if last.Outcome != nil && last.Outcome.Error != "" {
-				// A publish that definitely did not land is published again,
-				// exactly as a failed seed is seeded again: moving on would
-				// park an item whose head never reached the remote.
-				kind = "publish"
-				role = "implementer"
+				if last.FailureCode == factoryFailurePublishRewind {
+					// The publication was refused because the checkout
+					// stands behind the delivery branch: the implementer
+					// catches it up in the round it is already in, rather
+					// than publishing the same stale head again.
+					kind = "implement"
+					role = "implementer"
+					rewindRepair = true
+				} else {
+					// A publish that definitely did not land is published
+					// again, exactly as a failed seed is seeded again:
+					// moving on would park an item whose head never
+					// reached the remote.
+					kind = "publish"
+					role = "implementer"
+				}
 			} else if !factoryPROnBranch(i) {
 				// The branch has no pull request of the item's own yet, so one
 				// is opened for it as a first run's is. A merged pull request a
@@ -2350,6 +2366,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			} else {
 				kind = "implement"
 				role = "implementer"
+				if factoryPublishRewindRefused(i) {
+					// The resume was the implementer's: the newest
+					// publication was refused for a rewind, so the turn it
+					// resumes into catches the checkout up in the round the
+					// item already has.
+					rewindRepair = true
+				}
 			}
 		case "park", "rerun", "freshrun":
 			// A completed re-run waits on the same join the reviewer's park
@@ -2960,11 +2983,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		// govern a new round — readiness, progress, convergence, the allowance —
 		// are about rounds and do not apply to it.
 		continuesRound := false
-		if prePushRepair {
+		if prePushRepair || rewindRepair {
 			// The check failed before anything was pushed, so this turn answers
 			// it in the round it is already in: the round is not spent, and the
 			// rules that govern a new round — readiness, progress, convergence,
 			// the allowance — are about rounds and do not apply (design C4).
+			// The publication refused for a rewind answers the same way: the
+			// round published nothing, so the turn that catches the checkout
+			// up is its own work.
 			round = len(i.Rounds)
 		} else if n, continues := factoryRoundContinues(i, ""); continues {
 			// Work that is not a repair stays in its round (design D2): the turn
@@ -2986,14 +3012,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 			round = len(i.Rounds) + 1
 		}
-		if !prePushRepair && factoryDeliveryRoundAwaited(i) {
+		if !prePushRepair && !rewindRepair && factoryDeliveryRoundAwaited(i) {
 			// The round a new_pr delivery choice started is this implement's
 			// (factoryDeliveryRoundAwaited): the choice journalled it with its
 			// base and its start, and no implement has run in it, so the
 			// implement takes it rather than opening a round after it.
 			round = i.Rounds[len(i.Rounds)-1].Number
 		}
-		if len(i.Rounds) > 0 && !prePushRepair && !continuesRound {
+		if len(i.Rounds) > 0 && !prePushRepair && !rewindRepair && !continuesRound {
 			prev := i.Rounds[len(i.Rounds)-1]
 			// A conflict repair of a ready item follows a round that was reviewed
 			// and passed: that round is what conflicts now, so it is the reason
@@ -3022,7 +3048,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, nil, nil
 			}
 		}
-		if kind == "implement" && !prePushRepair && !continuesRound {
+		if kind == "implement" && !prePushRepair && !rewindRepair && !continuesRound {
 			// The rounds are not converging: the reviews of this approval keep
 			// finding as much as they did, so another round buys the same
 			// repair again. That is said as its own stop, and before the
@@ -3355,6 +3381,43 @@ func factoryRoundRepairsNothing(i FactoryItem, round int) bool {
 		return false
 	}
 	return !factoryRoundCausesOf(i, round, len(i.Effects)).any()
+}
+
+// factoryPublishRewindRefused reports whether the item's newest publication was
+// refused because the checkout's head stood behind the delivery branch: nothing
+// was pushed, so the round published nothing and the implementer catches its
+// checkout up in the round it is already in. An older refusal a later
+// publication settled describes nothing now, nor does one the bridge has since
+// fast-forwarded the checkout past: a checkout_synced event names the implement
+// effect the sync ran in, and when that effect follows the refused publication
+// the checkout stands on the adopted head and has nothing left to catch up.
+func factoryPublishRewindRefused(i FactoryItem) bool {
+	refused := -1
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind != "publish" {
+			continue
+		}
+		if e.Status != "completed" || e.FailureCode != factoryFailurePublishRewind {
+			return false
+		}
+		refused = n
+		break
+	}
+	if refused < 0 {
+		return false
+	}
+	for _, ev := range i.History {
+		if ev.Kind != "checkout_synced" || ev.EffectID == "" {
+			continue
+		}
+		for n := range i.Effects {
+			if i.Effects[n].ID == ev.EffectID && n > refused {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // factoryRoundAwaitsReview reports whether the item's newest round published a
@@ -8248,6 +8311,14 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			}
 			runErr = fmt.Errorf("%w: the report was retried automatically %d time(s) before this", runErr, attempts)
 		}
+		if e.Kind == "publish" && errors.Is(runErr, errFactoryPublishRewind) {
+			// The publication was refused because the checkout's head stands
+			// behind the delivery branch: nothing was pushed, so the outcome
+			// is definite rather than uncertain, and the implementer catches
+			// its checkout up in the round it is already in. No person
+			// decision is raised and no round is spent.
+			return c.settlePublishRewind(dispatched, e, runErr)
+		}
 		if e.Kind == "publish" && errors.Is(runErr, errFactoryPublishRetry) {
 			if factoryPublishRetryCount(dispatched, e.ID) < factoryRepeatedFailureLimit-1 && dispatched.State != "stopping" {
 				if _, err := c.requeuePublish(dispatched, e, runErr.Error()); err != nil {
@@ -8755,6 +8826,62 @@ func (c *FactoryController) settleConflictRetry(item FactoryItem, e FactoryEffec
 		return err
 	}
 	return cause
+}
+
+// settlePublishRewind settles a publication the bridge refused because the
+// checkout's head is an ancestor of the delivery branch's head: publishing it
+// would discard the commits the branch carries past the checkout, so nothing
+// was pushed. That is a definite failure — nothing about the work is unknown
+// and there is nothing for a person to decide — and the implementer catches
+// its checkout up in the round the item is already in:
+//
+//   - the publication effect completes with the refusal, the publish_rewind
+//     failure code and the two heads the implementer's prompt names, and the
+//     refusal is journalled;
+//   - the implementer's worker is parked the way a wait park parks it, so the
+//     derivation resumes its saved session, and the step the resume continues
+//     into is the round's own implement turn — the round published nothing,
+//     so that turn spends no round;
+//   - no person's decision is raised and no review joins the item, so the
+//     convergence rule that counts reviews never counts this one.
+func (c *FactoryController) settlePublishRewind(item FactoryItem, e FactoryEffect, cause error) error {
+	if e.Worker == nil {
+		return ErrFactoryConflict
+	}
+	_, err := c.internalUpdate(item, "publish_rewind_refused", func(dst *FactoryItem) error {
+		now := c.now()
+		if len(dst.Effects) == 0 {
+			return ErrFactoryConflict
+		}
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "dispatched" {
+			return ErrFactoryConflict
+		}
+		last.Status = "completed"
+		out := &FactoryOutcome{EffectID: e.ID, Error: cause.Error(), Confirmed: true, FailureCode: factoryFailurePublishRewind}
+		var rewind *factoryPublishRewindError
+		if errors.As(cause, &rewind) {
+			out.PublishRewind = &FactoryPublishRewind{Remote: rewind.Remote, Head: rewind.Head}
+		}
+		last.Outcome = out
+		last.FailureCode = factoryFailurePublishRewind
+		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "publish_rewind_refused", EffectID: e.ID, Message: cause.Error()})
+		// The implementer is the worker that publishes: it is parked so the
+		// derivation resumes its saved session and the same session catches
+		// the checkout up, and the round it stands in is the one it
+		// already has.
+		for n := range dst.Workers {
+			if dst.Workers[n].AgentID == e.Worker.AgentID {
+				dst.Workers[n].Parked = true
+			}
+		}
+		dst.State = "repairing"
+		return nil
+	})
+	if err == nil {
+		c.Wake()
+	}
+	return err
 }
 
 func (c *FactoryController) Command(ctx context.Context, itemID string, cmd FactoryCommand) (FactoryItem, error) {

@@ -13197,6 +13197,7 @@ class FactoryOutcome {
     required this.error,
     this.output,
     this.prePush,
+    this.publishRewind,
     required this.headSHA,
     required this.treeSHA,
     required this.baseSHA,
@@ -13221,6 +13222,13 @@ class FactoryOutcome {
   /// copies it onto the round, where the item's activity and timeline read it.
   /// It is omitted when no check ran.
   final FactoryPrePush? prePush;
+  /// PublishRewind is the refusal of a publication that would rewind the
+  /// delivery branch: the checkout's head is an ancestor of the branch's head,
+  /// so nothing was pushed and the outcome is a definite failure. The
+  /// implementer's prompt names both heads so it can catch its checkout up.
+  /// It is omitted on every other outcome, so a record journalled before it
+  /// existed keeps its bytes.
+  final FactoryPublishRewind? publishRewind;
   final String headSHA;
   final String treeSHA;
   final String baseSHA;
@@ -13256,6 +13264,10 @@ class FactoryOutcome {
       prePush: _objectOrNull(
         json['prePush'],
         FactoryPrePush.fromJson,
+      ),
+      publishRewind: _objectOrNull(
+        json['publishRewind'],
+        FactoryPublishRewind.fromJson,
       ),
       headSHA: json['headSha'] as String,
       treeSHA: json['treeSha'] as String,
@@ -13299,6 +13311,9 @@ class FactoryOutcome {
     if (prePush != null) {
       json['prePush'] = prePush!.toJson();
     }
+    if (publishRewind != null) {
+      json['publishRewind'] = publishRewind!.toJson();
+    }
     json['headSha'] = headSHA;
     json['treeSha'] = treeSHA;
     json['baseSha'] = baseSHA;
@@ -13317,6 +13332,35 @@ class FactoryOutcome {
         for (final value in verification!) value.toJson(),
       ];
     }
+    return json;
+  }
+}
+
+/// FactoryPublishRewind is a publication the bridge refused because the
+/// checkout's head is an ancestor of the delivery branch's head: publishing it
+/// would move the branch backwards and discard the remote's commits. Nothing was
+/// pushed. Remote is the head the delivery branch stood on and Head the
+/// checkout's head that is its ancestor.
+class FactoryPublishRewind {
+  const FactoryPublishRewind({
+    required this.remote,
+    required this.head,
+  });
+
+  final String remote;
+  final String head;
+
+  factory FactoryPublishRewind.fromJson(Map<String, dynamic> json) {
+    return FactoryPublishRewind(
+      remote: json['remote'] as String,
+      head: json['head'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['remote'] = remote;
+    json['head'] = head;
     return json;
   }
 }

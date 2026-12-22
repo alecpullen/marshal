@@ -3333,6 +3333,32 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
     },
   ),
+  // The plan changes waiting for the person, at the top of the Floor: one,
+  // several in one card, and beside the drafts to approve.
+  ScreenCase(
+    name: 'floor · one plan change',
+    ready: () => _floorPlanChanges(changes: 1),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorPlanChanges(changes: 1, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · several plan changes',
+    ready: () => _floorPlanChanges(changes: 7),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorPlanChanges(changes: 7, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · drafts and plan changes',
+    ready: () => _floorPlanChanges(changes: 2, drafts: 1),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorPlanChanges(changes: 2, drafts: 1, state: kind),
+    },
+  ),
   // The Floor's plan-usage indicator and popover (usage UI design §2.6): the
   // indicator shows the fullest window across the hosts in scope, and the
   // popover lists each provider's windows, resets, ages and errors.
@@ -10005,6 +10031,72 @@ Widget _workerAskPanel({required bool question}) {
 Widget _floorScreen({StateKind? state, ProviderUsageModel? usage}) =>
     _floorWith(_floorModel(), state: state, usage: usage);
 
+/// The Floor with [changes] items whose plan change waits for the person and
+/// [drafts] drafts to approve. The items carry no proposals, as the summaries
+/// the Floor reads carry none: the bridge's status names each change.
+Widget _floorPlanChanges({
+  required int changes,
+  int drafts = 0,
+  StateKind? state,
+}) {
+  const titles = [
+    'Ship the plan change',
+    'Move the composer attachments behind one upload queue, and keep the '
+        'draft when a send fails',
+    'Show the queue order on a phone',
+    'Name the host on each worker card',
+    'Keep the search popover open while it reads',
+    'Retry a refused push once',
+    'Fold the finished programmes',
+  ];
+  final statuses = {
+    for (var n = 0; n < changes; n++)
+      ('local', 'wo-plan-$n'): _planChangeStatus('wo-plan-$n'),
+  };
+  final model = buildFloorModel(
+    items: [
+      for (var n = 0; n < drafts; n++)
+        (
+          host: 'local',
+          item: factoryItem(
+            id: 'wo-draft-$n',
+            title: 'Group the settings by host',
+            state: 'draft',
+            project: '/home/u/marshal',
+          ),
+        ),
+      for (var n = 0; n < changes; n++)
+        (
+          host: 'local',
+          item: factoryItem(
+            id: 'wo-plan-$n',
+            title: titles[n],
+            state: 'implementing',
+            project: '/home/u/marshal',
+          ),
+        ),
+    ],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: changes + drafts,
+    readyPullCount: 0,
+    statuses: statuses,
+    queueHost: 'local',
+    now: shellNow,
+  );
+  return _floorWith(
+    model,
+    state: state,
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      FloorGrouping.waitingOn,
+      shellNow,
+    ),
+    onApproveTogether: (_) {},
+  );
+}
+
 /// The Floor with one item the Studio could not decode (self-resolving stops
 /// 8): a readable running item beside a row that says it cannot be read.
 Widget _floorUnreadable({StateKind? state}) => _floorWith(
@@ -10107,12 +10199,15 @@ Widget _floorWith(
   FloorSeenModel? seen,
   ProviderUsageModel? usage,
   bool pauseWired = false,
+  List<FloorListGroup>? groups,
+  void Function(String? submissionID)? onApproveTogether,
 }) => FloorScreen(
   model: model,
   now: shellNow,
   seen: seen,
   usage: usage,
-  groups: floorGroupsOf(model, shellNow),
+  groups: groups ?? floorGroupsOf(model, shellNow),
+  onApproveTogether: onApproveTogether,
   foldOverrides: foldOverrides,
   state: state,
   staleAge: state == StateKind.stale ? '4m' : null,

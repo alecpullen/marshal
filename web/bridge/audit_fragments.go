@@ -74,6 +74,8 @@ var auditFragments = map[string]auditFragment{
 			"cancel":                    "cancelled an agent",
 			"coordinator_assign":        "dispatched a coordinated task",
 			"marshal_handoff":           "handed work to Marshal",
+			"marshal_commit":            "recorded what Marshal is watching",
+			"marshal_decide":            "asked the person a question",
 			"factory_create_draft":      "created a draft",
 			"factory_update_draft":      "edited a draft",
 			"factory_approve_and_queue": "approved and queued work",
@@ -268,9 +270,10 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/coordinator/tasks/{id}/assignments/{assignment}/retry": {Fragment: "retried a coordinated assignment"},
 	// Marshal's page asks for these before this daemon can do them
 	// (marshal_routes.go), so the words say what was asked, not what was done.
-	"POST /api/marshal/decisions/{id}/answer":                          {Fragment: "tried to answer a Marshal decision (not available yet)"},
+	// The pause is still refused; MA-2 made the answer and the drop real.
+	"POST /api/marshal/decisions/{id}/answer":                          {Fragment: "answered a Marshal decision"},
 	"POST /api/marshal/watching":                                       {Fragment: "tried to pause or resume Marshal (not available yet)"},
-	"POST /api/marshal/commitments/{id}/drop":                          {Fragment: "tried to stop Marshal watching something (not available yet)"},
+	"POST /api/marshal/commitments/{id}/drop":                          {Fragment: "stopped Marshal watching something"},
 	"POST /api/coordinator/peers/assignments":                          {Fragment: "submitted a coordinator assignment"},
 	"POST /api/coordinator/peers/assignments/{task}/{assignment}/stop": {Fragment: "stopped a coordinator assignment"},
 	"POST /api/coordinator/peers/grants":                               {Fragment: "issued a coordinator peer grant"},

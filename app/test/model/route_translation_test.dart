@@ -4,8 +4,8 @@ import 'package:marshal_app/src/model/route_translation.dart';
 
 /// Every route the Svelte Studio parsed, and the place it opens now (F8
 /// decision 2). The table is the whole of `web/ui/src/lib/routes.ts`: a route
-/// missing here is an old bookmark that would open the Overview instead of
-/// the place it names.
+/// missing here is an old bookmark that would open Now instead of the place it
+/// names (Studio redesign D4).
 void main() {
   const alpha = '/w/alpha';
   const encodedAlpha = '%2Fw%2Falpha';
@@ -14,32 +14,32 @@ void main() {
   /// `#projects/<root>/automations/<page>` and the other project-scoped forms.
   const cases = <(String, Place?)>[
     // The fleet itself: the empty hash, `#` and `#fleet`.
-    ('', Place.overview()),
-    ('#', Place.overview()),
-    ('#fleet', Place.overview()),
-    ('#inbox', Place(PlaceKind.inbox)),
+    ('', Place.now()),
+    ('#', Place.now()),
+    ('#fleet', Place.now()),
+    ('#inbox', Place.now(show: 'needs')),
 
     // The new-work dialog has no place of its own: it opens the project it
-    // names, or the Overview.
-    ('#new', Place.overview()),
+    // names, or Now.
+    ('#new', Place.now()),
     ('#new?project=$encodedAlpha', Place(PlaceKind.project, id: alpha)),
 
     // The planner: a planning thread, and its creation form.
-    ('#planner/new', Place.overview()),
+    ('#planner/new', Place.now()),
     ('#planner/new?project=$encodedAlpha', Place(PlaceKind.project, id: alpha)),
     ('#planner/$plannerId', Place(PlaceKind.thread, id: plannerId)),
 
     // The factory: the global list, a project's list, drafts, creation, and
     // one item.
-    ('#factory', Place.overview()),
-    ('#factory?filter=needs-you', Place.overview()),
+    ('#factory', Place.now()),
+    ('#factory?filter=needs-you', Place.now()),
     ('#projects/$encodedAlpha/factory', Place(PlaceKind.project, id: alpha)),
     // The project's list with a filter on it is still that project's list.
     (
       '#projects/$encodedAlpha/factory?filter=needs-you',
       Place(PlaceKind.project, id: alpha),
     ),
-    ('#factory/drafts', Place.overview()),
+    ('#factory/drafts', Place.now()),
     (
       '#factory/drafts?project=$encodedAlpha',
       Place(PlaceKind.project, id: alpha),
@@ -52,7 +52,7 @@ void main() {
       '#factory/drafts/d-1?project=$encodedAlpha',
       Place(PlaceKind.project, id: alpha),
     ),
-    ('#factory/new', Place.overview()),
+    ('#factory/new', Place.now()),
     ('#factory/new?project=$encodedAlpha', Place(PlaceKind.project, id: alpha)),
     ('#factory/item-1', Place(PlaceKind.thread, id: 'item-1')),
     (
@@ -66,17 +66,17 @@ void main() {
     ('#chat/a-1?tab=changes&dock=expanded', Place(PlaceKind.thread, id: 'a-1')),
 
     // The sessions panel: the fleet's, and one project's.
-    ('#sessions', Place.overview()),
+    ('#sessions', Place.now()),
     ('#sessions/$encodedAlpha', Place(PlaceKind.project, id: alpha)),
 
     // A run is an agent's session, so its place is the thread's.
     ('#runs/a-1', Place(PlaceKind.thread, id: 'a-1')),
     ('#runs/a-1?view=timeline', Place(PlaceKind.thread, id: 'a-1')),
-    ('#runs', Place.overview()),
+    ('#runs', Place.now()),
 
     // The live wall.
-    ('#live', Place.overview()),
-    ('#live?project=$encodedAlpha&runs=1&page=2', Place.overview()),
+    ('#live', Place.now()),
+    ('#live?project=$encodedAlpha&runs=1&page=2', Place.now()),
 
     // Library. Recipes is an Automations section in this app (F7 decision 4).
     ('#library', Place(PlaceKind.library, section: 'skills')),
@@ -155,9 +155,9 @@ void main() {
       Place(PlaceKind.settings, section: 'environments'),
     ),
     ('#roadmap/connections', Place(PlaceKind.settings, section: 'connections')),
-    ('#roadmap/planning', Place.overview()),
-    ('#roadmap/voice', Place.overview()),
-    ('#roadmap/workflow', Place.overview()),
+    ('#roadmap/planning', Place.now()),
+    ('#roadmap/voice', Place.now()),
+    ('#roadmap/workflow', Place.now()),
     ('#roadmap/bogus', null),
 
     // Where an older page's route moved to (`redirectLegacy`).
@@ -180,10 +180,10 @@ void main() {
     }
   });
 
-  test('an unknown hash opens the overview with a notice', () {
+  test('an unknown hash opens Now with a notice', () {
     final start = startPlace(path: '/', hash: '#bogus');
 
-    expect(start.place, const Place.overview());
+    expect(start.place, const Place.now());
     expect(start.notice, outOfDateLink);
   });
 

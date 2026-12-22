@@ -198,9 +198,9 @@ void main() {
               sourceKind: 'review',
               destination: '/pulls',
             ),
-            // A submission opens Needs you, and an entry the daemon gave no
-            // destination is a fact without a link — never a link to the
-            // Overview.
+            // A submission opens Needs you in Now, and an entry the daemon
+            // gave no destination is a fact without a link — never a link to
+            // the retired Overview (Studio redesign D4).
             entry(
               text: 'Confirm the fix',
               project: 'p-a',
@@ -223,7 +223,7 @@ void main() {
     final places = [for (final each in model.read!.entries) each.place];
     expect(places[0], const Place(PlaceKind.thread, host: 'local', id: 'a-1'));
     expect(places[1], const Place(PlaceKind.pulls));
-    expect(places[2], const Place.inbox());
+    expect(places[2], Place.now(show: 'needs'));
     expect(places[3], isNull);
     model.dispose();
   });

@@ -11,12 +11,12 @@ class NewWorkIntent extends Intent {
   const NewWorkIntent();
 }
 
-class GoFloorIntent extends Intent {
-  const GoFloorIntent();
+class GoNowIntent extends Intent {
+  const GoNowIntent();
 }
 
-class GoOverviewIntent extends Intent {
-  const GoOverviewIntent();
+class GoFloorIntent extends Intent {
+  const GoFloorIntent();
 }
 
 class GoInboxIntent extends Intent {
@@ -34,17 +34,17 @@ class FocusSearchIntent extends Intent {
   const FocusSearchIntent();
 }
 
-/// The shell's shortcuts (f9-parity.md decision 6): ⌘N, ⌘1/⌘2/⌘3 for Factory
-/// floor, Needs you and Pull requests, and ⌘K for the sidebar's search.
+/// The shell's shortcuts (f9-parity.md decision 6): ⌘N, ⌘1 for Now, ⌘2 for
+/// Needs you in Now, ⌘3 for Pull requests, and ⌘K for the sidebar's search
+/// (Studio redesign D5, task 6).
 ///
-/// `GoInboxIntent` is still the name of ⌘2's intent and `PlaceKind.inbox` is
-/// still the name of the place it opens: the rename is visible words only,
-/// and a destination does not move because its row was renamed.
+/// `GoInboxIntent` is still the name of ⌘2's intent: it opens Now with
+/// `show=needs`, which is the place Needs you became (D4).
 final Map<ShortcutActivator, Intent> shellShortcuts = {
   const SingleActivator(LogicalKeyboardKey.keyN, meta: true):
       const NewWorkIntent(),
   const SingleActivator(LogicalKeyboardKey.digit1, meta: true):
-      const GoFloorIntent(),
+      const GoNowIntent(),
   const SingleActivator(LogicalKeyboardKey.digit2, meta: true):
       const GoInboxIntent(),
   const SingleActivator(LogicalKeyboardKey.digit3, meta: true):

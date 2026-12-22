@@ -1291,7 +1291,13 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
-	writeFactoryToolResult(w, id, factoryToolStored(a.ProjectID, s.factoryToolLink(item.ID), item))
+	// A draft the primary conversation created is one of the things the bridge
+	// records Marshal did on its own (D11): the journal accepted it, so it is the
+	// record, once per request id.
+	s.recordMarshalDraftAction(c, a.RequestID, item)
+	result := factoryToolStored(a.ProjectID, s.factoryToolLink(item.ID), item)
+	result.PlanCheck = s.factoryToolPlanCheck(item)
+	writeFactoryToolResult(w, id, result)
 }
 
 // factorySubmissionIsInline reports whether a submission carries its own text:
@@ -2242,6 +2248,7 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 	}
 	result := factoryToolStored(a.ProjectID, s.factoryToolLink(item.ID), item)
 	result.Refreshed = refreshed
+	result.PlanCheck = s.factoryToolPlanCheck(item)
 	writeFactoryToolResult(w, id, result)
 }
 
@@ -3480,6 +3487,8 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 		return s.factoryToolActApply(r.Context(), action, a, items, commands, p)
 	}
 	var saved []FactoryItem
+	var actingBinding MarshalSessionBinding
+	actingPrimary, actedAlone := false, false
 	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
 		binding, bound := s.marshalBindingIn(principal.Binding, a.ProjectID)
 		if !bound {
@@ -3489,8 +3498,17 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
 			return
 		}
-		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(binding, factoryCapabilityOperate,
-			marshalUserDirectionReceiptID(r), target, a.RequestID, summary, apply)
+		actingBinding, actingPrimary = binding, s.marshalBindingPrimary(binding)
+		if s.marshalCallMayActAlone(binding, items, commands) {
+			// Every command is one the bridge's own limits let Marshal run with
+			// no person behind it (D10): admitted without a receipt, and
+			// journalled under the limits' own standing authority.
+			actedAlone = true
+			saved, err = s.factoryAuth.WithAuthorizedMarshalLimitsList(binding, factoryCapabilityOperate, apply)
+		} else {
+			saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(binding, factoryCapabilityOperate,
+				marshalUserDirectionReceiptID(r), target, a.RequestID, summary, apply)
+		}
 	} else {
 		saved, err = s.factoryAuth.WithAuthorizedListMutation(c.ID, a.ProjectID, repos, factoryCapabilityOperate,
 			func(authority string) ([]FactoryItem, error) {
@@ -3502,6 +3520,13 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 		// named — and that reason is the answer a client can act on.
 		writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
 		return
+	}
+	// The bridge records what it applied on Marshal's own behalf, where it
+	// happened: the *Did on its own* list is this record and never the model's
+	// summary of one (D11). Only what the journal accepted is recorded, once per
+	// request id.
+	if actingPrimary {
+		s.recordMarshalCommandActions(actingBinding, commands, saved, a.Reason, actedAlone)
 	}
 	result := factoryToolCommanded{ProjectID: a.ProjectID, Action: action, Items: make([]factoryToolCommandedItem, 0, len(saved))}
 	for _, item := range saved {
@@ -4809,6 +4834,26 @@ type factoryToolStoredItem struct {
 	// so a client checks the plan and spec it meant to send (spec 2 D4).
 	FactoryContentDigest
 	Refreshed []FactorySourceRefresh `json:"refreshed,omitempty"`
+	// PlanCheck is which names the stored plan has that its target branch
+	// does not; absent when the check could not run.
+	PlanCheck *contract.FactoryPlanCheck `json:"planCheck,omitempty"`
+}
+
+// factoryToolPlanCheck is the stored draft's plan check, or nil when it could
+// not run: the draft is already written, so a check that fails says nothing.
+func (s *Server) factoryToolPlanCheck(item FactoryItem) *contract.FactoryPlanCheck {
+	api, ok := s.factory.(*factoryAPI)
+	if !ok || item.State != "draft" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	check, err := api.PlanCheck(ctx, item)
+	if err != nil {
+		slog.Default().Warn("webbridge: factory plan check", "item", item.ID, "err", err)
+		return nil
+	}
+	return &check
 }
 
 // factoryToolSummary renders the list view of one item.
@@ -6324,7 +6369,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolCreateDraft,
-			"description": "Create a draft work item from a plan and spec, optionally naming the items it needs and the items it never runs beside. The plan and the spec may be given as text or as a file in the item's repository (planSource, specSource), not both for one field. Call factory_defaults first to see which fields this project fills and which you must send. Requires the createDraft capability. Returns the stored draft, its id and version, and a Studio link, with the plan and spec byte counts and digests. With backlogEntryId, the draft starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request. With dryRun, checks the whole call and answers what it would store — the resolved configuration with each field's source, the digests and the edges — without writing anything, so the request id can be sent again for real.",
+			"description": "Create a draft work item from a plan and spec, optionally naming the items it needs and the items it never runs beside. The plan and the spec may be given as text or as a file in the item's repository (planSource, specSource), not both for one field. Call factory_defaults first to see which fields this project fills and which you must send. Requires the createDraft capability. Returns the stored draft, its id and version, and a Studio link, with the plan and spec byte counts and digests. The answer's planCheck lists files and symbols the plan names that are not on the target branch. With backlogEntryId, the draft starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request. With dryRun, checks the whole call and answers what it would store — the resolved configuration with each field's source, the digests and the edges — without writing anything, so the request id can be sent again for real.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -6393,7 +6438,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolUpdateDraft,
-			"description": "Replace an unapproved draft's content, edges included, after normal validation. The plan and the spec may be given as text or as a file in the item's repository, not both for one field, and refreshSources re-reads the files the draft already records. Requires the editDraft capability. The item's identity, project and repository cannot move, and a queued item cannot be edited. Returns the stored draft with the plan and spec byte counts and digests. With backlogEntryId, the replacement starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request. With dryRun, checks the whole call and answers what it would store, without writing anything.",
+			"description": "Replace an unapproved draft's content, edges included, after normal validation. The plan and the spec may be given as text or as a file in the item's repository, not both for one field, and refreshSources re-reads the files the draft already records. Requires the editDraft capability. The item's identity, project and repository cannot move, and a queued item cannot be edited. Returns the stored draft with the plan and spec byte counts and digests. The answer's planCheck lists files and symbols the plan names that are not on the target branch. With backlogEntryId, the replacement starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request. With dryRun, checks the whole call and answers what it would store, without writing anything.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

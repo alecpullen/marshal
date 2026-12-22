@@ -68,6 +68,8 @@ class NavPanel extends StatelessWidget {
     this.back,
     this.heading,
     this.header,
+    this.lead,
+    this.foot,
     this.body = const [],
     this.footer = const [],
     this.docked = true,
@@ -91,6 +93,14 @@ class NavPanel extends StatelessWidget {
 
   /// Drawn under [items] when expanded only: the host switcher and search.
   final Widget? header;
+
+  /// Drawn above [items] when expanded only (Studio redesign D5): the
+  /// workspace name and the search field.
+  final Widget? lead;
+
+  /// Pinned to the foot of the panel, above [footer] when expanded only:
+  /// the foot places and the hosts (Studio redesign D5).
+  final Widget? foot;
 
   /// Drawn under [header] when expanded only, in the panel's one scroll.
   final List<Widget> body;
@@ -138,7 +148,7 @@ class NavPanel extends StatelessWidget {
     );
     if (!docked) return panel;
     return SizedBox(
-      width: expanded ? Layout.sidebar : Layout.rail,
+      width: expanded ? Layout.sidebarLabelled : Layout.rail,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -155,6 +165,13 @@ class NavPanel extends StatelessWidget {
     final foot = footer;
     return CustomScrollView(
       slivers: [
+        if (expanded && lead != null)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(top: Space.s8),
+              child: lead,
+            ),
+          ),
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: Space.s8),
           sliver: SliverList.list(
@@ -192,6 +209,11 @@ class NavPanel extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
+              if (expanded && this.foot != null)
+                Padding(
+                  padding: const EdgeInsets.all(Space.s8),
+                  child: this.foot,
+                ),
               if (foot.isNotEmpty) ...[
                 const Hairline(),
                 Padding(
@@ -221,6 +243,7 @@ class NavPanel extends StatelessWidget {
             label: item.label,
             icon: item.icon,
             count: item.count != null && item.count! > 0 ? item.count : null,
+            countTone: item.countTone,
             selected: item.active,
             onTap: item.onTap,
           )

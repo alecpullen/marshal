@@ -11,22 +11,22 @@ import (
 // (docs/marshal-always-on).
 //
 // The Studio's Marshal page ships ahead of its backend, so the daemon it talks
-// to serves these four routes and says plainly that it cannot do the work yet.
-// Each checks the shape of its request and answers 501: nothing is stored,
-// nothing is started and nothing is read. MA-1 replaced the home with the real
-// route (coordinator.go); MA-2 replaces the watch, the answer and the drop,
-// and MA-3 the pause.
+// to serves these routes and says plainly that it cannot do the work yet when
+// it cannot. Each checks the shape of its request and answers 501: nothing is
+// stored, nothing is started and nothing is read. MA-1 replaced the home with
+// the real route (coordinator.go, coordinator_agent.go) and MA-2 the watch, the
+// drop and the answer; MA-3 replaces the pause.
 
-// marshalUnavailable is what every one of them says.
+// marshalUnavailable is what a route this build has not built yet says.
 const marshalUnavailable = "This daemon can't run Marshal yet."
 
 // marshalHomeRoutes registers them on the /api mux, beside the coordinator
 // routes and under the same listener and principal rules.
 func (s *Server) marshalHomeRoutes() {
-	s.mux.HandleFunc("GET /api/marshal/watch", s.marshalNotYet)
-	s.mux.HandleFunc("POST /api/marshal/decisions/{id}/answer", s.marshalAnswerNotYet)
+	s.mux.HandleFunc("GET /api/marshal/watch", s.marshalWatch)
+	s.mux.HandleFunc("POST /api/marshal/decisions/{id}/answer", s.marshalAnswerDecision)
 	s.mux.HandleFunc("POST /api/marshal/watching", s.marshalWatchingNotYet)
-	s.mux.HandleFunc("POST /api/marshal/commitments/{id}/drop", s.marshalNotYet)
+	s.mux.HandleFunc("POST /api/marshal/commitments/{id}/drop", s.marshalDropCommitment)
 }
 
 // marshalNotYet answers a route whose request carries no body.

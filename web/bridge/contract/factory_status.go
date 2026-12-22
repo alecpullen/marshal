@@ -99,6 +99,9 @@ type FactoryItemStatus struct {
 	// and an older effect that selected none, so a Studio screen says which
 	// model the turn runs on instead of inferring it.
 	Route *FactoryProviderPoolRoute `json:"route,omitempty"`
+	// RouteReason is the PoolReason of the turn Route belongs to (background
+	// lanes D4), and empty when Route is absent.
+	RouteReason string `json:"routeReason,omitempty"`
 	// Asks are the requests the item's worker agents are parked on when
 	// empty: what each asks, which worker asks it, and the session and id an
 	// answer names. More than one is possible — an implementer and a reviewer

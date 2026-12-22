@@ -11,6 +11,10 @@ enum PlaceKind {
   inbox,
   pulls,
 
+  /// The Studio's start page (Studio redesign D3): what needs a person, has
+  /// stopped, is running or is ready to merge, across every host and project.
+  now,
+
   /// Marshal's own destination: the host-local coordinator conversation
   /// (agent-first Studio, task 5). Its links name a task, so a reload and
   /// Back land on the conversation they were written for.
@@ -73,6 +77,13 @@ const linkSubagentKey = 'subagent';
 /// notification lands on the ask it is about.
 const linkItemKey = 'item';
 
+/// The query key a Now link carries its selected group under: `/now?show=needs`
+/// expands *Needs you* only (Studio redesign D9).
+const linkShowKey = 'show';
+
+/// The path segment that names Now: `/now`, `/now/<host>/<id>`.
+const nowSegment = 'now';
+
 /// The host a Floor item link leaves out of its value: the daemon on the
 /// machine the Studio is served from, which is the one a bare item id means.
 const floorLocalHost = 'local';
@@ -93,6 +104,7 @@ class Place {
     this.query = const {},
     this.conversation = false,
     this.draft,
+    this.show,
   }) : assert(
          kind != PlaceKind.project || id != null || conversation,
          'a project place names its project, unless it is the conversation '
@@ -130,6 +142,15 @@ class Place {
 
   /// The inbox: every ask, oldest first.
   const Place.inbox() : this(PlaceKind.inbox);
+
+  /// Now (Studio redesign D3, D8): the list of what needs a person, has
+  /// stopped, is running or is ready to merge, with the selection named by
+  /// [host] and [id] when one is.
+  ///
+  /// [show] is `needs` for `/now?show=needs`, which expands *Needs you*
+  /// only (D9).
+  const Place.now({String? host, String? id, String? show})
+    : this(PlaceKind.now, host: host, id: id, show: show);
 
   /// A project's conversation: what the sidebar's project row and New open
   /// (agent-first Studio, task 2).
@@ -271,6 +292,13 @@ class Place {
   /// is what keeps a retry from minting a second task.
   final String? draft;
 
+  /// The selected entry of Now: `/now/<host>/<id>` names one (Studio redesign
+  /// D8), and null when none is selected.
+  final String? show;
+
+  /// Whether Now is asked to show only *Needs you*: `?show=needs` (D9).
+  bool get showNeeds => kind == PlaceKind.now && show == 'needs';
+
   /// The section of Automations, Library or Settings a link names, in the
   /// vocabulary those places use for it ([automationsSections] and its
   /// siblings). Null is the place's first section.
@@ -283,15 +311,26 @@ class Place {
   final Map<String, String> query;
 
   /// This place with [query] instead of its own.
-  Place withQuery(Map<String, String> query) => Place(
-    kind,
-    host: host,
-    id: id,
-    section: section,
-    query: Map<String, String>.unmodifiable(query),
-    conversation: conversation,
-    draft: draft,
-  );
+  ///
+  /// A `show` key is lifted into [show] for Now (D9), so `/now?show=needs`
+  /// reads as the field the Now list answers to.
+  Place withQuery(Map<String, String> query) {
+    final show = query[linkShowKey];
+    final rest = <String, String>{
+      for (final entry in query.entries)
+        if (entry.key != linkShowKey) entry.key: entry.value,
+    };
+    return Place(
+      kind,
+      host: host,
+      id: id,
+      section: section,
+      query: Map<String, String>.unmodifiable(rest),
+      conversation: conversation,
+      draft: draft,
+      show: kind == PlaceKind.now ? (show ?? this.show) : this.show,
+    );
+  }
 
   /// This place on [host] instead of the one it names: what a host switcher
   /// asks when the place pins a host of its own.
@@ -308,6 +347,7 @@ class Place {
     query: query,
     conversation: conversation,
     draft: draft,
+    show: show,
   );
 
   @override
@@ -319,6 +359,7 @@ class Place {
       other.section == section &&
       other.conversation == conversation &&
       other.draft == draft &&
+      other.show == show &&
       mapEquals(other.query, query);
 
   @override
@@ -329,6 +370,7 @@ class Place {
     section,
     conversation,
     draft,
+    show,
     Object.hashAllUnordered(
       query.entries.map((entry) => Object.hash(entry.key, entry.value)),
     ),
@@ -340,6 +382,7 @@ class Place {
       '${host == null ? '' : ', $host'}'
       '${id == null ? '' : ', $id'}'
       '${draft == null ? '' : ', draft $draft'}'
+      '${show == null ? '' : ', show $show'}'
       '${section == null ? '' : ', $section'}'
       '${query.isEmpty ? '' : ', $query'})';
 }
@@ -445,6 +488,7 @@ Map<String, String> linkQuery(String path) {
       linkTabKey,
       linkSubagentKey,
       linkItemKey,
+      linkShowKey,
     ]) {
       final value = params[key];
       if (value != null && value.isNotEmpty) out[key] = value;
@@ -470,6 +514,14 @@ Place _placeOf(List<String> parts) {
       return parts.length == 1 ? const Place(PlaceKind.inbox) : _unknown;
     case 'pulls':
       return parts.length == 1 ? const Place(PlaceKind.pulls) : _unknown;
+    case nowSegment:
+      // `/now` names Now; `/now/<host>/<id>` names the selection in it
+      // (Studio redesign D8). A place deeper than that is not one this build
+      // knows, and shows the floor.
+      if (parts.length == 1) return const Place.now();
+      return parts.length == 3
+          ? Place.now(host: parts[1], id: parts[2])
+          : _unknown;
     case 'automations':
       return _sectioned(PlaceKind.automations, parts);
     case 'library':
@@ -558,6 +610,7 @@ String formatPlace(Place place) {
             ? '/$segment'
             : '/$segment/${Uri.encodeComponent(section)}')
       : switch (place.kind) {
+          PlaceKind.now => _nowPath(place),
           PlaceKind.marshal => _marshalPath(place),
           PlaceKind.run => _targetPath(runSegment, place),
           PlaceKind.project when place.conversation => _conversationPath(place),
@@ -572,14 +625,25 @@ String formatPlace(Place place) {
           // Unreachable: every simple place is in _segments.
           _ => '/',
         };
-  if (place.query.isEmpty) return path;
-  final keys = place.query.keys.toList()..sort();
+  final show = place.show;
+  if (place.query.isEmpty && show == null) return path;
+  final entries = <String, String>{...place.query, linkShowKey: ?show};
+  final keys = entries.keys.toList()..sort();
   final query = [
     for (final key in keys)
       '${Uri.encodeQueryComponent(key)}='
-          '${Uri.encodeQueryComponent(place.query[key]!)}',
+          '${Uri.encodeQueryComponent(entries[key]!)}',
   ].join('&');
   return '$path?$query';
+}
+
+/// `/now` or `/now/<host>/<id>`: the path [parsePlace] reads back as Now.
+String _nowPath(Place place) {
+  final id = place.id;
+  final host = place.host;
+  if (id == null || host == null) return '/$nowSegment';
+  return '/$nowSegment/${Uri.encodeComponent(host)}/'
+      '${Uri.encodeComponent(id)}';
 }
 
 /// `/project/<root>` or `/project/<host>/<root>`: the path [parsePlace] reads

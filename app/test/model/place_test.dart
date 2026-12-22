@@ -29,6 +29,24 @@ void main() {
     }
   });
 
+  test('parses /now', () {
+    expect(parsePlace('/now'), const Place.now());
+    expect(formatPlace(const Place.now()), '/now');
+  });
+
+  test('parses a selection', () {
+    final place = parsePlace('/now/studio-box/wo-1');
+    expect(place, Place.now(host: 'studio-box', id: 'wo-1'));
+    expect(formatPlace(place), '/now/studio-box/wo-1');
+  });
+
+  test('round-trips show=needs', () {
+    final place = parsePlace('/now?show=needs');
+    expect(place, const Place.now(show: 'needs'));
+    expect(place.showNeeds, isTrue);
+    expect(formatPlace(place), '/now?show=needs');
+  });
+
   test('a project root that needs encoding round trips', () {
     const roots = [
       '/home/u/alpha beta', // a space

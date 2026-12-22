@@ -98,6 +98,7 @@ class AskCard extends StatelessWidget {
     this.onOpenSource,
     required this.actions,
     this.placement = AskPlacement.inbox,
+    this.showHeader = true,
   });
 
   final AskKind kind;
@@ -127,6 +128,12 @@ class AskCard extends StatelessWidget {
   final List<AskAction> actions;
   final AskPlacement placement;
 
+  /// Whether the kind, source and wait line and the title are drawn. A
+  /// detail pane that already names the ask in its own header leaves them
+  /// out, so the title is not drawn twice; the context, the detail and the
+  /// actions remain. Only [AskPlacement.detail] honours it.
+  final bool showHeader;
+
   @override
   Widget build(BuildContext context) {
     // §5: at most one action is primary, and it is the first.
@@ -143,59 +150,65 @@ class AskCard extends StatelessWidget {
         body != null &&
         (placement != AskPlacement.overview || kind == AskKind.decision);
 
+    final header = showHeader || !inDetail;
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // The wait sits at the right end of the line, and drops to its
-        // own line when the kind and the source leave it no room.
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: Space.s12,
-          runSpacing: Space.s4,
-          children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(kind.icon, size: Sizes.iconRow, color: ink),
-                const SizedBox(width: Space.s6),
-                Text(kind.word, style: e.caption.tint(ink)),
-                if (source != null) ...[
+        if (header) ...[
+          // The wait sits at the right end of the line, and drops to its
+          // own line when the kind and the source leave it no room.
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: Space.s12,
+            runSpacing: Space.s4,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(kind.icon, size: Sizes.iconRow, color: ink),
                   const SizedBox(width: Space.s6),
-                  Text('·', style: e.caption.tint(e.muted)),
-                  const SizedBox(width: Space.s6),
-                  Flexible(
-                    child: Press(
-                      onTap: onOpenSource,
-                      builder: (context, state) => Text(
-                        source,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: e.small.tint(state.hovered ? e.fg : e.muted),
+                  Text(kind.word, style: e.caption.tint(ink)),
+                  if (source != null) ...[
+                    const SizedBox(width: Space.s6),
+                    Text('·', style: e.caption.tint(e.muted)),
+                    const SizedBox(width: Space.s6),
+                    Flexible(
+                      child: Press(
+                        onTap: onOpenSource,
+                        builder: (context, state) => Text(
+                          source,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: e.small.tint(state.hovered ? e.fg : e.muted),
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
-            ),
-            _since(Text('waiting $waiting', style: e.monoSmall.tint(e.muted))),
-          ],
-        ),
-        const SizedBox(height: Space.s8),
-        Text(
-          title,
-          style: kind == AskKind.approval
-              ? e.mono
-              : inDetail
-              ? e.title
-              : e.strong,
-        ),
+              ),
+              _since(
+                Text('waiting $waiting', style: e.monoSmall.tint(e.muted)),
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.s8),
+          Text(
+            title,
+            style: kind == AskKind.approval
+                ? e.mono
+                : inDetail
+                ? e.title
+                : e.strong,
+          ),
+        ],
         if (showBody) ...[
-          const SizedBox(height: Space.s4),
+          if (header) const SizedBox(height: Space.s4),
           Text(body!, style: inDetail ? e.reading : e.small.tint(e.muted)),
         ],
         if (detail != null) ...[const SizedBox(height: Space.s12), detail!],
-        const SizedBox(height: Space.s12),
+        if (header || showBody || detail != null)
+          const SizedBox(height: Space.s12),
         if (inDeck)
           ..._deckActions()
         else

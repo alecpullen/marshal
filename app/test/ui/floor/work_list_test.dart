@@ -55,17 +55,6 @@ void main() {
       unpushedKnown: false,
       observedAt: '',
     ),
-    // Paused: the bridge clears the decision and admits resume and close alone.
-    ('strix', 'wo-paused'): FactoryItemStatus(
-      itemID: 'wo-paused',
-      waitingOn: 'person',
-      waitingSince: '2026-12-12T07:00:00Z',
-      retryNeedsRounds: false,
-      unpushed: 0,
-      unpushedKnown: false,
-      observedAt: '',
-      actions: const ['resume', 'close'],
-    ),
     ('strix', 'wo-work'): factoryStatusOf(
       'wo-work',
       waitingOn: 'worker',
@@ -78,18 +67,8 @@ void main() {
     ),
   };
 
-  FloorModel floor({int lanes = 0, bool paused = false}) => buildFloorModel(
+  FloorModel floor({int lanes = 0}) => buildFloorModel(
     items: [
-      if (paused)
-        (
-          host: 'strix',
-          item: factoryItem(
-            id: 'wo-paused',
-            title: 'Paused for the release',
-            state: 'stopped',
-            project: '/home/u/marshal',
-          ),
-        ),
       (host: 'strix', item: stopped()),
       (
         host: 'strix',
@@ -141,8 +120,6 @@ void main() {
     Map<String, bool>? foldOverrides,
     FloorGrouping grouping = FloorGrouping.waitingOn,
     List<(String, String)>? openedPage,
-    List<String>? resumed,
-    List<String>? closedWith,
   }) => WorkDesk(
     orders: model.allOrders,
     statuses: statuses(),
@@ -158,16 +135,6 @@ void main() {
         return null;
       }),
       onReconcile: ({bool stopped = false}) async {},
-      onResume: () => command(() async {
-        resumed?.add(view.id);
-        if (refuse) throw Exception('the bridge refused the resume');
-        return null;
-      }),
-      onClose: (reason, closePR) => command(() async {
-        closedWith?.add('$reason/$closePR');
-        if (refuse) throw Exception('the bridge refused the close');
-        return null;
-      }),
     ),
     onSelect: (host, id) => selected?.add((host, id)),
     onOpenFullPage: (host, id) => openedPage?.add((host, id)),
@@ -411,115 +378,5 @@ void main() {
     );
     expect(find.text('Running'), findsOneWidget);
     expect(find.text('Lost now 2'), findsOneWidget);
-  });
-
-  group('a paused item on Work', () {
-    testWidgets('its row offers Resume, which resumes through the item asks', (
-      tester,
-    ) async {
-      final resumed = <String>[];
-      await pumpKit(
-        tester,
-        work(floor(paused: true), resumed: resumed),
-        width: 1440,
-        height: 900,
-      );
-      expect(find.text('Paused for the release'), findsOneWidget);
-      await tester.tap(find.widgetWithText(Btn, 'Resume'));
-      await settle(tester);
-      expect(resumed, ['wo-paused']);
-    });
-
-    testWidgets('a refused Resume stays on the row and is said', (
-      tester,
-    ) async {
-      final resumed = <String>[];
-      await pumpKit(
-        tester,
-        work(
-          floor(paused: true),
-          selectedId: 'wo-paused',
-          resumed: resumed,
-          refuse: true,
-        ),
-        width: 1440,
-        height: 900,
-      );
-      await tester.tap(find.widgetWithText(Btn, 'Resume').first);
-      await settle(tester);
-      expect(resumed, ['wo-paused']);
-      expect(find.widgetWithText(Btn, 'Resume'), findsWidgets);
-      expect(find.textContaining('refused the resume'), findsWidgets);
-    });
-
-    testWidgets('Close in the pane asks for a reason, then sends it', (
-      tester,
-    ) async {
-      final closedWith = <String>[];
-      await pumpKit(
-        tester,
-        work(
-          floor(paused: true),
-          selectedId: 'wo-paused',
-          closedWith: closedWith,
-        ),
-        width: 1440,
-        height: 900,
-      );
-      expect(find.byType(NowDetail), findsOneWidget);
-      await tester.tap(
-        find
-            .descendant(
-              of: find.byType(NowDetail),
-              matching: find.widgetWithText(Btn, 'Close'),
-            )
-            .first,
-      );
-      await settle(tester);
-      await tester.enterText(find.byType(EditableText).last, 'Superseded');
-      await tester.pump();
-      await tester.tap(find.widgetWithText(Btn, 'Close').last);
-      await settle(tester);
-      expect(closedWith, ['Superseded/false']);
-    });
-
-    testWidgets('a refused Close keeps the form, the reason and the words', (
-      tester,
-    ) async {
-      final closedWith = <String>[];
-      await pumpKit(
-        tester,
-        work(
-          floor(paused: true),
-          selectedId: 'wo-paused',
-          closedWith: closedWith,
-          refuse: true,
-        ),
-        width: 1440,
-        height: 900,
-      );
-      await tester.tap(
-        find
-            .descendant(
-              of: find.byType(NowDetail),
-              matching: find.widgetWithText(Btn, 'Close'),
-            )
-            .first,
-      );
-      await settle(tester);
-      await tester.enterText(find.byType(EditableText).last, 'Superseded');
-      await tester.pump();
-      await tester.tap(find.widgetWithText(Btn, 'Close').last);
-      await settle(tester);
-      expect(closedWith, ['Superseded/false']);
-      expect(find.textContaining('refused the close'), findsWidgets);
-      expect(
-        tester
-            .widget<EditableText>(find.byType(EditableText).last)
-            .controller
-            .text,
-        'Superseded',
-      );
-    });
   });
 }

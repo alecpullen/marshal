@@ -562,10 +562,8 @@ contract.FactoryItemStatus _nowStatus(
   String? waitingOn,
   String? cause,
   DateTime? since,
-  List<String>? actions,
 }) => contract.FactoryItemStatus(
   itemID: id,
-  actions: actions,
   cause: cause,
   waitingOn: waitingOn,
   waitingSince: (since ?? shellNow).toIso8601String(),
@@ -583,7 +581,7 @@ contract.FactoryItemStatus _nowStatus(
   FloorModel floor,
   Map<(String, String), contract.FactoryItemStatus> statuses,
 })
-_nowFixture({bool withQueued = false, bool withPaused = false}) {
+_nowFixture({bool withQueued = false}) {
   // The stopped item carries the bridge's own decision, so its ask is the one
   // the item's page draws: Retry and Change rounds or profile.
   final stopped = factoryItem(
@@ -692,17 +690,6 @@ _nowFixture({bool withQueued = false, bool withPaused = false}) {
         updatedAt: shellNow.subtract(const Duration(hours: 1)),
       ),
     ),
-    // A paused item: the bridge clears its decision and admits resume and close.
-    if (withPaused)
-      (
-        host: 'local',
-        item: factoryItem(
-          id: 'wo-paused',
-          title: 'Paused for the release freeze',
-          state: 'stopped',
-          updatedAt: shellNow.subtract(const Duration(hours: 4)),
-        ),
-      ),
     if (withQueued)
       (
         host: 'local',
@@ -737,13 +724,6 @@ _nowFixture({bool withQueued = false, bool withPaused = false}) {
       waitingOn: 'person',
       since: shellNow.subtract(const Duration(hours: 1)),
     ),
-    if (withPaused)
-      ('local', 'wo-paused'): _nowStatus(
-        'wo-paused',
-        waitingOn: 'person',
-        since: shellNow.subtract(const Duration(hours: 4)),
-        actions: const ['resume', 'close'],
-      ),
     if (withQueued)
       ('local', 'wo-queued'): _nowStatus('wo-queued', waitingOn: 'need'),
   };
@@ -800,12 +780,8 @@ Widget _work({
   String? host,
   String? id,
   FloorGrouping grouping = FloorGrouping.waitingOn,
-  bool paused = false,
 }) {
-  final (:asks, :floor, :statuses) = _nowFixture(
-    withQueued: true,
-    withPaused: paused,
-  );
+  final (:asks, :floor, :statuses) = _nowFixture(withQueued: true);
   return WorkDesk(
     orders: floor.allOrders,
     statuses: statuses,
@@ -817,8 +793,6 @@ Widget _work({
       conflict: error,
       onRetryWork: (_) async {},
       onReconcile: ({bool stopped = false}) async {},
-      onResume: () async {},
-      onClose: (reason, closePR) async {},
     ),
     onAnswer: (_, _, {reply, answers}) async {},
     onSelect: (_, _) {},
@@ -855,12 +829,7 @@ Widget _work({
 
 /// The whole shell around Work, as the Studio boots it, with [host] and [id]
 /// selecting one item's pane beside the list.
-Widget _shellWork({
-  StateKind? state,
-  String? host,
-  String? id,
-  bool paused = false,
-}) {
+Widget _shellWork({StateKind? state, String? host, String? id}) {
   final place = Place.work(host: host, id: id);
   final nav = shellNavFor(place);
   return Shell(
@@ -874,7 +843,7 @@ Widget _shellWork({
     onLeaveSettings: () {},
     onAddProject: () {},
     onNew: () {},
-    content: (_) => _work(state: state, host: host, id: id, paused: paused),
+    content: (_) => _work(state: state, host: host, id: id),
   );
 }
 
@@ -3463,20 +3432,6 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _shellWork(state: kind, host: 'local', id: 'wo-rebase'),
-    },
-  ),
-  // A paused item selected: Resume and Close on its row and in its pane.
-  ScreenCase(
-    name: 'work · paused',
-    ready: () => _shellWork(host: 'local', id: 'wo-paused', paused: true),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _shellWork(
-          state: kind,
-          host: 'local',
-          id: 'wo-paused',
-          paused: true,
-        ),
     },
   ),
   for (final (name, grouping) in const [

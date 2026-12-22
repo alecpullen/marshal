@@ -15,6 +15,7 @@ import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
+import '../../support/fake_services.dart';
 
 /// The shell's keys (F9 decision 6): `⌘N` starts work from anywhere, `⌘2` opens
 /// Needs you, and neither fires while a composer has the keyboard. The key
@@ -99,13 +100,16 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
+          initialPlace: const Place.floor(),
         ),
       ),
     );
@@ -133,7 +137,10 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: Studio(store: fixture.store, inbox: inboxModel),
+        home: Studio(
+          services: fakeServices(store: fixture.store, inbox: inboxModel),
+          initialPlace: const Place.floor(),
+        ),
       ),
     );
     await settleIo(tester);
@@ -160,28 +167,30 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          threadStore: (thread) => StackStore.seeded(_snapshot()),
-          composerFor: (thread, view) => ComposerModel(
-            prompt: (text) async {},
-            steer: (text) async {},
-            cancel: () async {},
-            setMode: (mode) async {},
-            access: () async => const AccessState(
-              mode: 'act',
-              auto: false,
-              system: false,
-              revision: 1,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot()),
+            composerFor: (thread, view) => ComposerModel(
+              prompt: (text) async {},
+              steer: (text) async {},
+              cancel: () async {},
+              setMode: (mode) async {},
+              access: () async => const AccessState(
+                mode: 'act',
+                auto: false,
+                system: false,
+                revision: 1,
+              ),
+              view: view,
             ),
-            view: view,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
-          ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
@@ -224,28 +233,30 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          threadStore: (thread) => StackStore.seeded(_snapshot()),
-          composerFor: (thread, view) => ComposerModel(
-            prompt: (text) async {},
-            steer: (text) async {},
-            cancel: () async {},
-            setMode: (mode) async {},
-            access: () async => const AccessState(
-              mode: 'act',
-              auto: false,
-              system: false,
-              revision: 1,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot()),
+            composerFor: (thread, view) => ComposerModel(
+              prompt: (text) async {},
+              steer: (text) async {},
+              cancel: () async {},
+              setMode: (mode) async {},
+              access: () async => const AccessState(
+                mode: 'act',
+                auto: false,
+                system: false,
+                revision: 1,
+              ),
+              view: view,
             ),
-            view: view,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
-          ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
@@ -293,33 +304,40 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          // An empty transcript is where the thread's own New control lives:
-          // its empty-state action must open the dialog even while a composer
-          // holds the keyboard. Only the thread's `⌘N` is guarded.
-          threadStore: (thread) => StackStore.seeded(
-            const StackSnapshot(sessionID: 'a-1', rev: 1, roots: [], nodes: []),
-          ),
-          composerFor: (thread, view) => ComposerModel(
-            prompt: (text) async {},
-            steer: (text) async {},
-            cancel: () async {},
-            setMode: (mode) async {},
-            access: () async => const AccessState(
-              mode: 'act',
-              auto: false,
-              system: false,
-              revision: 1,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            // An empty transcript is where the thread's own New control lives:
+            // its empty-state action must open the dialog even while a composer
+            // holds the keyboard. Only the thread's `⌘N` is guarded.
+            threadStore: (thread) => StackStore.seeded(
+              const StackSnapshot(
+                sessionID: 'a-1',
+                rev: 1,
+                roots: [],
+                nodes: [],
+              ),
             ),
-            view: view,
+            composerFor: (thread, view) => ComposerModel(
+              prompt: (text) async {},
+              steer: (text) async {},
+              cancel: () async {},
+              setMode: (mode) async {},
+              access: () async => const AccessState(
+                mode: 'act',
+                auto: false,
+                system: false,
+                revision: 1,
+              ),
+              view: view,
+            ),
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project('/home/u/marshal'),
+              fixture.clientFor('local'),
+              host: 'local',
+            ),
           ),
-          newWorkFor: (host, root) => NewWorkModel.forProject(
-            project('/home/u/marshal'),
-            fixture.clientFor('local'),
-            host: 'local',
-          ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
@@ -355,23 +373,25 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          threadStore: (thread) => StackStore.seeded(_snapshot()),
-          composerFor: (thread, view) => ComposerModel(
-            prompt: (text) async {},
-            steer: (text) async {},
-            cancel: () async {},
-            setMode: (mode) async {},
-            access: () async => const AccessState(
-              mode: 'act',
-              auto: false,
-              system: false,
-              revision: 1,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot()),
+            composerFor: (thread, view) => ComposerModel(
+              prompt: (text) async {},
+              steer: (text) async {},
+              cancel: () async {},
+              setMode: (mode) async {},
+              access: () async => const AccessState(
+                mode: 'act',
+                auto: false,
+                system: false,
+                revision: 1,
+              ),
+              view: view,
             ),
-            view: view,
           ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
@@ -408,7 +428,10 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: Studio(store: fixture.store, inbox: inboxModel),
+        home: Studio(
+          services: fakeServices(store: fixture.store, inbox: inboxModel),
+          initialPlace: const Place.floor(),
+        ),
       ),
     );
     await settleIo(tester);
@@ -452,23 +475,25 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          threadStore: (thread) => StackStore.seeded(_snapshot()),
-          composerFor: (thread, view) => ComposerModel(
-            prompt: (text) async {},
-            steer: (text) async {},
-            cancel: () async {},
-            setMode: (mode) async {},
-            access: () async => const AccessState(
-              mode: 'act',
-              auto: false,
-              system: false,
-              revision: 1,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot()),
+            composerFor: (thread, view) => ComposerModel(
+              prompt: (text) async {},
+              steer: (text) async {},
+              cancel: () async {},
+              setMode: (mode) async {},
+              access: () async => const AccessState(
+                mode: 'act',
+                auto: false,
+                system: false,
+                revision: 1,
+              ),
+              view: view,
             ),
-            view: view,
           ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
@@ -524,15 +549,17 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
-          threadStore: (thread) => StackStore.seeded(_snapshot()),
-          composerFor: (thread, view) => ComposerModel.forSession(
-            fixture.clientFor(thread.host),
-            thread.id,
-            view: view,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            threadStore: (thread) => StackStore.seeded(_snapshot()),
+            composerFor: (thread, view) => ComposerModel.forSession(
+              fixture.clientFor(thread.host),
+              thread.id,
+              view: view,
+            ),
           ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
         ),
       ),
     );
@@ -595,8 +622,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
+          services: fakeServices(store: fixture.store, inbox: inboxModel),
           initialPlace: const Place.inbox(),
         ),
       ),
@@ -634,8 +660,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
+          services: fakeServices(store: fixture.store, inbox: inboxModel),
           initialPlace: const Place.overview(),
         ),
       ),

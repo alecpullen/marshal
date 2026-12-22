@@ -236,6 +236,34 @@ void main() {
     );
   });
 
+  test('go_router is imported only under ui/routing/', () {
+    // architecture.md §3.2: the router config is the only code that imports
+    // go_router, so no model or screen can navigate around it.
+    const routing = '$ui/routing';
+    final found = [
+      for (final file in lib)
+        if (!file.isUnder(routing))
+          for (final uri in file.directiveUris)
+            if (uri.startsWith('package:go_router/')) '${file.path}: $uri',
+    ];
+    expect(
+      found,
+      isEmpty,
+      reason:
+          'go_router belongs in $routing only:\n'
+          '${found.join('\n')}',
+    );
+    expect(
+      dartFilesUnder(routing).any(
+        (file) => file.directiveUris.any(
+          (uri) => uri.startsWith('package:go_router/'),
+        ),
+      ),
+      isTrue,
+      reason: '$routing imports go_router, and this rule must see it',
+    );
+  });
+
   // Native apps 1, task 3: the address transport is held to the same rules as
   // the unix socket's and the browser's, with no exception.
   test('the native transports are files named for the platform they need', () {

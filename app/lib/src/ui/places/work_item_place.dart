@@ -1,0 +1,648 @@
+import 'dart:async';
+
+import '../../model/age.dart';
+import '../../model/backlog_model.dart';
+import '../../model/composer_model.dart';
+import '../../model/factory_store.dart';
+import '../../model/fleet_store.dart' show describeFailure;
+import '../../model/factory_usage_model.dart';
+import '../../model/inbox_model.dart';
+import '../../model/model_choices.dart';
+import '../../model/pulls_model.dart';
+import '../../model/revision_model.dart';
+import '../../model/stack_store.dart';
+import '../../model/thread_ref.dart' as model;
+import '../../model/thread_view_state.dart';
+import '../../model/work_item_model.dart';
+import '../factory/revision_sheet.dart';
+import '../factory/work_item_screen.dart';
+import '../inbox/answerable_ask.dart';
+import '../kit/kit.dart';
+import '../pulls/fix_control.dart' show pullCardActions;
+
+/// One work item's place: the item as the factory store holds it, with the
+/// asks it waits on and the pull requests it reached.
+///
+/// The place keeps the item current — the store polls — so a stage, an ask and
+/// a card move without the person leaving the thread.
+class WorkItemPlace extends StatefulWidget {
+  const WorkItemPlace({
+    super.key,
+    required this.thread,
+    required this.factory,
+    this.pulls,
+    this.threadStore,
+    this.composerFor,
+    this.now,
+    this.density = Density.comfortable,
+    this.onRetry,
+    this.onOpenItem,
+    this.readModels,
+    this.onSetEdges,
+    this.onOpenAudit,
+    this.backlog,
+    this.onDiscarded,
+    this.inbox,
+    this.onWorkerAsked,
+    this.onPriorityChanged,
+    this.threadPlaceFor,
+  });
+
+  final model.ThreadRef thread;
+  final FactoryStore factory;
+  final PullsModel? pulls;
+
+  /// Opens Settings' Audit section filtered to this item: what changed about
+  /// it, read from the log rather than guessed (who-did-what D5, plan 3 task
+  /// 3). Null leaves the action off a build that wires no log.
+  final VoidCallback? onOpenAudit;
+
+  /// Opens another work item's thread, on this host: what a need and a merge
+  /// that waits for one do (factory-queue decision 6).
+  final void Function(String itemID)? onOpenItem;
+
+  /// Builds the item's project's backlog (queue spec §6.4). Null leaves a
+  /// finding as a fact, with no action that could only fail.
+  final BacklogModel Function(String host, String root)? backlog;
+
+  /// What a finished discard does next: the shell leaves the item's page for
+  /// the Floor and says how many drafts went (factory-authoring 1 §4.3). The
+  /// item's own widget cannot navigate — the place and the notice are the
+  /// page's — so the count is handed out and the page takes it from there.
+  final void Function(int count)? onDiscarded;
+
+  /// Reads PLACEHOLDER, once, when the screen opens:
+  /// what a retry may route the implementer to. Null leaves the current
+  /// profile the retry's only choice (factory decision 7).
+  final Future<List<ModelChoice>> Function()? readModels;
+
+  /// Opens the edges sheet for this order (queue spec §5.1). Null leaves the
+  /// action off a build that reads no queue, rather than offering a sheet that
+  /// could not save.
+  final VoidCallback? onSetEdges;
+
+  /// The transcript a worker's conversation is read from, and its composer:
+  /// F3's screen, embedded (F6 decision 6).
+  final StackStore Function(model.ThreadRef thread)? threadStore;
+  final ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
+  composerFor;
+  final DateTime? now;
+
+  /// The density the item's worker transcript opens at, passed on from the
+  /// Studio: what Settings' General section chose.
+  final Density density;
+
+  final VoidCallback? onRetry;
+
+  /// The inbox, which owns the ask a worker's request is and posts its answer:
+  /// the same card answers here as in Needs you, with the same sending and
+  /// failure states. Null leaves the request unanswerable here rather than
+  /// drawing a control that could only fail.
+  final InboxModel? inbox;
+
+  /// Asks again what the host's items are doing, after a worker's request was
+  /// answered: the card leaves when the bridge stops reporting it, not before.
+  final VoidCallback? onWorkerAsked;
+
+  /// Called once the item's priority moved, so the host's queue view can be
+  /// read again (factory queue priority D8).
+  final VoidCallback? onPriorityChanged;
+
+  /// Builds the worker's conversation with its own stores; the shell holds
+  /// that move-only place in R1 (architecture.md §6).
+  final Widget Function(
+    WorkItemWorker worker,
+    model.ThreadRef thread,
+    StackStore Function(model.ThreadRef) build,
+    ThreadViewState view,
+  )?
+  threadPlaceFor;
+
+  @override
+  State<WorkItemPlace> createState() => _WorkItemPlaceState();
+}
+
+class _WorkItemPlaceState extends State<WorkItemPlace> {
+  /// The requests this item's workers are parked on, as asks a person answers
+  /// here (factory reliability finding 7).
+  ///
+  /// The work item model already carries them from the bridge's derived
+  /// status, with the role and the session an answer names; the inbox knows how
+  /// to answer one, and refuses a request it cannot name a session for.
+  List<WorkerAskView> _workerAsks(String host, WorkItemView view) {
+    final inbox = widget.inbox;
+    if (inbox == null) return const [];
+    final asks = <WorkerAskView>[];
+    for (final worker in view.workerAsks) {
+      final ask = inbox.workerAskFor(
+        host,
+        worker.request,
+        sessionId: worker.sessionID,
+      );
+      if (ask != null) asks.add((role: worker.role, ask: ask));
+    }
+    return asks;
+  }
+
+  /// The bridge's refusal of the last action, in its own words: a conflict is
+  /// not an error the person made, and the action stays available.
+  String? _error;
+
+  /// The worker whose conversation is open in the centre, or null while the
+  /// item's activity is.
+  WorkItemWorker? _worker;
+
+  /// Each worker's own screen state, by session id: the worker is a thread
+  /// this page draws in its centre, so its transcript keeps the position,
+  /// folds and draft the person chose there, and a different worker does not
+  /// inherit them. It opens at the Studio's configured density.
+  final _workerViews = <String, ThreadViewState>{};
+
+  ThreadViewState _workerViewFor(String sessionID) =>
+      _workerViews[sessionID] ??= (ThreadViewState()..density = widget.density);
+
+  /// The host's models, for a retry's picker. Read once when the item's screen
+  /// opens: the list is a property of the host, not of the item, so a poll
+  /// never reads it again (factory decision 7).
+  List<ModelChoice> _models = const [];
+
+  /// The item's project's backlog, built when the screen first draws, and the
+  /// root it was built for: an item never moves between projects, so it is
+  /// built once.
+  BacklogModel? _backlog;
+  String? _backlogRoot;
+
+  /// The backlog a finding on this item can be sent to, or null when the host
+  /// wired none.
+  BacklogModel? _backlogFor(String host, String root) {
+    final build = widget.backlog;
+    if (build == null) return null;
+    if (_backlog == null || _backlogRoot != root) {
+      _backlog?.dispose();
+      _backlog = build(host, root);
+      _backlogRoot = root;
+    }
+    return _backlog;
+  }
+
+  /// The last observed item state and merge batch state, so completing a merge
+  /// triggers an immediate pull-request refresh rather than leaving PrCard
+  /// showing the pull request as open until the next pulls poll.
+  String? _lastItemState;
+  String? _lastBatchState;
+
+  @override
+  void initState() {
+    super.initState();
+    // The list holds summaries. The item's own page reads its rounds, plan and
+    // journal, so it holds the item open: the store fetches the whole record
+    // and keeps it current while this page is up.
+    widget.factory.open(widget.thread.host, widget.thread.id);
+    _syncTrackedItem();
+    widget.factory.addListener(_factoryChanged);
+    widget.pulls?.addListener(_changed);
+    final read = widget.readModels;
+    if (read != null) {
+      // The pickers are a convenience: a list that did not arrive leaves the
+      // refs they hold rather than reaching the zone as an uncaught error.
+      unawaited(
+        read().then<void>((models) {
+          if (mounted) setState(() => _models = models);
+        }, onError: (Object _) {}),
+      );
+    }
+  }
+
+  @override
+  void didUpdateWidget(WorkItemPlace oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.factory, widget.factory)) {
+      oldWidget.factory.removeListener(_factoryChanged);
+      widget.factory.addListener(_factoryChanged);
+    }
+    if (!identical(oldWidget.pulls, widget.pulls)) {
+      oldWidget.pulls?.removeListener(_changed);
+      widget.pulls?.addListener(_changed);
+    }
+    if (oldWidget.thread.host != widget.thread.host ||
+        oldWidget.thread.id != widget.thread.id ||
+        !identical(oldWidget.factory, widget.factory)) {
+      oldWidget.factory.close(oldWidget.thread.host, oldWidget.thread.id);
+      widget.factory.open(widget.thread.host, widget.thread.id);
+      _syncTrackedItem();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.factory.close(widget.thread.host, widget.thread.id);
+    widget.factory.removeListener(_factoryChanged);
+    widget.pulls?.removeListener(_changed);
+    _backlog?.dispose();
+    for (final view in _workerViews.values) {
+      view.dispose();
+    }
+    _workerViews.clear();
+    super.dispose();
+  }
+
+  void _syncTrackedItem() {
+    final item = widget.factory.byId(widget.thread.host, widget.thread.id);
+    _lastItemState = item?.state;
+    _lastBatchState = item?.completion?.batch?.state;
+  }
+
+  void _factoryChanged() {
+    final item = widget.factory.byId(widget.thread.host, widget.thread.id);
+    final state = item?.state;
+    final batchState = item?.completion?.batch?.state;
+    final mergeFinished =
+        (batchState == 'complete' && _lastBatchState != 'complete') ||
+        (state == 'closed' && _lastItemState != 'closed');
+    _lastItemState = state;
+    _lastBatchState = batchState;
+    if (mergeFinished) {
+      unawaited(widget.pulls?.refresh(widget.thread.host));
+    }
+    _changed();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final host = widget.thread.host;
+    final item = widget.factory.byId(host, widget.thread.id);
+    // The page reads what a summary leaves out, so it draws once the item's
+    // whole record has arrived: loading until then, and the bridge's words if
+    // it could not be read.
+    if (item == null || !widget.factory.isFull(host, widget.thread.id)) {
+      return _missing(context, host);
+    }
+    final pulls = widget.pulls?.forThread(widget.thread) ?? const <PullView>[];
+    // The host's items go with the item, so a need's state and "Needed by" are
+    // read from the items themselves rather than guessed (factory-queue
+    // decision 7).
+    final store = widget.factory;
+    final view = WorkItemView.of(
+      host,
+      item,
+      items: widget.factory.items(host: host),
+      held: widget.factory.isHeld(host, item.id),
+      hold: widget.factory.holdOf(host, item.id),
+      // The bridge's derived status is what a stop card explains itself from
+      // (factory-legibility D1, D3).
+      status: store.statusOf(host, item.id),
+    );
+    final worker = _worker;
+    final build = widget.threadStore;
+    final usageData = store.usageOf(host, item.id);
+    final usageReadAt = store.usageReadAt(host, item.id);
+    final usageIsStale = store.usageIsStale(host, item.id);
+    final usage = store.usageIsUnavailable(host, item.id)
+        ? const FactoryUsageView.unavailable()
+        : usageData == null
+        ? switch (store.usageFailure(host, item.id)) {
+            final failure? => FactoryUsageView.error(failure),
+            null => const FactoryUsageView.loading(),
+          }
+        : FactoryUsageView.of(
+            usageData,
+            stale: usageIsStale,
+            staleAge: usageIsStale && usageReadAt != null
+                ? relativeAge(usageReadAt, widget.now ?? DateTime.now())
+                : null,
+          );
+    return WorkItemScreen(
+      center: worker == null || build == null
+          ? null
+          : widget.threadPlaceFor?.call(
+              worker,
+              model.ThreadRef(
+                host: host,
+                id: worker.sessionID,
+                project: item.projectRoot,
+                title: worker.words,
+                kind: model.ThreadKind.agent,
+                status: model.ThreadStatus.running,
+                headline: '',
+                lastActive: widget.now ?? DateTime.now(),
+              ),
+              build,
+              _workerViewFor(worker.sessionID),
+            ),
+      onBack: () => setState(() => _worker = null),
+      onOpenWorker: (opened) => setState(() => _worker = opened),
+      onSetEdges: widget.onSetEdges,
+      onOpenAudit: widget.onOpenAudit,
+      onProposeChange: build == null
+          ? null
+          : () => unawaited(_propose(context, host, view)),
+      // The plan change waiting for the person (plan change review plan,
+      // task 3): one card's three commands, each naming the exact proposal,
+      // version and candidate the person read, so a stale one is refused and
+      // the card says so in the bridge's words.
+      onAuthorizePlanChange: view.planChange == null
+          ? null
+          : (routing, strategy) => store.authorizeRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+              baseRevision: view.planChange!.baseRevision,
+              baseHash: view.planChange!.baseHash,
+              candidateHash: view.planChange!.candidateHash,
+              routing: routing,
+              strategy: strategy,
+            ),
+      onRejectPlanChange: view.planChange == null
+          ? null
+          : () => store.rejectRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+            ),
+      onWithdrawPlanChange: view.planChange == null
+          ? null
+          : () => store.withdrawRevision(
+              host,
+              item.id,
+              proposalId: view.planChange!.id,
+              proposalVersion: view.planChange!.version,
+            ),
+      // A proposal written against a revision that has moved is proposed again
+      // against the revision approved now, carrying the same text: the bridge
+      // refuses the old one rather than rebasing it silently.
+      onReproposePlanChange: view.planChange == null
+          ? null
+          : () => _propose(
+              context,
+              host,
+              view,
+              proposed: view.planChange!.proposed,
+            ),
+      // The files this draft was built from, re-read at the refs it recorded
+      // (factory-authoring 4 D2). Only a draft with a recorded source offers it,
+      // which the tab decides from the item it draws.
+      onRefreshSources: item.state == 'draft'
+          ? () => store.refreshSources(host, item.id)
+          : null,
+      // A review finding can be sent to the item's project backlog (queue spec
+      // §6.4). Null when the host wired no backlog: the finding stays a fact.
+      onAddToBacklog: switch (_backlogFor(host, item.projectRoot)) {
+        null => null,
+        final backlog => (finding, index) async {
+          final entry = await backlog.addFinding(
+            itemID: view.id,
+            itemTitle: view.title,
+            // The round the review came from, so the entry's link names it
+            // (queue spec §6.1).
+            round: finding.round,
+            index: index,
+            title: finding.title,
+            notes: finding.detail,
+          );
+          if (entry == null) {
+            return (
+              words: backlog.failure ?? 'The finding was not added.',
+              ok: false,
+            );
+          }
+          return (words: 'In the backlog: ${entry.title}', ok: true);
+        },
+      },
+
+      item: view,
+      // A worker's request is answered where the item is shown: the bridge's
+      // status names each parked worker, and the inbox owns the ask (factory
+      // reliability finding 7).
+      workerAsks: _workerAsks(host, view),
+      onAnswerWorkerAsk: widget.inbox == null
+          ? null
+          : (ask, action, {reply, answers}) {
+              unawaited(
+                widget.inbox!
+                    .answer(ask, action, reply: reply, answers: answers)
+                    .whenComplete(() => widget.onWorkerAsked?.call()),
+              );
+            },
+      now: widget.now,
+      pulls: pulls,
+      conflict: _error ?? store.conflictOf(host, item.id),
+      outcome: store.outcomeOf(host, item.id),
+      usage: usage,
+      onRetryUsage: () async => store.rereadUsage(host, item.id),
+      onRetry: widget.onRetry,
+      onOpenItem: widget.onOpenItem,
+      onSetPriority: (priority) => _command(() async {
+        await store.setPriority(host, item.id, priority);
+        widget.onPriorityChanged?.call();
+        return null;
+      }),
+      onDropNeed: (needID) =>
+          _command(() => store.dropNeed(host, item.id, needID)),
+      onApprove: () => _command(() => store.approve(host, item.id)),
+      onAnswer: (answer) => _command(
+        () => store.answerDecision(
+          host,
+          item.id,
+          decisionID: view.decisionID,
+          answer: answer,
+        ),
+      ),
+      // A refused acceptance is the card's to show, in the bridge's own words and
+      // with the reason the person typed still in the sheet, so it is thrown to
+      // the card rather than swallowed into this screen's banner (design C5).
+      onAccept: (reason) =>
+          store.accept(host, item.id, view.decisionID, reason),
+      // An adoption's refusal is the bridge's own answer too: it re-reads the
+      // pull request, so its words belong beside the reason the person kept.
+      onAdoptHead: (reason) =>
+          store.adoptHead(host, item.id, view.decisionID, reason),
+      // The deliberate soft-start override (blast radius design D3): the item
+      // starts on the blocking need's current published head, and its ready
+      // gate still waits for the need.
+      onSoftStart: () => store.softStart(host, item.id),
+      // A stop's refusal is the bridge's own answer too — the worker is in the
+      // middle of a turn — so it is thrown to the card that sent it.
+      onStopWorker: () => store.stopWorker(host, item.id, view.decisionID),
+      // A delivery choice's refusal is the bridge's own answer too: it is
+      // thrown to the card or the sheet that sent it, which keeps the brief.
+      onDeliveryChoice: (choice, brief) => store.deliveryChoice(
+        host,
+        item.id,
+        view.decisionID,
+        choice,
+        brief: brief,
+      ),
+      onRetryWork: (choice) => _command(
+        () => store.retry(
+          host,
+          item.id,
+          reason: choice.note,
+          rounds: choice.rounds,
+          merges: choice.merges,
+          implementerRoute: choice.route.isEmpty ? null : choice.route,
+        ),
+      ),
+      onReconcile: ({bool stopped = false}) => _command(
+        () => store.reconcile(
+          host,
+          item.id,
+          stoppedWorker: stopped ? view.workerID : null,
+        ),
+      ),
+      models: _models,
+      onComplete: () => _command(() => store.complete(host, item.id)),
+      onMergeAndComplete: (runChoice) => _merge(host, item.id, runChoice),
+      onReopen: () => _command(() => store.reopen(host, item.id)),
+      onStop: () => _command(() => store.stopItem(host, item.id)),
+      // A discard ends the draft and everything that needs it in one request,
+      // then leaves for the Floor: the item is in no list any more, so its own
+      // page is the one place it cannot stay (factory-authoring 1 §4.3).
+      onDiscard: (ids, reason) => _discard(host, item.id, ids, reason),
+      dependents: [
+        for (final each in store.liveDependentsOf(host, {item.id}))
+          (
+            id: each.id,
+            title: each.title.trim().isEmpty ? each.id : each.title.trim(),
+            isDraft: each.state == 'draft',
+          ),
+      ],
+      pullActionsFor: widget.pulls == null
+          ? null
+          : (context, pull) =>
+                pullCardActions(context, pull: pull, model: widget.pulls!),
+    );
+  }
+
+  /// Opens the plan-revision sheet: the approved plan against the proposed
+  /// one, and the one action that sends it (F6 decision 6).
+  ///
+  /// [proposed] pre-fills the field with a change that was written before —
+  /// what a proposal refused for naming a revision that has moved is answered
+  /// with, since the same text is proposed again against the revision approved
+  /// now (plan change review plan, task 3).
+  Future<void> _propose(
+    BuildContext context,
+    String host,
+    WorkItemView view, {
+    String? proposed,
+  }) async {
+    final profiles = await widget.factory.verificationProfiles(
+      host,
+      view.projectRoot,
+    );
+    if (!context.mounted) return;
+    final model = RevisionModel(
+      approved: view.plan,
+      spec: view.spec,
+      baseRevision: view.revision,
+      baseHash: view.baseHash,
+      activeCriteria: view.acceptanceCriteria,
+      profiles: profiles,
+      submit: (plan) async {
+        await widget.factory.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+        );
+      },
+      submitWithCriteria: (plan, criteria) async {
+        await widget.factory.proposeRevision(
+          host,
+          view.id,
+          plan: plan,
+          spec: view.spec,
+          baseRevision: view.revision,
+          baseHash: view.baseHash,
+          acceptanceCriteria: criteria,
+        );
+      },
+    );
+    if (proposed != null) model.change(proposed);
+    await showRevisionSheet(context, model);
+    model.dispose();
+  }
+
+  /// Runs one command, keeping the bridge's refusal for the thread to say and
+  /// leaving the action where it was, so the person can decide again.
+  Future<void> _command(Future<Object?> Function() action) async {
+    try {
+      await action();
+      if (mounted) setState(() => _error = null);
+    } catch (error) {
+      if (mounted) setState(() => _error = describeFailure(error));
+    }
+  }
+
+  /// Merges the reviewed pull request and completes the item. The identity is
+  /// the item's own record of the reviewed pull request, resolved inside the
+  /// store, so nothing the surface assembled can be merged (F6 decision 5).
+  /// [runChoice] is the answer the item page's confirmation collected about a
+  /// run that is still working; it is empty when nothing was in a turn.
+  Future<void> _merge(String host, String id, String runChoice) async {
+    await _command(
+      () => widget.factory.mergeAndComplete(host, id, runChoice: runChoice),
+    );
+  }
+
+  /// Discards [ids] and reports how many went (factory-authoring 1 §4.3). One
+  /// item is the single-item command; more than one is the all-or-nothing
+  /// request, because a chain that needs each other only goes together.
+  ///
+  /// The page navigates and says how many, through [onDiscarded]: the place
+  /// and the notice belong to the shell, not to the item's own widget.
+  Future<void> _discard(
+    String host,
+    String id,
+    List<String> ids,
+    String reason,
+  ) async {
+    try {
+      if (ids.length == 1) {
+        await widget.factory.discard(host, id, reason: reason);
+      } else {
+        await widget.factory.discardMany(host, ids, reason: reason);
+      }
+      if (!mounted) return;
+      setState(() => _error = null);
+      widget.onDiscarded?.call(ids.length);
+    } catch (error) {
+      if (mounted) setState(() => _error = describeFailure(error));
+    }
+  }
+
+  /// The item until the store has it: loading while the first read is in
+  /// flight, and the bridge's own words when the read failed (§7).
+  Widget _missing(BuildContext context, String host) {
+    final retry = StateAction(
+      'Read the factory again',
+      onTap: () {
+        widget.onRetry?.call();
+        widget.factory.reread(host, widget.thread.id);
+      },
+    );
+    final failure =
+        widget.factory.failure(host) ??
+        widget.factory.detailFailure(host, widget.thread.id);
+    return PageBody(
+      title: widget.thread.title,
+      children: [
+        if (failure == null)
+          const StateMessage.loading(lines: 4)
+        else
+          StateMessage.error(
+            message: 'The work item could not be read.',
+            retry: retry,
+          ),
+      ],
+    );
+  }
+}

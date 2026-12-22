@@ -8,6 +8,9 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
+import '../../support/fake_services.dart';
+
+import 'package:marshal_app/src/model/place.dart';
 
 /// Adding a project from the sidebar (docs/studio-flutter/new-project.md):
 /// the plus beside *Projects* opens the sheet, a clone is followed to its end,
@@ -96,13 +99,16 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          newProjectFor: (host) => NewProjectModel(
-            clients: {'local': fixture.clientFor('local')},
-            host: host,
-            poll: Duration.zero,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newProjectFor: (host) => NewProjectModel(
+              clients: {'local': fixture.clientFor('local')},
+              host: host,
+              poll: Duration.zero,
+            ),
           ),
+          initialPlace: const Place.floor(),
         ),
       ),
     );
@@ -195,13 +201,16 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          newProjectFor: (host) => NewProjectModel(
-            clients: {'local': fixture.clientFor('local')},
-            host: host,
-            poll: Duration.zero,
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newProjectFor: (host) => NewProjectModel(
+              clients: {'local': fixture.clientFor('local')},
+              host: host,
+              poll: Duration.zero,
+            ),
           ),
+          initialPlace: const Place.floor(),
         ),
       ),
     );

@@ -12,6 +12,8 @@ import 'package:marshal_app/src/ui/shell/sidebar.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
 import '../../model/support.dart';
+import '../../support/fake_services.dart';
+import '../../support/studio_app.dart';
 
 /// The page's address (F8 decision 2): the place a person opens is the page's
 /// address, so reload, Back, Forward and a copied link all land on it — and a
@@ -86,6 +88,7 @@ void main() {
     WidgetTester tester,
     ModelFixture fixture, {
     StartPlace? startPage,
+    bool routed = true,
   }) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
@@ -97,23 +100,33 @@ void main() {
     );
     addTearDown(inboxModel.dispose);
 
-    await tester.pumpWidget(
-      EmberApp(
-        brightness: Brightness.light,
-        home: Studio(
-          store: fixture.store,
-          inbox: inboxModel,
-          startPage: startPage,
-          threadStore: (thread) => StackStore.seeded(
-            StackSnapshot(
-              sessionID: thread.id,
-              rev: 0,
-              roots: const [],
-              nodes: const [],
-            ),
-          ),
+    final services = fakeServices(
+      store: fixture.store,
+      inbox: inboxModel,
+      threadStore: (thread) => StackStore.seeded(
+        StackSnapshot(
+          sessionID: thread.id,
+          rev: 0,
+          roots: const [],
+          nodes: const [],
         ),
       ),
+    );
+    await tester.pumpWidget(
+      routed
+          ? studioRouted(
+              services: services,
+              initialPlace: const Place.floor(),
+              startPage: startPage,
+            )
+          : EmberApp(
+              brightness: Brightness.light,
+              home: Studio(
+                services: services,
+                initialPlace: const Place.floor(),
+                startPage: startPage,
+              ),
+            ),
     );
     await settleIo(tester);
   }
@@ -161,16 +174,23 @@ void main() {
     await tester.binding.handlePushRoute('/thread/local/a-1');
     await tester.pump();
 
-    // The app around the Studio is asked for a named route first, and has none
-    // for a Studio path: the binding reports that (in release as well — the
-    // app's own unknown-route path throws there too) and the screen still
-    // opens the place the address names.
-    expect(tester.takeException(), isA<FlutterError>());
+    // The router answers the path itself: every Studio path is a place, so a
+    // Back to one opens it without the app's unknown-route path being asked
+    // (architecture.md §3).
+    expect(tester.takeException(), isNull);
     expect(find.byType(ThreadScreen), findsOneWidget);
+    // A platform-delivered address is reported back to the engine with
+    // replace, never a new history entry (architecture.md §7).
+    final replaced = calls
+        .where((call) => call.method == 'routeInformationUpdated')
+        .toList();
+    expect(replaced, hasLength(1), reason: '$calls');
+    final arguments = replaced.single.arguments! as Map<Object?, Object?>;
+    expect(arguments['uri'], '/thread/local/a-1');
     expect(
-      calls.where((call) => call.method == 'routeInformationUpdated'),
-      isEmpty,
-      reason: 'the address already names the place Back arrived at',
+      arguments['replace'],
+      isTrue,
+      reason: 'Back replaces the entry rather than stacking another',
     );
   });
 
@@ -197,7 +217,7 @@ void main() {
     await tester.binding.handlePushRoute('/overview');
     await tester.pump();
 
-    expect(tester.takeException(), isA<FlutterError>());
+    expect(tester.takeException(), isNull);
     expect(
       find.byType(Studio),
       findsOneWidget,
@@ -208,24 +228,28 @@ void main() {
       findsOneWidget,
       reason: 'the Overview the address names is what is drawn',
     );
+    // A platform-delivered address is reported back to the engine with
+    // replace, never a new history entry (architecture.md §7).
+    final replaced = calls
+        .where((call) => call.method == 'routeInformationUpdated')
+        .toList();
+    expect(replaced, hasLength(1), reason: '$calls');
+    final arguments = replaced.single.arguments! as Map<Object?, Object?>;
+    expect(arguments['uri'], '/overview');
     expect(
-      calls.where((call) => call.method == 'routeInformationUpdated'),
-      isEmpty,
-      reason: 'the address already names the place Back arrived at',
+      arguments['replace'],
+      isTrue,
+      reason: 'Back replaces the entry rather than stacking another',
     );
   });
 
   testWidgets('a handed place writes nothing', (tester) async {
     final calls = recordNavigation(tester);
     final fixture = await fixtureWithThread(tester);
-    // No start page: a test, and the tray's window, name their own place.
-    await pumpStudio(tester, fixture);
+    // A screen outside a router — a test that pumps the Studio directly, or
+    // the tray's window — has no address and no history to write.
+    await pumpStudio(tester, fixture, routed: false);
 
-    expect(
-      calls.where((call) => call.method == 'selectMultiEntryHistory'),
-      isEmpty,
-      reason: 'a window with no address has no history to keep',
-    );
     calls.clear();
 
     await tester.tap(needsYouRow());

@@ -14,6 +14,9 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
+import '../../support/fake_services.dart';
+
+import 'package:marshal_app/src/model/place.dart';
 
 /// The Floor's item surface, through the Studio's real wiring: the item a
 /// person opens must carry everything the work item page gives the same item —
@@ -143,28 +146,31 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Studio(
-          store: fixture.store,
-          inbox: inbox,
-          factory: factory,
-          queueFor: (_) => queue,
-          readPreference: (key) => switch (key) {
-            floorFoldedPreference => floorFoldedValue(const {
-              'rack': false,
-              'rack:parked': false,
-            }),
-            // Pinned, so the item is the panel these tests read
-            // (floor-attention D6).
-            floorPinnedPreference => 'true',
-            _ => null,
-          },
-          threadStore: (thread) => StackStore.seeded(
-            StackSnapshot(
-              sessionID: thread.id,
-              rev: 0,
-              roots: const [],
-              nodes: const [],
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inbox,
+            factory: factory,
+            queueFor: (_) => queue,
+            readPreference: (key) => switch (key) {
+              floorFoldedPreference => floorFoldedValue(const {
+                'rack': false,
+                'rack:parked': false,
+              }),
+              // Pinned, so the item is the panel these tests read
+              // (floor-attention D6).
+              floorPinnedPreference => 'true',
+              _ => null,
+            },
+            threadStore: (thread) => StackStore.seeded(
+              StackSnapshot(
+                sessionID: thread.id,
+                rev: 0,
+                roots: const [],
+                nodes: const [],
+              ),
             ),
           ),
+          initialPlace: const Place.floor(),
         ),
       ),
     );

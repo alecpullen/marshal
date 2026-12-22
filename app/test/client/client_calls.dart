@@ -24,6 +24,8 @@ const Map<String, String> clientCalls = {
       'requests only: the registry is fetched from a network source',
   'agents': 'live/fleet_test.dart',
   'allowExternalAgents': 'requests only: writes the trust store',
+  'answerMarshalDecision':
+      'requests only: the fixture runs no Marshal agent to watch or ask',
   'answerPermission': 'live/fleet_test.dart',
   'answerQuestion': 'live/fleet_test.dart',
   'answerRun':
@@ -150,6 +152,8 @@ const Map<String, String> clientCalls = {
   'dismissSuggestion':
       'requests only: a project suggestion is queued by a reflection the '
       'fixture does not run',
+  'dropMarshalCommitment':
+      'requests only: the fixture runs no Marshal agent to watch or ask',
   'editPreference':
       'requests only: preference operations need a host-local preference '
       'ledger the fixture does not seed',
@@ -206,6 +210,10 @@ const Map<String, String> clientCalls = {
   'factorySetPriority':
       'requests only: no screen sets priority until the Studio surfaces land',
   'factorySettingsVersion': 'live/hosts_projects_test.dart',
+  'marshalHome':
+      'requests only: the fixture runs no Marshal agent to watch or ask',
+  'marshalWatch':
+      'requests only: the fixture runs no Marshal agent to watch or ask',
   'pauseFactory':
       'requests only: a pause would halt the host the other live checks use',
   'resumeFactory':
@@ -454,6 +462,8 @@ const Map<String, String> clientCalls = {
   'setExternalAgentSecret':
       'requests only: external agents are user-global configuration the '
       'fixture leaves unset',
+  'setMarshalWatching':
+      'requests only: the fixture runs no Marshal agent to watch or ask',
   'setMemoryConfidence':
       'requests only: a confidence change needs a memory the fixture seeds',
   'setMode': 'live/fleet_test.dart',

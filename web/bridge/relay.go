@@ -35,8 +35,8 @@ func readFrame(src *bufio.Reader, cap int) ([]byte, error) {
 	}
 }
 
-// errFrameTooLarge ends a relay whose frame exceeds the cap.
-var errFrameTooLarge = errors.New("bridge: relay frame over the cap")
+// errFrameTooLarge ends a relay whose frame exceeds the cap, and is what
+// writeFrame returns for a frame it refuses to send (child.go).
 
 // frameCap is the largest frame a relay forwards: the fleet's own cap when a
 // test set one, else maxFrameBytes.

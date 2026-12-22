@@ -85,7 +85,13 @@ class RecoveryForm extends StatefulWidget {
     this.enabled = true,
     this.limit = RetryLimit.rounds,
     this.initialNote = 'Continue',
+    this.initial,
   });
+
+  /// What the fields held when the form was last drawn, so a form drawn again
+  /// after a tab change opens with what the person typed rather than with its
+  /// defaults. Null opens with the defaults.
+  final RecoveryChoice? initial;
 
   /// The models the host serves, offered to the picker and to the thinking
   /// menu. Empty leaves the current model as the only choice, which is what an
@@ -112,8 +118,8 @@ class RecoveryForm extends StatefulWidget {
 }
 
 class _RecoveryFormState extends State<RecoveryForm> {
-  final _count = TextEditingController(text: '1');
   // Initialised in initState: widget is not available to a field initializer.
+  late final TextEditingController _count;
   late final TextEditingController _note;
 
   /// The model chosen, or empty for the one the item already runs.
@@ -127,7 +133,15 @@ class _RecoveryFormState extends State<RecoveryForm> {
   @override
   void initState() {
     super.initState();
-    _note = TextEditingController(text: widget.initialNote);
+    final initial = widget.initial;
+    _note = TextEditingController(text: initial?.note ?? widget.initialNote);
+    _count = TextEditingController(
+      text: initial == null
+          ? '1'
+          : '${widget.limit == RetryLimit.merges ? initial.merges : initial.rounds}',
+    );
+    _model = initial?.route.model ?? '';
+    _thinking = initial?.route.thinking ?? '';
     // The card holds the form's own initial choice, so a retry pressed before
     // a field changes still sends the limit that ran out and its one unit
     // (design D3, D7).

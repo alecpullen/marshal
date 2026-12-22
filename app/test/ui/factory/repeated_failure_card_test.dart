@@ -56,8 +56,10 @@ void main() {
   ) async {
     await pump(tester);
 
-    expect(find.byType(AskCard), findsWidgets);
-    final card = find.byType(AskCard).first;
+    // One box says why and carries the decision (D12).
+    expect(find.byType(WhyBlock), findsOneWidget);
+    expect(find.byType(AskCard), findsNothing);
+    final card = find.byType(WhyBlock);
     expect(
       find.descendant(of: card, matching: find.text('Failing repeatedly')),
       findsOneWidget,
@@ -73,10 +75,7 @@ void main() {
   testWidgets('the card offers the retry the decision takes', (tester) async {
     await pump(tester);
 
-    final card = find.byType(AskCard).first;
-    expect(
-      find.descendant(of: card, matching: find.widgetWithText(Btn, retryLabel)),
-      findsOneWidget,
-    );
+    // The first decision action is in the page's header (D11).
+    expect(find.widgetWithText(Btn, retryLabel), findsOneWidget);
   });
 }

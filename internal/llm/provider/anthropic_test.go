@@ -909,7 +909,7 @@ func TestAnthropicAnchorBreakpoint(t *testing.T) {
 			{Role: schema.RoleUser, Content: "first question"},
 			{Role: schema.RoleAssistant, Content: "Answer one.", CacheAnchor: true},
 			{Role: schema.RoleUser, Content: "second question"},
-			{Role: schema.RoleUser, Content: "Current working state (reference only)", Volatile: true},
+			{Role: schema.RoleUser, Content: "Current working state (status only)", Volatile: true},
 		},
 	})
 

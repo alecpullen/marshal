@@ -22,7 +22,7 @@ import (
 
 // viewerMaxFrameBytes is the largest frame a viewer connection reads: P3's
 // frame cap, rpc.MaxFrameBytes.
-const viewerMaxFrameBytes = 64 << 20
+const viewerMaxFrameBytes = defaultMaxLineBytes
 
 // ViewersEnv is the variable the bridge names a container's viewer socket in
 // (decision 3).

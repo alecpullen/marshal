@@ -731,6 +731,7 @@ func metricsRecorder(database *db.DB, projectID int64, sessionID string, logger 
 			FailedRepeatStreak:      m.FailedRepeatStreak,
 			HighestFailedRepeatTier: m.HighestFailedRepeatTier,
 			IntentNudges:            m.IntentNudges,
+			ProgressNudges:          m.ProgressNudges,
 			ReasoningReplayedChars:  m.ReasoningReplayedChars,
 			ReasoningTrimmed:        m.ReasoningTrimmed,
 			Outcome:                 m.Outcome,

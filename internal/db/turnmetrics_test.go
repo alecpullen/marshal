@@ -52,6 +52,8 @@ func sampleRow(projectID int64, sessionID string) TurnMetricsRow {
 		QuotaUsedPercent:    50,
 		QuotaResetAfterSecs: 14845,
 		QuotaPlanType:       "plus",
+		// Progress nudges: non-zero so both readers prove the column survives.
+		ProgressNudges: 2,
 	}
 }
 

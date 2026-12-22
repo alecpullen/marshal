@@ -210,6 +210,7 @@ func (g *githubForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha strin
 		}
 		ci.Checks = append(ci.Checks, FactoryCheck{Key: FactoryCheckKey{Kind: "commit_status", Name: name}, ID: strconv.FormatInt(s.ID, 10), SHA: sha, Status: state, Conclusion: conclusion, URL: s.URL, ObservedAt: ci.ObservedAt})
 	}
+	factorySortChecks(ci.Checks)
 	ci.Complete = true
 	return ci, nil
 }

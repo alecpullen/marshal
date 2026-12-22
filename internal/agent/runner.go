@@ -605,6 +605,11 @@ type Runner struct {
 	trackerMu        sync.Mutex
 	stats            *turnStats
 	statsMu          sync.Mutex
+	// progressChanged records that a tool result in the current step changed a
+	// file or moved a todo to completed (progress_nudge.go). Tool calls in one
+	// step may run in parallel, so it is guarded by progressMu.
+	progressMu      sync.Mutex
+	progressChanged bool
 
 	// steeringOutcomeMu guards steeringOutcomes, the per-operation ledger of
 	// what the user's steering actually settled while a tool batch ran. It is
@@ -1999,6 +2004,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	intentNudgeSent := false
 	verificationNudgeSent := false
 	gateOn := r.verificationGateOn(route)
+	progress := r.startProgressNudge()
 	budget := newTurnBudget(r.effectiveMaxToolIterations(route), task.Class, len(task.Plan))
 	r.turnBudget = budget
 	defer func() { r.turnBudget = nil }()
@@ -2538,6 +2544,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			producedValidAction = true
 			toolCallCountThisTurn += len(res.ToolCalls)
 
+			r.resetProgressChange()
 			resultMsgs, execErr := r.withToolOperation(ctx, func(opCtx context.Context) ([]schema.ChatMessage, error) {
 				return r.executeNativeToolCalls(opCtx, res.ToolCalls)
 			})
@@ -2551,6 +2558,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				countIterations()
 			}
 			messages = append(messages, resultMsgs...)
+			messages = r.appendProgressNudge(messages, progress)
 			// The turn was stopped while the batch was running. The remaining
 			// calls were settled without being launched, and nothing else this
 			// turn produces has a reader: exit here with the stop cause rather
@@ -2694,6 +2702,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			}
 			narrate()
 			r.assignEnvelopeCallIDs(action.Actions)
+			r.resetProgressChange()
 			resultMsgs, execErr := r.withToolOperation(ctx, func(opCtx context.Context) ([]schema.ChatMessage, error) {
 				return r.executeActions(opCtx, action.Actions)
 			})
@@ -2702,6 +2711,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			}
 			toolCallCountThisTurn += len(action.Actions)
 			messages = append(messages, resultMsgs...)
+			messages = r.appendProgressNudge(messages, progress)
 			// Same rule as the native batch above: a turn stopped during the
 			// batch ends here instead of issuing another model request.
 			if cerr := ctx.Err(); cerr != nil && !steeringStopped(ctx, cerr) {
@@ -2781,6 +2791,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			if action.ToolCallID == "" {
 				action.ToolCallID = r.envelopeCallID(0)
 			}
+			r.resetProgressChange()
 			resultMsgs, err := r.withToolOperation(ctx, func(opCtx context.Context) ([]schema.ChatMessage, error) {
 				return r.executeToolCall(opCtx, action)
 			})
@@ -2788,6 +2799,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				return task, r.failTurn(task, err)
 			}
 			messages = append(messages, resultMsgs...)
+			messages = r.appendProgressNudge(messages, progress)
 			var finalized *Task
 			messages, finalized, err = r.checkStall(ctx, turnProvider, turnModel, messages, task, effectiveRF, steeringArrived)
 			if finalized != nil {

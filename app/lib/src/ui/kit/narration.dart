@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown/markdown.dart' as md;
 
@@ -12,14 +13,45 @@ import 'output_block.dart';
 /// third-party widget sets a size, a weight or a colour. Only the constructs
 /// the agent actually writes are drawn — paragraphs, headings, lists,
 /// quotes, rules and code — and anything else is shown as its plain text.
-class Narration extends StatelessWidget {
-  const Narration({super.key, required this.text});
+///
+/// A link is drawn as its words alone unless [linkFor] answers what following
+/// it does: then its words are `accent` and underlined, as a `PropertyList`
+/// value that opens something is.
+class Narration extends StatefulWidget {
+  const Narration({super.key, required this.text, this.linkFor});
 
   /// The narration, as Markdown.
   final String text;
 
+  /// What following a link to an address does, or null for one that opens
+  /// nothing here: its words are then drawn as words, never as a dead link.
+  final VoidCallback? Function(String href)? linkFor;
+
+  @override
+  State<Narration> createState() => _NarrationState();
+}
+
+class _NarrationState extends State<Narration> {
+  /// The taps the drawn links listen with, released when they are drawn again.
+  final _taps = <TapGestureRecognizer>[];
+
+  void _releaseTaps() {
+    for (final tap in _taps) {
+      tap.dispose();
+    }
+    _taps.clear();
+  }
+
+  @override
+  void dispose() {
+    _releaseTaps();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    _releaseTaps();
+    final text = widget.text;
     final e = Ember.of(context);
     final blocks = md.Document(
       extensionSet: md.ExtensionSet.gitHubWeb,
@@ -134,9 +166,28 @@ class Narration extends StatelessWidget {
         case 'strong':
           spans.add(TextSpan(text: node.textContent, style: e.bodyStrong));
         case 'a':
-          // The link's words are what a reader sees; the address is not drawn
-          // here because a transcript's links are followed from the inspector.
-          spans.add(TextSpan(text: node.textContent, style: e.reading));
+          // The link's words are what a reader sees; the address is not drawn.
+          // It is followed only where the caller says what it opens.
+          final open = widget.linkFor?.call(node.attributes['href'] ?? '');
+          if (open == null) {
+            spans.add(TextSpan(text: node.textContent, style: e.reading));
+          } else {
+            final tap = TapGestureRecognizer()..onTap = open;
+            _taps.add(tap);
+            spans.add(
+              TextSpan(
+                text: node.textContent,
+                style: e.reading
+                    .tint(e.accent)
+                    .copyWith(
+                      decoration: TextDecoration.underline,
+                      decorationColor: e.accent,
+                    ),
+                recognizer: tap,
+                mouseCursor: SystemMouseCursors.click,
+              ),
+            );
+          }
         case 'br':
           spans.add(const TextSpan(text: '\n'));
         default:

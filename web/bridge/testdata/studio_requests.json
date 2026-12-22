@@ -61,6 +61,15 @@
     ]
   },
   {
+    "method": "answerMarshalDecision",
+    "http": "POST",
+    "path": "/api/marshal/decisions/decision-1/answer",
+    "query": [],
+    "body": [
+      "optionId"
+    ]
+  },
+  {
     "method": "answerPermission",
     "http": "POST",
     "path": "/api/permissions/tool-1",
@@ -662,6 +671,13 @@
     ]
   },
   {
+    "method": "dropMarshalCommitment",
+    "http": "POST",
+    "path": "/api/marshal/commitments/commitment-1/drop",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "editPreference",
     "http": "PATCH",
     "path": "/api/library/preferences/p-1",
@@ -1136,6 +1152,20 @@
     "query": [
       "projectId"
     ],
+    "body": []
+  },
+  {
+    "method": "marshalHome",
+    "http": "GET",
+    "path": "/api/marshal/home",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "marshalWatch",
+    "http": "GET",
+    "path": "/api/marshal/watch",
+    "query": [],
     "body": []
   },
   {
@@ -2078,6 +2108,15 @@
     "query": [],
     "body": [
       "agents"
+    ]
+  },
+  {
+    "method": "setMarshalWatching",
+    "http": "POST",
+    "path": "/api/marshal/watching",
+    "query": [],
+    "body": [
+      "paused"
     ]
   },
   {

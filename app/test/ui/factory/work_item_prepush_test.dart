@@ -13,16 +13,24 @@ import '../../support/kit.dart';
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
 
-  Future<void> pump(WidgetTester tester, FactoryItem subject) => pumpKit(
-    tester,
-    WorkItemScreen(
-      item: WorkItemView.of('local', subject),
-      now: now,
-      pulls: const [],
-    ),
-    width: 1000,
-    height: 2000,
-  );
+  Future<void> pump(WidgetTester tester, FactoryItem subject) async {
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of('local', subject),
+        now: now,
+        pulls: const [],
+      ),
+      width: 1000,
+      height: 2000,
+    );
+    // The Settings live in the Plan tab, which the item opens at only behind
+    // its Overview (D11).
+    await tester.tap(
+      find.descendant(of: find.byType(Tabs), matching: find.text('Plan')),
+    );
+    await tester.pump();
+  }
 
   testWidgets('the configured check is shown read-only with its bound', (
     tester,

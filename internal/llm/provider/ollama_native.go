@@ -198,7 +198,7 @@ func (p *OllamaNative) buildChatRequestBody(ctx context.Context, req schema.Chat
 		return nil, errors.New("chat request: at least one message is required")
 	}
 	messages := make([]ollamaMessage, 0, len(req.Messages))
-	for _, m := range req.Messages {
+	for _, m := range wireMessages(req.Messages) {
 		om := ollamaMessage{Role: string(m.Role), Content: m.Content}
 		// The native API takes images on the message itself, on any role.
 		for _, img := range m.Images {

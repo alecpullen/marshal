@@ -35,7 +35,7 @@ func TestRenderSplitsSectionsByVolatility(t *testing.T) {
 	if !strings.HasPrefix(stable, "Project context pack:\n") {
 		t.Fatalf("stable header missing:\n%s", stable)
 	}
-	if !strings.HasPrefix(volatile, "Current working state (reference only, refreshed every request; act on the latest user or system message above):\n") {
+	if !strings.HasPrefix(volatile, "Current working state (status only, not a request; continue the work in progress):\n") {
 		t.Fatalf("volatile header missing:\n%s", volatile)
 	}
 	for _, want := range []string{"CARD-MARKER", "MEMORY-MARKER"} {

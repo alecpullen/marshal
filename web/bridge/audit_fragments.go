@@ -269,9 +269,14 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/external-agents/registry/rollback":           {Fragment: "rolled back an external agent"},
 
 	// The coordinator and its peers.
-	"POST /api/coordinator/tasks":                                      {Fragment: "created a coordinated task"},
-	"POST /api/coordinator/tasks/{id}/stop":                            {Fragment: "stopped a coordinated task"},
-	"POST /api/coordinator/tasks/{id}/assignments/{assignment}/retry":  {Fragment: "retried a coordinated assignment"},
+	"POST /api/coordinator/tasks":                                     {Fragment: "created a coordinated task"},
+	"POST /api/coordinator/tasks/{id}/stop":                           {Fragment: "stopped a coordinated task"},
+	"POST /api/coordinator/tasks/{id}/assignments/{assignment}/retry": {Fragment: "retried a coordinated assignment"},
+	// Marshal's page asks for these before this daemon can do them
+	// (marshal_routes.go), so the words say what was asked, not what was done.
+	"POST /api/marshal/decisions/{id}/answer":                          {Fragment: "tried to answer a Marshal decision (not available yet)"},
+	"POST /api/marshal/watching":                                       {Fragment: "tried to pause or resume Marshal (not available yet)"},
+	"POST /api/marshal/commitments/{id}/drop":                          {Fragment: "tried to stop Marshal watching something (not available yet)"},
 	"POST /api/coordinator/peers/assignments":                          {Fragment: "submitted a coordinator assignment"},
 	"POST /api/coordinator/peers/assignments/{task}/{assignment}/stop": {Fragment: "stopped a coordinator assignment"},
 	"POST /api/coordinator/peers/grants":                               {Fragment: "issued a coordinator peer grant"},

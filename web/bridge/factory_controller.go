@@ -878,7 +878,7 @@ func factoryApplyAnswer(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, n
 		}
 		return nil
 	}
-	return factoryAnswerQuestion(i, c.DecisionID, c.Answer, factoryAnswerKind, p, now)
+	return factoryAnswerQuestion(i, c.DecisionID, c.Answer, factoryAnswerKind, p, now, c.RequestID)
 }
 
 // factoryAnswerQuestion applies one answer to the question the item is parked
@@ -892,12 +892,22 @@ func factoryApplyAnswer(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, n
 // the entry carries is the only difference — `answer` for a person and
 // `answer_by_policy` for the factory — so a reader can tell the two apart while
 // the step the answer unblocks is shown both the same way.
-func factoryAnswerQuestion(i *FactoryItem, decisionID, answer, kind string, p *factoryPrincipal, now time.Time) error {
+func factoryAnswerQuestion(i *FactoryItem, decisionID, answer, kind string, p *factoryPrincipal, now time.Time, requestID ...string) error {
 	if i.Decision == nil {
 		return fmt.Errorf("%w: the decision was already answered; the item is %s and asks nothing now", ErrFactoryConflict, i.State)
 	}
 	if i.Decision.ID != decisionID {
 		return fmt.Errorf("%w: the decision you answered was already answered; the item now asks a %s decision", ErrFactoryConflict, i.Decision.Kind)
+	}
+	if i.Decision.Kind == factoryDisputeKind {
+		if strings.TrimSpace(answer) == "" {
+			return fmt.Errorf("%w: an answer needs text", ErrFactoryConflict)
+		}
+		reqID := ""
+		if len(requestID) > 0 {
+			reqID = requestID[0]
+		}
+		return factoryApplyDispute(i, decisionID, answer, kind, p, now, reqID)
 	}
 	if i.Decision.Kind != "question" {
 		return fmt.Errorf("%w: the decision is a %s decision, and only a question takes an answer", ErrFactoryConflict, i.Decision.Kind)
@@ -3059,12 +3069,58 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			} else if factoryRoundRepairsNothing(i, round) {
 				// The round exists only because someone granted it: the journal
 				// owes no conflict, finding, failed check, answer, interruption
-				// or hand-back it would answer. Sending an implementer to change
-				// nothing is the loop that spends rounds on no work, so the
-				// person is told instead and offered the item's checks again
-				// (design D4).
-				factoryDecision(&i, "nothing_to_repair", factoryNothingToRepairReason(round), now)
-				return i, nil, nil
+				// or hand-back it would answer. The derivation and the journal
+				// disagree, so the round is not opened empty: the newest
+				// round's evidence is re-read and the step it supports derived
+				// instead (factory nothing-to-repair D1).
+				//
+				// The checks observed on the round's published head are recorded
+				// on the round before the evidence is read: the round otherwise
+				// holds only the checks it was opened with, so a check that
+				// finished or failed since then would leave the item waiting in
+				// checking for good.
+				if observed.CI != nil && observed.CI.HeadSHA == prev.HeadSHA {
+					c := factoryCopy(*observed.CI)
+					i.Rounds[len(i.Rounds)-1].CI = &c
+					prev = i.Rounds[len(i.Rounds)-1]
+				}
+				ciState := factoryRoundCIState(i, prev)
+				if next, nextRole, wait, ok := factoryRepairlessNext(i, prev); ok {
+					if wait {
+						// The checks on the round's published head are still
+						// running: the item waits for them in checking, as it
+						// does after a publish, and the next pass derives the
+						// step they support.
+						conf := i.Approvals[len(i.Approvals)-1].Config
+						factoryNoteChecksWait(&i, prev, conf, now)
+						i.State = "checking"
+						return i, nil, nil
+					}
+					kind, role = next, nextRole
+					if kind != "implement" {
+						round = 0
+					}
+				} else if ciState == "failed" {
+					// A failed check on the round's head is a cause the round
+					// answers, even when the journal's causes missed it because
+					// the result arrived after the round was recorded: the
+					// observed checks are already recorded on the round, so the
+					// prompt's causes name the check, and the round opens as an
+					// ordinary CI repair (design D1).
+				} else if ciState == "blocked" {
+					// The checks on the round's head cannot be read: the item
+					// asks the established question, as the ready-evidence
+					// re-read does when its checks are blocked.
+					factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
+					return i, nil, nil
+				} else {
+					// Nothing the evidence carries places a step: the pull
+					// request's head is not the round's, and nothing is
+					// unpublished, so the person is told what was seen instead
+					// and offered the item's checks again (design D2).
+					factoryDecision(&i, "nothing_to_repair", factoryNothingToRepairDetail(i, prev, round), now)
+					return i, nil, nil
+				}
 			}
 		}
 		if kind == "implement" && !prePushRepair && !rewindRepair && !continuesRound {
@@ -3075,6 +3131,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// C3). A grant made after the newest review answered it, so a
 			// granted retry is not stopped again by reviews the person has
 			// already seen.
+			if _, f, implReason, reviewReason, ok := factoryDisputedFinding(i); ok {
+				factoryDecision(&i, factoryDisputeKind, factoryDisputeReason(f, implReason, reviewReason), now)
+				i.Decision.Choices = factoryDisputeLabels()
+				return i, nil, nil
+			}
 			reviews := factoryApprovalReviews(i)
 			if factoryReviewsNotConverging(reviews) && !factoryGrantIsAfter(i, reviews[len(reviews)-1].Round.FinishedAt) {
 				factoryDecision(&i, "not_converging", factoryNotConvergingReason(i, reviews), now)
@@ -3402,6 +3463,48 @@ func factoryRoundRepairsNothing(i FactoryItem, round int) bool {
 	return !factoryRoundCausesOf(i, round, len(i.Effects)).any()
 }
 
+// factoryRepairlessNext re-reads the newest round's evidence for a round the
+// journal owes no cause (factory nothing-to-repair D1): the round exists because
+// someone granted it, and the derivation and the journal disagree, so the step the
+// evidence supports is derived instead of opening the round empty.
+//
+// The evidence is read in the order the item acts on it: the published head
+// (a pull request whose head is not the round's head survives from a head never
+// published, which the unpublished-round rule answers, or one that moved), the
+// checks on that head (failed is a cause the round answers as an ordinary CI
+// repair, and still running or unread is a wait), the review of that head (a head
+// no complete review has read gets the reviewer), and the readiness a clean review
+// and passed checks support. ok is false when none of them places a step, which
+// is the only case a person is asked (design D2).
+func factoryRepairlessNext(i FactoryItem, prev FactoryRound) (kind, role string, wait bool, ok bool) {
+	if len(i.PRs) == 0 || i.PRs[len(i.PRs)-1].HeadSHA != prev.HeadSHA {
+		return "", "", false, false
+	}
+	switch factoryRoundCIState(i, prev) {
+	case "failed":
+		// A failed check on the round's head is a cause: the caller opens the
+		// round as an ordinary CI repair with the check named.
+		return "", "", false, false
+	case "waiting", "unavailable", "":
+		// The checks on the published head are still running, or have not been
+		// read on it yet: the item waits for them as it does after a publish.
+		return "", "", true, true
+	case "blocked":
+		// The checks on the published head cannot be read: the caller asks the
+		// established ci_unavailable question for them.
+		return "", "", false, false
+	}
+	if !factoryRoundReviewCovers(i, prev) {
+		// No complete review describes this head yet: the reviewer is the whole
+		// next step, as the post-publish rule derives it.
+		return "spawn", "reviewer", false, true
+	}
+	if prev.Review.Outcome == "complete" && factoryRoundReviewClears(i, prev) && factoryRoundCIState(i, prev) == "passed" {
+		return "set_ready", "", false, true
+	}
+	return "", "", false, false
+}
+
 // factoryPublishRewindRefused reports whether the item's newest publication was
 // refused because the checkout's head stood behind the delivery branch: nothing
 // was pushed, so the round published nothing and the implementer catches its
@@ -3450,11 +3553,25 @@ func factoryRoundAwaitsReview(i FactoryItem) bool {
 	return r.HeadSHA != "" && r.Review == nil && r.FinishedAt.IsZero()
 }
 
-// factoryNothingToRepairReason says, in words for the person, that the round has
-// nothing to repair and what they can do instead: check the item again, which
-// re-reads its pull request and checks, or stop it.
-func factoryNothingToRepairReason(round int) string {
-	return fmt.Sprintf("round %d has nothing to repair: the journal records no conflict, finding, failed check, answered question, interrupted turn or hand-back for it to answer, so an implementer would change nothing; check the item again to re-read its pull request and checks, or stop it", round)
+// factoryNothingToRepairDetail says, in words for the person, that the round has
+// nothing to repair, what the re-read of its evidence saw — the pull request's
+// head, the round's head, the checks' state and the review's outcome — and what
+// they can do instead: check the item again, which clears the decision and
+// re-derives the item, or stop it (factory nothing-to-repair D2).
+func factoryNothingToRepairDetail(i FactoryItem, prev FactoryRound, round int) string {
+	prHead := ""
+	if len(i.PRs) > 0 {
+		prHead = i.PRs[len(i.PRs)-1].HeadSHA
+	}
+	review := "none"
+	if prev.Review != nil {
+		review = prev.Review.Outcome
+		if review == "" {
+			review = "unread"
+		}
+	}
+	return fmt.Sprintf("round %d has nothing to repair: the journal records no conflict, finding, failed check, answered question, interrupted turn or hand-back for it to answer, so an implementer would change nothing; the pull request's head is %q and the round's head is %q, the checks are %s and the review is %s; check the item again to re-read its pull request and checks, or stop it",
+		round, prHead, prev.HeadSHA, factoryRoundCIState(i, prev), review)
 }
 
 // factoryNoProgressRepair reports whether the newest round failed to make
@@ -3521,7 +3638,7 @@ func factoryRoundReviewSendsBack(i FactoryItem, r FactoryRound) bool {
 		}
 	}
 	for _, earlier := range factoryRoundRequiredAnswers(i, r) {
-		if !factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
+		if !factoryFindingAnswerResolved(i, r, earlier.ID) {
 			return true
 		}
 	}
@@ -3543,7 +3660,7 @@ func factoryUnfixedEarlierFindings(i FactoryItem, r FactoryRound) []factoryEarli
 	}
 	var out []factoryEarlierFinding
 	for _, earlier := range required {
-		if factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
+		if factoryFindingAnswerResolved(i, r, earlier.ID) {
 			continue
 		}
 		duplicated := false
@@ -3974,7 +4091,7 @@ func factoryRoundReviewBlocksAcceptance(i FactoryItem, r FactoryRound) bool {
 		}
 	}
 	for _, earlier := range factoryRoundRequiredAnswers(i, r) {
-		if factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
+		if factoryFindingAnswerResolved(i, r, earlier.ID) {
 			continue
 		}
 		switch earlier.Finding.Severity {
@@ -9660,19 +9777,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		// never ran, so it has nothing to stop. Refusing it here keeps it out of
 		// `stopping`, which the stop pass would settle to `stopped` and every
 		// reader would then list again (spec 1 D1, D4).
-		if i.State == "draft" || i.State == "closed" || i.State == "discarded" {
-			return fmt.Errorf("%w: the item is %s and has nothing running to stop", ErrFactoryConflict, i.State)
-		}
-		if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "prepared" {
-			e := &i.Effects[len(i.Effects)-1]
-			e.Status = "completed"
-			e.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "stopped before dispatch", Confirmed: true}
-		}
-		i.State = "stopping"
-		// A stop is two-phase: the action sets `stopping` and clears the
-		// decision it was answering (factory-polish D2), so the item stops
-		// asking a question the person has ended and admits no answer to it.
-		i.Decision = nil
+		return factoryApplyStopCommand(i, now)
 	case "rank":
 		return factoryApplyRank(i, c, items, p, now)
 	case "set_priority":

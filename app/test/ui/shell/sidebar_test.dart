@@ -4,7 +4,9 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart';
 
+import '../../support/fake_services.dart';
 import '../../support/screens.dart' show shellHosts, shellNavFor, shellNow;
+import '../../support/studio_app.dart';
 
 /// The labelled sidebar (Studio redesign D5): 212 wide, the workspace name
 /// and places, the projects, and the hosts at its foot; the rail between
@@ -104,5 +106,90 @@ void main() {
     expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
     expect(find.text('Projects'), findsNothing);
     expect(find.byTooltip('Expand the navigation'), findsNothing);
+  });
+
+  Widget bootShell({Place place = const Place.now()}) {
+    final nav = shellNavFor(place);
+    return EmberApp(
+      brightness: Brightness.light,
+      home: Shell(
+        nav: nav,
+        hosts: shellHosts,
+        place: place,
+        now: shellNow,
+        onSelect: (_) {},
+        content: (_) => const SizedBox(),
+      ),
+    );
+  }
+
+  Future<void> windowAt(WidgetTester tester, double width) async {
+    tester.view.physicalSize = Size(width, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+  }
+
+  testWidgets('a wide window boots with the labelled sidebar', (tester) async {
+    await windowAt(tester, 1440);
+    await tester.pumpWidget(bootShell());
+
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebarLabelled);
+    // The places read as words, in the plan's order.
+    final labels = [
+      for (final row in tester.widgetList<NavRow>(find.byType(NavRow)))
+        row.label,
+    ];
+    expect(labels.take(4), [
+      'Now',
+      'Factory floor',
+      'Pull requests',
+      'Marshal',
+    ]);
+    expect(find.text('Hosts'), findsOneWidget);
+  });
+
+  testWidgets('a person can collapse the default sidebar to the rail', (
+    tester,
+  ) async {
+    await windowAt(tester, 1440);
+    await tester.pumpWidget(bootShell());
+
+    await tester.tap(find.byTooltip('Collapse the navigation'));
+    await tester.pump();
+
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
+    // The collapse stays through a rebuild of the same shell.
+    await tester.pumpWidget(bootShell());
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
+  });
+
+  testWidgets('between narrow and medium the default is the rail', (
+    tester,
+  ) async {
+    await windowAt(tester, 900);
+    await tester.pumpWidget(bootShell());
+
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
+  });
+
+  testWidgets('a narrow window boots with the drawer closed', (tester) async {
+    await windowAt(tester, 500);
+    await tester.pumpWidget(bootShell());
+
+    expect(find.byType(NavPanel), findsNothing);
+    expect(find.byTooltip('Projects and threads'), findsOneWidget);
+  });
+
+  testWidgets('the Studio itself boots with the labelled sidebar', (
+    tester,
+  ) async {
+    await windowAt(tester, 1440);
+    await tester.pumpWidget(
+      studioRouted(services: fakeServices(), initialPlace: const Place.now()),
+    );
+    await tester.pump();
+
+    expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebarLabelled);
+    expect(find.text('Hosts'), findsOneWidget);
   });
 }

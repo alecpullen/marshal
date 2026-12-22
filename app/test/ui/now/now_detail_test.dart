@@ -43,8 +43,8 @@ void main() {
         'keeping it means two code paths until 0.9; dropping it breaks the '
         'TUI attach on older daemons.',
     actions: const [
-      inbox.AskAction('Keep the shim'),
       inbox.AskAction('Drop it (recommended)', primary: true),
+      inbox.AskAction('Keep the shim'),
       inbox.AskAction('Reply', kind: inbox.AskActionKind.reply),
     ],
     since: shellNow.subtract(const Duration(hours: 6)),
@@ -130,7 +130,7 @@ void main() {
         now: shellNow,
         host: 'local',
         id: 'q-1',
-        onAnswer: (_, _, {reply, answers}) {},
+        onAnswer: (_, _, {reply, answers}) async {},
       ),
     );
 
@@ -150,8 +150,10 @@ void main() {
       (b) => b.label == 'Drop it (recommended)',
     );
     expect(firstChoice.primary, isTrue);
-    // The ask takes words, so *Or answer in your own words* is offered.
-    expect(inDetail(find.text('Or answer in your own words')), findsOneWidget);
+    // The ask takes words, so its Reply action is offered, as the Inbox's is.
+    expect(inDetail(find.text('Reply')), findsOneWidget);
+    // The pane names the ask once: its title is the header's, not the card's.
+    expect(inDetail(find.text('Restack the capture branch')), findsOneWidget);
   });
 
   testWidgets('an approval shows its command', (tester) async {
@@ -165,7 +167,7 @@ void main() {
         now: shellNow,
         host: 'local',
         id: 'a-1',
-        onAnswer: (_, _, {reply, answers}) {},
+        onAnswer: (_, _, {reply, answers}) async {},
       ),
     );
 
@@ -173,6 +175,8 @@ void main() {
       inDetail(find.byType(OutputBlock)),
     );
     expect(block.text, contains('git push agent/quiet-capture'));
+    // The approval is one title, in the pane's header, and no second header.
+    expect(inDetail(find.textContaining('waiting')), findsNothing);
     expect(inDetail(find.text('Approve once')), findsOneWidget);
     expect(inDetail(find.text('Deny')), findsOneWidget);
   });
@@ -208,12 +212,13 @@ void main() {
         host: 'local',
         id: 'q-1',
         onSelect: selected.add,
-        onAnswer: (_, _, {reply, answers}) {},
+        onAnswer: (_, _, {reply, answers}) async {},
       ),
     );
 
     // q-1 is the older blocking ask, so it sorts first; a-1 is the next.
     await tester.tap(inDetail(find.text('Drop it (recommended)')));
+    await tester.pump();
     await tester.pump();
 
     expect(selected.map((e) => e.id), ['a-1']);
@@ -230,7 +235,7 @@ void main() {
         now: shellNow,
         host: 'local',
         id: 'a-1',
-        onAnswer: (_, _, {reply, answers}) {},
+        onAnswer: (_, _, {reply, answers}) async {},
       ),
       width: 900,
     );
@@ -252,7 +257,7 @@ void main() {
         host: 'local',
         id: 'a-1',
         onOpenFullPage: opened.add,
-        onAnswer: (_, _, {reply, answers}) {},
+        onAnswer: (_, _, {reply, answers}) async {},
       ),
     );
 

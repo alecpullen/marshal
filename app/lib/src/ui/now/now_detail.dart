@@ -3,17 +3,17 @@ import '../../model/factory_priority.dart' show PriorityInfo;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
 import '../../model/work_item_model.dart' show ActivityEntry, WorkItemView;
-import '../inbox/answerable_ask.dart' show AnswerAsk;
 import '../kit/kit.dart';
 import '../kit/press.dart';
 
 /// The Now detail pane (Studio redesign D10): the selected entry's ask or
 /// cause, its excerpt, its choices, its properties and its latest activity.
 ///
-/// It draws the [WorkItemView] it is given (`WorkItemView.of`), or the ask the
-/// row carries, and never reads a store itself. Every choice answers inline
-/// where it is drawn; after an answer is sent, [onAnswered] selects the next
-/// entry in the group, or the next group's first when that group is empty.
+/// It draws the [WorkItemView] it is given (`WorkItemView.of`) and never reads
+/// a store itself. The ask and its answers are the [card] the place builds from
+/// the one set of ask rules (a work item's `ItemAsks`, or an inbox ask's
+/// `AnswerableAsk`), so a choice here does what it does on the item's page and
+/// in the Inbox; the pane draws no second implementation of them.
 class NowDetail extends StatefulWidget {
   const NowDetail({
     super.key,
@@ -24,8 +24,8 @@ class NowDetail extends StatefulWidget {
     this.properties,
     this.model,
     this.spend,
-    this.onAnswer,
-    this.onAnswered,
+    this.card,
+    this.cardHasReason = false,
     this.onOpenFullPage,
     this.onOpenActivity,
   });
@@ -52,10 +52,13 @@ class NowDetail extends StatefulWidget {
   /// Today's spend for the item, when known ("$0.62").
   final String? spend;
 
-  final AnswerAsk? onAnswer;
+  /// The ask and its answers, as the place builds them, or null when the entry
+  /// has none to answer here.
+  final Widget? card;
 
-  /// Selects the next entry after an answer is sent.
-  final VoidCallback? onAnswered;
+  /// Whether [card] is the one box that also says why the item stopped, so the
+  /// pane draws no second *Why it stopped* box.
+  final bool cardHasReason;
 
   /// Opens the work item's page.
   final VoidCallback? onOpenFullPage;
@@ -68,8 +71,6 @@ class NowDetail extends StatefulWidget {
 }
 
 class _NowDetailState extends State<NowDetail> {
-  final _reply = TextEditingController();
-  bool _replying = false;
   bool _showAll = false;
 
   @override
@@ -77,16 +78,8 @@ class _NowDetailState extends State<NowDetail> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.entry.host != widget.entry.host ||
         oldWidget.entry.id != widget.entry.id) {
-      _replying = false;
       _showAll = false;
-      _reply.clear();
     }
-  }
-
-  @override
-  void dispose() {
-    _reply.dispose();
-    super.dispose();
   }
 
   @override
@@ -149,24 +142,16 @@ class _NowDetailState extends State<NowDetail> {
   Widget _body(BuildContext context) {
     final parts = <Widget>[];
     final entry = widget.entry;
-    final ask = entry.ask;
-    if (entry.kind == NowGroupKind.stopped) {
-      parts.add(_whyBlock(context));
-    } else if (ask != null) {
-      parts.add(_askCard(context, ask));
-    }
+    final card = widget.card;
     final excerpt = _excerptText();
-    if (excerpt != null && excerpt.trim().isNotEmpty) {
+    if (entry.kind == NowGroupKind.stopped && !widget.cardHasReason) {
+      // The cause, its evidence and nothing to press: the item's own cards
+      // (when it has any) carry the decisions.
+      parts.add(_whyBlock(context));
+    } else if (excerpt != null && excerpt.trim().isNotEmpty) {
       parts.add(_excerpt(context, excerpt));
     }
-    // A stopped item's ask is its retry actions, which the WhyBlock above
-    // already draws; the choices row is for a needs-you ask alone.
-    final choices = entry.kind == NowGroupKind.stopped
-        ? null
-        : _choices(context, ask);
-    if (choices != null) parts.add(choices);
-    final reply = _replyField(context, ask);
-    if (reply != null) parts.add(reply);
+    if (card != null) parts.add(card);
     final properties = _propertyList();
     if (properties.isNotEmpty) {
       parts.add(
@@ -193,19 +178,6 @@ class _NowDetailState extends State<NowDetail> {
     );
   }
 
-  Widget _askCard(BuildContext context, inbox.Ask ask) => AskCard(
-    kind: _kind(ask.kind),
-    title: ask.title,
-    body: ask.body.trim().isEmpty ? null : ask.body,
-    waiting: ask.state == inbox.AskState.sending
-        ? 'sending…'
-        : relativeAge(ask.since, widget.now),
-    waitingSince: ask.since.toLocal().toString(),
-    source: ask.provenance,
-    placement: AskPlacement.detail,
-    actions: const [],
-  );
-
   /// A stopped item's WhyBlock: the bridge's cause, its evidence excerpt and
   /// the item's retry actions (primary first).
   Widget _whyBlock(BuildContext context) {
@@ -217,7 +189,6 @@ class _NowDetailState extends State<NowDetail> {
     final lines = excerpt == null ? const <String>[] : excerpt.split('\n');
     final more = lines.length > 8;
     final shown = more && !_showAll ? lines.take(8).toList() : lines;
-    final retry = _stoppedActions(context);
     return WhyBlock(
       status: Status.failed,
       heading: 'Why it stopped',
@@ -226,26 +197,8 @@ class _NowDetailState extends State<NowDetail> {
       actions: [
         if (more && !_showAll)
           AskAction('Show all', onTap: () => setState(() => _showAll = true)),
-        ...retry,
       ],
     );
-  }
-
-  /// A stopped item's retry actions, as the work-item screen offers them:
-  /// primary first.
-  List<AskAction> _stoppedActions(BuildContext context) {
-    final ask = widget.entry.ask;
-    if (ask == null) return const [];
-    final ordered = _ordered(ask.actions);
-    return [
-      for (final action in ordered)
-        AskAction(
-          action.label,
-          primary: action.primary,
-          note: action.note,
-          onTap: () => _choose(context, ask, action),
-        ),
-    ];
   }
 
   /// The excerpt, truncated to 8 lines with *Show all* below it.
@@ -270,83 +223,6 @@ class _NowDetailState extends State<NowDetail> {
       ],
     );
   }
-
-  /// Every choice the ask offers, as `Btn`s with the primary first.
-  Widget? _choices(BuildContext context, inbox.Ask? ask) {
-    if (ask == null) return null;
-    final choices = [
-      for (final action in ask.actions)
-        if (action.kind != inbox.AskActionKind.reply) action,
-    ];
-    if (choices.isEmpty) return null;
-    final ordered = _ordered(choices);
-    return Wrap(
-      spacing: Space.s8,
-      runSpacing: Space.s8,
-      children: [
-        for (final action in ordered)
-          action.primary
-              ? Btn.primary(
-                  action.label,
-                  onTap: _enabled(ask, action)
-                      ? () => _choose(context, ask, action)
-                      : null,
-                )
-              : Btn(
-                  action.label,
-                  onTap: _enabled(ask, action)
-                      ? () => _choose(context, ask, action)
-                      : null,
-                ),
-      ],
-    );
-  }
-
-  /// *Or answer in your own words*, a link that reveals a `Field`, when the
-  /// ask takes text.
-  Widget? _replyField(BuildContext context, inbox.Ask? ask) {
-    if (ask == null || !_takesText(ask)) return null;
-    if (!_replying) {
-      return Align(
-        alignment: Alignment.centerLeft,
-        child: _link(
-          context,
-          'Or answer in your own words',
-          () => setState(() => _replying = true),
-        ),
-      );
-    }
-    return Field(
-      label: 'Your answer',
-      controller: _reply,
-      hint: 'What the agent should hear',
-      enabled: ask.state != inbox.AskState.sending,
-      onSubmitted: (_) => _sendReply(ask),
-    );
-  }
-
-  void _sendReply(inbox.Ask ask) {
-    final reply = ask.actions
-        .where((action) => action.kind == inbox.AskActionKind.reply)
-        .firstOrNull;
-    if (reply == null) return;
-    widget.onAnswer?.call(ask, reply, reply: _reply.text);
-    widget.onAnswered?.call();
-  }
-
-  void _choose(BuildContext context, inbox.Ask ask, inbox.AskAction action) {
-    if (action.kind == inbox.AskActionKind.open) {
-      widget.onOpenFullPage?.call();
-      return;
-    }
-    widget.onAnswer?.call(ask, action);
-    widget.onAnswered?.call();
-  }
-
-  /// A choice that opens a place, or an ask being sent, is disabled.
-  bool _enabled(inbox.Ask ask, inbox.AskAction action) =>
-      action.kind == inbox.AskActionKind.open ||
-      ask.state != inbox.AskState.sending;
 
   /// The properties: stage and round, priority, model, branch, PR and spend.
   List<Property> _propertyList() {
@@ -476,19 +352,6 @@ class _NowDetailState extends State<NowDetail> {
     return null;
   }
 
-  static bool _takesText(inbox.Ask ask) =>
-      ask.actions.any(
-        (action) =>
-            action.kind == inbox.AskActionKind.reply ||
-            action.kind == inbox.AskActionKind.answer,
-      ) ||
-      (ask.questions.isNotEmpty && ask.questions.first.options.isEmpty);
-
-  static List<inbox.AskAction> _ordered(List<inbox.AskAction> actions) => [
-    ...actions.where((action) => action.primary),
-    ...actions.where((action) => !action.primary),
-  ];
-
   static String _priorityWords(PriorityInfo info) {
     if (!info.inherited) return info.effective.label;
     final donor = (info.inheritedFromTitle ?? info.inheritedFrom ?? '').trim();
@@ -496,21 +359,6 @@ class _NowDetailState extends State<NowDetail> {
         ? '${info.effective.label} ↑'
         : '${info.effective.label} ↑ inherited from $donor';
   }
-
-  static AskKind _kind(inbox.AskKind kind) => switch (kind) {
-    inbox.AskKind.approval => AskKind.approval,
-    inbox.AskKind.question => AskKind.question,
-    inbox.AskKind.intake => AskKind.intake,
-    inbox.AskKind.pull => AskKind.pull,
-    inbox.AskKind.reviewDraft => AskKind.review,
-    inbox.AskKind.network => AskKind.network,
-    inbox.AskKind.approvalDraft => AskKind.approval,
-    inbox.AskKind.decision => AskKind.decision,
-    inbox.AskKind.recovery => AskKind.decision,
-    inbox.AskKind.completion => AskKind.decision,
-    inbox.AskKind.planChange => AskKind.decision,
-    inbox.AskKind.budgetPaused => AskKind.budgetPaused,
-  };
 
   /// A link: `small` `accent`, underlined, `fg` on hover.
   Widget _link(BuildContext context, String label, VoidCallback onTap) {

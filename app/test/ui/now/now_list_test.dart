@@ -16,8 +16,7 @@ import '../../support/studio_app.dart';
 
 /// The Now list (Studio redesign D8, D9): the groups in D9's order, a row
 /// selected into `/now/<host>/<id>`, *Done today* collapsed by default,
-/// `?show=needs` collapsing the others, a two-choice ask answered inline,
-/// and the empty state saying *Nothing needs you*.
+/// `?show=needs` collapsing the others, and the empty state saying *Nothing needs you*.
 void main() {
   inbox.Ask ask(String id, String title, {List<inbox.AskAction>? actions}) =>
       inbox.Ask(
@@ -83,7 +82,7 @@ void main() {
           staleAge: list.staleAge,
           spendToday: list.spendToday,
           onSelect: list.onSelect,
-          onAnswer: list.onAnswer,
+          actionsFor: list.actionsFor,
           onNewWork: list.onNewWork,
         ),
       ),
@@ -228,55 +227,6 @@ void main() {
     expect(find.text('A ready item'), findsNothing);
     expect(find.text('Running'), findsOneWidget);
     expect(find.text('Ready to merge'), findsOneWidget);
-  });
-
-  testWidgets('a two-choice ask answers inline', (tester) async {
-    final answered = <String>[];
-    final question = ask('tc-1', 'git push');
-    final groups = [
-      NowGroup(NowGroupKind.needsYou, [
-        entry(NowGroupKind.needsYou, 'git push', ask: question),
-      ]),
-    ];
-    await pump(
-      tester,
-      NowList(
-        groups: groups,
-        now: shellNow,
-        onAnswer: (ask, action, {reply, answers}) {
-          answered.add('${ask.id}:${action.label}');
-        },
-      ),
-    );
-
-    expect(find.text('Approve once'), findsOneWidget);
-    expect(find.text('Deny'), findsOneWidget);
-    await tester.tap(find.text('Approve once'));
-    await tester.pump();
-
-    expect(answered, ['tc-1:Approve once']);
-  });
-
-  testWidgets('a stopped row shows its retry actions', (tester) async {
-    final stopped = entry(
-      NowGroupKind.stopped,
-      'Restack after the rebase',
-      ask: ask(
-        'wo-rebase:recovery',
-        'Restack after the rebase',
-        actions: const [
-          inbox.AskAction('Retry as is', primary: true),
-          inbox.AskAction('Retry on new base'),
-        ],
-      ),
-    );
-    final groups = [
-      NowGroup(NowGroupKind.stopped, [stopped]),
-    ];
-    await pump(tester, NowList(groups: groups, now: shellNow));
-
-    expect(find.text('Retry as is'), findsOneWidget);
-    expect(find.text('Retry on new base'), findsOneWidget);
   });
 
   testWidgets('an empty Now says nothing needs you', (tester) async {

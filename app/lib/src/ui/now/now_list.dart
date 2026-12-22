@@ -1,6 +1,6 @@
 import '../../model/age.dart';
+import '../../model/inbox_model.dart' show AskState;
 import '../../model/now_model.dart';
-import '../inbox/answerable_ask.dart' show AnswerAsk;
 import '../kit/kit.dart';
 import '../kit/press.dart';
 
@@ -25,7 +25,7 @@ class NowList extends StatefulWidget {
     this.staleAge,
     this.spendToday,
     this.onSelect,
-    this.onAnswer,
+    this.actionsFor,
     this.onNewWork,
   });
 
@@ -56,8 +56,11 @@ class NowList extends StatefulWidget {
   /// Opens a row's place: `/now/<host>/<id>`.
   final ValueChanged<NowEntry>? onSelect;
 
-  /// Answers a two-choice ask inline.
-  final AnswerAsk? onAnswer;
+  /// A row's inline actions (D6), at most two. The place draws them from the
+  /// one set of ask rules a work item's page and an inbox card use, so a row
+  /// never offers something the pane or the page would not do; null draws none.
+  final List<AskAction> Function(BuildContext context, NowEntry entry)?
+  actionsFor;
 
   /// Opens today's composer, for the header's primary action.
   final VoidCallback? onNewWork;
@@ -379,7 +382,7 @@ class _NowListState extends State<NowList> {
       builder: (context, constraints) => WorkRow(
         status: status,
         title: entry.title,
-        sentence: entry.sentence,
+        sentence: _sentenceOf(entry),
         stage: stage == null
             ? null
             : StageMarker(
@@ -390,7 +393,7 @@ class _NowListState extends State<NowList> {
               ),
         where: entry.where,
         age: since == null ? '' : relativeAge(since, widget.now),
-        actions: _actions(entry),
+        actions: widget.actionsFor?.call(context, entry) ?? const [],
         selected: selected,
         onTap: () => widget.onSelect?.call(entry),
         form: constraints.maxWidth < Layout.narrow
@@ -400,50 +403,16 @@ class _NowListState extends State<NowList> {
     );
   }
 
-  /// A row's inline actions (D6): a needs-you row with an ask of at most two
-  /// choices shows them; one with more choices offers *Answer*, which selects
-  /// the row. A stopped row shows the item's retry actions as the work-item
-  /// screen offers them, primary first. Running and done rows show none.
-  List<AskAction> _actions(NowEntry entry) {
+  /// The bridge's words for the row, unless the last answer to its ask failed:
+  /// then the refusal is what the row says, so it is seen where the answer was
+  /// given and not only after opening the pane.
+  static String _sentenceOf(NowEntry entry) {
     final ask = entry.ask;
-    if (entry.kind == NowGroupKind.needsYou) {
-      if (ask == null) return const [];
-      if (ask.actions.isEmpty || ask.actions.length > 2) {
-        return [
-          AskAction(
-            'Answer',
-            primary: true,
-            onTap: () => widget.onSelect?.call(entry),
-          ),
-        ];
-      }
-      return [
-        for (final action in ask.actions)
-          AskAction(
-            action.label,
-            primary: action.primary,
-            note: action.note,
-            onTap: () => widget.onAnswer?.call(ask, action),
-          ),
-      ];
+    if (ask != null && ask.state == AskState.failed) {
+      final error = (ask.error ?? '').trim();
+      return error.isEmpty ? 'The answer did not go through.' : error;
     }
-    if (entry.kind == NowGroupKind.stopped) {
-      if (ask == null) return const [];
-      final ordered = [
-        ...ask.actions.where((action) => action.primary),
-        ...ask.actions.where((action) => !action.primary),
-      ];
-      return [
-        for (final action in ordered.take(2))
-          AskAction(
-            action.label,
-            primary: action.primary,
-            note: action.note,
-            onTap: () => widget.onSelect?.call(entry),
-          ),
-      ];
-    }
-    return const [];
+    return entry.sentence;
   }
 
   static String _titleOf(NowGroupKind kind) => switch (kind) {

@@ -57,8 +57,8 @@ void main() {
       [
         'Now',
         'Factory floor',
-        'Marshal',
         'Pull requests',
+        'Marshal',
         'Automations',
         'Library',
         'Settings',
@@ -347,12 +347,12 @@ void main() {
       ], now: now);
       final fixed = buildNavModel(const Place.now(), fixture.store).fixed;
 
-      // Now, Factory floor, Marshal and Pull requests sit above the project
+      // Now, Factory floor, Pull requests and Marshal sit above the project
       // tree, and the management places stay reachable at its foot rather than
       // competing with them.
       expect(
         [for (final row in fixed.take(navAboveProjects)) row.label],
-        ['Now', 'Factory floor', 'Marshal', 'Pull requests'],
+        ['Now', 'Factory floor', 'Pull requests', 'Marshal'],
       );
       expect(
         [for (final row in fixed.skip(navAboveProjects)) row.kind],

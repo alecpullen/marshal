@@ -201,6 +201,7 @@ import 'package:marshal_app/src/ui/factory/convergence_card.dart'
     show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
+import 'package:marshal_app/src/ui/factory/item_asks.dart' show ItemAsks;
 import 'package:marshal_app/src/ui/factory/merge_run_sheet.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart'
     show RecoveryChoice;
@@ -484,7 +485,8 @@ const _settingsAt = Place(PlaceKind.settings, section: 'general');
 Widget _shell({
   StateKind? state,
   Place place = const Place.floor(),
-  bool expanded = false,
+  // Null is the shell as it boots: a wide window opens the labelled sidebar.
+  bool? expanded,
 }) {
   final nav = shellNavFor(place);
   return Shell(
@@ -502,6 +504,26 @@ Widget _shell({
     content: (_) => place.kind == PlaceKind.floor
         ? _floorScreen(state: state)
         : plannedPlace(place, nav),
+  );
+}
+
+/// The whole shell around Now, as the Studio boots it: the labelled sidebar,
+/// the Now list and the detail pane, with the sidebar left at its default.
+Widget _shellNow({StateKind? state, String? host, String? id}) {
+  final place = Place.now(host: host, id: id);
+  final nav = shellNavFor(place);
+  return Shell(
+    nav: nav,
+    hosts: shellHosts,
+    place: place,
+    state: state,
+    now: shellNow,
+    onRetry: () {},
+    onSelect: (_) {},
+    onLeaveSettings: () {},
+    onAddProject: () {},
+    onNew: () {},
+    content: (_) => _now(state: state, host: host, id: id),
   );
 }
 
@@ -555,7 +577,45 @@ contract.FactoryItemStatus _nowStatus(
 /// and one done today, with today's spend in the header. [host] and [id] select
 /// one entry's detail, and [state] asks for a data state.
 Widget _now({StateKind? state, String? host, String? id}) {
+  // The stopped item carries the bridge's own decision, so its ask is the one
+  // the item's page draws: Retry and Change rounds or profile.
+  final stopped = factoryItem(
+    id: 'wo-rebase',
+    title: 'Restack after the rebase',
+    state: 'needs_input',
+    updatedAt: shellNow.subtract(const Duration(hours: 5)),
+    decision: contract.FactoryDecision(
+      id: 'dec-rebase',
+      kind: 'restack_conflict',
+      question: '',
+      reason: 'main moved 3 commits since the plan was approved',
+      effectID: 'effect-1',
+      createdAt: shellNow.subtract(const Duration(hours: 5)).toIso8601String(),
+    ),
+    history: [
+      for (final (index, (kind, message, minutes)) in const [
+        ('created', 'the draft was created', 400),
+        ('implement_started', 'the implementer started', 340),
+        ('review_completed', 'the reviewer finished round 1', 310),
+        ('restack_conflict', 'main moved 3 commits', 300),
+      ].indexed)
+        contract.FactoryEvent(
+          sequence: index + 1,
+          at: shellNow.subtract(Duration(minutes: minutes)).toIso8601String(),
+          kind: kind,
+          message: message,
+          effectID: '',
+        ),
+    ],
+  );
+  final stoppedStatus = _nowStatus(
+    'wo-rebase',
+    waitingOn: 'person',
+    cause: 'restack_conflict',
+    since: shellNow.subtract(const Duration(hours: 5)),
+  );
   final asks = [
+    ...wmodel.asksOf('local', stopped, status: stoppedStatus, now: shellNow),
     _overviewAsk(
       'tc-1',
       'git push',
@@ -582,8 +642,8 @@ Widget _now({StateKind? state, String? host, String? id}) {
           'keeping it means two code paths until 0.9; dropping it breaks the '
           'TUI attach on older daemons.',
       actions: const [
-        model.AskAction('Keep the shim'),
         model.AskAction('Drop it (recommended)', primary: true),
+        model.AskAction('Keep the shim'),
         model.AskAction('Reply', kind: model.AskActionKind.reply),
       ],
       questions: const [
@@ -600,33 +660,9 @@ Widget _now({StateKind? state, String? host, String? id}) {
       project: '/home/u/marshal',
       scope: AskScope.everyone,
     ),
-    // A stopped item's ask is its retry actions, and leaving Needs you.
-    model.Ask(
-      host: 'local',
-      id: 'wo-rebase:recovery',
-      kind: model.AskKind.recovery,
-      thread: null,
-      title: 'Restack after the rebase',
-      body: 'main moved 3 commits since the plan was approved',
-      actions: const [
-        model.AskAction('Retry as is', primary: true),
-        model.AskAction('Retry on new base'),
-      ],
-      since: shellNow.subtract(const Duration(hours: 5)),
-      source: AskSource.factory,
-      scope: AskScope.everyone,
-    ),
   ];
   final items = [
-    (
-      host: 'local',
-      item: factoryItem(
-        id: 'wo-rebase',
-        title: 'Restack after the rebase',
-        state: 'needs_input',
-        updatedAt: shellNow.subtract(const Duration(hours: 5)),
-      ),
-    ),
+    (host: 'local', item: stopped),
     (
       host: 'local',
       item: factoryItem(
@@ -657,12 +693,7 @@ Widget _now({StateKind? state, String? host, String? id}) {
     ),
   ];
   final statuses = {
-    ('local', 'wo-rebase'): _nowStatus(
-      'wo-rebase',
-      waitingOn: 'person',
-      cause: 'restack_conflict',
-      since: shellNow.subtract(const Duration(hours: 5)),
-    ),
+    ('local', 'wo-rebase'): stoppedStatus,
     ('local', 'wo-checks'): _nowStatus(
       'wo-checks',
       waitingOn: 'worker',
@@ -693,7 +724,14 @@ Widget _now({StateKind? state, String? host, String? id}) {
     spendToday: '\$4.20 today',
     state: state,
     onSelect: (_) {},
-    onAnswer: (_, _, {reply, answers}) {},
+    onAnswer: (_, _, {reply, answers}) async {},
+    itemAsksFor: (view, {required command, error}) => ItemAsks(
+      item: view,
+      now: shellNow,
+      conflict: error,
+      onRetryWork: (_) async {},
+      onReconcile: ({bool stopped = false}) async {},
+    ),
     onNewWork: () {},
     onRetry: () {},
     onOpenFullPage: (_) {},
@@ -768,7 +806,7 @@ Widget _nowPlanChange({StateKind? state}) => NowPlace(
   spendToday: '\$4.20 today',
   state: state,
   onSelect: (_) {},
-  onAnswer: (_, _, {reply, answers}) {},
+  onAnswer: (_, _, {reply, answers}) async {},
   onNewWork: () {},
   onRetry: () {},
   onOpenFullPage: (_) {},
@@ -4699,6 +4737,16 @@ final screens = <ScreenCase>[
   // §Navigation): expanded, and slim, over the app's places and over
   // Settings' sections. Below `Layout.narrow` the expanded panel is the
   // drawer beneath the app bar.
+  // The shell around Now at its boot default: the labelled sidebar, the list
+  // and the detail pane side by side.
+  ScreenCase(
+    name: 'shell · now',
+    ready: () => _shellNow(host: 'local', id: 'wo-rebase'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shellNow(state: kind, host: 'local', id: 'wo-rebase'),
+    },
+  ),
   ScreenCase(
     name: 'shell · navigation expanded',
     ready: () => _shell(expanded: true),
@@ -4717,10 +4765,10 @@ final screens = <ScreenCase>[
   ),
   ScreenCase(
     name: 'shell · settings collapsed',
-    ready: () => _shell(place: _settingsAt),
+    ready: () => _shell(place: _settingsAt, expanded: false),
     states: {
       for (final kind in requiredStates)
-        kind: () => _shell(state: kind, place: _settingsAt),
+        kind: () => _shell(state: kind, place: _settingsAt, expanded: false),
     },
   ),
   ScreenCase(

@@ -487,6 +487,6 @@ class _EditingPlaceState extends State<_EditingPlace> {
         id: entry.ask?.thread?.id ?? entry.id,
       ),
     ),
-    onAnswer: (_, _, {String? reply, List<String>? answers}) {},
+    onAnswer: (_, _, {String? reply, List<String>? answers}) async {},
   );
 }

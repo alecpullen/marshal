@@ -9,6 +9,7 @@ import 'floor_list_model.dart'
     show floorNowLine, floorWaitGroupOf, FloorWaitGroup;
 import 'floor_model.dart' show FloorOrderSummary;
 import 'inbox_model.dart' show Ask;
+import 'nav_model.dart' show projectName;
 import 'work_item_model.dart' show Stage, lastActiveOfItem, roundLineOf;
 
 // `nowGroups` names the bridge's status in its signature: the screen reads it
@@ -333,7 +334,9 @@ String? _whereOf(FloorOrderSummary order) {
 }
 
 String? _askWhere(Ask ask) {
-  final project = ask.project.trim();
+  // The project's name, not its path on the host.
+  final root = ask.project.trim();
+  final project = root.isEmpty ? '' : projectName(root);
   final host = ask.host.trim();
   if (project.isEmpty && host.isEmpty) return null;
   if (project.isEmpty) return host;

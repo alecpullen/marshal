@@ -52,6 +52,8 @@ import '../floor/floor_screen.dart';
 import '../factory/approve_together_sheet.dart';
 import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
+import '../factory/item_asks.dart' show ItemAsks;
+import '../factory/stop_confirm.dart' show confirmStopWork;
 import '../kit/kit.dart';
 import '../now/now_place.dart';
 import '../project/project_page.dart';
@@ -202,7 +204,7 @@ class Shell extends StatefulWidget {
     this.onAttachTui,
     this.onDismissNotice,
     this.searchFocus,
-    this.initiallyExpanded = false,
+    this.initiallyExpanded,
     this.onHostScope,
     this.onNavigation,
     this.subagentStore,
@@ -304,7 +306,7 @@ class Shell extends StatefulWidget {
   final FocusNode? searchFocus;
 
   /// Starts with the navigation panel expanded rather than slim.
-  final bool initiallyExpanded;
+  final bool? initiallyExpanded;
 
   /// Called when the host scope changes: the screen that reads the fleet's
   /// audit and usage reads them again for the newly selected hosts, so a scope
@@ -357,7 +359,13 @@ class _ShellState extends State<Shell> {
 
   /// The navigation panel is expanded on the wide layout, or open on the narrow
   /// one, where it is a drawer beneath the bar.
-  late bool _panel = widget.initiallyExpanded;
+  late bool _panel = widget.initiallyExpanded ?? false;
+
+  /// Whether the panel is open only because a wide window opens it by default
+  /// (Studio redesign D5). On a narrow window the same flag is the drawer,
+  /// which must not open by itself, so a default-open panel shows as the
+  /// drawer being closed until the person asks for it.
+  bool _byDefault = false;
 
   /// The bar's search: its field, what was typed in it, and whether the
   /// narrow layout's search sheet is open.
@@ -413,6 +421,12 @@ class _ShellState extends State<Shell> {
     // into Settings expands here rather than in initState.
     if (_panelSettled) return;
     _panelSettled = true;
+    // A wide window boots with the labelled sidebar; a caller that names the
+    // state (a test, a deep link) keeps it. The person may still collapse it.
+    if (widget.initiallyExpanded == null && _wide) {
+      _panel = true;
+      _byDefault = true;
+    }
     _expandForSettings();
   }
 
@@ -446,7 +460,9 @@ class _ShellState extends State<Shell> {
       _host = null;
     }
     final narrow = !_docked;
-    final labelled = _panel && _wide;
+    // A panel open by default is not a drawer: on a narrow window it is shut.
+    final open = _open;
+    final labelled = open && _wide;
     final layout = narrow
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -456,10 +472,10 @@ class _ShellState extends State<Shell> {
               // draws the bar for the place the drawer covers. Now draws its
               // own header (Studio redesign D10), so the shell draws the bar
               // for it on a narrow window too.
-              if (_panel || widget.place.kind == PlaceKind.now)
+              if (open || widget.place.kind == PlaceKind.now)
                 _bar(title: placeTitle(widget.place, widget.nav)),
               Expanded(
-                child: _panel
+                child: open
                     ? _shellSidebar(expanded: true, docked: false)
                     : TopBarScope(bar: _bar, child: _content()),
               ),
@@ -487,14 +503,24 @@ class _ShellState extends State<Shell> {
     );
   }
 
-  String get _panelTooltip =>
-      _panel ? 'Close the navigation' : 'Projects and threads';
+  /// Whether the panel shows: open, and not merely the wide default seen from
+  /// a narrow window.
+  bool get _open => _panel && !(_byDefault && !_wide);
 
-  void _togglePanel() => setState(() => _panel = !_panel);
+  String get _panelTooltip =>
+      _open ? 'Close the navigation' : 'Projects and threads';
+
+  void _togglePanel() => setState(() {
+    _panel = !_open;
+    _byDefault = false;
+  });
 
   void _closeNarrowPanel() {
     if (_panel && MediaQuery.sizeOf(context).width < Layout.narrow) {
-      setState(() => _panel = false);
+      setState(() {
+        _panel = false;
+        _byDefault = false;
+      });
     }
   }
 
@@ -674,7 +700,7 @@ class _ShellState extends State<Shell> {
       compact: narrow,
       leading: narrow
           ? IconBtn(
-              _panel ? Glyphs.xmark : Glyphs.sidebar_left,
+              _open ? Glyphs.xmark : Glyphs.sidebar_left,
               tooltip: _panelTooltip,
               onTap: _togglePanel,
             )
@@ -2302,6 +2328,83 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   /// The shell's state, from what the store holds.
+  /// How long ago the oldest stale host last answered ("4m"), or null when no
+  /// host is stale: the age Now's stale banner states.
+  String? _staleAge(FleetStore store) {
+    DateTime? oldest;
+    for (final host in store.hosts) {
+      if (host.reach.name != 'stale') continue;
+      final at = host.lastContact;
+      if (at == null) continue;
+      if (oldest == null || at.isBefore(oldest)) oldest = at;
+    }
+    return oldest == null ? null : relativeAge(oldest, store.now);
+  }
+
+  /// A work item's asks, wired to the factory store the way the item's page
+  /// wires them (`WorkItemPlace`), for Now's pane and rows. Both draw them
+  /// from one `ItemAskController`, so a press does what the page's does.
+  ItemAsks _nowItemAsks(
+    FactoryStore store,
+    WorkItemView view, {
+    required Future<void> Function(Future<Object?> Function() action) command,
+    String? error,
+  }) {
+    final host = view.host;
+    final id = view.id;
+    return ItemAsks(
+      item: view,
+      now: widget.services.fleet.store.now,
+      conflict: error ?? store.conflictOf(host, id),
+      outcome: store.outcomeOf(host, id),
+      onApprove: () => command(() => store.approve(host, id)),
+      onAnswer: (answer) => command(
+        () => store.answerDecision(
+          host,
+          id,
+          decisionID: view.decisionID,
+          answer: answer,
+        ),
+      ),
+      onRetryWork: (choice) => command(
+        () => store.retry(
+          host,
+          id,
+          reason: choice.note,
+          rounds: choice.rounds,
+          merges: choice.merges,
+          implementerRoute: choice.route.isEmpty ? null : choice.route,
+        ),
+      ),
+      onReconcile: ({bool stopped = false}) => command(
+        () => store.reconcile(
+          host,
+          id,
+          stoppedWorker: stopped ? view.workerID : null,
+        ),
+      ),
+      onComplete: () => command(() => store.complete(host, id)),
+      onMergeAndComplete: (runChoice) =>
+          command(() => store.mergeAndComplete(host, id, runChoice: runChoice)),
+      onReopen: () => command(() => store.reopen(host, id)),
+      onDropNeed: (needID) => command(() => store.dropNeed(host, id, needID)),
+      // Stopping from an ask takes the same confirmation the item's page does:
+      // it is destructive either way (§9).
+      onStop: () async {
+        if (!await confirmStopWork(context)) return;
+        await command(() => store.stopItem(host, id));
+      },
+      // A refusal of these is the card's to say, in the bridge's words and
+      // with the reason the person typed kept, so it is thrown to the card.
+      onAccept: (reason) => store.accept(host, id, view.decisionID, reason),
+      onAdoptHead: (reason) =>
+          store.adoptHead(host, id, view.decisionID, reason),
+      onStopWorker: () => store.stopWorker(host, id, view.decisionID),
+      onDeliveryChoice: (choice, brief) =>
+          store.deliveryChoice(host, id, view.decisionID, choice, brief: brief),
+    );
+  }
+
   StateKind? _state(FleetStore store) {
     final hosts = store.hosts;
     final anyAgents = store.agents().isNotEmpty;
@@ -2469,9 +2572,24 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : '\$${spend.spentUSD.toStringAsFixed(2)} today',
         state: _state(store),
+        staleAge: _staleAge(store),
         onSelect: (entry) =>
             navigation.go(Place.now(host: entry.host, id: entry.id)),
-        onAnswer: inbox.answer,
+        onAnswer: (ask, action, {reply, answers}) =>
+            inbox.answer(ask, action, reply: reply, answers: answers),
+        itemAsksFor: factory == null
+            ? null
+            : (view, {required command, error}) =>
+                  _nowItemAsks(factory, view, command: command, error: error),
+        onOpenItem: (host, itemID) =>
+            navigation.go(Place(PlaceKind.thread, host: host, id: itemID)),
+        modelFor: (entry) {
+          final order = entry.order;
+          if (order == null) return null;
+          final route = statuses[(order.host, order.item.id)]?.route;
+          final model = route?.model.trim() ?? '';
+          return model.isEmpty ? null : model;
+        },
         onNewWork: widget.services.compose.newWorkFor == null ? null : _newWork,
         onRetry: _reread,
         // *Open full page ↗* opens today's work-item page, and *All activity

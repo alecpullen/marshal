@@ -10,8 +10,8 @@ import 'thread_ref.dart';
 import 'work_item_model.dart' show threadOfItem;
 
 /// The fixed places that sit above the projects in the sidebar; the rest of
-/// [NavModel.fixed] sits below them (Now, Factory floor, Marshal and Pull
-/// requests above the tree; Automations, Library and Settings at its foot).
+/// [NavModel.fixed] sits below them (Now, Factory floor, Pull requests
+/// and Marshal above the tree; Automations, Library and Settings at its foot).
 const navAboveProjects = 4;
 
 /// How old an idle thread must be to count as earlier (F2 Decisions): an
@@ -277,6 +277,12 @@ bool isEarlier(ThreadRef thread, DateTime now) =>
 
 /// The sidebar for [place], from what [store] holds.
 ///
+/// The places read Now, Factory floor, Pull requests, Marshal (Studio redesign
+/// R2). The plan also lists Conversations after Pull requests, but no place
+/// lists conversations: they are the threads under each project, so the row
+/// is not drawn rather than invented (recorded in
+/// docs/studio-flutter/design-system.md, "Sidebar places").
+///
 /// [pullsReady] is how many pull requests wait for review: the Pull requests
 /// row carries it (F5 decision 14), and the row is no longer planned — the
 /// place exists.
@@ -313,18 +319,18 @@ NavModel buildNavModel(
       label: _label(PlaceKind.floor),
       active: place.kind == PlaceKind.floor,
     ),
+    NavPlace(
+      kind: PlaceKind.pulls,
+      label: _label(PlaceKind.pulls),
+      count: _countOrNull(pullsReady),
+      active: place.kind == PlaceKind.pulls,
+    ),
     // Marshal is the cross-project conversation the operator opens Studio to
     // have, and the fleet screens it reads sit beside it.
     NavPlace(
       kind: PlaceKind.marshal,
       label: _label(PlaceKind.marshal),
       active: place.kind == PlaceKind.marshal,
-    ),
-    NavPlace(
-      kind: PlaceKind.pulls,
-      label: _label(PlaceKind.pulls),
-      count: _countOrNull(pullsReady),
-      active: place.kind == PlaceKind.pulls,
     ),
     for (final kind in const [
       PlaceKind.automations,

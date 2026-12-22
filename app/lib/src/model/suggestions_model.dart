@@ -33,6 +33,8 @@ class SuggestionsModel extends ChangeNotifier {
        _loaded = true,
        _pending = List.unmodifiable(pending),
        _resolved = List.unmodifiable(resolved),
+       // The named parameter is public; the field it fills is private.
+       // ignore: prefer_initializing_formals
        _error = error;
 
   final BridgeClient? client;

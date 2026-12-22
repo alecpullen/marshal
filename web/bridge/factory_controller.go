@@ -1558,7 +1558,7 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time) {
 		// made this merge: the person has already said what the run does, so the
 		// finish choice is applied here, in the update that records the merge,
 		// and the history says which decision of theirs ended it.
-		factorySettleClosedRun(i, "the person's Complete and merge finished the run")
+		factorySettleClosedRun(i, "the person's Complete and merge finished the run", now)
 		i.History = append(i.History, FactoryEvent{At: now, Kind: "delivery_finished", Message: fmt.Sprintf("the person's Complete and merge merged delivery pull request #%d; the run ends here", p.Number)})
 	case factoryClosureAsks:
 		if recorded != p.State {
@@ -1586,7 +1586,7 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time) {
 			factoryDecision(i, "delivery_decision", fmt.Sprintf("delivery pull request #%d merged while the run was going; decide what the run does next", p.Number), now)
 		}
 	default:
-		factorySettleClosedRun(i, "PR closed before dispatch")
+		factorySettleClosedRun(i, "PR closed before dispatch", now)
 		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_closed", Message: "external PR " + p.State + "; cleaning up owned workers"})
 	}
 }
@@ -7122,12 +7122,17 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		}
 		_, err := c.internalUpdate(i, "stopped", func(dst *FactoryItem) error {
 			dst.State = "stopped"
+			kind := "stopped"
+			message := "the item is paused"
 			if len(dst.PRs) > 0 {
 				p := dst.PRs[len(dst.PRs)-1]
 				if p.State == "closed" || p.State == "merged" {
 					dst.State = "closed"
+					kind = "pr_closed"
+					message = "the delivery pull request was " + p.State + "; the item is closed"
 				}
 			}
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: kind, Message: message})
 			return nil
 		})
 		return err
@@ -9335,6 +9340,14 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if i.State == "draft" || i.State == "closed" || i.State == "discarded" {
 			return fmt.Errorf("%w: the item is %s and has nothing running to stop", ErrFactoryConflict, i.State)
 		}
+		reason := strings.TrimSpace(c.Reason)
+		if p.authorized() && reason == "" {
+			// Every stop says who asked for it and why (design D4). An MCP
+			// client, or a verified built-in session, records its reason, the
+			// way the other MCP commands require one; the Studio's own stop
+			// never required one and stays admissible without it.
+			return fmt.Errorf("%w: a stop needs the person's reason", ErrFactoryConflict)
+		}
 		if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "prepared" {
 			e := &i.Effects[len(i.Effects)-1]
 			e.Status = "completed"
@@ -9345,6 +9358,11 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		// decision it was answering (factory-polish D2), so the item stops
 		// asking a question the person has ended and admits no answer to it.
 		i.Decision = nil
+		message := "the person paused the item"
+		if reason != "" {
+			message += ": " + reason
+		}
+		i.History = append(i.History, p.event("stop_requested", message, "", now))
 	case "rank":
 		return factoryApplyRank(i, c, items, p, now)
 	case "set_priority":

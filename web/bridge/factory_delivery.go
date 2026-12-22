@@ -201,7 +201,7 @@ func factoryApplyDeliveryChoice(i *FactoryItem, c FactoryCommand, p *factoryPrin
 		i.History = append(i.History, event)
 		return nil
 	}
-	factorySettleClosedRun(i, "finished before dispatch")
+	factorySettleClosedRun(i, "finished before dispatch", now)
 	kind, message := "delivery_finished", "the run ends here"
 	if choice == "hand_over" {
 		kind = "delivery_handed_over"
@@ -222,7 +222,7 @@ func factoryApplyDeliveryChoice(i *FactoryItem, c FactoryCommand, p *factoryPrin
 // settles it closed. factoryBeginClosure closes an externally closed pull
 // request with it, and finishes the run the person's own Complete and merge
 // ended; the finish and hand_over choices close a run the person ended with it.
-func factorySettleClosedRun(i *FactoryItem, preparedError string) {
+func factorySettleClosedRun(i *FactoryItem, preparedError string, now time.Time) {
 	i.State = "closed"
 	i.Decision = nil
 	for n := range i.Effects {
@@ -240,6 +240,20 @@ func factorySettleClosedRun(i *FactoryItem, preparedError string) {
 			i.State = "stopping"
 		}
 	}
+	if i.State == "stopping" {
+		// Every stop says who asked for it and why (design D4): this one is the
+		// factory's own, with no command behind it, so the entry's provenance
+		// names actor factory and its message names the closure that made it.
+		i.History = append(i.History, factoryEventByFactory("stop_requested", "the factory paused the item: "+preparedError, now))
+	}
+}
+
+// factoryEventByFactory is one journaled entry the factory wrote with no caller
+// behind it (design D4): its provenance names actor factory and carries no
+// client, session or action, and its message says what it did and why.
+func factoryEventByFactory(kind, message string, now time.Time) FactoryEvent {
+	return FactoryEvent{At: now, Kind: kind, Message: message,
+		Provenance: &FactoryProvenance{Actor: &Actor{Kind: ActorFactory}}}
 }
 
 // factoryHandOverID is the id of the draft a hand_over choice creates, derived

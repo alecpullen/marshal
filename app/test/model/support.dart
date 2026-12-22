@@ -606,7 +606,7 @@ FactoryEvent factoryEvent(
   'kind': kind,
   'message': message,
   'effectId': effectId,
-  if (auto != null) 'auto': auto,
+  'auto': ?auto,
 });
 
 /// A store over in-process fake bridges, one per host: the fixture every

@@ -16,6 +16,9 @@ with neither a method nor a `dropped:` reason fails it, so does a method that is
 not in `bridge_client.dart`, so does a `dropped:` row the client actually
 issues, and so does a route the client issues that has no row.
 
+A note that begins `unavailable:` marks a route the bridge answers with 501
+until the work it names lands.
+
 | Method | Path | BridgeClient | Note |
 |---|---|---|---|
 | GET | `/api/agents` | agents |  |
@@ -155,6 +158,16 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/library/skills/preview` | previewSkill |  |
 | POST | `/api/library/skills/type` | setSkillType |  |
 | POST | `/api/library/skills/type/undo` | undoSkillType |  |
+| GET | `/api/library/suggestions` | suggestions |  |
+| PATCH | `/api/library/suggestions/X` | editSuggestion |  |
+| POST | `/api/library/suggestions/X/approve` | approveSuggestion |  |
+| POST | `/api/library/suggestions/X/dismiss` | dismissSuggestion |  |
+| POST | `/api/library/suggestions/X/undo` | undoSuggestion |  |
+| GET | `/api/marshal/home` | marshalHome | unavailable: 501 until marshal-always-on MA-1; the page then says this daemon can't run Marshal yet |
+| GET | `/api/marshal/watch` | marshalWatch | unavailable: 501 until marshal-always-on MA-2 |
+| POST | `/api/marshal/decisions/X/answer` | answerMarshalDecision | unavailable: 501 until marshal-always-on MA-2 |
+| POST | `/api/marshal/watching` | setMarshalWatching | unavailable: 501 until marshal-always-on MA-3 |
+| POST | `/api/marshal/commitments/X/drop` | dropMarshalCommitment | unavailable: 501 until marshal-always-on MA-2 |
 | GET | `/api/marshal/access?host=…` | marshalAccess | the project page's section and a task's access row |
 | PUT | `/api/marshal/access/default` | putMarshalAccessDefault | the project page sets what Marshal may do |
 | PUT | `/api/marshal/access/override` | putMarshalAccessOverride |  |

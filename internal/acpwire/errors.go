@@ -43,6 +43,10 @@ const (
 	// CodeProviderExists is the refusal of a create-only provider write when
 	// the name already exists. The existing endpoint and credentials stay.
 	CodeProviderExists ErrorCode = "provider_exists"
+	// CodeInvalidParams is the refusal of a write whose revision is stale,
+	// whose state does not allow it, or whose input is invalid. The message
+	// names which refusal it was.
+	CodeInvalidParams ErrorCode = "invalid_params"
 )
 
 // Error is an agent-side error with a code.

@@ -2,10 +2,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
-import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/ui/marshal/marshal_permissions.dart';
 
-/// A Marshal task says what its session may do in the factory, and where each
-/// part of that comes from (access findings 1-2, decision 2).
+/// *Permissions* says what Marshal's session may do in the factory, and where
+/// each part of that comes from (access findings 1-2, decision 2).
 void main() {
   MarshalTask task() => MarshalTask(
     id: 'task-1',
@@ -47,15 +47,13 @@ void main() {
 
   Widget show(MarshalModel model) => EmberApp(
     brightness: Brightness.light,
-    home: MarshalPlace(model: model, host: 'local'),
+    home: SingleChildScrollView(child: MarshalPermissions(model: model)),
   );
 
   Future<void> open(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1200, 1800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Factory access'));
     await tester.pumpAndSettle();
   }
 
@@ -118,36 +116,7 @@ void main() {
     );
   });
 
-  testWidgets('the permission disclosure closes and reads again', (
-    tester,
-  ) async {
-    var reads = 0;
-    await tester.pumpWidget(
-      show(
-        model(
-          access: ({required projectId, sessionId}) async {
-            reads++;
-            return view();
-          },
-        ),
-      ),
-    );
-    await open(tester);
-    expect(find.text('Read the factory'), findsOneWidget);
-
-    // The disclosure closes and drops its rows; opening it again reads the
-    // permissions afresh rather than reusing a stale answer.
-    await tester.tap(find.text('Factory access'));
-    await tester.pumpAndSettle();
-    expect(find.text('Read the factory'), findsNothing);
-    expect(reads, 1);
-    await tester.tap(find.text('Factory access'));
-    await tester.pumpAndSettle();
-    expect(find.text('Read the factory'), findsOneWidget);
-    expect(reads, 2);
-  });
-
-  testWidgets('an unreadable access leaves the task drawn', (tester) async {
+  testWidgets('an unreadable access says what failed', (tester) async {
     await tester.pumpWidget(
       show(
         model(
@@ -158,9 +127,6 @@ void main() {
     );
     await open(tester);
 
-    // The row says what failed, and the task itself is still on screen.
     expect(find.textContaining('no such project'), findsOneWidget);
-    expect(find.text('Factory access'), findsOneWidget);
-    expect(find.text('Land the intake change'), findsOneWidget);
   });
 }

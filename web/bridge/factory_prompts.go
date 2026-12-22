@@ -265,8 +265,10 @@ func parseFactoryReport(text, operationID, role, kind, baseSHA, headSHA string, 
 		}
 		if len(evidence.FindingAnswers) > 0 && string(evidence.FindingAnswers) != "null" {
 			var answers []struct {
-				ID    string `json:"id"`
-				Fixed *bool  `json:"fixed"`
+				ID      string `json:"id"`
+				Fixed   *bool  `json:"fixed"`
+				Verdict string `json:"verdict"`
+				Reason  string `json:"reason"`
 			}
 			if err := json.Unmarshal(evidence.FindingAnswers, &answers); err != nil {
 				return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers must be an array of objects with id and fixed: %w", err)
@@ -276,7 +278,13 @@ func parseFactoryReport(text, operationID, role, kind, baseSHA, headSHA string, 
 				if id == "" || answer.Fixed == nil {
 					return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers must be an array of objects with id and fixed")
 				}
-				wire.FindingAnswers = append(wire.FindingAnswers, FindingAnswer{ID: id, Fixed: *answer.Fixed})
+				verdict := strings.TrimSpace(answer.Verdict)
+				switch verdict {
+				case "", "accepted", "rejected":
+				default:
+					return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers verdict must be accepted or rejected")
+				}
+				wire.FindingAnswers = append(wire.FindingAnswers, FindingAnswer{ID: id, Fixed: *answer.Fixed || verdict == "accepted", Verdict: verdict, Reason: strings.TrimSpace(answer.Reason)})
 			}
 		}
 	}
@@ -760,6 +768,7 @@ func factoryBuiltOnCut(s string) string {
 // check state, because the reviewer starts on the pushed head while the required
 // checks are still running (design C3).
 const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but you cannot change the code. " +
+	"Your session holds the verify grant, so tests, builds and scripts run directly in Ask mode. Do not request Act: it is always refused. " +
 	"The required checks run the full suites on this head separately, so run targeted checks — one test, a small reproduction, one package's build — rather than the whole suite. " +
 	"For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. " +
 	"Editing the code under review would make your report describe something that is not the pull request.\n"
@@ -775,7 +784,7 @@ const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but 
 // prompt a cache-stable prefix. It is the reviewer's own lane: a child it
 // delegates to cannot see images, so the reviewer looks itself.
 const factoryReviewerVisualPrompt = "If the change touches anything a person looks at — the Studio's UI under app/, a TUI screen, a rendered page — reading the code is not a review of it. Render it and look before you report:\n" +
-	"- Run scripts/ui-shots.sh with a filter naming the affected screens, and open every PNG it prints with image.view. Look at the ready state, and at the loading, empty, stale, error and unavailable states the screen owes (UI_SHOTS_CASES=all), at a narrow width and a wide one (UI_SHOTS_WIDTHS=390,1440), and in light and dark (UI_SHOTS_BRIGHTNESS). A new screen that is not registered in app/test/support/screens.dart with fixture data for each state cannot be rendered this way, which is itself a should-fix finding.\n" +
+	"- Run scripts/ui-shots.sh with a filter naming the affected screens, and open every PNG it prints with image.view. Look at the ready state, and at the loading, empty, stale, error and unavailable states the screen owes (UI_SHOTS_CASES=all), at a narrow width and a wide one (UI_SHOTS_WIDTHS=390,1440), and in light and dark (UI_SHOTS_BRIGHTNESS). A new screen that is not registered in app/test/support/screens.dart with fixture data for each state cannot be rendered this way, which is itself a should-fix finding. Render them in this checkout: pictures in another worker's folder cannot be opened.\n" +
 	"- A screen that fails to render, overflows or clips, overlaps, has unreadable contrast, shows placeholder or raw data, shows numbers or labels that do not match what the plan describes, or lays out nothing like the design it was built from is a blocking finding when the screen is unusable and a should-fix otherwise. Do not grade it a nit because the logic behind it is sound.\n" +
 	"- Passing widget tests, goldens or analysis do not stand in for looking: a golden pins whatever was rendered, including a broken screen. Say in your summary which screens, states and widths you viewed. If you could not render a visible change, say why and report it as a finding; never report it as reviewed.\n" +
 	"- Do the looking yourself. A child you delegate to cannot see images.\n"
@@ -988,7 +997,7 @@ func factoryRepairRequiredAnswers(item FactoryItem, effect FactoryEffect, eviden
 	for k, r := range reviews {
 		var next []factoryEarlierFinding
 		for _, earlier := range required {
-			if factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
+			if factoryFindingAnswerResolved(item, r, earlier.ID) {
 				continue
 			}
 			next = append(next, earlier)
@@ -1049,6 +1058,31 @@ func factoryRoundRequiredAnswers(i FactoryItem, r FactoryRound) []factoryEarlier
 	return factoryRepairRequiredAnswers(i, FactoryEffect{Round: r.Number, ApprovalRevision: r.ApprovalRevision}, evidence)
 }
 
+// factoryRepairRequiredIDs is the finding ids a repair prompt lists for the
+// round the effect runs: every required finding of the previous review that
+// sends the item back, with the id the prompt gives it, then every earlier
+// finding still unfixed. The bridge sets a missing response for each to
+// unanswered, so the id list is the prompt's own order.
+func factoryRepairRequiredIDs(item FactoryItem, effect FactoryEffect) []string {
+	c := factoryRoundCausesOf(item, effect.Round, factoryEffectAt(item, effect.ID))
+	var ids []string
+	if c.Findings != nil {
+		for index, finding := range c.Findings.Findings {
+			if finding.Severity == "nit" {
+				continue
+			}
+			if !factoryFindingSendsBack(finding, c.FindingsRepeat) {
+				continue
+			}
+			ids = append(ids, factoryEarlierFindingID(c.FindingsRound, index))
+		}
+	}
+	for _, earlier := range c.UnfixedEarlier {
+		ids = append(ids, earlier.ID)
+	}
+	return ids
+}
+
 // factoryRepairReviewSection renders what a repair round's reviewer is told: the
 // range the repair added, every earlier finding of this approval, and the rules
 // a repair review is graded by (decision C2). An approval's first review renders
@@ -1071,7 +1105,7 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 	fmt.Fprintf(&b, "This is not the first review of this approval. The previous review saw head %s, and the candidate head is %s. Review the repair's own range %s..%s for new defects rather than re-auditing unchanged code; the full range from the review base to %s remains available for context only if needed to understand the delta.\n", previous, head, previous, head, head)
 	b.WriteString("A finding in code the repair did not touch is outside the repair: report it with outsideRepair. A should-fix finding outside the repair goes to the project backlog and does not send the change back; a blocking finding always sends it back.\n")
 	b.WriteString("Rules for this review:\n")
-	b.WriteString("- For each blocking or should-fix finding of the review before, listed below with its id, say whether the repair fixed it: fixed true when it did, false when it did not.\n")
+	b.WriteString("- For each blocking or should-fix finding of the review before, answer it: fixed true when the repair fixed it, false when it did not; and when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.\n")
 	b.WriteString("- Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.\n")
 	b.WriteString("- A new finding in the repair's own changes takes its real severity.\n")
 	b.WriteString("- Do not raise a finding that undoes an earlier finding's fix, unless the fix is itself a blocking defect; when you raise one anyway, say so in the finding's body.\n")
@@ -1091,6 +1125,17 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 			fmt.Fprintf(&b, " (%s)", earlier.Finding.Path)
 		}
 		fmt.Fprintf(&b, " [id %s]\n", earlier.ID)
+		if response, ok := factoryFindingResponseFor(item, effect, earlier.ID); ok {
+			detail := strings.TrimSpace(response.Where)
+			if detail == "" {
+				detail = strings.TrimSpace(response.Reason)
+			}
+			if detail != "" {
+				fmt.Fprintf(&b, "  implementer: %s — %s\n", response.Status, detail)
+			} else {
+				fmt.Fprintf(&b, "  implementer: %s\n", response.Status)
+			}
+		}
 	}
 	return b.String()
 }
@@ -2030,7 +2075,7 @@ func factoryChosenChoice(choices []FactoryChoice, answer string) (string, bool) 
 func factoryRepairFindingsSection(c factoryRoundCauses) string {
 	var required, nits strings.Builder
 	if c.Findings != nil {
-		for _, finding := range c.Findings.Findings {
+		for index, finding := range c.Findings.Findings {
 			if finding.Severity == "nit" {
 				fmt.Fprintf(&nits, "Review finding [%s] %s %s:%d: %s\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body)
 				continue
@@ -2038,7 +2083,7 @@ func factoryRepairFindingsSection(c factoryRoundCauses) string {
 			if !factoryFindingSendsBack(finding, c.FindingsRepeat) {
 				continue
 			}
-			fmt.Fprintf(&required, "Review finding [%s] %s %s:%d: %s\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body)
+			fmt.Fprintf(&required, "Review finding [%s] %s %s:%d: %s (id %s)\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body, factoryEarlierFindingID(c.FindingsRound, index))
 		}
 	}
 	for _, earlier := range c.UnfixedEarlier {
@@ -2047,6 +2092,9 @@ func factoryRepairFindingsSection(c factoryRoundCauses) string {
 	}
 	var b strings.Builder
 	b.WriteString(required.String())
+	if required.Len() > 0 {
+		b.WriteString("For each finding above, say in your report whether you fixed it (where), dispute it (why it is not a defect), or defer it (should-fix only; why it belongs in a later change).\n")
+	}
 	if nits.Len() > 0 {
 		b.WriteString("These nits are optional: fix one only if it lies in code this repair changes anyway, never widen the change for a nit, and never undo an earlier round's fix for one.\n")
 		b.WriteString(nits.String())
@@ -2170,6 +2218,9 @@ type factoryRoundCauses struct {
 	// Checks are the previous round's failed checks, and Findings its review.
 	Checks   []FactoryCheck
 	Findings *FactoryReport
+	// FindingsRound is the round that reported Findings, so a finding of the
+	// previous review keeps the id the review prompt gave it.
+	FindingsRound int
 	// FindingsRepeat reports whether Findings is a repeat review, so a
 	// should-fix finding outside the repair is not rendered as required.
 	FindingsRepeat bool
@@ -2250,6 +2301,7 @@ func factoryRoundCausesOf(i FactoryItem, round, at int) factoryRoundCauses {
 		// cleared its review (nits only, outside-repair should-fix only, or an
 		// accepted finding set) is not a repair round.
 		c.Findings = prev.Review
+		c.FindingsRound = prev.Number
 		c.FindingsRepeat = factoryRoundReviewRepeat(i, prev)
 		c.UnfixedEarlier = factoryUnfixedEarlierFindings(i, prev)
 	}

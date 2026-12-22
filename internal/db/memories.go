@@ -224,9 +224,9 @@ func (db *DB) GetMemory(id int64) (Memory, error) {
 	return m, nil
 }
 
-// Suggestion proposes promoting a project-scoped memory because another
-// project holds one with the same content.
-type Suggestion struct {
+// MemoryPromotionSuggestion proposes promoting a project-scoped memory because
+// another project holds one with the same content.
+type MemoryPromotionSuggestion struct {
 	MemoryID       int64
 	MatchProjectID int64
 	MatchRoot      string
@@ -240,7 +240,7 @@ type Suggestion struct {
 // always global: a project-scoped row records no workspace, so the spec's
 // second case (a match on the same workspace suggests workspace) cannot be
 // computed.
-func (db *DB) MemorySuggestions(projectID int64) ([]Suggestion, error) {
+func (db *DB) MemorySuggestions(projectID int64) ([]MemoryPromotionSuggestion, error) {
 	rows, err := db.sqlDB.Query(`
 		SELECT m.id, o.project_id, p.root_path
 		FROM memories m
@@ -252,10 +252,10 @@ func (db *DB) MemorySuggestions(projectID int64) ([]Suggestion, error) {
 		return nil, fmt.Errorf("query memory suggestions: %w", err)
 	}
 	defer rows.Close()
-	var out []Suggestion
+	var out []MemoryPromotionSuggestion
 	seen := map[int64]bool{}
 	for rows.Next() {
-		var s Suggestion
+		var s MemoryPromotionSuggestion
 		if err := rows.Scan(&s.MemoryID, &s.MatchProjectID, &s.MatchRoot); err != nil {
 			return nil, fmt.Errorf("scan memory suggestion: %w", err)
 		}

@@ -84,7 +84,14 @@ class RecoveryForm extends StatefulWidget {
     required this.onChanged,
     this.enabled = true,
     this.limit = RetryLimit.rounds,
+    this.initialNote = 'Continue',
+    this.initial,
   });
+
+  /// What the fields held when the form was last drawn, so a form drawn again
+  /// after a tab change opens with what the person typed rather than with its
+  /// defaults. Null opens with the defaults.
+  final RecoveryChoice? initial;
 
   /// The models the host serves, offered to the picker and to the thinking
   /// menu. Empty leaves the current model as the only choice, which is what an
@@ -101,13 +108,19 @@ class RecoveryForm extends StatefulWidget {
   /// allowance, and merges for a spent conflict-merge cap (design D3, D7).
   final RetryLimit limit;
 
+  /// What the note field opens with: the bridge's suggested retry instruction
+  /// when there is one, and `Continue` otherwise. It is editable, so the
+  /// person can say more than the brief.
+  final String initialNote;
+
   @override
   State<RecoveryForm> createState() => _RecoveryFormState();
 }
 
 class _RecoveryFormState extends State<RecoveryForm> {
-  final _count = TextEditingController(text: '1');
-  final _note = TextEditingController(text: 'Continue');
+  // Initialised in initState: widget is not available to a field initializer.
+  late final TextEditingController _count;
+  late final TextEditingController _note;
 
   /// The model chosen, or empty for the one the item already runs.
   String _model = '';
@@ -120,6 +133,15 @@ class _RecoveryFormState extends State<RecoveryForm> {
   @override
   void initState() {
     super.initState();
+    final initial = widget.initial;
+    _note = TextEditingController(text: initial?.note ?? widget.initialNote);
+    _count = TextEditingController(
+      text: initial == null
+          ? '1'
+          : '${widget.limit == RetryLimit.merges ? initial.merges : initial.rounds}',
+    );
+    _model = initial?.route.model ?? '';
+    _thinking = initial?.route.thinking ?? '';
     // The card holds the form's own initial choice, so a retry pressed before
     // a field changes still sends the limit that ran out and its one unit
     // (design D3, D7).
@@ -248,7 +270,9 @@ class _RecoveryFormState extends State<RecoveryForm> {
           onChanged: (_) => _report(),
         ),
         const SizedBox(height: Space.s12),
-        Field(
+        // Prose: a pre-filled brief runs longer than one line, so the note
+        // grows with what it holds rather than scrolling sideways.
+        Field.multiline(
           label: 'Note',
           controller: _note,
           hint: 'Why the work goes on',

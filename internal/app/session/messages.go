@@ -538,6 +538,94 @@ func (s *State) AddReflection(content string, candidate ReflectionCandidate) (Me
 	return msg, nil
 }
 
+// AddReflectionQueued commits the Reflection entry exactly as AddReflection does
+// and, when candidate carries project lessons, queues them as project suggestions
+// in the SAME project-database transaction through db.SaveReflectionCommit: the
+// message row, the branch tip and every suggestion insert/update commit together
+// or not at all. A candidate with no lesson calls ML-01's SaveReflectionMessage
+// path and returns no outcome. On any error nothing is appended, no id is
+// advanced, no event is published and no outcome is reported. workspace is the
+// session's workspace name for the shared-scope suppression check.
+func (s *State) AddReflectionQueued(content string, candidate ReflectionCandidate, projectID int64, workspace string) (Message, []db.QueueOutcome, error) {
+	raw, err := json.Marshal(candidate)
+	if err != nil {
+		return Message{}, nil, fmt.Errorf("marshal reflection candidate: %w", err)
+	}
+	s.mu.Lock()
+	if !s.persistenceEnabled() {
+		s.mu.Unlock()
+		return Message{}, nil, fmt.Errorf("reflection needs persistent session transcripts")
+	}
+	parent := s.leafID
+	createdAt := s.clockNow()
+
+	var (
+		dbID     int64
+		outcomes []db.QueueOutcome
+	)
+	if len(candidate.Lessons) == 0 {
+		dbID, err = s.db.SaveReflectionMessage(s.sessionID, content, createdAt, s.leafDBID, string(raw))
+	} else {
+		queue := make([]db.SuggestionQueue, 0, len(candidate.Lessons))
+		for _, l := range candidate.Lessons {
+			queue = append(queue, db.SuggestionQueue{
+				ProjectID: projectID,
+				Lesson:    l.Lesson,
+				Kind:      "fact",
+				Source: db.SuggestionSource{
+					SessionID:  s.sessionID,
+					Generation: candidate.Generation,
+					Rationale:  l.Rationale,
+					Turns:      l.Turns,
+				},
+			})
+		}
+		dbID, outcomes, err = s.db.SaveReflectionCommit(db.ReflectionCommit{
+			SessionID:      s.sessionID,
+			Content:        content,
+			CreatedAt:      createdAt,
+			ParentID:       s.leafDBID,
+			ReflectionJSON: string(raw),
+			ProjectID:      projectID,
+			Workspace:      workspace,
+			Queue:          queue,
+		})
+	}
+	if err != nil {
+		s.mu.Unlock()
+		return Message{}, nil, err
+	}
+	s.leafDBID = dbID
+	id := dbID
+	if id < s.nextMsgID {
+		id = s.nextMsgID
+	}
+	s.nextMsgID = id + 1
+	msg := Message{
+		ID:             id,
+		ParentID:       parent,
+		DBID:           dbID,
+		Role:           RoleSystem,
+		Content:        content,
+		ContentType:    ContentTypeReflection,
+		CreatedAt:      createdAt,
+		Final:          false,
+		ReflectionJSON: string(raw),
+	}
+	s.messages = append(s.messages, msg)
+	s.parentOf[id] = parent
+	if parent != 0 {
+		s.childrenOf[parent] = append(s.childrenOf[parent], id)
+	}
+	s.msgByID[id] = msg
+	s.leafID = id
+	published := msg
+	s.mu.Unlock()
+
+	s.publishEvent(EventMessageAdded, Event{Message: &published})
+	return msg, outcomes, nil
+}
+
 func (s *State) AddMessage(role Role, content string, contentType ContentType) {
 	s.appendMessage(role, content, contentType, false, false, "", 0, "", nil)
 }

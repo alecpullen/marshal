@@ -12509,3 +12509,112 @@ func TestManagementPanelPasteAndEscapeThroughModel(t *testing.T) {
 		}
 	})
 }
+
+// suggestionBrowser opens the memory browser over a project seeded with one
+// pending suggestion and one resolved suggestion, and switches to its
+// Suggestions mode with Tab.
+func suggestionBrowser(t *testing.T) (Model, *db.DB, int64) {
+	t.Helper()
+	database, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if err := database.Migrate(); err != nil {
+		t.Fatalf("Migrate failed: %v", err)
+	}
+	projectID, err := database.GetOrCreateProject("/repo", "repo")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject failed: %v", err)
+	}
+	now := time.Unix(100, 0).UTC()
+	if err := database.CreateSession("sess-1", projectID, "reflect", now); err != nil {
+		t.Fatalf("CreateSession failed: %v", err)
+	}
+	state := session.New(config.Default(), "/repo", now, session.Persistence{DB: database, SessionID: "sess-1"})
+	// One live turn so the cited turn resolves on the agent side.
+	state.AddMessage(session.RoleUser, "question", session.ContentTypePlain)
+	msgs := state.Messages()
+	turn := fmt.Sprintf("%d", msgs[len(msgs)-1].ID)
+	source := db.SuggestionSource{SessionID: "sess-1", Generation: "gen-1", Turns: []string{turn}}
+	if outcome, err := database.QueueSuggestion(context.Background(), projectID, "", db.SuggestionQueue{
+		Lesson: "check the package first", Kind: "fact", Source: source,
+	}, now); err != nil || outcome.Action != db.QueueQueued {
+		t.Fatalf("queue pending suggestion = %+v, %v", outcome, err)
+	}
+	resolved, err := database.QueueSuggestion(context.Background(), projectID, "", db.SuggestionQueue{
+		Lesson: "run the tests twice", Kind: "fact", Source: source,
+	}, now)
+	if err != nil || resolved.Action != db.QueueQueued {
+		t.Fatalf("queue resolved suggestion = %+v, %v", resolved, err)
+	}
+	if _, err := database.DismissSuggestion(context.Background(), projectID, resolved.SuggestionID, 1, now); err != nil {
+		t.Fatalf("DismissSuggestion failed: %v", err)
+	}
+
+	m := testModelWith(t, service.Deps{State: state, ProjectID: projectID})
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'k', Mod: tea.ModCtrl})
+	m = updated.(Model)
+	if !m.dock.IsOpen() {
+		t.Fatal("Ctrl+K did not open the memory browser")
+	}
+	return m, database, projectID
+}
+
+func TestMemoryBrowserOpensTheSuggestionsMode(t *testing.T) {
+	m, _, _ := suggestionBrowser(t)
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m = updated.(Model)
+	view := dockPanelView(t, m, 80, 30)
+	if !strings.Contains(view, "Pending (1)") {
+		t.Fatalf("view is missing the pending group:\n%s", view)
+	}
+	if !strings.Contains(view, "Resolved (1)") {
+		t.Fatalf("view is missing the resolved group:\n%s", view)
+	}
+	if !strings.Contains(view, "check the package first") {
+		t.Fatalf("view is missing the pending lesson:\n%s", view)
+	}
+	if !strings.Contains(view, "run the tests twice") {
+		t.Fatalf("view is missing the resolved lesson:\n%s", view)
+	}
+}
+
+func TestMemoryBrowserClosesAfterAnApprovalReceipt(t *testing.T) {
+	m, database, projectID := suggestionBrowser(t)
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m = updated.(Model)
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("enter on a pending row emitted no command")
+	}
+	msg := cmd()
+	if _, ok := msg.(memory.SuggestionActionMsg); !ok {
+		t.Fatalf("cmd() = %T, want memory.SuggestionActionMsg", msg)
+	}
+	updated, _ = m.Update(msg)
+	m = updated.(Model)
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "✓ approved suggestion: check the package first") {
+		t.Fatalf("approval receipt was not noted:\n%s", view)
+	}
+	rows, err := database.ListSuggestions(context.Background(), projectID)
+	if err != nil {
+		t.Fatalf("ListSuggestions: %v", err)
+	}
+	approved := false
+	for _, row := range rows {
+		if row.State == db.SuggestionStatePending {
+			t.Fatalf("suggestions = %+v, want no pending row left", rows)
+		}
+		if row.ID == 1 && row.State == db.SuggestionStateApproved {
+			approved = true
+		}
+	}
+	if !approved {
+		t.Fatalf("suggestions = %+v, want the approved suggestion", rows)
+	}
+}

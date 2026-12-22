@@ -89,13 +89,27 @@ const (
 const synthesizeImplementerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "leftForPerson", "narration", "roundNote"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "leftForPerson", "narration", "roundNote", "findingResponses"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete", "partial"]},
     "summary": {"type": "string"},
     "question": {"type": "string"},
     "reason": {"type": "string", "description": "Why the turn did not finish; required when outcome is incomplete or needs_input."},
     "roundNote": {"type": "string"},
+    "findingResponses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status", "where", "reason"],
+        "properties": {
+          "id": {"type": "string"},
+          "status": {"type": "string", "enum": ["fixed", "disputed", "deferred", "unanswered"]},
+          "where": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    },
     "choices": {
       "type": "array",
       "items": {
@@ -191,10 +205,12 @@ const synthesizeReviewerSchema = `{
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "fixed"],
+        "required": ["id", "fixed", "verdict", "reason"],
         "properties": {
           "id": {"type": "string"},
-          "fixed": {"type": "boolean"}
+          "fixed": {"type": "boolean"},
+          "verdict": {"type": "string", "enum": ["", "accepted", "rejected"]},
+          "reason": {"type": "string"}
         }
       }
     },
@@ -1055,6 +1071,7 @@ func synthesizeDropForeignFields(res *acpwire.SynthesizeReportResult, role, outc
 	if role != acpwire.SynthesizeRoleImplementer || outcome != acpwire.SynthesizeOutcomeComplete {
 		res.Narration = nil
 		res.RoundNote = ""
+		res.FindingResponses = nil
 	}
 }
 
@@ -1079,7 +1096,43 @@ func synthesizeNormalizeNarration(res *acpwire.SynthesizeReportResult, outcome s
 		synthesizeClampNarration(res.Narration)
 	}
 	res.RoundNote = synthesizeTruncateRunes(strings.TrimSpace(res.RoundNote), synthesizeMaxSectionRunes)
+	res.FindingResponses = synthesizeNormalizeFindingResponses(res.FindingResponses)
 	return nil
+}
+
+// synthesizeNormalizeFindingResponses trims an implementer's answers to the
+// findings its repair report was sent, drops an entry with no id or a status
+// that is not fixed, disputed, deferred or unanswered, and keeps the first
+// answer for an id listed twice.
+func synthesizeNormalizeFindingResponses(raw []acpwire.SynthesizeFindingResponse) []acpwire.SynthesizeFindingResponse {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(raw))
+	kept := make([]acpwire.SynthesizeFindingResponse, 0, len(raw))
+	for _, response := range raw {
+		id := strings.TrimSpace(response.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		status := strings.TrimSpace(response.Status)
+		switch status {
+		case "fixed", "disputed", "deferred", "unanswered":
+		default:
+			continue
+		}
+		seen[id] = true
+		kept = append(kept, acpwire.SynthesizeFindingResponse{
+			ID:     id,
+			Status: status,
+			Where:  strings.TrimSpace(response.Where),
+			Reason: strings.TrimSpace(response.Reason),
+		})
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
 }
 
 // synthesizeNormalizeReview validates and normalizes a reviewer's report.
@@ -1161,6 +1214,13 @@ func synthesizeNormalizeFindingAnswers(raw []acpwire.SynthesizeFindingAnswer, re
 		if answer.ID == "" {
 			continue
 		}
+		answer.Verdict = strings.TrimSpace(answer.Verdict)
+		answer.Reason = strings.TrimSpace(answer.Reason)
+		switch answer.Verdict {
+		case "", "accepted", "rejected":
+		default:
+			return nil, fmt.Errorf(`findingAnswers lists id %q with verdict %q, which is not "accepted" or "rejected"`, answer.ID, answer.Verdict)
+		}
 		if prev, ok := fixed[answer.ID]; ok {
 			if prev != answer.Fixed {
 				return nil, fmt.Errorf(`findingAnswers lists id %q with conflicting "fixed" values: each id must appear once`, answer.ID)
@@ -1168,6 +1228,7 @@ func synthesizeNormalizeFindingAnswers(raw []acpwire.SynthesizeFindingAnswer, re
 			continue
 		}
 		fixed[answer.ID] = answer.Fixed
+		answer.Fixed = answer.Fixed || answer.Verdict == "accepted"
 		answers = append(answers, answer)
 	}
 	if review != nil {
@@ -1505,7 +1566,7 @@ Rules:
 - Report every finding the reviewer reported, with the severity the reviewer gave it: "blocking", "should-fix" or "nit". Never drop a finding, never merge two into one, and never downgrade or upgrade a severity — a "blocking" finding stays "blocking".
 - Quote the reviewer's own title, or use its first line; keep its path, line and body. Do not invent a finding, a file or a line number.
 - A finding the reviewer reports in code the repair did not touch is marked outsideRepair true; leave outsideRepair false for a finding inside the repair's changes or on a first review.
-- When the review context lists required finding answers — each with its id — transcribe the reviewer's answer for every one into findingAnswers: {"id": the id, "fixed": true if the reviewer says the repair fixed it, false if it did not}. Every listed id must appear once. Leave findingAnswers empty when no ids are listed.
+- When the review context lists required finding answers — each with its id — transcribe the reviewer's answer for every one into findingAnswers: {"id": the id, "fixed": true if the reviewer says the repair fixed it, false if it did not, "verdict": "accepted" or "rejected" when the reviewer accepted or rejected the implementer's dispute or deferral, "reason": the reviewer's reason}. Every listed id must appear once. Leave findingAnswers empty when no ids are listed.
 - When the review says it could not read something it needed (a missing file, an unreadable diff, a truncated plan), set inputsAccessible to false and put a reason naming that input. Never report a review of a change the reviewer could not see.
 - findings is an empty array only when the reviewer completed the review and found nothing.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a non-empty reason saying why the review was cut off or never reached a verdict. The reason is required: an incomplete answer with an empty reason is refused and costs the one repair retry. Never report "incomplete" work as "complete".
@@ -1520,6 +1581,7 @@ Rules:
 Rules:
 - Use outcome "complete" only when the turn finished the task. It needs a summary of what changed and a narration: issue (the problem the change solves) and approach (what the change does about it), plus existingBehaviour, alternatives, tradeoffs, choice, verification and limitations wherever the turn shows them.
 - If the turn wrote a separate short note on what this round did and why (a round note, beside the whole-change narration), copy it into roundNote in the turn's own words; otherwise leave roundNote empty. Never invent one for a round that wrote none.
+- When the turn was sent findings in a repair prompt (each with an id), transcribe its answer for every one into findingResponses: {"id": the id, "status": "fixed", "disputed", "deferred" or "unanswered", "where": what a fixed answer names as the commit or path:line, "reason": why a disputed or deferred answer says so} in the turn's own words. Use status "unanswered" for an id the report does not mention. Leave findingResponses empty when the turn was sent no findings.
 - Use outcome "partial" when the turn handed work back on purpose: it finished part of the plan, committed that work, and said what is left. It needs a non-empty summary of what it finished and a non-empty "remaining" list, one entry per piece of plan work still to do, in the turn's own words. "I stopped at task 2; tasks 2b and 3 remain" is partial. Say what remains as work, not as an apology.
 - Use outcome "incomplete" with a non-empty reason saying why the turn did not finish when the turn did not reach a state it chose: it was cut off, its output stopped mid-sentence or ran out of room, it stopped without saying why, or its output cannot be read. That is a turn with no usable account of itself, and a person has to look at it. The reason is required: an incomplete answer with an empty reason is refused and costs the one repair retry.
 - These two are not interchangeable. A hand-back names what is left and can be resumed exactly where it stopped; a cut-off turn cannot be resumed, because nothing in it says what is missing. When the turn names what remains, answer "partial". When you cannot tell what it did or what is left, answer "incomplete". Never answer "complete" for either, and never answer "partial" for a turn you could not read.

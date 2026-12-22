@@ -56,11 +56,10 @@ void main() {
       ),
       findsOneWidget,
     );
-    // The line is in the Settings row and above the round list: both
-    // surfaces the plan gives it read the same line from the model.
+    // The line sums the rounds above the round list (D11, D13).
     expect(
       find.text('Repair 2 of 3 · 1 merge · 1 question · 1 resume'),
-      findsNWidgets(2),
+      findsOneWidget,
     );
     for (final round in item.rounds) {
       expect(find.text(roundNumberWords(round.number)), findsOneWidget);
@@ -70,9 +69,7 @@ void main() {
     }
   });
 
-  testWidgets('a round without causes reads as its number alone', (
-    tester,
-  ) async {
+  testWidgets('rounds without causes are left out (D13)', (tester) async {
     final item = factoryItem(
       state: 'implementing',
       rounds: [factoryRound(number: 1), factoryRound(number: 2)],
@@ -88,9 +85,14 @@ void main() {
       height: 2400,
     );
 
-    // No line when the rounds record no causes, and the two rounds say they
-    // recorded none.
-    expect(find.text('Round 2'), findsOneWidget);
-    expect(find.text(noRoundCauseWords), findsNWidgets(2));
+    // Rounds get their own section only when a round has a recorded cause.
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Label && widget.text == roundsLabel,
+      ),
+      findsNothing,
+    );
+    expect(find.text('Round 2'), findsNothing);
+    expect(find.text(noRoundCauseWords), findsNothing);
   });
 }

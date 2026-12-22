@@ -1,35 +1,15 @@
 import 'dart:async';
 
-import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/floor_model.dart' show FloorOrderSummary;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
 import '../../model/work_item_model.dart' show WorkItemView;
-import '../factory/item_asks.dart';
-import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
+import 'now_asks.dart';
 import 'now_detail.dart';
 import 'now_list.dart';
 
-/// Posts an answer and says when it has been sent: the signature of
-/// `InboxModel.answer`, whose future the place waits on before it moves the
-/// selection on.
-typedef NowAnswer = Future<void> Function(
-  inbox.Ask ask,
-  inbox.AskAction action, {
-  String? reply,
-  List<String>? answers,
-});
-
-/// Builds a work item's asks for [view], wired to the factory store the way
-/// the item's page wires them. [command] runs one store command, keeping the
-/// bridge's refusal; [error] is the last such refusal for this item, to be
-/// drawn beside the card.
-typedef NowItemAsks = ItemAsks Function(
-  WorkItemView view, {
-  required Future<void> Function(Future<Object?> Function() action) command,
-  String? error,
-});
+export 'now_asks.dart' show NowAnswer, NowItemAsks;
 
 /// Now (Studio redesign D3, D8, D10): the start page list and its states,
 /// with the selected entry's detail beside it at or above `Layout.medium` and
@@ -132,24 +112,16 @@ class NowPlace extends StatefulWidget {
 }
 
 class _NowPlaceState extends State<NowPlace> {
-  /// One controller per work item whose asks Now answers, so a typed answer,
-  /// a form, a confirmation, a command in flight or a refusal outlives a poll
-  /// and the pane swapping to another row. They are the item page's own
-  /// [ItemAskController]: the one builder of an item's ask actions.
-  final _controllers = <String, ItemAskController>{};
-
-  /// The bridge's refusal of the last command, per item.
-  final _errors = <String, String>{};
+  /// The ask rules, shared with Work: one controller per work item whose asks
+  /// Now answers, so a typed answer, a form, a confirmation, a command in
+  /// flight or a refusal outlives a poll and the pane swapping to another row.
+  late final _desk = NowAskDesk(onChanged: _changed);
 
   @override
   void dispose() {
-    for (final controller in _controllers.values) {
-      controller.dispose();
-    }
+    _desk.dispose();
     super.dispose();
   }
-
-  static String _key(NowEntry entry) => '${entry.host}/${entry.id}';
 
   /// The groups of Now as the place draws them: the empty state shows
   /// running and ready work only (§5.4).
@@ -169,191 +141,26 @@ class _NowPlaceState extends State<NowPlace> {
     ];
   }
 
-  /// The controller for [entry]'s item, bound to the item as it is now, or
-  /// null when the entry is not a work item with asks to answer here.
-  ItemAskController? _controllerFor(NowEntry entry) {
-    final build = widget.itemAsksFor;
-    final view = _viewFor(entry);
-    if (build == null || view == null || view.asks.isEmpty) return null;
-    final key = _key(entry);
-    final controller = _controllers.putIfAbsent(key, () {
-      final made = ItemAskController();
-      made.addListener(_changed);
-      return made;
-    });
-    // The pane is where a confirmation, a form or a refusal is drawn: an
-    // action pressed on a row selects it.
-    controller.onNeedsCard = () => _select(entry);
-    final config = build(
-      view,
-      command: (action) => _command(key, action),
-      error: _errors[key],
-    );
-    controller.bind(
-      ItemAsks(
-        controller: controller,
-        reason: entry.kind == NowGroupKind.stopped
-            ? AskReason(
-                status: Status.failed,
-                heading: 'Why it stopped',
-                sentence: _cause(entry, view),
-              )
-            : null,
-        item: view,
-        now: widget.now,
-        conflict: config.conflict,
-        outcome: config.outcome,
-        models: config.models,
-        onApprove: config.onApprove,
-        onAnswer: config.onAnswer,
-        onRetryWork: config.onRetryWork,
-        onReconcile: config.onReconcile,
-        onComplete: config.onComplete,
-        onMergeAndComplete: config.onMergeAndComplete,
-        onReopen: config.onReopen,
-        onProposeChange: config.onProposeChange,
-        onDropNeed: config.onDropNeed,
-        onStop: config.onStop,
-        onAccept: config.onAccept,
-        onAdoptHead: config.onAdoptHead,
-        onStopWorker: config.onStopWorker,
-        onDeliveryChoice: config.onDeliveryChoice,
-        onOpenItem: config.onOpenItem,
-      ),
-    );
-    return controller;
-  }
-
-  static String _cause(NowEntry entry, WorkItemView view) {
-    final reason = view.decisionReason.trim();
-    return reason.isNotEmpty ? reason : entry.sentence;
-  }
-
   void _changed() {
     if (mounted) setState(() {});
   }
 
   void _select(NowEntry entry) => widget.onSelect?.call(entry);
 
-  /// Runs one store command, keeping the bridge's refusal to say beside the
-  /// card, and leaving the action where it was so the person can decide again.
-  Future<void> _command(String key, Future<Object?> Function() action) async {
-    try {
-      await action();
-      if (mounted) setState(() => _errors.remove(key));
-    } catch (error) {
-      if (mounted) setState(() => _errors[key] = describeFailure(error));
-    }
-  }
+  List<AskAction> _rowActions(BuildContext context, NowEntry entry) =>
+      _desk.rowActions(context, entry);
 
-  /// A row's inline actions (D6), drawn from the ask rules the item's page and
-  /// the Inbox use. A work item's asks come from its [ItemAskController]; an
-  /// inbox ask with one or two plain choices posts them; anything that needs
-  /// more (several questions, a typed answer, an item's own decision) offers
-  /// *Answer*, which selects the row, where the pane collects it. A tap never
-  /// does less than its label says.
-  List<AskAction> _rowActions(BuildContext context, NowEntry entry) {
-    final controller = _controllerFor(entry);
-    if (controller != null) {
-      final first = controller.item.asks.first;
-      final built = controller.rowActions(context, first);
-      return built.isEmpty ? [_answerAction(entry)] : built;
-    }
-    final ask = entry.ask;
-    if (ask == null) return const [];
-    // A stopped item whose asks are not wired here is answered on its page
-    // and in the pane, which opens it: *Answer* selects the row.
-    if (entry.kind == NowGroupKind.stopped) return [_answerAction(entry)];
-    if (entry.kind != NowGroupKind.needsYou) return const [];
-    final actions = ask.actions;
-    final sending = ask.state == inbox.AskState.sending;
-    final failed = ask.state == inbox.AskState.failed;
-    final inline =
-        !ask.answeredInThread &&
-        ask.questions.length < 2 &&
-        !failed &&
-        actions.isNotEmpty &&
-        actions.length <= 2 &&
-        actions.every(
-          (action) =>
-              action.kind == inbox.AskActionKind.option ||
-              action.kind == inbox.AskActionKind.decline ||
-              action.kind == inbox.AskActionKind.retry ||
-              action.kind == inbox.AskActionKind.dismiss ||
-              action.kind == inbox.AskActionKind.overrideBudget,
-        );
-    if (!inline) {
-      final onlyOpen =
-          actions.isNotEmpty &&
-          actions.every((action) => action.kind == inbox.AskActionKind.open);
-      return [_answerAction(entry, label: onlyOpen ? 'Open' : 'Answer')];
-    }
-    final post = widget.onAnswer;
-    return [
-      for (final action in actions)
-        AskAction(
-          action.label,
-          primary: action.primary,
-          note: action.note,
-          onTap: post == null || sending
-              ? null
-              : () => unawaited(post(ask, action)),
-        ),
-    ];
-  }
-
-  AskAction _answerAction(NowEntry entry, {String label = 'Answer'}) =>
-      AskAction(label, primary: true, onTap: () => _select(entry));
-
-  /// The ask and its answers for the pane: the item's own cards for a work
-  /// item, or the inbox's `AnswerableAsk`, which keeps the reply field, the
-  /// questions' fields, the failure and *Try again*.
+  /// The ask and its answers for the pane; an inbox answer that went through
+  /// selects the next entry.
   ({Widget? card, bool hasReason}) _card(
     BuildContext context,
     NowEntry entry,
     List<NowGroup> groups,
-  ) {
-    final controller = _controllerFor(entry);
-    if (controller != null) {
-      final reasoned = entry.kind == NowGroupKind.stopped;
-      return (
-        card: ListenableBuilder(
-          listenable: controller,
-          builder: (context, _) => controller.view(context),
-        ),
-        hasReason: reasoned && controller.absorbsReason(),
-      );
-    }
-    final ask = entry.ask;
-    if (ask == null || entry.kind == NowGroupKind.stopped) {
-      return (card: null, hasReason: false);
-    }
-    final open = widget.onOpenFullPage;
-    final openItem = widget.onOpenItem;
-    return (
-      card: AnswerableAsk(
-        key: ValueKey('now-ask-${ask.key}'),
-        ask: ask,
-        placement: AskPlacement.detail,
-        now: widget.now,
-        showHeader: false,
-        onAnswer: widget.onAnswer == null
-            ? null
-            : (ask, action, {reply, answers}) => unawaited(
-                _answered(
-                  widget.onAnswer!(ask, action, reply: reply, answers: answers),
-                  entry,
-                  groups,
-                ),
-              ),
-        onOpenSource: open == null ? null : () => open(entry),
-        onOpenItem: openItem == null
-            ? null
-            : (itemID) => openItem(entry.host, itemID),
-      ),
-      hasReason: false,
-    );
-  }
+  ) => _desk.card(
+    context,
+    entry,
+    afterAnswer: (sent) => _answered(sent, entry, groups),
+  );
 
   /// After an answer is sent: select the next entry, but only when it went
   /// through. A refusal leaves the pane on its ask, with the reason and *Try
@@ -385,6 +192,16 @@ class _NowPlaceState extends State<NowPlace> {
 
   @override
   Widget build(BuildContext context) {
+    _desk.configure(
+      itemAsksFor: widget.itemAsksFor,
+      orders: widget.orders,
+      statuses: widget.statuses,
+      now: widget.now,
+      onAnswer: widget.onAnswer,
+      onSelect: _select,
+      onOpenFullPage: widget.onOpenFullPage,
+      onOpenItem: widget.onOpenItem,
+    );
     final state = widget.state;
     if (state != null && state != StateKind.stale && state != StateKind.empty) {
       return PageBody(title: 'Now', children: [_stateMessage(state)]);
@@ -489,33 +306,7 @@ class _NowPlaceState extends State<NowPlace> {
     return null;
   }
 
-  /// The item's data, as `WorkItemView.of` builds it for the work-item
-  /// screen: from the stopped or running order, or the order an ask's thread
-  /// names.
-  WorkItemView? _viewFor(NowEntry entry) {
-    final order = entry.order ?? _orderForAsk(entry.ask);
-    if (order == null) return null;
-    final status = widget.statuses[(order.host, order.item.id)];
-    return WorkItemView.of(
-      order.host,
-      order.item,
-      items: [for (final each in widget.orders) each.item],
-      held: status?.held != null,
-      hold: status?.held,
-      status: status,
-      now: widget.now,
-    );
-  }
-
-  /// The order whose item an ask's thread is, when the fleet lists it.
-  FloorOrderSummary? _orderForAsk(inbox.Ask? ask) {
-    final thread = ask?.thread;
-    if (thread == null) return null;
-    for (final order in widget.orders) {
-      if (order.item.id == thread.id) return order;
-    }
-    return null;
-  }
+  WorkItemView? _viewFor(NowEntry entry) => _desk.viewFor(entry);
 
   /// Selects the next entry in the same group, or the next group's first
   /// entry when that group is empty, after an answer is sent.

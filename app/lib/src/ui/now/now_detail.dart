@@ -30,9 +30,19 @@ class NowDetail extends StatefulWidget {
     this.onClose,
     this.onOpenFullPage,
     this.onOpenActivity,
+    this.label,
+    this.tone,
   });
 
   final NowEntry entry;
+
+  /// What the header's status word says, when the entry's kind and ask would
+  /// not say it: Work's pane words a running or queued item by who has its
+  /// next move. Null leaves the word to the entry.
+  final String? label;
+
+  /// The status colour of [label]. Null is the entry's own.
+  final Status? tone;
 
   /// What a relative age is measured against.
   final DateTime now;
@@ -113,9 +123,9 @@ class _NowDetailState extends State<NowDetail> {
       if (where != null && where.isNotEmpty) where,
       if (age != null && age.isNotEmpty) age,
     ].join(' · ');
-    final tone = entry.kind == NowGroupKind.stopped
-        ? Status.failed
-        : Status.needsYou;
+    final tone =
+        widget.tone ??
+        (entry.kind == NowGroupKind.stopped ? Status.failed : Status.needsYou);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -124,7 +134,7 @@ class _NowDetailState extends State<NowDetail> {
           children: [
             Expanded(
               child: Text(
-                _toneLabel(entry),
+                widget.label ?? _toneLabel(entry),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: e.label.tint(tone.color(e)),

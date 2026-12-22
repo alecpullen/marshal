@@ -6,6 +6,9 @@ import 'package:flutter/foundation.dart';
 /// same widget for now, and a planned place draws the message that says which
 /// phase brings it.
 enum PlaceKind {
+  /// Work (Studio redesign D14): the place that was the Factory Floor. The
+  /// kind keeps its old name because every caller that asks which place is on
+  /// screen already says `floor`; [work] is the name a reader looks for.
   floor,
   overview,
   inbox,
@@ -27,7 +30,11 @@ enum PlaceKind {
   thread,
   automations,
   library,
-  settings,
+  settings;
+
+  /// Work: the Factory Floor's new name. A link that says `/floor` parses to
+  /// it, and `/work` is what it is written as.
+  static const PlaceKind work = floor;
 }
 
 /// The path segment that names a plan run: `/run/<id>` or `/run/<host>/<id>`.
@@ -83,6 +90,14 @@ const linkShowKey = 'show';
 
 /// The path segment that names Now: `/now`, `/now/<host>/<id>`.
 const nowSegment = 'now';
+
+/// The query key Work's link names its view under: `/work?view=timeline` or
+/// `/work?view=queue`. The list is the place's own view and writes no key.
+const linkViewKey = 'view';
+
+/// The path segment that names Work: `/work`, `/work/<host>/<id>`. The Floor's
+/// old `/floor` parses to the same place and is redirected to this one.
+const workSegment = 'work';
 
 /// The host a Floor item link leaves out of its value: the daemon on the
 /// machine the Studio is served from, which is the one a bare item id means.
@@ -225,39 +240,51 @@ class Place {
     return id == null || id <= 0 ? null : id;
   }
 
-  /// The Floor with [host]'s [id] open (floor-attention D10):
-  /// `/floor?item=<host>/<id>`, or `/floor?item=<id>` for the local host.
+  /// Work (Studio redesign D14), with [host]'s [id] selected when both are
+  /// given and [view] (`timeline` or `queue`) shown instead of the list.
   ///
-  /// It is what a notification points at, so a tap on a phone lands on the
-  /// ask, one tap from answering it. The query map holds the value decoded —
-  /// `formatPlace` and `linkQuery` encode and decode it — so an id that holds a
-  /// slash survives because only the first slash separates the host. Dart cannot
-  /// give a factory and the [floorItem] getter one name, so the factory says
-  /// what it makes.
-  static Place floorWithItem(String host, String id) => Place(
-    PlaceKind.floor,
-    query: Map<String, String>.unmodifiable({
-      linkItemKey: host.isEmpty || host == floorLocalHost ? id : '$host/$id',
-    }),
-  );
+  /// `/work`, `/work/<host>/<id>` and `/work?view=timeline|queue`. It is the
+  /// place the Floor was: the kind is still [PlaceKind.floor], the same as
+  /// [PlaceKind.work].
+  Place.work({String? host, String? id, String? view})
+    : this(
+        PlaceKind.floor,
+        host: id == null
+            ? null
+            : (host == null || host.isEmpty ? floorLocalHost : host),
+        id: id,
+        query: view == null || view.isEmpty
+            ? const {}
+            : Map<String, String>.unmodifiable({linkViewKey: view}),
+      );
 
-  /// The item a Floor link opens, or null when it names none: a link written
-  /// before the Studio had item links, or a Floor a person reached another way.
+  /// Work with [host]'s [id] selected: what a notification points at, so a tap
+  /// on a phone lands on the ask, one tap from answering it (floor-attention
+  /// D10). It is `/work/<host>/<id>`, with `local` for a host-less link.
+  static Place floorWithItem(String host, String id) =>
+      Place.work(host: host, id: id);
+
+  /// The item a Work link opens, or null when it names none.
   ///
-  /// The query map's values arrive decoded ([linkQuery] reads the URL with
-  /// `Uri.splitQueryString`, and [floorWithItem] stores what that would return),
-  /// so this splits and does not decode again: a second decode would turn an id
-  /// that merely looks escaped — `a%20b` — into a different id.
+  /// A Floor link written before Work (`/floor?item=<host>/<id>`) names its
+  /// item in the query, and is still read: the query map's values arrive
+  /// decoded, so this splits and does not decode again. Only the first slash
+  /// separates, because an id may hold slashes of its own.
   ({String host, String id})? get floorItem {
     if (kind != PlaceKind.floor) return null;
+    final named = id;
+    if (named != null && named.isNotEmpty) {
+      return (host: host ?? floorLocalHost, id: named);
+    }
     final raw = query[linkItemKey];
     if (raw == null || raw.isEmpty) return null;
     final cut = raw.indexOf('/');
-    // Only the first slash separates: an id may hold slashes of its own, and the
-    // host is a name that never does.
     if (cut < 0) return (host: floorLocalHost, id: raw);
     return (host: raw.substring(0, cut), id: raw.substring(cut + 1));
   }
+
+  /// The view a Work link names: `timeline`, `queue`, or null for the list.
+  String? get workView => kind == PlaceKind.floor ? query[linkViewKey] : null;
 
   final PlaceKind kind;
 
@@ -439,7 +466,6 @@ int sectionIndex(Place place) {
 /// reaches the screen that would open it (F8 decision 2). `/` still parses to
 /// the overview, because anything this build does not know does.
 const _segments = {
-  PlaceKind.floor: 'floor',
   PlaceKind.overview: 'overview',
   PlaceKind.inbox: 'inbox',
   PlaceKind.pulls: 'pulls',
@@ -470,7 +496,34 @@ Place parsePlace(String path) {
   }
   final query = linkQuery(path);
   final place = _placeOf(parts);
+  if (place.kind == PlaceKind.floor) return _workWithQuery(place, query);
   return query.isEmpty ? place : place.withQuery(query);
+}
+
+/// Work with a link's query: the `view` it names, and — for a link written
+/// before Work — the `item` it names, which becomes the place's own host and
+/// id as `/work/<host>/<id>` has them.
+Place _workWithQuery(Place place, Map<String, String> query) {
+  if (query.isEmpty) return place;
+  var host = place.host;
+  var id = place.id;
+  final item = query[linkItemKey];
+  if (id == null && item != null && item.isNotEmpty) {
+    final cut = item.indexOf('/');
+    host = cut < 0 ? floorLocalHost : item.substring(0, cut);
+    id = cut < 0 ? item : item.substring(cut + 1);
+  }
+  final rest = <String, String>{
+    for (final entry in query.entries)
+      if (entry.key != linkItemKey && entry.key != linkShowKey)
+        entry.key: entry.value,
+  };
+  return Place(
+    PlaceKind.floor,
+    host: host,
+    id: id,
+    query: Map<String, String>.unmodifiable(rest),
+  );
 }
 
 /// The link keys [path]'s query carries, and no others: a query a person
@@ -489,6 +542,7 @@ Map<String, String> linkQuery(String path) {
       linkSubagentKey,
       linkItemKey,
       linkShowKey,
+      linkViewKey,
     ]) {
       final value = params[key];
       if (value != null && value.isNotEmpty) out[key] = value;
@@ -506,8 +560,13 @@ Place _placeOf(List<String> parts) {
   if (parts.isEmpty) return const Place.floor();
 
   switch (parts.first) {
-    case 'floor':
-      return parts.length == 1 ? const Place.floor() : _unknown;
+    case 'floor' || workSegment:
+      // `/work` names Work; `/work/<host>/<id>` names the selection in it. The
+      // old `/floor` is the same place, and `/floor/<host>/<id>` too.
+      if (parts.length == 1) return const Place.floor();
+      return parts.length == 3
+          ? Place.work(host: parts[1], id: parts[2])
+          : _unknown;
     case 'overview':
       return parts.length == 1 ? const Place.overview() : _unknown;
     case 'inbox':
@@ -610,6 +669,7 @@ String formatPlace(Place place) {
             ? '/$segment'
             : '/$segment/${Uri.encodeComponent(section)}')
       : switch (place.kind) {
+          PlaceKind.floor => _workPath(place),
           PlaceKind.now => _nowPath(place),
           PlaceKind.marshal => _marshalPath(place),
           PlaceKind.run => _targetPath(runSegment, place),
@@ -635,6 +695,14 @@ String formatPlace(Place place) {
           '${Uri.encodeQueryComponent(entries[key]!)}',
   ].join('&');
   return '$path?$query';
+}
+
+/// `/work` or `/work/<host>/<id>`: the path [parsePlace] reads back as Work.
+String _workPath(Place place) {
+  final id = place.id;
+  if (id == null) return '/$workSegment';
+  return '/$workSegment/${Uri.encodeComponent(place.host ?? floorLocalHost)}/'
+      '${Uri.encodeComponent(id)}';
 }
 
 /// `/now` or `/now/<host>/<id>`: the path [parsePlace] reads back as Now.

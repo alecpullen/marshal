@@ -139,12 +139,7 @@ void main() {
       for (final row in tester.widgetList<NavRow>(find.byType(NavRow)))
         row.label,
     ];
-    expect(labels.take(4), [
-      'Now',
-      'Factory floor',
-      'Pull requests',
-      'Marshal',
-    ]);
+    expect(labels.take(4), ['Now', 'Work', 'Pull requests', 'Marshal']);
     expect(find.text('Hosts'), findsOneWidget);
   });
 

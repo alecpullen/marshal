@@ -105,7 +105,7 @@ void main() {
         // start page, and Factory floor stays beside it.
         final nav = shellNavFor(first);
         final labels = [for (final place in nav.fixed) place.label];
-        expect(labels, containsAll(['Now', 'Factory floor', 'Pull requests']));
+        expect(labels, containsAll(['Now', 'Work', 'Pull requests']));
         expect(
           [
             for (final place in nav.fixed)

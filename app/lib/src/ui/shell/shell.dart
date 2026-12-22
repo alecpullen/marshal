@@ -76,6 +76,7 @@ import 'frame.dart';
 import 'host_switcher.dart';
 import 'keys.dart';
 import 'placeholder.dart';
+import 'place_slide.dart';
 import 'search_popover.dart';
 
 /// Builds the handoff review for a plan (F6 decision 8), bound to the frozen
@@ -784,7 +785,13 @@ class _ShellState extends State<Shell> {
   }
 
   /// The place's content, or the state that stands in for it (§7).
-  Widget _content() {
+  Widget _content() => PlaceSlide(
+    placeKey: widget.place.kind,
+    rank: placeRank(widget.place.kind),
+    child: _contentOf(),
+  );
+
+  Widget _contentOf() {
     final body = _body();
     final notice = widget.notice;
     if (notice == null) return body;
@@ -1587,6 +1594,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _written = page.place;
     _notice = page.notice;
     _floorSelection = page.place.floorItem;
+    _floorView = _workViewOf(page.place) ?? _floorView;
   }
 
   /// Makes [next] the place on screen without asking the guard: the address
@@ -1597,6 +1605,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       _notice = null;
       _place = next;
       _floorSelection = next.floorItem;
+      _floorView = _workViewOf(next) ?? _floorView;
     });
   }
 
@@ -2033,8 +2042,43 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // item it opens is the one the address names: a reload, Back and a
       // notification all land on the same ask.
       _floorSelection = next.floorItem;
+      _floorView = _workViewOf(next) ?? _floorView;
     });
     _writeAddress(next);
+  }
+
+  /// The view a Work place names, as the screen's own enum: null when the place
+  /// is not Work, so the view the person is on is kept. A Work place that names
+  /// none is the list: `/work` is what Back returns to from `?view=timeline`.
+  /// Selecting an item keeps the view because the place it writes carries it
+  /// (`_showFloorItem`), not because a missing one is ignored.
+  FloorView? _workViewOf(Place place) {
+    if (place.kind != PlaceKind.floor) return null;
+    return switch (place.workView) {
+      'timeline' => FloorView.timeline,
+      'queue' => FloorView.queue,
+      _ => FloorView.list,
+    };
+  }
+
+  /// Writes the view the person moved Work to into the address, so a reload
+  /// or a shared link opens on it (`/work?view=timeline`).
+  void _writeWorkView(FloorView view) {
+    _floorView = view;
+    if (_place.kind != PlaceKind.floor) return;
+    final item = _place.floorItem;
+    final next = Place.work(
+      host: item?.host,
+      id: item?.id,
+      view: switch (view) {
+        FloorView.list => null,
+        FloorView.timeline => 'timeline',
+        FloorView.queue => 'queue',
+      },
+    );
+    if (next == _place) return;
+    setState(() => _place = next);
+    _writeAddress(next, replace: true);
   }
 
   /// Opens [id] on [host] in the Floor's item surface, and names it in the
@@ -2049,14 +2093,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           : (host: host ?? floorLocalHost, id: id),
     );
     if (_place.kind != PlaceKind.floor) return;
-    final query = {..._place.query};
-    if (id == null || id.isEmpty) {
-      query.remove(linkItemKey);
-    } else {
-      final link = Place.floorWithItem(host ?? floorLocalHost, id);
-      query[linkItemKey] = link.query[linkItemKey]!;
-    }
-    final next = _place.withQuery(Map<String, String>.unmodifiable(query));
+    // The address names the selection as `/work/<host>/<id>` and keeps the view
+    // the person is on.
+    final next = Place.work(
+      host: id == null || id.isEmpty ? null : (host ?? floorLocalHost),
+      id: id == null || id.isEmpty ? null : id,
+      view: _place.workView,
+    );
     setState(() => _place = next);
     _writeAddress(next, replace: true);
   }
@@ -2394,6 +2437,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         if (!await confirmStopWork(context)) return;
         await command(() => store.stopItem(host, id));
       },
+      // Resume and Close are the item page's own: a paused item's row and pane
+      // on Work and Now do what its page does (factory pause and close D1, D3).
+      onResume: () => command(() => store.resumeItem(host, id)),
+      onClose: (reason, closePR) => command(
+        () => store.closeItem(host, id, reason: reason, closePR: closePR),
+      ),
       // A refusal of these is the card's to say, in the bridge's words and
       // with the reason the person typed kept, so it is thrown to the card.
       onAccept: (reason) => store.accept(host, id, view.decisionID, reason),
@@ -2452,6 +2501,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         read: _read,
         failure: _failure,
         floorItem: _place.floorItem,
+        // The same ask rules Now answers through, so a row's action and the
+        // pane's card on Work do what they do on the item's page.
+        itemAsksFor: widget.services.factory.factory == null
+            ? null
+            : (view, {required command, error}) => _nowItemAsks(
+                widget.services.factory.factory!,
+                view,
+                command: command,
+                error: error,
+              ),
         queueFor: _queueFor,
         drainOf: _drainOf,
         threadOn: _threadOn,
@@ -2485,7 +2544,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             range.name,
           );
         },
-        onViewChanged: (view) => _floorView = view,
+        onViewChanged: _writeWorkView,
         onQueueChainChanged: (id) => _floorQueueChain = id,
         onQueueViewChanged: (view) => _floorQueueView = view,
         onSelectProject: (project) =>

@@ -4,8 +4,9 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import 'rack_fixture.dart';
 
-/// The Floor's worker rack folds: one summary line until a person opens it,
-/// and its parked sessions in a group of their own, closed until it is opened.
+/// The Floor's worker rack folds: open on Work until a person folds it to one
+/// summary line, with its parked sessions in a group of their own, closed until
+/// it is opened.
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
 
@@ -44,10 +45,14 @@ void main() {
 
   for (final width in [1440.0, 390.0]) {
     group('at $width', () {
-      testWidgets('the rack is one summary line until it is opened', (
+      testWidgets('the rack is one summary line once it is folded', (
         tester,
       ) async {
-        await pumpFloor(tester, width: width);
+        await pumpFloor(
+          tester,
+          width: width,
+          foldOverrides: const {'rack': true},
+        );
 
         expect(
           find.descendant(of: rack, matching: find.text(summary)),
@@ -75,7 +80,11 @@ void main() {
       testWidgets('a tap on the line opens it, and the choice is reported', (
         tester,
       ) async {
-        final reported = await pumpFloor(tester, width: width);
+        final reported = await pumpFloor(
+          tester,
+          width: width,
+          foldOverrides: const {'rack': true},
+        );
 
         await tester.ensureVisible(find.text(summary));
         await tester.tap(find.text(summary));
@@ -93,6 +102,31 @@ void main() {
         );
         expect(
           find.descendant(of: rack, matching: find.text('Parked order 1')),
+          findsNothing,
+        );
+      });
+
+      testWidgets('the rack starts open on Work, and folds when tapped', (
+        tester,
+      ) async {
+        final reported = await pumpFloor(tester, width: width);
+
+        // Work is where the workers are: the rack is open until a person folds
+        // it, and its parked group stays closed.
+        expect(
+          find.descendant(of: rack, matching: find.text('Lanes')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: rack, matching: find.text('Parked order 1')),
+          findsNothing,
+        );
+        await tester.ensureVisible(find.text(summary));
+        await tester.tap(find.text(summary));
+        await tester.pump();
+        expect(reported.last['rack'], isTrue);
+        expect(
+          find.descendant(of: rack, matching: find.text('Lanes')),
           findsNothing,
         );
       });

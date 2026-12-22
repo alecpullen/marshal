@@ -175,6 +175,7 @@ import 'package:marshal_app/src/ui/settings/agents_section.dart';
 import 'package:marshal_app/src/ui/settings/agent_registry_sheet.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/inbox/inbox.dart';
+import 'package:marshal_app/src/ui/now/now_place.dart';
 import 'package:marshal_app/src/ui/marshal/activity_panel.dart';
 import 'package:marshal_app/src/ui/marshal/blocker_detail.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
@@ -239,6 +240,7 @@ import '../model/support.dart'
         factoryEffect,
         factoryItem,
         factoryOcrRun,
+        factoryPR,
         factoryRound,
         factoryWorker;
 import '../ui/floor/rack_fixture.dart'
@@ -657,6 +659,131 @@ Widget _inbox({StateKind? state}) => Inbox(
   onSelect: (_) {},
   onAnswer: (_, _, {reply, answers}) {},
 );
+
+/// One bridge status as the Now fixture writes it.
+contract.FactoryItemStatus _nowStatus(
+  String id, {
+  String? waitingOn,
+  String? cause,
+  DateTime? since,
+}) => contract.FactoryItemStatus(
+  itemID: id,
+  cause: cause,
+  waitingOn: waitingOn,
+  waitingSince: (since ?? shellNow).toIso8601String(),
+  retryNeedsRounds: false,
+  unpushed: 0,
+  unpushedKnown: false,
+  observedAt: shellNow.toIso8601String(),
+);
+
+/// The Now screen (Studio redesign D8, D9): a needs-you ask, a stopped item
+/// with its retry actions, a running item, one ready to merge and one done
+/// today, with today's spend in the header.
+Widget _now({StateKind? state}) {
+  final asks = [
+    _overviewAsk(
+      'tc-1',
+      'git push',
+      model.AskKind.approval,
+      const Duration(minutes: 12),
+    ),
+    // A stopped item's ask is its retry actions, and leaving Needs you.
+    model.Ask(
+      host: 'local',
+      id: 'wo-rebase:recovery',
+      kind: model.AskKind.recovery,
+      thread: null,
+      title: 'Restack after the rebase',
+      body: 'main moved 3 commits since the plan was approved',
+      actions: const [
+        model.AskAction('Retry as is', primary: true),
+        model.AskAction('Retry on new base'),
+      ],
+      since: shellNow.subtract(const Duration(hours: 5)),
+      source: AskSource.factory,
+      scope: AskScope.everyone,
+    ),
+  ];
+  final items = [
+    (
+      host: 'local',
+      item: factoryItem(
+        id: 'wo-rebase',
+        title: 'Restack after the rebase',
+        state: 'needs_input',
+        updatedAt: shellNow.subtract(const Duration(hours: 5)),
+      ),
+    ),
+    (
+      host: 'local',
+      item: factoryItem(
+        id: 'wo-checks',
+        title: 'Checks station on the assembly line',
+        state: 'implementing',
+        updatedAt: shellNow.subtract(const Duration(minutes: 12)),
+      ),
+    ),
+    (
+      host: 'local',
+      item: factoryItem(
+        id: 'wo-ready',
+        title: 'Worker rack TUI attach handoff',
+        state: 'ready',
+        updatedAt: shellNow.subtract(const Duration(hours: 1)),
+      ),
+    ),
+    (
+      host: 'local',
+      item: factoryItem(
+        id: 'wo-done',
+        title: 'Keep the list scroll position',
+        state: 'ready',
+        prs: [factoryPR(number: 104, state: 'merged')],
+        updatedAt: shellNow.subtract(const Duration(hours: 2)),
+      ),
+    ),
+  ];
+  final statuses = {
+    ('local', 'wo-rebase'): _nowStatus(
+      'wo-rebase',
+      waitingOn: 'person',
+      cause: 'restack_conflict',
+      since: shellNow.subtract(const Duration(hours: 5)),
+    ),
+    ('local', 'wo-checks'): _nowStatus(
+      'wo-checks',
+      waitingOn: 'worker',
+      since: shellNow.subtract(const Duration(minutes: 12)),
+    ),
+    ('local', 'wo-ready'): _nowStatus(
+      'wo-ready',
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 1)),
+    ),
+  };
+  final floor = buildFloorModel(
+    items: items,
+    independentAgents: const [],
+    hosts: const [],
+    needsYouCount: asks.length,
+    readyPullCount: 1,
+    statuses: statuses,
+    now: shellNow,
+  );
+  return NowPlace(
+    asks: asks,
+    orders: floor.allOrders,
+    statuses: statuses,
+    now: shellNow,
+    spendToday: '\$4.20 today',
+    state: state,
+    onSelect: (_) {},
+    onAnswer: (_, _, {reply, answers}) {},
+    onNewWork: () {},
+    onRetry: () {},
+  );
+}
 
 Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
     Overview(
@@ -2939,6 +3066,11 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates) kind: () => _inbox(state: kind),
     },
+  ),
+  ScreenCase(
+    name: 'now',
+    ready: () => _now(),
+    states: {for (final kind in requiredStates) kind: () => _now(state: kind)},
   ),
   ScreenCase(
     name: 'marshal',

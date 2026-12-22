@@ -314,7 +314,14 @@ class _SidebarState extends State<Sidebar> {
                 ),
               ),
               const SizedBox(width: Space.s8),
-              Text(words, style: e.caption.tint(host.live ? e.muted : e.err)),
+              Flexible(
+                child: Text(
+                  words,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.caption.tint(host.live ? e.muted : e.err),
+                ),
+              ),
             ],
           ),
         ),

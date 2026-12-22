@@ -54,6 +54,7 @@ import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
 import '../kit/kit.dart';
 import '../marshal/supervisor_panel.dart' show SupervisorPanelMemory;
+import '../now/now_place.dart';
 import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
 import '../pulls/fix_control.dart';
@@ -2257,6 +2258,61 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         canonicalProjectId: _canonicalProjectId,
         canonicalProjectIdForRepo: _canonicalProjectIdForRepo,
         soleHostOf: _soleHostOf,
+      );
+    }
+    if (place.kind == PlaceKind.now) {
+      final store = widget.services.fleet.store;
+      final inbox = widget.services.attention.inbox;
+      final factory = widget.services.factory.factory;
+      final items = [
+        if (factory != null)
+          for (final host in store.hosts)
+            for (final item in factory.items(host: host.name))
+              (host: host.name, item: item),
+      ];
+      final statuses = {
+        for (final entry in items)
+          (entry.host, entry.item.id): ?factory?.statusOf(
+            entry.host,
+            entry.item.id,
+          ),
+      };
+      final overview = buildOverview(
+        store,
+        inbox,
+        audit: _audit,
+        pulls: widget.services.attention.pulls?.views ?? const [],
+        usageByProject: _spendByProject,
+        usageByDay: _spendByDay,
+        usageByRole: _spendByRole,
+      );
+      final floor = buildFloorModel(
+        items: items,
+        independentAgents: const [],
+        hosts: const [],
+        needsYouCount: inbox.asks.length,
+        readyPullCount: widget.services.attention.pulls?.readyCount ?? 0,
+        statuses: statuses,
+        now: store.now,
+      );
+      final spend = overview.spend;
+      return NowPlace(
+        asks: inbox.asks,
+        orders: floor.allOrders,
+        statuses: statuses,
+        now: store.now,
+        host: place.host,
+        id: place.id,
+        showNeeds: place.showNeeds,
+        spendToday: spend == null
+            ? null
+            : '\$${spend.spentUSD.toStringAsFixed(2)} today',
+        state: _state(store),
+        onSelect: (entry) =>
+            navigation.go(Place.now(host: entry.host, id: entry.id)),
+        onAnswer: inbox.answer,
+        onNewWork: widget.services.compose.newWorkFor == null ? null : _newWork,
+        onRetry: _reread,
       );
     }
     if (place.kind == PlaceKind.overview) {

@@ -1193,7 +1193,9 @@ const _pendingSuggestion = suggestions.SuggestionEntry(
       sessionID: 'sess-1',
       generation: 'gen-1',
       rationale: 'user asked and test passed',
-      citations: [suggestions.SuggestionCitation(turn: 'Turns 1', accessible: true)],
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 1', accessible: true),
+      ],
     ),
   ],
   sourceAvailable: true,
@@ -1214,7 +1216,9 @@ const _unavailableSourceSuggestion = suggestions.SuggestionEntry(
       sessionID: 'sess-1',
       generation: 'gen-1',
       rationale: 'user asked and test passed',
-      citations: [suggestions.SuggestionCitation(turn: 'Turns 2', accessible: false)],
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 2', accessible: false),
+      ],
     ),
   ],
   sourceAvailable: false,
@@ -1306,8 +1310,7 @@ ScreenCase _suggestionsCase(
   String? error,
 }) => ScreenCase(
   name: name,
-  ready: () =>
-      _suggestions(pending: pending, resolved: resolved, error: error),
+  ready: () => _suggestions(pending: pending, resolved: resolved, error: error),
   states: {
     for (final kind in requiredStates)
       kind: () => _suggestions(

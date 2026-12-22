@@ -100,9 +100,7 @@ void main() {
 
   testWidgets('an empty section says nothing is waiting', (tester) async {
     await _pump(tester, _section(pending: const []));
-    final empty = tester.widgetList<StateMessage>(
-      find.byType(StateMessage),
-    );
+    final empty = tester.widgetList<StateMessage>(find.byType(StateMessage));
     expect(empty.map((m) => m.kind), contains(StateKind.empty));
   });
 
@@ -150,13 +148,9 @@ void main() {
   testWidgets('an unavailable source disables approval', (tester) async {
     await _pump(tester, _section(pending: const [_unavailable]));
     expect(find.text('source unavailable'), findsWidgets);
-    final approve = tester.widget<Btn>(
-      find.widgetWithText(Btn, 'Approve'),
-    );
+    final approve = tester.widget<Btn>(find.widgetWithText(Btn, 'Approve'));
     expect(approve.onTap, isNull);
-    final dismiss = tester.widget<Btn>(
-      find.widgetWithText(Btn, 'Dismiss'),
-    );
+    final dismiss = tester.widget<Btn>(find.widgetWithText(Btn, 'Dismiss'));
     expect(dismiss.onTap, isNotNull);
   });
 
@@ -169,9 +163,7 @@ void main() {
         error: 'The daemon has no database for this project.',
       ),
     );
-    final error = tester.widgetList<StateMessage>(
-      find.byType(StateMessage),
-    );
+    final error = tester.widgetList<StateMessage>(find.byType(StateMessage));
     expect(error.map((m) => m.kind), contains(StateKind.error));
     expect(
       find.text('The daemon has no database for this project.'),

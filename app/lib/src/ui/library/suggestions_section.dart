@@ -36,7 +36,10 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
   Future<void> _edit(SuggestionEntry entry) async {
     final answer = await Sheet.show<(String, String)>(
       context,
-      Sheet(title: 'Edit suggestion', child: _EditSheet(entry: entry)),
+      Sheet(
+        title: 'Edit suggestion',
+        child: _EditSheet(entry: entry),
+      ),
     );
     if (answer == null || !mounted) return;
     await widget.model.edit(entry, lesson: answer.$1, kind: answer.$2);
@@ -212,13 +215,19 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: Space.s8),
-          child: Text('${entry.state} · ${entry.kind}', style: e.small.tint(e.muted)),
+          child: Text(
+            '${entry.state} · ${entry.kind}',
+            style: e.small.tint(e.muted),
+          ),
         ),
         if (entry.state == 'approved') ...[
           const SizedBox(height: Space.s8),
           Align(
             alignment: Alignment.centerLeft,
-            child: Btn('Undo', onTap: model.busy ? null : () => model.undo(entry)),
+            child: Btn(
+              'Undo',
+              onTap: model.busy ? null : () => model.undo(entry),
+            ),
           ),
         ],
       ],
@@ -239,12 +248,14 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
           if ((source.sessionID ?? '').isNotEmpty ||
               (source.generation ?? '').isNotEmpty)
             Text(
-              [source.sessionID ?? '', source.generation ?? '']
-                  .where((part) => part.isNotEmpty)
-                  .join(' · '),
+              [
+                source.sessionID ?? '',
+                source.generation ?? '',
+              ].where((part) => part.isNotEmpty).join(' · '),
               style: e.small.tint(e.muted),
             ),
-          for (final citation in source.citations ?? const <SuggestionCitation>[])
+          for (final citation
+              in source.citations ?? const <SuggestionCitation>[])
             Text(
               '${citation.turn} · ${citation.accessible ? 'available' : 'missing'}',
               style: e.small.tint(e.muted),
@@ -333,7 +344,9 @@ class _EditSheetState extends State<_EditSheet> {
             for (final kind in _kinds)
               Btn(
                 kind,
-                onTap: kind == _kind ? null : () => setState(() => _kind = kind),
+                onTap: kind == _kind
+                    ? null
+                    : () => setState(() => _kind = kind),
               ),
           ],
         ),
@@ -342,7 +355,8 @@ class _EditSheetState extends State<_EditSheet> {
         for (final source in entry.sources ?? const <SuggestionSource>[]) ...[
           if ((source.rationale ?? '').isNotEmpty)
             _Fact(label: 'Rationale', value: source.rationale!),
-          for (final citation in source.citations ?? const <SuggestionCitation>[])
+          for (final citation
+              in source.citations ?? const <SuggestionCitation>[])
             _Fact(label: 'Cited turn', value: citation.turn),
         ],
         if (!entry.sourceAvailable) ...[

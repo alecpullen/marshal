@@ -1051,12 +1051,11 @@ class BridgeClient {
 
   /// GET /api/library/suggestions?project=…: the project's suggestions,
   /// pending first and then resolved history.
-  Future<SuggestionsResult> suggestions({required String project}) =>
-      _objectOf(
-        '/api/library/suggestions',
-        SuggestionsResult.fromJson,
-        query: {'project': project},
-      );
+  Future<SuggestionsResult> suggestions({required String project}) => _objectOf(
+    '/api/library/suggestions',
+    SuggestionsResult.fromJson,
+    query: {'project': project},
+  );
 
   /// PATCH /api/library/suggestions/{id}?project=…: changes a pending
   /// suggestion's lesson and kind at its revision.

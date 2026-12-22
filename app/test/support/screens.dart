@@ -774,15 +774,12 @@ Widget _now({StateKind? state, String? host, String? id}) {
 
 /// Work (Studio redesign D14): the Floor's list drawn as `WorkRow`s over the
 /// Now fixture's items, with one queued item, and [host] and [id] selecting one
-/// item's detail pane. [view] is the screen's own view (the list, Timeline or
-/// Queue), and [grouping] how the list is grouped.
+/// item's detail pane. [grouping] is how the list is grouped.
 Widget _work({
   StateKind? state,
   String? host,
   String? id,
   FloorGrouping grouping = FloorGrouping.waitingOn,
-  bool showTimeline = false,
-  bool showQueue = false,
 }) {
   final (:asks, :floor, :statuses) = _nowFixture(withQueued: true);
   return WorkDesk(
@@ -816,8 +813,6 @@ Widget _work({
         lanes: 3,
         lostRecent: Duration.zero,
       ),
-      showTimeline: showTimeline,
-      showQueue: showQueue,
       linkedItem: host == null || id == null ? null : (host: host, id: id),
       rowActions: tools.rowActions,
       detailBuilder: tools.detail,
@@ -3428,8 +3423,9 @@ final screens = <ScreenCase>[
         kind: () => _nowPlanChange(state: kind),
     },
   ),
-  // Work (D14): the whole shell with an item selected, the plain list in its
-  // three groupings, Timeline and the queue.
+  // Work (D14): the whole shell with an item selected, and the plain list in
+  // its three groupings. Timeline and the queue keep the Floor's own cases
+  // ('floor · timeline', 'factory floor queue').
   ScreenCase(
     name: 'work · shell',
     ready: () => _shellWork(host: 'local', id: 'wo-rebase'),
@@ -3451,22 +3447,6 @@ final screens = <ScreenCase>[
           kind: () => _work(state: kind, grouping: grouping),
       },
     ),
-  ScreenCase(
-    name: 'work · timeline',
-    ready: () => _work(showTimeline: true),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _work(state: kind, showTimeline: true),
-    },
-  ),
-  ScreenCase(
-    name: 'work · queue',
-    ready: () => _work(showQueue: true),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _work(state: kind, showQueue: true),
-    },
-  ),
   ...marshalScreens,
   ScreenCase(
     name: 'marshal · blocker detail',

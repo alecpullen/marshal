@@ -8,6 +8,7 @@ package bridge
 // watch.json, and the impure half of the work.
 
 import (
+	"log/slog"
 	"strings"
 	"time"
 
@@ -239,4 +240,285 @@ func personQuietSince(lastPersonAt, now time.Time) bool {
 		return true
 	}
 	return now.Sub(lastPersonAt) >= marshalPersonQuiet
+}
+
+// coordinatorConversation is the primary conversation's session and its child's
+// registry, as one pass or one send reaches them. A conversation with no task,
+// no session yet or no live child resolves to none, and everything the caller
+// would have done with it waits for it to run.
+type coordinatorConversation struct {
+	Task    contract.CoordinatorTask
+	Session string
+	Reg     *Registry
+}
+
+// coordinatorPrimaryConversation resolves the host's one Marshal conversation:
+// the primary task, the session stored on it, and the registry of the live
+// child its work directory holds.
+func (s *Server) coordinatorPrimaryConversation(svc *coordinatorService) (coordinatorConversation, bool) {
+	if s == nil || svc == nil {
+		return coordinatorConversation{}, false
+	}
+	if s.fleet == nil {
+		return coordinatorConversation{}, false
+	}
+	tasks, err := svc.store.List()
+	if err != nil {
+		return coordinatorConversation{}, false
+	}
+	var primary contract.CoordinatorTask
+	found := false
+	for _, task := range tasks {
+		if task.Primary {
+			primary, found = task, true
+			break
+		}
+	}
+	if !found || strings.TrimSpace(primary.SessionID) == "" {
+		return coordinatorConversation{}, false
+	}
+	workDir, err := svc.store.WorkDir(primary.ID)
+	if err != nil {
+		return coordinatorConversation{}, false
+	}
+	pc := s.fleet.projectChild(workDir)
+	if pc == nil {
+		return coordinatorConversation{}, false
+	}
+	pc.mu.Lock()
+	ready, reg := pc.ready, pc.reg
+	pc.mu.Unlock()
+	if !ready || reg == nil {
+		return coordinatorConversation{}, false
+	}
+	return coordinatorConversation{Task: primary, Session: strings.TrimSpace(primary.SessionID), Reg: reg}, true
+}
+
+// registrySessionBusy reports whether one tracked session has a turn in
+// flight (D7). The registry's own record is read under its lock; nothing
+// outside the registry needed the flag before the watch did.
+func registrySessionBusy(reg *Registry, id string) bool {
+	if reg == nil || strings.TrimSpace(id) == "" {
+		return false
+	}
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	info, ok := reg.sessions[id]
+	return ok && info.Busy
+}
+
+// coordinatorWatchPass is the watch's one pass (MA-3 task 2): read the
+// factory's changes since the watcher's own cursor, decide what is notable,
+// and hold what is worth telling until an update says it.
+//
+// The pass runs beside the coordinator worker's, after decisions are lapsed
+// (MA-2), and uses no model: a check that finds nothing is one quiet check
+// (D5). A pass with no change writes nothing except a check time, at most
+// once per check interval. The first pass ever records the current state of
+// everything and tells nothing, so what Marshal says first is a change,
+// not the journal.
+func (s *Server) coordinatorWatchPass(now time.Time) {
+	if s == nil {
+		return
+	}
+	svc, err := s.coordinatorAvailable()
+	if err != nil {
+		return
+	}
+	store, err := s.marshalWatchAvailable()
+	if err != nil {
+		return
+	}
+	reader, ok := any(s.factory).(factoryHealthReader)
+	if !ok {
+		return
+	}
+	changes, ok := any(s.factory).(factoryChangesReader)
+	if !ok {
+		return
+	}
+	health := reader.Health()
+
+	state, visible := store.WatcherRead()
+	first := state.Cursor == ""
+
+	startSeq := uint64(0)
+	if !first {
+		startSeq, _, err = factoryCursorDecode(state.Cursor)
+		if err != nil {
+			// A cursor this bridge cannot decode keeps nothing told: it is
+			// never a reason to read the whole journal and retell it.
+			return
+		}
+	}
+	items, seq, at := changes.ChangedSince(startSeq)
+
+	// The durable state the pass would write, advanced from what it read.
+	next := copyWatcherState(state)
+	nextStates := next.States
+	if nextStates == nil {
+		nextStates = map[string]string{}
+	}
+	// The states the read carries are what a flap is read against: the read
+	// an item back at the state it was read at is one that came back.
+	current := make(map[string]string, len(items))
+	for _, item := range items {
+		if item.ID == "" {
+			continue
+		}
+		current[item.ID] = item.State
+		nextStates[item.ID] = item.State
+	}
+	next.States = nextStates
+
+	// The notables this read makes: none at all on the first pass ever, where
+	// the states are only recorded (D5).
+	notables := marshalNotableChanges(state.States, items, store.openCommitmentItems(), health)
+	if first {
+		notables = nil
+	}
+
+	// The scheduler's urgent change is told once until it clears (D5): what
+	// was already said is dropped from this read, and a cleared condition
+	// falls out of the record.
+	said := state.SchedulerSaid
+	for i := 0; i < len(notables); {
+		if notables[i].Urgent && notables[i].Detail == said {
+			notables = append(notables[:i], notables[i+1:]...)
+			continue
+		}
+		i++
+	}
+	if urgent, ok := marshalSchedulerNotable(health); ok {
+		if said != urgent.Detail {
+			// A first stop, or a second after the first cleared: one mention
+			// for the episode.
+			said = urgent.Detail
+		}
+	} else if said != "" && marshalSchedulerClears(health) {
+		said = ""
+	}
+	next.SchedulerSaid = said
+
+	heldBefore := len(state.Held)
+	heldNext := mergeMarshalNotables(state.Held, notables, current)
+
+	// The cursor is encoded from the sequence and journal time the read
+	// answered, whatever else the pass decided.
+	next.Cursor = factoryCursorEncode(seq, at)
+
+	// A condition the health read says has cleared drops the hold that
+	// carried it, when it was never heard: Marshal is not told a scheduler
+	// stopped after it has recovered.
+	if state.SchedulerSaid != "" && next.SchedulerSaid == "" {
+		filtered := make([]marshalNotable, 0, len(heldNext))
+		for _, h := range heldNext {
+			if h.Urgent && h.Detail == state.SchedulerSaid {
+				continue
+			}
+			filtered = append(filtered, h)
+		}
+		heldNext = filtered
+	}
+	next.Held = heldNext
+	if len(heldNext) == 0 {
+		next.FirstHeldAt = time.Time{}
+	} else if state.FirstHeldAt.IsZero() {
+		// The hold begins when the first change waits, and does not move
+		// while a hold stands.
+		next.FirstHeldAt = now
+	} else {
+		next.FirstHeldAt = state.FirstHeldAt
+	}
+
+	// The visible half: a check time at most once per interval, and the
+	// quiet streak it counts. Anything the pass holds resets the streak.
+	checkDue := visible.LastCheckAt.IsZero() || now.Sub(visible.LastCheckAt) >= marshalCheckInterval
+	visibleChanged := false
+	if checkDue {
+		// One quiet check is one that found nothing (D18): with a hold, the
+		// streak starts again at zero.
+		if len(heldNext) > 0 {
+			visibleChanged = visible.QuietChecks != 0 || visible.QuietSince != nil
+			visible.QuietChecks, visible.QuietSince = 0, nil
+		} else {
+			visibleChanged = true
+			visible.QuietChecks++
+			if visible.QuietSince == nil {
+				since := now
+				visible.QuietSince = &since
+			}
+		}
+		visible.LastCheckAt = now
+	} else if len(heldNext) > 0 && (visible.QuietChecks != 0 || visible.QuietSince != nil) {
+		visible.QuietChecks, visible.QuietSince = 0, nil
+		visibleChanged = true
+	}
+	if len(heldNext) != heldBefore {
+		// The count a client draws is the durable half's, so any change in it
+		// is one for the page.
+		visibleChanged = true
+	}
+
+	wrote := first || len(items) > 0 || checkDue || said != state.SchedulerSaid ||
+		len(heldNext) != heldBefore
+
+	if !wrote {
+		return
+	}
+	if _, err := store.WatcherApply(func(w *marshalWatcherEdit) (bool, bool) {
+		*w.Watcher = next
+		*w.Watching = visible
+		return wrote, visibleChanged
+	}); err != nil {
+		slog.Default().Warn("webbridge: the watcher's state was not kept", "err", err)
+		return
+	}
+
+	// Whether an update is due is the send's question (MA-3 task 3); the pass
+	// holds everything until then.
+	busy := false
+	if conversation, ok := s.coordinatorPrimaryConversation(svc); ok {
+		busy = registrySessionBusy(conversation.Reg, conversation.Session)
+	}
+	due := !first && marshalUpdateDue(marshalPace{
+		FirstHeldAt:  next.FirstHeldAt,
+		LastUpdateAt: next.LastUpdateAt,
+		LastPersonAt: next.LastPersonAt,
+		Busy:         busy,
+		Paused:       visible.Paused,
+	}, heldNext, now)
+	// The send is the impure half's other end (MA-3 task 3): an update that
+	// is due goes out from here, delivered through the conversation's
+	// admission rather than past it.
+	_ = due
+}
+
+// mergeMarshalNotables merges what one read made with what was already held:
+// at most one hold per item, the read that names it again updates its words,
+// and an item read back at the state it started from is dropped — a change
+// that came back inside the window is not a story (D5).
+func mergeMarshalNotables(held []marshalNotable, notables []marshalNotable, current map[string]string) []marshalNotable {
+	out := make([]marshalNotable, 0, len(held)+len(notables))
+	for _, h := range held {
+		if readState, inRead := current[h.ItemID]; inRead && readState == h.From {
+			continue
+		}
+		out = append(out, h)
+	}
+	slots := make(map[string]int, len(out))
+	for i, h := range out {
+		slots[h.ItemID] = i
+	}
+	for _, n := range notables {
+		if i, ok := slots[n.ItemID]; ok {
+			// The latest read names the item again: its words stand, the
+			// hold's timing does not move.
+			out[i].To, out[i].Detail = n.To, n.Detail
+			continue
+		}
+		slots[n.ItemID] = len(out)
+		out = append(out, n)
+	}
+	return out
 }

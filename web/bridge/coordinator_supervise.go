@@ -183,6 +183,13 @@ func (s *Server) coordinatorSuperviseOnce(ctx context.Context) {
 	// buttons that no longer mean anything (D14): the pass re-reads the basis of
 	// every open one, which costs the factory a read and no model a turn.
 	s.coordinatorSupersedeLapsedDecisions()
+	// The watch runs every pass too (MA-3, D5): what the factory did since
+	// the watcher last read it, held in watch.json until an update says it.
+	//
+	// A pass in a ctx already cancelled is left to the worker's next pass.
+	if ctx.Err() == nil {
+		s.coordinatorWatchPass(s.coordinatorNow())
+	}
 	tasks, err := svc.store.List()
 	if err != nil {
 		slog.Default().Warn("webbridge: coordinator worker cannot read its store", "err", err)

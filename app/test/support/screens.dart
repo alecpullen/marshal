@@ -11538,18 +11538,24 @@ Widget _usageMenuScreen({StateKind? state}) {
       ],
     ),
   ];
-  final menu = switch (state) {
-    StateKind.loading => const UsageMenu(rows: [], loading: true),
-    StateKind.empty => const UsageMenu(rows: []),
-    StateKind.stale => const UsageMenu(
+  Widget menu(double cap) => switch (state) {
+    StateKind.loading => UsageMenu(
+      rows: const [],
+      loading: true,
+      maxHeight: cap,
+    ),
+    StateKind.empty => UsageMenu(rows: const [], maxHeight: cap),
+    StateKind.stale => UsageMenu(
       rows: rows,
       stale: true,
       staleAge: '12m',
+      maxHeight: cap,
     ),
     StateKind.error => UsageMenu(
       rows: const [],
       error: 'the host did not answer',
       onRetry: () {},
+      maxHeight: cap,
     ),
     // The two states the popover has no message of its own for: a host that
     // does not answer or refuses the page takes the whole Floor with it, so
@@ -11572,10 +11578,16 @@ Widget _usageMenuScreen({StateKind? state}) {
         ),
       ),
     ),
-    _ => const UsageMenu(rows: rows),
+    _ => UsageMenu(rows: rows, maxHeight: cap),
   };
-  return Align(
-    alignment: Alignment.topRight,
-    child: Padding(padding: const EdgeInsets.all(Space.s16), child: menu),
+  return LayoutBuilder(
+    builder: (context, box) => Align(
+      alignment: Alignment.topRight,
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s16),
+        // The room under the anchor, as the Floor passes it on.
+        child: menu(box.maxHeight - Space.s16 * 2),
+      ),
+    ),
   );
 }

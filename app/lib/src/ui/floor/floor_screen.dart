@@ -1244,6 +1244,8 @@ class _FloorScreenState extends State<FloorScreen> {
             child: AnimatedBuilder(
               animation: usageModel,
               builder: (context, _) => UsageMenu(
+                maxHeight: (info.overlaySize.height - below.dy - Space.s16)
+                    .clamp(0.0, double.infinity),
                 rows: _usageRows(usageModel),
                 loading: !usageModel.loaded && usageModel.error == null,
                 error: usageModel.error,

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../model/preferences_model.dart';
+import '../../model/suggestions_model.dart';
 import '../kit/kit.dart';
 
 /// The Preferences section of the Library Memory tab (ML-03): pending proposals,
@@ -8,12 +9,23 @@ import '../kit/kit.dart';
 ///
 /// A pending proposal is reviewed, edited, approved or dismissed. An active
 /// preference is edited or forgotten. A resolved row is read-only, and a forgotten
-/// tombstone keeps no wording say-so. Built from the kit and tokens only.
+/// tombstone keeps no wording say-so. A manual preference is written here, and an
+/// ML-02 suggestion is converted here into a separate pending proposal. Built
+/// from the kit and tokens only.
 class PreferencesSection extends StatefulWidget {
-  const PreferencesSection({super.key, required this.model, this.state});
+  const PreferencesSection({
+    super.key,
+    required this.model,
+    this.state,
+    this.suggestions,
+  });
 
   final PreferencesModel model;
   final StateKind? state;
+
+  /// The project's ML-02 suggestions: a pending one can be converted into a
+  /// separate pending preference proposal. Null leaves the control out.
+  final SuggestionsModel? suggestions;
 
   @override
   State<PreferencesSection> createState() => _PreferencesSectionState();
@@ -32,11 +44,54 @@ class _PreferencesSectionState extends State<PreferencesSection> {
       context,
       Sheet(
         title: 'Edit preference',
-        child: _EditSheet(entry: entry),
+        child: _PreferenceSheet(text: entry.text),
       ),
     );
     if (answer == null || !mounted) return;
     await widget.model.edit(entry, answer);
+  }
+
+  /// Writes a new manual preference: the person's own wording, active at once,
+  /// with no model call and no fabricated evidence.
+  Future<void> _create() async {
+    final answer = await Sheet.show<String>(
+      context,
+      Sheet(
+        title: 'Write a preference',
+        child: const _PreferenceSheet(text: ''),
+      ),
+    );
+    if (answer == null || !mounted) return;
+    final text = answer.trim();
+    if (text.isEmpty) return;
+    await widget.model.create(text);
+  }
+
+  /// Converts one pending ML-02 suggestion into a separate pending preference
+  /// proposal. The suggestion itself is left unchanged.
+  Future<void> _convert() async {
+    final suggestions = widget.suggestions;
+    if (suggestions == null) return;
+    final pending = suggestions.pending;
+    if (pending.isEmpty) return;
+    final chosen = await Sheet.show<int>(
+      context,
+      Sheet(
+        title: 'Convert a suggestion',
+        actions: [Btn('Cancel', onTap: () => Navigator.maybePop(context))],
+        child: Rows([
+          for (final suggestion in pending)
+            RowItem(
+              name: suggestion.lesson,
+              description: 'Propose it as a personal preference',
+              value: 'Convert',
+              onTap: () => Navigator.maybePop(context, suggestion.id),
+            ),
+        ]),
+      ),
+    );
+    if (chosen == null || !mounted) return;
+    await widget.model.convert(chosen);
   }
 
   @override
@@ -48,11 +103,19 @@ class _PreferencesSectionState extends State<PreferencesSection> {
   }
 
   Widget _body(BuildContext context) {
+    final e = Ember.of(context);
     final model = widget.model;
     final pending = model.pending;
     final active = model.active;
     final resolved = model.resolved;
+    final anyEntries =
+        pending.isNotEmpty || active.isNotEmpty || resolved.isNotEmpty;
+    // A stale revision or a busy write disables every control: an action is
+    // never sent against a version the ledger no longer holds.
+    final blocked = model.busy || model.stale;
     final retry = StateAction('Read the preferences again', onTap: model.load);
+    final suggestions = widget.suggestions;
+    final canConvert = suggestions?.pending.isNotEmpty ?? false;
 
     final Widget body;
     switch (widget.state) {
@@ -86,30 +149,52 @@ class _PreferencesSectionState extends State<PreferencesSection> {
       case StateKind.stale:
         body = StateMessage.stale(age: 'a minute');
       case null:
-        if (model.unavailable != null) {
-          body = StateMessage.unavailable(
-            host: 'The host ledger',
-            lastSeen: 'a minute',
+        if (anyEntries) {
+          // A reconciliation failure still returns the entries it read: they
+          // are shown with the bridge's own sentence, never hidden behind
+          // a generic message.
+          body = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _groups(context, pending, active, resolved),
+              if (model.unavailable != null) ...[
+                const SizedBox(height: Space.s12),
+                StateMessage.unreadable(
+                  what: 'Some proposals were not reconciled',
+                  reason: model.unavailable!,
+                ),
+              ],
+            ],
+          );
+        } else if (model.unavailable != null) {
+          body = StateMessage.unreadable(
+            what: 'Personal preferences',
+            reason: model.unavailable!,
             action: retry,
           );
-        } else if (pending.isEmpty && active.isEmpty && resolved.isEmpty) {
-          if (model.loading && !model.loaded) {
-            body = const StateMessage.loading(lines: 3);
-          } else if (model.error != null) {
-            body = StateMessage.error(message: model.error!, retry: retry);
-          } else {
-            body = StateMessage.empty(
-              message:
-                  'No personal preferences yet. Confirm a reflection '
-                  'proposal, convert a project suggestion, or write one '
-                  'yourself.',
-              action: retry,
-            );
-          }
+        } else if (model.loading && !model.loaded) {
+          body = const StateMessage.loading(lines: 3);
+        } else if (model.error != null) {
+          body = StateMessage.error(message: model.error!, retry: retry);
         } else {
-          body = _groups(context, pending, active, resolved);
+          body = StateMessage.empty(
+            message:
+                'No personal preferences yet. Confirm a reflection '
+                'proposal, convert a project suggestion, or write one '
+                'yourself.',
+            action: retry,
+          );
         }
     }
+
+    final convertControl = suggestions == null
+        ? const SizedBox.shrink()
+        : canConvert
+        ? Btn('Convert a suggestion', onTap: blocked ? null : _convert)
+        : Tip(
+            message: 'No project suggestion is waiting to be converted',
+            child: Btn('Convert a suggestion', onTap: null),
+          );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -120,16 +205,27 @@ class _PreferencesSectionState extends State<PreferencesSection> {
         ),
         const SizedBox(height: Space.s8),
         body,
-        if (widget.state == null &&
-            model.error != null &&
-            (pending.isNotEmpty ||
-                active.isNotEmpty ||
-                resolved.isNotEmpty)) ...[
+        const SizedBox(height: Space.s12),
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            Btn('Write a preference', onTap: blocked ? null : _create),
+            convertControl,
+          ],
+        ),
+        if (widget.state == null && model.stale) ...[
           const SizedBox(height: Space.s12),
-          Text(
-            model.error!,
-            style: Ember.of(context).small.tint(Ember.of(context).err),
+          StateMessage.stale(
+            age: 'just now',
+            detail:
+                'A preference changed since it was read. '
+                'Read the list again before acting.',
           ),
+        ],
+        if (widget.state == null && model.error != null && anyEntries) ...[
+          const SizedBox(height: Space.s12),
+          Text(model.error!, style: e.small.tint(e.err)),
         ],
       ],
     );
@@ -186,10 +282,12 @@ class _PreferencesSectionState extends State<PreferencesSection> {
 
   Widget _pendingCard(BuildContext context, PreferenceEntry entry) {
     final model = widget.model;
-    final busy = model.busy;
+    // A stale revision or a busy write disables every control: an action is
+    // never sent against a version the ledger no longer holds.
+    final blocked = model.busy || model.stale;
     final unavailable = _unavailable(entry);
     return AskCard(
-      kind: AskKind.review,
+      kind: AskKind.preference,
       title: entry.text,
       body: 'pending · tentative',
       detail: Column(
@@ -213,25 +311,28 @@ class _PreferencesSectionState extends State<PreferencesSection> {
         AskAction(
           'Approve',
           primary: true,
-          onTap: busy || unavailable
+          onTap: blocked || unavailable
               ? null
               : () => model.approve(entry, entry.text),
           note: unavailable
               ? 'Every cited source turn is unavailable; dismiss it instead'
               : null,
         ),
-        AskAction('Dismiss', onTap: busy ? null : () => model.dismiss(entry)),
-        AskAction('Edit', onTap: busy ? null : () => _edit(entry)),
+        AskAction(
+          'Dismiss',
+          onTap: blocked ? null : () => model.dismiss(entry),
+        ),
+        AskAction('Edit', onTap: blocked ? null : () => _edit(entry)),
       ],
     );
   }
 
   Widget _activeCard(BuildContext context, PreferenceEntry entry) {
     final model = widget.model;
-    final busy = model.busy;
+    final blocked = model.busy || model.stale;
     final manual = entry.origin == 'manual';
     return AskCard(
-      kind: AskKind.review,
+      kind: AskKind.preference,
       title: entry.text,
       body: 'active · ${manual ? 'author: you' : 'confirmed'}',
       detail: manual
@@ -250,9 +351,9 @@ class _PreferencesSectionState extends State<PreferencesSection> {
         AskAction(
           'Edit',
           primary: true,
-          onTap: busy ? null : () => _edit(entry),
+          onTap: blocked ? null : () => _edit(entry),
         ),
-        AskAction('Forget', onTap: busy ? null : () => model.forget(entry)),
+        AskAction('Forget', onTap: blocked ? null : () => model.forget(entry)),
       ],
     );
   }
@@ -281,14 +382,14 @@ class _PreferencesSectionState extends State<PreferencesSection> {
       children: [
         for (final source in sources) ...[
           const SizedBox(height: Space.s8),
+          // The rationale is the card's own: the ledger sets both from the
+          // same text, so rendering it here as well would show it twice.
           for (final citation
               in source.citations ?? const <PreferenceCitation>[])
             Text(
               '${citation.turn} · ${citation.accessible ? 'available' : 'missing'}',
               style: e.small.tint(e.muted),
             ),
-          if ((source.rationale ?? '').isNotEmpty)
-            Text(source.rationale!, style: e.small.tint(e.muted)),
         ],
       ],
     );
@@ -305,17 +406,17 @@ class _PreferencesSectionState extends State<PreferencesSection> {
   }
 }
 
-class _EditSheet extends StatefulWidget {
-  const _EditSheet({required this.entry});
+class _PreferenceSheet extends StatefulWidget {
+  const _PreferenceSheet({required this.text});
 
-  final PreferenceEntry entry;
+  final String text;
 
   @override
-  State<_EditSheet> createState() => _EditSheetState();
+  State<_PreferenceSheet> createState() => _PreferenceSheetState();
 }
 
-class _EditSheetState extends State<_EditSheet> {
-  late final _text = TextEditingController(text: widget.entry.text);
+class _PreferenceSheetState extends State<_PreferenceSheet> {
+  late final _text = TextEditingController(text: widget.text);
 
   @override
   void dispose() {

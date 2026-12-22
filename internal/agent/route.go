@@ -408,6 +408,11 @@ func (r *Runner) mergePreferences(maxTokenOverride int) error {
 		return nil
 	}
 	notes, err := r.PreferenceProvider.Preferences(context.Background())
+	if err != nil {
+		// A failed snapshot removes any previous section, as a nil provider
+		// does.
+		notes = nil
+	}
 	r.mergePreferenceNotes(notes, maxTokenOverride)
 	return err
 }

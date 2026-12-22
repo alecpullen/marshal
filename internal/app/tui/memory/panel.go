@@ -58,7 +58,16 @@ type BrowserPanel struct {
 	prefErr         error
 	prefUnavailable string
 	prefArmed       bool
-	suggestionID    int64
+
+	// prefEditing is the Preferences mode's edit composer: the filter field
+	// holds the wording being edited and every typed key goes to it, as the
+	// Suggestions mode's editing does. prefCreating is the same composer for
+	// a new manual preference.
+	prefEditing      bool
+	prefCreating     bool
+	prefEditID       string
+	prefEditRevision int64
+	prefPrevFilter   string
 }
 
 var _ dock.Panel = (*BrowserPanel)(nil)
@@ -103,32 +112,7 @@ func (p *BrowserPanel) Update(msg tea.Msg) tea.Cmd {
 		case "esc":
 			return func() tea.Msg { return ClosedMsg{} }
 		case "tab":
-			if p.prefs.List != nil {
-				if res, err := p.prefs.List(); err == nil {
-					p.prefEntries = res.Entries
-					p.prefUnavailable = res.Unavailable
-					p.prefErr = nil
-					p.mode = modePreferences
-					p.prefArmed = false
-					p.prefCursor = 0
-					return func() tea.Msg { return PreferenceTabMsg{} }
-				} else if !acpclient.IsCode(err, acpwire.CodeNoDatabase) {
-					p.prefEntries = nil
-					p.prefUnavailable = ""
-					p.prefErr = err
-					p.mode = modePreferences
-					return func() tea.Msg { return PreferenceTabMsg{} }
-				} else if !p.hasSuggestions() {
-					p.prefEntries = nil
-					p.prefUnavailable = "preferences unavailable: no host-local preference ledger"
-					p.prefErr = nil
-					p.mode = modePreferences
-					p.prefArmed = false
-					p.prefCursor = 0
-					return func() tea.Msg { return PreferenceTabMsg{} }
-				}
-			}
-			return p.enterSuggestions()
+			return p.cycleView()
 		case "enter":
 			if p.cursor < len(p.matches) {
 				entry := p.all[p.matches[p.cursor]]
@@ -159,6 +143,14 @@ func (p *BrowserPanel) Update(msg tea.Msg) tea.Cmd {
 		return cmd
 
 	case tea.PasteMsg:
+		if p.mode == modePreferences {
+			if !p.prefEditing && !p.prefCreating {
+				return nil
+			}
+			var cmd tea.Cmd
+			p.filter, cmd = p.filter.Update(k)
+			return cmd
+		}
 		var cmd tea.Cmd
 		p.filter, cmd = p.filter.Update(k)
 		p.refilter()
@@ -168,6 +160,40 @@ func (p *BrowserPanel) Update(msg tea.Msg) tea.Cmd {
 	}
 
 	return nil
+}
+
+// cycleView advances to the next view: memory → the project Suggestions, when
+// the browser has them → Preferences → memory. A view whose source is nil is
+// skipped, so a test that builds the panel without suggestions keeps that
+// mode out of the cycle; in the app both sources are attached, so every view
+// stays reachable whichever of them has nothing to show.
+func (p *BrowserPanel) cycleView() tea.Cmd {
+	switch p.mode {
+	case modeMemory:
+		if p.sugg.List != nil {
+			return p.enterSuggestions()
+		}
+		if p.prefs.List != nil {
+			return p.enterPreferences()
+		}
+		// A browser with no suggestions source still opens the mode and
+		// shows its unavailable line, as it always did.
+		return p.enterSuggestions()
+	case modeSuggestions:
+		if p.prefs.List != nil {
+			return p.enterPreferences()
+		}
+		p.mode = modeMemory
+		p.suggArmed = false
+		p.suggEditing = false
+		return nil
+	default:
+		p.mode = modeMemory
+		p.prefArmed = false
+		p.prefEditing = false
+		p.prefCreating = false
+		return nil
+	}
 }
 
 func (p *BrowserPanel) moveCursor(delta int) {
@@ -279,17 +305,13 @@ func (p *BrowserPanel) View(width, maxHeight int) string {
 	return chrome.PanelWithHints("Memory", "⏎ show · ctrl+d delete · esc close", content, pw, ph, true, theme.Current())
 }
 
-// WithSuggestion records the ML-02 suggestion a conversion action applies to.
-func (p *BrowserPanel) WithSuggestion(id int64) *BrowserPanel {
-	p.suggestionID = id
-	return p
-}
-
 // enterPreferences switches to the Preferences mode and loads the ledger's
 // records.
 func (p *BrowserPanel) enterPreferences() tea.Cmd {
 	p.mode = modePreferences
 	p.prefArmed = false
+	p.prefEditing = false
+	p.prefCreating = false
 	p.prefCursor = 0
 	p.loadPreferences()
 	return func() tea.Msg { return PreferenceTabMsg{} }
@@ -344,13 +366,27 @@ func (p *BrowserPanel) selectedPreference() (acpwire.PreferenceEntry, bool) {
 }
 
 func (p *BrowserPanel) updatePreferences(k tea.KeyPressMsg) tea.Cmd {
+	// While the composer is open every key goes to the filter field, as the
+	// Suggestions mode does for its edit: without this the draft was whatever
+	// was left in the memory filter, and an active preference was silently
+	// overwritten with it.
+	if p.prefEditing || p.prefCreating {
+		switch k.String() {
+		case "enter":
+			return p.commitPreferenceEdit()
+		case "esc":
+			p.cancelPreferenceEdit()
+			return nil
+		}
+		var cmd tea.Cmd
+		p.filter, cmd = p.filter.Update(k)
+		return cmd
+	}
 	switch k.String() {
 	case "esc":
 		return func() tea.Msg { return ClosedMsg{} }
 	case "tab":
-		p.mode = modeMemory
-		p.prefArmed = false
-		return nil
+		return p.cycleView()
 	case "up":
 		p.movePreferenceCursor(-1)
 		return nil
@@ -370,17 +406,17 @@ func (p *BrowserPanel) updatePreferences(k tea.KeyPressMsg) tea.Cmd {
 			res, err := p.prefs.Approve(entry.ID, entry.Revision, entry.Text)
 			return p.afterPreferenceAction("approve", entry.ID, res, err)
 		case "active":
-			if p.prefs.Edit == nil {
-				return nil
-			}
-			draft := strings.TrimSpace(p.filter.Value())
-			if draft == "" {
-				draft = entry.Text
-			}
-			res, err := p.prefs.Edit(entry.ID, entry.Revision, draft)
-			return p.afterPreferenceAction("edit", entry.ID, res, err)
+			return p.beginEditPreference(entry)
 		}
 		return nil
+	case "e":
+		entry, ok := p.selectedPreference()
+		if !ok || (entry.State != "pending" && entry.State != "active") {
+			return nil
+		}
+		return p.beginEditPreference(entry)
+	case "n":
+		return p.beginCreatePreference()
 	case "d":
 		entry, ok := p.selectedPreference()
 		if !ok || entry.State != "pending" || p.prefs.Dismiss == nil {
@@ -388,12 +424,6 @@ func (p *BrowserPanel) updatePreferences(k tea.KeyPressMsg) tea.Cmd {
 		}
 		res, err := p.prefs.Dismiss(entry.ID, entry.Revision)
 		return p.afterPreferenceAction("dismiss", entry.ID, res, err)
-	case "c":
-		if p.suggestionID == 0 || p.prefs.Convert == nil {
-			return nil
-		}
-		res, err := p.prefs.Convert(p.suggestionID)
-		return p.afterPreferenceAction("convert", "", res, err)
 	}
 	if k.String() == "ctrl+d" {
 		entry, ok := p.selectedPreference()
@@ -409,6 +439,82 @@ func (p *BrowserPanel) updatePreferences(k tea.KeyPressMsg) tea.Cmd {
 		return p.afterPreferenceAction("forget", entry.ID, res, err)
 	}
 	return nil
+}
+
+// beginEditPreference opens the composer on a pending proposal's or an active
+// preference's wording. Nothing is written until enter confirms it.
+func (p *BrowserPanel) beginEditPreference(entry acpwire.PreferenceEntry) tea.Cmd {
+	p.prefArmed = false
+	p.prefEditing = true
+	p.prefCreating = false
+	p.prefEditID = entry.ID
+	p.prefEditRevision = entry.Revision
+	p.prefPrevFilter = p.filter.Value()
+	p.filter.SetValue(entry.Text)
+	p.filter.CursorEnd()
+	p.filter.Focus()
+	return nil
+}
+
+// beginCreatePreference opens the composer for a new manual preference, with
+// an empty field. Nothing is saved until enter confirms it.
+func (p *BrowserPanel) beginCreatePreference() tea.Cmd {
+	p.prefArmed = false
+	p.prefEditing = false
+	p.prefCreating = true
+	p.prefEditID = ""
+	p.prefEditRevision = 0
+	p.prefPrevFilter = p.filter.Value()
+	p.filter.SetValue("")
+	p.filter.Focus()
+	return nil
+}
+
+// cancelPreferenceEdit closes the composer without a write and restores the
+// filter the browser had before.
+func (p *BrowserPanel) cancelPreferenceEdit() {
+	p.prefEditing = false
+	p.prefCreating = false
+	p.prefEditID = ""
+	p.prefEditRevision = 0
+	p.filter.SetValue(p.prefPrevFilter)
+	p.prefPrevFilter = ""
+}
+
+// commitPreferenceEdit writes the composer's wording: a new active preference
+// for a manual create, or the selected entry's edit at the revision the
+// composer opened on. An empty wording is refused and changes nothing.
+func (p *BrowserPanel) commitPreferenceEdit() tea.Cmd {
+	creating := p.prefCreating
+	id, revision := p.prefEditID, p.prefEditRevision
+	text := strings.TrimSpace(p.filter.Value())
+	p.prefEditing = false
+	p.prefCreating = false
+	p.prefEditID = ""
+	p.prefEditRevision = 0
+	p.filter.SetValue(p.prefPrevFilter)
+	p.prefPrevFilter = ""
+	if text == "" {
+		err := fmt.Errorf("preference text is empty")
+		p.prefErr = err
+		return func() tea.Msg { return PreferenceActionMsg{Action: "edit", ID: id, Err: err} }
+	}
+	if creating {
+		if p.prefs.Create == nil {
+			err := fmt.Errorf("no session")
+			p.prefErr = err
+			return func() tea.Msg { return PreferenceActionMsg{Action: "create", Err: err} }
+		}
+		res, err := p.prefs.Create(text)
+		return p.afterPreferenceAction("create", "", res, err)
+	}
+	if p.prefs.Edit == nil {
+		err := fmt.Errorf("no session")
+		p.prefErr = err
+		return func() tea.Msg { return PreferenceActionMsg{Action: "edit", ID: id, Err: err} }
+	}
+	res, err := p.prefs.Edit(id, revision, text)
+	return p.afterPreferenceAction("edit", id, res, err)
 }
 
 func (p *BrowserPanel) afterPreferenceAction(action, id string, res acpwire.PreferenceMutationResult, err error) tea.Cmd {
@@ -452,7 +558,7 @@ func (p *BrowserPanel) viewPreferences(width, maxHeight int) string {
 		rows = append(rows, theme.MutedStyle().Render(g.title))
 		for _, e := range members {
 			marker := chrome.BlankMarker
-			if len(rows) >= 0 && e.ID == p.selectedID() {
+			if e.ID == p.selectedID() {
 				marker = chrome.SelectionMarker
 				focusLine = len(rows)
 			}
@@ -466,12 +572,21 @@ func (p *BrowserPanel) viewPreferences(width, maxHeight int) string {
 	if len(p.prefEntries) == 0 && p.prefErr == nil && p.prefUnavailable == "" {
 		rows = append(rows, theme.MutedStyle().Render("  no host-local preferences"))
 	}
-	listH := maxHeight - 3
+	listH := maxHeight - 4
 	if listH < 1 {
 		listH = 1
 	}
 	body := chrome.ClipLines(rows, focusLine, listH, theme.Current())
-	content := body
+	var content string
+	if p.prefEditing || p.prefCreating {
+		// The composer takes the filter's line, as the Suggestions edit
+		// does: what the person types is the wording that enter saves.
+		p.syncFilterStyles()
+		p.filter.SetWidth(max(inner-2, 1))
+		content = "/ " + p.filter.View() + "\n" + body
+	} else {
+		content = body
+	}
 	if p.prefUnavailable != "" {
 		content += "\n" + theme.MutedStyle().Render(p.prefUnavailable)
 	}
@@ -482,7 +597,7 @@ func (p *BrowserPanel) viewPreferences(width, maxHeight int) string {
 		content += "\n" + theme.MutedStyle().Render("press ctrl+d again to confirm forget · esc cancel")
 	}
 	ph := min(lipgloss.Height(content)+1, maxHeight)
-	return chrome.PanelWithHints("Preferences", "⏎ approve/edit · d dismiss · ctrl+d forget · c convert · tab memory · esc close", content, pw, ph, true, theme.Current())
+	return chrome.PanelWithHints("Preferences", "⏎ approve/edit · e edit · n new · d dismiss · ctrl+d forget · tab next · esc close", content, pw, ph, true, theme.Current())
 }
 
 func (p *BrowserPanel) hasSuggestions() bool {

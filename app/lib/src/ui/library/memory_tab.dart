@@ -199,7 +199,11 @@ class _MemoryTabState extends State<MemoryTab> {
         ],
         if (_preferences != null) ...[
           const SizedBox(height: Space.s32),
-          PreferencesSection(model: _preferences!, state: widget.state),
+          PreferencesSection(
+            model: _preferences!,
+            state: widget.state,
+            suggestions: _suggestions,
+          ),
         ],
       ],
       emptyMessage:

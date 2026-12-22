@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import '../client/transport.dart' show BridgeFailure;
 import 'fleet_store.dart' show describeFailure;
 
 export '../client/contract.g.dart'
@@ -27,9 +28,12 @@ class PreferencesModel extends ChangeNotifier {
     this.suggestionId,
     String? unavailable,
     String? error,
+    bool stale = false,
   }) : client = null,
        _fixture = true,
        _loaded = true,
+       // ignore: prefer_initializing_formals
+       _stale = stale,
        // The named parameters are public; the fields they fill are private.
        // ignore: prefer_initializing_formals
        _entries = List.unmodifiable(entries),
@@ -53,6 +57,7 @@ class PreferencesModel extends ChangeNotifier {
   bool _busy = false;
   bool _loaded = false;
   String? _error;
+  bool _stale = false;
   bool _disposed = false;
 
   List<PreferenceEntry> get entries => _entries;
@@ -73,6 +78,11 @@ class PreferencesModel extends ChangeNotifier {
   bool get busy => _busy;
   bool get loaded => _loaded;
   String? get error => _error;
+
+  /// Whether the last refusal said a record changed since it was read (a stale
+  /// revision). The section disables its actions until a read succeeds, so an
+  /// action is never sent against a version the ledger no longer holds.
+  bool get stale => _stale;
 
   @override
   void notifyListeners() {
@@ -98,8 +108,10 @@ class PreferencesModel extends ChangeNotifier {
       _entries = List.unmodifiable(result.entries);
       _unavailable = result.unavailable;
       _loaded = true;
+      _stale = false;
     } catch (error) {
       _error = describeFailure(error);
+      if (_isStale(error)) _stale = true;
     } finally {
       _loading = false;
       notifyListeners();
@@ -162,11 +174,19 @@ class PreferencesModel extends ChangeNotifier {
       ]);
       _unavailable = fresh.unavailable;
       _loaded = true;
+      _stale = false;
     } catch (error) {
       _error = describeFailure(error);
+      if (_isStale(error)) _stale = true;
     } finally {
       _busy = false;
       notifyListeners();
     }
   }
+
+  /// Whether the bridge's refusal was a stale revision: the ledger's `ErrStale`
+  /// message, or a 409 conflict.
+  static bool _isStale(Object error) =>
+      error is BridgeFailure &&
+      (error.status == 409 || error.message.contains('stale'));
 }

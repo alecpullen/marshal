@@ -81,3 +81,43 @@ func TestLearningSaveOmitsTheDefault(t *testing.T) {
 		t.Fatalf("default config saved a [learning] table:\n%s", data)
 	}
 }
+
+func TestProjectSaveNeverWritesLearning(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".marshal", "config.toml")
+	cfg := Default()
+	cfg.Learning.PreferenceInference = false
+	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "[learning]") {
+		t.Fatalf("project save wrote [learning]:\n%s", data)
+	}
+}
+
+func TestProjectSaveClearsAnIgnoredLearningTable(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	projectPath := filepath.Join(work, ".marshal", "config.toml")
+	writeFile(t, projectPath, "[learning]\npreference_inference = false\n")
+	l, err := LoadLayers(LoadOptions{
+		HomeDir: home, WorkingDir: work,
+		TrustResolver: staticTrustResolver{decision: trust.DecisionTrustPermanent},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveProjectConfig(projectPath, l.Merged, l); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	data, err := os.ReadFile(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "[learning]") {
+		t.Fatalf("project save kept the ignored [learning] table:\n%s", data)
+	}
+}

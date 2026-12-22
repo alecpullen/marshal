@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
@@ -31,11 +32,11 @@ func preferenceEntry(rec preferences.Record) acpwire.PreferenceEntry {
 		OriginalText: rec.OriginalText,
 		Rationale:    rec.Rationale,
 		Revision:     rec.Revision,
-		CreatedAt:    acpwire.Millis(rec.CreatedAt),
-		UpdatedAt:    acpwire.Millis(rec.UpdatedAt),
+		CreatedAt:    rec.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:    rec.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 	if rec.ResolvedAt != nil {
-		entry.ResolvedAt = acpwire.Millis(*rec.ResolvedAt)
+		entry.ResolvedAt = rec.ResolvedAt.UTC().Format(time.RFC3339)
 	}
 	tombstone := rec.State == preferences.StateForgotten
 	if tombstone {
@@ -158,6 +159,10 @@ func (s *Session) Preferences(ctx context.Context) (acpwire.PreferencesResult, e
 		for _, row := range rows {
 			var candidate session.ReflectionCandidate
 			if err := json.Unmarshal([]byte(row.ReflectionJSON), &candidate); err != nil {
+				// A row that cannot be decoded is a proposal that never
+				// appears; it must not be skipped silently, or the
+				// persistence loss the spec promises to surface is hidden.
+				result.Unavailable = fmt.Sprintf("preference reconciliation failed: %v", err)
 				continue
 			}
 			if len(candidate.Preferences) == 0 {

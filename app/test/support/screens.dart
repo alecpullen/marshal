@@ -1444,19 +1444,20 @@ Widget _preferences({
   List<preferences.PreferenceEntry> entries = const [_pendingPreference],
   String? unavailable,
   String? error,
+  bool stale = false,
 }) {
   final model = preferences.PreferencesModel.fixture(
     entries,
     project: '/home/u/marshal',
     unavailable: unavailable,
     error: error,
+    stale: stale,
   );
-  return EmberApp(
-    brightness: Brightness.light,
-    home: SingleChildScrollView(
-      padding: const EdgeInsets.all(Space.s20),
-      child: PreferencesSection(model: model, state: state),
-    ),
+  // The harness wraps every case in EmberApp(brightness: the shot's), so
+  // returning the page itself keeps the dark pass dark.
+  return SingleChildScrollView(
+    padding: const EdgeInsets.all(Space.s20),
+    child: PreferencesSection(model: model, state: state),
   );
 }
 
@@ -1466,10 +1467,15 @@ ScreenCase _preferencesCase(
   List<preferences.PreferenceEntry> entries = const [_pendingPreference],
   String? unavailable,
   String? error,
+  bool stale = false,
 }) => ScreenCase(
   name: name,
-  ready: () =>
-      _preferences(entries: entries, unavailable: unavailable, error: error),
+  ready: () => _preferences(
+    entries: entries,
+    unavailable: unavailable,
+    error: error,
+    stale: stale,
+  ),
   states: {
     for (final kind in requiredStates)
       kind: () => _preferences(

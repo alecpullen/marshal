@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/preferences_model.dart';
+import 'package:marshal_app/src/model/suggestions_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/library/preferences_section.dart';
 
@@ -17,7 +18,7 @@ const _pending = PreferenceEntry(
       sessionID: 'sess-1',
       generation: 'gen-1',
       reflectionID: '7',
-      rationale: 'the cited turn shows the test passing',
+      rationale: 'user asked and the test passed',
       citations: [PreferenceCitation(turn: 'Turns 1', accessible: true)],
     ),
   ],
@@ -71,7 +72,7 @@ const _confirmed = PreferenceEntry(
       sessionID: 'sess-1',
       generation: 'gen-1',
       reflectionID: '7',
-      rationale: 'the cited turn shows the test passing',
+      rationale: 'user asked and the test passed',
       citations: [PreferenceCitation(turn: 'Turns 1', accessible: true)],
     ),
   ],
@@ -127,14 +128,18 @@ PreferencesSection _section({
   String? unavailable,
   String? error,
   StateKind? state,
+  bool stale = false,
+  SuggestionsModel? suggestions,
 }) => PreferencesSection(
   model: PreferencesModel.fixture(
     entries,
     project: '/home/u/marshal',
     unavailable: unavailable,
     error: error,
+    stale: stale,
   ),
   state: state,
+  suggestions: suggestions,
 );
 
 void main() {
@@ -260,5 +265,74 @@ void main() {
     expect(find.byType(StateMessage), findsOneWidget);
     await _pump(tester, _section(state: StateKind.error, entries: const []));
     expect(find.byType(StateMessage), findsOneWidget);
+  });
+
+  testWidgets('a stale revision disables every action', (tester) async {
+    await _pump(tester, _section(stale: true, entries: const [_pending]));
+    for (final label in ['Approve', 'Dismiss', 'Edit', 'Write a preference']) {
+      final button = tester.widget<Btn>(find.widgetWithText(Btn, label));
+      expect(
+        button.onTap,
+        isNull,
+        reason: '$label must be disabled after a stale revision',
+      );
+    }
+    final states = tester.widgetList<StateMessage>(find.byType(StateMessage));
+    expect(states.map((m) => m.kind), contains(StateKind.stale));
+  });
+
+  testWidgets('a manual preference can be written from the section', (
+    tester,
+  ) async {
+    await _pump(tester, _section(entries: const []));
+    expect(find.text('Write a preference'), findsOneWidget);
+    final button = tester.widget<Btn>(
+      find.widgetWithText(Btn, 'Write a preference'),
+    );
+    expect(button.onTap, isNotNull);
+  });
+
+  testWidgets('a reconciliation failure keeps its entries and its reason', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      _section(
+        entries: const [_pending],
+        unavailable: 'preference reconciliation failed: corrupt row',
+      ),
+    );
+    expect(find.text('run the focused tests first'), findsOneWidget);
+    expect(
+      find.textContaining('preference reconciliation failed'),
+      findsOneWidget,
+    );
+    expect(find.text('pending · tentative'), findsOneWidget);
+  });
+
+  testWidgets('a pending suggestion offers conversion', (tester) async {
+    final suggestions = SuggestionsModel.fixture(
+      const [
+        SuggestionEntry(
+          id: 7,
+          kind: 'fact',
+          state: 'pending',
+          originalLesson: 'check the package first',
+          lesson: 'check the package first',
+          revision: 1,
+          sourceAvailable: true,
+          createdAt: '2026-11-17T03:00:00Z',
+          updatedAt: '2026-11-17T03:05:00Z',
+        ),
+      ],
+      const [],
+      project: '/home/u/marshal',
+    );
+    await _pump(tester, _section(entries: const [], suggestions: suggestions));
+    expect(find.text('Convert a suggestion'), findsOneWidget);
+    final button = tester.widget<Btn>(
+      find.widgetWithText(Btn, 'Convert a suggestion'),
+    );
+    expect(button.onTap, isNotNull);
   });
 }

@@ -9,7 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"marshal/internal/acp/service"
-	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/app/tui/memory"
@@ -102,6 +101,11 @@ func TestMemoryBrowserOpensThePreferencesMode(t *testing.T) {
 	if !model.dock.IsOpen() {
 		t.Fatal("Ctrl+K did not open memory browser")
 	}
+	// The view cycle is memory → Suggestions → Preferences: the Suggestions
+	// browser stays reachable with a ledger, and Preferences needs the second
+	// tab.
+	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	model = updated.(Model)
 	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	model = updated.(Model)
 	panel, ok := model.dock.Panel().(*memory.BrowserPanel)
@@ -122,6 +126,11 @@ func TestPreferencesModeWithoutALedgerShowsUnavailable(t *testing.T) {
 	if !model.dock.IsOpen() {
 		t.Fatal("Ctrl+K did not open memory browser")
 	}
+	// With suggestions attached the cycle reaches Preferences on the second
+	// tab: a project with suggestions and no ledger still shows the
+	// unavailable state rather than hiding the view.
+	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	model = updated.(Model)
 	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	model = updated.(Model)
 	panel, ok := model.dock.Panel().(*memory.BrowserPanel)
@@ -133,5 +142,3 @@ func TestPreferencesModeWithoutALedgerShowsUnavailable(t *testing.T) {
 		t.Fatalf("preferences view = %q, want the unavailable state", view)
 	}
 }
-
-var _ = acpwire.CodeNoDatabase

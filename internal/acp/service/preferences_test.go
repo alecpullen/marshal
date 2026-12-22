@@ -99,8 +99,14 @@ func TestPreferencesListsPendingActiveAndResolved(t *testing.T) {
 	if tomb.Sources[0].Rationale != "" || len(tomb.Sources[0].Citations) != 0 {
 		t.Fatalf("tombstone keeps rationale or citations: %+v", tomb.Sources[0])
 	}
-	if tomb.ResolvedAt != acpwire.Millis(resolved) {
-		t.Fatalf("tombstone resolvedAt = %d, want %d", tomb.ResolvedAt, acpwire.Millis(resolved))
+	if tomb.ResolvedAt != resolved.Format(time.RFC3339) {
+		t.Fatalf("tombstone resolvedAt = %q, want %q", tomb.ResolvedAt, resolved.Format(time.RFC3339))
+	}
+	if res.Entries[0].CreatedAt != created.Format(time.RFC3339) {
+		t.Fatalf("createdAt = %q, want %q", res.Entries[0].CreatedAt, created.Format(time.RFC3339))
+	}
+	if res.Entries[0].ResolvedAt != "" {
+		t.Fatalf("pending resolvedAt = %q, want empty", res.Entries[0].ResolvedAt)
 	}
 	if got := ledger.count("List"); got != 1 {
 		t.Fatalf("List calls = %d, want 1", got)
@@ -490,5 +496,23 @@ func TestConvertSuggestionWithoutTheSourceIsUnavailable(t *testing.T) {
 	}
 	if got := ledger.count("Convert"); got != 0 {
 		t.Fatalf("Convert calls = %d, want 0", got)
+	}
+}
+
+func TestPreferencesReportsAnUndecodableReflectionCandidate(t *testing.T) {
+	state, dbConn := newReflectState(t, "s1")
+	if _, err := dbConn.SaveReflectionMessage("s1", "Reflection body", time.Unix(100, 0), 0, "{not json"); err != nil {
+		t.Fatalf("SaveReflectionMessage: %v", err)
+	}
+	ledger := &stubPreferenceLedger{listFn: func(context.Context) ([]preferences.Record, error) {
+		return nil, nil
+	}}
+	_, sess := New(Deps{State: state, ProjectID: 7, Preferences: ledger})
+	res, err := sess.Preferences(context.Background())
+	if err != nil {
+		t.Fatalf("Preferences: %v", err)
+	}
+	if res.Unavailable == "" || !strings.Contains(res.Unavailable, "reconciliation failed") {
+		t.Fatalf("Unavailable = %q, want the decode failure named", res.Unavailable)
 	}
 }

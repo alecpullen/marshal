@@ -43,7 +43,7 @@ func EntryLine(e acpwire.PreferenceEntry, width int) string {
 }
 
 func preferenceRow(e acpwire.PreferenceEntry, marker string, width int) string {
-	if e.State == "forgotten" || strings.TrimSpace(e.Text) == "" && e.State == "forgotten" {
+	if e.State == "forgotten" {
 		return chrome.Row(marker, "forgotten · no wording kept", "", "", width)
 	}
 	title := memoryTitle(e.Text)

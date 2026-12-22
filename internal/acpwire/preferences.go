@@ -43,9 +43,13 @@ type PreferenceEntry struct {
 	Rationale    string             `json:"rationale,omitempty"`
 	Revision     int64              `json:"revision"`
 	Sources      []PreferenceSource `json:"sources,omitempty"`
-	CreatedAt    int64              `json:"createdAt,omitempty"`
-	UpdatedAt    int64              `json:"updatedAt,omitempty"`
-	ResolvedAt   int64              `json:"resolvedAt,omitempty"`
+	// Times are RFC 3339 strings, as the Studio's preference contract
+	// declares them (web/bridge/contract/library.go): the bridge relays this
+	// answer unchanged, so a millisecond count here would fail the Dart
+	// mirror's String cast.
+	CreatedAt  string `json:"createdAt,omitempty"`
+	UpdatedAt  string `json:"updatedAt,omitempty"`
+	ResolvedAt string `json:"resolvedAt,omitempty"`
 }
 
 // PreferencesResult is session/preferences_list's result. Unavailable names why

@@ -616,17 +616,20 @@ func (s *Server) preferenceList(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/preferences_list", nil)
 	if err != nil {
-		var rpc *rpcError
-		if errors.As(err, &rpc) && strings.Contains(rpc.Message, "no_database") {
-			writeJSON(w, http.StatusOK, map[string]string{"unavailable": rpc.Message})
-			return
-		}
+		// The typed refusal is read first: a code word that merely appears
+		// in a message (an invalid_params sentence naming the code) must not
+		// be taken for the missing-ledger refusal.
 		var coded interface{ refusal() (string, string, bool) }
 		if errors.As(err, &coded) {
 			if code, message, ok := coded.refusal(); ok && code == "no_database" {
 				writeJSON(w, http.StatusOK, map[string]string{"unavailable": message})
 				return
 			}
+		}
+		var rpc *rpcError
+		if errors.As(err, &rpc) && strings.Contains(rpc.Message, "no_database") {
+			writeJSON(w, http.StatusOK, map[string]string{"unavailable": rpc.Message})
+			return
 		}
 		writeErr(w, err)
 		return

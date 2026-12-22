@@ -1112,6 +1112,18 @@ class _GalleryState extends State<Gallery> {
         AskAction('Continue past the budget', primary: true, onTap: () {}),
       ],
     ),
+    // A settled personal preference (ML-03): not waiting on an answer, so a
+    // plain border and its own eyebrow rather than a review draft.
+    AskCard(
+      kind: AskKind.preference,
+      title: 'Keep commits small and focused',
+      body: 'active · author: you',
+      waiting: '2h',
+      actions: [
+        AskAction('Edit', primary: true, onTap: () {}),
+        AskAction('Forget', onTap: () {}),
+      ],
+    ),
     // The ask in the detail pane: no outer border, the pane is the border.
     _narrow(
       Layout.inspector,

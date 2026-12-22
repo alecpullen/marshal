@@ -14,7 +14,7 @@ int placeRank(PlaceKind kind) => switch (kind) {
   _ => 10 + kind.index,
 };
 
-const int _listed = 10;
+bool _listed(int rank) => rank <= placeRank(PlaceKind.marshal);
 
 /// Slides the shell's content across when the place changes kind, and does
 /// nothing when it only changes what it shows: selecting an item, opening a
@@ -67,7 +67,7 @@ class _PlaceSlideState extends State<PlaceSlide>
     if (old.placeKey == widget.placeKey) return;
     // Only the places the sidebar lists slide. A thread, a project or Settings
     // is reached from inside one of them and changes at once.
-    if (old.rank >= _listed || widget.rank >= _listed) {
+    if (!_listed(old.rank) || !_listed(widget.rank)) {
       _controller.stop();
       _outgoing = null;
       return;

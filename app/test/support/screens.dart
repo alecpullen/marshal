@@ -4313,6 +4313,48 @@ final screens = <ScreenCase>[
         kind: () => _stoppedScreen(state: kind),
     },
   ),
+  // The retry's reason pre-filled from the bridge's brief (retry guidance):
+  // the form opens with the findings that keep the item from converging,
+  // and opens with `Continue` when the bridge serves none.
+  ScreenCase(
+    name: 'work item · retry brief',
+    ready: () => _stoppedScreen(
+      status: _workItemStatus(
+        retryNeedsRounds: true,
+        retryBrief:
+            'The reviews keep finding the following. Fix each one, and say '
+            'in your report how each is fixed:\n'
+            '- [should-fix] A finding the rounds kept finding '
+            '(app/lib/src/ui/factory/item_asks.dart:130): the body.\n',
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(
+            retryNeedsRounds: true,
+            retryBrief:
+                'The reviews keep finding the following. Fix each one, and '
+                'say in your report how each is fixed:\n'
+                '- [should-fix] A finding the rounds kept finding '
+                '(app/lib/src/ui/factory/item_asks.dart:130): the body.\n',
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · no retry brief',
+    ready: () =>
+        _stoppedScreen(status: _workItemStatus(retryNeedsRounds: true)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(retryNeedsRounds: true),
+        ),
+    },
+  ),
   ScreenCase(
     name: 'work item · exhausted with a blocking finding',
     ready: () => _stoppedScreen(item: _exhaustedOnABlocker()),
@@ -8809,6 +8851,7 @@ contract.FactoryItemStatus _workItemStatus({
   int nextRound = 0,
   bool retryNeedsRounds = false,
   bool retryNeedsMerges = false,
+  String retryBrief = '',
   int unpushed = 0,
   bool unpushedKnown = false,
   String mergeable = '',
@@ -8822,6 +8865,7 @@ contract.FactoryItemStatus _workItemStatus({
   nextRound: nextRound,
   retryNeedsRounds: retryNeedsRounds,
   retryNeedsMerges: retryNeedsMerges,
+  retryBrief: retryBrief,
   unpushed: unpushed,
   unpushedKnown: unpushedKnown,
   mergeable: mergeable,

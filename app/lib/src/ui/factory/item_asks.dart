@@ -230,7 +230,13 @@ class _ItemAsksState extends State<ItemAsks> {
   void initState() {
     super.initState();
     _adopt(widget.draft);
+    _choice = RecoveryChoice(note: _initialNote);
   }
+
+  /// What the retry's fields open with: the bridge's suggested instruction
+  /// when there is one, else `Continue`.
+  String get _initialNote =>
+      widget.item.retryBrief.isEmpty ? 'Continue' : widget.item.retryBrief;
 
   void _adopt(WorkItemAskDraft? draft) {
     _draft = draft ?? WorkItemAskDraft();
@@ -496,6 +502,7 @@ class _ItemAsksState extends State<ItemAsks> {
             models: widget.models,
             enabled: enabled,
             limit: _limit(),
+            initialNote: _initialNote,
             onChanged: (choice) => setState(() => _choice = choice),
           ),
         ],

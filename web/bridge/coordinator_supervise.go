@@ -71,6 +71,12 @@ func (s *Server) coordinatorStartWorker(fleet *Fleet) {
 	if fleet == nil || fleet.done == nil || s.coordinator == nil || s.coordinator.store == nil {
 		return
 	}
+	// A server driven pass by pass — the option says who — starts none: its
+	// goroutine would run its pass beside its driver's, and a pass written
+	// beside its driver loses what either side just wrote.
+	if s.noCoordinatorWorker {
+		return
+	}
 	worker := &coordinatorWorker{
 		srv:     s,
 		wake:    make(chan struct{}, 1),
@@ -183,6 +189,13 @@ func (s *Server) coordinatorSuperviseOnce(ctx context.Context) {
 	// buttons that no longer mean anything (D14): the pass re-reads the basis of
 	// every open one, which costs the factory a read and no model a turn.
 	s.coordinatorSupersedeLapsedDecisions()
+	// The watch runs every pass too (MA-3, D5): what the factory did since
+	// the watcher last read it, held in watch.json until an update says it.
+	//
+	// A pass in a ctx already cancelled is left to the worker's next pass.
+	if ctx.Err() == nil {
+		s.coordinatorWatchPass(s.coordinatorNow())
+	}
 	tasks, err := svc.store.List()
 	if err != nil {
 		slog.Default().Warn("webbridge: coordinator worker cannot read its store", "err", err)

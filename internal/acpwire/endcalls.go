@@ -83,6 +83,10 @@ type PostmortemResult struct {
 type ReflectResult struct {
 	Text              string `json:"text"`
 	SuggestionSummary string `json:"suggestionSummary,omitempty"`
+	// PreferenceNotice is the server's sentence when a validated preference
+	// candidate could not yet be committed to the host ledger. It never claims
+	// a proposal was saved.
+	PreferenceNotice string `json:"preferenceNotice,omitempty"`
 }
 
 // NewSessionParams is session/new's params when it replaces a session: the

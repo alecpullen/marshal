@@ -61,6 +61,22 @@ func TestDaemonDirIsUnderTheDataDir(t *testing.T) {
 	}
 }
 
+func TestPreferenceLedgerPathIsUnderTheDataDir(t *testing.T) {
+	t.Setenv("MARSHAL_DATA_DIR", "/custom/data")
+	if got := PreferenceLedgerPath("/home/u"); got != "/custom/data/preferences/ledger.db" {
+		t.Errorf("PreferenceLedgerPath = %q", got)
+	}
+	t.Setenv("MARSHAL_DATA_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "/xdg/data")
+	if got := PreferenceLedgerPath("/home/u"); got != filepath.Join("/xdg/data", "marshal", "preferences", "ledger.db") {
+		t.Errorf("PreferenceLedgerPath = %q", got)
+	}
+	t.Setenv("XDG_DATA_HOME", "")
+	if got := PreferenceLedgerPath("/home/u"); got != "/home/u/.local/share/marshal/preferences/ledger.db" {
+		t.Errorf("PreferenceLedgerPath = %q", got)
+	}
+}
+
 func TestDaemonDirFollowsXDGDataHome(t *testing.T) {
 	t.Setenv("MARSHAL_DATA_DIR", "")
 	t.Setenv("XDG_DATA_HOME", "/xdg/data")

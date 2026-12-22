@@ -43,6 +43,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1096,8 +1097,64 @@ func (l *occurrenceLedger) localRead(now time.Time) occurrenceRead {
 				Destination: "/marshal",
 			})
 		}
+		// The host's factory machinery stopping — the scheduler stopped, or a
+		// pass stuck past its bound — is one ask on Marshal's own page too
+		// (D25), one per episode and keyed by the stop's own start, so a
+		// recovery and a second stop are two occurrences and a steady stop is
+		// one. It leaves the read — and so resolves — when the health read
+		// says the factory runs.
+		if l.s.factory != nil {
+			if reader, ok := any(l.s.factory).(factoryHealthReader); ok {
+				if key, words := marshalFactoryStopOccurrence(reader.Health()); words != "" {
+					read.Asks = append(read.Asks, occurrenceAsk{
+						Ref:         contract.NotifyOccurrenceRef{InstanceID: instance, Kind: occurrenceKindMarshal, ID: key},
+						Host:        occurrenceLocalHost,
+						Ask:         words,
+						Destination: "/marshal",
+					})
+				}
+			}
+		}
 	}
 	return read
+}
+
+// marshalFactoryStopOccurrence words the factory's machinery stopping as one
+// Marshal ask on the ledger (D25), and keys it by the stop's own start: the
+// last error a failed pass recorded — the last good pass when it never
+// reported — for a scheduler that stopped, and the stuck pass's own start for
+// a pass that has not returned. Empty words mean the factory runs, and the
+// read carries no such ask.
+func marshalFactoryStopOccurrence(health contract.FactoryHealth) (string, string) {
+	switch health.Scheduler {
+	case factorySchedulerStopped:
+		at := health.LastErrorAt
+		if at.IsZero() {
+			at = health.LastPassAt
+		}
+		return "factory-stopped-" + occurrenceEpisodeKey(at),
+			"The factory's scheduler has stopped; nothing moves until the daemon restarts"
+	case factorySchedulerStuck:
+		at := time.Time{}
+		if health.PassStartedAt != nil {
+			at = *health.PassStartedAt
+		}
+		words := "A factory pass is stuck"
+		if work := strings.TrimSpace(health.PassWork); work != "" {
+			words += " (" + work + ")"
+		}
+		return "factory-stuck-" + occurrenceEpisodeKey(at), words + ": a person must look"
+	}
+	return "", ""
+}
+
+// occurrenceEpisodeKey is a stop's start in milliseconds, the part of one
+// episode's identity that names when it began rather than what it was.
+func occurrenceEpisodeKey(at time.Time) string {
+	if at.IsZero() {
+		return "0"
+	}
+	return strconv.FormatInt(at.UnixMilli(), 10)
 }
 
 // marshalDecisionAlreadyAsked reports whether every item one question rests on

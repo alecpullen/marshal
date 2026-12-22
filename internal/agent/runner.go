@@ -218,6 +218,12 @@ type MemoryProvider interface {
 	Memories(projectID int64) ([]contextpack.MemoryNote, error)
 }
 
+// PreferenceProvider supplies the local host's active personal preferences for
+// one turn's prompt snapshot. It is called once per turn boundary.
+type PreferenceProvider interface {
+	Preferences(ctx context.Context) ([]contextpack.PreferenceNote, error)
+}
+
 // Runner drives one agent turn end to end: classify -> (optionally plan) ->
 // loop { call the model, parse its action, execute or answer } -> summarise.
 // It is the only thing in Marshal that calls Provider.Chat, Registry.Lookup,
@@ -273,13 +279,14 @@ type Runner struct {
 	// that is live now rather than the one that was live when the call was
 	// queued. Constructed from Policy and State in NewRunner and copied by
 	// CopyFrom; nil only for a bare struct literal, which fails closed.
-	Authorizer     *policy.Authorizer
-	State          *session.State
-	Model          string
-	RouteResolver  RouteResolver
-	MemoryProvider MemoryProvider
-	ProjectID      int64
-	Now            func() time.Time
+	Authorizer         *policy.Authorizer
+	State              *session.State
+	Model              string
+	RouteResolver      RouteResolver
+	MemoryProvider     MemoryProvider
+	PreferenceProvider PreferenceProvider
+	ProjectID          int64
+	Now                func() time.Time
 	// SnapshotCaptureDeadline bounds one pre-write snapshot capture. Zero uses
 	// snapshotCaptureDeadline; tests inject a short bound and a fake snapshotter
 	// so the timeout is exercised without spending five real seconds.
@@ -999,6 +1006,7 @@ func (r *Runner) copyReloadable(other *Runner) {
 	r.Model = other.Model
 	r.RouteResolver = other.RouteResolver
 	r.MemoryProvider = other.MemoryProvider
+	r.PreferenceProvider = other.PreferenceProvider
 	r.ProjectID = other.ProjectID
 	r.Now = other.Now
 	r.Sleep = other.Sleep
@@ -1781,6 +1789,9 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	r.semTracker = newSemanticRequeryTracker()
 	phases.begin("memories")
 	r.mergeMemories(route.ContextBudget.MaxRepoContextTokens)
+	phases.end()
+	phases.begin("preferences")
+	r.State.SetPreferenceSnapshotError(r.mergePreferences(route.ContextBudget.MaxRepoContextTokens))
 	phases.end()
 	phases.begin("semantic")
 	r.mergeSemantic(ctx, goal, r.ProjectID, route.ContextBudget.MaxRepoContextTokens)

@@ -35,6 +35,9 @@ const Map<String, String> clientCalls = {
       'store',
   'approveIntake':
       'requests only: intake needs a pending submission from a forge poll',
+  'approvePreference':
+      'requests only: preference operations need a host-local preference '
+      'ledger the fixture does not seed',
   'approveSuggestion':
       'requests only: a project suggestion is queued by a reflection the '
       'fixture does not run',
@@ -65,6 +68,9 @@ const Map<String, String> clientCalls = {
       'requests only: a plugin scan needs a staged archive on disk',
   'confirmSkill':
       'requests only: a skill stage needs a written staging directory',
+  'convertSuggestionToPreference':
+      'requests only: preference operations need a host-local preference '
+      'ledger the fixture does not seed',
   'convertWorkingDraft': 'live/factory_test.dart',
   'coordinatorAssignments':
       'requests only: coordinator tasks need a source thread and workers',
@@ -83,6 +89,9 @@ const Map<String, String> clientCalls = {
       'requests only: the backlog store is per-project state the fixture '
       'does not seed',
   'createClient': 'live/settings_test.dart',
+  'createPreference':
+      'requests only: preference operations need a host-local preference '
+      'ledger the fixture does not seed',
   'createCoordinatorTask':
       'requests only: coordinator tasks need a source thread and workers',
   'createEnvironment': 'live/settings_test.dart',
@@ -134,6 +143,9 @@ const Map<String, String> clientCalls = {
   'disk': 'live/settings_test.dart',
   'dismissOperatorAsk':
       'requests only: operator state is per person and the fixture has none',
+  'dismissPreference':
+      'requests only: preference operations need a host-local preference '
+      'ledger the fixture does not seed',
   'dismissSkillDraft':
       'requests only: dismissing marks a pending /learn draft, and no live '
       'test drafts one',
@@ -142,6 +154,9 @@ const Map<String, String> clientCalls = {
       'fixture does not run',
   'dropMarshalCommitment':
       'requests only: the fixture runs no Marshal agent to watch or ask',
+  'editPreference':
+      'requests only: preference operations need a host-local preference '
+      'ledger the fixture does not seed',
   'editReviewDraft': 'live/automations_test.dart',
   'editSkillDraft':
       'requests only: editing needs a pending /learn draft, and no live test '
@@ -230,6 +245,9 @@ const Map<String, String> clientCalls = {
   'forgeCapabilities':
       'requests only: a capability report needs a forge the fixture does not '
       'configure',
+  'forgetPreference':
+      'requests only: preference operations need a host-local preference '
+      'ledger the fixture does not seed',
   'freezePlan':
       'requests only: the planner was retired by docs/external-agents/',
   'gate': 'live/inspector_test.dart',
@@ -302,6 +320,9 @@ const Map<String, String> clientCalls = {
   'postReviewDraft':
       'requests only: posting needs a forge pull request the fixture does '
       'not serve',
+  'preferences':
+      'requests only: preference operations need a host-local preference '
+      'ledger the fixture does not seed',
   'preview':
       'requests only: a preview needs a listening port inside an agent '
       'container',

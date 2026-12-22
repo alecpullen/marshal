@@ -23704,6 +23704,238 @@ class MemoryList {
   }
 }
 
+/// PreferenceCitation is one cited source turn, with whether it was accessible
+/// at the read.
+class PreferenceCitation {
+  const PreferenceCitation({
+    this.generation,
+    required this.turn,
+    required this.accessible,
+  });
+
+  final String? generation;
+  final String turn;
+  final bool accessible;
+
+  factory PreferenceCitation.fromJson(Map<String, dynamic> json) {
+    return PreferenceCitation(
+      generation: json['generation'] as String?,
+      turn: json['turn'] as String,
+      accessible: json['accessible'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    json['turn'] = turn;
+    json['accessible'] = accessible;
+    return json;
+  }
+}
+
+/// PreferenceSource is one record's provenance. Times are RFC 3339 strings.
+class PreferenceSource {
+  const PreferenceSource({
+    required this.origin,
+    this.sessionID,
+    this.generation,
+    this.reflectionID,
+    this.suggestionID,
+    this.rationale,
+    this.citations,
+  });
+
+  final String origin;
+  final String? sessionID;
+  final String? generation;
+  final String? reflectionID;
+  final int? suggestionID;
+  final String? rationale;
+  final List<PreferenceCitation>? citations;
+
+  factory PreferenceSource.fromJson(Map<String, dynamic> json) {
+    return PreferenceSource(
+      origin: json['origin'] as String,
+      sessionID: json['sessionId'] as String?,
+      generation: json['generation'] as String?,
+      reflectionID: json['reflectionId'] as String?,
+      suggestionID: (json['suggestionId'] as num?)?.toInt(),
+      rationale: json['rationale'] as String?,
+      citations: _listOrNull(
+        json['citations'],
+        (value) => _object(value, PreferenceCitation.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['origin'] = origin;
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    if (reflectionID != null) {
+      json['reflectionId'] = reflectionID;
+    }
+    if (suggestionID != null) {
+      json['suggestionId'] = suggestionID;
+    }
+    if (rationale != null) {
+      json['rationale'] = rationale;
+    }
+    if (citations != null) {
+      json['citations'] = [
+        for (final value in citations!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// PreferenceEntry is one ledger record: GET /api/library/preferences's entry.
+class PreferenceEntry {
+  const PreferenceEntry({
+    required this.id,
+    required this.state,
+    required this.origin,
+    required this.text,
+    this.originalText,
+    this.rationale,
+    required this.revision,
+    this.sources,
+    required this.createdAt,
+    required this.updatedAt,
+    this.resolvedAt,
+  });
+
+  final String id;
+  final String state;
+  final String origin;
+  final String text;
+  final String? originalText;
+  final String? rationale;
+  final int revision;
+  final List<PreferenceSource>? sources;
+  final String createdAt;
+  final String updatedAt;
+  final String? resolvedAt;
+
+  factory PreferenceEntry.fromJson(Map<String, dynamic> json) {
+    return PreferenceEntry(
+      id: json['id'] as String,
+      state: json['state'] as String,
+      origin: json['origin'] as String,
+      text: json['text'] as String,
+      originalText: json['originalText'] as String?,
+      rationale: json['rationale'] as String?,
+      revision: (json['revision'] as num).toInt(),
+      sources: _listOrNull(
+        json['sources'],
+        (value) => _object(value, PreferenceSource.fromJson),
+      ),
+      createdAt: json['createdAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+      resolvedAt: json['resolvedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['state'] = state;
+    json['origin'] = origin;
+    json['text'] = text;
+    if (originalText != null) {
+      json['originalText'] = originalText;
+    }
+    if (rationale != null) {
+      json['rationale'] = rationale;
+    }
+    json['revision'] = revision;
+    if (sources != null) {
+      json['sources'] = [
+        for (final value in sources!) value.toJson(),
+      ];
+    }
+    json['createdAt'] = createdAt;
+    json['updatedAt'] = updatedAt;
+    if (resolvedAt != null) {
+      json['resolvedAt'] = resolvedAt;
+    }
+    return json;
+  }
+}
+
+/// PreferencesResult is GET /api/library/preferences's answer.
+class PreferencesResult {
+  const PreferencesResult({
+    required this.entries,
+    this.unavailable,
+  });
+
+  final List<PreferenceEntry> entries;
+  final String? unavailable;
+
+  factory PreferencesResult.fromJson(Map<String, dynamic> json) {
+    return PreferencesResult(
+      entries: _list(
+        json['entries'],
+        (value) => _object(value, PreferenceEntry.fromJson),
+      ),
+      unavailable: json['unavailable'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['entries'] = [
+      for (final value in entries) value.toJson(),
+    ];
+    if (unavailable != null) {
+      json['unavailable'] = unavailable;
+    }
+    return json;
+  }
+}
+
+/// PreferenceMutationResult is every preference write's answer.
+class PreferenceMutationResult {
+  const PreferenceMutationResult({
+    required this.entry,
+    required this.created,
+    required this.covered,
+  });
+
+  final PreferenceEntry entry;
+  final bool created;
+  final bool covered;
+
+  factory PreferenceMutationResult.fromJson(Map<String, dynamic> json) {
+    return PreferenceMutationResult(
+      entry: _object(
+        json['entry'],
+        PreferenceEntry.fromJson,
+      ),
+      created: json['created'] as bool,
+      covered: json['covered'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['entry'] = entry.toJson();
+    json['created'] = created;
+    json['covered'] = covered;
+    return json;
+  }
+}
+
 /// MemorySuggestion is a project memory another project holds too, with the
 /// scope it could be promoted to. Promoting it is the person's decision.
 class MemorySuggestion {

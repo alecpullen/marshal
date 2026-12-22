@@ -1965,7 +1965,7 @@ func TestBuildPipelineControllerReturnsAdapter(t *testing.T) {
 	reg := registry.New()
 	pol := policy.NewEngine(&cfg, nil)
 	resolver := newRoutedProviderResolver(cfg, t.TempDir())
-	adapter := buildPipelineController(cfg, state, reg, pol, resolver, nil, 1, nil, &fakeRunner{}, planPath, nil, nil, nil)
+	adapter := buildPipelineController(cfg, state, reg, pol, resolver, nil, 1, nil, &fakeRunner{}, planPath, nil, nil, nil, nil)
 	if adapter == nil {
 		t.Fatal("buildPipelineController returned nil")
 	}
@@ -4458,7 +4458,7 @@ func TestSubagentChildRegistryKeepsSymbolsTool(t *testing.T) {
 	factory, _ := buildSubagentFactoryWithLock(cfg, parentState, nil, reg, nil, "m", nil, nil, nil, 0, pricing.ModelPricing{}, false, &swarm.WriteLock{}, native.Options{
 		WorkspaceRoot: t.TempDir(),
 		Symbols:       lsp.NewSymbolQuery(nil, nil, 0),
-	}, nil, nil)
+	}, nil, nil, nil)
 	child, _, err := factory(subagentRequestForSharing(parentState))
 	if err != nil {
 		t.Fatalf("factory: %v", err)
@@ -4500,7 +4500,7 @@ func TestSubagentWritesUnderRequestedActor(t *testing.T) {
 		FileTracker:   ft,
 		AgentID:       "main",
 		AgentLabel:    "the main agent",
-	}, nil, nil)
+	}, nil, nil, nil)
 	child, _, err := factory(agent.SubagentRequest{
 		ActorID:    "child-42",
 		ActorLabel: "a subagent (review)",
@@ -6042,7 +6042,7 @@ func TestAgentRunFallsBackToBuiltinRoleWhenPassedAsAgentName(t *testing.T) {
 
 	factory, resolver := buildSubagentFactoryWithLock(cfg, parentState, nil, registry.New(), nil,
 		"ollama/default-model", router, nil, nil, 0, pricing.ModelPricing{}, false, &swarm.WriteLock{},
-		native.Options{WorkspaceRoot: root}, nil, nil)
+		native.Options{WorkspaceRoot: root}, nil, nil, nil)
 
 	req := subagentRequestForSharing(parentState)
 	req.Agent = "reviewer"

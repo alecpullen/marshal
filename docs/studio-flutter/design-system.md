@@ -394,6 +394,12 @@ border, and its one action is `Continue past the budget`. The same ask is drawn
 as the card in the Inbox and as a banner above that agent's composer, so the
 words and the action cannot disagree (decision 4).
 
+Added for personal working preferences (ML-03): `AskKind.preference`, a settled
+preference's or a pending proposal's card in the Library's Preferences section.
+It is non-blocking — a preference never waits on an answer the way an ask does —
+so it carries no attention border, and its eyebrow names what the card is rather
+than reading as a review draft.
+
 Added in F6: `StageStrip` and `ActivityRow`, the work item's thread. The strip
 is a fact, not a control, and it has five stages and no sixth (Checks was
 added between Implement and Review so waiting on CI is not drawn as review): an item that is

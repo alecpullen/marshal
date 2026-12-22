@@ -877,20 +877,27 @@ void main() {
         const StackSnapshot(
           sessionID: 's-1',
           rev: 1,
-          roots: ['plan:1', 'tool:1'],
+          roots: ['band'],
           nodes: [
             WireNode(
-              id: 'plan:1',
-              kind: 'plan',
-              plan: WirePlan(done: 1, total: 3, activeText: 'Wire the slot'),
-            ),
-            WireNode(
-              id: 'tool:1',
-              kind: 'tool',
-              tool: WireTool(
-                name: 'investigate',
-                display: 'Inspect the fixture',
-                subagentID: 4,
+              id: 'band',
+              kind: 'band',
+              band: WireBand(
+                done: 0,
+                total: 0,
+                tasks: [
+                  WireTask(content: 'Wire the slot', status: 'in_progress'),
+                  WireTask(content: 'Second step', status: 'pending'),
+                  WireTask(content: 'Third step', status: 'pending'),
+                ],
+                children: [
+                  WireChildSummary(
+                    id: 4,
+                    status: 'running',
+                    label: 'Inspect the fixture',
+                    drillable: true,
+                  ),
+                ],
               ),
             ),
           ],
@@ -942,4 +949,421 @@ void main() {
       expect(find.textContaining('Wire the slot'), findsOneWidget);
     },
   );
+
+  // ── Separate coordinator activity from managed production (plan 09 task 1) ──
+  //
+  // The current-task slot consumes the shared SessionOverview and WorkPlan: one
+  // of four coordinator tasks complete, two investigators and five unrelated
+  // workers, no plan, a stale plan with live agents, an explicit clear, a
+  // completed plan, a host switch and a terminal task, each with its own
+  // independent counts, and the panel still working on an old daemon.
+
+  StackStore bandStore({
+    List<WireTask>? tasks,
+    List<WireChildSummary>? children,
+    List<WireBandEntity>? entities,
+    int done = 0,
+    int total = 0,
+    String? active,
+    bool stale = false,
+    int? staleAgeMs,
+  }) => StackStore.seeded(
+    StackSnapshot(
+      sessionID: 's-1',
+      rev: 1,
+      roots: const ['band'],
+      nodes: [
+        WireNode(
+          id: 'band',
+          kind: 'band',
+          band: WireBand(
+            done: done,
+            total: total,
+            active: active,
+            stale: stale,
+            staleAgeMs: staleAgeMs,
+            tasks: tasks,
+            children: children,
+            entities: entities,
+          ),
+        ),
+      ],
+    ),
+  );
+
+  MarshalTask openTask({String id = 't-1'}) => MarshalTask(
+    id: id,
+    sessionId: 's-1',
+    title: 'Task $id',
+    state: MarshalTaskState.open,
+    updatedAt: now,
+  );
+
+  testWidgets('one of four coordinator tasks complete, drawn by the shared '
+      'work plan', (tester) async {
+    tester.view.physicalSize = const Size(1280, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final store = bandStore(
+      tasks: const [
+        WireTask(content: 'Write the plan', status: 'completed'),
+        WireTask(content: 'Wire the slot', status: 'in_progress'),
+        WireTask(content: 'Test it', status: 'pending'),
+        WireTask(content: 'Review it', status: 'pending'),
+      ],
+    );
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SupervisorCurrentTask(store: store, task: openTask()),
+      ),
+    );
+    await tester.pump();
+
+    // The shared WorkPlan counts only completed steps, and draws the active
+    // step with its own ordinal rather than the coordinator's message.
+    expect(find.text('1 of 4 done'), findsOneWidget);
+    expect(find.text('Wire the slot'), findsOneWidget);
+    expect(find.text('Write the plan'), findsOneWidget);
+    final plan = tester
+        .widgetList<Label>(find.byType(Label))
+        .firstWhere((each) => each.text == 'Current plan');
+    expect(plan.count, 4);
+  });
+
+  testWidgets('two investigators and five unrelated workers keep their own '
+      'counts', (tester) async {
+    tester.view.physicalSize = const Size(1280, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final store = bandStore(
+      tasks: const [WireTask(content: 'Wire the slot', status: 'in_progress')],
+      children: const [
+        WireChildSummary(
+          id: 4,
+          status: 'running',
+          label: 'Inspect the fixture',
+          headline: 'Reading the callers',
+          drillable: true,
+        ),
+        WireChildSummary(
+          id: 5,
+          status: 'failed',
+          label: 'Check the schema',
+          drillable: false,
+        ),
+      ],
+    );
+    addTearDown(store.dispose);
+    final snapshot = snapshotOf(
+      totals: const SupervisorFactoryTotals(
+        running: 5,
+        queued: 0,
+        waiting: 0,
+        blocked: 0,
+        inReview: 0,
+      ),
+      capacity: const SupervisorCapacity(
+        occupied: 5,
+        known: 8,
+        hostWide: false,
+        owners: [],
+      ),
+    );
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SupervisorOverview(
+          snapshot: snapshot,
+          host: 'local',
+          now: now,
+          current: SupervisorCurrentTask(store: store, task: openTask()),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Two investigators, never seven: the five Factory workers are lanes of
+    // their own, not children of the coordinator.
+    final investigators = tester
+        .widgetList<Label>(find.byType(Label))
+        .firstWhere((each) => each.text == 'Investigative agents');
+    expect(investigators.count, 2);
+    expect(find.textContaining('Subagent #4'), findsOneWidget);
+    expect(find.textContaining('Subagent #5'), findsOneWidget);
+    expect(find.textContaining('Subagent #6'), findsNothing);
+
+    // The Factory totals and lanes stay their own counts.
+    expect(find.text('5'), findsOneWidget);
+    expect(find.text('5 of 8 lanes held'), findsOneWidget);
+  });
+
+  testWidgets('no plan still lists the investigators, and an explicit clear '
+      'drops a stale plan', (tester) async {
+    tester.view.physicalSize = const Size(1280, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final noPlan = bandStore(
+      children: const [
+        WireChildSummary(
+          id: 4,
+          status: 'running',
+          label: 'Inspect the fixture',
+          drillable: true,
+        ),
+      ],
+    );
+    addTearDown(noPlan.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SupervisorCurrentTask(store: noPlan, task: openTask()),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Current plan'), findsNothing);
+    expect(find.text('Investigative agents'), findsOneWidget);
+    expect(find.textContaining('Subagent #4'), findsOneWidget);
+
+    // An explicit empty task list is the agent saying the list is cleared:
+    // the stale counts from before it go with it.
+    final cleared = bandStore(
+      done: 2,
+      total: 2,
+      stale: true,
+      staleAgeMs: 60000,
+      tasks: const [],
+      children: const [
+        WireChildSummary(
+          id: 4,
+          status: 'running',
+          label: 'Inspect the fixture',
+          drillable: true,
+        ),
+      ],
+    );
+    addTearDown(cleared.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SupervisorCurrentTask(store: cleared, task: openTask()),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Current plan'), findsNothing);
+    expect(find.textContaining('Stale plan'), findsNothing);
+    expect(find.text('Inspect the fixture'), findsOneWidget);
+  });
+
+  testWidgets('a stale plan with live agents keeps both signals', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final store = bandStore(
+      tasks: const [WireTask(content: 'Wire the slot', status: 'pending')],
+      stale: true,
+      staleAgeMs: 120000,
+      children: const [
+        WireChildSummary(
+          id: 4,
+          status: 'running',
+          label: 'Inspect the fixture',
+          drillable: true,
+        ),
+      ],
+    );
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SupervisorCurrentTask(store: store, task: openTask()),
+      ),
+    );
+    await tester.pump();
+
+    // The stale signal is the plan's own maintenance signal, and the child
+    // still reports being live.
+    expect(find.text('Stale plan · 2m'), findsOneWidget);
+    expect(find.textContaining('Subagent #4 · Running'), findsOneWidget);
+  });
+
+  testWidgets('a missing band falls back to the summary and legacy cards', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final store = StackStore.seeded(
+      const StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: ['band'],
+        nodes: [
+          WireNode(
+            id: 'band',
+            kind: 'band',
+            band: WireBand(
+              done: 1,
+              total: 2,
+              active: 'Summary step',
+              entities: [
+                WireBandEntity(
+                  ref: 'sub:6',
+                  label: 'Legacy inspector',
+                  detail: 'Reading the old rows',
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SupervisorCurrentTask(store: store, task: openTask()),
+      ),
+    );
+    await tester.pump();
+
+    // Without a task list the summary stands: its counts and current label,
+    // with no invented rows.
+    expect(find.text('1 of 2 done'), findsOneWidget);
+    expect(find.text('Summary step'), findsOneWidget);
+    // A legacy running card is still a child, with its actual status.
+    expect(find.textContaining('Subagent #6 · Running'), findsOneWidget);
+  });
+
+  testWidgets('a completed plan collapses behind a reopen link', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final store = bandStore(
+      tasks: const [
+        WireTask(content: 'Step one', status: 'completed'),
+        WireTask(content: 'Step two', status: 'completed'),
+        WireTask(content: 'Step three', status: 'completed'),
+      ],
+    );
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SupervisorCurrentTask(store: store, task: openTask()),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Current plan'), findsNothing);
+    expect(find.text('Reopen completed work'), findsOneWidget);
+    await tester.tap(find.text('Reopen completed work'));
+    await tester.pump();
+    expect(find.text('Current plan'), findsOneWidget);
+    expect(find.text('3 of 3 done'), findsOneWidget);
+    expect(find.text('Hide completed work'), findsOneWidget);
+  });
+
+  testWidgets('a terminal task folds, and switching task resets a reopen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final first = bandStore(
+      tasks: const [WireTask(content: 'Wire the slot', status: 'in_progress')],
+    );
+    addTearDown(first.dispose);
+    final stopped = MarshalTask(
+      id: 't-1',
+      sessionId: 's-1',
+      title: 'Task t-1',
+      state: MarshalTaskState.stopped,
+      updatedAt: now,
+    );
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SupervisorCurrentTask(store: first, task: stopped),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Reopen completed work'), findsOneWidget);
+    await tester.tap(find.text('Reopen completed work'));
+    await tester.pump();
+    expect(find.textContaining('Wire the slot'), findsOneWidget);
+
+    // Another task never inherits the person's reopen of this one.
+    final second = bandStore(
+      tasks: const [WireTask(content: 'Other step', status: 'in_progress')],
+    );
+    addTearDown(second.dispose);
+    final other = MarshalTask(
+      id: 't-2',
+      sessionId: 's-2',
+      title: 'Task t-2',
+      state: MarshalTaskState.stopped,
+      updatedAt: now,
+    );
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SupervisorCurrentTask(store: second, task: other),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Reopen completed work'), findsOneWidget);
+    expect(find.textContaining('Other step'), findsNothing);
+  });
+
+  testWidgets('an investigative child opens only when the roster names it '
+      'drillable', (tester) async {
+    tester.view.physicalSize = const Size(1280, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final store = bandStore(
+      children: const [
+        WireChildSummary(
+          id: 4,
+          status: 'running',
+          label: 'Inspect the fixture',
+          drillable: true,
+        ),
+        WireChildSummary(id: 5, status: 'running', label: 'Plain child'),
+      ],
+    );
+    addTearDown(store.dispose);
+    final opened = <int>[];
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SupervisorCurrentTask(
+          store: store,
+          task: openTask(),
+          onOpenChild: opened.add,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Plain child'));
+    await tester.pump();
+    expect(opened, isEmpty, reason: 'a non-drillable child is a plain fact');
+    await tester.tap(find.text('Inspect the fixture'));
+    await tester.pump();
+    expect(opened, [4]);
+  });
 }

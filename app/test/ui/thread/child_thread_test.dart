@@ -4,6 +4,7 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/child_thread_model.dart';
+import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/session_overview.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
@@ -12,6 +13,7 @@ import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/inspector/session_overview.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/child_panel.dart';
+import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 
@@ -945,5 +947,62 @@ void main() {
       find.descendant(of: panel, matching: find.text('A terminal is attached')),
       findsNothing,
     );
+  });
+
+  testWidgets('cancelling a child leaves the parent turn and draft alone', (
+    tester,
+  ) async {
+    var childCancels = 0;
+    var parentCancels = 0;
+    final parentView = ThreadViewState()..draft = 'Keep the coordinator draft';
+    final parentComposer = ComposerModel(
+      prompt: (text) async {},
+      steer: (text) async {},
+      cancel: () async => parentCancels++,
+      setMode: (mode) async {},
+      access: () async => const AccessState(
+        mode: 'act',
+        auto: false,
+        system: false,
+        revision: 1,
+      ),
+      view: parentView,
+      running: true,
+    );
+    addTearDown(parentComposer.dispose);
+    addTearDown(parentView.dispose);
+    final child = childModel(
+      cancel: () async {
+        childCancels++;
+        return const SubagentCancelResult(cancelled: true);
+      },
+    );
+    await pump(
+      tester,
+      ThreadScreen(
+        thread: thread(),
+        store: StackStore.seeded(childSnapshot()),
+        view: parentView,
+        child: child,
+        parentTitle: 'Clean up the fixtures',
+        onBack: () {},
+        onOpenSubagent: (_) {},
+        composer: ThreadComposer(model: parentComposer, view: parentView),
+      ),
+    );
+
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Cancel subagent'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // The child's cancel reached the child only: the coordinator's turn was
+    // not cancelled and the coordinator's draft is retained.
+    expect(childCancels, 1);
+    expect(parentCancels, 0);
+    expect(parentView.draft, 'Keep the coordinator draft');
+    expect(find.text('Stopping'), findsOneWidget);
   });
 }

@@ -4455,10 +4455,15 @@ type FactoryController struct {
 	effects FactoryEffects
 	hosts   map[string]factoryHost
 	now     func() time.Time
-	mu      sync.Mutex
-	ready   bool
-	closing bool
-	active  sync.WaitGroup
+	// pausedObserved is when each paused item's pull request was last
+	// observed, keyed by item id, under obsMu. It is memory only: after a
+	// restart a stopped item is observed once, which is fine (factory pause
+	// and close D2).
+	pausedObserved map[string]time.Time
+	mu             sync.Mutex
+	ready          bool
+	closing        bool
+	active         sync.WaitGroup
 	// pendingSlots is the lane effects admitted for dispatch but not yet
 	// settled, keyed by effect id, under mu. A spawn or a resume claims a
 	// slot only when the host has one free beyond these, so two dispatches
@@ -5982,6 +5987,13 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if err := c.passStep("prefetch", func() error { c.prefetchTickObservations(ctx, items); return nil }); err != nil {
 		return err
 	}
+	// A paused item's pull request is still followed (factory pause and close
+	// D2): at most once every ten minutes, after the live items, and nothing
+	// else is derived for it. When the PR closed or merged, the ordinary
+	// closure closes the item.
+	if err := c.passStep("observePaused", func() error { return c.observePausedItems(ctx, items, now) }); err != nil {
+		return err
+	}
 	// Observe closure even while a turn is dispatched or a stage is prepared.
 	// Persist stopping before cancellation so completion cannot restart stages.
 	for _, item := range items {
@@ -6392,6 +6404,65 @@ func (c *FactoryController) LastObservation(id string) (FactoryObservation, time
 		at = c.obs.observed[id]
 	}
 	return obs, at, true
+}
+
+// factoryPausedObserveEvery is how often a paused item's pull request is
+// observed: at most once every ten minutes, and never ahead of live items
+// (factory pause and close D2).
+const factoryPausedObserveEvery = 10 * time.Minute
+
+// observePausedItems follows each paused item's pull request: a stopped item
+// whose last pull request is open is observed at most every ten minutes. When
+// the observation says the pull request closed or merged, the ordinary closure
+// closes the item, with `pr_closed` journaled, and for a merge it is a closure
+// and not a delivery-decision question, because the run is not going. Nothing
+// else is derived for a stopped item.
+func (c *FactoryController) observePausedItems(ctx context.Context, items []FactoryItem, now time.Time) error {
+	for _, item := range items {
+		if item.State != "stopped" || len(item.PRs) == 0 {
+			continue
+		}
+		pr := item.PRs[len(item.PRs)-1]
+		if pr.State != "" && pr.State != "open" {
+			continue
+		}
+		if !c.pausedObserveDue(item.ID, now) {
+			continue
+		}
+		obs, err := c.effects.Observe(ctx, item)
+		if err != nil || obs.PR == nil || (obs.PR.State != "closed" && obs.PR.State != "merged") {
+			continue
+		}
+		if factoryClosureRecorded(item, *obs.PR) {
+			continue
+		}
+		if _, err := c.internalUpdate(item, "paused_pr_closed", func(dst *FactoryItem) error {
+			factoryBeginClosure(dst, *obs.PR, c.now())
+			return nil
+		}); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			c.logItemError(item.ID, err)
+		}
+	}
+	return nil
+}
+
+// pausedObserveDue reports whether a paused item's pull request is due an
+// observation now: at most once every ten minutes, kept in memory and keyed by
+// the item, so after a restart each stopped item is observed once.
+func (c *FactoryController) pausedObserveDue(id string, now time.Time) bool {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	if last, ok := c.pausedObserved[id]; ok && now.Sub(last) < factoryPausedObserveEvery {
+		return false
+	}
+	if c.pausedObserved == nil {
+		c.pausedObserved = map[string]time.Time{}
+	}
+	c.pausedObserved[id] = now
+	return true
 }
 
 // observeFor reads an item for the scheduler: at most once per tick, and not

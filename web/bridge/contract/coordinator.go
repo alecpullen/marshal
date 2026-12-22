@@ -92,9 +92,12 @@ type CoordinatorTask struct {
 	// (factory-manager design D9). It is opaque, it is the bridge's to write —
 	// factory_changes stores the cursor it answers when a session bound to this
 	// task asks without one — and it is absent from a task that has never read.
-	FactoryCursor string    `json:"factoryCursor,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	FactoryCursor string `json:"factoryCursor,omitempty"`
+	// Primary is the host's one Marshal conversation: the task the daemon runs
+	// its coordinator agent under. No other task carries it.
+	Primary   bool      `json:"primary,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // CoordinatorTaskList is GET /api/coordinator/tasks.

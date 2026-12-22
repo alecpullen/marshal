@@ -3588,6 +3588,7 @@ class CoordinatorTask {
     this.scope,
     this.host,
     this.factoryCursor,
+    this.primary,
     required this.createdAt,
     required this.updatedAt,
     this.rawEnums = const {},
@@ -3618,6 +3619,9 @@ class CoordinatorTask {
   /// factory_changes stores the cursor it answers when a session bound to this
   /// task asks without one — and it is absent from a task that has never read.
   final String? factoryCursor;
+  /// Primary is the host's one Marshal conversation: the task the daemon runs
+  /// its coordinator agent under. No other task carries it.
+  final bool? primary;
   final String createdAt;
   final String updatedAt;
 
@@ -3652,6 +3656,7 @@ class CoordinatorTask {
       ),
       host: json['host'] as String?,
       factoryCursor: json['factoryCursor'] as String?,
+      primary: json['primary'] as bool?,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
       rawEnums: rawEnums,
@@ -3681,6 +3686,9 @@ class CoordinatorTask {
     }
     if (factoryCursor != null) {
       json['factoryCursor'] = factoryCursor;
+    }
+    if (primary != null) {
+      json['primary'] = primary;
     }
     json['createdAt'] = createdAt;
     json['updatedAt'] = updatedAt;
@@ -23125,6 +23133,78 @@ class MemoryConfidence {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['confidence'] = confidence;
+    return json;
+  }
+}
+
+/// CoordinatorAgentState is whether Marshal's conversation has a running agent.
+enum CoordinatorAgentState {
+  coordinatorAgentStarting('starting'),
+  coordinatorAgentRunning('running'),
+  coordinatorAgentFailed('failed'),
+  unknown('unknown');
+
+  const CoordinatorAgentState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static CoordinatorAgentState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// MarshalHome is GET /api/marshal/home's answer: this host's one Marshal
+/// conversation, and whether an agent is behind it.
+class MarshalHome {
+  const MarshalHome({
+    required this.task,
+    required this.agent,
+    this.detail,
+    this.rawEnums = const {},
+  });
+
+  final CoordinatorTask task;
+  final CoordinatorAgentState agent;
+  /// Detail is why the agent is not running, in words. Empty when it is.
+  final String? detail;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory MarshalHome.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final agentWire = json['agent'] as String;
+    final agent = CoordinatorAgentState.fromWire(agentWire);
+    if (agent == CoordinatorAgentState.unknown) {
+      rawEnums['agent'] = agentWire;
+    }
+    return MarshalHome(
+      task: _object(
+        json['task'],
+        CoordinatorTask.fromJson,
+      ),
+      agent: agent,
+      detail: json['detail'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['task'] = task.toJson();
+    json['agent'] = rawEnums['agent'] ?? agent.wire;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
     return json;
   }
 }

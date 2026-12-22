@@ -163,7 +163,7 @@ until the work it names lands.
 | POST | `/api/library/suggestions/X/approve` | approveSuggestion |  |
 | POST | `/api/library/suggestions/X/dismiss` | dismissSuggestion |  |
 | POST | `/api/library/suggestions/X/undo` | undoSuggestion |  |
-| GET | `/api/marshal/home` | marshalHome | unavailable: 501 until marshal-always-on MA-1; the page then says this daemon can't run Marshal yet |
+| GET | `/api/marshal/home` | marshalHome | the host's one primary Marshal conversation and its agent state (marshal-always-on MA-1) |
 | GET | `/api/marshal/watch` | marshalWatch | unavailable: 501 until marshal-always-on MA-2 |
 | POST | `/api/marshal/decisions/X/answer` | answerMarshalDecision | unavailable: 501 until marshal-always-on MA-2 |
 | POST | `/api/marshal/watching` | setMarshalWatching | unavailable: 501 until marshal-always-on MA-3 |

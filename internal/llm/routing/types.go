@@ -41,6 +41,12 @@ const (
 	// default one. Excluded from AllRoles for the same reason RoleEmbedding
 	// is — nothing dispatches it directly.
 	RoleFast AgentRole = "fast"
+
+	// RoleCoordinator is a fallback source, not a dispatchable role: Marshal's
+	// one conversation takes the marshal slot before falling back to the
+	// default one. Excluded from AllRoles for the same reason RoleFast is —
+	// it is not a user-editable role, and nothing dispatches it as a work role.
+	RoleCoordinator AgentRole = "coordinator"
 )
 
 // FastRoles are the low-stakes roles that resolve through the fast slot
@@ -64,35 +70,39 @@ var ReviewerRoles = map[AgentRole]bool{
 	RoleSDDBranchReviewer: true,
 }
 
-// Slot identifies a user-facing model slot. Chat has three (default, fast,
-// reviewer) and embeddings have their own, kept separate because a chat model
-// cannot produce vectors.
+// Slot identifies a user-facing model slot. Chat has four (default, fast,
+// reviewer, marshal) and embeddings have their own, kept separate because a
+// chat model cannot produce vectors.
 type Slot string
 
 const (
 	SlotDefault   Slot = "default"
 	SlotFast      Slot = "fast"
 	SlotReviewer  Slot = "reviewer"
+	SlotMarshal   Slot = "marshal"
 	SlotEmbedding Slot = "embedding"
 )
 
-// ValidSlot reports whether s is one of SlotDefault, SlotFast, SlotReviewer.
-// SlotEmbedding is excluded: it is not a chat slot and is configured under
-// [indexing] embedding_model, never alongside the chat slots.
+// ValidSlot reports whether s is one of SlotDefault, SlotFast, SlotReviewer,
+// SlotMarshal. SlotEmbedding is excluded: it is not a chat slot and is
+// configured under [indexing] embedding_model, never alongside the chat slots.
 func ValidSlot(s string) bool {
 	switch Slot(s) {
-	case SlotDefault, SlotFast, SlotReviewer:
+	case SlotDefault, SlotFast, SlotReviewer, SlotMarshal:
 		return true
 	}
 	return false
 }
 
 // RoleSlot returns the dedicated slot for role: SlotFast for FastRoles,
-// SlotReviewer for ReviewerRoles, SlotEmbedding for RoleEmbedding, and
-// SlotDefault for all other chat roles.
+// SlotReviewer for ReviewerRoles, SlotMarshal for RoleCoordinator,
+// SlotEmbedding for RoleEmbedding, and SlotDefault for all other chat roles.
 func RoleSlot(role AgentRole) Slot {
 	if role == RoleEmbedding {
 		return SlotEmbedding
+	}
+	if role == RoleCoordinator {
+		return SlotMarshal
 	}
 	if FastRoles[role] {
 		return SlotFast
@@ -343,13 +353,14 @@ type Config struct {
 	ContextBudgets   map[AgentRole]ContextBudget
 	ProviderBaseURLs map[string]string // provider name -> base URL
 
-	// DefaultModel, FastModel and ReviewerModel are the flat chat slots
-	// ([models] default/fast/reviewer). Each is a canonical
+	// DefaultModel, FastModel, ReviewerModel and MarshalModel are the flat
+	// chat slots ([models] default/fast/reviewer/marshal). Each is a canonical
 	// "<provider>/<model>" reference resolved against ProviderBaseURLs and
-	// Overrides. Fast and Reviewer fall back to Default when empty.
+	// Overrides. Fast, Reviewer and Marshal fall back to Default when empty.
 	DefaultModel  string
 	FastModel     string
 	ReviewerModel string
+	MarshalModel  string
 	// EmbeddingModel is the [indexing] embedding_model slot. It is separate
 	// from the chat slots because a chat model cannot produce vectors.
 	EmbeddingModel string

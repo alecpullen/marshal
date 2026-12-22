@@ -654,9 +654,11 @@ func (s *Server) authorizeToolRoot(clientID, projectID string) (string, error) {
 		return "", ErrFactoryUnavailable
 	}
 	if binding, ok := s.marshalBindingFor(clientID); ok {
-		if projectID != binding.ProjectID {
-			// A session is scoped by the project its binding names; a tool
-			// argument may not move it to another one.
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
+			// A session is scoped by the project its binding names, or by a
+			// project a coordinator task's scope covers; a tool argument
+			// may not move it anywhere else.
 			return "", errFactoryDenied
 		}
 		if err := s.factoryAuth.AuthorizeMarshalCapability(binding, "", factoryCapabilityRead); err != nil {
@@ -684,12 +686,45 @@ func (s *Server) authorizeToolRoot(clientID, projectID string) (string, error) {
 // project's item through an id it guessed.
 func (s *Server) authorizeToolRead(clientID, projectID, repoID string) error {
 	if binding, ok := s.marshalBindingFor(clientID); ok {
-		if projectID != binding.ProjectID {
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
 			return errFactoryDenied
 		}
 		return s.factoryAuth.AuthorizeMarshalCapability(binding, repoID, factoryCapabilityRead)
 	}
 	return s.factoryAuth.AuthorizeRead(clientID, projectID, repoID)
+}
+
+// marshalBindingIn answers the binding to authorize one project under: the
+// binding itself when it names that project, or a coordinator's binding moved
+// to a project its task's scope covers (D3). A project outside the scope, or a
+// task that cannot be read, has no binding.
+func (s *Server) marshalBindingIn(binding MarshalSessionBinding, projectID string) (MarshalSessionBinding, bool) {
+	if strings.TrimSpace(projectID) == "" {
+		return MarshalSessionBinding{}, false
+	}
+	if binding.ProjectID == projectID {
+		return binding, true
+	}
+	if strings.TrimSpace(binding.CoordinatorTaskID) == "" {
+		return MarshalSessionBinding{}, false
+	}
+	if s == nil || s.coordinator == nil || s.coordinator.store == nil {
+		return MarshalSessionBinding{}, false
+	}
+	task, err := s.coordinator.store.Get(binding.CoordinatorTaskID)
+	if err != nil {
+		return MarshalSessionBinding{}, false
+	}
+	for _, scoped := range s.coordinatorScopedProjects(task) {
+		if scoped != projectID {
+			continue
+		}
+		moved := binding
+		moved.ProjectID = projectID
+		return moved, true
+	}
+	return MarshalSessionBinding{}, false
 }
 
 // withAuthorizedToolMutation authorizes one durable mutation for whichever
@@ -703,7 +738,8 @@ func (s *Server) authorizeToolRead(clientID, projectID, repoID string) error {
 // instance, project, session and worker the binding verified.
 func (s *Server) withAuthorizedToolMutation(c MCPClient, projectID, repoID, capability, requestID, authority string, fn func(factoryPrincipal) (FactoryItem, error)) (FactoryItem, error) {
 	if binding, ok := s.marshalBindingFor(c.ID); ok {
-		if projectID != binding.ProjectID {
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
 			return FactoryItem{}, errFactoryDenied
 		}
 		return s.factoryAuth.WithAuthorizedMarshalMutation(binding, repoID, capability, func(p factoryPrincipal) (FactoryItem, error) {
@@ -725,7 +761,8 @@ func (s *Server) withAuthorizedToolMutation(c MCPClient, projectID, repoID, capa
 // lock would let a grant change land between two of them.
 func (s *Server) withAuthorizedToolDiscard(c MCPClient, projectID, requestID string, repoIDs []string, fn func(factoryPrincipal) ([]FactoryItem, error)) ([]FactoryItem, error) {
 	if binding, ok := s.marshalBindingFor(c.ID); ok {
-		if projectID != binding.ProjectID {
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
 			return nil, errFactoryDenied
 		}
 		return s.factoryAuth.WithAuthorizedMarshalDiscard(binding, func(p factoryPrincipal) ([]FactoryItem, error) {
@@ -738,21 +775,47 @@ func (s *Server) withAuthorizedToolDiscard(c MCPClient, projectID, requestID str
 	})
 }
 
-// factoryToolProjectsBuiltin lists the one project a verified built-in session
-// acts on and the capabilities its effective access holds there.
+// factoryToolProjectsBuiltin lists the projects a verified built-in session
+// acts on and the capabilities its effective access holds in each.
 //
-// The project is the binding's and the capabilities are resolved from the stored
-// default plus this session's override, under the policy lock, so what a session
-// is told it may do is what the next call will enforce. A session whose access
-// is being changed therefore sees the change at its next listing.
+// A project session lists its binding's one project; a coordinator
+// conversation lists each project its task's scope covers on this daemon (D4).
+// Each project's capabilities are resolved from the stored default plus this
+// session's override, under the policy lock, so what a session is told it may
+// do is what the next call will enforce. A session whose access is being
+// changed therefore sees the change at its next listing.
 func (s *Server) factoryToolProjectsBuiltin(w http.ResponseWriter, principal mcpPrincipal, id json.RawMessage) {
-	status, err := s.factoryAuth.marshalStatus(principal.Binding)
-	if err != nil {
-		writeFactoryToolFailure(w, id, factoryFailureOf(err))
-		return
+	bindings := []MarshalSessionBinding{principal.Binding}
+	if strings.TrimSpace(principal.Binding.CoordinatorTaskID) != "" {
+		bindings = bindings[:0]
+		svc, err := s.coordinatorAvailable()
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+			return
+		}
+		task, err := svc.store.Get(principal.Binding.CoordinatorTaskID)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+			return
+		}
+		for _, projectID := range s.coordinatorScopedProjects(task) {
+			moved, ok := s.marshalBindingIn(principal.Binding, projectID)
+			if !ok {
+				continue
+			}
+			bindings = append(bindings, moved)
+		}
 	}
 	projects := []map[string]any{}
-	if status.ProjectID != "" {
+	for _, binding := range bindings {
+		status, err := s.factoryAuth.marshalStatus(binding)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		if status.ProjectID == "" {
+			continue
+		}
 		capabilities := []string{}
 		for _, capability := range []string{
 			factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,

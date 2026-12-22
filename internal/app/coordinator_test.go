@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"testing"
 
 	"marshal/internal/app/config"
@@ -82,6 +83,75 @@ func TestCoordinationRegistryKeepsNoMutationTool(t *testing.T) {
 		if !CoordinationAllowed(tool.Name) {
 			t.Errorf("the coordination registry offers %s, which is not in the allowlist", tool.Name)
 		}
+	}
+}
+
+func nopRegistryTool(name string, source string) registry.Tool {
+	return registry.Tool{
+		Name:   name,
+		Risk:   registry.RiskReadOnly,
+		Source: source,
+		Handler: func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+			return registry.ToolResult{}, nil
+		},
+	}
+}
+
+// TestCoordinationRegistryKeepsStudioTools pins that the built-in Marshal
+// Studio MCP client's tools stay in the coordinator view: they are the
+// provenance recorded at registration, not a name the view matches on.
+func TestCoordinationRegistryKeepsStudioTools(t *testing.T) {
+	src := registry.New()
+	names := []string{"mcp.marshal-studio.factory_projects", "mcp.marshal-studio.factory_list"}
+	for _, name := range names {
+		if err := src.Register(nopRegistryTool(name, registry.ToolSourceMarshalStudio)); err != nil {
+			t.Fatalf("Register %s: %v", name, err)
+		}
+	}
+	view := CoordinationRegistry(src)
+	for _, name := range names {
+		if _, ok := view.Lookup(name); !ok {
+			t.Errorf("the coordination registry dropped the studio tool %s", name)
+		}
+	}
+}
+
+// TestCoordinationRegistryDropsOtherMCPServers pins that another configured
+// MCP server's tools stay outside the coordinator view, even one named
+// marshal-studio: provenance is what registration recorded, never the name.
+func TestCoordinationRegistryDropsOtherMCPServers(t *testing.T) {
+	src := registry.New()
+	names := []string{"mcp.other.factory_projects", "mcp.marshal-studio.factory_projects"}
+	for _, name := range names {
+		if err := src.Register(nopRegistryTool(name, "")); err != nil {
+			t.Fatalf("Register %s: %v", name, err)
+		}
+	}
+	view := CoordinationRegistry(src)
+	for _, name := range names {
+		if _, ok := view.Lookup(name); ok {
+			t.Errorf("the coordination registry offers %s, which is not the built-in Studio client's", name)
+		}
+	}
+}
+
+// TestCoordinationRegistryStillHasNoShell pins that keeping the Studio MCP
+// tools does not widen the local set: a native tool outside the allowlist
+// stays out of the coordination role.
+func TestCoordinationRegistryStillHasNoShell(t *testing.T) {
+	src := registry.New()
+	if err := src.Register(registry.Tool{
+		Name: "shell.run",
+		Risk: registry.RiskCommand,
+		Handler: func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+			return registry.ToolResult{}, nil
+		},
+	}); err != nil {
+		t.Fatalf("Register shell.run: %v", err)
+	}
+	view := CoordinationRegistry(src)
+	if _, ok := view.Lookup("shell.run"); ok {
+		t.Fatal("the coordination registry offers shell.run")
 	}
 }
 

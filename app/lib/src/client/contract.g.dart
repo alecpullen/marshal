@@ -3588,6 +3588,7 @@ class CoordinatorTask {
     this.scope,
     this.host,
     this.factoryCursor,
+    this.primary,
     required this.createdAt,
     required this.updatedAt,
     this.rawEnums = const {},
@@ -3618,6 +3619,9 @@ class CoordinatorTask {
   /// factory_changes stores the cursor it answers when a session bound to this
   /// task asks without one — and it is absent from a task that has never read.
   final String? factoryCursor;
+  /// Primary is the host's one Marshal conversation: the task the daemon runs
+  /// its coordinator agent under. No other task carries it.
+  final bool? primary;
   final String createdAt;
   final String updatedAt;
 
@@ -3652,6 +3656,7 @@ class CoordinatorTask {
       ),
       host: json['host'] as String?,
       factoryCursor: json['factoryCursor'] as String?,
+      primary: json['primary'] as bool?,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
       rawEnums: rawEnums,
@@ -3681,6 +3686,9 @@ class CoordinatorTask {
     }
     if (factoryCursor != null) {
       json['factoryCursor'] = factoryCursor;
+    }
+    if (primary != null) {
+      json['primary'] = primary;
     }
     json['createdAt'] = createdAt;
     json['updatedAt'] = updatedAt;

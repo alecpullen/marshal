@@ -408,6 +408,7 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 		{"models.default", cfg.Models.Default},
 		{"models.fast", cfg.Models.Fast},
 		{"models.reviewer", cfg.Models.Reviewer},
+		{"models.marshal", cfg.Models.Marshal},
 		{"indexing.embedding_model", cfg.Indexing.EmbeddingModel},
 	} {
 		ds = append(ds, directModelDiagnostic(ref.path, ref.value, cfg,

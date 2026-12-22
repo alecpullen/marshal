@@ -284,6 +284,11 @@ type Fleet struct {
 	// stateDir is where git mirrors and agent working trees live, and the
 	// host directory every state mount binds under.
 	stateDir string
+	// coordinator is the server's coordinator service, set when its store
+	// opens. It lets a project child's root be recognised as a coordinator
+	// task's own working directory before the child is built (D1). Atomic
+	// because a restarted daemon's new server replaces it.
+	coordinator atomic.Pointer[coordinatorService]
 	// workingDrafts is the durable store of incomplete manual factory
 	// handoffs. The factory routes open it beside stateDir and Close
 	// releases it; nil when this fleet has no factory API.

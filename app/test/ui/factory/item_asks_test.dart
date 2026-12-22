@@ -1793,7 +1793,7 @@ void main() {
   });
 
   /// The thread of [subject] — the fixture item unless one is named — with
-  /// [pulls], its Pull requests tab open.
+  /// [pulls], its Changes tab open, where the pull request cards are listed.
   Future<void> openPulls(
     WidgetTester tester, {
     FactoryItem? subject,
@@ -1812,7 +1812,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(Tabs),
-        matching: find.text('Pull requests'),
+        matching: find.text('Changes'),
       ),
     );
     await tester.pump();

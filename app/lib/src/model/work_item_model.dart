@@ -9,6 +9,7 @@ import 'inbox_model.dart';
 import 'merge_order.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
+import 'plan_progress.dart' show PlanTaskStep, planTaskStepsOf;
 import 'provider_words.dart';
 import 'revision_model.dart' show PlanChangeView;
 import 'thread_ref.dart';
@@ -3785,6 +3786,8 @@ class WorkItemView {
     required this.workerID,
     required this.revision,
     required this.baseHash,
+    this.branch = '',
+    this.createdAt,
     required this.plan,
     required this.spec,
     required this.settings,
@@ -3824,7 +3827,13 @@ class WorkItemView {
     this.blockedQueuedCount = 0,
     this.canSoftStart = false,
     this.ocr,
+    this.planSteps = const [],
   });
+
+  /// The approved plan's `## Task N` headings as the Overview checklist
+  /// draws them: done where the implementer's commits name a task, stopped at
+  /// the first undone step of a stopped item, pending for the rest.
+  final List<PlanTaskStep> planSteps;
 
   /// The newest round's Open Code Review shadow evidence, or null when the
   /// round recorded none — the legacy record, and every project with OCR off.
@@ -3912,6 +3921,7 @@ class WorkItemView {
     FactoryItemStatus? status,
     DateTime? now,
     bool whole = true,
+    FactoryWorkerProgress? progress,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -3948,7 +3958,17 @@ class WorkItemView {
       workerID: workerIDOf(item),
       revision: approval?.revision ?? 0,
       baseHash: approval?.planHash ?? '',
+      branch: item.branch,
+      createdAt: DateTime.tryParse(item.createdAt) ?? lastActiveOfItem(item),
       plan: approval?.plan ?? item.draft.plan,
+      planSteps: planTaskStepsOf(
+        approval?.plan ?? item.draft.plan,
+        done: progress != null && progress.known ? progress.tasksDone : null,
+        stopped:
+            item.state == 'stopped' ||
+            item.state == 'stopping' ||
+            statusOfItem(item, held: held) == ThreadStatus.failed,
+      ),
       spec: approval?.spec ?? item.draft.spec,
       settings: _settings(config, approval, roundLine: roundLineOf(item)),
       workers: [
@@ -4243,6 +4263,12 @@ class WorkItemView {
   /// than rebased.
   final int revision;
   final String baseHash;
+
+  /// The branch the item's work is on: what the property column names.
+  final String branch;
+
+  /// When the item was created, as its record says: what "Started" counts from.
+  final DateTime? createdAt;
 
   final String plan;
   final String spec;

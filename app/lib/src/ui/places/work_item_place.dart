@@ -295,6 +295,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store.statusOf(host, item.id),
+      progress: store.progressOf(host, item.id),
     );
     final worker = _worker;
     final build = widget.threadStore;

@@ -105,6 +105,8 @@ class _GalleryState extends State<Gallery> {
         ..._section('Rows', _rows()),
         ..._section('PropertyList', _propertyLists()),
         ..._section('WorkRow', _workRows()),
+        ..._section('PlanChecklist', _planChecklists()),
+        ..._section('KitTable', _kitTables()),
         ..._section('SwipeRow', _swipeRows()),
         ..._section('ActionBar', _actionBars()),
         ..._section('TabBarBottom', _tabBarBottoms()),
@@ -753,6 +755,64 @@ class _GalleryState extends State<Gallery> {
           const Property('Checks', '1 of 1 passed', tone: Status.ready),
           const Property('Started', '5h ago by you'),
           Property('Owner', 'Urgent fix', onTap: _noop),
+        ],
+      ),
+    ),
+  ];
+
+  /// A work item's plan checklist (D11): done, stopped and pending steps,
+  /// with a duration on the ones that have one.
+  List<Widget> _planChecklists() => [
+    _narrow(
+      Layout.reading,
+      const PlanChecklist(
+        steps: [
+          PlanStep(
+            'Map the routes the restack touches',
+            state: PlanStepState.done,
+            duration: '8m',
+          ),
+          PlanStep(
+            'Move route validation onto the selection',
+            state: PlanStepState.done,
+            duration: '21m',
+          ),
+          PlanStep(
+            'Restack onto main and re-run the bridge tests',
+            state: PlanStepState.stopped,
+            duration: '12m',
+          ),
+          PlanStep('Regenerate the Dart contract'),
+          PlanStep('Write down what changed'),
+        ],
+      ),
+    ),
+  ];
+
+  /// A small table of facts (D11): the agents table.
+  List<Widget> _kitTables() => [
+    _narrow(
+      Layout.reading,
+      KitTable(
+        columns: const [
+          KitColumn('Role', flex: 2),
+          KitColumn('Model', flex: 2),
+          KitColumn('Last', flex: 3),
+          KitColumn('Time', flex: 1, end: true),
+        ],
+        rows: [
+          KitRow([
+            const Text('Implementer'),
+            const Text('claude-sonnet-5-5'),
+            const Text('Stopped at the restack'),
+            const Text('41m'),
+          ]),
+          KitRow(onTap: _noop, [
+            const Text('Reviewer'),
+            const Text('gpt-x'),
+            const Text('Not started'),
+            const Text('—'),
+          ]),
         ],
       ),
     ),

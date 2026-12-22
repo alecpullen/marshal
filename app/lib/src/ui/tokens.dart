@@ -585,6 +585,10 @@ abstract final class Layout {
   /// one hand (floor-attention D10, §11). It is the narrow window the gallery
   /// draws its narrow specimens in, and the width `overflow_test.dart` uses.
   static const double phone = 390;
+
+  /// The work-item page's property column (D11): the facts, the dependencies
+  /// and the latest activity sit beside the main column at this width.
+  static const double propertyColumn = 250;
 }
 
 /// §9 — motion. Reduce Motion turns every one into [Duration.zero] (see

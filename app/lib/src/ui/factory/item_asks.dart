@@ -52,7 +52,14 @@ class ItemAsks extends StatefulWidget {
     this.onStopWorker,
     this.onDeliveryChoice,
     this.onOpenItem,
+    this.liftedAskID,
+    this.liftedLabels = const [],
   });
+
+  /// The ask whose actions [liftedLabels] the page's header shows: the card
+  /// leaves them out so each decision is offered once.
+  final String? liftedAskID;
+  final List<String> liftedLabels;
 
   final WorkItemView item;
 
@@ -146,7 +153,7 @@ class ItemAsks extends StatefulWidget {
   final void Function(String itemID)? onOpenItem;
 
   @override
-  State<ItemAsks> createState() => _ItemAsksState();
+  State<ItemAsks> createState() => ItemAsksState();
 }
 
 /// What the attesting confirmation says is lost: the worker that is still
@@ -162,7 +169,27 @@ const stopWorkerLoss =
     'resumes from them when you retry. If the worker is in the middle of a '
     'turn nothing is stopped.';
 
-class _ItemAsksState extends State<ItemAsks> {
+class ItemAsksState extends State<ItemAsks> {
+  /// Runs one ask's acceptance as the card's control does, with its sheet,
+  /// its sending text and its refusal shown beneath the card.
+  void acceptFromHeader(BuildContext context, model.Ask ask) {
+    unawaited(_accept(context, ask));
+  }
+
+  /// One ask's action, built exactly as the card draws it: its label, its
+  /// disabled note and its callback, so the page's header offers the same
+  /// decision once.
+  AskAction builtAction(
+    BuildContext context,
+    model.Ask ask,
+    model.AskAction action,
+  ) {
+    final pending = _draft.isPending(ask.id);
+    final merging =
+        ask.kind == model.AskKind.completion && widget.item.activeMerge != null;
+    return _action(context, ask, action, !pending && !merging);
+  }
+
   /// The person's unsaved work: the screen's when it keeps one, so a poll or a
   /// worker drill-in does not lose it.
   late WorkItemAskDraft _draft;
@@ -423,7 +450,9 @@ class _ItemAsksState extends State<ItemAsks> {
           waiting: waiting,
           actions: [
             for (final action in _actions(ask))
-              _action(context, ask, action, enabled),
+              if (ask.id != widget.liftedAskID ||
+                  !widget.liftedLabels.contains(action.label))
+                _action(context, ask, action, enabled),
           ],
         ),
         // The stopped item's blast radius: how many queued items this stop

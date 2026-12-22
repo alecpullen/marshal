@@ -831,6 +831,7 @@ func TestFactoryRevisionRoutineAuthorizationAudited(t *testing.T) {
 	f, fx := newRevisionEffectsFixture(t)
 	implementing := revisionImplementingItem(t, f)
 	fx.obs = revisionIdleObservation(implementing)
+	f.ctl.setRevisionPlanner(&fakeRevisionPlanner{available: true})
 	proposed, err := f.propose("rev-1", "plan v2\n", "spec v2")
 	if err != nil {
 		t.Fatal(err)

@@ -114,6 +114,7 @@ import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/preview_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/recall_model.dart';
 import 'package:marshal_app/src/model/terminal_session.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
@@ -152,6 +153,7 @@ import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
+import 'package:marshal_app/src/ui/library/learn_tab.dart';
 import 'package:marshal_app/src/ui/library/library_place.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
 import 'package:marshal_app/src/ui/library/memory_tab.dart';
@@ -194,6 +196,7 @@ import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
+import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -653,6 +656,72 @@ Widget _inbox({StateKind? state}) => Inbox(
   onAnswer: (_, _, {reply, answers}) {},
 );
 
+/// One proposal as the bridge holds it when no planner assessed it (revision
+/// visibility D2): the candidate awaits the person with no judgement on it.
+final Map<String, Object?> _planChangeProposal = {
+  'id': 'rev-plan',
+  'version': 3,
+  'baseRevision': 1,
+  'baseHash': 'hash-1',
+  'plan':
+      '## Task 1\nRead the plan change.\n## Task 2\nAuthorize it.\n'
+      '## Task 3\nShip it.\n',
+  'spec': 'Ship the work item thread.',
+  'candidateHash': 'candidate-rev-plan',
+  'createdBy': 'studio',
+  'autoAssess': false,
+  'status': 'proposed',
+  'assessmentState': 'not_requested',
+  'createdAt': '2026-11-17T04:10:00Z',
+  'updatedAt': '2026-11-17T04:10:00Z',
+};
+
+/// What the bridge derives about one item whose plan change waits for the
+/// person: the pending revision is the person's next move.
+contract.FactoryItemStatus _planChangeStatus(String id) =>
+    contract.FactoryItemStatus(
+      itemID: id,
+      retryNeedsRounds: false,
+      unpushed: 0,
+      unpushedKnown: false,
+      observedAt: shellNow.toIso8601String(),
+      waitingOn: 'person',
+      waitingSince: shellNow
+          .subtract(const Duration(minutes: 12))
+          .toIso8601String(),
+      pendingRevision: contract.FactoryPendingPlanChange.fromJson(
+        _planChangeProposal,
+      ),
+    );
+
+/// The ask one proposed plan change raises (revision visibility D1).
+model.Ask _planChangeAsk() => wmodel
+    .asksOf(
+      'local',
+      factoryItem(
+        id: 'wo-plan',
+        title: 'Ship the plan change',
+        state: 'implementing',
+        proposals: [
+          contract.FactoryRevisionProposal.fromJson(_planChangeProposal),
+        ],
+      ),
+      status: _planChangeStatus('wo-plan'),
+      now: shellNow,
+    )
+    .single;
+
+/// The inbox over the one plan change waiting for the person.
+Widget _inboxPlanChange({StateKind? state}) => Inbox(
+  asks: [_planChangeAsk()],
+  now: shellNow,
+  state: state,
+  sources: state == StateKind.stale ? _staleSources : const [],
+  onRetry: () {},
+  onSelect: (_) {},
+  onAnswer: (_, _, {reply, answers}) {},
+);
+
 Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
     Overview(
       overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
@@ -929,6 +998,44 @@ Widget _automations({StateKind? state, int tab = 1}) {
 
 /// The Library fixture: one skill, one plugin, one client and one memory, with
 /// the memory a promotion is suggested for.
+/// The /learn drafts tab: one pending draft with a cited turn and a stale
+/// file, so its evidence, stale warning, destination and shadowing preview
+/// are all rendered.
+Widget _learn({StateKind? state}) => LearnTab(
+  model: LearnModel.fixture(const [
+    SkillDraft(
+      id: 1,
+      revision: 2,
+      status: 'pending',
+      kind: 'new',
+      type: 'troubleshooting',
+      typeLabel: 'Troubleshooting',
+      purpose: 'Fix a broken build',
+      rationale: 'the turn showed the failure',
+      turns: [
+        SkillDraftCitation(ref: '1', text: 'the build failed', available: true),
+      ],
+      files: [
+        SkillDraftCitation(
+          path: 'internal/build.go',
+          startLine: 1,
+          endLine: 3,
+          text: 'package build',
+          stale: true,
+        ),
+      ],
+      content: '+++\nname = "fix-build"\n+++\n\nBody.\n',
+      targetScope: 'project',
+      targetSource: 'fix-build.md',
+      targetPath: '/repo/.marshal/skills/fix-build.md',
+      shadowing: 'builtin copy brainstorming currently wins',
+      stale: true,
+      staleReason: 'internal/build.go changed since it was captured',
+    ),
+  ], scope: 'global'),
+  state: state,
+);
+
 Widget _library({StateKind? state, int tab = 0}) {
   final skills = SkillsModel.fixture(const [
     SkillEntry(
@@ -2875,6 +2982,52 @@ const _tailscaleNotTrusted = contract.CallerIdentity(
 /// `states_test.dart` and `overflow_test.dart` then hold them to the design
 /// system without being edited.
 final screens = <ScreenCase>[
+  // The Recall panel (ML-05): each state the panel draws has its own case,
+  // built from a fixture instead of a call, so a screen test pumps it alone.
+  ScreenCase(
+    name: 'recall',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [
+        _recallHit(3, 'daemon reconnect'),
+        _recallHit(7, 'later decision'),
+      ],
+      nextCursor: 'cursor-2',
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · opening',
+    ready: () => _recall(),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · partial',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      unavailable: const ['live'],
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · inspection',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      inspection: _recallContext(),
+    ),
+    states: _recallStates(),
+  ),
+  ScreenCase(
+    name: 'recall · quote failed',
+    ready: () => _recall(
+      query: 'phrase',
+      hits: [_recallHit(3, 'daemon reconnect')],
+      quoteFailure: 'The draft has no room for a quote.',
+    ),
+    states: _recallStates(),
+  ),
   ScreenCase(
     name: 'gallery',
     ready: () => const Gallery(),
@@ -2933,6 +3086,17 @@ final screens = <ScreenCase>[
     ready: () => _inbox(),
     states: {
       for (final kind in requiredStates) kind: () => _inbox(state: kind),
+    },
+  ),
+  // A plan change proposed for an item whose assessment never ran (revision
+  // visibility D1, D2): the ask the bridge reports, which blocks the work
+  // until the person decides the change.
+  ScreenCase(
+    name: 'inbox · a plan change proposed',
+    ready: () => _inboxPlanChange(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _inboxPlanChange(state: kind),
     },
   ),
   ScreenCase(
@@ -3356,6 +3520,17 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorWorkerAsk(question: true, state: kind),
+    },
+  ),
+  // An item with a plan change waiting for the person (revision visibility
+  // D1, D2): the bridge reports a pending revision for it, so the Floor row
+  // says the change is theirs and the item's panel draws the ask.
+  ScreenCase(
+    name: 'floor · a plan change proposed',
+    ready: () => _floorPlanChange(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorPlanChange(state: kind),
     },
   ),
   ScreenCase(
@@ -4359,6 +4534,13 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _library(tab: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'library · learn',
+    ready: () => _learn(),
+    states: {
+      for (final kind in requiredStates) kind: () => _learn(state: kind),
     },
   ),
   ScreenCase(
@@ -9941,6 +10123,69 @@ FloorItemView _workerAskPanelView(
   onOpenFullPage: () {},
 );
 
+/// One item whose plan change waits for the person: the bridge reports a
+/// pending revision for it, and its item view carries the ask the plan change
+/// raises (revision visibility D1, D2).
+Widget _floorPlanChange({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-plan',
+    title: 'Ship the plan change',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    proposals: [contract.FactoryRevisionProposal.fromJson(_planChangeProposal)],
+  );
+  final statuses = {('local', item.id): _planChangeStatus(item.id)};
+  final model = buildFloorModel(
+    items: [(host: 'local', item: item)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 1,
+    readyPullCount: 0,
+    now: shellNow,
+  );
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    state: state,
+    staleAge: state == StateKind.stale ? '4m' : null,
+    groups: floorGroupsOf(model, shellNow, statuses: statuses),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 0,
+      lanes: 0,
+      lostRecent: Duration.zero,
+    ),
+    itemBuilder:
+        (
+          order, {
+          required status,
+          required pinned,
+          required twoColumns,
+          required scrollToAsk,
+          required showTitle,
+          required onOpenItem,
+          onTogglePin,
+          onClose,
+        }) => floorItemFor(
+          order,
+          now: shellNow,
+          status: statuses[(order.host, order.item.id)],
+          twoColumns: twoColumns,
+          pinned: pinned,
+          onOpenItem: onOpenItem,
+        ),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
+
 Widget _floorWorkerAsk({required bool question, StateKind? state}) {
   final (:model, :order) = _workerAskFloor(question: question);
   final statuses = {
@@ -11426,6 +11671,82 @@ Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
     onRetry: () {},
   ),
 );
+
+/// The Recall panel's fixture source: none of these run, because every case
+/// seeds the panel's own view state instead of calling a bridge.
+final _recallSource = RecallSource(
+  search: (query, cursor) async => const contract.RecallResponse(total: 0),
+  inspect: (ref, loadMore) async => contract.RecallContextResponse(ref: ref),
+  quote: (refs, existing) async => contract.RecallQuoteResponse(text: existing),
+);
+
+contract.RecallRef _recallRef(int turnSeq) => contract.RecallRef(
+  sessionID: 's-1',
+  generationID: 'g-1',
+  generationSeq: 2,
+  turnSeq: turnSeq,
+  role: 'user',
+  createdAt: '2026-12-21T10:00:00Z',
+);
+
+contract.RecallHit _recallHit(int turnSeq, String match) => contract.RecallHit(
+  ref: _recallRef(turnSeq),
+  snippet: contract.RecallSnippet(
+    before: 'we ',
+    match: match,
+    after: ' again',
+    omittedBefore: true,
+    omittedAfter: true,
+  ),
+  score: 1,
+);
+
+contract.RecallContextResponse _recallContext() =>
+    contract.RecallContextResponse(
+      ref: _recallRef(3),
+      turns: [
+        contract.RecallTurn(ref: _recallRef(2), content: 'before the phrase'),
+        contract.RecallTurn(
+          ref: _recallRef(3),
+          content: 'the matching turn',
+          matched: true,
+        ),
+        contract.RecallTurn(ref: _recallRef(4), content: 'after the phrase'),
+      ],
+      moreBefore: true,
+      moreAfter: true,
+    );
+
+Widget _recall({
+  StateKind? state,
+  String query = '',
+  List<contract.RecallHit> hits = const [],
+  List<String> unavailable = const [],
+  String? nextCursor,
+  bool loading = false,
+  String? failure,
+  contract.RecallContextResponse? inspection,
+  String? quoteFailure,
+}) => RecallPanel(
+  source: _recallSource,
+  draft: () => 'prior text',
+  onQuote: (_) {},
+  fixture: RecallFixture(
+    query: query,
+    hits: hits,
+    unavailable: unavailable,
+    nextCursor: nextCursor,
+    loading: loading,
+    failure: failure,
+    inspection: inspection,
+    quoteFailure: quoteFailure,
+  ),
+  state: state,
+);
+
+Map<StateKind, Widget Function()> _recallStates() => {
+  for (final kind in requiredStates) kind: () => _recall(state: kind),
+};
 
 /// The change-models sheet as a person opens it (factory-model-routes): the
 /// routes the floor's orders run on now, three of them in flight, and the

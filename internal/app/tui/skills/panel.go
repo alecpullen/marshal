@@ -43,6 +43,15 @@ type Service interface {
 	SetSkillPreferShared(ctx context.Context, name string, on bool) error
 	SetSkillGate(ctx context.Context, on bool) error
 	ClearSkillGateDecision(ctx context.Context, skill string) error
+	SetSkillType(ctx context.Context, params acpwire.SkillTypeParams) (acpwire.SkillTypeResult, error)
+	UndoSkillType(ctx context.Context, params acpwire.SkillTypeParams) (acpwire.SkillTypeResult, error)
+}
+
+// skillTypes is the recognized type vocabulary the type selector offers:
+// Uncategorized followed by the six stored values.
+var skillTypes = []string{
+	"", "workflow", "checklist", "template",
+	"troubleshooting", "technical-reference", "command-tool-recipe",
 }
 
 // Panel is the TUI management surface for installed skills.
@@ -71,6 +80,12 @@ type Panel struct {
 	// rendered in the footer, so a completed action is never silent.
 	status      string
 	removeArmed map[removeIdentity]bool
+
+	// typeFilter is the type-label filter field: a listed skill is shown only
+	// when its type matches. typeUndo remembers which managed copies the
+	// session reported an undo is available for.
+	typeFilter string
+	typeUndo   map[removeIdentity]bool
 }
 
 // removeIdentity is the confirmation key for a removal: the scope plus the
@@ -109,6 +124,7 @@ func NewPanel(svc Service, projectTrusted bool) *Panel {
 		svc:            svc,
 		projectTrusted: projectTrusted,
 		removeArmed:    make(map[removeIdentity]bool),
+		typeUndo:       make(map[removeIdentity]bool),
 		installScope:   scopeGlobal,
 	}
 	p.filter = textfield.New()
@@ -253,6 +269,15 @@ func (p *Panel) detailFrame(s acpwire.SkillEntry) *settings.Frame {
 		settings.SetFieldGetStr(scope, func() string { return s.Scope })
 		fields = append(fields, scope)
 
+		typeRow := settings.NewField("detail.type", "Type", settings.KindScalar)
+		settings.SetFieldGetStr(typeRow, func() string {
+			if s.TypeLabel == "" {
+				return "Uncategorized"
+			}
+			return s.TypeLabel
+		})
+		fields = append(fields, typeRow)
+
 		// Which copy the session actually runs is otherwise only visible by
 		// comparing every copy of the name, so the winner is stated here.
 		effective := settings.NewField("detail.effective", "Effective", settings.KindScalar)
@@ -347,6 +372,58 @@ func (p *Panel) detailFrame(s acpwire.SkillEntry) *settings.Frame {
 			fields = append(fields, prefer)
 		}
 
+		// Type is descriptive metadata only: a global or trusted project
+		// copy can be classified, and built-in and shared copies explain
+		// why they cannot.
+		switch {
+		case s.Scope == scopeBuiltin, s.Scope == scopeShared:
+			// The read-only row below says why neither a type edit nor a
+			// removal is offered for this copy.
+		case s.Scope == scopeGlobal || (s.Scope == scopeProject && p.projectTrusted):
+			sel := settings.NewField("detail.settype", "Set type", settings.KindEnum)
+			settings.SetFieldDesc(sel, "descriptive metadata only — it does not change loading or precedence")
+			settings.SetFieldOptions(sel, func() []string { return skillTypes })
+			settings.SetFieldGetStr(sel, func() string {
+				if e, ok := p.entry(s.Scope, s.Source); ok {
+					return e.Type
+				}
+				return s.Type
+			})
+			settings.SetFieldSetStr(sel, func(v string) error {
+				updated, err := p.svc.SetSkillType(context.Background(), acpwire.SkillTypeParams{
+					Scope: s.Scope, Source: s.Source, Type: v,
+				})
+				if err != nil {
+					p.ActiveList().ErrMsg = err.Error()
+					return err
+				}
+				p.ActiveList().ErrMsg = ""
+				if updated.CanUndo {
+					p.typeUndo[removalIdentity(s)] = true
+				}
+				p.status = fmt.Sprintf("%s type set to %s", s.Name, updated.TypeLabel)
+				p.reload()
+				p.ActiveList().Refresh()
+				return nil
+			})
+			fields = append(fields, sel)
+			if p.typeUndo[removalIdentity(s)] {
+				undo := settings.NewField("action.undotype", "Undo type", settings.KindAction)
+				settings.SetFieldDesc(undo, "restore the type the last change replaced, while the stored type still equals what it set")
+				settings.SetFieldActLabel(undo, func() string { return "↵ undo type" })
+				settings.SetFieldAct(undo, func() tea.Cmd {
+					scope, source := s.Scope, s.Source
+					return func() tea.Msg {
+						updated, err := p.svc.UndoSkillType(context.Background(), acpwire.SkillTypeParams{Scope: scope, Source: source})
+						return typeUndoResultMsg{Scope: scope, Source: source, Result: updated, Err: err}
+					}
+				})
+				fields = append(fields, undo)
+			}
+		case s.Scope == scopeProject:
+			fields = append(fields, readOnlyRow("project type edits need a trusted folder"))
+		}
+
 		// Only the two managed stores are Marshal's to delete from: a
 		// built-in has no file, and the shared root belongs to whichever
 		// other agent installed there.
@@ -384,11 +461,12 @@ func (p *Panel) detailFrame(s acpwire.SkillEntry) *settings.Frame {
 	})
 }
 
-// readOnlyRow is where an entry that Marshal cannot remove says why, in place
-// of the Remove action: the row explains the source instead of offering a
-// deletion the session would refuse.
+// readOnlyRow is where an entry Marshal cannot change or remove says why, in
+// place of the actions: the row explains the source instead of offering a
+// type edit or a deletion the session would refuse.
 func readOnlyRow(text string) *settings.Field {
 	row := settings.NewField("detail.readonly", "Read-only", settings.KindScalar)
+	settings.SetFieldDesc(row, "read-only — "+text)
 	settings.SetFieldGetStr(row, func() string { return text })
 	return row
 }
@@ -505,6 +583,19 @@ func (p *Panel) clearDecision(skill string) {
 func (p *Panel) buildFields() []*settings.Field {
 	query := strings.TrimSpace(p.filter.Value())
 	entries := p.entries
+	if want := strings.ToLower(strings.TrimSpace(p.typeFilter)); want != "" {
+		var kept []acpwire.SkillEntry
+		for _, e := range entries {
+			label := strings.ToLower(e.TypeLabel)
+			if label == "" {
+				label = "uncategorized"
+			}
+			if label == want || strings.ToLower(e.Type) == want || strings.Contains(label, want) {
+				kept = append(kept, e)
+			}
+		}
+		entries = kept
+	}
 	status := p.svc.Status()
 	cfg := p.svc.Config()
 
@@ -517,6 +608,16 @@ func (p *Panel) buildFields() []*settings.Field {
 		settings.NewField("note.restart", "disk changes apply after a restart — the index loads at startup", settings.KindHeader),
 		settings.NewField("note.precedence", "precedence: project, global, built-in, shared — a preference swaps the last two; plugin skills can shadow them", settings.KindHeader),
 	}
+
+	typeField := settings.NewField("filter.type", "Type filter", settings.KindScalar)
+	settings.SetFieldDesc(typeField, "show only skills of this type label, e.g. workflow or uncategorized")
+	settings.SetFieldGetStr(typeField, func() string { return p.typeFilter })
+	settings.SetFieldSetStr(typeField, func(v string) error {
+		p.typeFilter = v
+		p.list.Refresh()
+		return nil
+	})
+	fields = append(fields, typeField)
 
 	// The gate is a session-scope control: flipping it here never edits the
 	// config, it only overrides this session (and re-enabling clears the
@@ -552,6 +653,9 @@ func (p *Panel) buildFields() []*settings.Field {
 		// each copy, so they belong in the row summary.
 		settings.SetFieldSummary(f, func() string {
 			parts := []string{s.Scope}
+			if s.TypeLabel != "" && s.TypeLabel != "Uncategorized" {
+				parts = append(parts, s.TypeLabel)
+			}
 			if p.isAutoloaded(s.Name) {
 				parts = append(parts, "autoload")
 			}
@@ -646,13 +750,21 @@ type preferResultMsg struct {
 	Err  error
 }
 
+// typeUndoResultMsg is the outcome of one type undo.
+type typeUndoResultMsg struct {
+	Scope  string
+	Source string
+	Result acpwire.SkillTypeResult
+	Err    error
+}
+
 // OwnsMsg claims this panel's async result messages so the dock host
 // delivers them. Without it the model cannot name these unexported types
 // and drops them, so an install or remove completes on disk while the UI
 // shows nothing at all. See dock.MessageOwner.
 func (p *Panel) OwnsMsg(msg tea.Msg) bool {
 	switch msg.(type) {
-	case loadResultMsg, installResultMsg, removeResultMsg, preferResultMsg:
+	case loadResultMsg, installResultMsg, removeResultMsg, preferResultMsg, typeUndoResultMsg:
 		return true
 	}
 	return false
@@ -725,6 +837,19 @@ func (p *Panel) Update(msg tea.Msg) tea.Cmd {
 		p.list.Refresh()
 		// The user is comparing the pair, so stay in the detail frame and
 		// refresh it too: its winner and preference rows follow the change.
+		p.ActiveList().Refresh()
+		return nil
+	case typeUndoResultMsg:
+		if msg.Err != nil {
+			p.ActiveList().ErrMsg = msg.Err.Error()
+			return nil
+		}
+		if !msg.Result.CanUndo {
+			delete(p.typeUndo, removeIdentity{scope: msg.Scope, source: msg.Source})
+		}
+		p.status = fmt.Sprintf("%s type restored to %s", msg.Source, msg.Result.TypeLabel)
+		p.ActiveList().ErrMsg = ""
+		p.reload()
 		p.ActiveList().Refresh()
 		return nil
 	case tea.KeyPressMsg:

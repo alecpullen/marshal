@@ -623,6 +623,45 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('discardSkill', () => c.discardSkill('stage-1'));
   await r.call('removeSkill', () => c.removeSkill('skill-1', scope: 'user'));
+  await r.call('skillDrafts', () => c.skillDrafts(scope: 'project'));
+  await r.call(
+    'manualSkillDraft',
+    () => c.manualSkillDraft(
+      const SkillDraftManualBody(template: 'checklist', scope: 'project'),
+    ),
+  );
+  await r.call(
+    'editSkillDraft',
+    () => c.editSkillDraft(
+      const SkillDraftEditBody(id: 1, revision: 1, content: 'edited'),
+    ),
+  );
+  await r.call(
+    'applySkillDraft',
+    () => c.applySkillDraft(
+      const SkillDraftApplyBody(id: 1, revision: 1, content: 'applied'),
+    ),
+  );
+  await r.call(
+    'dismissSkillDraft',
+    () => c.dismissSkillDraft(const SkillDraftResolveBody(id: 1)),
+  );
+  await r.call(
+    'revertSkillDraft',
+    () => c.revertSkillDraft(const SkillDraftResolveBody(id: 1)),
+  );
+  await r.call(
+    'setSkillType',
+    () => c.setSkillType(
+      const SkillTypeBody(scope: 'project', source: 's', type: 'workflow'),
+    ),
+  );
+  await r.call(
+    'undoSkillType',
+    () => c.undoSkillType(
+      const SkillTypeBody(scope: 'project', source: 's', type: 'workflow'),
+    ),
+  );
   await r.call('plugins', () => c.plugins(scope: 'user'));
   await r.call(
     'scanPlugin',
@@ -830,6 +869,31 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // Sessions and the fleet's own screen.
   await r.call('stack', () => c.stack('session-1'));
+  await r.call(
+    'recall',
+    () => c.recall('session-1', query: 'daemon reconnect'),
+  );
+  await r.call(
+    'recall',
+    () => c.recall('session-1', query: 'daemon reconnect', cursor: 'c-1'),
+  );
+  const ref = RecallRef(
+    sessionID: 'session-1',
+    generationID: 'gen-1',
+    generationSeq: 1,
+    turnSeq: 2,
+    role: 'assistant',
+    createdAt: '2026-01-01T00:00:00Z',
+  );
+  await r.call('recallContext', () => c.recallContext('session-1', ref));
+  await r.call(
+    'recallContext',
+    () => c.recallContext('session-1', ref, loadMore: 'before'),
+  );
+  await r.call(
+    'recallQuote',
+    () => c.recallQuote('session-1', const [ref], 'existing draft'),
+  );
   await r.call('commands', () => c.commands('session-1'));
   await r.call('runCommand', () => c.runCommand('session-1', 'plan', const []));
   await r.stream('sessionEvents', c.sessionEvents('session-1'));

@@ -1126,10 +1126,23 @@ func revisionGrant() MCPFactoryProjectGrant {
 	}
 }
 
+// installRevisionPlanner installs a planner, so a proposed revision records
+// the assessment intent these tools claim and answer. A host with no planner
+// records none, which is the revision visibility spec's D2.
+func (f *mcpFactoryToolFixture) installRevisionPlanner(t *testing.T) {
+	t.Helper()
+	concrete, ok := f.api.(*factoryAPI)
+	if !ok || concrete.controller == nil {
+		t.Fatal("the fixture has no factory controller to install a planner on")
+	}
+	concrete.controller.setRevisionPlanner(&fakeRevisionPlanner{available: true})
+}
+
 // revisionItem creates one approved item and proposes a revision against it,
 // recording the assessment intent the project's default asks for.
 func (f *mcpFactoryToolFixture) revisionItem(t *testing.T, requestID, plan, spec string) (FactoryItem, FactoryRevisionProposal) {
 	t.Helper()
+	f.installRevisionPlanner(t)
 	item := f.createDraft(t, f.clientID, f.handoff("create-"+requestID))
 	approved, err := f.api.Command(context.Background(), item.ID, FactoryCommand{
 		RequestID: "approve-" + requestID, Kind: "approve", ExpectedVersion: item.Version,

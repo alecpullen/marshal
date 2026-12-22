@@ -152,6 +152,9 @@ type FactoryStore struct {
 	file     *os.File
 	lock     *os.File
 	lockPath string
+	// blobs is the content-addressed store of the full CI logs that no longer
+	// fit inline in a stored item. It sits beside the journal's directory.
+	blobs    factoryBlobs
 	items    map[string]FactoryItem
 	requests map[string]factoryRequestEntry
 	seq      uint64
@@ -280,7 +283,7 @@ const (
 	factoryPhaseOrdinary
 )
 
-func factoryCopy[T any](v T) T      { b, _ := json.Marshal(v); var c T; _ = json.Unmarshal(b, &c); return c }
+func factoryCopy[T any](v T) T      { return factoryDeepCopy(v) }
 func factoryDigest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 // factoryScopedRequestID namespaces a client-supplied request identity. The
@@ -538,7 +541,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 	if e != nil {
 		return nil, e
 	}
-	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, itemSeq: map[string]uint64{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor}
+	s := &FactoryStore{dir: dir, lock: l, lockPath: p, blobs: factoryBlobs{dir: filepath.Join(filepath.Dir(dir), "blobs")}, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, itemSeq: map[string]uint64{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor}
 	if s.rename == nil {
 		s.rename = os.Rename
 	}
@@ -815,6 +818,30 @@ func (s *FactoryStore) compact() error {
 		"before", before, "after", s.size,
 		"recordsBefore", beforeRecords, "recordsAfter", s.records,
 		"took", time.Since(started))
+	// Blobs no item references any more are collected, once they are older
+	// than factoryBlobGCMinAge: a blob written for an append in flight is
+	// never removed (design D4). The referenced set is read under the lock;
+	// the filesystem work is done after releasing it.
+	s.mu.Lock()
+	referenced := make(map[string]bool)
+	for _, item := range s.items {
+		for _, round := range item.Rounds {
+			if round.CI == nil {
+				continue
+			}
+			for _, check := range round.CI.Checks {
+				if check.LogRef != "" {
+					referenced[check.LogRef] = true
+				}
+			}
+		}
+	}
+	s.mu.Unlock()
+	if removed, e := s.blobs.gc(referenced, time.Now()); e != nil {
+		slog.Default().Warn("webbridge: collecting factory log blobs", "dir", s.blobs.dir, "err", e)
+	} else if removed > 0 {
+		slog.Default().Info("webbridge: collected factory log blobs", "dir", s.blobs.dir, "removed", removed)
+	}
 	return nil
 }
 
@@ -1128,6 +1155,13 @@ func (s *FactoryStore) replayOrdinary(p factoryPayload, offset, length int64) er
 		return ErrFactoryCorrupt
 	}
 	s.items[p.ItemID] = p.Item
+	// An older record may hold a log tail longer than the excerpt: externalize
+	// it in place so memory holds the small item, without rewriting the
+	// journal; the next compaction writes the small item.
+	item := s.items[p.ItemID]
+	delete(s.items, p.ItemID)
+	s.externalizeLogs(&item)
+	s.items[p.ItemID] = item
 	// The request's own record stays where it is; the index keeps only where.
 	s.requests[p.RequestID] = factoryRequestEntry{ItemID: p.ItemID, CommandHash: p.CommandHash, Version: p.Item.Version, Offset: offset, Length: length}
 	s.seq = p.Sequence
@@ -1173,6 +1207,13 @@ func (s *FactoryStore) replayCompacted(p factoryPayload, length int64) error {
 			return ErrFactoryCorrupt
 		}
 		s.items[p.ItemID] = p.Item
+		// An older record may hold a log tail longer than the excerpt:
+		// externalize it in place so memory holds the small item, without
+		// rewriting the journal.
+		item := s.items[p.ItemID]
+		delete(s.items, p.ItemID)
+		s.externalizeLogs(&item)
+		s.items[p.ItemID] = item
 		// A snapshot carries no sequence of its own: compaction wrote it at the
 		// sequence the old file had reached, so that is the last sequence known
 		// to have touched the item. A cursor from before it reports the item
@@ -1904,6 +1945,74 @@ func factoryBoundCheckLogs(i *FactoryItem) {
 			}
 		}
 	}
+}
+
+// externalizeLogs moves every check log tail longer than factoryLogExcerpt out
+// of the item and into the blob store: LogTail becomes the last
+// factoryLogExcerpt bytes, and LogRef names the blob holding the whole tail.
+// A blob write that fails leaves the check unchanged, which the old limit
+// still accepts, and is logged once, so the factory keeps working and a
+// worker only gets less context (design D3).
+func (s *FactoryStore) externalizeLogs(i *FactoryItem) {
+	if s.blobs.dir == "" {
+		return
+	}
+	failed := false
+	for n := range i.Rounds {
+		ci := i.Rounds[n].CI
+		if ci == nil {
+			continue
+		}
+		for k := range ci.Checks {
+			c := &ci.Checks[k]
+			if len(c.LogTail) <= factoryLogExcerpt || c.LogRef != "" {
+				continue
+			}
+			ref, err := s.blobs.put(c.LogTail)
+			if err != nil {
+				if !failed {
+					slog.Default().Warn("webbridge: storing a factory check log", "dir", s.blobs.dir, "err", err)
+					failed = true
+				}
+				continue
+			}
+			c.LogRef = ref
+			c.LogTail = tailString(c.LogTail, factoryLogExcerpt)
+		}
+	}
+}
+
+// CheckLog answers the check's full log tail: the blob's text when LogRef
+// names one that exists, and otherwise the inline excerpt. It takes no store
+// lock, because blobs are immutable files.
+func (s *FactoryStore) CheckLog(c FactoryCheck) string {
+	if c.LogRef != "" {
+		if text, ok := s.blobs.get(c.LogRef); ok {
+			return text
+		}
+	}
+	return c.LogTail
+}
+
+// HydrateCheckLogs answers the caller's copy of the item with the newest
+// round's check logs replaced by their full text and their LogRef cleared, so
+// a prompt is built from the whole log. Older rounds stay as stored: only the
+// newest round is read. It takes no store lock, because blobs are immutable
+// files.
+func (s *FactoryStore) HydrateCheckLogs(i FactoryItem) FactoryItem {
+	if len(i.Rounds) == 0 {
+		return i
+	}
+	last := &i.Rounds[len(i.Rounds)-1]
+	if last.CI == nil {
+		return i
+	}
+	for k := range last.CI.Checks {
+		c := &last.CI.Checks[k]
+		c.LogTail = s.CheckLog(*c)
+		c.LogRef = ""
+	}
+	return i
 }
 
 func validateFactoryItem(i FactoryItem) error {
@@ -2849,6 +2958,10 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	// is the same after the copy below, so replay never meets one it refuses,
 	// and a forge identity filled here is the one replay reads back.
 	factoryBoundCheckLogs(&i)
+	// A log tail longer than the excerpt is written once to the blob store
+	// before the record that references it is journalled, so the record carries
+	// only the excerpt and the blob's ref (design D2).
+	s.externalizeLogs(&i)
 	factoryNormalizeForgeIDs(&i)
 	p := factoryPayload{Format: factoryFormatOrdinary, Sequence: s.seq + 1, RequestID: request, ItemID: i.ID, CommandHash: hash, Item: i}
 	line, e := factoryEncodeRecord(p)

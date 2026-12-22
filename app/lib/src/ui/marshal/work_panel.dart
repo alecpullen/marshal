@@ -40,6 +40,8 @@ class WorkPanel extends StatefulWidget {
     this.onApproveProposal,
     this.preview,
     this.canApprove,
+    this.blockerDetail,
+    this.workerDetail,
   });
 
   /// The one Work projection for the scope.
@@ -85,6 +87,18 @@ class WorkPanel extends StatefulWidget {
   /// authority: a build that wires no access read offers the approval rather
   /// than claiming a denial nobody read.
   final Future<bool> Function(String host, String projectRoot)? canApprove;
+
+  /// One blocked item's detail, drawn inside this route when a caller
+  /// supplies it (plan 08-conversation-cards task 2). Null leaves the
+  /// item's own rows, so a default caller is unchanged.
+  final Widget Function(BuildContext context, MarshalWorkItem item)?
+  blockerDetail;
+
+  /// One item's worker detail, drawn inside this route when a caller
+  /// supplies it and the item names a worker. Null leaves the item's own
+  /// rows, so a default caller is unchanged.
+  final Widget Function(BuildContext context, MarshalWorkItem item)?
+  workerDetail;
 
   @override
   State<WorkPanel> createState() => _WorkPanelState();
@@ -800,6 +814,14 @@ class _WorkPanelState extends State<WorkPanel> {
               value: '${item.progress!.done ?? 0} of ${item.progress!.total}',
             ),
         ]),
+        if (widget.blockerDetail != null && item.blockers.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          widget.blockerDetail!(context, item),
+        ],
+        if (widget.workerDetail != null && worker != null) ...[
+          const SizedBox(height: Space.s16),
+          widget.workerDetail!(context, item),
+        ],
         const SizedBox(height: Space.s16),
         Label('Needs', count: item.needs.length),
         const SizedBox(height: Space.s8),

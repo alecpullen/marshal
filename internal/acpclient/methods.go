@@ -116,6 +116,15 @@ var Methods = []Method{
 	{Iface: "Session", Name: "SetSkillPreferShared", ACP: "session/skills_prefer_shared", Exists: true},
 	{Iface: "Session", Name: "SetSkillGate", ACP: "session/skill_gate_set", Exists: true},
 	{Iface: "Session", Name: "ClearSkillGateDecision", ACP: "session/skill_gate_clear", Exists: true},
+	{Iface: "Session", Name: "Learn", ACP: "session/learn", Exists: true},
+	{Iface: "Session", Name: "LearnManual", ACP: "session/learn_manual", Exists: true},
+	{Iface: "Session", Name: "LearnDrafts", ACP: "session/learn_drafts", Exists: true},
+	{Iface: "Session", Name: "EditLearnDraft", ACP: "session/learn_draft_edit", Exists: true},
+	{Iface: "Session", Name: "ApplyLearnDraft", ACP: "session/learn_draft_apply", Exists: true},
+	{Iface: "Session", Name: "DismissLearnDraft", ACP: "session/learn_draft_dismiss", Exists: true},
+	{Iface: "Session", Name: "RevertLearnDraft", ACP: "session/learn_draft_revert", Exists: true},
+	{Iface: "Session", Name: "SetSkillType", ACP: "session/skills_set_type", Exists: true},
+	{Iface: "Session", Name: "UndoSkillType", ACP: "session/skills_undo_type", Exists: true},
 
 	{Iface: "Session", Name: "PrepareMCPLogin", ACP: "session/mcp_login", Exists: true},
 	{Iface: "Session", Name: "LoginMCP", ACP: "session/mcp_login", Exists: true},
@@ -142,4 +151,7 @@ var Methods = []Method{
 	{Iface: "Session", Name: "ScaffoldPlan", ACP: "session/sdd_scaffold", Exists: true},
 	{Iface: "Session", Name: "Diff", ACP: "session/diff", Exists: true},
 	{Iface: "Session", Name: "ReadFile", ACP: "session/file", Exists: true},
+	{Iface: "Session", Name: "Recall", ACP: "session/recall", Exists: true},
+	{Iface: "Session", Name: "RecallContext", ACP: "session/recall_context", Exists: true},
+	{Iface: "Session", Name: "RecallQuote", ACP: "session/recall_quote", Exists: true},
 }

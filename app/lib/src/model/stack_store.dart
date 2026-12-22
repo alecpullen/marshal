@@ -157,6 +157,27 @@ class StackStore extends ChangeNotifier {
   /// The node with [id], or null when the tree does not hold it.
   WireNode? node(String id) => _nodes[id];
 
+  /// One tool call as the transcript holds it, by the node it appeared in and
+  /// the call's own identity: the evidence a conversation card is keyed to
+  /// (plan 08-conversation-cards).
+  ///
+  /// A call id that is missing, or one the node's tool row does not carry,
+  /// is null rather than a guess at another call. A call's identity is
+  /// preserved exactly as the bridge named it, so a card never loses which
+  /// call it came from.
+  WireCall? call(String nodeId, String callId) {
+    final id = nodeId.trim();
+    final call = callId.trim();
+    if (id.isEmpty || call.isEmpty) return null;
+    final node = _nodes[id];
+    final tool = node?.tool;
+    if (tool == null) return null;
+    for (final entry in tool.calls ?? const <WireCall>[]) {
+      if (entry.callID == call) return entry;
+    }
+    return null;
+  }
+
   /// Every node the tree holds, in no particular order.
   Iterable<WireNode> get nodes => _nodes.values;
 

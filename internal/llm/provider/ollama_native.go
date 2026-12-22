@@ -483,6 +483,19 @@ func (p *OllamaNative) streamChatEvents(ctx context.Context, body io.ReadCloser,
 		// revisiting.
 		if len(chunk.Message.ToolCalls) > 0 {
 			toolCalls = ollamaToolCallsFromWire(chunk.Message.ToolCalls)
+			// Each chunk carries a cumulative snapshot, so a call's
+			// arguments stand as its cumulative byte count so far:
+			// emit one progress event per call so the watchdog sees
+			// activity while a large call's arguments stream.
+			for _, call := range chunk.Message.ToolCalls {
+				if !sendEvent(ctx, events, schema.ChatEvent{
+					Type:         schema.ChatEventProgress,
+					ToolName:     call.Function.Name,
+					ToolArgBytes: len(call.Function.Arguments),
+				}) {
+					return
+				}
+			}
 		}
 		if chunk.Done {
 			finishReason = chunk.DoneReason

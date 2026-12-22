@@ -220,9 +220,14 @@ When an item with needs is about to start, its base is fixed:
   branch;
 - several unmerged needs: the controller makes a merge commit of their ready
   heads, in rank order, on a branch `marshal/factory/<item id>/base`, pushes it,
-  and uses that commit; the PR base is that branch. If the merge conflicts,
-  nothing is pushed and the item gets a `need_conflict` decision naming the two
-  needs that conflict; it is resolved by `drop_need` or `stop`;
+  and uses that commit; the PR base is that branch. If the merge conflicts and
+  every conflicting need is settled (merged, stopped or closed), nothing is
+  pushed and the item gets a `need_conflict` decision naming the two needs that
+  conflict; it is resolved by `drop_need` or `stop`. While any conflicting
+  need is still unmerged and owned by the factory (queued, implementing,
+  reviewing, repairing or checking), the item waits in the queue with a
+  waiting-on-needs reason instead, and stacking is tried again when a need's
+  head moves or merges;
 - needs all merged: the target branch's head, as today.
 
 `stack` records the PR base branch, the kind (`need`, `integration` or
@@ -243,6 +248,9 @@ was made from, or a need merges, or the forge reports its PR conflicting with
 its base. A restack is a new effect, `restack`, run on the implementer's
 checkout at the item's next boundary: after its current effect completes and
 before its next `publish`, or at once when it is waiting for CI or at ready.
+Before a restack or a target merge replays commits over the checkout, the
+factory removes untracked ignored files under its own scratch path `.gotmp/`
+(`git clean -fdX -- .gotmp`); every other untracked file is left untouched.
 
 - The new base is made as in §4.2 from the needs' current heads; merged needs
   contribute the target branch's head.

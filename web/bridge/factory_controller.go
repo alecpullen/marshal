@@ -4466,6 +4466,12 @@ type FactoryController struct {
 	// under it, so a health read cannot hold a lock the tick waits on.
 	healthMu sync.Mutex
 	health   factorySchedulerHealth
+	// noteMu guards stopCancelSeen: the stop_cancel_children_uncertain
+	// records this controller has already journalled in its boot, keyed by item
+	// and message. A new boot starts with none, so the record repeats once
+	// after a restart but not on every pass within it.
+	noteMu         sync.Mutex
+	stopCancelSeen map[string]bool
 	// pause is the host's pause as the last tick read it. It is a read-through
 	// mirror of the durable setting, not a second source of truth: the gate
 	// must not read the settings file while it holds mu, and Health reads
@@ -7036,8 +7042,12 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// stays stopping until the projection reports each child finished.
 		if settled, err := c.delegatedChildrenSettled(ctx, i); err != nil || !settled {
 			if cerr := c.cancelDelegatedChildren(ctx, i); cerr != nil {
+				effectID := ""
+				if e, ok := factoryDelegatedEffect(i); ok {
+					effectID = e.ID
+				}
 				_, _ = c.internalUpdate(i, "stop_cancel_children", func(dst *FactoryItem) error {
-					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stop_cancel_children_uncertain", Message: cerr.Error()})
+					c.journalStopCancelChildren(dst, effectID, cerr.Error())
 					return nil
 				})
 			}
@@ -7048,7 +7058,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 				workerItem := factoryCopy(i)
 				workerItem.Workers = []FactoryWorker{w}
 				o, err := c.effects.Observe(ctx, workerItem)
-				if err != nil || !o.RuntimeKnown || !o.TurnIdle || !o.ActiveWorkKnown || !o.WorkIdle {
+				if err != nil || (!factoryWorkerAbsent(i, o, w) && (!o.RuntimeKnown || !o.TurnIdle || !o.ActiveWorkKnown || !o.WorkIdle)) {
 					return nil
 				}
 				next := factoryCopy(i)
@@ -7699,6 +7709,26 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 			continue
 		}
 		if item.State == "stopping" {
+			// A delegated turn from an earlier boot whose worker's runtime is
+			// gone or whose turn is idle cannot still have children running:
+			// its stop settles them as abandoned by that restart.
+			if e.BootID != "" && e.BootID != c.bootID() {
+				if obs, oerr := c.effects.Observe(ctx, item); oerr == nil {
+					worker := factoryDelegatedWorker(item, e)
+					if factoryWorkerGone(obs, worker.AgentID) || (obs.RuntimeKnown && obs.TurnIdle) {
+						if _, err := c.settleStoppedDelegated(item, e); err != nil {
+							if errors.Is(err, ErrFactoryConflict) {
+								continue
+							}
+							if ctx.Err() != nil {
+								return dispatched, ctx.Err()
+							}
+							c.logItemError(item.ID, err)
+						}
+						continue
+					}
+				}
+			}
 			// A stop owns this turn's children: cancel them here and let the
 			// stop path above confirm their terminal outcomes.
 			settled, serr := c.delegatedSettled(ctx, item, e)
@@ -7717,7 +7747,7 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 					// the items beside it are still scheduled: an abort here would
 					// let one stopping turn starve the whole factory.
 					if _, uerr := c.internalUpdate(item, "stop_cancel_children", func(dst *FactoryItem) error {
-						dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stop_cancel_children_uncertain", EffectID: e.ID, Message: cerr.Error()})
+						c.journalStopCancelChildren(dst, e.ID, cerr.Error())
 						return nil
 					}); uerr != nil && !errors.Is(uerr, ErrFactoryConflict) {
 						if ctx.Err() != nil {
@@ -7746,6 +7776,10 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 			continue
 		}
 		switch e.Delegated.State {
+		case factoryDelegatedAbandoned:
+			// A continuation an attestation settled is terminal: nothing of
+			// it is sent or continued.
+			continue
 		case factoryDelegatedWaiting:
 			settled, err := c.delegatedSettled(ctx, item, e)
 			if err != nil || !settled {
@@ -8002,15 +8036,24 @@ func (c *FactoryController) settleStoppedDelegated(item FactoryItem, e FactoryEf
 			return ErrFactoryConflict
 		}
 		last.Status = "completed"
+		msg := "stopped after the turn's child work was observed terminal"
+		note := "every child the turn launched is terminal; the turn's own prompt outcome is unknown"
+		if e.BootID != "" && e.BootID != c.bootID() {
+			// The turn belongs to an earlier boot: the stop settled children
+			// that bootstrap could never report terminal, so the outcome says
+			// a restart abandoned them.
+			msg = "children abandoned by a restart (boot " + e.BootID + ")"
+			note = "the restart abandoned every child the turn launched; the turn's own prompt outcome is unknown"
+		}
 		last.Outcome = &FactoryOutcome{
 			EffectID:  e.ID,
-			Error:     "stopped after the turn's child work was observed terminal",
+			Error:     msg,
 			Confirmed: false,
 		}
 		dst.Decision = nil
 		dst.State = "stopping"
 		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stop_observed_idle", EffectID: e.ID,
-			Message: "every child the turn launched is terminal; the turn's own prompt outcome is unknown"})
+			Message: note})
 		return nil
 	})
 }

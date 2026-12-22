@@ -314,6 +314,9 @@ const (
 	factoryDelegatedPrepared   = "prepared"
 	factoryDelegatedDispatched = "dispatched"
 	factoryDelegatedUncertain  = "uncertain"
+	// factoryDelegatedAbandoned is a continuation an attestation settled: the
+	// worker stopped, so its continuation has nothing left to send or reconcile.
+	factoryDelegatedAbandoned = "abandoned"
 )
 
 // FactoryChild is one child of a worker session as that session's own status

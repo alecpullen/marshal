@@ -14,6 +14,7 @@ import 'src/client/host_discovery_stub.dart'
 import 'src/client/platform.dart' show isPhone, runsLocalDaemon;
 import 'src/client/preference_store.dart';
 import 'src/client/push.dart';
+import 'src/client/seen_watch.dart';
 import 'src/client/transport.dart';
 import 'src/client/url_hosts.dart';
 import 'src/menu/desktop_stub.dart'
@@ -34,6 +35,7 @@ import 'src/model/environment_model.dart';
 import 'src/model/environments_model.dart';
 import 'src/model/factory_store.dart';
 import 'src/model/factory_settings_model.dart';
+import 'src/model/floor_seen_model.dart';
 import 'src/model/fleet_store.dart';
 import 'src/model/general_model.dart';
 import 'src/model/handoff_choices.dart';
@@ -144,6 +146,18 @@ Future<void> main([List<String> args = const []]) async {
   // the store remembers in it which hosts were set up once, so the Overview's
   // "Getting set up" card does not come back for a host that was ready before.
   final preferenceStore = await openPreferenceStore();
+  // The Floor's "Moved" bookkeeping (spec B.2): what this browser last saw
+  // of each item is kept under `floor.seen`, and the watch says when another
+  // tab writes it and when the document goes behind.
+  final seenWatch = openSeenWatch('floor.seen');
+  final seen = FloorSeenModel(
+    read: preferenceStore?.read,
+    write: preferenceStore?.write,
+  );
+  seenWatch
+    ..storeChanged = seen.reread
+    ..foregroundChanged = () => seen.setForeground(seenWatch.foreground);
+  seen.setForeground(seenWatch.foreground);
   final urlHosts = UrlHosts(preferenceStore);
   // Whether this desktop app runs Marshal here or reaches one elsewhere (D3).
   // It is this device's choice, kept beside the addresses it added, and
@@ -368,6 +382,7 @@ Future<void> main([List<String> args = const []]) async {
                   // The Floor's grouping and its folded groups are this device's own
                   // (floor-attention D4, D10): they go through the same store the
                   // appearance and density do, so a reload opens on the same list.
+                  seen: seen,
                   readPreference: preferenceStore?.read,
                   writePreference: preferenceStore?.write,
                   store: store,

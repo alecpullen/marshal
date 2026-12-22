@@ -15,6 +15,7 @@ import '../../model/factory_store.dart';
 import '../../model/factory_usage_model.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
+import '../../model/floor_seen_model.dart';
 import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
@@ -1173,6 +1174,7 @@ class Studio extends StatefulWidget {
     this.initialPlace = const Place.floor(),
     this.startPage,
     this.onResumed,
+    this.seen,
     this.readPreference,
     this.writePreference,
   });
@@ -1450,6 +1452,10 @@ class Studio extends StatefulWidget {
 
   /// The place a deep link names.
   final Place initialPlace;
+
+  /// What the person last saw of each Floor item (spec B.2). Null draws no
+  /// `Moved` marks.
+  final FloorSeenModel? seen;
 
   /// Reads this device's own preferences, or null where the build keeps none
   /// (a test, and a desktop without its config dir). The Floor keeps its
@@ -4397,6 +4403,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return FloorScreen(
         model: floorModel,
         now: store.now,
+        seen: widget.seen,
         usage: widget.plans,
         showQueue: _floorView == FloorView.queue,
         showTimeline: _floorView == FloorView.timeline,

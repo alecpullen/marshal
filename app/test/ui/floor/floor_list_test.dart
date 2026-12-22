@@ -6,6 +6,7 @@ import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/client/preference_store.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
@@ -966,6 +967,113 @@ void main() {
       find.descendant(of: list, matching: find.text('Normal')),
       findsNothing,
     );
+  });
+
+  group('the Moved pill', () {
+    const mark = MovedMark(
+      label: 'Moved · 3m ago',
+      tooltip: 'Stage: Implement → Checks',
+    );
+
+    Widget listOf(
+      FloorModel model, {
+      Map<(String, String), FactoryItemStatus> statuses = const {},
+      MovedMark? Function(FloorListRow row)? moved,
+    }) => FloorList(
+      groups: floorGroupsOf(model, now, statuses: statuses),
+      grouping: FloorGrouping.waitingOn,
+      folded: const {},
+      onOpen: (_) {},
+      onAct: (_) {},
+      onGrouping: (_) {},
+      onToggleGroup: (_) {},
+      moved: moved,
+    );
+
+    testWidgets('the narrow card draws Moved and its tooltip', (tester) async {
+      final model = floor([answeredQuestion()], statuses: decemberStatuses());
+      await pumpKit(
+        tester,
+        listOf(model, statuses: decemberStatuses(), moved: (_) => mark),
+        width: 390,
+        height: 900,
+      );
+
+      final pill = find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Moved · 3m ago'),
+      );
+      expect(pill, findsOneWidget);
+      final tip = find.ancestor(of: pill, matching: find.byType(Tip));
+      expect(
+        tester.widget<Tip>(tip).message,
+        contains('Stage: Implement → Checks'),
+      );
+      // The 390 card still fits its action button beside the mark.
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: find.byType(FloorList),
+          matching: find.widgetWithText(Btn, 'Answer'),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('the wide line draws Moved and its tooltip', (tester) async {
+      final model = floor([answeredQuestion()], statuses: decemberStatuses());
+      await pumpKit(
+        tester,
+        listOf(model, statuses: decemberStatuses(), moved: (_) => mark),
+        width: 1200,
+        height: 900,
+      );
+
+      final pill = find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Moved · 3m ago'),
+      );
+      expect(pill, findsOneWidget);
+      final tip = find.ancestor(of: pill, matching: find.byType(Tip));
+      expect(
+        tester.widget<Tip>(tip).message,
+        contains('Stage: Implement → Checks'),
+      );
+    });
+
+    testWidgets('a row whose moved returns null draws no pill', (tester) async {
+      final model = floor([answeredQuestion()], statuses: decemberStatuses());
+      await pumpKit(
+        tester,
+        listOf(model, statuses: decemberStatuses(), moved: (_) => null),
+        width: 1200,
+        height: 900,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(FloorList),
+          matching: find.textContaining('Moved'),
+        ),
+        findsNothing,
+      );
+    });
+
+    testWidgets('moved absent draws no pill', (tester) async {
+      final model = floor([answeredQuestion()], statuses: decemberStatuses());
+      await pumpKit(
+        tester,
+        listOf(model, statuses: decemberStatuses()),
+        width: 1200,
+        height: 900,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(FloorList),
+          matching: find.textContaining('Moved'),
+        ),
+        findsNothing,
+      );
+    });
   });
 }
 

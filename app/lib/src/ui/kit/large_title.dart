@@ -4,6 +4,7 @@ import '../tokens.dart';
 import 'hairline.dart';
 import 'press.dart';
 import 'tip.dart';
+import 'vocabulary.dart';
 
 /// A round button in a phone page's title row (design-system.md §5): an icon
 /// in a circle of `Sizes.touch`. The primary one is filled with `accent`.
@@ -93,10 +94,17 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
 
   /// The bar takes over once the large title has scrolled under it.
   bool _scrolled(ScrollNotification notification) {
-    if (notification.depth != 0) return false;
-    final collapsed = notification.metrics.pixels > Sizes.touch;
-    if (collapsed != _collapsed) setState(() => _collapsed = collapsed);
+    if (notification.depth == 0) _settle(notification.metrics);
     return false;
+  }
+
+  void _settle(ScrollMetrics metrics) {
+    final collapsed = metrics.pixels > Sizes.touch;
+    if (collapsed == _collapsed) return;
+    // Metrics arrive during layout, when nothing may be rebuilt.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _collapsed = collapsed);
+    });
   }
 
   Widget _buttons() => Row(
@@ -162,15 +170,22 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
     return Stack(
       children: [
         Positioned.fill(
-          child: NotificationListener<ScrollNotification>(
-            onNotification: _scrolled,
-            child: CustomScrollView(
-              key: widget.scrollKey,
-              controller: widget.controller,
-              slivers: [
-                SliverToBoxAdapter(child: header),
-                ...widget.slivers,
-              ],
+          child: NotificationListener<ScrollMetricsNotification>(
+            // A restored position scrolls nothing: the first layout says it.
+            onNotification: (notification) {
+              if (notification.depth == 0) _settle(notification.metrics);
+              return false;
+            },
+            child: NotificationListener<ScrollNotification>(
+              onNotification: _scrolled,
+              child: CustomScrollView(
+                key: widget.scrollKey,
+                controller: widget.controller,
+                slivers: [
+                  SliverToBoxAdapter(child: header),
+                  ...widget.slivers,
+                ],
+              ),
             ),
           ),
         ),
@@ -184,6 +199,38 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// A phone page's way back: a chevron and where it goes, in `accent`
+/// (design-system.md §5, D18).
+class BackLink extends StatelessWidget {
+  const BackLink(this.label, {super.key, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Press(
+      onTap: onTap,
+      semanticLabel: 'Back to $label',
+      builder: (context, state) => Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.s8,
+          vertical: Space.s12,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Glyphs.chevron_left, size: Sizes.iconNav, color: e.accent),
+            const SizedBox(width: Space.s4),
+            Text(label, style: e.body.tint(e.accent)),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -15,6 +15,7 @@ import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/work_item_model.dart';
+import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../factory/revision_sheet.dart';
 import '../factory/work_item_screen.dart';
 import '../inbox/answerable_ask.dart';
@@ -48,9 +49,13 @@ class WorkItemPlace extends StatefulWidget {
     this.onPriorityChanged,
     this.threadPlaceFor,
     this.parkedTranscriptFor,
+    this.askDraft,
   });
 
   final model.ThreadRef thread;
+
+  /// What the person has typed on this item's asks, kept by the Studio.
+  final WorkItemAskDraft? askDraft;
   final FactoryStore factory;
   final PullsModel? pulls;
 
@@ -325,6 +330,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
                 : null,
           );
     return WorkItemScreen(
+      askDraft: widget.askDraft,
       center: worker == null || build == null
           ? null
           : widget.threadPlaceFor?.call(

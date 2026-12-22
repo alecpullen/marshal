@@ -45,6 +45,7 @@ class WorkRow extends StatelessWidget {
     this.semanticsLabel,
     this.statusTip,
     this.flush = false,
+    this.marks = const [],
   }) : assert(actions.length <= 2, 'A WorkRow shows at most two actions.');
 
   final Status status;
@@ -85,6 +86,9 @@ class WorkRow extends StatelessWidget {
   /// it, its actions drawn as pills and [where] on a line of its own.
   final bool flush;
 
+  /// Chips under a flush row's sentence: a priority, a *Moved* mark.
+  final List<Widget> marks;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -123,6 +127,10 @@ class WorkRow extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: e.caption.tint(e.muted),
           ),
+        ],
+        if (flush && marks.isNotEmpty) ...[
+          const SizedBox(height: Space.s4),
+          Wrap(spacing: Space.s8, runSpacing: Space.s4, children: marks),
         ],
         // On a phone the actions sit under the sentence, in thumb reach
         // (Studio redesign D16); on desktop they sit inline at the row's right

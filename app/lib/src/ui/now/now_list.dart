@@ -332,8 +332,8 @@ class _NowListState extends State<NowList> {
   Widget _heading(BuildContext context, NowGroup group) {
     final e = Ember.of(context);
     final collapsed = _collapsed.contains(group.kind);
-    final title = _titleOf(group.kind);
-    final colour = _colourOf(e, group.kind);
+    final title = nowGroupTitle(group.kind);
+    final colour = nowGroupColour(e, group.kind);
     // Only *Done today* collapses its label to "Done today · N"; the other
     // groups keep their title and count, and only their rows are hidden.
     final folded = collapsed && group.kind == NowGroupKind.doneToday;
@@ -368,7 +368,7 @@ class _NowListState extends State<NowList> {
   }
 
   Widget _row(BuildContext context, NowEntry entry) {
-    final status = _statusOf(entry.kind);
+    final status = nowStatusOf(entry.kind);
     final since = entry.since;
     final stage = entry.stage;
     final round = entry.round;
@@ -383,7 +383,7 @@ class _NowListState extends State<NowList> {
       builder: (context, constraints) => WorkRow(
         status: status,
         title: entry.title,
-        sentence: _sentenceOf(entry),
+        sentence: nowSentenceOf(entry),
         stage: stage == null
             ? null
             : StageMarker(
@@ -403,40 +403,40 @@ class _NowListState extends State<NowList> {
       ),
     );
   }
-
-  /// The bridge's words for the row, unless the last answer to its ask failed:
-  /// then the refusal is what the row says, so it is seen where the answer was
-  /// given and not only after opening the pane.
-  static String _sentenceOf(NowEntry entry) {
-    final ask = entry.ask;
-    if (ask != null && ask.state == AskState.failed) {
-      final error = (ask.error ?? '').trim();
-      return error.isEmpty ? 'The answer did not go through.' : error;
-    }
-    return entry.sentence;
-  }
-
-  static String _titleOf(NowGroupKind kind) => switch (kind) {
-    NowGroupKind.needsYou => 'Needs you',
-    NowGroupKind.stopped => 'Stopped',
-    NowGroupKind.running => 'Running',
-    NowGroupKind.ready => 'Ready to merge',
-    NowGroupKind.doneToday => 'Done today',
-  };
-
-  static Color _colourOf(Ember e, NowGroupKind kind) => switch (kind) {
-    NowGroupKind.needsYou => e.warn,
-    NowGroupKind.stopped => e.err,
-    NowGroupKind.running => e.active,
-    NowGroupKind.ready => e.ok,
-    NowGroupKind.doneToday => e.muted,
-  };
-
-  static Status _statusOf(NowGroupKind kind) => switch (kind) {
-    NowGroupKind.needsYou => Status.needsYou,
-    NowGroupKind.stopped => Status.failed,
-    NowGroupKind.running => Status.running,
-    NowGroupKind.ready => Status.ready,
-    NowGroupKind.doneToday => Status.idle,
-  };
 }
+
+/// The bridge's words for the row, unless the last answer to its ask failed:
+/// then the refusal is what the row says, so it is seen where the answer was
+/// given and not only after opening the pane.
+String nowSentenceOf(NowEntry entry) {
+  final ask = entry.ask;
+  if (ask != null && ask.state == AskState.failed) {
+    final error = (ask.error ?? '').trim();
+    return error.isEmpty ? 'The answer did not go through.' : error;
+  }
+  return entry.sentence;
+}
+
+String nowGroupTitle(NowGroupKind kind) => switch (kind) {
+  NowGroupKind.needsYou => 'Needs you',
+  NowGroupKind.stopped => 'Stopped',
+  NowGroupKind.running => 'Running',
+  NowGroupKind.ready => 'Ready to merge',
+  NowGroupKind.doneToday => 'Done today',
+};
+
+Color nowGroupColour(Ember e, NowGroupKind kind) => switch (kind) {
+  NowGroupKind.needsYou => e.warn,
+  NowGroupKind.stopped => e.err,
+  NowGroupKind.running => e.active,
+  NowGroupKind.ready => e.ok,
+  NowGroupKind.doneToday => e.muted,
+};
+
+Status nowStatusOf(NowGroupKind kind) => switch (kind) {
+  NowGroupKind.needsYou => Status.needsYou,
+  NowGroupKind.stopped => Status.failed,
+  NowGroupKind.running => Status.running,
+  NowGroupKind.ready => Status.ready,
+  NowGroupKind.doneToday => Status.idle,
+};

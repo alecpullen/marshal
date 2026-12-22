@@ -1,0 +1,315 @@
+import '../../model/age.dart';
+import '../../model/nav_model.dart' show projectName;
+import '../../model/now_model.dart';
+import '../kit/kit.dart';
+import '../kit/press.dart';
+import '../shared/phone_filters_sheet.dart';
+import '../shared/phone_row.dart';
+import 'now_list.dart';
+
+/// Now on a phone (Studio redesign D15–D17): a large title, the summary, the
+/// filter button and the same groups as desktop, as rows from edge to edge.
+class NowPhoneList extends StatefulWidget {
+  const NowPhoneList({
+    super.key,
+    required this.groups,
+    required this.now,
+    required this.actionsFor,
+    required this.allActionsFor,
+    required this.hosts,
+    required this.projects,
+    required this.onHost,
+    required this.onProject,
+    this.host,
+    this.project,
+    this.downHosts = const [],
+    this.showNeeds = false,
+    this.empty = false,
+    this.staleAge,
+    this.spendToday,
+    this.state,
+    this.onSelect,
+    this.onNewWork,
+  });
+
+  /// The groups as filtered.
+  final List<NowGroup> groups;
+
+  final DateTime now;
+  final List<AskAction> Function(BuildContext context, NowEntry entry)
+  actionsFor;
+  final List<AskAction> Function(BuildContext context, NowEntry entry)
+  allActionsFor;
+
+  /// What the filter sheet offers, and what it is narrowed to.
+  final List<String> hosts;
+  final List<(String, String)> projects;
+  final String? host;
+  final String? project;
+  final ValueChanged<String?> onHost;
+  final ValueChanged<String?> onProject;
+
+  /// The hosts that are not answering, named in the summary.
+  final List<String> downHosts;
+
+  final bool showNeeds;
+  final bool empty;
+  final String? staleAge;
+  final String? spendToday;
+
+  /// A state that stands in for the list (§7).
+  final Widget? state;
+
+  final ValueChanged<NowEntry>? onSelect;
+  final VoidCallback? onNewWork;
+
+  @override
+  State<NowPhoneList> createState() => _NowPhoneListState();
+}
+
+class _NowPhoneListState extends State<NowPhoneList> {
+  final _collapsed = <NowGroupKind>{NowGroupKind.doneToday};
+  final _needs = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.showNeeds) _showNeeds();
+  }
+
+  @override
+  void didUpdateWidget(NowPhoneList old) {
+    super.didUpdateWidget(old);
+    if (widget.showNeeds && !old.showNeeds) _showNeeds();
+  }
+
+  /// `?show=needs` (D9): *Needs you* alone is open, and on screen.
+  void _showNeeds() {
+    _collapsed
+      ..addAll(NowGroupKind.values)
+      ..remove(NowGroupKind.needsYou);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _needs.currentContext;
+      if (!mounted || target == null) return;
+      Scrollable.ensureVisible(target);
+    });
+  }
+
+  /// Every project the entries name; a row names its own when there is more
+  /// than one.
+  Set<String> get _named => {
+    for (final group in widget.groups)
+      for (final entry in group.entries) ?nowProjectOf(entry),
+  };
+
+  Set<String> get _hostsNamed => {
+    for (final group in widget.groups)
+      for (final entry in group.entries) entry.host,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    final many = _named.length > 1;
+    final manyHosts = _hostsNamed.length > 1;
+    return LargeTitleScaffold(
+      title: 'Now',
+      scrollKey: const PageStorageKey<String>('now-list'),
+      actions: [
+        if (widget.onNewWork != null)
+          TitleButton(
+            Glyphs.plus,
+            tooltip: 'New work item',
+            primary: true,
+            onTap: widget.onNewWork,
+          ),
+      ],
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: state != null
+                ? [_inset(state)]
+                : [
+                    _summary(context),
+                    _filterLine(context),
+                    if (widget.staleAge case final age?)
+                      _inset(
+                        StateMessage.stale(
+                          age: age,
+                          detail:
+                              'The fleet has not answered; this is what it '
+                              'last said.',
+                        ),
+                      ),
+                    if (widget.empty ||
+                        !widget.groups.any(
+                          (group) =>
+                              group.kind == NowGroupKind.needsYou ||
+                              group.kind == NowGroupKind.stopped,
+                        ))
+                      _inset(
+                        const StateMessage.empty(message: 'Nothing needs you'),
+                      ),
+                    for (final group in widget.groups)
+                      _group(context, group, many: many, hosts: manyHosts),
+                    const SizedBox(height: Space.s32),
+                  ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _inset(Widget child) => Padding(
+    padding: const EdgeInsets.symmetric(
+      horizontal: Space.s16,
+      vertical: Space.s8,
+    ),
+    child: child,
+  );
+
+  /// "3 need you · 1 stopped · 4 running · build-arm down", each part in its
+  /// group's colour.
+  Widget _summary(BuildContext context) {
+    final e = Ember.of(context);
+    final said = nowSummary(widget.groups);
+    final parts = <(String, Color, bool)>[
+      if (said.isNotEmpty)
+        for (final part in said.split(' \u00B7 '))
+          if (part.endsWith('need you'))
+            (part, e.warn, true)
+          else if (part.endsWith('stopped'))
+            (part, e.err, true)
+          else
+            (part, e.muted, false),
+      for (final host in widget.downHosts) ('$host down', e.err, false),
+    ];
+    if (parts.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+      child: Text.rich(
+        TextSpan(
+          children: [
+            for (final (index, (words, colour, strong)) in parts.indexed) ...[
+              if (index > 0)
+                TextSpan(text: ' \u00B7 ', style: e.small.tint(e.muted)),
+              ...emphasis(strong ? '**$words**' : words, e.small.tint(colour)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _filterLine(BuildContext context) {
+    final e = Ember.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
+      child: Row(
+        children: [
+          Flexible(
+            child: PhoneFilters(
+              hosts: widget.hosts,
+              projects: widget.projects,
+              host: widget.host,
+              project: widget.project,
+              onHost: widget.onHost,
+              onProject: widget.onProject,
+            ),
+          ),
+          const Spacer(),
+          if (widget.spendToday case final spend?)
+            Text(spend, style: e.mono.tint(e.muted)),
+        ],
+      ),
+    );
+  }
+
+  Widget _group(
+    BuildContext context,
+    NowGroup group, {
+    required bool many,
+    required bool hosts,
+  }) {
+    final e = Ember.of(context);
+    final folded = _collapsed.contains(group.kind);
+    return Column(
+      key: group.kind == NowGroupKind.needsYou ? _needs : null,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Press(
+          onTap: () => setState(
+            () => folded
+                ? _collapsed.remove(group.kind)
+                : _collapsed.add(group.kind),
+          ),
+          builder: (context, state) => Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s16,
+              Space.s16,
+              Space.s16,
+              Space.s6,
+            ),
+            child: Row(
+              children: [
+                Text(
+                  nowGroupTitle(group.kind),
+                  style: e.label.tint(nowGroupColour(e, group.kind)),
+                ),
+                const SizedBox(width: Space.s6),
+                Text('${group.entries.length}', style: e.caption.tint(e.muted)),
+              ],
+            ),
+          ),
+        ),
+        if (!folded) ...[
+          const Hairline(),
+          for (final entry in group.entries)
+            _row(context, entry, many: many, hosts: hosts),
+        ],
+      ],
+    );
+  }
+
+  Widget _row(
+    BuildContext context,
+    NowEntry entry, {
+    required bool many,
+    required bool hosts,
+  }) {
+    final project = many ? nowProjectOf(entry) : null;
+    final since = entry.since;
+    return PhoneRow(
+      key: ValueKey(('now-row', entry.host, entry.id)),
+      status: nowStatusOf(entry.kind),
+      title: entry.title,
+      sentence: nowSentenceOf(entry),
+      where: project == null
+          ? null
+          : hosts
+          ? '$project \u00B7 ${entry.host}'
+          : project,
+      age: since == null ? '' : relativeAge(since, widget.now),
+      // An ask's choices are drawn under it; everything else is a swipe away.
+      pills: entry.kind == NowGroupKind.needsYou,
+      actions: widget.actionsFor(context, entry),
+      allActions: (context) => widget.allActionsFor(context, entry),
+      onOpen: () => widget.onSelect?.call(entry),
+    );
+  }
+}
+
+/// The name of the project [entry] belongs to, or null when none is known.
+String? nowProjectOf(NowEntry entry) {
+  final order = entry.order;
+  if (order != null) {
+    final name = order.projectName.trim();
+    return name.isEmpty ? null : name;
+  }
+  final ask = entry.ask;
+  final root = (ask?.project.trim().isNotEmpty ?? false)
+      ? ask!.project.trim()
+      : ask?.thread?.project.trim() ?? '';
+  return root.isEmpty ? null : projectName(root);
+}

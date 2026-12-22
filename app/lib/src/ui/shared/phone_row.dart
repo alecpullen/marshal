@@ -1,0 +1,140 @@
+import '../kit/kit.dart';
+
+/// One row of a phone's list (Studio redesign D16, D17): a [WorkRow] from edge
+/// to edge, swiped right to open its item and left for its actions, and held
+/// for every action it admits.
+///
+/// It draws what it is given and runs only the actions' own callbacks, so a
+/// swipe, a pill and the sheet do what the row's button does on desktop.
+class PhoneRow extends StatelessWidget {
+  const PhoneRow({
+    super.key,
+    required this.status,
+    required this.title,
+    required this.sentence,
+    required this.age,
+    required this.onOpen,
+    this.where,
+    this.actions = const [],
+    this.pills = false,
+    this.allActions,
+    this.statusTip,
+    this.marks = const [],
+  });
+
+  /// Facts drawn under the sentence: a priority, a *Moved* mark.
+  final List<Widget> marks;
+
+  final Status status;
+  final String title;
+  final String sentence;
+  final String age;
+
+  /// The project, when the list shows more than one.
+  final String? where;
+
+  final VoidCallback onOpen;
+
+  /// The row's one or two actions, the primary first.
+  final List<AskAction> actions;
+
+  /// Whether [actions] are also drawn under the sentence: an ask's choices.
+  final bool pills;
+
+  /// Every action the row admits, for a long press. Null offers [actions].
+  final List<AskAction> Function(BuildContext context)? allActions;
+
+  final String? statusTip;
+
+  SwipeAction _swipe(AskAction action) => SwipeAction(
+    action.label,
+    primary: action.primary,
+    destructive: action.destructive,
+    onTap: action.onTap!,
+  );
+
+  Future<void> _hold(BuildContext context) async {
+    final every = allActions?.call(context) ?? actions;
+    final chosen = await Sheet.show<VoidCallback>(
+      context,
+      Sheet(
+        title: title,
+        child: Builder(
+          builder: (sheet) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Btn(
+                'Open',
+                expand: true,
+                onTap: () => Navigator.pop(sheet, onOpen),
+              ),
+              for (final action in every) ...[
+                const SizedBox(height: Space.s8),
+                if (action.primary)
+                  Btn.primary(
+                    action.label,
+                    expand: true,
+                    onTap: action.onTap == null
+                        ? null
+                        : () => Navigator.pop(sheet, action.onTap),
+                  )
+                else
+                  Btn(
+                    action.label,
+                    expand: true,
+                    onTap: action.onTap == null
+                        ? null
+                        : () => Navigator.pop(sheet, action.onTap),
+                  ),
+                if (action.onTap == null && action.note != null) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(
+                    action.note!,
+                    style: Ember.of(sheet).small.tint(Ember.of(sheet).muted),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+    // Run once the sheet has closed: an action may open one of its own.
+    chosen?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final live = [
+      for (final action in actions)
+        if (action.onTap != null) action,
+    ];
+    return SwipeRow(
+      leading: SwipeAction('Open', onTap: onOpen),
+      // The primary is on the outside.
+      trailing: [
+        for (final action in live)
+          if (!action.primary) _swipe(action),
+        for (final action in live)
+          if (action.primary) _swipe(action),
+      ],
+      child: GestureDetector(
+        onLongPress: () => _hold(context),
+        child: WorkRow(
+          status: status,
+          title: title,
+          sentence: sentence,
+          where: where,
+          age: age,
+          actions: pills ? actions : const [],
+          onTap: onOpen,
+          form: WorkRowForm.narrow,
+          flush: true,
+          marks: marks,
+          statusTip: statusTip,
+        ),
+      ),
+    );
+  }
+}

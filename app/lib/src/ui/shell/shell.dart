@@ -55,7 +55,7 @@ import '../floor/floor_screen.dart';
 import '../factory/approve_together_sheet.dart';
 import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
-import '../factory/item_asks.dart' show ItemAsks;
+import '../factory/item_asks.dart' show ItemAsks, WorkItemAskDraft;
 import '../factory/stop_confirm.dart' show confirmStopWork;
 import '../kit/kit.dart';
 import '../now/now_place.dart';
@@ -1188,6 +1188,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// tab bar and Android's Back read the same stacks.
   final _phoneTabs = PhoneTabs();
 
+  /// What a person has typed on each item's asks, so the pane, the list's
+  /// sheet and the item's page hold one answer.
+  final _askDrafts = <String, WorkItemAskDraft>{};
+
+  WorkItemAskDraft _askDraft(String host, String itemID) =>
+      _askDrafts['$host/$itemID'] ??= WorkItemAskDraft();
+
   /// The Floor's open item, with the host it lives on: a reading id can exist on
   /// two hosts, so the selection names the pair (floor-attention D5, D6).
   ({String host, String id})? _floorSelection;
@@ -1794,6 +1801,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     _threadViews.clear();
     _marshalAsks.dispose();
+    for (final draft in _askDrafts.values) {
+      draft.dispose();
+    }
     super.dispose();
   }
 
@@ -2817,6 +2827,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             id: entry.order?.item.id ?? entry.ask?.thread?.id ?? entry.id,
           ),
         ),
+        itemPageFor: (host, id) => _itemPageFor(host, id, navigation),
+        draftFor: _askDraft,
+        downHosts: [
+          for (final host in store.hosts)
+            if (!host.live && host.reach.name != 'connecting') host.name,
+        ],
         spendFor: (entry) {
           final order = entry.order;
           if (order == null) return null;
@@ -2985,74 +3001,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       if (thread != null &&
           factory != null &&
           thread.kind == model.ThreadKind.workItem) {
-        return WorkItemPlace(
-          key: ValueKey('work-item/${thread.host}/${thread.id}'),
-          thread: thread,
-          factory: factory,
-          pulls: widget.services.attention.pulls,
-          threadStore: build,
-          composerFor: widget.services.compose.composerFor,
-          now: widget.services.fleet.store.now,
-          density: widget.services.preferences.density,
-          parkedTranscriptFor: widget.services.fleet.parkedTranscriptFor,
-          onRetry: () => unawaited(factory.refresh(thread.host)),
-          // A worker's request is answered here as it is in Needs you: the
-          // inbox owns the ask, and the item's status is asked for again once
-          // an answer lands, so the card leaves when the bridge says so.
-          inbox: widget.services.attention.inbox,
-          onWorkerAsked: () => unawaited(factory.refresh(thread.host)),
-          // A priority change moves the order in the host's queue too, so the
-          // Floor's queue view is read again when one is present (factory queue
-          // priority D8).
-          onPriorityChanged: () {
-            final queue = _queueFor(thread.host);
-            if (queue != null) unawaited(queue.refresh());
-          },
-          threadPlaceFor: (worker, threadRef, build, view) => ThreadPlace(
-            key: ValueKey('worker/${worker.sessionID}'),
-            thread: threadRef,
-            buildStore: build,
-            view: view,
-            composerFor: widget.services.compose.composerFor,
-            now: widget.services.fleet.store.now,
-            density: widget.services.preferences.density,
-            pulls: widget.services.attention.pulls,
-          ),
-          // A need, and a merge that waits for one, open another item's
-          // thread: the item's screen is where a person decides about it.
-          onOpenItem: (id) =>
-              navigation.go(Place(PlaceKind.thread, host: thread.host, id: id)),
-          // The models a retry may route to are the host's, read once when
-          // the item's screen opens (factory decision 7).
-          readModels: () => retryModelChoices(
-            widget.services.attention.inbox.client(thread.host),
-          ),
-          // What the order needs, and what it may not run alongside (queue
-          // spec §5.1): the edges are set in their own sheet.
-          onSetEdges: widget.services.factory.queueFor == null
-              ? null
-              : () => unawaited(_editEdges(thread.host, thread.id)),
-          // What changed about this item, read from the audit log rather than
-          // guessed (who-did-what D5, plan 3 task 3). Null leaves the action
-          // off a build whose root wires no audit section.
-          onOpenAudit: widget.services.places.onOpenAuditFor == null
-              ? null
-              : () => widget.services.places.onOpenAuditFor!(
-                  thread.host,
-                  thread.id,
-                ),
-          backlog: widget.services.factory.backlogFor,
-          // The item is in no list once it is discarded, so the page gives way
-          // to the Floor and says how many drafts went with it.
-          onDiscarded: (count) {
-            navigation.go(const Place.floor());
-            setState(() {
-              _notice = count == 1
-                  ? 'Discarded 1 draft'
-                  : 'Discarded $count drafts';
-            });
-          },
-        );
+        return _workItemPlace(thread, factory, navigation);
       }
       if (build != null && thread != null) {
         return ThreadPlace(
@@ -3206,6 +3155,93 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   bool _isItemPage(Place place) =>
       place.kind == PlaceKind.thread &&
       _threadRef(place)?.kind == model.ThreadKind.workItem;
+
+  /// A work item's page: what its thread's place draws, and what a phone draws
+  /// for a selected entry of Now and Work (D18).
+  Widget _workItemPlace(
+    model.ThreadRef thread,
+    FactoryStore factory,
+    PlaceNavigation navigation,
+  ) {
+    return WorkItemPlace(
+      key: ValueKey('work-item/${thread.host}/${thread.id}'),
+      thread: thread,
+      factory: factory,
+      pulls: widget.services.attention.pulls,
+      threadStore: widget.services.fleet.threadStore,
+      askDraft: _askDraft(thread.host, thread.id),
+      composerFor: widget.services.compose.composerFor,
+      now: widget.services.fleet.store.now,
+      density: widget.services.preferences.density,
+      parkedTranscriptFor: widget.services.fleet.parkedTranscriptFor,
+      onRetry: () => unawaited(factory.refresh(thread.host)),
+      // A worker's request is answered here as it is in Needs you: the
+      // inbox owns the ask, and the item's status is asked for again once
+      // an answer lands, so the card leaves when the bridge says so.
+      inbox: widget.services.attention.inbox,
+      onWorkerAsked: () => unawaited(factory.refresh(thread.host)),
+      // A priority change moves the order in the host's queue too, so the
+      // Floor's queue view is read again when one is present (factory queue
+      // priority D8).
+      onPriorityChanged: () {
+        final queue = _queueFor(thread.host);
+        if (queue != null) unawaited(queue.refresh());
+      },
+      threadPlaceFor: (worker, threadRef, build, view) => ThreadPlace(
+        key: ValueKey('worker/${worker.sessionID}'),
+        thread: threadRef,
+        buildStore: build,
+        view: view,
+        composerFor: widget.services.compose.composerFor,
+        now: widget.services.fleet.store.now,
+        density: widget.services.preferences.density,
+        pulls: widget.services.attention.pulls,
+      ),
+      // A need, and a merge that waits for one, open another item's
+      // thread: the item's screen is where a person decides about it.
+      onOpenItem: (id) =>
+          navigation.go(Place(PlaceKind.thread, host: thread.host, id: id)),
+      // The models a retry may route to are the host's, read once when
+      // the item's screen opens (factory decision 7).
+      readModels: () => retryModelChoices(
+        widget.services.attention.inbox.client(thread.host),
+      ),
+      // What the order needs, and what it may not run alongside (queue
+      // spec §5.1): the edges are set in their own sheet.
+      onSetEdges: widget.services.factory.queueFor == null
+          ? null
+          : () => unawaited(_editEdges(thread.host, thread.id)),
+      // What changed about this item, read from the audit log rather than
+      // guessed (who-did-what D5, plan 3 task 3). Null leaves the action
+      // off a build whose root wires no audit section.
+      onOpenAudit: widget.services.places.onOpenAuditFor == null
+          ? null
+          : () =>
+                widget.services.places.onOpenAuditFor!(thread.host, thread.id),
+      backlog: widget.services.factory.backlogFor,
+      // The item is in no list once it is discarded, so the page gives way
+      // to the Floor and says how many drafts went with it.
+      onDiscarded: (count) {
+        navigation.go(const Place.floor());
+        setState(() {
+          _notice = count == 1
+              ? 'Discarded 1 draft'
+              : 'Discarded $count drafts';
+        });
+      },
+    );
+  }
+
+  /// The page of the work item [id] on [host], or null when the factory holds
+  /// no such item.
+  Widget? _itemPageFor(String host, String id, PlaceNavigation navigation) {
+    final factory = widget.services.factory.factory;
+    final thread = _threadOn(host, id);
+    if (factory == null || thread?.kind != model.ThreadKind.workItem) {
+      return null;
+    }
+    return _workItemPlace(thread!, factory, navigation);
+  }
 
   /// The thread a place names: a work item the factory reports, or an agent the
   /// fleet lists. A work item is looked up first, because its ids are their own

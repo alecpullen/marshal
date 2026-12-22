@@ -58,6 +58,17 @@ class NowAskDesk {
   Map<(String, String), FactoryItemStatus> _statuses = const {};
   DateTime _now = DateTime.fromMillisecondsSinceEpoch(0);
   NowAnswer? _onAnswer;
+  BuildContext? _phone;
+  bool _pageOpen = false;
+
+  /// Redraws an open card sheet, which is outside the list's tree.
+  final _ticks = ValueNotifier(0);
+  bool _cardOpen = false;
+  bool _disposed = false;
+  WorkItemAskDraft Function(String host, String itemID)? _draftFor;
+
+  /// Each item's entry as last built, for what a failed command shows.
+  final _entries = <String, NowEntry>{};
   ValueChanged<NowEntry>? _onSelect;
   ValueChanged<NowEntry>? _onOpenFullPage;
   void Function(String host, String itemID)? _onOpenItem;
@@ -73,7 +84,19 @@ class NowAskDesk {
     ValueChanged<NowEntry>? onSelect,
     ValueChanged<NowEntry>? onOpenFullPage,
     void Function(String host, String itemID)? onOpenItem,
+    BuildContext? phone,
+    bool pageOpen = false,
+    WorkItemAskDraft Function(String host, String itemID)? draftFor,
   }) {
+    _phone = phone;
+    _pageOpen = pageOpen;
+    // After the frame: an open sheet reads what this build bound.
+    if (_cardOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_disposed) _ticks.value++;
+      });
+    }
+    _draftFor = draftFor;
     _itemAsksFor = itemAsksFor;
     _orders = orders;
     _statuses = statuses;
@@ -85,10 +108,32 @@ class NowAskDesk {
   }
 
   void dispose() {
+    _disposed = true;
+    _ticks.dispose();
     for (final controller in _controllers.values) {
       controller.dispose();
     }
     _controllers.clear();
+  }
+
+  /// A phone's place for what a row's action left to read: the item's own card,
+  /// with its confirmation, form or refusal, over the list.
+  Future<void> _showCard(NowEntry entry) async {
+    final context = _phone;
+    // The selected entry's page draws its card already, and an action that
+    // opened a sheet of its own keeps it.
+    if (context == null || _cardOpen || _pageOpen || !context.mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    final controller = controllerFor(entry);
+    if (controller == null) return _onSelect?.call(entry);
+    _cardOpen = true;
+    await Sheet.showLive<void>(
+      context,
+      listenable: Listenable.merge([controller, _ticks]),
+      build: (context) =>
+          Sheet(title: entry.title, child: controller.view(context)),
+    );
+    _cardOpen = false;
   }
 
   static String _key(NowEntry entry) => '${entry.host}/${entry.id}';
@@ -128,14 +173,24 @@ class NowAskDesk {
     final view = viewFor(entry);
     if (build == null || view == null || view.asks.isEmpty) return null;
     final key = _key(entry);
+    _entries[key] = entry;
     final controller = _controllers.putIfAbsent(key, () {
-      final made = ItemAskController();
+      final made = ItemAskController(
+        draft: _draftFor?.call(entry.host, view.id),
+      );
       made.addListener(onChanged);
       return made;
     });
     // The pane is where a confirmation, a form or a refusal is drawn: an
-    // action pressed on a row selects it.
-    controller.onNeedsCard = () => _onSelect?.call(entry);
+    // action pressed on a row selects it, or on a phone opens the card over
+    // the list.
+    controller.onNeedsCard = () {
+      if (_phone == null) {
+        _onSelect?.call(entry);
+      } else {
+        unawaited(_showCard(entry));
+      }
+    };
     final config = build(
       view,
       command: (action) => _command(key, action),
@@ -191,6 +246,9 @@ class NowAskDesk {
       _errors.remove(key);
     } catch (error) {
       _errors[key] = describeFailure(error);
+      // A phone's list has nowhere to say it: the card does.
+      final entry = _entries[key];
+      if (entry != null) unawaited(_showCard(entry));
     }
     onChanged();
   }
@@ -215,7 +273,6 @@ class NowAskDesk {
     if (entry.kind == NowGroupKind.stopped) return [answerAction(entry)];
     if (entry.kind != NowGroupKind.needsYou) return const [];
     final actions = ask.actions;
-    final sending = ask.state == inbox.AskState.sending;
     final failed = ask.state == inbox.AskState.failed;
     final inline =
         !ask.answeredInThread &&
@@ -237,17 +294,52 @@ class NowAskDesk {
           actions.every((action) => action.kind == inbox.AskActionKind.open);
       return [answerAction(entry, label: onlyOpen ? 'Open' : 'Answer')];
     }
+    return [for (final action in actions) _posted(ask, action)];
+  }
+
+  /// An inbox ask's action, posted as its card posts it.
+  AskAction _posted(inbox.Ask ask, inbox.AskAction action) {
     final post = _onAnswer;
+    return AskAction(
+      action.label,
+      primary: action.primary,
+      note: action.note,
+      // Only answering a question, asking again or opening can be swiped
+      // through: allowing, declining or spending needs a tap (D17).
+      destructive:
+          !(action.kind == inbox.AskActionKind.retry ||
+              action.kind == inbox.AskActionKind.open ||
+              (ask.kind == inbox.AskKind.question &&
+                  action.kind == inbox.AskActionKind.option)),
+      onTap: post == null || ask.state == inbox.AskState.sending
+          ? null
+          : () => unawaited(post(ask, action)),
+    );
+  }
+
+  /// Every action [entry] admits, for a row's long press on a phone: its row
+  /// actions, with every choice of its ask.
+  List<AskAction> allActions(BuildContext context, NowEntry entry) {
+    final controller = controllerFor(entry);
+    if (controller != null) {
+      final first = controller.item.asks.first;
+      final all = controller.allActions(context, first);
+      return all.isEmpty ? [answerAction(entry)] : all;
+    }
+    final ask = entry.ask;
+    final row = rowActions(context, entry);
+    if (ask == null || row.length != 1 || ask.actions.length < 2) return row;
+    // More choices than a row holds: each plain one is posted, and the rest
+    // is answered on the entry's page.
     return [
-      for (final action in actions)
-        AskAction(
-          action.label,
-          primary: action.primary,
-          note: action.note,
-          onTap: post == null || sending
-              ? null
-              : () => unawaited(post(ask, action)),
-        ),
+      for (final action in ask.actions)
+        if (!ask.answeredInThread &&
+            ask.questions.length < 2 &&
+            (action.kind == inbox.AskActionKind.option ||
+                action.kind == inbox.AskActionKind.decline ||
+                action.kind == inbox.AskActionKind.dismiss))
+          _posted(ask, action),
+      ...row,
     ];
   }
 

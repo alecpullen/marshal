@@ -187,9 +187,13 @@ class WorkItemScreen extends StatefulWidget {
     this.onReproposePlanChange,
     this.parkedTranscriptFor,
     this.density = Density.comfortable,
+    this.askDraft,
   });
 
   final WorkItemView item;
+
+  /// What the person has typed on the item's asks, when the Studio keeps it.
+  final WorkItemAskDraft? askDraft;
 
   /// Reads the newest worker's stored transcript, the way the Floor reads a
   /// parked worker's (D11). Null leaves the transcript tab saying this
@@ -410,6 +414,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// confirmation, a refusal, a command in flight). It lives here so a tab
   /// change or a store refresh loses none of it.
   late final ItemAskController _asks = ItemAskController(
+    draft: widget.askDraft,
     onNeedsCard: _showCard,
   );
 

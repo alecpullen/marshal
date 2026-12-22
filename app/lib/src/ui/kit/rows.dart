@@ -152,13 +152,15 @@ class _Row extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: row.mono ? e.mono : e.bodyStrong,
                       ),
-                      const SizedBox(height: Space.s2),
-                      Text(
-                        row.description,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: e.small.tint(e.muted),
-                      ),
+                      if (row.description.isNotEmpty) ...[
+                        const SizedBox(height: Space.s2),
+                        Text(
+                          row.description,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: e.small.tint(e.muted),
+                        ),
+                      ],
                       if (row.trailing case final trailing?) ...[
                         const SizedBox(height: Space.s6),
                         Align(alignment: Alignment.centerLeft, child: trailing),

@@ -457,8 +457,21 @@ class ItemAskController extends ChangeNotifier {
   /// asks the screen to show where they are drawn.
   List<AskAction> rowActions(BuildContext context, model.Ask ask) {
     if (_keepsChoices(ask)) return const [];
+    return _listed(context, ask, _actions(ask).take(2));
+  }
+
+  /// Every decision of [ask], for a row's long press: the same actions, built
+  /// the same way, with a question's choices among them.
+  List<AskAction> allActions(BuildContext context, model.Ask ask) =>
+      _listed(context, ask, _actions(ask));
+
+  List<AskAction> _listed(
+    BuildContext context,
+    model.Ask ask,
+    Iterable<model.AskAction> actions,
+  ) {
     final rows = <AskAction>[];
-    for (final (index, action) in _actions(ask).take(2).indexed) {
+    for (final (index, action) in actions.indexed) {
       final card = built(context, ask, action);
       final tap = card.onTap;
       rows.add(
@@ -466,6 +479,7 @@ class ItemAskController extends ChangeNotifier {
           card.label,
           primary: index == 0 && card.primary,
           note: card.note,
+          destructive: !_reversible.contains(card.label),
           onTap: tap == null
               ? null
               : () {
@@ -477,6 +491,23 @@ class ItemAskController extends ChangeNotifier {
     }
     return rows;
   }
+
+  /// What a full swipe may run: what can be undone, or only opens a form or a
+  /// confirmation. Anything else needs its button tapped (D17).
+  static const _reversible = {
+    retryLabel,
+    checkAgainLabel,
+    resumeLabel,
+    stopLabel,
+    closeLabel,
+    changeRetryLabel,
+    changeMergeRetryLabel,
+    workerStoppedLabel,
+    stopWorkerLabel,
+    keepWaitingLabel,
+    acceptLabel,
+    adoptHeadLabel,
+  };
 
   Future<void> _run(String id, Future<void> Function() action) async {
     if (_draft.isPending(id)) return;

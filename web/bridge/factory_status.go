@@ -712,6 +712,11 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		BlockedQueuedCount: blockedQueuedCount,
 		BlockedQueuedIDs:   blockedQueuedIDs,
 	}
+	if item.Hold != nil {
+		owner := &factoryPrincipal{Actor: item.Hold.Owner}
+		st.Actions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, nil)
+		st.OwnerActions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, owner)
+	}
 	if continuing, ok := factoryContinuing(item); ok {
 		// The item is working through a hand-back: the status line says how
 		// much of the plan is left rather than showing a finished round.
@@ -727,6 +732,7 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		}
 	}
 	st.Actions = factoryKeepStopWorker(st.Actions, live)
+	st.OwnerActions = factoryKeepStopWorker(st.OwnerActions, live)
 	if a.fleet != nil {
 		st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
 		var pause *contract.FactoryPause
@@ -744,6 +750,11 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 				// person to read it from the queue's reason (factory pause
 				// and close D5).
 				st.WaitingReason = factoryNeedPausedReason(queue.needView(), id)
+			}
+		}
+		if next == "" && st.WaitingOn == contract.FactoryWaitingNeed {
+			if id, held := factoryHeldNeed(queue.needView(), item); held {
+				st.WaitingReason = factoryNeedHeldReason(queue.needView(), id)
 			}
 		}
 		if st.WaitingOn == contract.FactoryWaitingNeed || st.WaitingOn == contract.FactoryWaitingNotAlongside {

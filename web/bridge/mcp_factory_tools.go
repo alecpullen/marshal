@@ -3486,6 +3486,15 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	apply := func(p factoryPrincipal) ([]FactoryItem, error) {
 		return s.factoryToolActApply(r.Context(), action, a, items, commands, p)
 	}
+	// Taking over a person's hold always needs a user-direction receipt, even
+	// when the stored authority would otherwise let the caller act alone.
+	takeOverFromPerson := false
+	for n, cmd := range commands {
+		if cmd.Kind == "take_over" && n < len(items) && items[n].Hold != nil && items[n].Hold.Owner.Kind == contract.ActorPerson {
+			takeOverFromPerson = true
+			break
+		}
+	}
 	var saved []FactoryItem
 	var actingBinding MarshalSessionBinding
 	actingPrimary, actedAlone := false, false
@@ -3499,12 +3508,15 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 			return
 		}
 		actingBinding, actingPrimary = binding, s.marshalBindingPrimary(binding)
-		if s.marshalCallMayActAlone(binding, items, commands) {
+		if !takeOverFromPerson && s.marshalCallMayActAlone(binding, items, commands) {
 			// Every command is one the bridge's own limits let Marshal run with
 			// no person behind it (D10): admitted without a receipt, and
 			// journalled under the limits' own standing authority.
 			actedAlone = true
 			saved, err = s.factoryAuth.WithAuthorizedMarshalLimitsList(binding, factoryCapabilityOperate, apply)
+		} else if takeOverFromPerson {
+			saved, err = s.factoryAuth.WithAuthorizedMarshalReceiptList(binding, factoryCapabilityOperate,
+				marshalUserDirectionReceiptID(r), target, a.RequestID, summary, apply)
 		} else {
 			saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(binding, factoryCapabilityOperate,
 				marshalUserDirectionReceiptID(r), target, a.RequestID, summary, apply)
@@ -3512,6 +3524,9 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	} else {
 		saved, err = s.factoryAuth.WithAuthorizedListMutation(c.ID, a.ProjectID, repos, factoryCapabilityOperate,
 			func(authority string) ([]FactoryItem, error) {
+				if takeOverFromPerson && authority != factoryAuthorityUserDirected {
+					return nil, fmt.Errorf("%w: taking over a person's hold needs a user-direction receipt", ErrFactoryConflict)
+				}
 				return apply(factoryToolPrincipal(c.ID, a.ProjectID, factoryCapabilityOperate, a.RequestID, authority))
 			})
 	}
@@ -3909,6 +3924,13 @@ func factoryActCommand(action string, entry factoryToolActItemArg, item FactoryI
 		if reason != "" {
 			cmd.Reason += ": " + reason
 		}
+	case "hold", "take_over", "extend_hold", "release_hold":
+		cmd.Hold = &FactoryHoldCommand{
+			HoldID: strings.TrimSpace(entry.HoldID), Until: entry.Until,
+			For: strings.TrimSpace(entry.For), Mode: contract.FactoryReleaseMode(strings.TrimSpace(entry.Mode)),
+			StopStep: entry.StopStep,
+		}
+		cmd.Reason = factoryActReason(reason, action)
 	}
 	return cmd
 }
@@ -5545,14 +5567,19 @@ type factoryToolActArgs struct {
 // factoryToolActItemArg is one item of a factory_act call, at the version the
 // caller read it at.
 type factoryToolActItemArg struct {
-	ItemID          string `json:"itemId"`
-	ExpectedVersion uint64 `json:"expectedVersion"`
-	Rounds          int    `json:"rounds"`
-	Merges          int    `json:"merges"`
-	NeedID          string `json:"needId"`
-	Head            string `json:"head"`
-	Choice          string `json:"choice"`
-	Brief           string `json:"brief"`
+	ItemID          string     `json:"itemId"`
+	ExpectedVersion uint64     `json:"expectedVersion"`
+	Rounds          int        `json:"rounds"`
+	Merges          int        `json:"merges"`
+	NeedID          string     `json:"needId"`
+	Head            string     `json:"head"`
+	Choice          string     `json:"choice"`
+	Brief           string     `json:"brief"`
+	HoldID          string     `json:"holdId"`
+	Until           *time.Time `json:"until"`
+	For             string     `json:"for"`
+	Mode            string     `json:"mode"`
+	StopStep        bool       `json:"stopStep"`
 }
 
 type factoryToolApproveArgs struct {
@@ -6719,6 +6746,11 @@ func factoryMCPToolDefinitions() []map[string]any {
 								"head":            map[string]any{"type": "string", "description": "The head an adopt_head adopts: the call is refused if the pull request's head is no longer this one"},
 								"choice":          map[string]any{"type": "string", "enum": factoryDeliveryChoices, "description": "The delivery choice a delivery_choice makes: finish ends the run where the merged pull request left it, new_pr continues it in a new pull request, hand_over moves its work to a new draft"},
 								"brief":           map[string]any{"type": "string", "description": "The person's words for what a new_pr round does, or the plan a hand_over draft starts from; optional"},
+								"holdId":          map[string]any{"type": "string", "description": "The hold a take_over, extend_hold or release_hold names, as the status served it"},
+								"until":           map[string]any{"type": "string", "format": "date-time", "description": "When a hold ends; an agent's hold is at most 24 hours ahead"},
+								"for":             map[string]any{"type": "string", "description": "The person an agent's hold acts for, when known"},
+								"mode":            map[string]any{"type": "string", "enum": []string{"continue", "finished"}, "description": "What a release_hold says: carry on from the branch, or review finished work"},
+								"stopStep":        map[string]any{"type": "boolean", "description": "On hold: cancel the running step now instead of waiting for it to end"},
 							},
 							"required": []string{"itemId", "expectedVersion"},
 						},

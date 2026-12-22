@@ -671,6 +671,32 @@ func factoryNeedPausedReason(view factoryItemView, id string) string {
 	return fmt.Sprintf("need %s is paused; resume it or drop the need", name)
 }
 
+// factoryHeldNeed is the need an item waits on that is held, unless that need's
+// pull request merged, and whether it has one.
+func factoryHeldNeed(view factoryItemView, i FactoryItem) (string, bool) {
+	for _, id := range i.Needs {
+		need, ok := factoryEdgeTarget(view, id)
+		if ok && factoryHeld(need) && !factoryNeedMerged(need) {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// factoryNeedHeldReason words a wait on a held need for the status line.
+func factoryNeedHeldReason(view factoryItemView, id string) string {
+	title, owner := id, "someone"
+	if need, ok := factoryEdgeTarget(view, id); ok {
+		if t := strings.TrimSpace(need.Title); t != "" {
+			title = t
+		}
+		if h := factoryHoldHolder(need.Hold); h != "" {
+			owner = h
+		}
+	}
+	return fmt.Sprintf("Waiting for %s, held by %s", title, owner)
+}
+
 // factoryPausedNeed is the need an item waits on that is paused: the first of
 // its needs that is stopped, and whether it has one. A paused need is a wait,
 // so a decision the item holds because of one can be cleared (factory pause

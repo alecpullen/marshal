@@ -45,6 +45,12 @@ func (s *stubPreferenceLedger) count(name string) int {
 	return n
 }
 
+func (s *stubPreferenceLedger) callNames() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.calls...)
+}
+
 func (s *stubPreferenceLedger) HostID() string {
 	s.record("HostID")
 	if s.hostID != "" {

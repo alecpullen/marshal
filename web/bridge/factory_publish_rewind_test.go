@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -166,5 +167,132 @@ func TestPublishRewindNotCountedForConvergence(t *testing.T) {
 	}
 	if len(next.Rounds) != 3 {
 		t.Fatalf("the refused rewind spent a round: %d rounds, want the three the journal held", len(next.Rounds))
+	}
+}
+
+// factoryPublishRewindPromptItem is the item after a refused rewind was settled
+// and the implementer's resume was dispatched: the refusal is the item's newest
+// publication, and the resume effect stands after it. When synced is true the
+// item also carries the checkout_synced event the bridge journals when it
+// fast-forwards the checkout onto the adopted head.
+func factoryPublishRewindPromptItem(synced bool) (FactoryItem, FactoryEffect) {
+	now := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
+	worker := FactoryWorker{AgentID: "agent-1", SessionID: "session-1", Role: "implementer", SpawnEffectID: "spawn-1"}
+	i := loopItem()
+	i.State = "repairing"
+	i.Workers = []FactoryWorker{worker}
+	i.PRs = []FactoryPR{{Number: 1, NodeID: "node", HeadRef: i.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: publishRewindDeliveryHead, BaseSHA: "base"}}
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "implement-1", BaseSHA: "base", HeadSHA: publishRewindCheckoutHead, TreeSHA: publishRewindTree}}
+	resume := FactoryEffect{ID: "implement-2", Kind: "implement", Status: "dispatched", WorkerRole: "implementer", Worker: &worker, Round: 1, ApprovalRevision: 1}
+	i.Effects = []FactoryEffect{
+		{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "spawn-1", Confirmed: true, Worker: &worker}},
+		{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Worker: &worker, Round: 1, ApprovalRevision: 1,
+			Outcome: &FactoryOutcome{EffectID: "implement-1", Confirmed: true, HeadSHA: publishRewindCheckoutHead, TreeSHA: publishRewindTree,
+				Report: &FactoryReport{OperationID: "implement-1", Outcome: "complete"}}},
+		{ID: "publish-1", Kind: "publish", Status: "completed", WorkerRole: "implementer", Worker: &worker, ApprovalRevision: 1,
+			FailureCode: factoryFailurePublishRewind,
+			Outcome: &FactoryOutcome{EffectID: "publish-1", Confirmed: true, Error: "the publication would rewind the delivery branch",
+				FailureCode:   factoryFailurePublishRewind,
+				PublishRewind: &FactoryPublishRewind{Remote: publishRewindDeliveryHead, Head: publishRewindCheckoutHead}}},
+		resume,
+	}
+	i.History = []FactoryEvent{{At: now, Kind: "publish_rewind_refused", EffectID: "publish-1", Message: "the publication would rewind the delivery branch"}}
+	if synced {
+		i.History = append(i.History, FactoryEvent{At: now.Add(time.Minute), Kind: "checkout_synced", EffectID: resume.ID, Message: "the checkout was fast-forwarded onto the adopted head"})
+	}
+	return i, resume
+}
+
+// TestPublishRewindPromptRetiredAfterCheckoutSynced pins the implementer's
+// prompt after the bridge fast-forwards the checkout onto the adopted head: the
+// checkout_synced event retires the refused rewind, so the prompt no longer
+// tells the implementer to catch up a checkout that already stands on the head.
+func TestPublishRewindPromptRetiredAfterCheckoutSynced(t *testing.T) {
+	item, resume := factoryPublishRewindPromptItem(true)
+	if factoryPublishRewindRefused(item) {
+		t.Fatal("a refused rewind the checkout was synced past was still current")
+	}
+	if got := factoryPublishRewindSection(item, resume); got != "" {
+		t.Fatalf("the synced implementer's prompt still names the refusal: %q", got)
+	}
+	prompt, err := buildFactoryPromptWithCheckout(item, resume, nil, nil, false, "", "")
+	if err != nil {
+		t.Fatalf("building the synced implementer's prompt: %v", err)
+	}
+	if strings.Contains(prompt, "ahead of your checkout") {
+		t.Fatalf("the synced implementer's prompt still tells it to catch up:\n%s", prompt)
+	}
+
+	// Without the sync the refusal is still current, and the prompt names both
+	// heads once.
+	item, resume = factoryPublishRewindPromptItem(false)
+	if !factoryPublishRewindRefused(item) {
+		t.Fatal("a refused rewind before any sync was retired")
+	}
+	prompt, err = buildFactoryPromptWithCheckout(item, resume, nil, nil, false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(prompt, "ahead of your checkout"); got != 1 {
+		t.Fatalf("the implementer's prompt names the checkout behind the branch %d times, want once:\n%s", got, prompt)
+	}
+}
+
+// TestPublishRewindPromptDedupedByLiveHeads pins the prompt when the bridge
+// could not fast-forward the checkout (a dirty checkout or one with commits of
+// its own): the worker's live read already names both heads, so the recorded
+// refusal does not name the instruction a second time.
+func TestPublishRewindPromptDedupedByLiveHeads(t *testing.T) {
+	item, resume := factoryPublishRewindPromptItem(false)
+	live := factoryCheckoutBehindSection(publishRewindDeliveryHead, publishRewindCheckoutHead, item.Branch)
+	if got := factoryPublishRewindSection(item, resume); got != live {
+		t.Fatalf("the recorded refusal = %q, want %q", got, live)
+	}
+	prompt, err := buildFactoryPromptWithCheckout(item, resume, nil, nil, false, "", live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(prompt, "ahead of your checkout"); got != 1 {
+		t.Fatalf("the live heads and the recorded refusal rendered the instruction %d times, want once:\n%s", got, prompt)
+	}
+}
+
+// TestRecordCheckoutSyncedJournalsTheSync pins the checkout_synced event the
+// bridge journals when it fast-forwards the implementer's checkout before its
+// turn: the event names the implement effect the sync ran in.
+func TestRecordCheckoutSyncedJournalsTheSync(t *testing.T) {
+	now := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	created, err := s.Create(factoryReq(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := FactoryWorker{AgentID: "agent-1", SessionID: "session-1", Role: "implementer", SpawnEffectID: "spawn-1"}
+	effect := FactoryEffect{ID: "implement-2", Kind: "implement", Status: "dispatched", WorkerRole: "implementer", Worker: &worker, Round: 1, ApprovalRevision: 1}
+	item, err := s.Update(created.ID, "dispatch-implement", created.Version, json.RawMessage(`{"dispatch":"implement"}`), func(dst *FactoryItem) error {
+		dst.Workers = []FactoryWorker{worker}
+		dst.Effects = []FactoryEffect{effect}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+	w := &factoryWorkers{fleet: &Fleet{factory: c}}
+	w.recordCheckoutSynced(item, effect, publishRewindDeliveryHead)
+	saved := currentItem(t, s, item.ID)
+	if factoryHistoryCount(saved, "checkout_synced") != 1 {
+		t.Fatalf("the synced checkout was not journalled: %+v", saved.History)
+	}
+	ev := saved.History[0]
+	if ev.Kind != "checkout_synced" || ev.EffectID != effect.ID {
+		t.Fatalf("event = %+v, want checkout_synced for effect %q", ev, effect.ID)
+	}
+	if !strings.Contains(ev.Message, factorySeedShortSHA(publishRewindDeliveryHead)) {
+		t.Fatalf("event message = %q, want it to name the adopted head", ev.Message)
 	}
 }

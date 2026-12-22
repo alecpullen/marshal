@@ -3296,22 +3296,6 @@ func factoryRoundCalledForRepair(i FactoryItem, r FactoryRound) bool {
 // they asked for. A round that follows a new approval revision is fresh work
 // under it — the previous round ran under a superseded revision, which is what
 // says so — and not a repair of that round.
-// factoryPublishRewindRefused reports whether the item's newest publication was
-// refused because the checkout's head stood behind the delivery branch: nothing
-// was pushed, so the round published nothing and the implementer catches its
-// checkout up in the round it is already in. An older refusal a later
-// publication settled describes nothing now.
-func factoryPublishRewindRefused(i FactoryItem) bool {
-	for n := len(i.Effects) - 1; n >= 0; n-- {
-		e := i.Effects[n]
-		if e.Kind != "publish" {
-			continue
-		}
-		return e.Status == "completed" && e.FailureCode == factoryFailurePublishRewind
-	}
-	return false
-}
-
 func factoryRoundRepairsNothing(i FactoryItem, round int) bool {
 	if round <= 1 || factoryDeliveryRoundAwaited(i) {
 		return false
@@ -3321,6 +3305,43 @@ func factoryRoundRepairsNothing(i FactoryItem, round int) bool {
 		return false
 	}
 	return !factoryRoundCausesOf(i, round, len(i.Effects)).any()
+}
+
+// factoryPublishRewindRefused reports whether the item's newest publication was
+// refused because the checkout's head stood behind the delivery branch: nothing
+// was pushed, so the round published nothing and the implementer catches its
+// checkout up in the round it is already in. An older refusal a later
+// publication settled describes nothing now, nor does one the bridge has since
+// fast-forwarded the checkout past: a checkout_synced event names the implement
+// effect the sync ran in, and when that effect follows the refused publication
+// the checkout stands on the adopted head and has nothing left to catch up.
+func factoryPublishRewindRefused(i FactoryItem) bool {
+	refused := -1
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind != "publish" {
+			continue
+		}
+		if e.Status != "completed" || e.FailureCode != factoryFailurePublishRewind {
+			return false
+		}
+		refused = n
+		break
+	}
+	if refused < 0 {
+		return false
+	}
+	for _, ev := range i.History {
+		if ev.Kind != "checkout_synced" || ev.EffectID == "" {
+			continue
+		}
+		for n := range i.Effects {
+			if i.Effects[n].ID == ev.EffectID && n > refused {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // factoryRoundAwaitsReview reports whether the item's newest round published a

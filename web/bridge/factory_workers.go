@@ -1056,13 +1056,17 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			return result, err
 		}
 		if moved {
+			if len(item.PRs) > 0 {
+				w.recordCheckoutSynced(item, effect, item.PRs[len(item.PRs)-1].HeadSHA)
+			}
+			// Re-read the item after the checkout_synced event is journalled:
+			// the prompt built below retires the refused rewind from that
+			// event, so the implementer is not told to catch up a checkout
+			// that already stands on the adopted head.
 			if w.fleet.factory != nil && w.fleet.factory.store != nil {
 				if latest, getErr := w.fleet.factory.store.Get(item.ID); getErr == nil {
 					item = latest
 				}
-			}
-			if len(item.PRs) > 0 {
-				w.recordCheckoutSynced(item, effect, item.PRs[len(item.PRs)-1].HeadSHA)
 			}
 		} else if remote, head, ok, serr := git.adoptedHeadBehind(ctx, item, worker); serr == nil && ok {
 			// The checkout could not be fast-forwarded — it is dirty, or it

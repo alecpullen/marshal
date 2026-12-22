@@ -1364,7 +1364,12 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 			b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		}
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
-		b.WriteString(factoryPublishRewindSection(item, effect))
+		if checkoutBehind == "" {
+			// The worker's live read already names both heads when it could not
+			// fast-forward the checkout onto the adopted head; the recorded
+			// refusal would repeat that instruction, so it is left out then.
+			b.WriteString(factoryPublishRewindSection(item, effect))
+		}
 		b.WriteString(factoryPrePushSection(item, effect))
 		if agentID, ok := factoryRestartCutOffWorker(item, effect); ok {
 			// The previous turn on this item was cut off by a daemon restart,
@@ -1453,9 +1458,11 @@ func factoryCheckoutBehindSection(remote, head, branch string) string {
 // delivery branch, so nothing was pushed and the checkout is what catches up.
 //
 // It is rendered only while the item's newest publication is the refused one:
-// an earlier refusal a later publication settled says nothing now. The two
-// heads are the outcome's own record of the refusal, never parsed from the
-// error's words.
+// an earlier refusal a later publication settled says nothing now, nor does one
+// the bridge has since fast-forwarded the checkout past (a checkout_synced event
+// retires it). The caller leaves it out when the worker's live read already
+// named both heads. The two heads are the outcome's own record of the refusal,
+// never parsed from the error's words.
 func factoryPublishRewindSection(item FactoryItem, effect FactoryEffect) string {
 	if effect.Kind != "implement" || !factoryPublishRewindRefused(item) {
 		return ""

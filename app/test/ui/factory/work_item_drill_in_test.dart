@@ -163,7 +163,7 @@ void main() {
       height: 2000,
     );
     // The Agents table is in the Overview, with no tab to open first (D11).
-    await tester.tap(find.text('agent-rev'));
+    await tester.tap(find.text('The reviewer').first);
     await tester.pump();
     expect(opened, isNotNull);
     expect(opened!.agentID, 'agent-rev');
@@ -194,8 +194,8 @@ void main() {
       ('The reviewer', 'Unknown', 'agent-unknown'),
       ('The implementer', 'Failed', 'agent-failed'),
     ], reason: 'a parked, failed or unreadable worker is never called Working');
-    // The identity stays inspectable: the row names the agent it opens.
-    expect(find.text('agent-park'), findsOneWidget);
+    // The Model column shows a model, never the agent's id.
+    expect(find.text('agent-park'), findsNothing);
   });
 
   testWidgets('a time says how long ago, with its exact time behind it', (

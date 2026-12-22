@@ -212,7 +212,7 @@ void main() {
     expect(find.text('Urgent'), findsOneWidget);
     expect(find.text('Inherited from'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(Btn, 'Urgent fix'));
+    await tester.tap(find.text('Urgent fix'));
     await tester.pump();
     expect(opened, ['wo-donor']);
   });
@@ -298,7 +298,9 @@ void main() {
 
     final tabs = tester.widget<Tabs>(find.byType(Tabs));
     final byLabel = {for (final tab in tabs.tabs) tab.label: tab.count};
-    expect(byLabel['Changes'], 2);
+    // The Changes count is changed files, which this page was not given: the
+    // two pull requests are not a count of them.
+    expect(byLabel['Changes'], isNull);
     expect(byLabel['Checks'], 2);
   });
 
@@ -506,7 +508,7 @@ void main() {
       height: 2400,
     );
 
-    await tester.tap(find.text('agent-imp'));
+    await tester.tap(find.text('The implementer'));
     await tester.pump();
     expect(opened?.agentID, 'agent-imp');
   });

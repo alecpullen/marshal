@@ -1177,6 +1177,10 @@ type FactoryEffect struct {
 	// It is absent for a turn outside a pool and for an older effect, which
 	// keeps its bytes.
 	PoolRoute *FactoryProviderPoolRoute `json:"poolRoute,omitempty"`
+	// PoolReason says why PoolRoute was chosen, in words a person reads
+	// (background lanes D4). It is recorded in the same append as PoolRoute,
+	// and omitted for a turn outside a pool and for an older effect.
+	PoolReason string `json:"poolReason,omitempty"`
 	// StallRetries counts how many times this effect has been re-dispatched
 	// after its model provider's stream stalled, and StallCause is the
 	// transport cause that stalled it last. Both are journalled with the
@@ -2367,6 +2371,12 @@ type FactoryHostSettings struct {
 	PausedAt     string `json:"pausedAt,omitempty"`
 	PausedBy     string `json:"pausedBy,omitempty"`
 	PausedReason string `json:"pausedReason,omitempty"`
+
+	// ProviderSpillPercent is the used percentage of a metered provider's
+	// fullest window at which ordinary turns stop spilling onto it: 0 to 100.
+	// Absent (0) is the default of 50 (background lanes D3). It is omitted
+	// when zero, so a host that never wrote it keeps the bytes it had.
+	ProviderSpillPercent int `json:"providerSpillPercent,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical
@@ -2406,7 +2416,19 @@ type FactoryProviderBudget struct {
 	Requests           int      `json:"requests,omitempty"`
 	CapacityErrorCodes []string `json:"capacityErrorCodes,omitempty"`
 	Namespace          string   `json:"namespace,omitempty"`
+	// Kind says how the provider is limited: "metered" (the default, also
+	// when absent) spends a quota, and "unlimited" is limited only by its
+	// lanes (background lanes D1). Nothing is inferred from the provider's
+	// name.
+	Kind string `json:"kind,omitempty"`
 }
+
+// FactoryProviderBudget.Kind values: a metered provider spends a quota, and an
+// unlimited provider is limited only by its lanes (background lanes D1).
+const (
+	FactoryProviderMetered   = "metered"
+	FactoryProviderUnlimited = "unlimited"
+)
 
 // FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
 // stored settings, the host's agent-slot limit, the lanes actually in use —

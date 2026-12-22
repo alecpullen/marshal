@@ -58,6 +58,19 @@ func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 	return nil
 }
 
+// factoryItemPoolReason is the PoolReason of the turn factoryItemPoolRoute
+// names, or "" when the item has no pooled route (background lanes D4).
+func factoryItemPoolReason(item FactoryItem) string {
+	for n := len(item.Effects) - 1; n >= 0; n-- {
+		e := item.Effects[n]
+		if e.Kind != "implement" || e.PoolRoute == nil {
+			continue
+		}
+		return e.PoolReason
+	}
+	return ""
+}
+
 // SetProviderSlotProbe installs the seam that reads one provider profile's
 // requests now in flight from the shared request-slot lease state: the fleet's
 // lease directories, so a health read reports them rather than inferring them
@@ -518,6 +531,7 @@ func (c *FactoryController) settleProviderCapacity(item FactoryItem, e FactoryEf
 			// route for overflow.
 			last.Status = "prepared"
 			last.PoolRoute = nil
+			last.PoolReason = ""
 			dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventProviderCapacity, EffectID: e.ID, Message: msg})
 			return nil
 		}
@@ -529,6 +543,7 @@ func (c *FactoryController) settleProviderCapacity(item FactoryItem, e FactoryEf
 			// that may have done tool work.
 			dst.Effects[len(dst.Effects)-1].Status = "uncertain"
 			dst.Effects[len(dst.Effects)-1].PoolRoute = nil
+			dst.Effects[len(dst.Effects)-1].PoolReason = ""
 			factoryDecision(dst, "recovery", msg, now)
 		}
 		return nil

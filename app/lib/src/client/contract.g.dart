@@ -12960,6 +12960,7 @@ class FactoryEffect {
     this.yieldRequested,
     this.directCIRepair,
     this.poolRoute,
+    this.poolReason,
     this.stallRetries,
     this.stallCause,
     this.checkpoint,
@@ -13030,6 +13031,10 @@ class FactoryEffect {
   /// It is absent for a turn outside a pool and for an older effect, which
   /// keeps its bytes.
   final FactoryProviderPoolRoute? poolRoute;
+  /// PoolReason says why PoolRoute was chosen, in words a person reads
+  /// (background lanes D4). It is recorded in the same append as PoolRoute,
+  /// and omitted for a turn outside a pool and for an older effect.
+  final String? poolReason;
   /// StallRetries counts how many times this effect has been re-dispatched
   /// after its model provider's stream stalled, and StallCause is the
   /// transport cause that stalled it last. Both are journalled with the
@@ -13096,6 +13101,7 @@ class FactoryEffect {
         json['poolRoute'],
         FactoryProviderPoolRoute.fromJson,
       ),
+      poolReason: json['poolReason'] as String?,
       stallRetries: (json['stallRetries'] as num?)?.toInt(),
       stallCause: json['stallCause'] as String?,
       checkpoint: json['checkpoint'] as String?,
@@ -13142,6 +13148,9 @@ class FactoryEffect {
     }
     if (poolRoute != null) {
       json['poolRoute'] = poolRoute!.toJson();
+    }
+    if (poolReason != null) {
+      json['poolReason'] = poolReason;
     }
     if (stallRetries != null) {
       json['stallRetries'] = stallRetries;
@@ -16285,6 +16294,7 @@ class FactoryHostSettings {
     this.pausedAt,
     this.pausedBy,
     this.pausedReason,
+    this.providerSpillPercent,
   });
 
   final int lanes;
@@ -16364,6 +16374,11 @@ class FactoryHostSettings {
   final String? pausedAt;
   final String? pausedBy;
   final String? pausedReason;
+  /// ProviderSpillPercent is the used percentage of a metered provider's
+  /// fullest window at which ordinary turns stop spilling onto it: 0 to 100.
+  /// Absent (0) is the default of 50 (background lanes D3). It is omitted
+  /// when zero, so a host that never wrote it keeps the bytes it had.
+  final int? providerSpillPercent;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -16392,6 +16407,7 @@ class FactoryHostSettings {
       pausedAt: json['pausedAt'] as String?,
       pausedBy: json['pausedBy'] as String?,
       pausedReason: json['pausedReason'] as String?,
+      providerSpillPercent: (json['providerSpillPercent'] as num?)?.toInt(),
     );
   }
 
@@ -16444,6 +16460,9 @@ class FactoryHostSettings {
     }
     if (pausedReason != null) {
       json['pausedReason'] = pausedReason;
+    }
+    if (providerSpillPercent != null) {
+      json['providerSpillPercent'] = providerSpillPercent;
     }
     return json;
   }
@@ -16532,12 +16551,18 @@ class FactoryProviderBudget {
     this.requests,
     this.capacityErrorCodes,
     this.namespace,
+    this.kind,
   });
 
   final int? turns;
   final int? requests;
   final List<String>? capacityErrorCodes;
   final String? namespace;
+  /// Kind says how the provider is limited: "metered" (the default, also
+  /// when absent) spends a quota, and "unlimited" is limited only by its
+  /// lanes (background lanes D1). Nothing is inferred from the provider's
+  /// name.
+  final String? kind;
 
   factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
     return FactoryProviderBudget(
@@ -16548,6 +16573,7 @@ class FactoryProviderBudget {
         (value) => value as String,
       ),
       namespace: json['namespace'] as String?,
+      kind: json['kind'] as String?,
     );
   }
 
@@ -16564,6 +16590,9 @@ class FactoryProviderBudget {
     }
     if (namespace != null) {
       json['namespace'] = namespace;
+    }
+    if (kind != null) {
+      json['kind'] = kind;
     }
     return json;
   }
@@ -18804,6 +18833,7 @@ class FactoryItemStatus {
     this.waitingItems,
     this.waitingReason,
     this.route,
+    this.routeReason,
     this.asks,
     this.pendingRevision,
     this.actions,
@@ -18894,6 +18924,9 @@ class FactoryItemStatus {
   /// and an older effect that selected none, so a Studio screen says which
   /// model the turn runs on instead of inferring it.
   final FactoryProviderPoolRoute? route;
+  /// RouteReason is the PoolReason of the turn Route belongs to (background
+  /// lanes D4), and empty when Route is absent.
+  final String? routeReason;
   /// Asks are the requests the item's worker agents are parked on when
   /// empty: what each asks, which worker asks it, and the session and id an
   /// answer names. More than one is possible — an implementer and a reviewer
@@ -18975,6 +19008,7 @@ class FactoryItemStatus {
         json['route'],
         FactoryProviderPoolRoute.fromJson,
       ),
+      routeReason: json['routeReason'] as String?,
       asks: _listOrNull(
         json['asks'],
         (value) => _objectOrNull(value, FactoryWorkerAsk.fromJson),
@@ -19051,6 +19085,9 @@ class FactoryItemStatus {
     }
     if (route != null) {
       json['route'] = route!.toJson();
+    }
+    if (routeReason != null) {
+      json['routeReason'] = routeReason;
     }
     if (asks != null) {
       json['asks'] = [

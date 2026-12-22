@@ -9790,7 +9790,7 @@ func (c *FactoryController) CommandAuthorized(ctx context.Context, itemID string
 
 func (c *FactoryController) command(ctx context.Context, itemID string, cmd FactoryCommand, p *factoryPrincipal) (FactoryItem, error) {
 	if before, err := c.store.Get(itemID); err == nil {
-		if err := factoryHoldAdmits(before, cmd, p); err != nil {
+		if err := factoryHoldAdmits(before, cmd, p, c.now()); err != nil {
 			return FactoryItem{}, err
 		}
 	}
@@ -9898,6 +9898,12 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 		evidence = c.completionRefreshEvidence(ctx, before)
 	case "adopt_head":
 		ev, resolveErr := c.adoptHeadEvidence(ctx, before)
+		if resolveErr != nil {
+			return FactoryItem{}, resolveErr
+		}
+		evidence = ev
+	case "release_hold":
+		ev, resolveErr := c.holdReleaseEvidenceRead(ctx, before)
 		if resolveErr != nil {
 			return FactoryItem{}, resolveErr
 		}
@@ -10091,7 +10097,7 @@ func factoryApplyCommand(i *FactoryItem, c FactoryCommand, now time.Time) error 
 func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, autoAssess bool, evidence *factoryCompletionEvidence, view factoryItemView, items factoryItems, now time.Time) error {
 	// Every command a held item takes passes the one hold gate before any path
 	// applies it.
-	if err := factoryHoldAdmits(*i, c, p); err != nil {
+	if err := factoryHoldAdmits(*i, c, p, now); err != nil {
 		return err
 	}
 	// A person's decision about the item revokes a merge the batch carries
@@ -10116,7 +10122,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 	case "extend_hold":
 		return factoryApplyExtendHold(i, c, p, now)
 	case "release_hold":
-		return fmt.Errorf("%w: releasing a hold is not available yet", ErrFactoryConflict)
+		return factoryApplyReleaseHold(i, c, p, evidence, now)
 	case "approve":
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be approved", ErrFactoryConflict, i.State)

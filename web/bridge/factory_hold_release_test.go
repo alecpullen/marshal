@@ -1,0 +1,307 @@
+package bridge
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+// releaseTestItem is an item held by alice whose delivery pull request stands
+// on head, with a parked worker and a round that published that head.
+func releaseTestItem(t *testing.T, head string) (FactoryItem, time.Time) {
+	t.Helper()
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	item := FactoryItem{
+		ID: "item-1", Version: 3, State: "checking", Title: "Hand back work",
+		RepoID: "repo-1", Branch: "marshal/factory/item-1", BaseSHA: "base",
+		Approvals: []FactoryApproval{{
+			Revision: 1, Plan: "plan", Spec: "spec", PlanHash: FactoryPlanHash("plan", "spec"),
+			Config: FactoryConfig{RepoID: "repo-1", TargetBranch: "main", Native: true, NoRequiredCIAcknowledged: true, MaxRounds: 5},
+		}},
+		PRs: []FactoryPR{{
+			Number: 7, NodeID: "node-7", HeadRef: "marshal/factory/item-1", BaseRef: "main",
+			HeadSHA: head, BaseSHA: "base", State: "open",
+		}},
+		Rounds: []FactoryRound{{
+			Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: head,
+			ImplementEffectID: "implement-1", StartedAt: now.Add(-time.Hour),
+		}},
+		Effects: []FactoryEffect{{
+			ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer",
+			Round: 1, ApprovalRevision: 1, ExpectedHead: head,
+		}, {
+			ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "implementer",
+			Round: 1, ApprovalRevision: 1, ExpectedHead: head,
+		}},
+		Hold: &contract.FactoryItemHold{
+			ID: "hold-1", State: contract.FactoryHoldInForce,
+			Owner:  contract.Actor{Kind: contract.ActorPerson, Name: "alice"},
+			Reason: "finishing the UI by hand", Since: now.Add(-time.Hour), Head: head,
+		},
+	}
+	return item, now
+}
+
+func releaseEvidence(head string, commits ...string) *factoryCompletionEvidence {
+	pr := FactoryPR{
+		Number: 7, NodeID: "node-7", HeadRef: "marshal/factory/item-1", BaseRef: "main",
+		HeadSHA: head, BaseSHA: "base", State: "open",
+	}
+	return &factoryCompletionEvidence{HoldRelease: &factoryHoldReleaseEvidence{
+		PR: &pr, RemoteHead: head, Proof: factoryBaseDescends, Commits: commits, CommitCount: len(commits),
+	}}
+}
+
+func releaseCommand(mode contract.FactoryReleaseMode) FactoryCommand {
+	return FactoryCommand{Kind: "release_hold", Reason: "done", Hold: &FactoryHoldCommand{HoldID: "hold-1", Mode: mode}}
+}
+
+func TestReleaseUnchangedContinues(t *testing.T) {
+	item, now := releaseTestItem(t, "aaaa")
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	if err := factoryApplyCommandFrom(&item, releaseCommand(contract.FactoryReleaseContinue), alice, true, releaseEvidence("aaaa"), nil, nil, now); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if item.Hold != nil {
+		t.Fatalf("release kept the hold: %+v", item.Hold)
+	}
+	if got := item.PRs[0].HeadSHA; got != "aaaa" {
+		t.Fatalf("unchanged release moved the head to %q", got)
+	}
+	if factoryHistoryHas(item, "hold_head_adopted") {
+		t.Fatalf("an unchanged branch was adopted: %+v", item.History)
+	}
+	if !factoryHistoryHas(item, "hold_released") {
+		t.Fatalf("history %+v, want the release journalled", item.History)
+	}
+}
+
+func TestReleaseForwardAdoptsAndReviews(t *testing.T) {
+	item, now := releaseTestItem(t, "aaaa")
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	ev := releaseEvidence("bbbb", "first push", "second push")
+	if err := factoryApplyCommandFrom(&item, releaseCommand(contract.FactoryReleaseContinue), alice, true, ev, nil, nil, now); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if item.Hold != nil {
+		t.Fatalf("release kept the hold: %+v", item.Hold)
+	}
+	if got := item.PRs[0].HeadSHA; got != "bbbb" {
+		t.Fatalf("pull request head = %q, want the pushed head", got)
+	}
+	if got := item.Rounds[0].HeadSHA; got != "bbbb" {
+		t.Fatalf("round head = %q, want the adopted head", got)
+	}
+	adopted := -1
+	for n, e := range item.History {
+		if e.Kind == "hold_head_adopted" {
+			adopted = n
+		}
+	}
+	if adopted < 0 {
+		t.Fatalf("history %+v, want hold_head_adopted", item.History)
+	}
+	msg := item.History[adopted].Message
+	if !strings.Contains(msg, "alice") || !strings.Contains(msg, "2 commits") {
+		t.Fatalf("hold_head_adopted = %q, want the owner and the commit count", msg)
+	}
+	// The adopted head is checked and reviewed from the next boundary.
+	obs := readyConflictObservation(item, "clean", "target")
+	got, e, err := AdvanceFactory(item, obs, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("derived %+v (state %s), want the reviewer on the adopted head", e, got.State)
+	}
+	if e.ExpectedHead != "bbbb" {
+		t.Fatalf("reviewer expected head = %q, want the adopted head", e.ExpectedHead)
+	}
+}
+
+func TestReleaseFinishedReviewsWithoutImplementing(t *testing.T) {
+	item, now := releaseTestItem(t, "aaaa")
+	item.Rounds[0].Implementation = &FactoryReport{Outcome: "partial", Remaining: []string{"the rest of the plan"}}
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	if err := factoryApplyCommandFrom(&item, releaseCommand(contract.FactoryReleaseFinished), alice, true, releaseEvidence("aaaa"), nil, nil, now); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if item.Hold != nil {
+		t.Fatalf("release kept the hold: %+v", item.Hold)
+	}
+	if item.State != "checking" {
+		t.Fatalf("state = %q, want checking", item.State)
+	}
+	if item.Rounds[0].Review != nil || item.Rounds[0].CI != nil {
+		t.Fatalf("a finished round kept its old evidence: %+v", item.Rounds[0])
+	}
+	held := false
+	for _, cause := range item.Rounds[0].Causes {
+		if cause == contract.FactoryRoundCauseHeldWork {
+			held = true
+		}
+	}
+	if !held {
+		t.Fatalf("round causes = %v, want held_work", item.Rounds[0].Causes)
+	}
+	if impl := item.Rounds[0].Implementation; impl == nil || impl.Outcome != "complete" || len(impl.Remaining) != 0 {
+		t.Fatalf("implementation = %+v, want finished work with nothing remaining", impl)
+	}
+	obs := readyConflictObservation(item, "clean", "target")
+	got, e, err := AdvanceFactory(item, obs, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("derived %+v (decision %+v, state %s), want a review and no implementer", e, got.Decision, got.State)
+	}
+}
+
+func TestReleaseRewrittenAsksAndKeepsBranch(t *testing.T) {
+	item, now := releaseTestItem(t, "aaaa")
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	ev := &factoryCompletionEvidence{HoldRelease: &factoryHoldReleaseEvidence{
+		PR:         &FactoryPR{Number: 7, NodeID: "node-7", HeadRef: "marshal/factory/item-1", BaseRef: "main", HeadSHA: "bbbb", BaseSHA: "base", State: "open"},
+		RemoteHead: "bbbb", Proof: factoryBaseDiverged,
+	}}
+	if err := factoryApplyCommandFrom(&item, releaseCommand(contract.FactoryReleaseContinue), alice, true, ev, nil, nil, now); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if item.Hold != nil {
+		t.Fatalf("a rewritten branch kept the hold: %+v", item.Hold)
+	}
+	if item.Decision == nil || item.Decision.Kind != "conflict" {
+		t.Fatalf("decision = %+v, want a conflict question", item.Decision)
+	}
+	if !strings.Contains(item.Decision.Reason, "The branch was rewritten while alice held it") {
+		t.Fatalf("decision reason = %q, want both heads named", item.Decision.Reason)
+	}
+	if got := item.PRs[0].HeadSHA; got != "aaaa" {
+		t.Fatalf("a rewritten branch moved the recorded head to %q", got)
+	}
+	if factoryHistoryHas(item, "pr_head_adopted") {
+		t.Fatalf("a rewritten branch was adopted: %+v", item.History)
+	}
+}
+
+func TestReleaseUnreadableBranchKeepsHold(t *testing.T) {
+	store := actionStore(t)
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	item := statusItem(t, store, "hold-release-unreadable", func(dst *FactoryItem) error {
+		fixture := releaseTestItemNoT(t, "aaaa", now)
+		fixture.ID = dst.ID
+		fixture.Version = dst.Version
+		fixture.Draft = dst.Draft
+		*dst = fixture
+		return nil
+	})
+	controller := NewFactoryController(store, &loopEffects{store: store}, func() time.Time { return now })
+	p := &factoryPrincipal{ClientID: "client-1", Action: "factory.operate", Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	cmd := releaseCommand(contract.FactoryReleaseContinue)
+	cmd.RequestID = "release-1"
+	cmd.ExpectedVersion = item.Version
+	if _, err := controller.command(context.Background(), item.ID, cmd, p); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "the branch could not be read, so the hold stays") {
+		t.Fatalf("unreadable release = %v, want the hold to stay", err)
+	}
+	got, err := store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Hold == nil || got.Hold.ID != "hold-1" {
+		t.Fatalf("an unreadable release removed the hold: %+v", got.Hold)
+	}
+}
+
+func releaseTestItemNoT(t *testing.T, head string, now time.Time) FactoryItem {
+	t.Helper()
+	item, _ := releaseTestItem(t, head)
+	return item
+}
+
+func TestWorkerBuildsOnHeldCommits(t *testing.T) {
+	ctx := context.Background()
+	g, item, worker, work, bare := factoryGitFixture(t)
+	head, _, err := g.Seed(ctx, item, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := g.Publish(ctx, item, worker, ""); err != nil {
+		t.Fatal(err)
+	}
+	heldHead := head
+	// The owner pushes two commits of their own outside the factory.
+	other := filepath.Join(t.TempDir(), "other")
+	gitText(t, "", "clone", "--branch", item.Branch, bare, other)
+	gitText(t, other, "config", "user.email", "test@example.com")
+	gitText(t, other, "config", "user.name", "Test")
+	commitTestFile(t, other, "a.txt", "a\n")
+	commitTestFile(t, other, "b.txt", "b\n")
+	gitText(t, other, "push", "origin", "HEAD:refs/heads/"+item.Branch)
+	adopted := gitText(t, other, "rev-parse", "HEAD")
+
+	item.PRs = []FactoryPR{{Number: 1, NodeID: "node-1", HeadRef: item.Branch, BaseRef: "main", HeadSHA: heldHead, BaseSHA: item.BaseSHA, State: "open"}}
+	item.Approvals = []FactoryApproval{{Revision: 1, Plan: "plan", Spec: "spec", PlanHash: FactoryPlanHash("plan", "spec"), Config: FactoryConfig{RepoID: item.RepoID, TargetBranch: "main", Native: true, NoRequiredCIAcknowledged: true, MaxRounds: 5}}}
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	item.State = "checking"
+	item.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: item.BaseSHA, HeadSHA: heldHead, ImplementEffectID: "implement-1"}}
+	item.Effects = []FactoryEffect{{ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, ExpectedHead: heldHead}}
+	item.Hold = &contract.FactoryItemHold{ID: "hold-1", State: contract.FactoryHoldInForce,
+		Owner: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}, Reason: "doing it by hand", Since: now, Head: heldHead}
+
+	pr := item.PRs[0]
+	ev := &factoryCompletionEvidence{HoldRelease: &factoryHoldReleaseEvidence{
+		PR:         &pr,
+		RemoteHead: adopted,
+		Proof:      g.HeadDescent(ctx, item, heldHead, adopted),
+	}}
+	ev.HoldRelease.CommitCount, ev.HoldRelease.Commits = g.holdCommits(ctx, item, heldHead, adopted)
+	if ev.HoldRelease.Proof != factoryBaseDescends {
+		t.Fatalf("proof = %d, want the held commits to be an ancestor of the push", ev.HoldRelease.Proof)
+	}
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	if err := factoryApplyCommandFrom(&item, releaseCommand(contract.FactoryReleaseContinue), alice, true, ev, nil, nil, now); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if ev.HoldRelease.CommitCount != 2 {
+		t.Fatalf("commit count = %d, want 2", ev.HoldRelease.CommitCount)
+	}
+	obs := readyConflictObservation(item, "clean", "target")
+	got, e, err := AdvanceFactory(item, obs, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("derived %+v, want the reviewer on the adopted head", e)
+	}
+	if e.ExpectedHead != adopted {
+		t.Fatalf("next step expected head = %q, want the adopted head %q", e.ExpectedHead, adopted)
+	}
+	if got.PRs[0].HeadSHA != adopted {
+		t.Fatalf("pull request head = %q, want the adopted head", got.PRs[0].HeadSHA)
+	}
+	_ = work
+}
+
+func TestReleaseContinuePromptNamesCommits(t *testing.T) {
+	item, now := releaseTestItem(t, "aaaa")
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	ev := releaseEvidence("bbbb", "fix the UI by hand", "tidy the tests")
+	if err := factoryApplyCommandFrom(&item, releaseCommand(contract.FactoryReleaseContinue), alice, true, ev, nil, nil, now); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	effect := FactoryEffect{ID: "implement-2", Kind: "implement", Status: "prepared", Round: 1, WorkerRole: "implementer"}
+	prompt, err := buildFactoryPrompt(item, effect, nil, nil, false, "")
+	if err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	for _, want := range []string{"alice", "finishing the UI by hand", "fix the UI by hand", "tidy the tests"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt does not name %q:\n%s", want, prompt)
+		}
+	}
+}

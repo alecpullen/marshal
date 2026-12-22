@@ -388,7 +388,7 @@ func factoryApplyExtendHold(i *FactoryItem, c FactoryCommand, p *factoryPrincipa
 // when the item is not held, or for commands that are open to everyone;
 // otherwise only the owner may act, and a command that would start the factory
 // asks the owner to release the hold first.
-func factoryHoldAdmits(i FactoryItem, cmd FactoryCommand, p *factoryPrincipal) error {
+func factoryHoldAdmits(i FactoryItem, cmd FactoryCommand, p *factoryPrincipal, now time.Time) error {
 	if i.Hold == nil {
 		return nil
 	}
@@ -399,6 +399,12 @@ func factoryHoldAdmits(i FactoryItem, cmd FactoryCommand, p *factoryPrincipal) e
 	if p == nil {
 		return fmt.Errorf("%w: authenticated principal required", ErrFactoryConflict)
 	}
+	if cmd.Kind == "release_hold" && i.Hold.AskedAt != nil && now.Sub(*i.Hold.AskedAt) > 24*time.Hour {
+		// A forgotten hold: a day after its owner was asked about the end time
+		// that passed, anyone may release it without taking it over (design
+		// D13).
+		return nil
+	}
 	if factoryHoldOwnedBy(*i.Hold, factoryPrincipalActor(p)) {
 		switch cmd.Kind {
 		case "retry", "recover", "approve", "accept", "soft_start":
@@ -407,4 +413,236 @@ func factoryHoldAdmits(i FactoryItem, cmd FactoryCommand, p *factoryPrincipal) e
 		return nil
 	}
 	return fmt.Errorf("%w: %s holds this item: %s. Take it over to act on it", ErrFactoryConflict, factoryHoldHolder(i.Hold), i.Hold.Reason)
+}
+
+// factoryHoldReleaseEvidence is what a release_hold command read from the forge
+// and the remote branch before the journal's mutation: the pull request, the
+// branch's head as the remote has it now, whether the branch is gone, and git's
+// proof of what the branch did since the hold was taken.
+type factoryHoldReleaseEvidence struct {
+	PR         *FactoryPR
+	RemoteHead string
+	// Gone is true when the remote has no such branch.
+	Gone bool
+	// Proof says whether the hold's head is an ancestor of the remote head.
+	Proof factoryBaseProof
+	// Commits are the subject lines of the commits the branch added since the
+	// hold's head, at most 20.
+	Commits []string
+	// CommitCount is how many commits the branch added since the hold's head.
+	CommitCount int
+	// SettledEffectID is an effect StopStep left uncertain that the release
+	// settles because its worker is proved idle: it completes as not finished,
+	// and its work is judged from the branch.
+	SettledEffectID string
+}
+
+// factoryHoldReleaseRead reads the pull request and the remote branch for a
+// release_hold command. A value that cannot answer it has no seam to read the
+// branch through.
+type factoryHoldReleaseReader interface {
+	holdReleaseRead(ctx context.Context, item FactoryItem) (*factoryHoldReleaseEvidence, error)
+}
+
+// factoryHoldReleaseEvidenceRead is the pre-read a release_hold command makes
+// before its apply: the branch is read outside the journal's atomic mutation,
+// exactly as an adoption reads its pull request there.
+func (c *FactoryController) holdReleaseEvidenceRead(ctx context.Context, item FactoryItem) (*factoryCompletionEvidence, error) {
+	reader, ok := c.effects.(factoryHoldReleaseReader)
+	if !ok {
+		return nil, fmt.Errorf("%w: the branch could not be read, so the hold stays", ErrFactoryConflict)
+	}
+	ev, err := reader.holdReleaseRead(ctx, item)
+	if err != nil {
+		return nil, err
+	}
+	return &factoryCompletionEvidence{HoldRelease: ev}, nil
+}
+
+// holdReleaseRead is the production reader of what release_hold needs: the pull
+// request from the forge, the remote branch's head, and what the branch did
+// since the hold's head. Anything it cannot read keeps the hold: a release on a
+// branch nobody read is never applied.
+func (f *factoryEffects) holdReleaseRead(ctx context.Context, item FactoryItem) (*factoryHoldReleaseEvidence, error) {
+	if f == nil || f.fleet == nil {
+		return nil, fmt.Errorf("%w: the branch could not be read, so the hold stays", ErrFactoryConflict)
+	}
+	ev := &factoryHoldReleaseEvidence{}
+	if len(item.PRs) > 0 && item.PRs[len(item.PRs)-1].Number > 0 {
+		repo, _, forge, cred, err := f.forge(ctx, item)
+		if err != nil || forge == nil {
+			return nil, fmt.Errorf("%w: the branch could not be read, so the hold stays", ErrFactoryConflict)
+		}
+		pr, err := forge.GetFactoryPR(ctx, repo, item.PRs[len(item.PRs)-1].Number, cred)
+		if err != nil {
+			return nil, fmt.Errorf("%w: the branch could not be read, so the hold stays", ErrFactoryConflict)
+		}
+		ev.PR = &pr
+	}
+	if strings.TrimSpace(item.Branch) != "" && f.fleet.git != nil {
+		gitRepo, ok := f.fleet.ws.Repo(item.RepoID)
+		if !ok {
+			return nil, fmt.Errorf("%w: the branch could not be read, so the hold stays", ErrFactoryConflict)
+		}
+		cred, err := f.fleet.creds.Resolve(ctx, DefaultOwnerID, gitRepo.CredRef)
+		if err != nil {
+			return nil, fmt.Errorf("%w: the branch could not be read, so the hold stays", ErrFactoryConflict)
+		}
+		raw, err := f.fleet.git.runCtx(ctx, "", cred, "ls-remote", gitRepo.URL, "refs/heads/"+item.Branch)
+		if err != nil {
+			return nil, fmt.Errorf("%w: the branch could not be read, so the hold stays", ErrFactoryConflict)
+		}
+		fields := strings.Fields(string(raw))
+		if len(fields) == 2 && fields[1] == "refs/heads/"+item.Branch {
+			ev.RemoteHead = fields[0]
+		} else {
+			ev.Gone = true
+		}
+	}
+	// The branch's move since the hold was taken: only a proof of ancestry is
+	// forward, and everything else (a rewritten head, a branch that is gone, and
+	// a git that could not answer) is the conflict question's.
+	if item.Hold != nil && strings.TrimSpace(item.Hold.Head) != "" && ev.RemoteHead != "" && ev.RemoteHead != item.Hold.Head {
+		ev.Proof = f.git.HeadDescent(ctx, item, item.Hold.Head, ev.RemoteHead)
+		if ev.Proof == factoryBaseDescends {
+			ev.CommitCount, ev.Commits = f.git.holdCommits(ctx, item, item.Hold.Head, ev.RemoteHead)
+		}
+	}
+	// An effect StopStep left uncertain is settled first: once the worker is
+	// proved idle it completes as not finished, and its work is judged from the
+	// branch (design D10, H1 stop step).
+	for _, e := range item.Effects {
+		if e.Status != "uncertain" {
+			continue
+		}
+		obs, err := f.ObserveWorkers(ctx, item)
+		if err != nil || !obs.RuntimeKnown || !obs.TurnIdle || !obs.ActiveWorkKnown || !obs.WorkIdle {
+			return nil, fmt.Errorf("%w: the worker is still running, so the hold stays", ErrFactoryConflict)
+		}
+		ev.SettledEffectID = e.ID
+		break
+	}
+	return ev, nil
+}
+
+// factoryApplyReleaseHold ends a hold on the item, by the mode the owner gave
+// and by what the branch did since the hold was taken (design D10, D11).
+//
+// The branch was read before this mutation, so nothing here reaches the
+// network: a branch that moved forward is adopted, a branch that was rewritten
+// or is gone raises the conflict question and is never overwritten, and a branch
+// that did not move (or had none when the hold was taken) removes the hold and
+// leaves the item to go on from its state.
+func factoryApplyReleaseHold(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, evidence *factoryCompletionEvidence, now time.Time) error {
+	if i.Hold == nil {
+		return fmt.Errorf("%w: the item is not held", ErrFactoryConflict)
+	}
+	if c.Hold == nil || strings.TrimSpace(c.Hold.HoldID) == "" {
+		return fmt.Errorf("%w: release_hold needs the hold id you read", ErrFactoryConflict)
+	}
+	if i.Hold.ID != c.Hold.HoldID {
+		return fmt.Errorf("%w: the hold changed; read the item again and release the hold that stands now", ErrFactoryConflict)
+	}
+	mode := c.Hold.Mode
+	if mode != contract.FactoryReleaseContinue && mode != contract.FactoryReleaseFinished {
+		return fmt.Errorf("%w: release_hold needs a mode: continue or finished", ErrFactoryConflict)
+	}
+	if evidence == nil || evidence.HoldRelease == nil {
+		return fmt.Errorf("%w: the branch could not be read, so the hold stays", ErrFactoryConflict)
+	}
+	ev := evidence.HoldRelease
+	hold := *i.Hold
+	owner := factoryActorLabel(hold.Owner)
+	for n := range i.Effects {
+		if i.Effects[n].ID == ev.SettledEffectID && i.Effects[n].Status == "uncertain" {
+			// The worker StopStep cancelled is proved idle: the effect completes
+			// as not finished, and what is on the branch is judged from here.
+			i.Effects[n].Status = "completed"
+			i.Effects[n].Outcome = &FactoryOutcome{EffectID: ev.SettledEffectID, Error: "stopped by the hold", Confirmed: false}
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "stop_observed_idle", EffectID: ev.SettledEffectID,
+				Message: "the worker stopped and was proved idle; the turn is not finished, and its work is judged from the branch"})
+			i.State = "checking"
+		}
+	}
+	unchanged := strings.TrimSpace(hold.Head) == "" || strings.TrimSpace(ev.RemoteHead) == "" || ev.RemoteHead == hold.Head
+	forward := !unchanged && ev.Proof == factoryBaseDescends
+	if !unchanged && !forward && !ev.Gone && ev.Proof == factoryBaseUnknown {
+		// Git could not say whether the branch moved forward: nothing is
+		// changed and the hold stays until the branch can be read.
+		return fmt.Errorf("%w: the branch could not be read, so the hold stays", ErrFactoryConflict)
+	}
+	if forward {
+		observed := i.PRs[len(i.PRs)-1]
+		if ev.PR != nil && factoryPRMatches(*i, *ev.PR) && ev.PR.State == "open" {
+			observed = *ev.PR
+		}
+		observed.HeadSHA = ev.RemoteHead
+		commits := ev.CommitCount
+		factoryAdoptForwardHead(i, observed, now)
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "hold_head_adopted",
+			Message: fmt.Sprintf("%s pushed %d commits while holding the item: adopted head %s, replacing %s",
+				owner, commits, factorySeedShortSHA(ev.RemoteHead), factorySeedShortSHA(hold.Head))})
+		i.Hold = nil
+		factoryHoldReleaseRecorded(i, hold, owner, ev, now)
+		if mode == contract.FactoryReleaseFinished {
+			return factoryFinishHeldWork(i, owner, now)
+		}
+		return nil
+	}
+	if !unchanged {
+		// The branch was rewritten or is gone: ask a person, name both heads,
+		// and write nothing to the branch.
+		newHead := ev.RemoteHead
+		text := fmt.Sprintf("The branch was rewritten while %s held it: %s is not in %s.", owner, factorySeedShortSHA(hold.Head), factorySeedShortSHA(newHead))
+		if ev.Gone || strings.TrimSpace(newHead) == "" {
+			text = fmt.Sprintf("The branch was rewritten while %s held it: %s is not in a branch that is still there.", owner, factorySeedShortSHA(hold.Head))
+		}
+		i.Hold = nil
+		factoryHoldReleaseRecorded(i, hold, owner, ev, now)
+		factoryDecision(i, "conflict", text, now)
+		return nil
+	}
+	i.Hold = nil
+	factoryHoldReleaseRecorded(i, hold, owner, ev, now)
+	if mode == contract.FactoryReleaseFinished {
+		return factoryFinishHeldWork(i, owner, now)
+	}
+	return nil
+}
+
+// factoryHoldReleaseRecorded journals the release of a hold, with the owner, the
+// reason and the commits the owner added for the prompt that follows.
+func factoryHoldReleaseRecorded(i *FactoryItem, hold contract.FactoryItemHold, owner string, ev *factoryHoldReleaseEvidence, now time.Time) {
+	message := fmt.Sprintf("released the hold held by %s: %s", owner, hold.Reason)
+	if len(ev.Commits) > 0 {
+		message += "\n\ncommits added while held:\n```\n" + strings.Join(ev.Commits, "\n") + "\n```"
+	}
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "hold_released", Message: message})
+}
+
+// factoryFinishHeldWork hands the item to the factory as finished work: it goes
+// to checks and a review even when the head did not move, and no implementer
+// runs again to continue plan work the owner said was done (design D10).
+func factoryFinishHeldWork(i *FactoryItem, owner string, now time.Time) error {
+	i.Decision = nil
+	i.State = "checking"
+	if len(i.Rounds) > 0 {
+		r := &i.Rounds[len(i.Rounds)-1]
+		r.CI = nil
+		r.Review = nil
+		r.CarriedReviewFrom = ""
+		if r.Implementation != nil && r.Implementation.Outcome == "partial" {
+			// The owner says the work is finished: the hand-back has nothing
+			// left to continue.
+			r.Implementation.Outcome = "complete"
+			r.Implementation.Remaining = nil
+		}
+		if !factoryCauseNamed(r.Causes, contract.FactoryRoundCauseHeldWork) {
+			r.Causes = factoryCausesInOrder(append(r.Causes, contract.FactoryRoundCauseHeldWork))
+		}
+	}
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "held_work_finished",
+		Message: fmt.Sprintf("%s handed the work in as finished; the item waits on its checks and a review", owner)})
+	factoryChecksStarted(i, now, "the owner handed the held work in as finished; the item waits on its checks")
+	return nil
 }

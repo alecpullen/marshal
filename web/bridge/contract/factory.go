@@ -879,6 +879,9 @@ const (
 	FactoryRoundCauseQuestion = "question"
 	// FactoryRoundCauseResume is a resume after a stop, a restart or a recovery.
 	FactoryRoundCauseResume = "resume"
+	// FactoryRoundCauseHeldWork is work the owner finished under a hold and
+	// handed to the factory to check and review.
+	FactoryRoundCauseHeldWork = "held_work"
 )
 
 // FactoryFlakyCheck is one check on a round's head whose failure a single

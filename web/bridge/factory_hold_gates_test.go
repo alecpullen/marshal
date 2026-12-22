@@ -20,7 +20,7 @@ func heldFact() *contract.FactoryItemHold {
 func TestHoldRefusalNamesOwner(t *testing.T) {
 	item := FactoryItem{ID: "i1", State: "implementing", Hold: heldFact()}
 	p := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "bob"}}
-	err := factoryHoldAdmits(item, FactoryCommand{Kind: "close", Reason: "done"}, p)
+	err := factoryHoldAdmits(item, FactoryCommand{Kind: "close", Reason: "done"}, p, time.Now())
 	if !errors.Is(err, ErrFactoryConflict) {
 		t.Fatalf("another person's close = %v, want a conflict", err)
 	}
@@ -28,16 +28,16 @@ func TestHoldRefusalNamesOwner(t *testing.T) {
 		t.Fatalf("refusal = %q, want the owner and reason", err)
 	}
 	owner := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
-	if err := factoryHoldAdmits(item, FactoryCommand{Kind: "close", Reason: "done"}, owner); err != nil {
+	if err := factoryHoldAdmits(item, FactoryCommand{Kind: "close", Reason: "done"}, owner, time.Now()); err != nil {
 		t.Fatalf("owner's close = %v, want it allowed", err)
 	}
-	if err := factoryHoldAdmits(item, FactoryCommand{Kind: "retry", Reason: "again"}, owner); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "Release the hold first") {
+	if err := factoryHoldAdmits(item, FactoryCommand{Kind: "retry", Reason: "again"}, owner, time.Now()); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "Release the hold first") {
 		t.Fatalf("owner's retry = %v, want the release refusal", err)
 	}
-	if err := factoryHoldAdmits(item, FactoryCommand{Kind: "take_over", Reason: "taking over"}, p); err != nil {
+	if err := factoryHoldAdmits(item, FactoryCommand{Kind: "take_over", Reason: "taking over"}, p, time.Now()); err != nil {
 		t.Fatalf("take over = %v, want it open to anyone", err)
 	}
-	if err := factoryHoldAdmits(item, FactoryCommand{Kind: "close"}, nil); !errors.Is(err, ErrFactoryConflict) {
+	if err := factoryHoldAdmits(item, FactoryCommand{Kind: "close"}, nil, time.Now()); !errors.Is(err, ErrFactoryConflict) {
 		t.Fatalf("no principal = %v, want a conflict", err)
 	}
 }
@@ -60,7 +60,7 @@ func TestNamelessOwnerMatchesNobody(t *testing.T) {
 func TestStopWorkerRefusedWhenHeldByAnother(t *testing.T) {
 	item := FactoryItem{ID: "i1", State: "implementing", Hold: heldFact()}
 	p := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "bob"}}
-	err := factoryHoldAdmits(item, FactoryCommand{Kind: "stop_worker", Reason: "stuck"}, p)
+	err := factoryHoldAdmits(item, FactoryCommand{Kind: "stop_worker", Reason: "stuck"}, p, time.Now())
 	if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "alice holds this item") {
 		t.Fatalf("stop_worker by another = %v, want the owner conflict", err)
 	}

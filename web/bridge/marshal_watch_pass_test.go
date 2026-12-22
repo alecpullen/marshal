@@ -28,6 +28,8 @@ type watcherFixture struct {
 	watchPath string
 	// now is what the fleet's, the coordinator's and the store's reads use.
 	now time.Time
+	// session is the conversation's session, when a test installed one.
+	session string
 }
 
 func newWatcherFixture(t *testing.T) *watcherFixture {

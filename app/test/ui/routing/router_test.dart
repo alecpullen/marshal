@@ -55,6 +55,7 @@ void main() {
       Place.run(id: 'a-1'),
       Place.run(host: 'local', id: 'a-1'),
       Place.marshal(),
+      Place.marshal(host: 'strix'),
       Place.marshal(id: 'a-1'),
       Place.marshal(host: 'local', id: 'a-1'),
       Place.marshalDraft('d-1'),

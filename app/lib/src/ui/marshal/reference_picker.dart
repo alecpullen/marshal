@@ -209,70 +209,13 @@ class MarshalReferenceBar extends StatefulWidget {
 class _MarshalReferenceBarState extends State<MarshalReferenceBar> {
   String? _failure;
 
-  /// The already authorized references this conversation may name, read from
-  /// the host's own catalogue when it was not read yet: the host-qualified
-  /// projects the catalogue offers, the serving host, the worker/session
-  /// links of the open task's assignments, and any further references the
-  /// screen already read — the host's pending intake submissions and the
-  /// pull requests' checks (supervisor design D3). Only the references the
-  /// current scope already allows are offered, and each typed identity is
-  /// offered once.
-  ///
-  /// Items and pull requests arrive from the Floor's *Ask Marshal* and from
-  /// *Discuss with Marshal*.
-  Future<List<MarshalReference>> _candidates() async {
-    final model = widget.model;
-    if (model.offersTargets &&
-        model.availableTargets.isEmpty &&
-        !model.readingTargets) {
-      await model.readTargets();
-    }
-    final candidates = <MarshalReference>[
-      for (final target in model.availableTargets)
-        MarshalReference(
-          kind: MarshalReferenceKind.project,
-          host: target.host.trim().isEmpty ? model.host : target.host,
-          projectId: target.projectId,
-          resourceId: target.projectId,
-          name: target.name,
-        ),
-      if (model.host.trim().isNotEmpty)
-        MarshalReference(
-          kind: MarshalReferenceKind.host,
-          host: model.host.trim(),
-          // The host is the identity; an empty resource id keeps the host
-          // from repeating itself in the block line.
-          resourceId: '',
-        ),
-      for (final row in model.assignments)
-        if (row.threadId != null && row.threadId!.trim().isNotEmpty)
-          MarshalReference(
-            kind: MarshalReferenceKind.workerSession,
-            host: row.host.trim().isEmpty ? model.host : row.host.trim(),
-            projectId: row.projectId,
-            resourceId: row.threadId!.trim(),
-          ),
-      ...?widget.more?.call(),
-    ];
-    final offered = <String>{};
-    return [
-      for (final candidate in candidates)
-        if (model.allowsReference(candidate) && offered.add(candidate.key))
-          candidate,
-    ];
-  }
-
   Future<void> _pick() async {
-    final candidates = await _candidates();
-    if (!mounted) return;
-    final chosen = await showReferencePicker(context, candidates: candidates);
-    if (chosen == null || !mounted) return;
-    final attached = widget.model.attachReference(chosen);
-    setState(() {
-      _failure = attached
-          ? null
-          : 'That reference is outside this conversation’s scope.';
-    });
+    final failure = await attachMarshalReference(
+      context,
+      model: widget.model,
+      more: widget.more,
+    );
+    if (mounted) setState(() => _failure = failure);
   }
 
   @override
@@ -289,4 +232,75 @@ class _MarshalReferenceBarState extends State<MarshalReferenceBar> {
       onPick: () => unawaited(_pick()),
     );
   }
+}
+
+/// The already authorized references this conversation may name, read from
+/// the host's own catalogue when it was not read yet: the host-qualified
+/// projects the catalogue offers, the serving host, the worker/session
+/// links of the open task's assignments, and any further references the
+/// screen already read — the host's pending intake submissions and the
+/// pull requests' checks (supervisor design D3). Only the references the
+/// current scope already allows are offered, and each typed identity is
+/// offered once.
+///
+/// Items and pull requests arrive from the Floor's *Ask Marshal* and from
+/// *Discuss with Marshal*.
+Future<List<MarshalReference>> _candidates(
+  MarshalModel model,
+  List<MarshalReference> Function()? more,
+) async {
+  if (model.offersTargets &&
+      model.availableTargets.isEmpty &&
+      !model.readingTargets) {
+    await model.readTargets();
+  }
+  final candidates = <MarshalReference>[
+    for (final target in model.availableTargets)
+      MarshalReference(
+        kind: MarshalReferenceKind.project,
+        host: target.host.trim().isEmpty ? model.host : target.host,
+        projectId: target.projectId,
+        resourceId: target.projectId,
+        name: target.name,
+      ),
+    if (model.host.trim().isNotEmpty)
+      MarshalReference(
+        kind: MarshalReferenceKind.host,
+        host: model.host.trim(),
+        // The host is the identity; an empty resource id keeps the host
+        // from repeating itself in the block line.
+        resourceId: '',
+      ),
+    for (final row in model.assignments)
+      if (row.threadId != null && row.threadId!.trim().isNotEmpty)
+        MarshalReference(
+          kind: MarshalReferenceKind.workerSession,
+          host: row.host.trim().isEmpty ? model.host : row.host.trim(),
+          projectId: row.projectId,
+          resourceId: row.threadId!.trim(),
+        ),
+    ...?more?.call(),
+  ];
+  final offered = <String>{};
+  return [
+    for (final candidate in candidates)
+      if (model.allowsReference(candidate) && offered.add(candidate.key))
+        candidate,
+  ];
+}
+
+/// Offers what this conversation may name and attaches what is chosen. It
+/// answers why a choice could not be attached, or null.
+Future<String?> attachMarshalReference(
+  BuildContext context, {
+  required MarshalModel model,
+  List<MarshalReference> Function()? more,
+}) async {
+  final candidates = await _candidates(model, more);
+  if (!context.mounted) return null;
+  final chosen = await showReferencePicker(context, candidates: candidates);
+  if (chosen == null) return null;
+  return model.attachReference(chosen)
+      ? null
+      : 'That reference is outside this conversation’s scope.';
 }

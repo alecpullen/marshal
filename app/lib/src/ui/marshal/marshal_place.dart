@@ -1,1269 +1,879 @@
 import 'dart:async';
 
 import '../../model/age.dart';
-import '../../model/factory_store.dart';
-import '../../model/fleet_store.dart' show describeFailure;
-import '../../model/inbox_model.dart';
-import '../../model/marshal_access_model.dart'
-    show marshalAccessFields, marshalAuthorityField;
-import '../../model/marshal_activity.dart' show MarshalAuditSource;
+import '../../model/marshal_briefing.dart';
 import '../../model/marshal_model.dart';
-import '../../model/marshal_proposal.dart';
-import '../../model/marshal_reference.dart';
-import '../../model/marshal_supervisor.dart';
-import '../../model/marshal_work.dart' show MarshalWork, MarshalWorkItem;
+import '../../model/marshal_watch_model.dart';
 import '../../model/place.dart';
-import '../../model/pulls_model.dart';
-import '../../model/session_overview.dart';
+import '../../model/stack_store.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
-import '../thread/session_progress.dart';
-import 'marshal_entry.dart';
-import 'reference_picker.dart';
-import 'supervisor_overview.dart' show SupervisorStrip;
-import 'supervisor_panel.dart';
+import '../thread/transcript.dart';
+import 'decision_card.dart';
+import 'first_use.dart';
+import 'update_block.dart';
+import 'watch_panel.dart';
 
-/// Marshal's destination (agent-first Studio, task 5): the host-local
-/// conversation a person resumes, the drafts New opens, and the read-only
-/// attention result Marshal answers from.
+/// What the composer's empty field says (marshal-always-on D20).
+const marshalComposerHint = 'Ask Marshal, or tell it what to do';
+
+/// Marshal's page (marshal-always-on §4.5): one conversation that reads as a
+/// briefing, beside what Marshal is watching.
 ///
-/// It draws the model it is given and posts nothing itself (design-system.md
-/// §5): the transcript and the composer are the thread's, built by the shell
-/// from the same models a thread place reads, and every link is a [Place] the
-/// model projected from a destination the daemon named. Nothing here decides
-/// what is reachable — the host owns that.
-///
-/// The conversation is the centre; the operational summary is one panel
-/// beside it ([SupervisorPanel]) on a wide window and one dismissible sheet
-/// on a phone. The transcript, the composer and the thread's view state stay
-/// mounted independently of the panel's toggle, tabs and drill-in stack.
+/// It draws the models it is given and posts nothing but a decision's answer,
+/// a pause and a dropped commitment, each through [MarshalWatchModel], which
+/// refuses while the host cannot be reached. Every link is a [Place] handed
+/// back to the shell.
 class MarshalPlace extends StatefulWidget {
   const MarshalPlace({
     super.key,
-    required this.model,
+    required this.watch,
     required this.host,
-    this.state,
-    this.now,
-    this.transcript,
+    required this.now,
+    this.store,
+    this.view,
     this.composer,
     this.child,
-    this.more,
+    this.accessory,
+    this.earlier = const [],
     this.onOpen,
-    this.onRetry,
-    this.onStop,
-    this.stopping = false,
-    this.supervisor,
-    this.snapshot,
-    this.inbox,
-    this.current,
-    this.overview,
-    this.pending = 0,
-    this.connection,
-    this.waiting,
-    this.session,
-    this.factory,
-    this.pulls,
-    this.audit = const [],
-    this.identityOf,
-    this.onDiscuss,
-    this.onApproveProposal,
-    this.preview,
-    this.canApprove,
-    this.panelMemory,
-    this.blockerDetail,
-    this.workerDetail,
+    this.onOpenSubagent,
+    this.onAttach,
+    this.permissions,
+    this.detailFor,
   });
 
-  /// The host-local tasks, drafts and attention result.
-  final MarshalModel model;
+  final MarshalWatchModel watch;
 
-  /// The host whose daemon serves this destination, as the fleet names it.
+  /// The host whose daemon serves this conversation.
   final String host;
+  final DateTime now;
 
-  /// The destination's data state, when it is not ready (§7). [StateKind.stale]
-  /// keeps the last attention result and marks it; the states that replace the
-  /// page draw only their message.
-  final StateKind? state;
+  /// The conversation's session, or null before the daemon opened one.
+  final StackStore? store;
 
-  /// What a relative age is measured against.
-  final DateTime? now;
+  /// The conversation's own choices, its draft included.
+  final ThreadViewState? view;
 
-  /// The open task's transcript, built by the shell from the session's own
-  /// store — the thread's transcript, not a second one. Null when no task is
-  /// open or the shell holds no bridge for it.
-  final Widget? transcript;
+  /// Builds the conversation's composer. [consume] is offered a message that is
+  /// text alone, and answers true when it pressed a decision instead.
+  final Widget Function(bool Function(String text) consume)? composer;
 
-  /// The open task's composer, built by the shell: the thread's composer,
-  /// driving the coordinator session. Null when no task is open.
-  final Widget? composer;
-
-  /// One investigative child selected from the coordinator's current-task slot
-  /// (supervisor design D3): the delivered child panel with its own labelled
-  /// controls and transcript. Null leaves the coordinator conversation alone,
-  /// which is the ordinary case.
+  /// One investigative child beside the conversation, or null.
   final Widget? child;
 
-  /// Further already-authorized references the screen read from other
-  /// sources: the host's pending intake submissions and the pull requests'
-  /// checks (supervisor design D3). Null offers only the model's own.
-  final List<MarshalReference> Function()? more;
+  /// What is drawn above one row of the transcript: the cards resolved for it.
+  final Widget? Function(String nodeId)? accessory;
 
-  /// Opens a place: an attention entry's source, a recent task, the task a
-  /// draft became.
+  /// The conversations this host held before this one.
+  final List<MarshalTask> earlier;
+
   final void Function(Place place)? onOpen;
+  final void Function(int subagentId)? onOpenSubagent;
 
-  /// Reads the host again, for the one action a state offers.
-  final VoidCallback? onRetry;
+  /// Offers what the next message may name. Null leaves *Attach a reference*
+  /// out.
+  final VoidCallback? onAttach;
 
-  /// Stops the open task at the requested scope (agent-first Studio, task 8).
-  ///
-  /// It is deliberately not the composer's Stop: that ends one turn in the
-  /// coordinator conversation, while this stops the coordinated task — no further
-  /// dispatch, its owned submissions withdrawn and the workers it created
-  /// cancelled — and leaves a linked thread its own Stop. Null leaves the control
-  /// out, for a host this build wired no route for.
-  final VoidCallback? onStop;
+  /// What Marshal may do in the factory. Null leaves *Permissions* out.
+  final WidgetBuilder? permissions;
 
-  /// Whether the stop above is in flight: the control shows the stop as pending
-  /// until the daemon confirms it.
-  final bool stopping;
-
-  /// The scoped supervisor model: its snapshot is the scoped read the panel's
-  /// Overview, Work and Activity draw (supervisor design D2), and the compact
-  /// strip counts its attention and lanes. Null leaves the panel reading only
-  /// the model.
-  final MarshalSupervisor? supervisor;
-
-  /// One already-derived snapshot for the compact attention and capacity
-  /// counts when no supervisor model is wired, such as a standalone screen or
-  /// a fixture. Null reads it from [supervisor] alone.
-  final SupervisorSnapshot? snapshot;
-
-  /// The fleet's asks, which own an exact answer in the Overview.
-  final InboxModel? inbox;
-
-  /// The reserved current-task slot above the Overview's sections: the
-  /// coordinator's own current plan and investigative agents only while
-  /// active. Null draws nothing.
-  final Widget? current;
-
-  /// The coordinator's own session projection for the compact progress area
-  /// above the composer while the panel is hidden (supervisor design D1). It
-  /// is the delivered [SessionProgress]'s own projection, never a second read.
-  final SessionOverview? overview;
-
-  /// How many requests wait on the person right now, for the compact area.
-  final int pending;
-
-  /// The words a connection that is not live reports, or null while the
-  /// session's transcript is live.
-  final String? connection;
-
-  /// The session's own reported wait, in words, or null when it reports none.
-  final String? waiting;
-
-  /// The session this compact progress belongs to: another one resets a
-  /// person's plan expansion.
-  final Object? session;
-
-  /// The work items, for their priority and PR evidence in the Work view.
-  final FactoryStore? factory;
-
-  /// The pull requests, for their observations in the Activity view.
-  final PullsModel? pulls;
-
-  /// Each host's accessible who-did-what audit records, as the last read
-  /// answered them, for the Activity view.
-  final List<MarshalAuditSource> audit;
-
-  /// Reads which daemon one host alias reaches.
-  final MarshalIdentityOf? identityOf;
-
-  /// Opens Marshal about one work item (*Discuss with Marshal*, D3).
-  final void Function(MarshalWorkItem item)? onDiscuss;
-
-  /// Confirms one reviewed proposal: the shell opens the approval for exactly
-  /// that set, never for a wider one (plan 06-proposals task 2). Null leaves
-  /// approval off the review.
-  final void Function(MarshalProposal proposal, MarshalReviewedSet set)?
-  onApproveProposal;
-
-  /// The coordinator's preview of work it has yet to submit, when it wrote
-  /// one: discussion material for the Work view, drawn apart from the stored
-  /// drafts (plan 06-proposals task 1 step 10). Null draws none.
-  final MarshalProposalPreview? preview;
-
-  /// Whether the operator may approve work on one host in one project, read
-  /// from the project's Marshal access when a review opens (design D4). Null
-  /// leaves the bridge the authority.
-  final Future<bool> Function(String host, String projectRoot)? canApprove;
-
-  /// The panel's tab and Activity row focus kept by the shell, so a place
-  /// change that disposes this destination returns to the same tab and row
-  /// (supervisor design D1). Null starts on the panel's default tab.
-  final SupervisorPanelMemory? panelMemory;
-
-  /// One blocked item's detail, drawn through the panel's Work route when a
-  /// caller supplies it (plan 08-conversation-cards task 2). Null leaves the
-  /// panel's own rows, so a default caller is unchanged.
-  final Widget Function(
-    BuildContext context,
-    MarshalWork work,
-    MarshalWorkItem item,
-  )?
-  blockerDetail;
-
-  /// One item's worker detail, drawn through the panel's Work route when a
-  /// caller supplies it and the item names a worker. Null leaves the panel's
-  /// own rows, so a default caller is unchanged.
-  final Widget Function(
-    BuildContext context,
-    MarshalWork work,
-    MarshalWorkItem item,
-  )?
-  workerDetail;
+  /// The detail an item opens beside the conversation — a proposal to review,
+  /// what blocks it, its worker — or null when it has none and its own page is
+  /// where it opens.
+  final Widget? Function(BuildContext context, String itemId)? detailFor;
 
   @override
   State<MarshalPlace> createState() => _MarshalPlaceState();
 }
 
 class _MarshalPlaceState extends State<MarshalPlace> {
-  /// Whether the docked panel is shown, once a person toggled it. Null starts
-  /// shown on a wide window; the panel is a sheet below [Layout.narrow].
-  bool? _showPanel;
+  final _viewport = GlobalKey(debugLabel: 'marshal conversation');
 
-  /// Whether the one sheet is open, so a second press cannot overlay another.
+  /// Each drawn decision card, so the page knows which are on screen.
+  final _cards = <String, BuildContext>{};
+
+  /// The open decisions whose card is not on screen.
+  Set<String> _outOfSight = const {};
+  bool _looking = false;
+
+  /// The item whose detail the panel shows, or null for the panel itself. A
+  /// notifier, because on a phone the panel is a sheet: a route of its own that
+  /// this page's rebuilds do not reach.
+  final _detail = ValueNotifier<String?>(null);
   bool _sheetOpen = false;
 
-  /// Whether the header's scope disclosure is open.
-  bool _scopeOpen = false;
+  /// The briefing as it was last built, for a press that comes between frames.
+  MarshalBriefing? _briefing;
 
-  /// Whether the header's permissions disclosure is open.
-  bool _accessOpen = false;
+  bool get _docked => MediaQuery.sizeOf(context).width >= Layout.medium;
 
-  DateTime get _now => widget.now ?? DateTime.now();
+  @override
+  void dispose() {
+    _detail.dispose();
+    super.dispose();
+  }
 
-  bool get _docked => MediaQuery.sizeOf(context).width >= Layout.narrow;
+  // ── Getting to things ──────────────────────────────────────────────────
 
-  bool get _panelVisible => _docked && (_showPanel ?? true);
-
-  /// The panel toggle: on a wide window it shows or hides the docked panel,
-  /// and below [Layout.narrow] it opens the one dismissible sheet.
-  void _togglePanel() {
-    if (_docked) {
-      setState(() => _showPanel = !(_showPanel ?? true));
+  /// Opens an item: beside the conversation when there is a detail for it, and
+  /// on its own page otherwise.
+  void _openItem(String itemId) {
+    if (widget.detailFor?.call(context, itemId) != null) {
+      _detail.value = itemId;
+      if (!_docked && !_sheetOpen) _openSheet();
       return;
     }
+    _leaveFor(Place.floorWithItem(widget.host, itemId));
+  }
+
+  void _leaveFor(Place place) {
+    _closeSheet();
+    widget.onOpen?.call(place);
+  }
+
+  void _closeSheet() {
+    if (_sheetOpen) Navigator.of(context, rootNavigator: true).maybePop();
+  }
+
+  void _openSheet() {
     if (_sheetOpen) return;
     _sheetOpen = true;
     unawaited(
-      Sheet.show<void>(
+      Sheet.showLive<void>(
         context,
-        Sheet(
+        listenable: Listenable.merge([widget.watch, _detail]),
+        build: (context) => Sheet(
           title: 'Marshal',
           fullHeightNarrow: true,
           scrollable: false,
-          child: SupervisorPanel(
-            model: widget.model,
-            host: widget.host,
-            now: widget.now,
-            // A place opened from the sheet dismisses it first, so the
-            // conversation or work it opens is not left behind the sheet.
-            onOpen: widget.onOpen == null ? null : _openFromSheet,
-            onRetry: widget.onRetry,
-            supervisor: widget.supervisor,
-            inbox: widget.inbox,
-            current: widget.current,
-            factory: widget.factory,
-            pulls: widget.pulls,
-            audit: widget.audit,
-            identityOf: widget.identityOf,
-            onDiscuss: widget.onDiscuss,
-            onApproveProposal: widget.onApproveProposal,
-            preview: widget.preview,
-            canApprove: widget.canApprove,
-            blockerDetail: widget.blockerDetail,
-            workerDetail: widget.workerDetail,
-            memory: widget.panelMemory,
-          ),
+          maxWidth: Layout.palette,
+          child: _panel(),
         ),
       ).whenComplete(() {
         _sheetOpen = false;
-        if (mounted) setState(() {});
+        if (mounted) _detail.value = null;
       }),
     );
   }
 
-  /// Opens [place] from the phone sheet: the sheet is dismissed before the
-  /// destination changes, and the initiating control, draft and reading anchor
-  /// are restored.
-  void _openFromSheet(Place place) {
-    final navigator = Navigator.of(context, rootNavigator: true);
-    if (navigator.canPop()) navigator.pop();
-    widget.onOpen?.call(place);
+  /// Goes to a decision's card. A card too far away to be built is reached
+  /// through the turn that raised it.
+  void _jumpTo(String decisionId) {
+    _closeSheet();
+    final card = _cards[decisionId];
+    if (card != null && card.mounted) {
+      unawaited(Scrollable.ensureVisible(card, alignment: 0.5));
+      return;
+    }
+    final view = widget.view;
+    final store = widget.store;
+    if (view == null || store == null) return;
+    final turn = _briefing?.turnOf(decisionId);
+    if (turn == null || store.roots.isEmpty || turn == store.roots.last) {
+      // The last turn's card, and one no turn here raised, sit at the end.
+      view
+        ..following = false
+        ..following = true;
+    } else {
+      final held = store.node(turn)?.children ?? const <String>[];
+      if (held.isEmpty) return;
+      view
+        ..following = false
+        ..cursor = null
+        ..cursor = held.last;
+    }
+    _whenDrawn(decisionId, 4);
   }
 
-  /// New always reaches a blank draft: a fresh id, no text, nothing sent.
-  void _newConversation() {
-    final draft = widget.model.newDraft();
-    widget.onOpen?.call(Place.marshalDraft(draft, host: widget.host));
+  /// Centres a card once the frames that build it are done.
+  void _whenDrawn(String decisionId, int frames) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final card = _cards[decisionId];
+      if (card != null && card.mounted) {
+        unawaited(Scrollable.ensureVisible(card, alignment: 0.5));
+      } else if (frames > 0) {
+        _whenDrawn(decisionId, frames - 1);
+        WidgetsBinding.instance.scheduleFrame();
+      }
+    });
   }
 
-  /// Changing a task's recorded scope is explicit: it opens a new draft that
-  /// carries the recorded targets, retained by their owner and project. The
-  /// task itself keeps the scope the daemon recorded.
-  void _newDraftForScope() {
-    final task = widget.model.task;
-    // The new draft carries the recorded scope, retained after minting, and
-    // the task keeps the scope the daemon recorded.
-    final draft = widget.model.newDraft();
-    if (task != null) widget.model.retainTargets(task.scope);
-    widget.onOpen?.call(Place.marshalDraft(draft, host: widget.host));
+  /// Notes, after the frame, which open decisions are off screen.
+  void _lookSoon() {
+    if (_looking) return;
+    _looking = true;
+    // Two frames on: a conversation that follows its live end moves there after
+    // the first, and what is drawn before that is not where it rests.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      WidgetsBinding.instance
+        ..addPostFrameCallback((_) => _look())
+        ..scheduleFrame();
+    });
   }
 
-  /// Whether the scope disclosure says anything here: a task whose recorded
-  /// scope names more than the serving host, or a person picking projects for
-  /// the task they are about to start.
-  bool get _offersScope {
-    final model = widget.model;
-    return model.draftId != null
-        ? model.offersTargets &&
-              (model.availableTargets.isNotEmpty ||
-                  model.chosenTargets.isNotEmpty ||
-                  model.readingTargets ||
-                  model.targetsFailure != null)
-        : (model.task?.scope.isNotEmpty ?? false) ||
-              (model.task != null && model.assignments.any((a) => a.remote));
+  void _look() {
+    _looking = false;
+    if (!mounted) return;
+    final hidden = <String>{
+      for (final decision in widget.watch.openDecisions)
+        if (!_onScreen(decision.id)) decision.id,
+    };
+    if (hidden.length == _outOfSight.length &&
+        hidden.containsAll(_outOfSight)) {
+      return;
+    }
+    setState(() => _outOfSight = hidden);
   }
+
+  bool _onScreen(String decisionId) {
+    final view = _viewport.currentContext?.findRenderObject();
+    final card = _cards[decisionId];
+    final box = card != null && card.mounted ? card.findRenderObject() : null;
+    if (view is! RenderBox || box is! RenderBox) return false;
+    if (!view.hasSize || !box.hasSize || !box.attached) return false;
+    final top = box.localToGlobal(Offset.zero, ancestor: view).dy;
+    // A sliver of the card is not a card a person can read: its question sits
+    // at its top.
+    return top > -Sizes.touch && top < view.size.height - Sizes.touch;
+  }
+
+  /// D15: a bare "yes" presses the recommended option of the one question that
+  /// was the last thing said.
+  bool _consume(String text) {
+    final briefing = MarshalBriefing.of(widget.store, widget.watch);
+    final option = briefing.pressedBy(text);
+    if (option == null) return false;
+    _press(briefing.sole!, option);
+    return true;
+  }
+
+  void _press(MarshalDecisionView decision, String optionId) {
+    for (final option in decision.options) {
+      if (option.id != optionId) continue;
+      final item = option.opensItem;
+      if (item != null) return _openItem(item);
+    }
+    unawaited(widget.watch.answer(decision.id, optionId));
+  }
+
+  // ── Drawing ────────────────────────────────────────────────────────────
 
   @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: Listenable.merge([
-        widget.model,
-        if (widget.supervisor != null) widget.supervisor!,
-      ]),
-      builder: (context, _) => _page(context),
-    );
-  }
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([
+      widget.watch,
+      if (widget.store != null) widget.store!,
+    ]),
+    builder: (context, _) => _page(context),
+  );
 
   Widget _page(BuildContext context) {
-    final state = widget.state;
-    if (state != null && state != StateKind.stale && state != StateKind.empty) {
-      return PageBody(
-        title: 'Marshal',
-        subtitle: 'What needs you across ${widget.host}’s projects.',
-        children: [_stateMessage(state)],
-      );
-    }
-    if (state == StateKind.empty) {
-      return MarshalEntryView(
-        model: widget.model,
-        host: widget.host,
-        now: widget.now,
-        onOpen: widget.onOpen,
-        onRetry: widget.onRetry,
-        empty: true,
-      );
-    }
-    final panelVisible = _panelVisible;
+    final watch = widget.watch;
+    _briefing = MarshalBriefing.of(widget.store, watch);
+    if (_outOfSight.isNotEmpty || watch.openDecisions.isNotEmpty) _lookSoon();
+    final docked = _docked;
+    // A phone's keyboard leaves only the top of the window, so what is above
+    // the conversation comes down to its title (D22).
+    final tight =
+        MediaQuery.sizeOf(context).width < Layout.narrow &&
+        MediaQuery.viewInsetsOf(context).bottom > 0;
+    final hasPanel =
+        watch.openDecisions.isNotEmpty ||
+        watch.commitments.isNotEmpty ||
+        watch.actions.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _header(context, panelVisible: panelVisible),
-        const Hairline(),
+        MarshalBar(
+          sentence: tight ? null : watch.statusSentence,
+          menu: tight ? null : _menu(),
+        ),
         Expanded(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: Layout.reading),
-                    child: widget.child == null
-                        ? _conversation(context)
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(flex: 3, child: _conversation(context)),
-                              const Hairline(),
-                              Expanded(flex: 2, child: widget.child!),
-                            ],
-                          ),
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!docked && !tight && hasPanel) _panelBar(context),
+                    Expanded(child: _conversation(context)),
+                    ..._foot(context),
+                  ],
                 ),
               ),
-              // The panel is beside the conversation, never over it: toggling
-              // it never rebuilds the transcript or the composer.
-              if (panelVisible) ...[
+              if (docked && (hasPanel || watch.isFirstUse)) ...[
                 const Hairline.vertical(),
                 SizedBox(
-                  width: Layout.inspector,
-                  child: SupervisorPanel(
-                    model: widget.model,
-                    host: widget.host,
-                    now: widget.now,
-                    onOpen: widget.onOpen,
-                    onRetry: widget.onRetry,
-                    supervisor: widget.supervisor,
-                    inbox: widget.inbox,
-                    current: widget.current,
-                    factory: widget.factory,
-                    pulls: widget.pulls,
-                    audit: widget.audit,
-                    identityOf: widget.identityOf,
-                    onDiscuss: widget.onDiscuss,
-                    onApproveProposal: widget.onApproveProposal,
-                    preview: widget.preview,
-                    canApprove: widget.canApprove,
-                    blockerDetail: widget.blockerDetail,
-                    workerDetail: widget.workerDetail,
-                    memory: widget.panelMemory,
+                  width: Layout.inspectorFloor,
+                  child: Surface.flush(
+                    bordered: false,
+                    radius: Radii.bar,
+                    child: ListenableBuilder(
+                      listenable: _detail,
+                      builder: (context, _) => _panel(),
+                    ),
                   ),
                 ),
               ],
             ],
           ),
         ),
-        _compactSlot(context, panelVisible: panelVisible),
-        const Hairline(),
-        _composerArea(context),
       ],
     );
   }
 
-  /// The header: task title, serving host, recorded scope, connection state,
-  /// Permissions, the history picker, New and the panel toggle.
-  ///
-  /// The scope and permissions are header disclosures rather than bands
-  /// stacked above the conversation; their content expands under the header,
-  /// never inside the transcript.
-  Widget _header(BuildContext context, {required bool panelVisible}) {
-    final e = Ember.of(context);
-    final model = widget.model;
-    final task = model.task;
-    final draft = model.draftId;
-    final title =
-        task?.name ?? (draft != null ? 'New conversation' : 'Marshal');
-    // An on-screen keyboard leaves a phone only the top of the window: the
-    // header compresses to its title and the panel toggle, so the field and
-    // the compact progress stay above the keyboard (design D1).
-    final tight =
-        MediaQuery.sizeOf(context).width < Layout.narrow &&
-        MediaQuery.viewInsetsOf(context).bottom > 0;
-    if (tight) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(
-          Layout.pageSide,
-          Space.s8,
-          Layout.pageSide,
-          Space.s4,
+  Widget _menu() {
+    final watch = widget.watch;
+    final permissions = widget.permissions;
+    final attach = watch.state == MarshalPageState.notRunning
+        ? null
+        : widget.onAttach;
+    final choices = [
+      if (watch.canPause)
+        watch.paused
+            ? MenuChoice(
+                'Resume watching',
+                'Marshal tells you what changed meanwhile',
+                onSelect: () => unawaited(watch.setPaused(false)),
+              )
+            : MenuChoice(
+                'Pause watching',
+                'Changes are kept and told when you resume',
+                onSelect: () => unawaited(watch.setPaused(true)),
+              ),
+      if (attach != null)
+        MenuChoice(
+          'Attach a reference',
+          'Name an item, a project or a check in your message',
+          onSelect: attach,
         ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: e.heading,
+      if (permissions != null)
+        MenuChoice(
+          'Permissions',
+          'What Marshal may do in the factory',
+          onSelect: () => unawaited(
+            Sheet.show<void>(
+              context,
+              Sheet(
+                title: 'Permissions',
+                maxWidth: Layout.palette,
+                child: Builder(builder: permissions),
               ),
             ),
-            const SizedBox(width: Space.s8),
-            Tip(
-              message: panelVisible
-                  ? 'Hide the supervisor panel'
-                  : 'Show the supervisor panel',
-              child: Btn('Panel', selected: panelVisible, onTap: _togglePanel),
-            ),
-          ],
-        ),
-      );
-    }
-    final chosen = model.chosenTargets;
-    final scopeSummary = task != null
-        ? (task.scope.isEmpty
-              ? 'Host-local scope'
-              : '${task.scope.length} '
-                    '${task.scope.length == 1 ? 'project' : 'projects'}')
-        : (chosen.isEmpty
-              ? 'Host-local scope'
-              : '${chosen.length} '
-                    '${chosen.length == 1 ? 'project' : 'projects'}');
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Layout.pageSide,
-        Space.s12,
-        Layout.pageSide,
-        Space.s8,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.heading,
           ),
-          const SizedBox(height: Space.s4),
-          Wrap(
-            spacing: Space.s8,
-            runSpacing: Space.s4,
-            crossAxisAlignment: WrapCrossAlignment.center,
+        ),
+      if (widget.earlier.isNotEmpty)
+        MenuChoice(
+          'Earlier conversations',
+          'Read what was said before this one',
+          onSelect: _openEarlier,
+        ),
+    ];
+    if (choices.isEmpty) return const SizedBox.shrink();
+    return Menu(
+      choices: choices,
+      anchor: (context, toggle) =>
+          IconBtn(Glyphs.ellipsis, tooltip: 'More', onTap: toggle),
+    );
+  }
+
+  void _openEarlier() => unawaited(
+    Sheet.show<void>(
+      context,
+      Sheet(
+        title: 'Earlier conversations',
+        maxWidth: Layout.palette,
+        child: Rows([
+          for (final task in widget.earlier)
+            RowItem(
+              name: task.name,
+              description: 'Read only',
+              value: relativeAge(task.updatedAt, widget.now),
+              onTap: () {
+                Navigator.of(context, rootNavigator: true).maybePop();
+                widget.onOpen?.call(
+                  Place.marshal(host: widget.host, id: task.id),
+                );
+              },
+            ),
+        ]),
+      ),
+    ),
+  );
+
+  /// The one bar under a phone's title: what waits, and the way to the panel.
+  Widget _panelBar(BuildContext context) {
+    final e = Ember.of(context);
+    final waiting = widget.watch.openDecisions.length;
+    final watching = widget.watch.commitments.length;
+    return _Column(
+      top: Space.s12,
+      bottom: Space.s8,
+      child: Surface(
+        level: SurfaceLevel.surface,
+        radius: Radii.control,
+        padding: const EdgeInsets.symmetric(horizontal: Space.s12),
+        onTap: _openSheet,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: Sizes.touch),
+          child: Row(
             children: [
-              Pill(widget.host, tooltip: 'The host Marshal reads'),
-              Text(
-                _connectionWords(model.status),
-                style: e.small.tint(
-                  model.status == MarshalStatus.ready ||
-                          model.status == MarshalStatus.empty ||
-                          model.status == MarshalStatus.loading
-                      ? e.muted
-                      : e.err,
+              Expanded(
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      if (waiting > 0)
+                        TextSpan(
+                          text: waiting == 1
+                              ? '1 needs your call'
+                              : '$waiting need your call',
+                          style: e.bodyStrong.tint(e.warn),
+                        ),
+                      if (waiting > 0 && watching > 0)
+                        TextSpan(text: ' · ', style: e.body.tint(e.muted)),
+                      if (watching > 0)
+                        TextSpan(
+                          text: waiting > 0
+                              ? 'watching $watching'
+                              : 'Watching $watching',
+                          style: e.body,
+                        ),
+                      if (waiting == 0 && watching == 0)
+                        TextSpan(text: 'What Marshal did', style: e.body),
+                    ],
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-              Text(scopeSummary, style: e.small.tint(e.muted)),
+              const SizedBox(width: Space.s8),
+              Icon(Glyphs.chevron_down, size: Sizes.iconInline, color: e.muted),
             ],
           ),
-          const SizedBox(height: Space.s8),
-          Wrap(
-            spacing: Space.s8,
-            runSpacing: Space.s8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Menu(
-                choices: [
-                  for (final item in model.tasks)
-                    MenuChoice(
-                      item.name,
-                      '${item.state == MarshalTaskState.stopped ? 'Stopped' : 'Open'} · '
-                      '${relativeAge(item.updatedAt, _now)}',
-                      onSelect: () {
-                        unawaited(model.selectTask(item.id));
-                        widget.onOpen?.call(
-                          Place.marshal(host: widget.host, id: item.id),
-                        );
-                      },
-                    ),
-                  MenuChoice(
-                    'New conversation',
-                    'A blank draft on ${widget.host}',
-                    onSelect: _newConversation,
-                  ),
-                ],
-                anchor: (context, toggle) => IconBtn(
-                  Glyphs.clock,
-                  tooltip: 'Recent conversations',
-                  onTap: toggle,
-                ),
-              ),
-              IconBtn(
-                Glyphs.plus,
-                tooltip: 'New conversation',
-                onTap: _newConversation,
-              ),
-              if (widget.onRetry != null)
-                IconBtn(
-                  Glyphs.arrow_clockwise,
-                  tooltip: 'Read what needs you again',
-                  onTap: widget.onRetry,
-                ),
-              Tip(
-                message: panelVisible
-                    ? 'Hide the supervisor panel'
-                    : 'Show the supervisor panel',
-                child: Btn(
-                  'Panel',
-                  selected: panelVisible,
-                  onTap: _togglePanel,
-                ),
-              ),
-            ],
-          ),
-          if (task != null && (widget.onStop != null || widget.stopping)) ...[
-            const SizedBox(height: Space.s8),
-            _TaskActions(
-              model: model,
-              stopping: widget.stopping,
-              onStop: widget.onStop,
-            ),
-          ],
-          if (_offersScope || (task != null && model.canReadAccess)) ...[
-            const SizedBox(height: Space.s8),
-            Wrap(
-              spacing: Space.s8,
-              runSpacing: Space.s8,
-              children: [
-                if (_offersScope)
-                  Tip(
-                    message: _scopeOpen ? 'Hide the scope' : 'Show the scope',
-                    child: Btn(
-                      'Scope',
-                      selected: _scopeOpen,
-                      onTap: () => setState(() => _scopeOpen = !_scopeOpen),
-                    ),
-                  ),
-                if (task != null && model.canReadAccess)
-                  Tip(
-                    message: _accessOpen
-                        ? 'Hide the permissions'
-                        : 'Show the permissions',
-                    child: Btn(
-                      'Factory access',
-                      selected: _accessOpen,
-                      onTap: () => setState(() => _accessOpen = !_accessOpen),
-                    ),
-                  ),
-              ],
-            ),
-          ],
-          if (_scopeOpen && _offersScope) ...[
-            const SizedBox(height: Space.s8),
-            MarshalScopeView(
-              model: model,
-              host: widget.host,
-              draft: task == null,
-              onNewDraft: task != null && widget.onOpen != null
-                  ? _newDraftForScope
-                  : null,
-            ),
-          ],
-          if (_accessOpen && task != null && model.canReadAccess) ...[
-            const SizedBox(height: Space.s8),
-            _FactoryAccessBody(
-              key: ValueKey('${task.host}/${task.id}'),
-              model: model,
-            ),
-          ],
-          if (widget.state == StateKind.stale) ...[
-            const SizedBox(height: Space.s8),
-            StateMessage.stale(
-              age: _cachedAge(),
-              detail: 'This is what Marshal last read.',
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }
 
-  /// One compact area above the composer while the panel is hidden: the
-  /// delivered progress strip (design.md D4) with the attention and capacity
-  /// counts (supervisor D1), on a phone or after a wide window hid the panel.
-  ///
-  /// With a supervisor snapshot the attention is counted once per distinct
-  /// request and the lanes are the occupied against known; without one it
-  /// reads only the model, as it did before the supervisor. The progress
-  /// strip is the shared [SessionProgress], never a second projection, so it
-  /// never disagrees with the panel's plan. It sits above the composer and
-  /// leaves the transcript's own follow, density and find controls untouched.
-  Widget _compactSlot(BuildContext context, {required bool panelVisible}) {
-    if (panelVisible) return const SizedBox.shrink();
-    final e = Ember.of(context);
-    final snapshot = widget.supervisor?.snapshot ?? widget.snapshot;
-    final overview = widget.overview;
-    if (snapshot != null || overview != null) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(
-          Layout.pageSide,
-          Space.s8,
-          Layout.pageSide,
-          0,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (snapshot != null) SupervisorStrip(snapshot: snapshot),
-            if (snapshot != null && overview != null)
-              const SizedBox(height: Space.s6),
-            if (overview != null)
-              SessionProgress(
-                overview: overview,
-                pending: widget.pending,
-                connection: widget.connection,
-                waiting: widget.waiting,
-                // The compact area is the only surface while the panel is
-                // hidden, so it draws both the plan and the running count.
-                showPlan: true,
-                showCount: true,
-                session: widget.session,
-              ),
-          ],
-        ),
+  Widget _panel() {
+    final item = _detail.value;
+    final detail = item == null ? null : widget.detailFor?.call(context, item);
+    if (item == null || detail == null) {
+      return WatchPanel(
+        watch: widget.watch,
+        now: widget.now,
+        onJumpToDecision: _jumpTo,
+        onOpenItem: _openItem,
+        onOpenNow: () => _leaveFor(const Place.inbox()),
       );
-    }
-    final model = widget.model;
-    final read = model.read;
-    final attention = read?.entries.length;
-    final attentionWords = attention == null
-        ? (model.failure != null
-              ? 'Attention could not be read'
-              : 'Reading attention…')
-        : '$attention ${attention == 1 ? 'needs' : 'need'} you';
-    final total = model.assignments.length;
-    final running = model.assignments
-        .where((a) => a.state == MarshalAssignmentState.running)
-        .length;
-    final capacityWords =
-        '$running of $total ${total == 1 ? 'assignment' : 'assignments'} '
-        'running';
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Layout.pageSide,
-        Space.s8,
-        Layout.pageSide,
-        0,
-      ),
-      child: Wrap(
-        spacing: Space.s12,
-        runSpacing: Space.s4,
-        children: [
-          Text(attentionWords, style: e.small.tint(e.muted)),
-          Text(capacityWords, style: e.small.tint(e.muted)),
-        ],
-      ),
-    );
-  }
-
-  /// The conversation: the open task's transcript, a draft's first prompt, or
-  /// the entry that asks what to work on.
-  Widget _conversation(BuildContext context) {
-    final model = widget.model;
-    final task = model.task;
-    if (task != null) {
-      final transcript = widget.transcript;
-      if (transcript != null) return transcript;
-      // Scrollable rather than a bare Column: the header and composer are
-      // fixed height, so a short window leaves this little room and its
-      // message must not overflow it.
-      return SingleChildScrollView(
-        child: _Empty(
-          message:
-              'The conversation opens once this host’s bridge is wired; the '
-              'read above is what Marshal found.',
-          action: widget.onRetry,
-        ),
-      );
-    }
-    if (model.draftId != null) {
-      return PageBody(
-        title: 'New conversation',
-        subtitle:
-            'Send the first message to start it on ${widget.host}. Nothing is '
-            'created until then.',
-        children: const [],
-      );
-    }
-    return MarshalEntryView(
-      model: model,
-      host: widget.host,
-      now: widget.now,
-      onOpen: widget.onOpen,
-      onRetry: widget.onRetry,
-    );
-  }
-
-  /// The composer, with the recipient named above it: Marshal, on this host.
-  Widget _composerArea(BuildContext context) {
-    final draft = widget.model.draftId;
-    final task = widget.model.task;
-    final Widget? field = draft != null
-        ? MarshalDraftComposer(
-            model: widget.model,
-            host: widget.host,
-            draftId: draft,
-            onStarted: _started,
-            referenceSlot: MarshalReferenceBar(
-              model: widget.model,
-              more: widget.more,
-            ),
-          )
-        : (task != null ? widget.composer : null);
-    if (field == null) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Layout.pageSide,
-        Space.s12,
-        Layout.pageSide,
-        Space.s12,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _Recipient(host: widget.host),
-          const SizedBox(height: Space.s6),
-          field,
-        ],
-      ),
-    );
-  }
-
-  /// A draft's first send created its task: the address names the task now,
-  /// so Back returns to the conversation rather than to a draft that is gone.
-  void _started(MarshalTask task) {
-    widget.onOpen?.call(Place.marshal(host: widget.host, id: task.id));
-  }
-
-  /// How old the answer on screen is, in the design's words.
-  String _cachedAge() =>
-      relativeAge(_now.subtract(widget.model.cachedAge ?? Duration.zero), _now);
-
-  /// The connection state in words, for the header.
-  static String _connectionWords(MarshalStatus status) => switch (status) {
-    MarshalStatus.loading => 'Connecting…',
-    MarshalStatus.empty => 'Connected · no task yet',
-    MarshalStatus.unauthorized => 'Sign-in required',
-    MarshalStatus.unavailable => 'Host unreachable',
-    MarshalStatus.error => 'Read failed',
-    MarshalStatus.ready => 'Connected',
-  };
-
-  Widget _stateMessage(StateKind state) {
-    final retry = StateAction('Read again', onTap: widget.onRetry ?? () {});
-    return switch (state) {
-      StateKind.loading => const StateMessage.loading(lines: 4),
-      StateKind.empty => StateMessage.empty(
-        message:
-            'No Marshal task on ${widget.host} yet. Start one, and the asks '
-            'this host holds show up here once it has.',
-        action: StateAction('New task', onTap: _newConversation),
-      ),
-      StateKind.error => StateMessage.error(
-        message: widget.model.failure ?? 'Marshal could not read this host.',
-        retry: retry,
-      ),
-      StateKind.unavailable => StateMessage.unavailable(
-        host: widget.host,
-        lastSeen: widget.model.readAt == null
-            ? null
-            : relativeAge(widget.model.readAt!, _now),
-        action: retry,
-      ),
-      // A refused token is why nothing is here, and no retry clears one.
-      StateKind.unauthorized => StateMessage.unauthorized(host: widget.host),
-      StateKind.stale => StateMessage.stale(age: _cachedAge()),
-      StateKind.planned => StateMessage.planned(
-        name: 'Marshal',
-        note:
-            'Marshal is built; it opens once the shell wires the host’s '
-            'bridge',
-      ),
-    };
-  }
-}
-
-/// The task's own scope control (agent-first Studio, task 8).
-///
-/// It is the coordinated task's Stop, not the conversation's: the composer
-/// ends one turn, while this stops further dispatch, withdraws the task's owned
-/// submissions and cancels the workers it created — and says so as pending
-/// until the daemon confirms it, so a person is never told a task stopped
-/// before it did. A linked thread keeps its own Stop, which the sentence here
-/// says.
-class _TaskActions extends StatelessWidget {
-  const _TaskActions({
-    required this.model,
-    required this.stopping,
-    this.onStop,
-  });
-
-  final MarshalModel model;
-
-  /// Whether the stop is in flight: the control is pending and says so.
-  final bool stopping;
-
-  final VoidCallback? onStop;
-
-  @override
-  Widget build(BuildContext context) {
-    final e = Ember.of(context);
-    final failure = model.stopFailure;
-    return Row(
-      children: [
-        Flexible(
-          child: Tip(
-            message:
-                'Stops this coordinated task: no further dispatch, its owned '
-                'submissions withdrawn and the workers it started cancelled. '
-                'Linked conversations observed from here are unaffected and '
-                'keep their own Stop.',
-            child: Btn(
-              stopping ? 'Stopping…' : 'Stop task',
-              onTap: stopping ? null : onStop,
-            ),
-          ),
-        ),
-        if (failure != null) ...[
-          const SizedBox(width: Space.s8),
-          Flexible(
-            child: Text(
-              failure,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: e.small.tint(e.err),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-/// The recipient, named above the composer as the design doc asks: a person
-/// always knows who they are talking to.
-class _Recipient extends StatelessWidget {
-  const _Recipient({required this.host});
-
-  final String host;
-
-  @override
-  Widget build(BuildContext context) {
-    final e = Ember.of(context);
-    return Row(
-      children: [
-        Text('To Marshal', style: e.bodyStrong),
-        const SizedBox(width: Space.s8),
-        Flexible(
-          child: Text(
-            'on $host',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.small.tint(e.muted),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// What the open task's session may do in the factory: the read-only
-/// effective access, with each field's value and whether it comes from the
-/// project or from the session, and a read that failed without disturbing
-/// the rest of the task.
-///
-/// Nothing here writes: a session override is set from the session, and this
-/// is a report of what is in force (access decision 2). It sits in the
-/// header's disclosure, never in the transcript.
-class _FactoryAccessBody extends StatefulWidget {
-  const _FactoryAccessBody({super.key, required this.model});
-
-  final MarshalModel model;
-
-  @override
-  State<_FactoryAccessBody> createState() => _FactoryAccessBodyState();
-}
-
-class _FactoryAccessBodyState extends State<_FactoryAccessBody> {
-  bool _reading = true;
-  String? _failure;
-  MarshalAccessView? _view;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_read());
-  }
-
-  @override
-  void didUpdateWidget(_FactoryAccessBody old) {
-    super.didUpdateWidget(old);
-    if (old.model != widget.model) {
-      _view = null;
-      _failure = null;
-      _reading = true;
-      unawaited(_read());
-    }
-  }
-
-  Future<void> _read() async {
-    try {
-      final view = await widget.model.readAccess();
-      if (!mounted) return;
-      setState(() {
-        _view = view;
-        _failure = null;
-        _reading = false;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _failure = describeFailure(error);
-        _reading = false;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final e = Ember.of(context);
-    final view = _view;
-    final failure = _failure;
-    if (_reading) return const StateMessage.loading(lines: 2);
-    if (failure != null) {
-      // The failure lives in this disclosure alone: the task's conversation
-      // stays readable and its draft remains usable.
-      return Text(failure, style: e.small.tint(e.err));
-    }
-    if (view == null) {
-      return Text(
-        'What this task may do in the factory is not reported.',
-        style: e.small.tint(e.muted),
-      );
-    }
-    if (view.state != 'connected') {
-      // The bridge answers 200 in every state, and a view that is not
-      // connected carries an unresolved effective layer (a host-local task
-      // with no candidates, an ambiguous enrollment, a project the session is
-      // not associated with). Drawing those as denials would be a report the
-      // bridge never made.
-      return Text(_stateWords(view.state), style: e.small.tint(e.muted));
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Rows([
-          for (final (field, label) in marshalAccessFields)
-            RowItem(
-              name: label,
-              description: _sourceWords(field, view),
-              value: _fieldWords(field, view),
-            ),
-          RowItem(
-            name: 'Approve on its own authority',
-            description: _sourceWords(marshalAuthorityField, view),
-            value: _fieldWords(marshalAuthorityField, view),
+        Padding(
+          padding: const EdgeInsets.all(Space.s12),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: Space.s8,
+            runSpacing: Space.s8,
+            children: [
+              Btn(
+                'Back',
+                icon: Glyphs.chevron_left,
+                onTap: () => _detail.value = null,
+              ),
+              Btn(
+                'Open the item',
+                onTap: () => _leaveFor(Place.floorWithItem(widget.host, item)),
+              ),
+            ],
           ),
-        ]),
-        if (view.override != null) ...[
-          const SizedBox(height: Space.s8),
-          Text(
-            'This session has its own access. It is set from the session, '
-            'not here.',
-            style: e.small.tint(e.muted),
-          ),
-        ],
+        ),
+        const Hairline(),
+        Expanded(child: detail),
       ],
     );
   }
 
-  /// Where one field's value comes from: the session's own layer when it
-  /// carries the field, and the project's otherwise.
-  static String _sourceWords(String field, MarshalAccessView view) {
-    final override = view.override;
-    final fromSession =
-        override != null && _set(override.access, field) != _unset;
-    return fromSession ? 'From this session' : 'From the project';
-  }
-
-  /// Why a view that is not connected reports no access: the bridge's own
-  /// state in a person's words, and never a denial it did not compute.
-  static String _stateWords(String state) => switch (state) {
-    'unavailable' =>
-      'This session has no project the daemon tracks yet, so what it may do '
-          'in the factory is not known.',
-    'ambiguous' =>
-      'This session could be on more than one project, so what it may do in '
-          'the factory is not resolved.',
-    'unauthorized' =>
-      'This session is not associated with the project it named, so what it '
-          'may do in the factory is not known.',
-    'unsupported' =>
-      'This daemon has no Studio connection, so what this session may do in '
-          'the factory is not reported.',
-    _ =>
-      'This session is not connected, so what it may do in the factory is '
-          'not known.',
-  };
-
-  /// A field's effective value in words. The bridge resolves `effective`, so
-  /// the row reports it rather than recomputing another surface's policy.
-  static String _fieldWords(String field, MarshalAccessView view) {
-    if (field == marshalAuthorityField) {
-      return switch (view.effective.approvalAuthority) {
-        'standing' => 'Standing',
-        'user_directed' => 'When you direct it',
-        _ => 'None',
-      };
+  /// The conversation, under what is wrong with the page when something is.
+  Widget _conversation(BuildContext context) {
+    final watch = widget.watch;
+    final store = widget.store;
+    final view = widget.view;
+    final trouble = _trouble();
+    final said = store != null && store.roots.isNotEmpty;
+    final hasMore = watch.decisions.isNotEmpty || watch.quietLine != null;
+    final Widget? body;
+    if (store != null && view != null && (said || hasMore)) {
+      body = _transcript(store, view);
+    } else if (trouble != null) {
+      body = null;
+    } else if (watch.isFirstUse) {
+      body = MarshalFirstUse(
+        waiting: watch.othersInNow + watch.openDecisions.length,
+        queued: watch.counts?.queued,
+        onStart: view == null ? null : (text) => view.draft = text,
+      );
+    } else if (store != null && store.status == StackStatus.ready) {
+      body = const SizedBox.shrink();
+    } else {
+      body = const Align(
+        alignment: Alignment.topCenter,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.symmetric(
+            horizontal: Layout.pageSide,
+            vertical: Space.s24,
+          ),
+          child: StateMessage.loading(lines: 4),
+        ),
+      );
     }
-    return _bool(view.effective, field) == true ? 'Allowed' : 'Not allowed';
+    final child = widget.child;
+    final Widget filled = body == null
+        ? SingleChildScrollView(
+            child: _Column(top: Space.s24, child: trouble!),
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (trouble != null) ...[
+                _Column(top: Space.s12, bottom: Space.s12, child: trouble),
+                const Hairline(),
+              ],
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxWidth: Layout.reading + Layout.pageSide * 2,
+                    ),
+                    child: body,
+                  ),
+                ),
+              ),
+            ],
+          );
+    return NotificationListener<Notification>(
+      onNotification: (notification) {
+        if (notification is ScrollNotification ||
+            notification is ScrollMetricsNotification) {
+          _lookSoon();
+        }
+        return false;
+      },
+      child: KeyedSubtree(
+        key: _viewport,
+        child: child == null
+            ? filled
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(flex: 3, child: filled),
+                  const Hairline(),
+                  Expanded(flex: 2, child: child),
+                ],
+              ),
+      ),
+    );
   }
 
-  /// Whether a layer states this field at all, as a sentinel distinct from
-  /// false: an explicit false is a denial, and an unset field inherits.
-  static int get _unset => 2;
-
-  static int _set(MarshalFactoryAccess access, String field) {
-    if (field == marshalAuthorityField) {
-      return access.approvalAuthority == null ? _unset : 1;
-    }
-    final value = _bool(access, field);
-    if (value == null) return _unset;
-    return value ? 1 : 0;
+  /// What is wrong, in §7's own components, or null when nothing is.
+  Widget? _trouble() {
+    final watch = widget.watch;
+    final retry = StateAction(
+      'Try again',
+      onTap: () => unawaited(watch.refresh()),
+    );
+    final readAt = watch.readAt;
+    return switch (watch.state) {
+      MarshalPageState.unauthorized => StateMessage.unauthorized(
+        host: widget.host,
+      ),
+      MarshalPageState.unreachable => StateMessage.unavailable(
+        host: widget.host,
+        lastSeen: readAt == null ? null : relativeAge(readAt, widget.now),
+        action: retry,
+      ),
+      // A daemon that answered with no agent, and one that cannot run one, are
+      // a fact about it. A read that failed is a fault, and says so.
+      MarshalPageState.notRunning =>
+        watch.task == null && !watch.unsupported
+            ? StateMessage.error(
+                message:
+                    watch.notRunningBecause ?? 'Marshal could not be read.',
+                retry: retry,
+              )
+            : StateMessage.unreadable(
+                what: 'Marshal',
+                reason: watch.notRunningBecause ?? marshalUnsupportedWords,
+                action: retry,
+              ),
+      MarshalPageState.stale => StateMessage.stale(
+        age: relativeAge(readAt ?? widget.now, widget.now),
+        detail:
+            'This could not be read again, so its buttons wait until it can.',
+      ),
+      _ => null,
+    };
   }
 
-  static bool? _bool(MarshalFactoryAccess access, String field) =>
-      switch (field) {
-        'read' => access.read,
-        'createDraft' => access.createDraft,
-        'editDraft' => access.editDraft,
-        'answerQuestion' => access.answerQuestion,
-        'approveAndQueue' => access.approveAndQueue,
-        'operate' => access.operate,
-        'merge' => access.merge,
-        _ => null,
-      };
-}
-
-/// The composer of a Marshal draft: the kit's composer, bound to the draft's
-/// own view state, so two drafts never share what was typed and switching away
-/// keeps it.
-class MarshalDraftComposer extends StatefulWidget {
-  const MarshalDraftComposer({
-    super.key,
-    required this.model,
-    required this.host,
-    required this.draftId,
-    this.onStarted,
-    this.referenceSlot,
-  });
-
-  final MarshalModel model;
-  final String host;
-  final String draftId;
-
-  /// What the draft became: the first send created the task.
-  final void Function(MarshalTask task)? onStarted;
-
-  /// The reference slot above the field: removable chips, the exact block
-  /// the first send carries and the picker of authorized resources. Null
-  /// leaves the draft composer as it was before references existed.
-  final Widget? referenceSlot;
-
-  @override
-  State<MarshalDraftComposer> createState() => _MarshalDraftComposerState();
-}
-
-class _MarshalDraftComposerState extends State<MarshalDraftComposer> {
-  late final TextEditingController _text = TextEditingController(
-    text: _view.draft,
-  );
-
-  /// The view this composer is listening to. It is rebound when the draft or
-  /// the model changes: a listener still attached to the old view leaves the
-  /// new one unseen, and a listener never removed outlives the widget.
-  late ThreadViewState _view = _viewFor();
-
-  ThreadViewState _viewFor() =>
-      widget.model.viewFor(MarshalModel.viewKeyForDraft(widget.draftId));
-
-  @override
-  void initState() {
-    super.initState();
-    _view.addListener(_syncFromView);
-    _text.addListener(_syncToView);
-  }
-
-  @override
-  void didUpdateWidget(MarshalDraftComposer old) {
-    super.didUpdateWidget(old);
-    if (old.draftId == widget.draftId && old.model == widget.model) return;
-    _view.removeListener(_syncFromView);
-    _view = _viewFor();
-    _view.addListener(_syncFromView);
-    _syncFromView();
-  }
-
-  @override
-  void dispose() {
-    _view.removeListener(_syncFromView);
-    _text
-      ..removeListener(_syncToView)
-      ..dispose();
-    super.dispose();
-  }
-
-  void _syncFromView() {
-    if (_text.text == _view.draft) return;
-    // The caret goes after the text, which is what makes a prefill a question
-    // waiting for its rest (factory-manager D10). Only a sync that changes the
-    // text moves it, so a caret placed while typing is left alone.
-    _text
-      ..text = _view.draft
-      ..selection = TextSelection.collapsed(offset: _text.text.length);
-  }
-
-  void _syncToView() {
-    if (_view.draft == _text.text) return;
-    _view.draft = _text.text;
-  }
-
-  Future<void> _send() async {
-    // The draft's own id is the request's identity: a repeated send, or a
-    // retry after a failure, carries the same request id and creates the
-    // task only once.
-    final task = await widget.model.start(widget.draftId, _text.text);
-    if (task == null || !mounted) return;
-    // The task exists now: the draft's text belongs to its first message, and
-    // the address names the task from here on.
-    _view.draft = '';
-    widget.onStarted?.call(task);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: Listenable.merge([widget.model, _view]),
-      builder: (context, _) {
-        final e = Ember.of(context);
-        final failure = widget.model.failure;
+  Widget _transcript(StackStore store, ThreadViewState view) {
+    final watch = widget.watch;
+    final briefing = _briefing!;
+    final first = watch.firstUnseen;
+    final quiet = watch.quietLine;
+    final e = Ember.of(context);
+    return Transcript(
+      store: store,
+      view: view,
+      now: widget.now,
+      flush: true,
+      accessory: widget.accessory,
+      onOpenSubagent: widget.onOpenSubagent,
+      links: TranscriptLinks(
+        mark: watch.linkNumbers,
+        open: (href) {
+          final place = watch.placeFor(href);
+          if (place == null) return null;
+          final item = place.floorItem;
+          return item == null
+              ? () => _leaveFor(place)
+              : () => _openItem(item.id);
+        },
+      ),
+      turnHeader: (context, prompt) {
+        final update = watch.updateFor(prompt.message?.content ?? '');
+        if (update == null) return null;
+        return UpdateBlock(
+          update: update,
+          now: widget.now,
+          first: first != null && update.at.isAtSameMomentAs(first),
+        );
+      },
+      turnFooter: (context, turn) {
+        final notes = briefing.byTurn[turn];
+        if (notes == null) return null;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (widget.referenceSlot != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: Space.s8),
-                child: widget.referenceSlot!,
-              ),
-            Composer(
-              controller: _text,
-              hint: 'Ask Marshal what needs you…',
-              // No session exists until the first send, so there is no mode to
-              // name and none is claimed.
-              mode: null,
-              model: null,
-              onSend: widget.model.starting ? null : () => _send(),
-            ),
-            if (failure != null)
-              Padding(
-                padding: const EdgeInsets.only(top: Space.s4),
-                child: Text(failure, style: e.small.tint(e.err)),
-              ),
+            TurnNotes(notes: notes),
+            for (final decision in notes.decisions) _card(decision),
           ],
         );
       },
+      tail: briefing.unplaced.isEmpty && quiet == null
+          ? null
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (quiet != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: Space.s16),
+                    child: Text(quiet, style: e.small.tint(e.muted)),
+                  ),
+                for (final decision in briefing.unplaced) _card(decision),
+              ],
+            ),
+    );
+  }
+
+  Widget _card(MarshalDecisionView decision) => _CardSight(
+    key: ValueKey('decision/${decision.id}'),
+    id: decision.id,
+    cards: _cards,
+    child: MarshalDecisionCard(
+      decision: decision,
+      now: widget.now,
+      onAnswer: (option) => _press(decision, option),
+      onOpenItem: _openItem,
+    ),
+  );
+
+  /// What sits under the conversation: the way back to a question that scrolled
+  /// away, and the composer.
+  List<Widget> _foot(BuildContext context) {
+    final e = Ember.of(context);
+    final watch = widget.watch;
+    final hidden = [
+      for (final decision in watch.openDecisions)
+        if (_outOfSight.contains(decision.id)) decision,
+    ];
+    final build = widget.composer;
+    final running =
+        watch.task != null && watch.state != MarshalPageState.notRunning;
+    final composer = build == null || !running ? null : build(_consume);
+    final failure = watch.pauseFailure;
+    if (hidden.isEmpty && composer == null && failure == null) return const [];
+    return [
+      _Column(
+        top: Space.s8,
+        bottom: Space.s16,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (failure != null) ...[
+              Text(failure, style: e.small.tint(e.err)),
+              const SizedBox(height: Space.s8),
+            ],
+            if (hidden.isNotEmpty && widget.store != null) ...[
+              Surface(
+                tone: SurfaceTone.attention,
+                radius: Radii.control,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Space.s12,
+                  vertical: Space.s6,
+                ),
+                onTap: () => _jumpTo(hidden.first.id),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        hidden.length == 1
+                            ? '1 decision waiting'
+                            : '${hidden.length} decisions waiting',
+                        style: e.bodyStrong.tint(e.warn),
+                      ),
+                    ),
+                    Icon(
+                      Glyphs.arrow_down,
+                      size: Sizes.iconInline,
+                      color: e.muted,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: Space.s8),
+            ],
+            ?composer,
+          ],
+        ),
+      ),
+    ];
+  }
+}
+
+/// Marshal's one header line: its name, how it is, and one menu (D17). Under
+/// the shell it is the shell's bar; alone it is the same bar without the
+/// shell's controls.
+class MarshalBar extends StatelessWidget {
+  const MarshalBar({super.key, this.sentence, this.menu});
+
+  final String? sentence;
+  final Widget? menu;
+
+  @override
+  Widget build(BuildContext context) {
+    final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final sentence = this.sentence;
+    final menu = this.menu;
+    // The compact bar centres its second row, so the sentence and its menu are
+    // one child as wide as the row: the sentence then starts at its edge and
+    // stays there whatever it says.
+    final subtitle = compact ? null : sentence;
+    final actions = [
+      if (compact && (sentence != null || menu != null))
+        _CompactLine(sentence: sentence ?? '', menu: menu)
+      else
+        ?menu,
+    ];
+    final scope = TopBarScope.maybeOf(context);
+    return scope?.bar(title: 'Marshal', subtitle: subtitle, actions: actions) ??
+        TopBar(
+          title: 'Marshal',
+          subtitle: subtitle,
+          actions: actions,
+          compact: compact,
+        );
+  }
+}
+
+/// The status sentence and the menu on a phone's bar, leaving the end of the
+/// row to the one control the shell adds there.
+class _CompactLine extends StatelessWidget {
+  const _CompactLine({required this.sentence, this.menu});
+
+  final String sentence;
+  final Widget? menu;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return LayoutBuilder(
+      builder: (context, box) => SizedBox(
+        width: box.maxWidth - Sizes.touch - Space.s8,
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                sentence,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: e.small.tint(e.muted),
+              ),
+            ),
+            ?menu,
+          ],
+        ),
+      ),
     );
   }
 }
 
-/// A quiet line and one action, where a conversation would be.
-class _Empty extends StatelessWidget {
-  const _Empty({required this.message, this.action});
+/// A band held to the conversation's own column.
+class _Column extends StatelessWidget {
+  const _Column({required this.child, this.top = 0, this.bottom = 0});
 
-  final String message;
-  final VoidCallback? action;
+  final Widget child;
+  final double top;
+  final double bottom;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(
-      Layout.pageSide,
-      Layout.pageTop,
-      Layout.pageSide,
-      Space.s16,
-    ),
-    child: StateMessage.empty(
-      message: message,
-      action: StateAction('Read again', onTap: action ?? () {}),
+    padding: EdgeInsets.fromLTRB(Layout.pageSide, top, Layout.pageSide, bottom),
+    child: Align(
+      alignment: Alignment.topCenter,
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: Layout.reading),
+        child: SizedBox(width: double.infinity, child: child),
+      ),
     ),
   );
+}
+
+/// Registers where a decision's card is drawn, for as long as it is.
+class _CardSight extends StatefulWidget {
+  const _CardSight({
+    super.key,
+    required this.id,
+    required this.cards,
+    required this.child,
+  });
+
+  final String id;
+  final Map<String, BuildContext> cards;
+  final Widget child;
+
+  @override
+  State<_CardSight> createState() => _CardSightState();
+}
+
+class _CardSightState extends State<_CardSight> {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    widget.cards[widget.id] = context;
+  }
+
+  @override
+  void dispose() {
+    if (widget.cards[widget.id] == context) widget.cards.remove(widget.id);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

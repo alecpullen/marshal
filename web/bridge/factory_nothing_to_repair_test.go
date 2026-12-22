@@ -1,6 +1,8 @@
 package bridge
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +31,252 @@ func nothingToRepairItem() FactoryItem {
 		{At: time.Now(), Kind: "parked_waiting", EffectID: "park-1", Message: "implement"},
 	}
 	return i
+}
+
+// repairlessRoundItem is nothingToRepairItem with the round's head published
+// to the delivery pull request and its checks read on that head: the round was
+// granted for a repair the journal owes nothing for, and the evidence the
+// re-read reads is the round's own pull request, checks and review.
+func repairlessRoundItem() FactoryItem {
+	i := nothingToRepairItem()
+	i.PRs = []FactoryPR{{Number: 1, HeadRef: "marshal/factory/item", BaseRef: "main", State: "open", Draft: true, HeadSHA: "head", BaseSHA: "base"}}
+	i.Rounds[0].CI = &FactoryCI{HeadSHA: "head", Complete: true}
+	return i
+}
+
+// TestRepairlessRoundWaitsOnPendingChecks: a granted round with no cause
+// recorded, a published head and checks still running is not opened and does
+// not ask the person (factory nothing-to-repair D1): the item waits on the
+// checks in checking, as it does after a publish.
+func TestRepairlessRoundWaitsOnPendingChecks(t *testing.T) {
+	i := repairlessRoundItem()
+	i.Rounds[0].CI.Checks = []FactoryCheck{{Key: FactoryCheckKey{Name: "test"}, SHA: "head", Status: "in_progress"}}
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e != nil {
+		t.Fatalf("derived %+v, want nothing while the checks run", e)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none: the checks are owed, not a question", got.Decision)
+	}
+	if got.State != "checking" {
+		t.Fatalf("state = %q, want checking", got.State)
+	}
+}
+
+// TestRepairlessRoundWaitExitsWhenChecksFinish: the wait in checking is not
+// where the item stays. The checks observed on the round's published head are
+// recorded on the round (factory nothing-to-repair D1), so the pass that reads
+// them finished derives the step they support instead of landing the item in
+// checking again with the checks it was opened with.
+func TestRepairlessRoundWaitExitsWhenChecksFinish(t *testing.T) {
+	i := repairlessRoundItem()
+	now := time.Now()
+	pending := &FactoryCI{HeadSHA: "head", Complete: false,
+		Checks: []FactoryCheck{{Key: FactoryCheckKey{Name: "test"}, SHA: "head", Status: "in_progress"}}}
+	got, e, err := AdvanceFactory(i, FactoryObservation{CI: pending}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e != nil || got.Decision != nil {
+		t.Fatalf("derived %+v decision %+v, want a wait", e, got.Decision)
+	}
+	if got.State != "checking" {
+		t.Fatalf("state = %q, want checking", got.State)
+	}
+	if got.Rounds[0].CI == nil || len(got.Rounds[0].CI.Checks) != 1 {
+		t.Fatalf("the round did not record the observed checks: %+v", got.Rounds[0].CI)
+	}
+	passed := &FactoryCI{HeadSHA: "head", Complete: true}
+	next, e, err := AdvanceFactory(got, FactoryObservation{CI: passed}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Decision != nil {
+		t.Fatalf("decision = %+v, want none: the checks finished", next.Decision)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("derived %+v, want the reviewer spawned once the checks passed", e)
+	}
+}
+
+// TestRepairlessRoundBlockedChecksAsk: a check on the round's head that
+// cannot be read asks the established ci_unavailable question, as the
+// ready-evidence re-read does when its checks are blocked.
+func TestRepairlessRoundBlockedChecksAsk(t *testing.T) {
+	i := repairlessRoundItem()
+	blocked := &FactoryCI{HeadSHA: "head", Complete: true,
+		Checks: []FactoryCheck{{Key: FactoryCheckKey{Name: "test"}, SHA: "head", Status: "completed", Conclusion: "cancelled"}}}
+	got, e, err := AdvanceFactory(i, FactoryObservation{CI: blocked}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e != nil {
+		t.Fatalf("derived %+v, want the question", e)
+	}
+	if got.Decision == nil || got.Decision.Kind != "ci_unavailable" {
+		t.Fatalf("decision = %+v, want ci_unavailable", got.Decision)
+	}
+}
+
+// TestRepairlessRoundSpawnsReviewerWhenUnreviewed: the same item with its
+// checks passed and no review of that head derives the reviewer, the whole
+// post-publish step (factory nothing-to-repair D1).
+func TestRepairlessRoundSpawnsReviewerWhenUnreviewed(t *testing.T) {
+	i := repairlessRoundItem()
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none: the reviewer is the next step", got.Decision)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("derived %+v, want the reviewer spawned", e)
+	}
+}
+
+// TestRepairlessRoundSetsReadyWhenClean: the same item whose head is reviewed
+// clean and whose checks passed derives ready, the condition the readiness
+// branch above it reads (factory nothing-to-repair D1).
+func TestRepairlessRoundSetsReadyWhenClean(t *testing.T) {
+	i := repairlessRoundItem()
+	i.Rounds[0].Review = &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head", Findings: []ReviewFinding{}}
+	pr := i.PRs[0]
+	ci := FactoryCI{HeadSHA: "head", Complete: true}
+	got, e, err := AdvanceFactory(i, FactoryObservation{PR: &pr, CI: &ci}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none: the round is ready", got.Decision)
+	}
+	if e == nil || e.Kind != "set_ready" {
+		t.Fatalf("derived %+v, want the ready step", e)
+	}
+}
+
+// TestRepairlessRoundWithFailedCheckRepairs: a failed check on the round's
+// head is a cause the round answers (factory nothing-to-repair D1), so the
+// implement round opens with the failed check named rather than a question no
+// work answers.
+func TestRepairlessRoundWithFailedCheckRepairs(t *testing.T) {
+	i := repairlessRoundItem()
+	i.Rounds[0].CI.Checks = []FactoryCheck{{Key: FactoryCheckKey{Name: "test"}, SHA: "head", Status: "completed", Conclusion: "failure", URL: "https://forge.test/check/1", LogTail: "the gate failed"}}
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none: a failed check is a cause", got.Decision)
+	}
+	if e == nil || e.Kind != "implement" || e.Round != 2 {
+		t.Fatalf("derived %+v, want the repair round", e)
+	}
+	causes := factoryRoundCausesOf(got, e.Round, len(got.Effects)-1)
+	if len(causes.Checks) != 1 || causes.Checks[0].Key.Name != "test" {
+		t.Fatalf("the round's causes = %+v, want the failed check named", causes.Checks)
+	}
+}
+
+// TestRepairlessRoundDivergedHeadStillAsks: only an unplaceable item asks
+// (factory nothing-to-repair D2). A pull request whose head is not the round's
+// head, with nothing unpublished, places no step, so the decision is raised and
+// it names both heads.
+func TestRepairlessRoundDivergedHeadStillAsks(t *testing.T) {
+	i := repairlessRoundItem()
+	i.PRs[0].HeadSHA = "other-head"
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, time.Now())
+	if err != nil {
+		t.Fatalf("the guard returned %v, want the decision it raises", err)
+	}
+	if e != nil {
+		t.Fatalf("derived %+v, want the question", e)
+	}
+	if got.Decision == nil || got.Decision.Kind != "nothing_to_repair" {
+		t.Fatalf("decision = %+v, want nothing_to_repair", got.Decision)
+	}
+	for _, want := range []string{"other-head", "head", "nothing to repair", "check the item again"} {
+		if !strings.Contains(got.Decision.Reason, want) {
+			t.Fatalf("the decision does not say %q: %q", want, got.Decision.Reason)
+		}
+	}
+}
+
+// repairlessReconcileEffects observes a settled item with nothing in flight: the
+// reconcile pass reads no effect, no forge error and no worker, so what it does
+// to the item's decision is the decision's alone.
+type repairlessReconcileEffects struct{}
+
+func (repairlessReconcileEffects) Execute(context.Context, FactoryItem, FactoryEffect) (FactoryOutcome, error) {
+	return FactoryOutcome{}, nil
+}
+
+func (repairlessReconcileEffects) Observe(context.Context, FactoryItem) (FactoryObservation, error) {
+	return FactoryObservation{}, nil
+}
+
+// TestReconcileClearsNothingToRepair: "check the item again" on an item stopped
+// for nothing to repair clears the decision instead of bumping the version with
+// nothing behind it (factory nothing-to-repair D3), and the next derivation
+// reads the evidence and takes the step it supports.
+func TestReconcileClearsNothingToRepair(t *testing.T) {
+	ctx := context.Background()
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	created, err := s.Create(factoryReq(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := repairlessRoundItem()
+	i, err := s.Update(created.ID, "decision", created.Version, json.RawMessage(`{"decision":true}`), func(dst *FactoryItem) error {
+		id, version := dst.ID, dst.Version
+		*dst = base
+		dst.ID, dst.Version = id, version
+		factoryDecision(dst, "nothing_to_repair", factoryNothingToRepairDetail(*dst, dst.Rounds[0], 2), now)
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i.Decision == nil || i.Decision.Kind != "nothing_to_repair" {
+		t.Fatalf("the test's premise is wrong: decision = %+v", i.Decision)
+	}
+	c := NewFactoryController(s, repairlessReconcileEffects{}, time.Now)
+	got, err := c.reconcile(ctx, i, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("check again left the decision in place: %+v", got.Decision)
+	}
+	if got.State != factoryStateAfterRecovery(got.Effects[len(got.Effects)-1]) {
+		t.Fatalf("state = %q, want the state its last effect runs in", got.State)
+	}
+	noted := false
+	for _, ev := range got.History {
+		if ev.Kind == "nothing_to_repair_rechecked" {
+			noted = true
+		}
+	}
+	if !noted {
+		t.Fatalf("the reconcile journalled no nothing_to_repair_rechecked event: %+v", got.History)
+	}
+	next, e, err := AdvanceFactory(got, FactoryObservation{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Decision != nil {
+		t.Fatalf("after check again the item still asks: %+v", next.Decision)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("derived %+v, want the step the evidence supports", e)
+	}
 }
 
 // TestFactoryRoundWithNothingToRepairIsNotSent is design D4's guard: a round

@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -8,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/tui/chrome"
 	"marshal/internal/app/tui/dock"
@@ -102,7 +104,29 @@ func (p *BrowserPanel) Update(msg tea.Msg) tea.Cmd {
 			return func() tea.Msg { return ClosedMsg{} }
 		case "tab":
 			if p.prefs.List != nil {
-				return p.enterPreferences()
+				if res, err := p.prefs.List(); err == nil {
+					p.prefEntries = res.Entries
+					p.prefUnavailable = res.Unavailable
+					p.prefErr = nil
+					p.mode = modePreferences
+					p.prefArmed = false
+					p.prefCursor = 0
+					return func() tea.Msg { return PreferenceTabMsg{} }
+				} else if !acpclient.IsCode(err, acpwire.CodeNoDatabase) {
+					p.prefEntries = nil
+					p.prefUnavailable = ""
+					p.prefErr = err
+					p.mode = modePreferences
+					return func() tea.Msg { return PreferenceTabMsg{} }
+				} else if !p.hasSuggestions() {
+					p.prefEntries = nil
+					p.prefUnavailable = "preferences unavailable: no host-local preference ledger"
+					p.prefErr = nil
+					p.mode = modePreferences
+					p.prefArmed = false
+					p.prefCursor = 0
+					return func() tea.Msg { return PreferenceTabMsg{} }
+				}
 			}
 			return p.enterSuggestions()
 		case "enter":
@@ -282,7 +306,7 @@ func (p *BrowserPanel) loadPreferences() {
 	if err != nil {
 		p.prefEntries = nil
 		p.prefUnavailable = ""
-		if strings.Contains(err.Error(), "no database") {
+		if acpclient.IsCode(err, acpwire.CodeNoDatabase) {
 			p.prefUnavailable = "preferences unavailable: no host-local preference ledger"
 			p.prefErr = nil
 		} else {
@@ -459,6 +483,14 @@ func (p *BrowserPanel) viewPreferences(width, maxHeight int) string {
 	}
 	ph := min(lipgloss.Height(content)+1, maxHeight)
 	return chrome.PanelWithHints("Preferences", "⏎ approve/edit · d dismiss · ctrl+d forget · c convert · tab memory · esc close", content, pw, ph, true, theme.Current())
+}
+
+func (p *BrowserPanel) hasSuggestions() bool {
+	if p.sugg.List == nil {
+		return false
+	}
+	res, err := p.sugg.List(context.Background())
+	return err == nil && (len(res.Pending) > 0 || len(res.Resolved) > 0)
 }
 
 func (p *BrowserPanel) selectedID() string {

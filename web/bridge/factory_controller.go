@@ -7048,12 +7048,22 @@ func (c *FactoryController) prefetchTickObservations(ctx context.Context, items 
 	if len(targets) == 0 {
 		return
 	}
-	if len(targets) == 1 {
-		// One target needs no worker: the read runs inline, with no goroutine
-		// overhead and nothing to wait for.
-		if ctx.Err() == nil && !c.observationPaused() {
-			c.observeFor(ctx, targets[0])
+	if ctx.Err() != nil || c.observationPaused() {
+		return
+	}
+	if len(targets) > 1 && !factoryEffectInFlight(targets[0]) {
+		// Items with no effect in flight are read one at a time: a rate limit
+		// the first meets must pause the rest before another asks the forge.
+		for _, item := range targets {
+			if ctx.Err() != nil || c.observationPaused() {
+				return
+			}
+			c.observeFor(ctx, item)
 		}
+		return
+	}
+	if len(targets) == 1 {
+		c.observeFor(ctx, targets[0])
 		return
 	}
 	workers := factoryObserveConcurrency

@@ -265,12 +265,13 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		// author put it. The sparse [models.overrides] table is hoisted into
 		// the user config below, like [models.presets].
 		if mergeProject.Models != nil &&
-			(mergeProject.Models.Default != nil || mergeProject.Models.Fast != nil || mergeProject.Models.Reviewer != nil) {
+			(mergeProject.Models.Default != nil || mergeProject.Models.Fast != nil || mergeProject.Models.Reviewer != nil || mergeProject.Models.Marshal != nil) {
 			projectModelsIgnored = true
 			withoutSlots := *mergeProject.Models
 			withoutSlots.Default = nil
 			withoutSlots.Fast = nil
 			withoutSlots.Reviewer = nil
+			withoutSlots.Marshal = nil
 			mergeProject.Models = &withoutSlots
 		}
 		projectNorm, projectNotices, nerr := normalizeInteractionFile(mergeProject, LayerProject.String())

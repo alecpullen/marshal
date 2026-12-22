@@ -319,6 +319,24 @@ func (s *marshalWatchStore) OpenDecisions() []contract.MarshalDecision {
 	return out
 }
 
+// RecentActions returns every action the store keeps, newest first.
+//
+// It is what the limits read to count Marshal's own retries inside the window
+// (marshal_limits.go). The bounded read the Studio draws returns fewer — fifty
+// of two hundred — and a count taken from it would undercount the retries the
+// moment Marshal had done anything else.
+func (s *marshalWatchStore) RecentActions() []contract.MarshalAction {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	return append([]contract.MarshalAction(nil), s.actions...)
+}
+
 // PutCommitment creates or updates one commitment and reports the record the
 // store now holds.
 //

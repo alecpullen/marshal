@@ -4100,10 +4100,8 @@ final screens = <ScreenCase>[
     ready: () => _workItemScreen(decisionKind: 'finding_dispute'),
     states: {
       for (final state in requiredStates)
-        state: () => _workItemScreen(
-          state: state,
-          decisionKind: 'finding_dispute',
-        ),
+        state: () =>
+            _workItemScreen(state: state, decisionKind: 'finding_dispute'),
     },
   ),
   // An unknown outcome after a worker's turn: the stop names the worker.
@@ -7299,7 +7297,8 @@ contract.FactoryItem _workItem({
           'kind': decisionKind,
           // A delivery decision is journalled with no question, only the
           // sentence naming the pull request that merged (factory_delivery.go).
-          'question': decisionKind == 'delivery_decision' ||
+          'question':
+              decisionKind == 'delivery_decision' ||
                   decisionKind == 'finding_dispute'
               ? ''
               : 'Which inspection does the inspector show?',

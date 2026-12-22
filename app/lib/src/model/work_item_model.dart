@@ -2257,8 +2257,7 @@ Ask _findingDisputeAsk(
     title: title.isEmpty ? 'A finding is disputed' : title,
     body: body,
     actions: [
-      for (final label in ordered)
-        AskAction(label, primary: label == reviewer),
+      for (final label in ordered) AskAction(label, primary: label == reviewer),
     ],
     since: DateTime.tryParse(decision.createdAt) ?? since,
     source: AskSource.factory,

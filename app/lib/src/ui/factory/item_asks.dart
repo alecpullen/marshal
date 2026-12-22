@@ -381,7 +381,8 @@ class _ItemAsksState extends State<ItemAsks> {
     // The answer field is the card's own, inside its border and ahead of the
     // action it enables (§5): a field drawn under the card asks for an answer
     // outside the room the question was given.
-    final answerField = ask.kind == model.AskKind.decision &&
+    final answerField =
+        ask.kind == model.AskKind.decision &&
             widget.item.decisionKind != 'finding_dispute'
         ? Field(
             label: 'Your answer',

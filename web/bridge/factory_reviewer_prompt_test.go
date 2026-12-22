@@ -19,6 +19,7 @@ func TestFactoryReviewPromptGrantsChecksButNotEdits(t *testing.T) {
 	}
 	for _, want := range []string{
 		"You may run commands to check a claim, but you cannot change the code.",
+		"Your session holds the verify grant, so tests, builds and scripts run directly in Ask mode. Do not request Act: it is always refused.",
 		"The required checks run the full suites on this head separately, so run targeted checks",
 		"scripts/ui-shots.sh",
 		"image.view",
@@ -121,6 +122,7 @@ func TestFactoryReviewPromptRequiresLookingAtVisibleChanges(t *testing.T) {
 	for _, want := range []string{
 		"reading the code is not a review of it. Render it and look before you report",
 		"open every PNG it prints with image.view",
+		"Render them in this checkout: pictures in another worker's folder cannot be opened.",
 		"app/test/support/screens.dart",
 		"Passing widget tests, goldens or analysis do not stand in for looking",
 		"A child you delegate to cannot see images.",

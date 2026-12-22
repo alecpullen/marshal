@@ -123,7 +123,7 @@ List<NowGroup> nowGroups({
   List<Ask> asksForOrder(FloorOrderSummary order) {
     final matched = <Ask>[];
     for (final ask in askList) {
-      if (!_askIsSubject(ask, order)) continue;
+      if (!askIsSubject(ask, order)) continue;
       matched.add(ask);
       consumedAsks.add(ask.key);
     }
@@ -310,7 +310,7 @@ int _compareNewestActivity(NowEntry a, NowEntry b) {
 
 /// Whether [ask]'s subject is [order]'s item: a work item's own ask, or a
 /// worker's parked request on it.
-bool _askIsSubject(Ask ask, FloorOrderSummary order) {
+bool askIsSubject(Ask ask, FloorOrderSummary order) {
   if (ask.host != order.host) return false;
   if (ask.thread?.id == order.item.id) return true;
   if (ask.id.startsWith('${order.item.id}:')) return true;
@@ -342,6 +342,34 @@ String? _askWhere(Ask ask) {
   if (project.isEmpty) return host;
   if (host.isEmpty) return project;
   return '$project · $host';
+}
+
+/// The entry Work's pane shows for [order]: the same shape a Now row has, built
+/// from the order and the words Work's own row says ([sentence]), so the
+/// detail pane Now draws can be drawn beside Work's list.
+///
+/// [kind] is the group the pane words the item under, and [ask] the inbox ask
+/// whose subject is the item, when there is one.
+NowEntry nowEntryOfOrder(
+  FloorOrderSummary order, {
+  required NowGroupKind kind,
+  required String sentence,
+  Ask? ask,
+}) {
+  final stageIndex = Stage.values.indexOf(order.stage);
+  return NowEntry(
+    host: order.host,
+    id: order.item.id,
+    kind: kind,
+    title: _titleOf(order),
+    sentence: sentence,
+    where: _whereOf(order),
+    since: lastActiveOfItem(order.item),
+    ask: ask,
+    order: order,
+    stage: stageIndex < 0 ? null : stageIndex,
+    round: _roundTooltip(order),
+  );
 }
 
 /// The stage tooltip: "Implement · round 1 of 3", or the stage word alone

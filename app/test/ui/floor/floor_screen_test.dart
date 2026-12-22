@@ -220,17 +220,17 @@ void main() {
       height: 900,
     );
 
-    expect(find.text('Factory floor'), findsOneWidget);
+    expect(find.text('Work'), findsWidgets);
     // The Floor opens on the attention list (floor-attention D1): the three
     // views, the grouping control and a row per item.
     expect(find.text('List'), findsOneWidget);
     expect(find.text('Timeline'), findsOneWidget);
     expect(find.text('Queue'), findsOneWidget);
     expect(find.byType(FloorList), findsOneWidget);
-    expect(find.text('Group by'), findsOneWidget);
-    expect(find.text('Waiting on'), findsOneWidget);
-    expect(find.text('Programme'), findsOneWidget);
-    expect(find.text('Stage'), findsOneWidget);
+    // The grouping is one dropdown in the list's header, not three chips.
+    expect(find.text('Group by'), findsNothing);
+    expect(find.text('Waiting on \u25BE'), findsOneWidget);
+    expect(find.text('Programme \u25BE'), findsNothing);
     for (final title in const [
       'Draft intake workflow',
       'Stacked PR DAG & conduits',

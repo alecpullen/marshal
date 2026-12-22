@@ -2485,6 +2485,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         read: _read,
         failure: _failure,
         floorItem: _place.floorItem,
+        // The same ask rules Now answers through, so a row's action and the
+        // pane's card on Work do what they do on the item's page.
+        itemAsksFor: widget.services.factory.factory == null
+            ? null
+            : (view, {required command, error}) => _nowItemAsks(
+                widget.services.factory.factory!,
+                view,
+                command: command,
+                error: error,
+              ),
         queueFor: _queueFor,
         drainOf: _drainOf,
         threadOn: _threadOn,

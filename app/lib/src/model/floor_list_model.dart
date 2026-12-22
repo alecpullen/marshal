@@ -50,9 +50,14 @@ class FloorListRow {
     this.since,
     this.priority = const PriorityInfo.normal(),
     this.blockedQueuedCount = 0,
+    this.stopped = false,
   });
 
   final FloorOrderSummary order;
+
+  /// Whether the bridge gave the item a cause for stopping: the row draws it as
+  /// stopped (failed), the way Now does, rather than as one more wait on you.
+  final bool stopped;
   final FloorWaitGroup group;
 
   /// How many distinct queued items transitively need this item, from the
@@ -437,6 +442,7 @@ List<FloorListRow> _rows(
           inheritedFromTitle: donor.isEmpty ? null : (titles[donor] ?? donor),
         ),
         blockedQueuedCount: status?.blockedQueuedCount ?? 0,
+        stopped: (status?.cause ?? '').trim().isNotEmpty,
       ),
     );
   }

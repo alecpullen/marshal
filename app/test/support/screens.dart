@@ -149,6 +149,7 @@ import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
+import 'package:marshal_app/src/ui/floor/work_desk.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/library/learn_tab.dart';
 import 'package:marshal_app/src/ui/library/library_place.dart';
@@ -416,7 +417,7 @@ NavModel shellNavFor(Place place) => NavModel(
     ),
     NavPlace(
       kind: PlaceKind.floor,
-      label: 'Factory floor',
+      label: 'Work',
       active: place.kind == PlaceKind.floor,
     ),
     NavPlace(
@@ -572,11 +573,15 @@ contract.FactoryItemStatus _nowStatus(
   observedAt: shellNow.toIso8601String(),
 );
 
-/// The Now screen (Studio redesign D8, D9, D10): a question, an approval, a
-/// stopped item with its retry actions, a running item, one ready to merge
-/// and one done today, with today's spend in the header. [host] and [id] select
-/// one entry's detail, and [state] asks for a data state.
-Widget _now({StateKind? state, String? host, String? id}) {
+/// The items, asks and statuses the Now and Work fixtures share, so the two
+/// screens draw the same items: a question, an approval, a stopped item with
+/// its retry actions, a running item, one ready to merge and one done today.
+({
+  List<model.Ask> asks,
+  FloorModel floor,
+  Map<(String, String), contract.FactoryItemStatus> statuses,
+})
+_nowFixture({bool withQueued = false}) {
   // The stopped item carries the bridge's own decision, so its ask is the one
   // the item's page draws: Retry and Change rounds or profile.
   final stopped = factoryItem(
@@ -685,6 +690,17 @@ Widget _now({StateKind? state, String? host, String? id}) {
         updatedAt: shellNow.subtract(const Duration(hours: 1)),
       ),
     ),
+    if (withQueued)
+      (
+        host: 'local',
+        item: factoryItem(
+          id: 'wo-queued',
+          title: 'Inbox filters keep their order',
+          state: 'queued',
+          needs: const ['wo-checks'],
+          updatedAt: shellNow.subtract(const Duration(hours: 3)),
+        ),
+      ),
     (
       host: 'local',
       item: factoryItem(
@@ -708,6 +724,8 @@ Widget _now({StateKind? state, String? host, String? id}) {
       waitingOn: 'person',
       since: shellNow.subtract(const Duration(hours: 1)),
     ),
+    if (withQueued)
+      ('local', 'wo-queued'): _nowStatus('wo-queued', waitingOn: 'need'),
   };
   final floor = buildFloorModel(
     items: items,
@@ -718,6 +736,14 @@ Widget _now({StateKind? state, String? host, String? id}) {
     statuses: statuses,
     now: shellNow,
   );
+  return (asks: asks, floor: floor, statuses: statuses);
+}
+
+/// The Now screen (Studio redesign D8, D9, D10): the fixture's entries, with
+/// today's spend in the header. [host] and [id] select one entry's detail, and
+/// [state] asks for a data state.
+Widget _now({StateKind? state, String? host, String? id}) {
+  final (:asks, :floor, :statuses) = _nowFixture();
   return NowPlace(
     asks: asks,
     orders: floor.allOrders,
@@ -743,6 +769,86 @@ Widget _now({StateKind? state, String? host, String? id}) {
     onClose: () {},
     modelFor: (_) => 'claude-sonnet-5-5',
     spendFor: (entry) => entry.id == 'wo-rebase' ? '\$0.84' : '\$0.62',
+  );
+}
+
+/// Work (Studio redesign D14): the Floor's list drawn as `WorkRow`s over the
+/// Now fixture's items, with one queued item, and [host] and [id] selecting one
+/// item's detail pane. [view] is the screen's own view (the list, Timeline or
+/// Queue), and [grouping] how the list is grouped.
+Widget _work({
+  StateKind? state,
+  String? host,
+  String? id,
+  FloorGrouping grouping = FloorGrouping.waitingOn,
+  bool showTimeline = false,
+  bool showQueue = false,
+}) {
+  final (:asks, :floor, :statuses) = _nowFixture(withQueued: true);
+  return WorkDesk(
+    orders: floor.allOrders,
+    statuses: statuses,
+    asks: asks,
+    now: shellNow,
+    itemAsksFor: (view, {required command, error}) => ItemAsks(
+      item: view,
+      now: shellNow,
+      conflict: error,
+      onRetryWork: (_) async {},
+      onReconcile: ({bool stopped = false}) async {},
+    ),
+    onAnswer: (_, _, {reply, answers}) async {},
+    onSelect: (_, _) {},
+    onOpenFullPage: (_, _) {},
+    modelFor: (_) => 'claude-sonnet-5-5',
+    spendFor: (entry) => entry.id == 'wo-rebase' ? '\$0.84' : '\$0.62',
+    builder: (context, tools) => FloorScreen(
+      model: floor,
+      now: shellNow,
+      state: state,
+      staleAge: state == StateKind.stale ? '4m' : null,
+      groups: floorListGroups(floor.allOrders, statuses, grouping, shellNow),
+      grouping: grouping,
+      health: const FloorHealthLine(
+        scheduler: 'running',
+        lostNow: 0,
+        lanesBusy: 1,
+        lanes: 3,
+        lostRecent: Duration.zero,
+      ),
+      showTimeline: showTimeline,
+      showQueue: showQueue,
+      linkedItem: host == null || id == null ? null : (host: host, id: id),
+      rowActions: tools.rowActions,
+      detailBuilder: tools.detail,
+      onRetry: () {},
+      onNewWorkOrder: () {},
+      onSelectOrder: (_, _) {},
+      onSelectProject: (_) {},
+      onSelectHost: (_) {},
+      onGrouping: (_) {},
+      onCloseOrder: () {},
+    ),
+  );
+}
+
+/// The whole shell around Work, as the Studio boots it, with [host] and [id]
+/// selecting one item's pane beside the list.
+Widget _shellWork({StateKind? state, String? host, String? id}) {
+  final place = Place.work(host: host, id: id);
+  final nav = shellNavFor(place);
+  return Shell(
+    nav: nav,
+    hosts: shellHosts,
+    place: place,
+    state: state,
+    now: shellNow,
+    onRetry: () {},
+    onSelect: (_) {},
+    onLeaveSettings: () {},
+    onAddProject: () {},
+    onNew: () {},
+    content: (_) => _work(state: state, host: host, id: id),
   );
 }
 
@@ -3320,6 +3426,45 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _nowPlanChange(state: kind),
+    },
+  ),
+  // Work (D14): the whole shell with an item selected, the plain list in its
+  // three groupings, Timeline and the queue.
+  ScreenCase(
+    name: 'work · shell',
+    ready: () => _shellWork(host: 'local', id: 'wo-rebase'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shellWork(state: kind, host: 'local', id: 'wo-rebase'),
+    },
+  ),
+  for (final (name, grouping) in const [
+    ('waiting on', FloorGrouping.waitingOn),
+    ('programme', FloorGrouping.programme),
+    ('stage', FloorGrouping.stage),
+  ])
+    ScreenCase(
+      name: 'work · list · $name',
+      ready: () => _work(grouping: grouping),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _work(state: kind, grouping: grouping),
+      },
+    ),
+  ScreenCase(
+    name: 'work · timeline',
+    ready: () => _work(showTimeline: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _work(state: kind, showTimeline: true),
+    },
+  ),
+  ScreenCase(
+    name: 'work · queue',
+    ready: () => _work(showQueue: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _work(state: kind, showQueue: true),
     },
   ),
   ...marshalScreens,

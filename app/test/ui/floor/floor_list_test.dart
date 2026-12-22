@@ -491,8 +491,11 @@ void main() {
       height: 900,
     );
 
+    // The dropdown opens on the current grouping, and choosing one regroups.
+    await tester.tap(find.text('Waiting on \u25BE'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Programme'));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     // The screen hands the choice to its caller, which keeps it in the store.
     expect(chosen, [FloorGrouping.programme]);
@@ -509,11 +512,8 @@ void main() {
       width: 1440,
       height: 900,
     );
-    final programme = tester.widget<Btn>(
-      find.ancestor(of: find.text('Programme'), matching: find.byType(Btn)),
-    );
-    expect(programme.selected, isTrue);
-    expect(programme.primary, isFalse);
+    expect(find.text('Programme \u25BE'), findsOneWidget);
+    expect(find.text('Waiting on \u25BE'), findsNothing);
   });
 
   testWidgets('a folding choice is kept, and the other groups keep their '
@@ -804,7 +804,8 @@ void main() {
     expect(find.text('Running'), findsOneWidget);
     expect(find.text('Lanes 1 of 4'), findsOneWidget);
     expect(find.text('Idle slots: 3'), findsOneWidget);
-    expect(find.text('Lost now 0'), findsOneWidget);
+    // Nothing lost is no fact worth a place on the line.
+    expect(find.text('Lost now 0'), findsNothing);
   });
 
   testWidgets('floorHealthLine carries the queue\'s idle slots', (

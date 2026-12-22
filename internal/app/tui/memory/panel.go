@@ -2,6 +2,7 @@ package memory
 
 import (
 	"fmt"
+	"strings"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -23,6 +24,7 @@ type panelMode int
 const (
 	modeMemory panelMode = iota
 	modeSuggestions
+	modePreferences
 )
 
 // BrowserPanel is the docked memory browser. It presents a filterable list of
@@ -47,6 +49,14 @@ type BrowserPanel struct {
 	suggArmed    bool
 	suggEditing  bool
 	suggKindIdx  int
+
+	prefs           PreferenceSource
+	prefEntries     []acpwire.PreferenceEntry
+	prefCursor      int
+	prefErr         error
+	prefUnavailable string
+	prefArmed       bool
+	suggestionID    int64
 }
 
 var _ dock.Panel = (*BrowserPanel)(nil)
@@ -56,7 +66,7 @@ var _ dock.Panel = (*BrowserPanel)(nil)
 // in, with the error that listing returned (nil when it succeeded). A nil del
 // cannot delete anything, and reports "no database" for a confirmed delete,
 // as a nil database did.
-func NewPanel(entries []acpwire.MemoryEntry, loadErr error, del func(id int64) error) *BrowserPanel {
+func NewPanel(entries []acpwire.MemoryEntry, loadErr error, del func(id int64) error, prefs ...PreferenceSource) *BrowserPanel {
 	filter := textfield.New()
 	filter.SetVirtualCursor(true)
 	filter.Focus()
@@ -66,6 +76,9 @@ func NewPanel(entries []acpwire.MemoryEntry, loadErr error, del func(id int64) e
 		del:     del,
 		filter:  filter,
 		loadErr: loadErr,
+	}
+	if len(prefs) > 0 {
+		p.prefs = prefs[0]
 	}
 	p.refilter()
 	return p
@@ -81,10 +94,16 @@ func (p *BrowserPanel) Update(msg tea.Msg) tea.Cmd {
 		if p.mode == modeSuggestions {
 			return p.updateSuggestions(k)
 		}
+		if p.mode == modePreferences {
+			return p.updatePreferences(k)
+		}
 		switch k.String() {
 		case "esc":
 			return func() tea.Msg { return ClosedMsg{} }
 		case "tab":
+			if p.prefs.List != nil {
+				return p.enterPreferences()
+			}
 			return p.enterSuggestions()
 		case "enter":
 			if p.cursor < len(p.matches) {
@@ -184,6 +203,9 @@ func (p *BrowserPanel) View(width, maxHeight int) string {
 	if p.mode == modeSuggestions {
 		return p.viewSuggestions(width, maxHeight)
 	}
+	if p.mode == modePreferences {
+		return p.viewPreferences(width, maxHeight)
+	}
 	pw := layout.PanelWidth(width)
 	inner := pw - 3
 
@@ -231,6 +253,219 @@ func (p *BrowserPanel) View(width, maxHeight int) string {
 	}
 	ph := min(lipgloss.Height(content)+1, maxHeight)
 	return chrome.PanelWithHints("Memory", "⏎ show · ctrl+d delete · esc close", content, pw, ph, true, theme.Current())
+}
+
+// WithSuggestion records the ML-02 suggestion a conversion action applies to.
+func (p *BrowserPanel) WithSuggestion(id int64) *BrowserPanel {
+	p.suggestionID = id
+	return p
+}
+
+// enterPreferences switches to the Preferences mode and loads the ledger's
+// records.
+func (p *BrowserPanel) enterPreferences() tea.Cmd {
+	p.mode = modePreferences
+	p.prefArmed = false
+	p.prefCursor = 0
+	p.loadPreferences()
+	return func() tea.Msg { return PreferenceTabMsg{} }
+}
+
+func (p *BrowserPanel) loadPreferences() {
+	if p.prefs.List == nil {
+		p.prefEntries = nil
+		p.prefUnavailable = "preferences are unavailable"
+		p.prefErr = nil
+		return
+	}
+	res, err := p.prefs.List()
+	if err != nil {
+		p.prefEntries = nil
+		p.prefUnavailable = ""
+		if strings.Contains(err.Error(), "no database") {
+			p.prefUnavailable = "preferences unavailable: no host-local preference ledger"
+			p.prefErr = nil
+		} else {
+			p.prefErr = err
+		}
+		return
+	}
+	p.prefEntries = res.Entries
+	p.prefUnavailable = res.Unavailable
+	p.prefErr = nil
+	if p.prefCursor >= len(p.prefEntries) {
+		p.prefCursor = max(len(p.prefEntries)-1, 0)
+	}
+}
+
+func (p *BrowserPanel) movePreferenceCursor(delta int) {
+	p.prefArmed = false
+	if len(p.prefEntries) == 0 {
+		return
+	}
+	p.prefCursor += delta
+	if p.prefCursor < 0 {
+		p.prefCursor = 0
+	}
+	if p.prefCursor >= len(p.prefEntries) {
+		p.prefCursor = len(p.prefEntries) - 1
+	}
+}
+
+func (p *BrowserPanel) selectedPreference() (acpwire.PreferenceEntry, bool) {
+	if p.prefCursor < 0 || p.prefCursor >= len(p.prefEntries) {
+		return acpwire.PreferenceEntry{}, false
+	}
+	return p.prefEntries[p.prefCursor], true
+}
+
+func (p *BrowserPanel) updatePreferences(k tea.KeyPressMsg) tea.Cmd {
+	switch k.String() {
+	case "esc":
+		return func() tea.Msg { return ClosedMsg{} }
+	case "tab":
+		p.mode = modeMemory
+		p.prefArmed = false
+		return nil
+	case "up":
+		p.movePreferenceCursor(-1)
+		return nil
+	case "down":
+		p.movePreferenceCursor(1)
+		return nil
+	case "enter":
+		entry, ok := p.selectedPreference()
+		if !ok {
+			return nil
+		}
+		switch entry.State {
+		case "pending":
+			if p.prefs.Approve == nil {
+				return nil
+			}
+			res, err := p.prefs.Approve(entry.ID, entry.Revision, entry.Text)
+			return p.afterPreferenceAction("approve", entry.ID, res, err)
+		case "active":
+			if p.prefs.Edit == nil {
+				return nil
+			}
+			draft := strings.TrimSpace(p.filter.Value())
+			if draft == "" {
+				draft = entry.Text
+			}
+			res, err := p.prefs.Edit(entry.ID, entry.Revision, draft)
+			return p.afterPreferenceAction("edit", entry.ID, res, err)
+		}
+		return nil
+	case "d":
+		entry, ok := p.selectedPreference()
+		if !ok || entry.State != "pending" || p.prefs.Dismiss == nil {
+			return nil
+		}
+		res, err := p.prefs.Dismiss(entry.ID, entry.Revision)
+		return p.afterPreferenceAction("dismiss", entry.ID, res, err)
+	case "c":
+		if p.suggestionID == 0 || p.prefs.Convert == nil {
+			return nil
+		}
+		res, err := p.prefs.Convert(p.suggestionID)
+		return p.afterPreferenceAction("convert", "", res, err)
+	}
+	if k.String() == "ctrl+d" {
+		entry, ok := p.selectedPreference()
+		if !ok || entry.State != "active" || p.prefs.Forget == nil {
+			return nil
+		}
+		if !p.prefArmed {
+			p.prefArmed = true
+			return nil
+		}
+		p.prefArmed = false
+		res, err := p.prefs.Forget(entry.ID, entry.Revision)
+		return p.afterPreferenceAction("forget", entry.ID, res, err)
+	}
+	return nil
+}
+
+func (p *BrowserPanel) afterPreferenceAction(action, id string, res acpwire.PreferenceMutationResult, err error) tea.Cmd {
+	if err != nil {
+		p.prefErr = err
+		return func() tea.Msg { return PreferenceActionMsg{Action: action, ID: id, Err: err} }
+	}
+	p.prefErr = nil
+	p.loadPreferences()
+	return func() tea.Msg {
+		return PreferenceActionMsg{Action: action, ID: res.Entry.ID, Revision: res.Entry.Revision, Text: res.Entry.Text}
+	}
+}
+
+func (p *BrowserPanel) viewPreferences(width, maxHeight int) string {
+	pw := layout.PanelWidth(width)
+	inner := pw - 3
+	if maxHeight < 3 {
+		return theme.MutedStyle().Render("Preferences")
+	}
+	var rows []string
+	focusLine := 0
+	groups := []struct {
+		phase string
+		title string
+	}{
+		{"pending", "Pending proposals"},
+		{"active", "Active preferences"},
+		{"resolved", "Resolved history"},
+	}
+	for _, g := range groups {
+		var members []acpwire.PreferenceEntry
+		for _, e := range p.prefEntries {
+			if Phase(e) == g.phase {
+				members = append(members, e)
+			}
+		}
+		if len(members) == 0 {
+			continue
+		}
+		rows = append(rows, theme.MutedStyle().Render(g.title))
+		for _, e := range members {
+			marker := chrome.BlankMarker
+			if len(rows) >= 0 && e.ID == p.selectedID() {
+				marker = chrome.SelectionMarker
+				focusLine = len(rows)
+			}
+			line := preferenceRow(e, marker, inner)
+			if marker == chrome.SelectionMarker {
+				line = chrome.SelectionStyle().Width(inner).Render(line)
+			}
+			rows = append(rows, line)
+		}
+	}
+	if len(p.prefEntries) == 0 && p.prefErr == nil && p.prefUnavailable == "" {
+		rows = append(rows, theme.MutedStyle().Render("  no host-local preferences"))
+	}
+	listH := maxHeight - 3
+	if listH < 1 {
+		listH = 1
+	}
+	body := chrome.ClipLines(rows, focusLine, listH, theme.Current())
+	content := body
+	if p.prefUnavailable != "" {
+		content += "\n" + theme.MutedStyle().Render(p.prefUnavailable)
+	}
+	if p.prefErr != nil {
+		content += "\n" + theme.MutedStyle().Render("load failed: "+p.prefErr.Error())
+	}
+	if p.prefArmed {
+		content += "\n" + theme.MutedStyle().Render("press ctrl+d again to confirm forget · esc cancel")
+	}
+	ph := min(lipgloss.Height(content)+1, maxHeight)
+	return chrome.PanelWithHints("Preferences", "⏎ approve/edit · d dismiss · ctrl+d forget · c convert · tab memory · esc close", content, pw, ph, true, theme.Current())
+}
+
+func (p *BrowserPanel) selectedID() string {
+	if e, ok := p.selectedPreference(); ok {
+		return e.ID
+	}
+	return ""
 }
 
 func (p *BrowserPanel) syncFilterStyles() {

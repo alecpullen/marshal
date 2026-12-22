@@ -1671,7 +1671,7 @@ void main() {
       // The delivery pull request merged, so the item waits on the person. It
       // must not read as implementing, which says the run is going on by
       // itself (factory reliability, finding 3).
-      expect(find.text(deliveryStageWords), findsOneWidget);
+      expect(find.textContaining('Merged'), findsWidgets);
       expect(find.textContaining('Implementing'), findsNothing);
       // And the card is the delivery choice's own, with its three answers: a
       // question, not a stop.

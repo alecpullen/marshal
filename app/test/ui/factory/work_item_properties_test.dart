@@ -117,7 +117,7 @@ void main() {
     // the donor, so the 250-wide column never clips mid-word.
     expect(inProperties('Urgent'), findsOneWidget);
     expect(inProperties('Inherited from'), findsOneWidget);
-    await tester.tap(find.widgetWithText(Btn, 'Urgent fix'));
+    await tester.tap(find.text('Urgent fix'));
     await tester.pump();
     expect(opened, ['wo-donor']);
   });

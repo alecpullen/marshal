@@ -56,8 +56,10 @@ void main() {
   ) async {
     await pump(tester);
 
-    expect(find.byType(AskCard), findsWidgets);
-    final card = find.byType(AskCard).first;
+    // One box says why and carries the decision (D12).
+    expect(find.byType(WhyBlock), findsOneWidget);
+    expect(find.byType(AskCard), findsNothing);
+    final card = find.byType(WhyBlock);
     expect(
       find.descendant(of: card, matching: find.text('Failing repeatedly')),
       findsOneWidget,

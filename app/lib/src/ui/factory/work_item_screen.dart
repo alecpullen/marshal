@@ -1016,7 +1016,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       status: _headerStatus(item),
       heading: 'Why it stopped',
       sentence: sentence,
-      generic: copy.title,
+      generic: stopCopyOf('', '').title,
     );
   }
 

@@ -241,7 +241,11 @@ void main() {
 
       testWidgets('change rounds opens the form ($situation)', (tester) async {
         final subject = itemOf(pending: decisionOf('d-2', 'worker_failed'));
-        await arrive(tester, situation, () => screenOf(subject));
+        await arrive(
+          tester,
+          situation,
+          () => screenOf(subject, status: statusOf()),
+        );
 
         expect(find.text('Extra rounds'), findsNothing);
         await press(tester, changeRetryLabel);
@@ -258,7 +262,11 @@ void main() {
 
       testWidgets('change merges opens the form ($situation)', (tester) async {
         final subject = itemOf(pending: decisionOf('d-3', 'merge_cap'));
-        await arrive(tester, situation, () => screenOf(subject));
+        await arrive(
+          tester,
+          situation,
+          () => screenOf(subject, status: statusOf()),
+        );
 
         await press(tester, changeMergeRetryLabel);
 
@@ -509,8 +517,19 @@ void main() {
     testWidgets('a header action sent from the replaced item is still pending '
         'for the card too', (tester) async {
       final subject = itemOf(pending: decisionOf('d-4', 'worker_failed'));
-      await pumpKit(tester, screenOf(subject), width: 1000, height: 2400);
-      await pumpKit(tester, screenOf(subject), width: 1000, height: 2400);
+      final status = statusOf();
+      await pumpKit(
+        tester,
+        screenOf(subject, status: status),
+        width: 1000,
+        height: 2400,
+      );
+      await pumpKit(
+        tester,
+        screenOf(subject, status: status),
+        width: 1000,
+        height: 2400,
+      );
 
       await press(tester, retryLabel);
       expect(calls, ['retry']);

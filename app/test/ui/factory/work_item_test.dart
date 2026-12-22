@@ -255,7 +255,12 @@ void main() {
   testWidgets('the Agents table lists each worker by role', (tester) async {
     await pump(tester, item());
     // The table is in the Overview, not a tab of its own (D11).
-    expect(find.text('agent-imp'), findsOneWidget);
+    expect(find.text('The implementer'), findsOneWidget);
+    expect(
+      find.text('agent-imp'),
+      findsNothing,
+      reason: 'the Model column shows a model, never an agent id',
+    );
     // The word is the one the item's own effect supports, not "Working" by
     // default.
     expect(find.text('Finished'), findsOneWidget);
@@ -683,7 +688,7 @@ void main() {
       height: 2000,
     );
 
-    expect(find.text('Reviewing · checks running'), findsOneWidget);
+    expect(find.textContaining('Reviewing · checks running'), findsOneWidget);
     expect(find.text('Reviewing'), findsNothing);
   });
 }

@@ -183,6 +183,12 @@ func factoryAdmitsAction(kind string, i FactoryItem, probeCopy func() FactoryIte
 // factoryAdmitsActionBy reports whether one kind is admitted by this item now.
 // probeCopy answers the copy the kind is applied to.
 func factoryAdmitsActionBy(kind string, i FactoryItem, probeCopy func() FactoryItem, view factoryItemView, items factoryItems, now time.Time, p *factoryPrincipal) bool {
+	// A held item admits no kind that changes it to anyone but its owner, and
+	// none that would start the factory to the owner: the one gate answers
+	// both the kinds handled before the apply and the kinds applied later.
+	if err := factoryHoldAdmits(i, FactoryCommand{Kind: kind}, p); err != nil {
+		return false
+	}
 	switch kind {
 	case "reconcile", "recover", "stop_worker", "adopt_head":
 		// These four are settled before the journal's apply — the first two by

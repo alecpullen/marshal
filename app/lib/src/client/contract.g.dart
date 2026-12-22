@@ -18592,6 +18592,7 @@ class FactoryItemHold {
     this.until,
     this.head,
     this.pushedAt,
+    this.pushedHead,
     this.askedAt,
     this.rawEnums = const {},
   });
@@ -18610,6 +18611,9 @@ class FactoryItemHold {
   final String? head;
   /// PushedAt is when the branch was last seen to move under this hold.
   final String? pushedAt;
+  /// PushedHead is the head last recorded in PushedAt, so one moved head is
+  /// journalled once rather than on every observation tick.
+  final String? pushedHead;
   /// AskedAt is when the owner was asked about an end time that passed.
   final String? askedAt;
 
@@ -18637,6 +18641,7 @@ class FactoryItemHold {
       until: json['until'] as String?,
       head: json['head'] as String?,
       pushedAt: json['pushedAt'] as String?,
+      pushedHead: json['pushedHead'] as String?,
       askedAt: json['askedAt'] as String?,
       rawEnums: rawEnums,
     );
@@ -18660,6 +18665,9 @@ class FactoryItemHold {
     }
     if (pushedAt != null) {
       json['pushedAt'] = pushedAt;
+    }
+    if (pushedHead != null) {
+      json['pushedHead'] = pushedHead;
     }
     if (askedAt != null) {
       json['askedAt'] = askedAt;

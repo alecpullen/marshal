@@ -32,6 +32,9 @@ type FactoryItemHold struct {
 	Head string `json:"head,omitempty"`
 	// PushedAt is when the branch was last seen to move under this hold.
 	PushedAt *time.Time `json:"pushedAt,omitempty"`
+	// PushedHead is the head last recorded in PushedAt, so one moved head is
+	// journalled once rather than on every observation tick.
+	PushedHead string `json:"pushedHead,omitempty"`
 	// AskedAt is when the owner was asked about an end time that passed.
 	AskedAt *time.Time `json:"askedAt,omitempty"`
 }

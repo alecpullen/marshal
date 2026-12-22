@@ -453,6 +453,18 @@ func factoryNeedStateOf(need FactoryItem, ok bool) factoryNeedState {
 	if len(need.PRs) > 0 && need.PRs[len(need.PRs)-1].State == "merged" {
 		return factoryNeedMet
 	}
+	switch need.State {
+	case "closed", "discarded":
+		// A closed or discarded item ended, whatever its hold says: a
+		// discarded draft never runs, so it will never satisfy the item that
+		// needs it. The discard rule refuses to leave a live item pointing at a
+		// discarded draft, so this is only reachable from a journal written by
+		// hand — and it is read as the failure it is, rather than as a need that
+		// might still arrive. A closed need ended without its delivery pull
+		// request merging, so it fails the dependent as it always did. A stale
+		// hold on an ended item is no wait.
+		return factoryNeedFailed
+	}
 	// A held item is not done, whatever its state: its branch may still move.
 	// Only a merged delivery pull request meets a need.
 	if factoryHeld(need) {
@@ -466,14 +478,6 @@ func factoryNeedStateOf(need FactoryItem, ok bool) factoryNeedState {
 		// wait for it, exactly as they wait for a need that has not arrived
 		// yet, so it is a wait and never a failure.
 		return factoryNeedWaiting
-	case "closed", "discarded":
-		// A discarded draft never runs, so it will never satisfy the item that
-		// needs it. The discard rule refuses to leave a live item pointing at a
-		// discarded draft, so this is only reachable from a journal written by
-		// hand — and it is read as the failure it is, rather than as a need that
-		// might still arrive. A closed need ended without its delivery pull
-		// request merging, so it fails the dependent as it always did.
-		return factoryNeedFailed
 	}
 	return factoryNeedWaiting
 }

@@ -1078,21 +1078,24 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 // every item from one journal.
 func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, time.Time) {
 	c := q.c
+	// A held item waits on its hold, never on the person: the owner has the
+	// next move, and what the item might otherwise be asking waits. This comes
+	// before the state check, because a held draft or paused item is still
+	// held; a closed or discarded item has no hold, and a stale one is not a
+	// wait.
+	if factoryHeld(i) && i.State != "closed" && i.State != "discarded" && !(factoryNeedMerged(i) && i.Decision == nil) {
+		since := i.Hold.Since
+		if since.IsZero() {
+			since = i.UpdatedAt
+		}
+		return contract.FactoryWaitingHeld, since
+	}
 	// A merged delivery pull request is over as far as the factory is
 	// concerned, exactly as a closed one is. An item whose own run choice
 	// continued it is the exception: it holds the decision asking what the
 	// continued run does next, which is the person's move, not nobody's.
 	if !factoryOwnsState(i.State) || factoryNeedMerged(i) && i.Decision == nil {
 		return contract.FactoryWaitingNone, time.Time{}
-	}
-	if factoryHeld(i) {
-		// A held item waits on its hold, never on the person: the owner has
-		// the next move, and what the item might otherwise be asking waits.
-		since := i.Hold.Since
-		if since.IsZero() {
-			since = i.UpdatedAt
-		}
-		return contract.FactoryWaitingHeld, since
 	}
 	if i.Decision != nil {
 		return contract.FactoryWaitingPerson, i.Decision.CreatedAt

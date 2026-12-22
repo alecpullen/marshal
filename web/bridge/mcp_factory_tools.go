@@ -3488,13 +3488,7 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	}
 	// Taking over a person's hold always needs a user-direction receipt, even
 	// when the stored authority would otherwise let the caller act alone.
-	takeOverFromPerson := false
-	for n, cmd := range commands {
-		if cmd.Kind == "take_over" && n < len(items) && items[n].Hold != nil && items[n].Hold.Owner.Kind == contract.ActorPerson {
-			takeOverFromPerson = true
-			break
-		}
-	}
+	takeOverFromPerson := factoryActTakeOverNeedsReceipt(items, commands)
 	var saved []FactoryItem
 	var actingBinding MarshalSessionBinding
 	actingPrimary, actedAlone := false, false
@@ -3686,6 +3680,14 @@ func factoryActHostArgsRefusal(action string, a factoryToolActArgs) (factoryTool
 // holds: a discard as the one set it is, and every other run control item by
 // item, in the call's order.
 func (s *Server) factoryToolActApply(ctx context.Context, action string, a factoryToolActArgs, items []FactoryItem, commands []FactoryCommand, p factoryPrincipal) ([]FactoryItem, error) {
+	if p.ActorFor == "" {
+		// An agent's hold names the person it acts for when the request knows
+		// one: the proxy's verified person (D15). The caller's own `for` stays
+		// the fallback in factoryApplyHold.
+		if actor, ok := ActorFrom(ctx); ok && actor.Kind == contract.ActorPerson {
+			p.ActorFor = strings.TrimSpace(actor.Name)
+		}
+	}
 	if action == "discard" {
 		// Discard ends a whole set in one request, which is the path the
 		// authoring tools use, so a call that discards goes through it rather
@@ -3940,6 +3942,18 @@ func factoryActCommand(action string, entry factoryToolActItemArg, item FactoryI
 // each item instead of acting twice, and two calls cannot share one identity.
 func factoryActRequestID(callRequestID, itemID string) string {
 	return callRequestID + "/" + itemID
+}
+
+// factoryActTakeOverNeedsReceipt reports whether this call takes over a hold a
+// person owns, which always needs a user-direction receipt even under the
+// stored authority that would let the caller act alone (D19).
+func factoryActTakeOverNeedsReceipt(items []FactoryItem, commands []FactoryCommand) bool {
+	for n, cmd := range commands {
+		if cmd.Kind == "take_over" && n < len(items) && items[n].Hold != nil && items[n].Hold.Owner.Kind == contract.ActorPerson {
+			return true
+		}
+	}
+	return false
 }
 
 // factoryActTargetArguments is what a user-direction receipt for one call binds

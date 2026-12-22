@@ -60,7 +60,7 @@ func factoryPrincipalActor(p *factoryPrincipal) contract.Actor {
 		return contract.Actor{Kind: contract.ActorAgent, Name: p.SessionID}
 	}
 	if p.InstanceID != "" {
-		return contract.Actor{Kind: contract.ActorAgent, Name: p.SessionID}
+		return contract.Actor{Kind: contract.ActorAgent, Name: p.InstanceID}
 	}
 	return contract.Actor{Kind: contract.ActorUnidentified}
 }
@@ -237,10 +237,9 @@ func factoryApplyHold(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now
 	if reason == "" {
 		return fmt.Errorf("%w: a hold needs a reason", ErrFactoryConflict)
 	}
-	owner := contract.Actor{Kind: contract.ActorFactory}
+	owner := contract.Actor{Kind: contract.ActorUnidentified}
 	forName := ""
 	until := (*time.Time)(nil)
-	var stopStep bool
 	if p != nil {
 		owner = factoryPrincipalActor(p)
 		if owner.Kind == contract.ActorAgent {
@@ -252,12 +251,16 @@ func factoryApplyHold(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now
 			u := c.Hold.Until.UTC()
 			until = &u
 		}
+		// An agent's hold may name the person it acts for when the request
+		// did not already know them: the receipt's authenticated person wins,
+		// and the caller's `for` is the fallback.
+		if owner.Kind == contract.ActorAgent && forName == "" {
+			forName = strings.TrimSpace(c.Hold.For)
+		}
 		if owner.Kind != contract.ActorAgent {
 			forName = strings.TrimSpace(c.Hold.For)
 		}
-		stopStep = c.Hold.StopStep
 	}
-	_ = stopStep
 	if owner.Kind == "" {
 		owner.Kind = contract.ActorUnidentified
 	}
@@ -316,14 +319,36 @@ func factoryApplyTakeOver(i *FactoryItem, c FactoryCommand, p *factoryPrincipal,
 	if owner.Kind == "" {
 		owner.Kind = contract.ActorUnidentified
 	}
-	end, err := factoryHoldEndTime(owner, i.Hold.Until, now)
+	// Taking over an expired hold is not gated on the previous owner's end
+	// time: an end time that passed asks the previous owner about it (H2),
+	// and is never the taker's barrier.
+	until := i.Hold.Until
+	if c.Hold != nil && c.Hold.Until != nil && !c.Hold.Until.IsZero() {
+		u := c.Hold.Until.UTC()
+		until = &u
+	}
+	if until != nil && !until.After(now) {
+		until = nil
+	}
+	end, err := factoryHoldEndTime(owner, until, now)
 	if err != nil {
 		return err
 	}
 	i.Hold.Owner = owner
 	i.Hold.Until = end
 	i.Hold.AskedAt = nil
-	if owner.Kind != contract.ActorAgent && c.Hold.For != "" {
+	if owner.Kind == contract.ActorAgent {
+		forName := ""
+		if p != nil {
+			forName = strings.TrimSpace(p.ActorFor)
+		}
+		if forName == "" && c.Hold != nil {
+			forName = strings.TrimSpace(c.Hold.For)
+		}
+		if forName != "" {
+			i.Hold.For = forName
+		}
+	} else if c.Hold != nil && c.Hold.For != "" {
 		i.Hold.For = strings.TrimSpace(c.Hold.For)
 	}
 	message := fmt.Sprintf("hold taken over from %s by %s: %s", factoryActorLabel(previous), factoryActorLabel(owner), reason)

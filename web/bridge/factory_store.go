@@ -3116,6 +3116,12 @@ func (s *FactoryStore) RefreshDraftSources(id, requestID string, expectedVersion
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be refreshed", ErrFactoryConflict, i.State)
 		}
+		if err := factoryHoldAdmits(*i, FactoryCommand{Kind: "sources_refresh"}, p); err != nil {
+			// A held draft's sources are refreshed by its owner alone (D6),
+			// and this route reaches the store without the controller's
+			// command path.
+			return err
+		}
 		// Only the text and the record of where it came from move: a refresh
 		// reads the files the draft already names and changes nothing else
 		// about it, so its title, configuration and edges stay as they were.

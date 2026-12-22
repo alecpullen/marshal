@@ -1754,9 +1754,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	if factoryHeld(i) {
 		if len(i.PRs) > 0 && observed.PR != nil {
 			p := i.PRs[len(i.PRs)-1]
-			if observed.PR.HeadSHA != "" && observed.PR.HeadSHA != p.HeadSHA {
+			if observed.PR.HeadSHA != "" && observed.PR.HeadSHA != p.HeadSHA &&
+				observed.PR.HeadSHA != i.Hold.PushedHead {
 				at := now
 				i.Hold.PushedAt = &at
+				i.Hold.PushedHead = observed.PR.HeadSHA
 				i.History = append(i.History, FactoryEvent{At: now, Kind: "hold_pushed",
 					Message: fmt.Sprintf("the branch moved to %s while %s held it", factorySeedShortSHA(observed.PR.HeadSHA), factoryHoldHolder(i.Hold))})
 			}
@@ -7591,7 +7593,10 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			return nil
 		}
 	}
-	if factoryHeld(i) {
+	if factoryHeld(i) && i.State != "stopping" {
+		// A stopping held item still settles its stop below: its workers are
+		// parked and the item becomes stopped or closed. A hold is beside the
+		// state, never a reason the stop never completes.
 		return c.scheduleHeldItem(ctx, i)
 	}
 	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) {

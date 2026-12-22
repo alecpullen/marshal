@@ -165,23 +165,6 @@ func (fx *watcherFixture) watchReceipts(session string) []sendRecord {
 	return out
 }
 
-// watchBusy pins a turn in flight on the conversation's session, the state a
-// running turn leaves behind.
-func (fx *watcherFixture) watchBusy(session string, busy bool) {
-	fx.t.Helper()
-	svc, err := fx.srv.coordinatorAvailable()
-	if err != nil {
-		fx.t.Fatal(err)
-	}
-	conversation, ok := fx.srv.coordinatorPrimaryConversation(svc)
-	if !ok {
-		fx.t.Fatal("the conversation is not running")
-	}
-	conversation.Reg.mu.Lock()
-	conversation.Reg.sessions[session].Busy = busy
-	conversation.Reg.mu.Unlock()
-}
-
 // settleTurn waits for the turn a send dispatched to end, so a test's own
 // cleanup does not race the receipts write the turn still owes.
 func (fx *watcherFixture) settleTurn() {

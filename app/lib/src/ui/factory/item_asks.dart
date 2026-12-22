@@ -14,6 +14,29 @@ import 'delivery_choice_sheet.dart';
 import 'merge_run_sheet.dart';
 import 'recovery_form.dart';
 
+/// Why an item stopped, as the one box that also carries its decision says it.
+@immutable
+class AskReason {
+  const AskReason({
+    required this.status,
+    required this.heading,
+    required this.sentence,
+    this.generic = '',
+  });
+
+  /// The tone: the item's own status, so the box matches the chip above it.
+  final Status status;
+
+  /// "Why it stopped".
+  final String heading;
+
+  /// The bridge's own words for the cause.
+  final String sentence;
+
+  /// The stop's generic title, which an ask titled with it adds nothing to.
+  final String generic;
+}
+
 /// What the item waits on a person for, as the cards its thread pins at the
 /// top (F6 decision 5, factory decision 7).
 ///
@@ -54,7 +77,13 @@ class ItemAsks extends StatefulWidget {
     this.onOpenItem,
     this.controller,
     this.liftHeader = false,
+    this.reason,
   });
+
+  /// The reason the item stopped, when it also waits on a person: the card
+  /// then draws as one box with it (the kit's `WhyBlock`) and not as a second
+  /// box repeating it. Null draws the card alone.
+  final AskReason? reason;
 
   /// The shared state and decisions of the asks, when the item's screen keeps
   /// them: the page's header and this card then offer one builder of each
@@ -505,16 +534,164 @@ class ItemAskController extends ChangeNotifier {
     ];
     final detail = detailParts.isEmpty
         ? null
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var i = 0; i < detailParts.length; i++) ...[
-                if (i > 0) const SizedBox(height: Space.s12),
-                detailParts[i],
-              ],
-            ],
-          );
+        : _stacked(detailParts, Space.s12);
+    final actions = [
+      for (final action in _actions(ask).skip(lifted(ask).length))
+        _action(context, ask, action, enabled),
+    ];
+    final e = Ember.of(context);
+    // What follows the decision's buttons, each with the gap above it: the
+    // stopped item's blast radius (blast radius design D2), then the bridge's
+    // refusals in its own words, each with the one thing that clears it —
+    // deciding again (design C5, D7, §7) — and the confirmations.
+    final retryAsk = ask.actions
+        .where((action) => action.label == retryLabel)
+        .firstOrNull;
+    final before = <({Widget widget, double gap})>[
+      if (_w.item.blockingQueuedLabel.isNotEmpty)
+        (
+          widget: Text(
+            _w.item.blockingQueuedLabel,
+            style: e.small.tint(e.warn),
+          ),
+          gap: Space.s8,
+        ),
+      if (convergence != null && _acceptError != null)
+        (
+          widget: StateMessage.error(
+            message: _acceptError!,
+            retry: StateAction('Try again', onTap: () => _accept(context, ask)),
+          ),
+          gap: Space.s8,
+        ),
+      if (_retryError != null &&
+          ask.kind == model.AskKind.recovery &&
+          retryAsk != null)
+        (
+          widget: StateMessage.error(
+            message: _retryError!,
+            retry: StateAction(
+              'Try again',
+              onTap: () => _act(context, ask, retryAsk),
+            ),
+          ),
+          gap: Space.s8,
+        ),
+      if (_offersAdopt(ask) && _adoptError != null)
+        (
+          // The bridge re-read the pull request and would not take this head,
+          // so the person decides again on what it reported (§7).
+          widget: StateMessage.error(
+            message: _adoptError!,
+            retry: StateAction(
+              'Try again',
+              onTap: () => _adoptHead(context, ask),
+            ),
+          ),
+          gap: Space.s8,
+        ),
+      if (_deliveryError != null)
+        (
+          widget: StateMessage.error(
+            message: _deliveryError!,
+            retry: StateAction(
+              'Try again',
+              onTap: _deliveryAgain ?? () => _finishHere(ask),
+            ),
+          ),
+          gap: Space.s8,
+        ),
+    ];
+    final after = <({Widget widget, double gap})>[
+      if (_attesting == ask.id)
+        (
+          widget: ConfirmAction(
+            question: 'Attest that the worker has stopped?',
+            loss: workerStoppedLoss,
+            confirmLabel: workerStoppedLabel,
+            onConfirm: () => _attest(ask),
+            onCancel: () => _set(() => _attesting = null),
+          ),
+          gap: Space.s8,
+        ),
+      if (_stopping == ask.id)
+        (
+          widget: ConfirmAction(
+            question: 'Stop the worker and record it stopped?',
+            loss: stopWorkerLoss,
+            confirmLabel: stopWorkerLabel,
+            onConfirm: () => _stopWorker(ask),
+            onCancel: () => _set(() => _stopping = null),
+          ),
+          gap: Space.s8,
+        ),
+      if (_stopError != null &&
+          ask.actions.any((action) => action.label == stopWorkerLabel))
+        (
+          widget: StateMessage.error(
+            message: _stopError!,
+            retry: StateAction(
+              'Try again',
+              onTap: () => _set(() {
+                _stopError = null;
+                _stopping = ask.id;
+              }),
+            ),
+          ),
+          gap: Space.s8,
+        ),
+      if (pending || merging)
+        (
+          widget: Text(
+            pending ? 'Sending…' : 'Merging…',
+            style: e.small.tint(e.muted),
+          ),
+          gap: Space.s4,
+        ),
+    ];
+    // The retry's fields belong to the one ask that retries; a failure that
+    // only reconciles has no command that carries them (factory decision 7).
+    final form = _showsForm(ask)
+        ? RecoveryForm(
+            models: _w.models,
+            enabled: enabled,
+            limit: _limit(),
+            initialNote: _initialNote,
+            // A form drawn again, after a tab change, opens with what the
+            // person typed rather than with its defaults.
+            initial: _formTouched ? _choice : null,
+            onChanged: (choice) => _set(() {
+              _choice = choice;
+              _formTouched = true;
+            }),
+          )
+        : null;
+    final reason = _w.reason;
+    final lead = reason == null ? null : _leadOf(ask, reason);
+    if (reason != null && lead != null) {
+      // The item stopped for a cause and waits on a person: one box says the
+      // reason and carries the decision, rather than two boxes saying it
+      // twice. What the card carried that the reason does not stays in it.
+      final extra = <Widget>[
+        for (final paragraph in lead.paragraphs)
+          Text(paragraph, style: e.small.tint(e.muted)),
+        ...detailParts,
+        ?form,
+      ];
+      final footer = [...before, ...after];
+      return WhyBlock(
+        status: reason.status,
+        heading: reason.heading,
+        sentence: lead.sentence,
+        excerpt: lead.excerpt,
+        waiting: waiting,
+        detail: extra.isEmpty ? null : _stacked(extra, Space.s12),
+        actions: actions,
+        footer: footer.isEmpty
+            ? null
+            : _stacked([for (final each in footer) each.widget], Space.s8),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -529,134 +706,75 @@ class ItemAskController extends ChangeNotifier {
           body: body.isEmpty ? null : body,
           detail: detail,
           waiting: waiting,
-          actions: [
-            for (final action in _actions(ask).skip(lifted(ask).length))
-              _action(context, ask, action, enabled),
-          ],
+          actions: actions,
         ),
-        // The stopped item's blast radius: how many queued items this stop
-        // holds (blast radius design D2).
-        if (_w.item.blockingQueuedLabel.isNotEmpty) ...[
-          const SizedBox(height: Space.s8),
-          Text(
-            _w.item.blockingQueuedLabel,
-            style: Ember.of(context).small.tint(Ember.of(context).warn),
-          ),
-        ],
-        if (convergence != null && _acceptError != null) ...[
-          const SizedBox(height: Space.s8),
-          // The bridge's refusal, in its own words, with the one thing that
-          // clears a refusal: deciding again (design C5, §7).
-          StateMessage.error(
-            message: _acceptError!,
-            retry: StateAction('Try again', onTap: () => _accept(context, ask)),
-          ),
-        ],
-        if (_retryError != null &&
-            ask.kind == model.AskKind.recovery &&
-            ask.actions.any((action) => action.label == retryLabel)) ...[
-          const SizedBox(height: Space.s8),
-          // The bridge's refusal of a retry, in its own words, with the one
-          // thing that clears it: deciding again (design D7, §7).
-          StateMessage.error(
-            message: _retryError!,
-            retry: StateAction(
-              'Try again',
-              onTap: () => _act(
-                context,
-                ask,
-                ask.actions.firstWhere((action) => action.label == retryLabel),
-              ),
-            ),
-          ),
-        ],
-        if (_offersAdopt(ask) && _adoptError != null) ...[
-          const SizedBox(height: Space.s8),
-          // The bridge's refusal of an adoption, in its own words: it re-read
-          // the pull request and would not take this head, so the person
-          // decides again on what it reported (§7).
-          StateMessage.error(
-            message: _adoptError!,
-            retry: StateAction(
-              'Try again',
-              onTap: () => _adoptHead(context, ask),
-            ),
-          ),
-        ],
-        if (_deliveryError != null) ...[
-          const SizedBox(height: Space.s8),
-          // The bridge's refusal of a delivery choice, in its own words, with
-          // the same choice offered again (§7).
-          StateMessage.error(
-            message: _deliveryError!,
-            retry: StateAction(
-              'Try again',
-              onTap: _deliveryAgain ?? () => _finishHere(ask),
-            ),
-          ),
-        ],
-        // The retry's fields belong to the one ask that retries; a failure
-        // that only reconciles has no command that carries them (factory
-        // decision 7).
-        if (_showsForm(ask)) ...[
-          const SizedBox(height: Space.s12),
-          RecoveryForm(
-            models: _w.models,
-            enabled: enabled,
-            limit: _limit(),
-            initialNote: _initialNote,
-            initial: _formTouched ? _choice : null,
-            onChanged: (choice) => _set(() {
-              _choice = choice;
-              _formTouched = true;
-            }),
-          ),
-        ],
-        if (_attesting == ask.id) ...[
-          const SizedBox(height: Space.s8),
-          ConfirmAction(
-            question: 'Attest that the worker has stopped?',
-            loss: workerStoppedLoss,
-            confirmLabel: workerStoppedLabel,
-            onConfirm: () => _attest(ask),
-            onCancel: () => _set(() => _attesting = null),
-          ),
-        ],
-        if (_stopping == ask.id) ...[
-          const SizedBox(height: Space.s8),
-          ConfirmAction(
-            question: 'Stop the worker and record it stopped?',
-            loss: stopWorkerLoss,
-            confirmLabel: stopWorkerLabel,
-            onConfirm: () => _stopWorker(ask),
-            onCancel: () => _set(() => _stopping = null),
-          ),
-        ],
-        if (_stopError != null &&
-            ask.actions.any((action) => action.label == stopWorkerLabel)) ...[
-          const SizedBox(height: Space.s8),
-          // The bridge's refusal, in its own words, with the one thing that
-          // clears it: deciding again (§7).
-          StateMessage.error(
-            message: _stopError!,
-            retry: StateAction(
-              'Try again',
-              onTap: () => _set(() {
-                _stopError = null;
-                _stopping = ask.id;
-              }),
-            ),
-          ),
-        ],
-        if (pending || merging) ...[
-          const SizedBox(height: Space.s4),
-          Text(
-            pending ? 'Sending…' : 'Merging…',
-            style: Ember.of(context).small.tint(Ember.of(context).muted),
-          ),
-        ],
+        for (final each in before) ...[SizedBox(height: each.gap), each.widget],
+        if (form != null) ...[const SizedBox(height: Space.s12), form],
+        for (final each in after) ...[SizedBox(height: each.gap), each.widget],
       ],
     );
+  }
+
+  /// [children] one above the next with [gap] between them.
+  Widget _stacked(List<Widget> children, double gap) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (var i = 0; i < children.length; i++) ...[
+        if (i > 0) SizedBox(height: gap),
+        children[i],
+      ],
+    ],
+  );
+
+  /// Whether the card of the item's first ask is the one box that also says
+  /// why the item stopped, so the page draws no second box for the reason.
+  bool absorbsReason() {
+    final reason = _w.reason;
+    final asks = _w.item.asks;
+    return reason != null && asks.isNotEmpty && !_keepsChoices(asks.first);
+  }
+
+  /// What the one box says when [ask] is also the item's reason for stopping,
+  /// or null when the card stands alone.
+  ///
+  /// The sentence is the ask's own title when it explains more than the
+  /// bridge's words do, and the bridge's words are then the evidence, in
+  /// mono; otherwise the bridge's words are the sentence. The ask's body
+  /// keeps every paragraph that does not repeat them.
+  ({String sentence, String? excerpt, List<String> paragraphs})? _leadOf(
+    model.Ask ask,
+    AskReason reason,
+  ) {
+    // Only the item's own first ask is its reason: any other is its own card.
+    final asks = _w.item.asks;
+    if (asks.isEmpty || asks.first.id != ask.id) return null;
+    if (_keepsChoices(ask)) return null;
+    final said = reason.sentence.trim();
+    final title = _convergenceOf(ask) == null
+        ? ask.title.trim()
+        : convergenceHeadline(_w.item.decisionKind);
+    bool repeats(String text) {
+      final a = text.trim().toLowerCase();
+      final b = said.toLowerCase();
+      return a.isEmpty || (b.isNotEmpty && (a == b || a.contains(b)));
+    }
+
+    final explains =
+        title.isNotEmpty && title != reason.generic && !repeats(title);
+    final paragraphs = [
+      for (final paragraph in ask.body.split(RegExp(r'\n\s*\n|\n')))
+        if (paragraph.trim().isNotEmpty && !repeats(paragraph))
+          paragraph.trim(),
+    ];
+    if (explains) {
+      return (
+        sentence: title,
+        excerpt: said.isEmpty || said == title ? null : said,
+        paragraphs: paragraphs,
+      );
+    }
+    return (sentence: said, excerpt: null, paragraphs: paragraphs);
   }
 
   /// Whether [ask] is the one whose card shows the rounds and profile form:

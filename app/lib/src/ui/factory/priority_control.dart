@@ -8,6 +8,7 @@
 
 import '../../model/factory_priority.dart';
 import '../kit/kit.dart';
+import '../kit/press.dart';
 
 /// The glyph that names [tier] in the priority chip and picker: a double-up
 /// arrow for urgent, a chevron up for high, a dash for normal and a chevron
@@ -92,7 +93,22 @@ class PriorityPickerMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final select = onSelect;
     if (select == null && extraChoices.isEmpty) {
-      if (info.isNotable) return PriorityPill(info);
+      // A compact control is in a column too narrow for the inherited note:
+      // the tier's word alone, with the note in the tip, as the picker draws
+      // it, so the word is never cut mid-way.
+      if (info.isNotable) {
+        return compact
+            ? Tip(
+                message: info.tooltip(),
+                onTapOwned: false,
+                child: Pill.icon(
+                  info.effective.label,
+                  icon: priorityIcon(info.effective),
+                  tooltip: info.tooltip(),
+                ),
+              )
+            : PriorityPill(info);
+      }
       final e = Ember.of(context);
       return Text(
         info.effective.label,
@@ -167,7 +183,17 @@ class PriorityInheritedLine extends StatelessWidget {
       children: [
         Text('Inherited from', style: e.small.tint(e.muted)),
         if (onOpenDonor != null)
-          Btn(words, onTap: () => onOpenDonor!(donor))
+          // A text link, not a button: the source is a place to go, and a
+          // bordered control in a property column reads as an action.
+          Press(
+            onTap: () => onOpenDonor!(donor),
+            builder: (context, state) => Text(
+              words,
+              style: e.small
+                  .tint(state.hovered ? e.fg : e.accent)
+                  .copyWith(decoration: TextDecoration.underline),
+            ),
+          )
         else
           Text(words, style: e.small.tint(e.muted)),
       ],

@@ -143,6 +143,7 @@ class WorkItemScreen extends StatefulWidget {
     this.now,
     this.pulls = const [],
     this.changes,
+    this.changedFiles,
     this.center,
     this.onBack,
     this.onRetry,
@@ -209,6 +210,11 @@ class WorkItemScreen extends StatefulWidget {
   /// F4's Changes tab, for the item's branch. Null says the change is not
   /// being read rather than drawing an empty one.
   final Widget? changes;
+
+  /// How many files the item's branch changes, when the host has read them.
+  /// Null leaves the Changes tab with no count: the pull requests are not
+  /// files, and a number that counted them would read as the diff's size.
+  final int? changedFiles;
 
   /// The worker's own conversation, when one is open: the centre swaps for it
   /// and [onBack] returns to the activity (F6 decision 6).
@@ -499,7 +505,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                 ),
                 const SizedBox(height: Space.s12),
                 if (_tab == 0)
-                  _overview(context, item, const [])
+                  _overview(context, item, _main(context, item, asks))
                 else
                   _tabContent(context),
               ],
@@ -508,49 +514,57 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         ),
       );
     }
-    return _page(
-      context,
-      item,
-      state,
-      main: [
-        // The Why region leads when the item waits on a person, has stopped
-        // or has failed (D12).
-        if (_why(context, item) case final why?) ...[
-          why,
-          const SizedBox(height: Space.s16),
-        ],
-        // One stop is freezing this many queued items (blast radius design
-        // D2): the card says so concisely beside the stage.
-        if (item.blockingQueuedLabel.isNotEmpty) ...[
-          const SizedBox(height: Space.s8),
-          Text(
-            item.blockingQueuedLabel,
-            style: Ember.of(context).small.tint(Ember.of(context).warn),
+    return _page(context, item, state, main: _main(context, item, asks));
+  }
+
+  /// The Overview's main column: why, what waits on a person, the plan, the
+  /// rounds and the agents. A discarded item draws the same, read-only.
+  List<Widget> _main(BuildContext context, WorkItemView item, ItemAsks asks) {
+    // A discarded item is over: nothing waits on anyone, so its page keeps the
+    // plan and the agents it had and draws no decision.
+    final live = item.state != 'discarded';
+    final column = <Widget>[
+      // The Why region leads when the item waits on a person, has stopped
+      // or has failed (D12).
+      if (!live || _asks.absorbsReason() ? null : _why(context, item)
+          case final why?) ...[
+        why,
+        const SizedBox(height: Space.s16),
+      ],
+      // One stop is freezing this many queued items (blast radius design
+      // D2): the card says so concisely beside the stage.
+      // With an ask, its card says it under the decision instead.
+      if (live && item.asks.isEmpty && item.blockingQueuedLabel.isNotEmpty) ...[
+        const SizedBox(height: Space.s8),
+        Text(
+          item.blockingQueuedLabel,
+          style: Ember.of(context).small.tint(Ember.of(context).warn),
+        ),
+      ],
+      if (live && widget.onSoftStart != null && item.canSoftStart) ...[
+        const SizedBox(height: Space.s8),
+        Text(
+          softStartNote,
+          style: Ember.of(context).small.tint(Ember.of(context).muted),
+        ),
+      ],
+      if (live && widget.workerAsks.isNotEmpty) ...[
+        const SizedBox(height: Space.s16),
+        for (final (index, view) in widget.workerAsks.indexed) ...[
+          if (index > 0) const SizedBox(height: Space.s8),
+          WorkerAskCard(
+            key: ValueKey(workerAskKey(view.ask)),
+            role: view.role,
+            ask: view.ask,
+            now: _now,
+            onAnswer: widget.onAnswerWorkerAsk,
           ),
         ],
-        if (widget.onSoftStart != null && item.canSoftStart) ...[
-          const SizedBox(height: Space.s8),
-          Text(
-            softStartNote,
-            style: Ember.of(context).small.tint(Ember.of(context).muted),
-          ),
-        ],
-        if (widget.workerAsks.isNotEmpty) ...[
-          const SizedBox(height: Space.s16),
-          for (final (index, view) in widget.workerAsks.indexed) ...[
-            if (index > 0) const SizedBox(height: Space.s8),
-            WorkerAskCard(
-              key: ValueKey(workerAskKey(view.ask)),
-              role: view.role,
-              ask: view.ask,
-              now: _now,
-              onAnswer: widget.onAnswerWorkerAsk,
-            ),
-          ],
-        ],
-        // The plan change waiting for the person comes before the item's other
-        // asks: it decides what the work is, so nothing else on the item is
-        // worth answering first (plan change review plan, task 2).
+      ],
+      // The plan change waiting for the person comes before the item's other
+      // asks: it decides what the work is, so nothing else on the item is
+      // worth answering first (plan change review plan, task 2).
+      if (live)
         if (item.planChange case final change?) ...[
           const SizedBox(height: Space.s16),
           PlanChangeCard(
@@ -571,52 +585,59 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                 : null,
           ),
         ],
-        if (item.asks.isNotEmpty ||
-            item.completionReceipt != null ||
-            (widget.conflict?.isNotEmpty ?? false) ||
-            (widget.outcome?.isNotEmpty ?? false)) ...[
-          const SizedBox(height: Space.s16),
-          asks,
-        ],
-        // The steps the item's workers could not do are the person's (design
-        // D4): they are listed under their own heading, in the workers' words,
-        // so a step left at the merge is read here rather than rediscovered.
-        if (item.leftForPerson.isNotEmpty) ...[
-          const SizedBox(height: Space.s16),
-          Label(leftForPersonLabel, count: item.leftForPerson.length),
-          const SizedBox(height: Space.s4),
-          Rows([
-            for (final step in item.leftForPerson)
-              RowItem(name: step, description: ''),
-          ]),
-        ],
-        // The plan's steps (D11): a checklist with "N of M done".
-        if (item.planSteps.isNotEmpty) ...[
-          const SizedBox(height: Space.s16),
-          PlanChecklist(
-            steps: [
-              for (final step in item.planSteps)
-                PlanStep(
-                  step.title,
-                  state: switch (step.state) {
-                    PlanTaskState.done => PlanStepState.done,
-                    PlanTaskState.stopped => PlanStepState.stopped,
-                    PlanTaskState.pending => PlanStepState.pending,
-                  },
-                  duration: step.duration,
-                ),
-            ],
-          ),
-        ],
-        // Rounds remain only when one has a recorded cause (D13).
-        if (item.rounds.any((round) => round.causes.isNotEmpty)) ...[
-          const SizedBox(height: Space.s16),
-          ..._rounds(context, item),
-        ],
+      if (live &&
+          (item.asks.isNotEmpty ||
+              item.completionReceipt != null ||
+              (widget.conflict?.isNotEmpty ?? false) ||
+              (widget.outcome?.isNotEmpty ?? false))) ...[
         const SizedBox(height: Space.s16),
-        AgentsTab(item: item, onOpen: widget.onOpenWorker, now: _now),
+        asks,
       ],
-    );
+      // The steps the item's workers could not do are the person's (design
+      // D4): they are listed under their own heading, in the workers' words,
+      // so a step left at the merge is read here rather than rediscovered.
+      if (item.leftForPerson.isNotEmpty) ...[
+        const SizedBox(height: Space.s16),
+        Label(leftForPersonLabel, count: item.leftForPerson.length),
+        const SizedBox(height: Space.s4),
+        Rows([
+          for (final step in item.leftForPerson)
+            RowItem(name: step, description: ''),
+        ]),
+      ],
+      // The plan's steps (D11): a checklist with "N of M done".
+      if (item.planSteps.isNotEmpty) ...[
+        const SizedBox(height: Space.s16),
+        PlanChecklist(
+          steps: [
+            for (final step in item.planSteps)
+              PlanStep(
+                step.title,
+                state: switch (step.state) {
+                  PlanTaskState.done => PlanStepState.done,
+                  PlanTaskState.stopped => PlanStepState.stopped,
+                  PlanTaskState.pending => PlanStepState.pending,
+                },
+                duration: step.duration,
+              ),
+          ],
+        ),
+      ],
+      // Rounds remain only when one has a recorded cause (D13).
+      if (item.rounds.any((round) => round.causes.isNotEmpty)) ...[
+        const SizedBox(height: Space.s16),
+        ..._rounds(context, item),
+      ],
+      const SizedBox(height: Space.s16),
+      AgentsTab(item: item, onOpen: widget.onOpenWorker, now: _now),
+    ];
+    // The first section starts at the top of the column, level with the
+    // property column beside it: a section's own lead-in gap is for what
+    // precedes it.
+    while (column.isNotEmpty && column.first is SizedBox) {
+      column.removeAt(0);
+    }
+    return column;
   }
 
   /// The asks' card, and the binding of the controller to what the screen now
@@ -626,6 +647,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final card = ItemAsks(
       controller: _asks,
       liftHeader: true,
+      reason: _reasonOf(item),
       item: item,
       now: _now,
       conflict: widget.conflict,
@@ -654,7 +676,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   }
 
   /// One list of tabs: Overview first, then the inspector views (D11).
-  int? _changesCount() => widget.pulls.isEmpty ? null : widget.pulls.length;
+  int? _changesCount() {
+    final files = widget.changedFiles;
+    return files == null || files <= 0 ? null : files;
+  }
 
   int? _checksCount(WorkItemView item) =>
       item.checks.isEmpty ? null : item.checks.length;
@@ -755,6 +780,20 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     return item.roundCount == 0 ? 1 : item.roundCount;
   }
 
+  /// What the Rounds property says. The repair line counts what the allowance
+  /// bore against the allowance with every grant added, so "Repair 7 of 8"
+  /// reads right after extra rounds were given; an item with no causes falls
+  /// back to its rounds against what was approved.
+  String _roundsValue(WorkItemView item) {
+    final first = (item.roundLine ?? '').split(' · ').first.trim();
+    if (RegExp(r'^Repair \d+ of \d+$').hasMatch(first)) return '$first used';
+    final allowed = _allowanceOf(item);
+    final used = item.roundCount;
+    return used > allowed
+        ? '$used rounds, $allowed allowed'
+        : '$used of $allowed used';
+  }
+
   /// The model the item's turn runs on, from its Now block's Route row.
   String? _modelOf(WorkItemView item) {
     for (final row in item.now) {
@@ -783,7 +822,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             usage.kind == FactoryUsageKind.stale);
     return WorkItemProperties(
       properties: [
-        Property('Rounds', '${item.roundCount} of ${_allowanceOf(item)} used'),
+        Property('Rounds', _roundsValue(item)),
         Property('Branch', item.branch, mono: true),
         if (item.checks.isNotEmpty)
           Property(
@@ -825,13 +864,25 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     );
   }
 
+  /// The meta line's stage: its name and the round it is on ("Implementing ·
+  /// round 1 of 3"), without the end word the chip beside it already says.
+  String _stageWords(WorkItemView item) {
+    final name = item.stageName;
+    final rounds = item.roundCount;
+    if (rounds == 0 || item.state == 'discarded') return name;
+    final allowed = _allowanceOf(item);
+    return rounds > allowed
+        ? '$name · round $rounds'
+        : '$name · round $rounds of $allowed';
+  }
+
   Widget _header(
     BuildContext context,
     WorkItemView item, {
     bool discarded = false,
   }) {
-    final status = _status(item);
-    final stage = item.stageWords;
+    final status = _headerStatus(item);
+    final stage = _stageWords(item);
     final asks = item.asks;
     final first = asks.isEmpty ? null : asks.first;
     // The header takes the first ask's first two decisions from the one
@@ -938,10 +989,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     return onForge ?? () => setState(() => _tab = 2);
   }
 
-  /// The Why block a stopped or failed item with a cause leads with (D12),
-  /// or null for a running item, a done one and a question, whose ask card is
-  /// its question.
-  Widget? _why(BuildContext context, WorkItemView item) {
+  /// Why a stopped or failed item with a cause stopped (D12), or null for a
+  /// running item, a done one and a question, whose ask card is its question.
+  AskReason? _reasonOf(WorkItemView item) {
     if (item.decisionKind == 'question') return null;
     final stopped =
         item.status == ThreadStatus.failed ||
@@ -962,10 +1012,23 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     // The tone belongs to the item's own status (§9.2): a stopped item that
     // needs a person takes `attention`, and a failed one takes `failing`, so
     // the block matches the chip above it.
-    return WhyBlock(
-      status: _status(item),
+    return AskReason(
+      status: _headerStatus(item),
       heading: 'Why it stopped',
       sentence: sentence,
+      generic: copy.title,
+    );
+  }
+
+  /// The Why block, for an item that stopped with nobody's decision pending:
+  /// one that waits on a person has the same words in its decision's box.
+  Widget? _why(BuildContext context, WorkItemView item) {
+    final reason = _reasonOf(item);
+    if (reason == null) return null;
+    return WhyBlock(
+      status: reason.status,
+      heading: reason.heading,
+      sentence: reason.sentence,
     );
   }
 
@@ -1183,6 +1246,14 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       ),
     ],
   );
+
+  /// The status the header's chip and strip say: the item's own, except that
+  /// a plan change waiting for the person is the item needing them whatever
+  /// its worker is doing.
+  Status _headerStatus(WorkItemView item) =>
+      item.planChange?.awaitingPerson == true && _status(item) == Status.running
+      ? Status.needsYou
+      : _status(item);
 
   /// The item's status in the kit's vocabulary.
   static Status _status(WorkItemView item) => switch (item.status) {

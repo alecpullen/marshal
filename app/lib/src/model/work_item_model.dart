@@ -2099,7 +2099,7 @@ List<Ask> asksOf(
           // (the Inbox) opens that item rather than the ask's own.
           if (waiting != null)
             AskAction(
-              'Open ${waiting.shortID}',
+              openNeedLabel(waiting),
               primary: true,
               kind: AskActionKind.open,
               opens: waiting.id,
@@ -2414,6 +2414,44 @@ DateTime? workerTimeOf(FactoryItem item, FactoryWorker worker) {
   return DateTime.tryParse(latest.createdAt);
 }
 
+/// What the action that opens the merge coming first says: the item's title
+/// when it is known, cut to fit a button, else its short id.
+String openNeedLabel(MergeOrderNeed need) {
+  final title = need.title.trim();
+  if (title.isEmpty) return 'Open ${need.shortID}';
+  return title.length <= 28
+      ? 'Open $title'
+      : 'Open ${title.substring(0, 27).trimRight()}…';
+}
+
+/// When [worker] was started, from its spawn effect, or null when the item's
+/// effects do not hold it.
+DateTime? workerStartOf(FactoryItem item, FactoryWorker worker) {
+  for (final effect in item.effects) {
+    if (effect.id == worker.spawnEffectID) {
+      return DateTime.tryParse(effect.createdAt);
+    }
+  }
+  return null;
+}
+
+/// The model [role]'s turns run on: the route the implementer's turn was
+/// admitted on, else the approved routing for the role; empty when none names
+/// one (the planner has no routing of its own).
+String workerModelOf(
+  String role,
+  FactoryConfig config,
+  FactoryItemStatus? status,
+) {
+  if (role == 'implementer') {
+    final route = status?.route?.model.trim() ?? '';
+    if (route.isNotEmpty) return route;
+    return RouteSpec.of(config.implementerRouting).model;
+  }
+  if (role == 'reviewer') return RouteSpec.of(config.reviewerRouting).model;
+  return '';
+}
+
 /// One worker as a work item's screen draws it.
 class WorkItemWorker {
   const WorkItemWorker({
@@ -2423,6 +2461,8 @@ class WorkItemWorker {
     required this.parked,
     required this.state,
     this.at,
+    this.startedAt,
+    this.model = '',
   });
 
   final String agentID;
@@ -2441,6 +2481,24 @@ class WorkItemWorker {
   /// When the worker's newest step ran, from the item's effects, or null
   /// when the record names none: the Agents table draws "—" then.
   final DateTime? at;
+
+  /// When the worker was started, from its spawn effect, or null when the
+  /// record names none.
+  final DateTime? startedAt;
+
+  /// The model the worker's role runs on, from the turn's route or the
+  /// approved routing; empty when the record names none.
+  final String model;
+
+  /// How long the worker has worked: from its start to now while it works,
+  /// and to its newest step otherwise. Null when the record names no start.
+  Duration? workedFor(DateTime now) {
+    final start = startedAt;
+    if (start == null) return null;
+    final end = state == WorkerState.working ? now : (at ?? now);
+    final span = end.difference(start);
+    return span.isNegative ? Duration.zero : span;
+  }
 
   /// The role in the design system's words.
   String get words => roleWords(role);
@@ -4123,6 +4181,8 @@ class WorkItemView {
             parked: worker.parked,
             state: workerStateOf(item, worker),
             at: workerTimeOf(item, worker),
+            startedAt: workerStartOf(item, worker),
+            model: workerModelOf(worker.role, config, status),
           ),
       ],
       checks: [
@@ -4550,6 +4610,22 @@ class WorkItemView {
     // it can name: the merge is left as it was rather than replaced by a
     // guess.
     return null;
+  }
+
+  /// The stage alone, in the design system's words: no end word, which the
+  /// status chip beside it already says.
+  String get stageName {
+    if (decisionKind == 'delivery_decision') return 'Merged';
+    return switch (stage) {
+      Stage.plan => 'Planning',
+      Stage.implement => 'Implementing',
+      Stage.checks => stageWordsOfChecks,
+      Stage.review =>
+        checksRunBesideReviewOf(state, checks.map((check) => check.state))
+            ? reviewingWithChecksWords
+            : 'Reviewing',
+      Stage.ready => 'Ready for review',
+    };
   }
 
   /// The stage in the design system's words, with the end word beside it.

@@ -72,14 +72,12 @@ class WorkItemHeader extends StatelessWidget {
     final actions = <Widget>[
       if (secondary case final secondary?) _action(secondary, primary: false),
       if (primary case final primary?) _action(primary, primary: true),
-      if (more.isNotEmpty) ...[
-        const SizedBox(width: Space.s4),
+      if (more.isNotEmpty)
         Menu(
           choices: more,
           anchor: (context, toggle) =>
               IconBtn(Glyphs.ellipsis, tooltip: 'More actions', onTap: toggle),
         ),
-      ],
     ];
     final heading = Wrap(
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -119,7 +117,10 @@ class WorkItemHeader extends StatelessWidget {
               children: [
                 Expanded(child: heading),
                 const SizedBox(width: Space.s12),
-                ...actions,
+                for (final (index, action) in actions.indexed) ...[
+                  if (index > 0) const SizedBox(width: Space.s8),
+                  action,
+                ],
               ],
             );
           },

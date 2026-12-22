@@ -259,6 +259,16 @@ func (s *Server) coordinatorSetup(fleet *Fleet) {
 	if s.coordinator.watch != nil {
 		s.coordinator.watch.onChange = s.marshalWatchChanged
 	}
+	// The policy resolves the primary conversation's base access against the
+	// coordinator store (marshal-always-on D10): the store is the only thing
+	// that says which task is primary.
+	if s.factoryAuth != nil && s.coordinator.store != nil {
+		store := s.coordinator.store
+		s.factoryAuth.primaryTask = func(taskID string) bool {
+			task, err := store.Get(taskID)
+			return err == nil && task.Primary
+		}
+	}
 	// The fleet reads the store when it builds a child, so a coordinator
 	// task's own working directory is recognised before the child exists (D1).
 	fleet.coordinator.Store(s.coordinator)

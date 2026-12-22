@@ -32,7 +32,10 @@ first.
   and its reason says "Checked again automatically at <time>: …".
 - R1a It never runs for the shutdown path (`factoryShutdownUnconfirmed`,
   raised while the daemon is draining). That is settled by the restart
-  recovery after the next start.
+  recovery after the next start. It also never runs for a decision a reconcile
+  fallback raises directly in `recovering` or `stopping`: only a decision
+  already in `needs_input` is checked, and the others wait for the person
+  until the fallback settles the effect.
 - R2 It runs at most once per effect, and the attempt is journalled (an event
   `auto_reconcile` with its result), so restarts don't repeat it.
 - R3 Every automatic action the factory takes in place of a person — this

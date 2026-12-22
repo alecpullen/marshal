@@ -117,6 +117,16 @@ String? discardDetailOf(
   return lines.isEmpty ? null : lines.join('\n');
 }
 
+/// The item's whole history as the sheet the page opens behind "All activity":
+/// one named builder, so the screen and the gallery fixture open the same sheet.
+Sheet activitySheetFor({
+  required List<ActivityEntry> entries,
+  required DateTime now,
+}) => Sheet(
+  title: 'Activity',
+  child: ActivityBlock(entries: entries, now: now),
+);
+
 /// A work item's thread (F6 decisions 4–6): its stage, what it waits on, the
 /// pull request it reached, its activity, and its five inspector tabs.
 ///
@@ -1131,23 +1141,11 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     );
   }
 
-  /// The item's history (factory-legibility D6): with [latest] the newest few
-  /// entries, newest first, and the whole list behind [showAllActivityLabel]
-  /// when there are more; without it, every entry, which is what the sheet
-  /// shows.
-  ///
-  /// It is [ActivityBlock], the same widget the Floor's item view draws, so the
-  /// two surfaces cannot word or space a history differently.
-  Widget _activity({bool latest = false}) => ActivityBlock(
-    entries: widget.item.activity,
-    now: _now,
-    latest: latest,
-    onShowAll: latest ? () => unawaited(_showAllActivity()) : null,
-  );
-
   /// Opens the whole history: the list the page used to end with.
-  Future<void> _showAllActivity() =>
-      Sheet.show<void>(context, Sheet(title: 'Activity', child: _activity()));
+  Future<void> _showAllActivity() => Sheet.show<void>(
+    context,
+    activitySheetFor(entries: widget.item.activity, now: _now),
+  );
 
   /// The item's priority (factory queue priority D8): its own and effective
   /// tier in the shared picker, a read-only fact when the item is terminal,

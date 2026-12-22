@@ -493,6 +493,16 @@ class _GalleryState extends State<Gallery> {
       age: '4m',
       detail: 'review_completed',
     ),
+    // The factory's own check in place of a person (factory auto-settle R3):
+    // the row says "automatically" after its time.
+    ActivityRow(
+      who: 'The factory',
+      text: 'checked again automatically',
+      age: '2m',
+      ageTip: '2026-11-17 11:50 UTC',
+      detail: 'auto_reconcile',
+      auto: true,
+    ),
   ];
 
   List<Widget> _meters() => const [

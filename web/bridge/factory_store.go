@@ -1695,6 +1695,11 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 		(v.ProviderLimitPercent < factoryProviderLimitMinPercent || v.ProviderLimitPercent > factoryProviderLimitMaxPercent) {
 		return fmt.Errorf("host settings provider limit percent %d, want %d to %d", v.ProviderLimitPercent, factoryProviderLimitMinPercent, factoryProviderLimitMaxPercent)
 	}
+	// Absent (0) is the default of 50 percent. A stored value below 0 or above
+	// 100 is not a percentage the scheduler could compare a window to.
+	if v.ProviderSpillPercent < 0 || v.ProviderSpillPercent > 100 {
+		return fmt.Errorf("host settings provider spill percent %d, want 0 to 100", v.ProviderSpillPercent)
+	}
 	if err := factoryValidateProviderPools(v.ProviderPools); err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -45,17 +46,30 @@ const (
 	// session hands work to Marshal with. Its source is the invoking session,
 	// never an argument.
 	coordinatorToolHandoff = "marshal_handoff"
+	// coordinatorToolCommit records what Marshal is watching until it is done,
+	// or updates one it already watches (marshal-always-on D12, MA-2).
+	coordinatorToolCommit = "marshal_commit"
+	// coordinatorToolDecide raises one question for the person, with its
+	// recommendation and its options (marshal-always-on D12, MA-2).
+	coordinatorToolDecide = "marshal_decide"
 )
 
-// coordinatorMCPToolDefinitions returns the tools only a coordinator
-// conversation is offered.
+// coordinatorMCPToolDefinitions returns every tool a coordinator conversation
+// is offered: its task-scoped reads and dispatches, plus the two watching tools
+// the host's one primary conversation carries.
+func coordinatorMCPToolDefinitions() []map[string]any {
+	return append(coordinatorTaskToolDefinitions(), coordinatorWatchToolDefinitions()...)
+}
+
+// coordinatorTaskToolDefinitions returns the tools every coordinated task's
+// session is offered: the attention read and the task's own assignments.
 //
 // The list is separate from the fleet and factory tools on purpose. The
 // attention read is read-only, and the assignment pair is task-scoped: a client
 // that is not a coordinator session is refused the call rather than shown a tool
 // it cannot use. None of them carries a task argument — the task is the session
 // the transport authenticated.
-func coordinatorMCPToolDefinitions() []map[string]any {
+func coordinatorTaskToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        coordinatorToolAttention,
@@ -95,6 +109,75 @@ func coordinatorMCPToolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
+			},
+		},
+	}
+}
+
+// coordinatorWatchToolDefinitions returns the two tools the host's one primary
+// Marshal conversation is offered: what it is watching, and what it asks the
+// person.
+//
+// They are the conversation's own writing hand — nothing but this conversation
+// holds them, and a coordinated task that is not primary is offered neither. The
+// bridge fills what a model cannot be trusted with: a commitment's identity and
+// timestamps, and the state of every item a question rests on.
+func coordinatorWatchToolDefinitions() []map[string]any {
+	return []map[string]any{
+		{
+			"name":        coordinatorToolCommit,
+			"description": "Record what Marshal is watching until it is done: a title, a goal, the work items it concerns, what it waits on and what happens next. Call it again with the id of a commitment you already hold to update it — to say what it waits on now, or to settle it as done with an outcome. Every item it names must be readable in this conversation's scope; one that is not is refused, never stored.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":        map[string]any{"type": "string", "description": "The commitment to update; omit to record a new one"},
+					"title":     map[string]any{"type": "string", "description": "What is being watched, at most 80 characters; a new commitment needs one"},
+					"goal":      map[string]any{"type": "string", "description": "What has to be true for it to be done, at most 500 characters"},
+					"waitingOn": map[string]any{"type": "string", "description": "One sentence saying what it waits on, at most 160 characters"},
+					"next":      map[string]any{"type": "string", "description": "What happens next, at most 160 characters"},
+					"itemIds":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The factory work items this commitment concerns, at most 30"},
+					"status":    map[string]any{"type": "string", "enum": []string{"watching", "done", "dropped"}, "description": "watching until it is done; done or dropped settles it"},
+					"outcome":   map[string]any{"type": "string", "description": "What happened, when it is settled"},
+				},
+			},
+		},
+		{
+			"name":        coordinatorToolDecide,
+			"description": "Ask the person one question, with the option you recommend. Give the question, why it matters, the recommendation and two or three options, each of which does exactly one thing: runs a factory command as the person, opens a place (which leaves the question open), or replies to you. Name the items the question rests on in basisItemIds: the bridge records each one's state as it is now, and the question lapses by itself when one of them changes. Ask one question at a time, and only what is the person's to decide.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"question":    map[string]any{"type": "string", "description": "The question, at most 120 characters"},
+					"why":         map[string]any{"type": "string", "description": "Why it matters, at most 400 characters"},
+					"recommended": map[string]any{"type": "string", "description": "The id of the option you recommend"},
+					"options": map[string]any{
+						"type":     "array",
+						"minItems": 2,
+						"maxItems": 3,
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"id":    map[string]any{"type": "string", "description": "This option's id, unique in the question"},
+								"label": map[string]any{"type": "string", "description": "A verb and an object, at most 32 characters"},
+								"command": map[string]any{
+									"type":        "object",
+									"description": "Runs this factory command as the person who presses it",
+									"properties": map[string]any{
+										"kind":   map[string]any{"type": "string", "enum": []string{"approve", "retry", "reconcile", "stop", "merge_pr"}},
+										"itemId": map[string]any{"type": "string"},
+										"reason": map[string]any{"type": "string", "description": "Why, in the person's words"},
+									},
+									"required": []string{"kind", "itemId", "reason"},
+								},
+								"openItem": map[string]any{"type": "string", "description": "The item to open; opening is not answering, so the question stays open"},
+								"reply":    map[string]any{"type": "string", "description": "A message sent to you as the person's own"},
+							},
+							"required": []string{"id", "label"},
+						},
+					},
+					"basisItemIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The factory items this question rests on; the bridge reads each one's state as it is now"},
+				},
+				"required": []string{"question", "why", "recommended", "options"},
 			},
 		},
 	}
@@ -146,8 +229,13 @@ func (s *Server) coordinatorToolDefinitions(principal mcpPrincipal) []map[string
 	if svc == nil || svc.store == nil || svc.openErr != nil {
 		return nil
 	}
-	if _, ok := svc.store.BySession(principal.Binding.SessionID); ok {
-		return coordinatorMCPToolDefinitions()
+	if task, ok := svc.store.BySession(principal.Binding.SessionID); ok {
+		if task.Primary {
+			return coordinatorMCPToolDefinitions()
+		}
+		// A coordinated task that is not this host's one Marshal conversation
+		// reads and dispatches; the watching tools are the primary's alone.
+		return coordinatorTaskToolDefinitions()
 	}
 	// A built-in session no task minted is an ordinary project conversation: it
 	// is offered the handoff — the one way it can ask Marshal to carry work into
@@ -167,7 +255,8 @@ func (s *Server) coordinatorToolDefinitions(principal mcpPrincipal) []map[string
 // being widened by a request body.
 func (s *Server) coordinatorToolCall(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, name string, args json.RawMessage) bool {
 	switch name {
-	case coordinatorToolAttention, coordinatorToolAssign, coordinatorToolAssignments, coordinatorToolHandoff:
+	case coordinatorToolAttention, coordinatorToolAssign, coordinatorToolAssignments, coordinatorToolHandoff,
+		coordinatorToolCommit, coordinatorToolDecide:
 	default:
 		return false
 	}
@@ -204,8 +293,228 @@ func (s *Server) coordinatorToolCall(w http.ResponseWriter, r *http.Request, c M
 		s.coordinatorAssignTool(w, r, id, task, args)
 	case coordinatorToolAssignments:
 		s.coordinatorAssignmentsTool(w, id, task)
+	case coordinatorToolCommit, coordinatorToolDecide:
+		// The watching tools belong to the host's one Marshal conversation and
+		// to no other task, whatever its scope: a coordinated task a person
+		// opened for something else is not the one that watches the host.
+		if !task.Primary {
+			writeFactoryToolFailure(w, id, factoryToolFailure{
+				Code:    factoryCodeDenied,
+				Message: "this is not the primary Marshal conversation",
+			})
+			return true
+		}
+		if name == coordinatorToolCommit {
+			s.coordinatorCommitTool(w, id, task, args)
+		} else {
+			s.coordinatorDecideTool(w, id, task, args)
+		}
 	}
 	return true
+}
+
+// marshalCommitArgs is one marshal_commit call: what Marshal is watching.
+type marshalCommitArgs struct {
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	Goal      string   `json:"goal"`
+	WaitingOn string   `json:"waitingOn"`
+	Next      string   `json:"next"`
+	ItemIDs   []string `json:"itemIds"`
+	Status    string   `json:"status"`
+	Outcome   string   `json:"outcome"`
+}
+
+// marshalDecideArgs is one marshal_decide call: one question, its options, and
+// the items it rests on.
+type marshalDecideArgs struct {
+	Question     string                           `json:"question"`
+	Why          string                           `json:"why"`
+	Recommended  string                           `json:"recommended"`
+	Options      []contract.MarshalDecisionOption `json:"options"`
+	BasisItemIDs []string                         `json:"basisItemIds"`
+}
+
+// coordinatorCommitTool records or updates one commitment (marshal_commit).
+//
+// The commitment is the conversation's own record of what it is watching. What
+// a model cannot be trusted with is the bridge's: the identity, the creation
+// time, and the readability of every item it names — each one is resolved in the
+// task's scope before anything is stored, so a commitment never points at work
+// this conversation cannot read.
+//
+// An update starts from what is stored, so a call that says only what changed
+// does not erase what it did not name.
+func (s *Server) coordinatorCommitTool(w http.ResponseWriter, id json.RawMessage, task contract.CoordinatorTask, args json.RawMessage) {
+	var a marshalCommitArgs
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &a); err != nil {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "parse arguments"})
+			return
+		}
+	}
+	store, err := s.marshalWatchAvailable()
+	if err != nil {
+		writeMarshalToolFailure(w, id, err)
+		return
+	}
+	commitment := contract.MarshalCommitment{}
+	if commitmentID := strings.TrimSpace(a.ID); commitmentID != "" {
+		found := false
+		for _, existing := range store.Snapshot().Commitments {
+			if existing.ID == commitmentID {
+				commitment, found = existing, true
+				break
+			}
+		}
+		if !found {
+			writeFactoryToolFailure(w, id, factoryToolFailure{
+				Code:    factoryCodeInvalidInput,
+				Message: fmt.Sprintf("no commitment %s is being watched", commitmentID),
+			})
+			return
+		}
+	}
+	if strings.TrimSpace(a.Title) != "" {
+		commitment.Title = a.Title
+	}
+	if strings.TrimSpace(a.Goal) != "" {
+		commitment.Goal = a.Goal
+	}
+	if strings.TrimSpace(a.WaitingOn) != "" {
+		commitment.WaitingOn = a.WaitingOn
+	}
+	if strings.TrimSpace(a.Next) != "" {
+		commitment.Next = a.Next
+	}
+	if strings.TrimSpace(a.Status) != "" {
+		commitment.Status = contract.MarshalCommitmentStatus(strings.TrimSpace(a.Status))
+	}
+	if strings.TrimSpace(a.Outcome) != "" {
+		commitment.Outcome = a.Outcome
+	}
+	if a.ItemIDs != nil {
+		commitment.ItemIDs = a.ItemIDs
+	}
+	if _, err := s.coordinatorItemsForTask(task, commitment.ItemIDs); err != nil {
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeDenied, Message: err.Error()})
+		return
+	}
+	saved, err := store.PutCommitment(commitment)
+	if err != nil {
+		writeMarshalToolFailure(w, id, err)
+		return
+	}
+	writeFactoryToolResult(w, id, saved)
+}
+
+// coordinatorDecideTool raises one question for the person (marshal_decide).
+//
+// The model writes the question, its options and its recommendation. The bridge
+// writes what a model must not be trusted with: the identity, the open status,
+// and the state of every item the question rests on — read here, now, from the
+// factory, which is what lets the question lapse by itself when one of them
+// changes (D14).
+func (s *Server) coordinatorDecideTool(w http.ResponseWriter, id json.RawMessage, task contract.CoordinatorTask, args json.RawMessage) {
+	var a marshalDecideArgs
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &a); err != nil {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "parse arguments"})
+			return
+		}
+	}
+	store, err := s.marshalWatchAvailable()
+	if err != nil {
+		writeMarshalToolFailure(w, id, err)
+		return
+	}
+	basis := make([]contract.MarshalDecisionBasis, 0, len(a.BasisItemIDs))
+	for _, itemID := range a.BasisItemIDs {
+		itemID = strings.TrimSpace(itemID)
+		if itemID == "" {
+			continue
+		}
+		items, err := s.coordinatorItemsForTask(task, []string{itemID})
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeDenied, Message: err.Error()})
+			return
+		}
+		basis = append(basis, contract.MarshalDecisionBasis{ItemID: items[0].ID, State: items[0].State})
+	}
+	saved, err := store.PutDecision(contract.MarshalDecision{
+		Question:    a.Question,
+		Why:         a.Why,
+		Recommended: a.Recommended,
+		Options:     a.Options,
+		Basis:       basis,
+	})
+	if err != nil {
+		writeMarshalToolFailure(w, id, err)
+		return
+	}
+	writeFactoryToolResult(w, id, saved)
+}
+
+// coordinatorItemsForTask resolves each factory item in the task's own scope, and
+// refuses the whole call when one cannot be read.
+//
+// It is the rule that keeps a commitment or a question from naming work this
+// conversation cannot read: the item is fetched from the factory, its project is
+// this daemon's, and the task's read access is resolved for that project under
+// the policy lock. An item the factory does not know and an item outside the
+// scope are one refusal — what a model needs to know is that it cannot name it.
+func (s *Server) coordinatorItemsForTask(task contract.CoordinatorTask, itemIDs []string) ([]FactoryItem, error) {
+	if len(itemIDs) == 0 {
+		return nil, nil
+	}
+	if s.factory == nil {
+		return nil, fmt.Errorf("this daemon holds no factory, so no item can be read")
+	}
+	out := make([]FactoryItem, 0, len(itemIDs))
+	for _, itemID := range itemIDs {
+		itemID = strings.TrimSpace(itemID)
+		if itemID == "" {
+			return nil, fmt.Errorf("an item id cannot be empty")
+		}
+		item, err := s.factory.Get(itemID)
+		if err != nil {
+			return nil, fmt.Errorf("item %s cannot be read in this conversation's scope", itemID)
+		}
+		projectID := ""
+		if s.fleet != nil && s.fleet.ws != nil {
+			if id, ok := s.fleet.ws.ProjectID(item.ProjectRoot); ok {
+				projectID = id
+			}
+		}
+		if projectID == "" || !s.coordinatorReadAllowed(task, projectID) {
+			return nil, fmt.Errorf("item %s cannot be read in this conversation's scope", itemID)
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// writeMarshalToolFailure answers one watch tool call with the bridge's refusal,
+// in the words a model can act on: the sixth decision says to settle one first,
+// and an option that sets the wrong fields says which.
+func writeMarshalToolFailure(w http.ResponseWriter, id json.RawMessage, err error) {
+	failure := factoryToolFailure{
+		Code:    factoryCodeInvalidInput,
+		Message: strings.TrimPrefix(err.Error(), errMarshalWatchInput.Error()+": "),
+	}
+	switch {
+	case errors.Is(err, errMarshalWatchUnavailable):
+		failure = factoryToolFailure{Code: factoryCodeUnavailable, Message: "the watch store is unavailable"}
+	case errors.Is(err, errMarshalWatchNotFound):
+		failure = factoryToolFailure{Code: factoryCodeInvalidInput, Message: strings.TrimPrefix(err.Error(), errMarshalWatchNotFound.Error()+": ")}
+	case errors.Is(err, errMarshalWatchSettled):
+		failure = factoryToolFailure{Code: factoryCodeConflict, Message: errMarshalWatchSettled.Error()}
+	case errors.Is(err, errMarshalWatchDuplicateDecision):
+		failure = factoryToolFailure{Code: factoryCodeConflict, Message: errMarshalWatchDuplicateDecision.Error()}
+	case errors.Is(err, errMarshalWatchDecisionsFull):
+		failure = factoryToolFailure{Code: factoryCodeConflict, Message: errMarshalWatchDecisionsFull.Error()}
+	}
+	writeFactoryToolFailure(w, id, failure)
 }
 
 // coordinatorHandoffTool answers one structured handoff from a built-in project

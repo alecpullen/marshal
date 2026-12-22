@@ -707,6 +707,7 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		// The route the implementer turn runs on, when its approved pool
 		// admitted it on one (factory provider pools design).
 		Route:              factoryItemPoolRoute(item),
+		RouteReason:        factoryItemPoolReason(item),
 		HostReach:          queue.hostReach(item),
 		BlockedQueuedCount: blockedQueuedCount,
 		BlockedQueuedIDs:   blockedQueuedIDs,

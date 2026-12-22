@@ -134,6 +134,12 @@ func marshalCapabilityWords(capability string) string {
 type factoryMCPAuthorizer struct {
 	mu sync.Mutex
 	ws *Workspace
+	// primaryTask reports whether one coordinator task is this host's primary
+	// Marshal conversation, which is the one binding whose base access is wider
+	// than the read-only default (marshal-always-on D10). It is installed by the
+	// server once the coordinator store is open, and it is nil on a bridge that
+	// keeps no coordinator, where no binding names a task at all.
+	primaryTask func(taskID string) bool
 	// userDirection holds the receipts this bridge minted for built-in
 	// operations that act on a person's instruction and that no attempt has
 	// consumed yet, in mint order. now is the clock their expiry is read
@@ -612,6 +618,19 @@ func (a *factoryMCPAuthorizer) AuthorizeMarshalCapability(binding MarshalSession
 	return a.authorizeMarshalLocked(binding, capability)
 }
 
+// isPrimaryCoordinator reports whether one verified binding belongs to this
+// host's one Marshal conversation, the only binding whose base access is wider
+// than the read-only default (marshal-always-on D10).
+//
+// The task id comes from the binding the transport verified; whether that task
+// is primary is read from the coordinator store, under the policy lock the
+// caller already holds. A store this bridge does not keep answers "no" rather
+// than granting anything.
+func (a *factoryMCPAuthorizer) isPrimaryCoordinator(binding MarshalSessionBinding) bool {
+	taskID := strings.TrimSpace(binding.CoordinatorTaskID)
+	return taskID != "" && a != nil && a.primaryTask != nil && a.primaryTask(taskID)
+}
+
 // WithAuthorizedMarshalMutation authorizes one capability for a verified
 // built-in binding and, only when it holds, runs fn while still holding the
 // policy lock. fn is the local validation and the journal append — the durable
@@ -707,13 +726,21 @@ func (a *factoryMCPAuthorizer) marshalStatusLocked(binding MarshalSessionBinding
 		return MarshalConnectionStatus{}, err
 	}
 	project, stored := a.ws.marshalAccessDefault(binding.ProjectID)
-	effective := resolveMarshalFactoryAccess(project.Access)
+	// The base beneath the project's own layers: the read-only default, or —
+	// for this host's one Marshal conversation — the two capabilities its own
+	// acts need, each under a person's direction and never a merge (D10). A
+	// project's explicit denial still wins, because it is a layer over this.
+	base := marshalFactoryAccessDefault()
+	if a.isPrimaryCoordinator(binding) {
+		base = marshalCoordinatorFactoryAccessDefault()
+	}
+	effective := resolveMarshalFactoryAccessFrom(base, project.Access)
 	source := map[string]string{"project": "default"}
 	if stored {
 		source["project"] = "override"
 	}
 	if override, ok := a.ws.marshalAccessOverride(binding.ProjectID, binding.SessionID, binding.WorkerID); ok && marshalOverrideApplies(override, binding) {
-		effective = resolveMarshalFactoryAccess(project.Access, override.Access)
+		effective = resolveMarshalFactoryAccessFrom(base, project.Access, override.Access)
 		source["session"] = "override"
 	}
 	return MarshalConnectionStatus{
@@ -960,6 +987,35 @@ func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirectionList(binding Ma
 	if err != nil {
 		return nil, err
 	}
+	return fn(principal)
+}
+
+// WithAuthorizedMarshalLimitsList admits one built-in call the bridge's own
+// limits allow Marshal to run with no person behind it, and runs fn while still
+// holding the policy lock (marshal-always-on D10, MA-2).
+//
+// It is WithAuthorizedMarshalUserDirectionList with one difference: the caller
+// has already established that every command in the call is inside the limits
+// (marshalCallMayActAlone), so no receipt is owed, and the operation is journalled
+// under the bridge's standing authority with the limits origin — the bridge's
+// decision, never the model's word for one. Everything else is the same admission:
+// the capability is checked against the effective access under the same lock, so a
+// revocation that lands first refuses the call, and the apply runs inside it.
+func (a *factoryMCPAuthorizer) WithAuthorizedMarshalLimitsList(binding MarshalSessionBinding, capability string, fn func(factoryPrincipal) ([]FactoryItem, error)) ([]FactoryItem, error) {
+	if fn == nil {
+		return nil, fmt.Errorf("%w: no mutation to authorize", errFactoryDenied)
+	}
+	if a == nil {
+		return nil, fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	principal, err := a.admitMarshalLocked(binding, capability)
+	if err != nil {
+		return nil, err
+	}
+	principal.Authority = factoryAuthorityStanding
+	principal.AuthorityOrigin = factoryAuthorityOriginMarshalLimits
 	return fn(principal)
 }
 

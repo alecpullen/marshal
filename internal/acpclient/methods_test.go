@@ -4,9 +4,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -52,11 +52,11 @@ func TestMethodTableCoversTheInterfaces(t *testing.T) {
 // TestMethodDocsNameTheirACPMethod keeps every "ACP:" doc line in acpclient.go
 // in step with the corresponding row of Methods (C2).
 func TestMethodDocsNameTheirACPMethod(t *testing.T) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed to locate the test file")
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
 	}
-	seamFile := filepath.Join(filepath.Dir(thisFile), "acpclient.go")
+	seamFile := filepath.Join(dir, "acpclient.go")
 
 	fset := token.NewFileSet()
 	parsed, err := parser.ParseFile(fset, seamFile, nil, parser.ParseComments)

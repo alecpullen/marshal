@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,11 +14,10 @@ import (
 // the TUI (internal/app/tui or a subpackage), Bubble Tea, or the in-process
 // adapter (P3 R1, V7).
 func TestAppImportsNoClient(t *testing.T) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed to locate the test file")
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
 	}
-	dir := filepath.Dir(thisFile)
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {

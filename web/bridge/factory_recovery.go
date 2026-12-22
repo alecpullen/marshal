@@ -339,7 +339,7 @@ func (c *FactoryController) settleRestackRefusedOnBase(item FactoryItem, e Facto
 		if dst.State == "needs_input" || dst.State == "recovering" {
 			dst.State = factoryStateAfterRecovery(*last)
 		}
-		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "restack_refused_cleared", EffectID: e.ID, Message: msg})
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "restack_refused_cleared", EffectID: e.ID, Message: msg, Auto: true})
 		return nil
 	})
 }
@@ -373,7 +373,7 @@ func (c *FactoryController) settleRestackRefusedUnclean(item FactoryItem, e Fact
 		if dst.State == "needs_input" || dst.State == "recovering" {
 			dst.State = factoryStateAfterRecovery(*last)
 		}
-		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "restack_refused_cleared", EffectID: e.ID, Message: msg})
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "restack_refused_cleared", EffectID: e.ID, Message: msg, Auto: true})
 		return nil
 	})
 }

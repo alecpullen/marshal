@@ -13638,6 +13638,7 @@ class FactoryEvent {
     this.provenance,
     this.targetSHA,
     this.hostLoss,
+    this.auto,
   });
 
   final int sequence;
@@ -13659,6 +13660,10 @@ class FactoryEvent {
   /// what was unpublished (multi-host factory design H7, decision 3). It is
   /// omitted on every other event, so an earlier record keeps its bytes.
   final FactoryHostLoss? hostLoss;
+  /// Auto marks an event the factory journalled on a person's behalf: a check,
+  /// retry or settlement a person would otherwise have had to send. Omitted
+  /// when false, so every earlier record keeps its bytes.
+  final bool? auto;
 
   factory FactoryEvent.fromJson(Map<String, dynamic> json) {
     return FactoryEvent(
@@ -13676,6 +13681,7 @@ class FactoryEvent {
         json['hostLoss'],
         FactoryHostLoss.fromJson,
       ),
+      auto: json['auto'] as bool?,
     );
   }
 
@@ -13694,6 +13700,9 @@ class FactoryEvent {
     }
     if (hostLoss != null) {
       json['hostLoss'] = hostLoss!.toJson();
+    }
+    if (auto != null) {
+      json['auto'] = auto;
     }
     return json;
   }
@@ -26421,6 +26430,7 @@ class FactoryDefaults {
     this.prePublishProfile,
     this.ocr,
     this.scheduleConcurrency,
+    this.autoSettle,
   });
 
   final String? targetBranch;
@@ -26458,6 +26468,9 @@ class FactoryDefaults {
   /// scheduler always ran; zero is the documented default of six. A value
   /// outside 1..32 is refused by validation rather than clamped.
   final int? scheduleConcurrency;
+  /// AutoSettle turns off the automatic "Check again" before a recovery waits
+  /// on a person when it is false. nil means on.
+  final bool? autoSettle;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -26491,6 +26504,7 @@ class FactoryDefaults {
         FactoryOCRConfig.fromJson,
       ),
       scheduleConcurrency: (json['scheduleConcurrency'] as num?)?.toInt(),
+      autoSettle: json['autoSettle'] as bool?,
     );
   }
 
@@ -26551,6 +26565,9 @@ class FactoryDefaults {
     }
     if (scheduleConcurrency != null) {
       json['scheduleConcurrency'] = scheduleConcurrency;
+    }
+    if (autoSettle != null) {
+      json['autoSettle'] = autoSettle;
     }
     return json;
   }

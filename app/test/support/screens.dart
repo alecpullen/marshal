@@ -8465,6 +8465,14 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
     'message': _legibilityReason(decisionKind),
     'effectId': 'effect-implementer',
   },
+  {
+    'sequence': 8,
+    'at': '2026-11-17T04:10:00Z',
+    'kind': 'auto_reconcile',
+    'message': 'checked again automatically',
+    'effectId': 'effect-implementer',
+    'auto': true,
+  },
 ];
 
 /// Where the sourced-spec fixture's text was read from (factory-authoring 4

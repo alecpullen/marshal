@@ -1416,6 +1416,10 @@ type FactoryEvent struct {
 	// what was unpublished (multi-host factory design H7, decision 3). It is
 	// omitted on every other event, so an earlier record keeps its bytes.
 	HostLoss *FactoryHostLoss `json:"hostLoss,omitempty"`
+	// Auto marks an event the factory journalled on a person's behalf: a check,
+	// retry or settlement a person would otherwise have had to send. Omitted
+	// when false, so every earlier record keeps its bytes.
+	Auto bool `json:"auto,omitempty"`
 }
 
 // FactoryUnpublished is what a lost host had produced and the home had not

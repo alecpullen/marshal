@@ -172,7 +172,8 @@ func factoryAdoptForwardHead(i *FactoryItem, observed FactoryPR, now time.Time) 
 	previous := i.PRs[len(i.PRs)-1].HeadSHA
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_head_adopted",
 		Message: fmt.Sprintf("the factory adopted head %s for pull request #%d, replacing %s: it descends from the head the factory recorded, so it is the item's own work",
-			factorySeedShortSHA(observed.HeadSHA), observed.Number, factorySeedShortSHA(previous))})
+			factorySeedShortSHA(observed.HeadSHA), observed.Number, factorySeedShortSHA(previous)),
+		Auto: true})
 	factoryHeadAdopted(i, observed.HeadSHA, observed.BaseSHA, now)
 }
 

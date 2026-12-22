@@ -295,6 +295,23 @@ void main() {
     expect(activity[1].detail, 'implement_started');
   });
 
+  test('an automatic event carries auto into its timeline entry', () {
+    final entry = activityOf(
+      factoryItem(
+        history: [
+          factoryEvent(
+            1,
+            'auto_reconcile',
+            'checked again automatically',
+            auto: true,
+          ),
+        ],
+      ),
+    ).single;
+    expect(entry.auto, isTrue);
+    expect(entry.text, 'checked again automatically');
+  });
+
   group('activity in sentences', () {
     /// One effect as a sentence test writes one: the kind is the only field
     /// read for the words.

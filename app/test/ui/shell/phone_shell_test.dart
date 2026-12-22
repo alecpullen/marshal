@@ -324,4 +324,46 @@ void main() {
     expect(find.byType(Field), findsOneWidget);
     expect(posts(fixture, 'wo-paused'), isEmpty);
   });
+
+  testWidgets('a pinned button acts through the factory', (tester) async {
+    final fixture = await pump(tester);
+    await tester.tap(find.text('Restack after the rebase'));
+    await settle(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ActionBar),
+        matching: find.widgetWithText(Btn, 'Retry'),
+      ),
+    );
+    await settle(tester);
+    expect(posts(fixture, 'wo-rebase'), hasLength(1));
+  });
+
+  testWidgets('a pinned Close on a paused item shows its form on the card', (
+    tester,
+  ) async {
+    final fixture = await pump(tester, place: Place.work());
+    await tester.ensureVisible(find.text('Paused').first);
+    await tester.pump();
+    await tester.tap(find.text('Paused').first);
+    await settle(tester);
+    await tester.ensureVisible(find.text('Paused for the freeze'));
+    await tester.pump();
+    await tester.tap(find.text('Paused for the freeze'));
+    await settle(tester);
+    expect(find.byType(WorkItemScreen), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ActionBar),
+        matching: find.widgetWithText(Btn, 'Close'),
+      ),
+    );
+    await settle(tester);
+    expect(find.byType(Field), findsOneWidget);
+    expect(posts(fixture, 'wo-paused'), isEmpty);
+    await tester.tap(find.byType(BackLink));
+    await settle(tester);
+    expect(find.byType(WorkItemScreen), findsNothing);
+    expect(find.byType(TabBarBottom), findsOneWidget);
+  });
 }

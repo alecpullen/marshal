@@ -16,10 +16,14 @@ class ActivityBlock extends StatelessWidget {
     required this.now,
     this.latest = false,
     this.onShowAll,
+    this.count = latestActivityCount,
   }) : assert(!latest || onShowAll != null);
 
   /// The history, oldest first, as the item records it.
   final List<ActivityEntry> entries;
+
+  /// How many [latest] draws.
+  final int count;
 
   /// What a relative age is measured against.
   final DateTime now;
@@ -43,7 +47,7 @@ class ActivityBlock extends StatelessWidget {
       return Text(emptyMessage, style: e.body.tint(e.muted));
     }
     final shown = latest
-        ? entries.reversed.take(latestActivityCount).toList()
+        ? entries.reversed.take(count).toList()
         : entries.reversed.toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -62,7 +66,7 @@ class ActivityBlock extends StatelessWidget {
             ],
           ),
         ),
-        if (latest && entries.length > latestActivityCount) ...[
+        if (latest && entries.length > count) ...[
           const SizedBox(height: Space.s8),
           Align(
             alignment: Alignment.centerLeft,

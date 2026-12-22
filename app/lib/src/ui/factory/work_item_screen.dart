@@ -15,6 +15,7 @@ import '../../model/work_item_model.dart';
 import '../floor/parked_transcript_body.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
+import '../shared/phone_back.dart';
 import 'activity_block.dart';
 import 'agents_tab.dart';
 import 'item_asks.dart';
@@ -421,7 +422,33 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// Shows the Overview, where the card keeps the confirmation, the form or
   /// the refusal a header action leaves.
   void _showCard() {
-    if (mounted && _tab != 0) setState(() => _tab = 0);
+    if (!mounted) return;
+    if (_tab != 0) setState(() => _tab = 0);
+    // A phone's buttons are pinned under the page, so what one leaves on the
+    // card may be off screen: it is scrolled to.
+    if (!_phone) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final card = _cardKey.currentContext;
+      if (!mounted || card == null) return;
+      // An action that opened a sheet of its own keeps the page where it is.
+      if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+      Scrollable.ensureVisible(card);
+    });
+  }
+
+  /// The asks' card, for a phone to scroll to.
+  final _cardKey = GlobalKey();
+
+  bool get _phone => MediaQuery.sizeOf(context).width < Layout.narrow;
+
+  @override
+  void didUpdateWidget(WorkItemScreen old) {
+    super.didUpdateWidget(old);
+    // A refusal, or a command that changed nothing, is said on the card.
+    final said =
+        (widget.conflict != null && widget.conflict != old.conflict) ||
+        (widget.outcome != null && widget.outcome != old.outcome);
+    if (said && _phone) _showCard();
   }
 
   @override
@@ -476,6 +503,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     if (state != null && state != StateKind.stale) {
       return PageBody(title: item.title, children: [_stateMessage(state)]);
     }
+    if (_phone) return _phonePage(context, item, state, asks);
     // A discarded draft is readable by its id for ever, but it is over: the
     // page says when and by whom, keeps the plan and the spec as they were,
     // and offers nothing to press (factory-authoring 1 D4).
@@ -533,7 +561,12 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
 
   /// The Overview's main column: why, what waits on a person, the plan, the
   /// rounds and the agents. A discarded item draws the same, read-only.
-  List<Widget> _main(BuildContext context, WorkItemView item, ItemAsks asks) {
+  List<Widget> _main(
+    BuildContext context,
+    WorkItemView item,
+    ItemAsks asks, {
+    bool agents = true,
+  }) {
     // A discarded item is over: nothing waits on anyone, so its page keeps the
     // plan and the agents it had and draws no decision.
     final live = item.state != 'discarded';
@@ -605,7 +638,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               (widget.conflict?.isNotEmpty ?? false) ||
               (widget.outcome?.isNotEmpty ?? false))) ...[
         const SizedBox(height: Space.s16),
-        asks,
+        KeyedSubtree(key: _cardKey, child: asks),
       ],
       // The steps the item's workers could not do are the person's (design
       // D4): they are listed under their own heading, in the workers' words,
@@ -642,8 +675,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         const SizedBox(height: Space.s16),
         ..._rounds(context, item),
       ],
-      const SizedBox(height: Space.s16),
-      AgentsTab(item: item, onOpen: widget.onOpenWorker, now: _now),
+      if (agents) ...[
+        const SizedBox(height: Space.s16),
+        AgentsTab(item: item, onOpen: widget.onOpenWorker, now: _now),
+      ],
     ];
     // The first section starts at the top of the column, level with the
     // property column beside it: a section's own lead-in gap is for what
@@ -751,6 +786,264 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       ),
     );
   }
+
+  /// The item on a phone (Studio redesign D18): back and `⋯`, the chip and
+  /// where it runs, the title, the stage, the views, and the two decisions
+  /// pinned at the foot.
+  Widget _phonePage(
+    BuildContext context,
+    WorkItemView item,
+    StateKind? state,
+    ItemAsks asks,
+  ) {
+    final e = Ember.of(context);
+    final discarded = item.state == 'discarded';
+    final status = _headerStatus(item);
+    final actions = _headerActions(context, item);
+    final back = PhoneBack.maybeOf(context);
+    final since = item.asks.isEmpty ? item.lastActive : item.asks.first.since;
+    final where = [
+      projectName(item.projectRoot),
+      if (item.host.isNotEmpty) item.host,
+    ].join(' \u00B7 ');
+    final discard = item.discarded;
+    const inset = EdgeInsets.symmetric(horizontal: Space.s16);
+    final pinned = [
+      if (!discarded) ...[?actions.secondary, ?actions.primary],
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.s8),
+          child: Row(
+            children: [
+              if (back != null) BackLink(back.label, onTap: back.onBack!),
+              const Spacer(),
+              if (!discarded && actions.more.isNotEmpty)
+                Menu(
+                  choices: actions.more,
+                  anchor: (context, toggle) => IconBtn(
+                    Glyphs.ellipsis,
+                    tooltip: 'More actions',
+                    onTap: toggle,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: SingleChildScrollView(
+            key: PageStorageKey<String>('item-${item.host}/${item.id}'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: inset,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (state == StateKind.stale) ...[
+                        _stateMessage(StateKind.stale),
+                        const SizedBox(height: Space.s8),
+                      ],
+                      Row(
+                        children: [
+                          Pill(
+                            [
+                              _chip(item, status, discarded: discarded),
+                              if (!discarded) relativeAge(since, _now),
+                            ].join(' '),
+                            status: status,
+                          ),
+                          const SizedBox(width: Space.s8),
+                          Flexible(
+                            child: Text(
+                              where,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: e.small.tint(e.muted),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: Space.s8),
+                      Text(item.title, style: e.display),
+                      const SizedBox(height: Space.s8),
+                      Row(
+                        children: [
+                          StageMarker(
+                            stages: 5,
+                            current: item.stage.index,
+                            status: status,
+                            tooltip: _stageWords(item),
+                          ),
+                          const SizedBox(width: Space.s12),
+                          Flexible(
+                            child: Text(
+                              _stageWords(item),
+                              maxLines: 2,
+                              style: e.small.tint(e.muted),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (discard != null) ...[
+                        const SizedBox(height: Space.s12),
+                        Notice(text: _discardedLine(discard)),
+                        if (discard.reason.isNotEmpty)
+                          Text(discard.reason, style: e.body),
+                      ],
+                      const SizedBox(height: Space.s8),
+                      Tabs(
+                        tabs: _tabItems(item),
+                        index: _tab,
+                        spread: true,
+                        onChanged: (index) => setState(() => _tab = index),
+                      ),
+                    ],
+                  ),
+                ),
+                const Hairline(),
+                Padding(
+                  padding: const EdgeInsets.all(Space.s16),
+                  child: _tab == 0
+                      ? _phoneOverview(context, item, asks)
+                      : _tabContent(context),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (pinned.isNotEmpty) ActionBar(actions: pinned),
+      ],
+    );
+  }
+
+  /// One column: why and what waits, the plan, the properties, what it needs,
+  /// the latest activity and the agents.
+  Widget _phoneOverview(
+    BuildContext context,
+    WorkItemView item,
+    ItemAsks asks,
+  ) {
+    final e = Ember.of(context);
+    Widget links(String label, List<(String, String)> items) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: Space.s16),
+        Label(label),
+        const SizedBox(height: Space.s4),
+        Rows([
+          for (final (id, title) in items)
+            RowItem(
+              name: title,
+              description: '',
+              onTap: widget.onOpenItem == null
+                  ? null
+                  : () => widget.onOpenItem!(id),
+            ),
+        ]),
+      ],
+    );
+    const labels = Sizes.phonePropertyLabel;
+    final usage = widget.usage;
+    final hasUsage =
+        usage != null &&
+        (usage.kind == FactoryUsageKind.ready ||
+            usage.kind == FactoryUsageKind.stale);
+    final pull = widget.pulls.firstOrNull;
+    final passed = item.checks
+        .where((check) => check.state == WorkItemCheckState.passed)
+        .length;
+    final failed = item.checks.any(
+      (check) => check.state == WorkItemCheckState.failed,
+    );
+    final model = _modelOf(item);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ..._main(context, item, asks, agents: false),
+        const SizedBox(height: Space.s16),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: labels,
+              child: Text('Priority', style: e.small.tint(e.muted)),
+            ),
+            const SizedBox(width: Space.s12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: _priority(context, item),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: Space.s8),
+        PropertyList(
+          labelWidth: labels,
+          properties: [
+            if (pull != null)
+              Property(
+                'PR',
+                [
+                  '#${pull.number}${pull.draft ? ' draft' : ''}',
+                  if (item.checks.isNotEmpty)
+                    '$passed of ${item.checks.length} checks',
+                ].join(' \u00B7 '),
+                onTap: _openPr(context, pull),
+                tone: failed ? Status.failed : null,
+              ),
+            if (model != null) Property('Model', model, mono: true),
+            if (hasUsage)
+              Property(
+                'Spend',
+                usage.totalValue,
+                onTap: () => unawaited(_showUsage(usage)),
+              ),
+          ],
+        ),
+        // A read that is not a figure says so where the figure would be.
+        if (usage != null && !hasUsage) ...[
+          const SizedBox(height: Space.s12),
+          _usageSection(context, usage),
+        ],
+        if (item.needs.isNotEmpty)
+          links('Needs', [
+            for (final need in item.needs) (need.id, need.title),
+          ]),
+        if (item.dependents.isNotEmpty)
+          links('Needed by', [
+            for (final each in item.dependents) (each.id, each.title),
+          ]),
+        if (item.state != 'discarded' && item.activity.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          const Label('Activity'),
+          const SizedBox(height: Space.s8),
+          ActivityBlock(
+            entries: item.activity,
+            now: _now,
+            latest: true,
+            count: 3,
+            onShowAll: () => unawaited(_showAllActivity()),
+          ),
+        ],
+        const SizedBox(height: Space.s16),
+        AgentsTab(item: item, onOpen: widget.onOpenWorker, now: _now),
+      ],
+    );
+  }
+
+  /// The cost and time breakdown behind the Spend row.
+  Future<void> _showUsage(FactoryUsageView usage) => Sheet.show<void>(
+    context,
+    Sheet(
+      title: 'Spend',
+      child: Builder(builder: (context) => _usageSection(context, usage)),
+    ),
+  );
 
   Widget _overview(
     BuildContext context,
@@ -892,13 +1185,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         : '$name · round $rounds of $allowed';
   }
 
-  Widget _header(
-    BuildContext context,
-    WorkItemView item, {
-    bool discarded = false,
-  }) {
-    final status = _headerStatus(item);
-    final stage = _stageWords(item);
+  /// The header's two decisions and everything else it offers, which the
+  /// desktop page draws at its top and a phone pins at its foot and under `⋯`.
+  ({AskAction? primary, AskAction? secondary, List<MenuChoice> more})
+  _headerActions(BuildContext context, WorkItemView item) {
     final asks = item.asks;
     final first = asks.isEmpty ? null : asks.first;
     // The header takes the first ask's first two decisions from the one
@@ -949,6 +1239,30 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           onSelect: () => _confirmDiscard(context),
         ),
     ];
+    return (primary: headerAction(0), secondary: headerAction(1), more: more);
+  }
+
+  /// The chip's word for the item's status.
+  String _chip(WorkItemView item, Status status, {required bool discarded}) =>
+      discarded
+      ? 'Discarded'
+      : item.endWord ??
+            switch (status) {
+              Status.failed => 'Stopped',
+              Status.needsYou => 'Needs you',
+              Status.running => 'Running',
+              Status.ready => 'Ready',
+              Status.idle => 'Queued',
+            };
+
+  Widget _header(
+    BuildContext context,
+    WorkItemView item, {
+    bool discarded = false,
+  }) {
+    final status = _headerStatus(item);
+    final stage = _stageWords(item);
+    final actions = _headerActions(context, item);
     final pulls = widget.pulls;
     final pull = pulls.isEmpty ? null : pulls.first;
     final usage = widget.usage;
@@ -962,19 +1276,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       id: item.id,
       title: item.title,
       status: status,
-      chip: discarded
-          ? 'Discarded'
-          : item.endWord ??
-                switch (status) {
-                  Status.failed => 'Stopped',
-                  Status.needsYou => 'Needs you',
-                  Status.running => 'Running',
-                  Status.ready => 'Ready',
-                  Status.idle => 'Queued',
-                },
-      primary: discarded ? null : headerAction(0),
-      secondary: discarded ? null : headerAction(1),
-      more: discarded ? const [] : more,
+      chip: _chip(item, status, discarded: discarded),
+      primary: discarded ? null : actions.primary,
+      secondary: discarded ? null : actions.secondary,
+      more: discarded ? const [] : actions.more,
       meta: WorkItemMeta(
         stage: StageMarker(
           stages: 5,

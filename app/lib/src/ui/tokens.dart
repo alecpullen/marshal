@@ -528,6 +528,9 @@ abstract final class Sizes {
   /// The label column of a `PropertyList`.
   static const double propertyLabel = 120;
 
+  /// The label column of a phone's work-item page.
+  static const double phonePropertyLabel = 84;
+
   /// One revealed action of a `SwipeRow`.
   static const double swipeAction = 76;
 

@@ -6867,6 +6867,26 @@ func factoryStartedDependent(i FactoryItem) bool {
 	return len(i.Effects) > 0
 }
 
+// clearNeedDecision clears a decision an item holds for its needs, and returns
+// it to the queue, where the gate below stacks it again (factory-polish R3, D3;
+// factory pause and close D5). It is the one write both a resolved conflict
+// and a paused need take, so neither can drift from the other: the history
+// entry names what cleared it, and a decision that moved meanwhile conflicts.
+func (c *FactoryController) clearNeedDecision(i FactoryItem, tag, message string) error {
+	if _, err := c.internalUpdate(i, tag, func(dst *FactoryItem) error {
+		if dst.Decision == nil || dst.Decision.ID != i.Decision.ID || dst.State != i.State {
+			return ErrFactoryConflict
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: tag, Message: message})
+		dst.Decision = nil
+		dst.State = "queued"
+		return nil
+	}); err != nil && !errors.Is(err, ErrFactoryConflict) {
+		return err
+	}
+	return nil
+}
+
 // scheduleItem advances one item as far as this tick allows it: it dispatches
 // the prepared effect the item holds, settles a stop, or derives the item's
 // next effect and dispatches that.
@@ -6898,18 +6918,17 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// below stacks it on the target (factory-polish R3, D3). Only a
 		// pending question is withdrawn, never a stop the person asked for:
 		// a stopping item keeps its stop.
-		if _, err := c.internalUpdate(i, "need_conflict_resolved", func(dst *FactoryItem) error {
-			if dst.Decision == nil || dst.Decision.ID != i.Decision.ID || dst.State != i.State {
-				return ErrFactoryConflict
-			}
-			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "need_conflict_resolved", Message: "every need the conflict was about has merged; the item is queued to be stacked again"})
-			dst.Decision = nil
-			dst.State = "queued"
-			return nil
-		}); err != nil && !errors.Is(err, ErrFactoryConflict) {
-			return err
+		return c.clearNeedDecision(i, "need_conflict_resolved", "every need the conflict was about has merged; the item is queued to be stacked again")
+	}
+	if i.State == "needs_input" && i.Decision != nil && (i.Decision.Kind == "need_failed" || i.Decision.Kind == "need_conflict") {
+		view := c.factoryNeedView()
+		if id, paused := factoryNeedDecisionPaused(view, i); paused {
+			// The decision names a need that is stopped now, and a paused need
+			// is a wait rather than a failure (factory pause and close D5):
+			// the decision is cleared on this pass, and the item waits in the
+			// queue for the need to resume.
+			return c.clearNeedDecision(i, "need_paused_wait", factoryNeedPausedReason(view, id))
 		}
-		return nil
 	}
 	if i.State == "repairing" && i.Stack == nil && len(i.Needs) > 0 && i.Decision == nil && factoryStackNeverMade(i) {
 		// The item's needs could not share a base, the question about it has

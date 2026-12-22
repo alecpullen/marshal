@@ -1687,15 +1687,21 @@ func TestMCPFactoryGetShowsNeeds(t *testing.T) {
 	}
 
 	// Each need's state is derived from the item it names, never copied onto
-	// the dependent: ready starts it, a merge satisfies it, and a stopped item
-	// fails it.
+	// the dependent: ready starts it, a merge satisfies it, a closed item fails
+	// it and a paused one waits for it (factory pause and close D5).
 	f.seedNeedState(t, readyID, "ready", "open")
 	f.seedNeedState(t, stoppedID, "stopped", "")
 	f.seedNeedState(t, mergedID, "closed", "merged")
 	got = factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
 	states := edgeNeedStates(t, got)
-	if states[readyID] != "ready" || states[stoppedID] != "failed" || states[mergedID] != "merged" {
-		t.Fatalf("needs = %v, want %s ready, %s failed and %s merged", states, readyID, stoppedID, mergedID)
+	if states[readyID] != "ready" || states[stoppedID] != "waiting" || states[mergedID] != "merged" {
+		t.Fatalf("needs = %v, want %s ready, %s waiting and %s merged", states, readyID, stoppedID, mergedID)
+	}
+	// A closed need closed without merging fails the dependent.
+	f.seedNeedState(t, stoppedID, "closed", "closed")
+	got = factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	if state := edgeNeedStates(t, got)[stoppedID]; state != "failed" {
+		t.Fatalf("a need closed without a merged delivery pull request reported %q", state)
 	}
 
 	// A need whose item closed without its delivery pull request merging is

@@ -426,10 +426,10 @@ func TestFactoryDroppedNeedOnAStartedItemKeepsItStarted(t *testing.T) {
 	}
 
 	// The failed need raised the decision the person answers with drop_need.
-	shapeNeed(t, s, need, "stopped", "", now)
+	shapeNeed(t, s, need, "closed", "", now)
 	asked, err := s.Update(started.ID, "need-failed", started.Version, json.RawMessage(`{"need_failed":true}`), func(dst *FactoryItem) error {
 		dst.State = "needs_input"
-		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "need_failed", Reason: "need " + need.ID + " was stopped; drop the need or stop this item to go on", NeedID: need.ID, CreatedAt: now}
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "need_failed", Reason: "need " + need.ID + " was closed without a merged delivery PR; drop the need or stop this item to go on", NeedID: need.ID, CreatedAt: now}
 		return nil
 	}, now)
 	if err != nil {
@@ -476,9 +476,9 @@ func TestFactoryQueueNamesAFailedNeed(t *testing.T) {
 	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
 	need := queueItem(t, c, s, "need", now)
 	dependent := needsDependent(t, c, s, "dependent", need.ID, now.Add(time.Minute))
-	// The need failed, and no tick has raised its decision yet: the only unmet
+	// The need closed, and no tick has raised its decision yet: the only unmet
 	// need is the failed one, and it is the id the queue must name.
-	shapeNeed(t, s, need, "stopped", "", now)
+	shapeNeed(t, s, need, "closed", "", now)
 
 	status := c.Queue()
 	for _, entry := range status.Items {
@@ -869,18 +869,19 @@ func needItem(t *testing.T, s *FactoryStore, request, title, state string, now t
 	return saved
 }
 
-// TestStartedDependentRaisesNeedFailedWhenNeedStops covers a dependent that has
-// already started and loses the ground it stands on: the need it was built on
-// stopped without merging. The person is asked once, with the failing need named
-// structurally, instead of the item sitting in checking forever.
-func TestStartedDependentRaisesNeedFailedWhenNeedStops(t *testing.T) {
+// TestStartedDependentRaisesNeedFailedWhenNeedCloses covers a dependent that
+// has already started and loses the ground it stands on: the need it was built
+// on closed without merging. The person is asked once, with the failing need
+// named structurally, instead of the item sitting in checking forever. A paused
+// need is a wait rather than a failure now (factory pause and close D5).
+func TestStartedDependentRaisesNeedFailedWhenNeedCloses(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	need := needItem(t, s, "need-create", "the need", "stopped", now)
+	need := needItem(t, s, "need-create", "the need", "closed", now)
 	dependent := needItem(t, s, "dependent-create", "the dependent", "checking", now)
 	dependent, err = s.Update(dependent.ID, "dependent-started", dependent.Version, json.RawMessage(`{"started":true}`), func(dst *FactoryItem) error {
 		dst.Needs = []string{need.ID}

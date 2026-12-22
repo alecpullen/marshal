@@ -735,6 +735,15 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	if a.controller != nil {
 		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
+		if next == "" && st.WaitingOn == contract.FactoryWaitingNeed {
+			if id, paused := factoryPausedNeed(queue.needView(), item); paused {
+				// The item waits on a need that is paused: the status says
+				// which need it is and offers resume, rather than leaving the
+				// person to read it from the queue's reason (factory pause
+				// and close D5).
+				st.WaitingReason = factoryNeedPausedReason(queue.needView(), id)
+			}
+		}
 		// The plan change the person has to answer travels with the status so
 		// a client opens the one thing being asked without reading the item's
 		// whole proposal history (plan change review plan, task 1). It is

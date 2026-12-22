@@ -1403,7 +1403,7 @@ class _FloorScreenState extends State<FloorScreen> {
   /// The worker rack as one line: a phone has no room for it, so a tap opens
   /// it in a sheet.
   Widget _rackLine(BuildContext context, FloorModel model) => Padding(
-    padding: const EdgeInsets.only(top: Space.s16),
+    padding: const EdgeInsets.fromLTRB(Space.s16, Space.s16, Space.s16, 0),
     child: Rows([
       RowItem(
         name: 'Workers',

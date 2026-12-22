@@ -460,6 +460,17 @@ class ItemAskController extends ChangeNotifier {
     return _listed(context, ask, _actions(ask).take(2));
   }
 
+  /// The choices of a question a phone row has room for under its sentence
+  /// (D16): one or two, or none when there are more.
+  List<AskAction> choiceActions(BuildContext context, model.Ask ask) {
+    if (!_keepsChoices(ask)) return const [];
+    final choices = [
+      for (final action in _actions(ask))
+        if (action.kind == model.AskActionKind.option) action,
+    ];
+    return choices.length > 2 ? const [] : _listed(context, ask, choices);
+  }
+
   /// Every decision of [ask], for a row's long press: the same actions, built
   /// the same way, with a question's choices among them.
   List<AskAction> allActions(BuildContext context, model.Ask ask) =>
@@ -479,7 +490,10 @@ class ItemAskController extends ChangeNotifier {
           card.label,
           primary: index == 0 && card.primary,
           note: card.note,
-          destructive: !_reversible.contains(card.label),
+          // A question's answer goes back to the worker and ends nothing.
+          destructive:
+              action.kind != model.AskActionKind.option &&
+              !_reversible.contains(card.label),
           onTap: tap == null
               ? null
               : () {

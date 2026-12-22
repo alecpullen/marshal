@@ -822,6 +822,10 @@ class _GalleryState extends State<Gallery> {
   /// One row drawing an item, an ask or a stopped item, in the wide form on
   /// desktop and the narrow form on a phone (D6).
   List<Widget> _largeTitles() => [
+    Align(
+      alignment: Alignment.centerLeft,
+      child: BackLink('Now', onTap: () {}),
+    ),
     SizedBox(
       height: 200,
       child: LargeTitleScaffold(

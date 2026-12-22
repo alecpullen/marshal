@@ -208,17 +208,19 @@ class _NowPhoneListState extends State<NowPhoneList> {
       padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
       child: Row(
         children: [
-          Flexible(
-            child: PhoneFilters(
-              hosts: widget.hosts,
-              projects: widget.projects,
-              host: widget.host,
-              project: widget.project,
-              onHost: widget.onHost,
-              onProject: widget.onProject,
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: PhoneFilters(
+                hosts: widget.hosts,
+                projects: widget.projects,
+                host: widget.host,
+                project: widget.project,
+                onHost: widget.onHost,
+                onProject: widget.onProject,
+              ),
             ),
           ),
-          const Spacer(),
           if (widget.spendToday case final spend?)
             Text(spend, style: e.mono.tint(e.muted)),
         ],

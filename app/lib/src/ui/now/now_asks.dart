@@ -263,7 +263,10 @@ class NowAskDesk {
     final controller = controllerFor(entry);
     if (controller != null) {
       final first = controller.item.asks.first;
-      final built = controller.rowActions(context, first);
+      var built = controller.rowActions(context, first);
+      if (built.isEmpty && _phone != null) {
+        built = controller.choiceActions(context, first);
+      }
       return built.isEmpty ? [answerAction(entry)] : built;
     }
     final ask = entry.ask;

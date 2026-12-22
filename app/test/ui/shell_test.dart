@@ -1401,7 +1401,8 @@ void main() {
     expect(find.byTooltip('Search'), findsOneWidget);
     expect(find.byTooltip('Needs you'), findsNothing);
     expect(find.byTooltip('New'), findsOneWidget);
-    expect(find.byType(Wrap), findsOneWidget);
+    // Icons alone share the title's row: no second row for one `+`.
+    expect(find.byType(Wrap), findsNothing);
   });
 
   testWidgets('the bar holds the search; the sidebar has none', (tester) async {

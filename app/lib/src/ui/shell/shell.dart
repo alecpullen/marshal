@@ -531,12 +531,12 @@ class _ShellState extends State<Shell> {
     _byDefault = false;
   });
 
-  /// Whether the page on screen is one a tab opens at, or a conversation in it:
-  /// the tab bar is drawn under those, and every other page covers it.
+  /// Whether the page on screen is one a tab opens at, or a project's composer:
+  /// the tab bar is drawn under those, and every other page covers it. A thread
+  /// covers it too, so its conversation keeps the height it had.
   bool get _tabBarShown {
     final place = widget.place;
     return PhoneTabs.isRoot(place) ||
-        (place.kind == PlaceKind.thread && !widget.itemPage) ||
         (place.kind == PlaceKind.project && place.conversation);
   }
 
@@ -1000,6 +1000,11 @@ class _ShellState extends State<Shell> {
     );
   }
 
+  Widget? _tabState() => switch (widget.state) {
+    final state? => _stateMessage(state),
+    null => null,
+  };
+
   /// The phone's own tab pages, which the sidebar draws on a wide window.
   Widget? _tabPage() => switch (widget.place.kind) {
     PlaceKind.more => MorePlace(
@@ -1008,6 +1013,8 @@ class _ShellState extends State<Shell> {
       now: _now,
       onHost: _setHost,
       onOpenFleetInTui: _openFleetInTui,
+      onSearch: () => unawaited(_openSearchSheet(context)),
+      stateMessage: _tabState(),
       onSelect: (place) => _leave(() => widget.onSelect(place)),
     ),
     PlaceKind.chats => Sidebar(
@@ -1017,6 +1024,8 @@ class _ShellState extends State<Shell> {
       host: _host,
       projectsOnly: true,
       onAddProject: widget.onAddProject,
+      onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
+      stateMessage: _tabState(),
       onSelect: (place) => _leave(() => _select(place)),
     ),
     _ => null,

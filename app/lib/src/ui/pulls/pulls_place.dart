@@ -67,10 +67,15 @@ class PullsPlace extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = this.state;
     if (state != null && state != StateKind.stale) {
-      return PageBody(title: 'Pull requests', children: [_stateMessage(state)]);
+      return PageBody(
+        title: 'Pull requests',
+        large: MediaQuery.sizeOf(context).width < Layout.narrow,
+        children: [_stateMessage(state)],
+      );
     }
     return PageBody(
       title: 'Pull requests',
+      large: MediaQuery.sizeOf(context).width < Layout.narrow,
       subtitle: _subtitle(),
       width: PageWidth.list,
       children: [

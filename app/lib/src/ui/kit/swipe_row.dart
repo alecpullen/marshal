@@ -38,7 +38,7 @@ class SwipeAction {
 /// Each revealed action is [Sizes.swipeAction] wide and fills the row's
 /// height, in its status colour with its label in `onAccent` `caption`. A
 /// left swipe snaps open at 40% of the revealed width and closed below it, and
-/// one past 60% of the row's width runs the outermost action unless it is
+/// one past 60% of the row's width runs the primary action unless it is
 /// destructive; a right swipe past 60% runs [leading]. Under Reduce Motion a
 /// drag of any length opens the actions with no slide, and nothing runs.
 class SwipeRow extends StatefulWidget {
@@ -110,10 +110,11 @@ class _SwipeRowState extends State<SwipeRow>
 
   double get _revealed => widget.trailing.length * Sizes.swipeAction;
 
-  /// The action a full left swipe runs: the outermost, when it can be undone.
+  /// The action a full left swipe runs: the primary, which is outermost, when
+  /// it can be undone. Choices with no primary are equals, so none runs.
   SwipeAction? get _committable {
     final last = widget.trailing.lastOrNull;
-    return last == null || last.destructive ? null : last;
+    return last == null || !last.primary || last.destructive ? null : last;
   }
 
   void _startDrag(DragStartDetails details) {
@@ -262,7 +263,7 @@ class _SwipeRowState extends State<SwipeRow>
           ],
           Text(
             action.label,
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: e.caption.tint(e.onAccent),

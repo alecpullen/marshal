@@ -5116,6 +5116,19 @@ final screens = <ScreenCase>[
   // drawer beneath the app bar.
   // The shell around Now at its boot default: the labelled sidebar, the list
   // and the detail pane side by side.
+  // The phone's own tab pages: More, and the projects and threads of Chats.
+  for (final (name, kind) in const [
+    ('more', PlaceKind.more),
+    ('chats', PlaceKind.chats),
+  ])
+    ScreenCase(
+      name: 'shell · $name',
+      ready: () => _shell(place: Place(kind)),
+      states: {
+        for (final state in requiredStates)
+          state: () => _shell(state: state, place: Place(kind)),
+      },
+    ),
   ScreenCase(
     name: 'shell · now',
     ready: () => _shellNow(host: 'local', id: 'wo-rebase'),

@@ -966,7 +966,6 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         ..._main(context, item, asks, agents: false),
         const SizedBox(height: Space.s16),
         Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SizedBox(
               width: labels,

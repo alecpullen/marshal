@@ -32,7 +32,15 @@ class Sidebar extends StatefulWidget {
     this.onToggle,
     this.docked = true,
     this.projectsOnly = false,
+    this.onNew,
+    this.stateMessage,
   });
+
+  /// What the fleet's state says, over *Chats*' projects (§7).
+  final Widget? stateMessage;
+
+  /// Starts new work, from the phone's *Chats* title row.
+  final VoidCallback? onNew;
 
   final NavModel nav;
   final List<HostView> hosts;
@@ -98,16 +106,28 @@ class _SidebarState extends State<Sidebar> {
     if (widget.projectsOnly) {
       return PageBody(
         title: 'Chats',
-        actions: [
+        large: MediaQuery.sizeOf(context).width < Layout.narrow,
+        titleActions: [
           if (widget.onAddProject != null)
-            IconBtn(
-              Glyphs.plus,
+            TitleButton(
+              Glyphs.folder,
               tooltip: 'Add a project',
               onTap: widget.onAddProject,
             ),
+          if (widget.onNew != null)
+            TitleButton(
+              Glyphs.plus,
+              tooltip: 'New',
+              primary: true,
+              onTap: widget.onNew,
+            ),
         ],
         children: [
-          if (tree.isEmpty)
+          if (widget.stateMessage case final message?) ...[
+            message,
+            const SizedBox(height: Space.s16),
+          ],
+          if (tree.isEmpty && widget.stateMessage == null)
             StateMessage.empty(
               message:
                   'No projects yet: a project appears here once a daemon '

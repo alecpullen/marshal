@@ -22,6 +22,7 @@ class Btn extends StatelessWidget {
     this.expand = false,
     this.selected = false,
     this.pill = false,
+    this.tall = false,
   }) : primary = false;
 
   /// The one primary action in its group: filled with `accent`.
@@ -32,6 +33,7 @@ class Btn extends StatelessWidget {
     this.icon,
     this.expand = false,
     this.pill = false,
+    this.tall = false,
   }) : primary = true,
        selected = false;
 
@@ -56,6 +58,9 @@ class Btn extends StatelessWidget {
   /// a card-wide button has to be drawn that way (D10), so it asks for this.
   final bool expand;
 
+  /// Drawn at the 44 touch height, as wide as its label.
+  final bool tall;
+
   /// Drawn as a phone row's pill: `Sizes.pill` tall and fully round.
   final bool pill;
 
@@ -76,7 +81,7 @@ class Btn extends StatelessWidget {
           // At least 28; taller only when the text is scaled up — or when it is
           // the narrow layout's full-width action.
           constraints: BoxConstraints(
-            minHeight: expand
+            minHeight: expand || tall
                 ? Sizes.touch
                 : pill
                 ? Sizes.pill

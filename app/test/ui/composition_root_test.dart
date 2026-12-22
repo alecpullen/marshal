@@ -367,14 +367,9 @@ void main() {
 
     // Opening the thread is a navigation, and the shell remembers a
     // destination there: the row opens the place it is already showing, which
-    // is the place it records. A phone keeps the threads under Chats, so the
-    // row is reached the way a person reaches it.
-    await tester.tap(
-      find.descendant(
-        of: find.byType(TabBarBottom),
-        matching: find.text('Chats'),
-      ),
-    );
+    // is the place it records. A phone keeps the threads under Chats, and a
+    // thread is pushed over it, so Back is how a person reaches the row.
+    await tester.tap(find.byTooltip('Back'));
     await settle(tester);
     if (find
         .widgetWithText(ThreadRow, 'Fix the login bug')

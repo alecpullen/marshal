@@ -65,6 +65,23 @@ void main() {
         createdAt: '2026-11-17T09:00:00Z',
       ),
     );
+    final question = factoryItem(
+      id: 'wo-shim',
+      title: 'Restack the capture branch',
+      state: 'needs_input',
+      decision: FactoryDecision(
+        id: 'dec-shim',
+        kind: 'question',
+        question: 'Should the capture branch keep the old shim?',
+        reason: '',
+        effectID: 'effect-2',
+        createdAt: '2026-11-17T08:00:00Z',
+        choices: const [
+          FactoryChoice(label: 'Drop it'),
+          FactoryChoice(label: 'Keep the shim'),
+        ],
+      ),
+    );
     final fixture = (await tester.runAsync(
       () => ModelFixture.start([
         FixtureHost(
@@ -73,6 +90,7 @@ void main() {
           agents: [agent(id: 'a-1', project: '/home/u/alpha')],
           factoryItems: [
             stopped,
+            question,
             factoryItem(
               id: 'wo-paused',
               title: 'Paused for the freeze',
@@ -101,10 +119,15 @@ void main() {
     final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
     addTearDown(factory.dispose);
     await tester.runAsync(() => factory.refresh('local'));
-    final inbox = InboxModel(fixture.store, client: fixture.clientFor);
+    final inbox = InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+      factory: factory,
+    );
     addTearDown(inbox.dispose);
     for (final (id, item) in [
       ('wo-rebase', stopped),
+      ('wo-shim', question),
       (
         'wo-paused',
         factoryItem(
@@ -180,7 +203,7 @@ void main() {
     final at = offset(tester);
     expect(at, greaterThan(0));
 
-    await tester.tap(find.text('Running order 4'));
+    await tester.tap(find.text('Running order 1'));
     await settle(tester);
     expect(find.byType(WorkItemScreen), findsOneWidget);
     expect(find.byType(TabBarBottom), findsNothing);
@@ -365,5 +388,16 @@ void main() {
     await settle(tester);
     expect(find.byType(WorkItemScreen), findsNothing);
     expect(find.byType(TabBarBottom), findsOneWidget);
+  });
+
+  testWidgets('a two-choice question shows both under its sentence, and one '
+      'answers it through the factory', (tester) async {
+    final fixture = await pump(tester, place: Place.work());
+    await tester.ensureVisible(find.widgetWithText(Btn, 'Keep the shim'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, 'Keep the shim'));
+    await settle(tester);
+    expect(posts(fixture, 'wo-shim'), hasLength(1));
+    expect(posts(fixture, 'wo-shim').single, contains('Keep the shim'));
   });
 }

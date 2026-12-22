@@ -13,7 +13,16 @@ class MorePlace extends StatelessWidget {
     this.host,
     this.onHost,
     this.onOpenFleetInTui,
+    this.onSearch,
+    this.stateMessage,
   });
+
+  /// What the fleet's state says, over the places (§7): they are navigation,
+  /// so they are drawn whatever it is.
+  final Widget? stateMessage;
+
+  /// Finds a place, a thread or a work item by words.
+  final VoidCallback? onSearch;
 
   final List<HostView> hosts;
   final void Function(Place place) onSelect;
@@ -37,8 +46,19 @@ class MorePlace extends StatelessWidget {
     final narrowTo = onHost;
     return PageBody(
       title: 'More',
+      large: MediaQuery.sizeOf(context).width < Layout.narrow,
       children: [
+        if (stateMessage case final message?) ...[
+          message,
+          const SizedBox(height: Space.s16),
+        ],
         Rows([
+          if (onSearch case final search?)
+            RowItem(
+              name: 'Search',
+              description: 'Places, threads and work items',
+              onTap: search,
+            ),
           _place(
             'Marshal',
             'The conversation across projects',

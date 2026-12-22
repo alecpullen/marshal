@@ -106,19 +106,23 @@ class WorkRow extends StatelessWidget {
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        // A phone's ask with no sentence of its own (the question is its
+        // title) gives the title the second line.
         Text(
           title,
-          maxLines: 1,
+          maxLines: flush && sentence.isEmpty ? 2 : 1,
           overflow: TextOverflow.ellipsis,
           style: e.bodyStrong,
         ),
-        const SizedBox(height: Space.s2),
-        Text(
-          sentence,
-          maxLines: narrow ? 2 : 1,
-          overflow: TextOverflow.ellipsis,
-          style: e.small.tint(sentenceInk),
-        ),
+        if (!flush || sentence.isNotEmpty) ...[
+          const SizedBox(height: Space.s2),
+          Text(
+            sentence,
+            maxLines: narrow ? 2 : 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.small.tint(sentenceInk),
+          ),
+        ],
         if (flush && where != null) ...[
           const SizedBox(height: Space.s2),
           Text(

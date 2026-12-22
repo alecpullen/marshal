@@ -124,7 +124,12 @@ void main() {
     var approve = 0;
     await pumpKit(
       tester,
-      swipe(trailing: trailingActions(approve: () => approve++)),
+      swipe(
+        trailing: [
+          SwipeAction('Deny', onTap: () {}),
+          SwipeAction('Approve', onTap: () => approve++, primary: true),
+        ],
+      ),
     );
     await tester.drag(find.byType(SwipeRow), const Offset(-300, 0));
     await tester.pumpAndSettle();

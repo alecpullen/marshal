@@ -9,6 +9,7 @@ import (
 	"marshal/internal/db"
 	"marshal/internal/lsp"
 	"marshal/internal/pubsub"
+	"marshal/internal/skilldraft"
 	"marshal/internal/skills"
 	"marshal/internal/tools/native"
 	"marshal/internal/trust"
@@ -93,6 +94,22 @@ func (rt *Runtime) ServiceDeps(ctx context.Context) service.Deps {
 		// The @ completion popup's index is read through the session, so
 		// the eager seed and the first @-keystroke share one path.
 		FileIndex: func() ([]string, error) { return loadFileIndexPaths(database, projectID) },
+	}
+	// The bounded read-only repository view /learn inspects: the native
+	// tools' own workspace-root resolution, ignore rules and symlink policy,
+	// with no workspace root configured meaning none.
+	if state != nil && state.WorkingDir != "" {
+		workingDir := state.WorkingDir
+		deps.LearnLearner = func() skilldraft.SkillLearner {
+			learner, err := native.NewSkillLearner(native.Options{
+				WorkspaceRoot: workingDir,
+				SessionState:  state,
+			})
+			if err != nil {
+				return nil
+			}
+			return learner
+		}
 	}
 	// The built-in Studio integration's access settings: the same policy the
 	// factory authorizes against, read and written through the daemon that

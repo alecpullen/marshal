@@ -146,7 +146,15 @@ issues, and so does a route the client issues that has no row.
 | DELETE | `/api/library/skills/X` | removeSkill |  |
 | POST | `/api/library/skills/confirm` | confirmSkill |  |
 | POST | `/api/library/skills/discard` | discardSkill |  |
+| GET | `/api/library/skills/drafts` | skillDrafts |  |
+| POST | `/api/library/skills/drafts/apply` | applySkillDraft |  |
+| POST | `/api/library/skills/drafts/dismiss` | dismissSkillDraft |  |
+| POST | `/api/library/skills/drafts/edit` | editSkillDraft |  |
+| POST | `/api/library/skills/drafts/manual` | manualSkillDraft |  |
+| POST | `/api/library/skills/drafts/revert` | revertSkillDraft |  |
 | POST | `/api/library/skills/preview` | previewSkill |  |
+| POST | `/api/library/skills/type` | setSkillType |  |
+| POST | `/api/library/skills/type/undo` | undoSkillType |  |
 | GET | `/api/marshal/access?host=…` | marshalAccess | the project page's section and a task's access row |
 | PUT | `/api/marshal/access/default` | putMarshalAccessDefault | the project page sets what Marshal may do |
 | PUT | `/api/marshal/access/override` | putMarshalAccessOverride |  |

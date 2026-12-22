@@ -885,6 +885,12 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 			TUIOnly:     true,
 		},
 		{
+			Name:        "learn",
+			Description: "Propose project skills from this session, and review them",
+			Group:       groupWorkflow,
+			TUIOnly:     true,
+		},
+		{
 			Name:        "postmortem",
 			Description: "Write a session postmortem report (harness-usage issues) to the user config dir",
 			Args:        "[--agent]",

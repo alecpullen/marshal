@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/commands"
@@ -22,7 +23,8 @@ type headlessCommandImpl func(ctx context.Context, sessionID string, rt *Command
 // implements itself for the wire surface. Kept beside headlessCommands (and
 // checked by a test) so the two cannot drift.
 var headlessCommandNames = map[string]bool{
-	"mcp": true,
+	"mcp":   true,
+	"learn": true,
 }
 
 // headlessCommands maps a command name to the manager's own wire
@@ -35,8 +37,41 @@ var headlessCommandNames = map[string]bool{
 // pieces (notifications) are reachable.
 func (m *CommandManager) headlessCommands() map[string]headlessCommandImpl {
 	return map[string]headlessCommandImpl{
-		"mcp": m.mcpAuth,
+		"mcp":   m.mcpAuth,
+		"learn": m.learn,
 	}
+}
+
+// learn is the headless /learn implementation. It runs one explicit /learn on
+// the session's service seam and reports the drafts the run persisted as text.
+// A session that cannot run /learn over the wire says so rather than silently
+// succeeding without doing anything.
+func (m *CommandManager) learn(ctx context.Context, sessionID string, rt *CommandRuntime, args []string) (commands.Result, error) {
+	if rt == nil || rt.Learn == nil {
+		return commands.Result{}, serverErrorf("this session cannot run /learn over the wire")
+	}
+	params := acpwire.LearnParams{SessionID: sessionID}
+	if len(args) > 0 {
+		params.Topic = strings.TrimSpace(strings.Join(args, " "))
+	}
+	res, err := rt.Learn(ctx, params)
+	if err != nil {
+		return commands.Result{}, err
+	}
+	var lines []string
+	for _, d := range res.Drafts {
+		lines = append(lines, fmt.Sprintf("Draft %d: %s (%s)", d.ID, d.Kind, d.TypeLabel))
+	}
+	if res.RetrievalFailed != "" {
+		lines = append(lines, "Retrieval failed: "+res.RetrievalFailed)
+	}
+	if len(lines) == 0 {
+		if res.Manual {
+			return commands.Text("No reusable evidence to draft from; edit a project skill directly."), nil
+		}
+		return commands.Text("No project skill drafts proposed."), nil
+	}
+	return commands.Text(strings.Join(lines, "\n")), nil
 }
 
 // supportsHeadless reports whether the manager implements name over the

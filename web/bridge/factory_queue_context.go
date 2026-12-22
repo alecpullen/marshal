@@ -101,13 +101,24 @@ func (c *FactoryController) queueContextFor(items []FactoryItem) *factoryQueueCo
 	return q
 }
 
-// item answers one item from the read's snapshot.
+// item answers one item from the read's snapshot, and falls back to the store
+// for an archived item the hot snapshot leaves out: a need on an item that
+// merged and closed long ago still resolves (spec D3).
 func (q *factoryQueueContext) item(id string) (FactoryItem, bool) {
 	if q == nil {
 		return FactoryItem{}, false
 	}
-	i, ok := q.byID[id]
-	return i, ok
+	if i, ok := q.byID[id]; ok {
+		return i, true
+	}
+	if q.c == nil || q.c.store == nil {
+		return FactoryItem{}, false
+	}
+	i, err := q.c.store.Get(id)
+	if err != nil {
+		return FactoryItem{}, false
+	}
+	return i, true
 }
 
 // factoryBlockedQueuedIDCap bounds the ids a status names beside the count:

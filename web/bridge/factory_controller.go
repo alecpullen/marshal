@@ -4386,6 +4386,11 @@ type FactoryController struct {
 	// after: a test drives the five-minute threshold without sleeping and
 	// the loop's poll delay stays what the loop waits on.
 	passWatchAfter func(time.Duration) <-chan time.Time
+	// retireSweptAt is the bridge time of the last retirement pass that read
+	// the whole journal. Every ten minutes the retire pass reads ListAll
+	// instead of the hot list, so an archived item that still holds a
+	// checkout is retired eventually (spec D2).
+	retireSweptAt time.Time
 	// stuckDir is where a stuck pass writes its goroutine dump
 	// (factory_watchdog.go). It is empty when the controller has no store.
 	stuckDir string
@@ -4776,12 +4781,14 @@ func (c *FactoryController) Item(id string) (FactoryItem, bool) {
 	return i, err == nil
 }
 
-// Items returns every item in the journal.
+// Items returns every item in the journal, archived ones included: the
+// reconciler's adoption pass, the usage owner map and the pull index all
+// resolve work an item holds long after it closed.
 func (c *FactoryController) Items() []FactoryItem {
 	if c == nil || c.store == nil {
 		return nil
 	}
-	return c.store.List()
+	return c.store.ListAll()
 }
 
 // noteNewPulls tells the recorder about each pull request the update added, so

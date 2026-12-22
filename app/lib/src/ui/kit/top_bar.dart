@@ -102,10 +102,10 @@ class TopBar extends StatelessWidget {
     this.extras = const [],
     this.facts = const [],
     this.actions = const [],
+    this.usage,
     this.leading,
     this.search,
     this.status,
-    this.usage,
     this.compact = false,
   });
 
@@ -121,6 +121,10 @@ class TopBar extends StatelessWidget {
   /// At most one primary `Btn`, and it comes first.
   final List<Widget> actions;
 
+  /// The plan usage indicator beside the spend meter (usage UI design §2.6).
+  /// Null draws none: a host with no reader has no indicator at all.
+  final TelemetryUsage? usage;
+
   /// The shell's chrome: the drawer toggle on the compact bar.
   final Widget? leading;
 
@@ -129,10 +133,6 @@ class TopBar extends StatelessWidget {
 
   /// The shell's chrome: the usage indicator (wide), Needs you (compact).
   final Widget? status;
-
-  /// The plan usage indicator beside the spend meter (design-system.md §10).
-  /// Null draws none: a host with no reader has no indicator at all.
-  final TelemetryUsage? usage;
 
   final bool compact;
 
@@ -147,37 +147,53 @@ class TopBar extends StatelessWidget {
     }(), 'TopBar: at most one primary action, and it comes first');
 
     final e = Ember.of(context);
-    if (compact) return _compact(e);
-    return Surface.flush(
-      level: SurfaceLevel.surface,
-      bordered: false,
-      radius: Radii.bar,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(
-              minHeight: Layout.topBar - Sizes.border,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Space.s16),
-              child: _wide(e),
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final textScaler = MediaQuery.textScalerOf(context);
+        // Measured in the text's own units: at twice the size the bar needs
+        // twice the width for the same layout, so the usage meter drops out
+        // (usage UI design §2.6, as the telemetry bar did).
+        final wideEnough =
+            constraints.maxWidth >= Layout.narrow * textScaler.scale(1);
+        final shownUsage = wideEnough ? usage : null;
+        // At enlarged text a compact bar that narrow in text units gives its
+        // page facts way so the screen's content keeps its room
+        // (design-system.md §4, §11): the title and the shell's chrome stay
+        // and the actions keep their row.
+        final giveWay = !wideEnough && textScaler.scale(1) > 1;
+        if (compact) return _compact(e, shownUsage, giveWay: giveWay);
+        return Surface.flush(
+          level: SurfaceLevel.surface,
+          bordered: false,
+          radius: Radii.bar,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(
+                  minHeight: Layout.topBar - Sizes.border,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+                  child: _wide(e, shownUsage),
+                ),
+              ),
+              const Hairline(),
+            ],
           ),
-          const Hairline(),
-        ],
-      ),
+        );
+      },
     );
   }
 
   /// The wide row: the page's header takes the room the rest leaves, as an
   /// `Expanded` would. When the row cannot hold everything — the window is a
   /// little wider than `Layout.narrow` with the panel open, or the text is
-  /// scaled up — the shell's search, then the actions, then the usage
-  /// indicator and then the facts give way in that order, each laid out at its
+  /// scaled up — the shell's search, then the actions, then the facts and
+  /// then the usage indicator give way in that order, each laid out at its
   /// own width but drawn not at all, so the title stays and no row overflows.
   /// The header's own extras give way inside it first (`_SequentialHeader`).
-  Widget _wide(Ember e) {
+  Widget _wide(Ember e, TelemetryUsage? usage) {
     final children = <Widget>[];
     if (leading != null) children.add(leading!);
     final header = children.length;
@@ -209,7 +225,7 @@ class TopBar extends StatelessWidget {
     final factStart = children.length;
     children.addAll(facts);
     final usageIndex = usage == null ? -1 : children.length;
-    if (usage != null) children.add(_UsageIndicator(usage!));
+    if (usage != null) children.add(_UsageIndicator(usage));
     final actionStart = children.length;
     children.addAll(actions);
     return _WideRow(
@@ -217,22 +233,25 @@ class TopBar extends StatelessWidget {
       hideOrder: [
         if (searchIndex >= 0) searchIndex,
         for (var i = actionStart; i < children.length; i++) i,
-        if (usageIndex >= 0) usageIndex,
         for (var i = factStart; i < factStart + facts.length; i++) i,
+        if (usageIndex >= 0) usageIndex,
       ],
       children: children,
     );
   }
 
   /// Below `Layout.narrow`: the first row is the title and the shell's chrome,
-  /// the second the page's subtitle, extras, facts and actions when any.
-  Widget _compact(Ember e) {
-    final second =
-        subtitle != null ||
-        extras.isNotEmpty ||
-        facts.isNotEmpty ||
-        usage != null ||
-        actions.isNotEmpty;
+  /// the second the page's subtitle, extras, facts and actions when any. At
+  /// enlarged text that is too narrow in text units (`giveWay`) the second row
+  /// keeps only the actions.
+  Widget _compact(Ember e, TelemetryUsage? usage, {bool giveWay = false}) {
+    final second = giveWay
+        ? actions.isNotEmpty
+        : subtitle != null ||
+              extras.isNotEmpty ||
+              facts.isNotEmpty ||
+              usage != null ||
+              actions.isNotEmpty;
     return Surface.flush(
       level: SurfaceLevel.surface,
       bordered: false,
@@ -283,16 +302,16 @@ class TopBar extends StatelessWidget {
                 runSpacing: Space.s8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  if (subtitle != null)
+                  if (subtitle != null && !giveWay)
                     Text(
                       subtitle!,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: e.monoSmall.tint(e.muted),
                     ),
-                  ...extras,
-                  ...facts,
-                  if (usage != null) _UsageIndicator(usage!),
+                  if (!giveWay) ...extras,
+                  if (!giveWay) ...facts,
+                  if (usage != null && !giveWay) _UsageIndicator(usage),
                   ...actions,
                 ],
               ),

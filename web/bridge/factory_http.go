@@ -153,11 +153,11 @@ func (a *factoryAPI) Get(id string) (FactoryItem, error) {
 	if a.store == nil {
 		return FactoryItem{}, ErrFactoryUnavailable
 	}
-	item, all, err := a.store.GetWithJournal(id)
+	item, sizes, err := a.store.GetWithSizes(id)
 	if err != nil {
 		return FactoryItem{}, err
 	}
-	return withAssessmentFreshness(factorySizedItem(item, factorySubmissionSizes(all))), nil
+	return withAssessmentFreshness(factorySizedItem(item, sizes)), nil
 }
 
 // ItemForRequest answers the item a journalled request already produced. It is
@@ -173,7 +173,7 @@ func (a *factoryAPI) ItemForRequest(requestID string) (FactoryItem, bool) {
 	if !ok {
 		return FactoryItem{}, false
 	}
-	return withAssessmentFreshness(factorySizedItem(item, factorySubmissionSizes(a.store.List()))), true
+	return withAssessmentFreshness(factorySizedItem(item, a.store.SubmissionSizes())), true
 }
 
 // factoryListAllReader is what the items route needs of the factory service when
@@ -193,17 +193,18 @@ type factoryActorCreator interface {
 	CreateFrom(Actor, FactoryCreate) (FactoryItem, error)
 }
 
-// List answers the project's live items: a discarded draft was thrown away
-// before it was approved, so it is in no list.
+// List answers the project's live items: an archived item is left out (spec
+// D2), and a discarded draft was thrown away before it was approved, so it is
+// in no list.
 func (a *factoryAPI) List() []FactoryItem {
-	return a.factoryList(false)
+	return a.factoryList(false, false)
 }
 
-// ListAll answers every item the journal holds, discarded ones included. It is
-// what `?include=discarded` on the items route and includeDiscarded on the MCP
-// list read (spec 1 D4).
+// ListAll answers every item the journal holds, discarded and archived ones
+// included. It is what `?include=discarded` or `?include=closed` on the items
+// route and includeDiscarded or includeClosed on the MCP list read (spec 1 D4).
 func (a *factoryAPI) ListAll() []FactoryItem {
-	return a.factoryList(true)
+	return a.factoryList(true, true)
 }
 
 // ChangedSince answers the items whose last write is above seq, the sequence now,
@@ -218,13 +219,18 @@ func (a *factoryAPI) ChangedSince(seq uint64) ([]FactoryItem, uint64, time.Time)
 }
 
 // factoryList renders the items one caller asked for, with each submission's
-// size counted over the whole journal rather than over the slice returned.
-func (a *factoryAPI) factoryList(includeDiscarded bool) []FactoryItem {
+// size taken from the store's index rather than counted by copying an item
+// (spec D3). includeClosed reads the whole journal, archived items included;
+// without it only the hot list is read.
+func (a *factoryAPI) factoryList(includeDiscarded, includeClosed bool) []FactoryItem {
 	if a.store == nil {
 		return []FactoryItem{}
 	}
 	items := a.store.List()
-	sizes := factorySubmissionSizes(items)
+	if includeClosed {
+		items = a.store.ListAll()
+	}
+	sizes := a.store.SubmissionSizes()
 	out := make([]FactoryItem, 0, len(items))
 	for _, item := range items {
 		if item.State == "discarded" && !includeDiscarded {
@@ -1224,17 +1230,20 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 	// list.
 	s.mux.HandleFunc("GET /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
-		include := strings.TrimSpace(query.Get("include"))
-		items := api.List()
-		switch include {
-		case "":
-		case "discarded":
-			if reader, ok := api.(factoryListAllReader); ok {
-				items = reader.ListAll()
+		includeDiscarded, includeClosed := false, false
+		for _, raw := range query["include"] {
+			for _, option := range strings.Split(raw, ",") {
+				switch option = strings.TrimSpace(option); option {
+				case "":
+				case "discarded":
+					includeDiscarded = true
+				case "closed":
+					includeClosed = true
+				default:
+					factoryWriteError(w, fmt.Errorf("%w: include takes discarded or closed", errFactoryInput), "", 0)
+					return
+				}
 			}
-		default:
-			factoryWriteError(w, fmt.Errorf("%w: include takes discarded", errFactoryInput), "", 0)
-			return
 		}
 		// `view=summary` is the list the Studio's surfaces read: each item
 		// reduced to what a list draws, closed items left out (they are asked for
@@ -1242,36 +1251,62 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		// whole records, as it always has, so a client that has not moved keeps
 		// working. Both answers carry a validator, so an unchanged poll is a
 		// 304 with no body.
-		switch view := strings.TrimSpace(query.Get("view")); view {
+		view := strings.TrimSpace(query.Get("view"))
+		closedOnly := false
+		switch view {
 		case "":
 			if query.Has("state") || query.Has("before") || query.Has("limit") {
 				factoryWriteError(w, fmt.Errorf("%w: state, before and limit belong to view=summary", errFactoryInput), "", 0)
 				return
 			}
-			writeJSONConditional(w, r, map[string]any{"items": items})
 		case "summary":
-			closedOnly := false
 			switch state := strings.TrimSpace(query.Get("state")); state {
 			case "":
 			case "closed":
 				closedOnly = true
+				// The closed page is the history the archived hot set leaves
+				// out, so it reads the whole journal (spec D2, D4).
+				includeClosed = true
 			default:
 				factoryWriteError(w, fmt.Errorf("%w: state takes closed", errFactoryInput), "", 0)
 				return
 			}
+		default:
+			factoryWriteError(w, fmt.Errorf("%w: view takes summary", errFactoryInput), "", 0)
+			return
+		}
+		items := api.List()
+		if includeClosed || includeDiscarded {
+			if reader, ok := api.(factoryListAllReader); ok {
+				items = reader.ListAll()
+			}
+			if !includeDiscarded {
+				// The full read carries discarded items too; the default list
+				// still leaves them out.
+				kept := make([]FactoryItem, 0, len(items))
+				for _, item := range items {
+					if item.State != "discarded" {
+						kept = append(kept, item)
+					}
+				}
+				items = kept
+			}
+		}
+		switch view {
+		case "":
+			writeJSONConditional(w, r, map[string]any{"items": items})
+		case "summary":
 			limit, err := factoryListLimit(query.Get("limit"))
 			if err != nil {
 				factoryWriteError(w, err, "", 0)
 				return
 			}
-			page, err := factorySummaryList(items, closedOnly, query.Get("before"), limit)
+			page, err := factorySummaryList(items, closedOnly, includeClosed, query.Get("before"), limit)
 			if err != nil {
 				factoryWriteError(w, err, "", 0)
 				return
 			}
 			writeJSONConditional(w, r, page)
-		default:
-			factoryWriteError(w, fmt.Errorf("%w: view takes summary", errFactoryInput), "", 0)
 		}
 	})
 	// Several drafts end in one request, all or nothing: a feature's whole plan

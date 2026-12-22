@@ -92,6 +92,7 @@ import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/floor_timeline_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
@@ -3325,6 +3326,17 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
+    },
+  ),
+  // The plan-usage popover the indicator opens (usage UI design §2.6, §3.5),
+  // drawn open on its own: no other case shows it, so a broken popover passed
+  // every state gauntlet while the indicator beside it looked fine.
+  ScreenCase(
+    name: 'factory floor · plan usage popover',
+    ready: () => _usageMenuScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _usageMenuScreen(state: kind),
     },
   ),
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
@@ -11018,11 +11030,13 @@ Widget _floorWith(
   Map<String, bool>? foldOverrides,
   bool pinned = false,
   bool itemBuilder = false,
+  FloorSeenModel? seen,
   ProviderUsageModel? usage,
   bool pauseWired = false,
 }) => FloorScreen(
   model: model,
   now: shellNow,
+  seen: seen,
   usage: usage,
   groups: floorGroupsOf(model, shellNow),
   foldOverrides: foldOverrides,
@@ -12487,3 +12501,91 @@ RouteChangeReport _routeChangeReport() => const RouteChangeReport(
     ),
   ],
 );
+
+/// The usage popover as the Floor draws it, open under the top bar's right
+/// edge, with rows shaped like the readings [_planHosts] reports.
+Widget _usageMenuScreen({StateKind? state}) {
+  const rows = [
+    UsageMenuRow(
+      provider: 'ollama-cloud',
+      age: '4m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .72, resetAt: '14:00'),
+        UsageMenuWindow(label: 'week', fraction: .31, resetAt: 'Fri'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'ollama-cloud-pro',
+      plan: 'pro',
+      age: '4m',
+      windows: [
+        UsageMenuWindow(label: 'month', fraction: .275, resetAt: 'Jan 10'),
+      ],
+      balances: [
+        UsageMenuBalance(label: 'included', remaining: 72.5, currency: 'USD'),
+        UsageMenuBalance(label: 'purchased', remaining: 25, currency: 'USD'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'chatgpt',
+      plan: 'plus',
+      age: '2m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .94, resetAt: '12:41'),
+        UsageMenuWindow(label: 'week', fraction: .5, resetAt: 'Wed'),
+      ],
+    ),
+  ];
+  Widget menu(double cap) => switch (state) {
+    StateKind.loading => UsageMenu(
+      rows: const [],
+      loading: true,
+      maxHeight: cap,
+    ),
+    StateKind.empty => UsageMenu(rows: const [], maxHeight: cap),
+    StateKind.stale => UsageMenu(
+      rows: rows,
+      stale: true,
+      staleAge: '12m',
+      maxHeight: cap,
+    ),
+    StateKind.error => UsageMenu(
+      rows: const [],
+      error: 'the host did not answer',
+      onRetry: () {},
+      maxHeight: cap,
+    ),
+    // The two states the popover has no message of its own for: a host that
+    // does not answer or refuses the page takes the whole Floor with it, so
+    // the case draws the kit's message in the popover's frame.
+    StateKind.unavailable => const SizedBox(
+      width: Layout.sidebar,
+      child: Box(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [StateMessage.unavailable(host: 'local')],
+        ),
+      ),
+    ),
+    StateKind.unauthorized => const SizedBox(
+      width: Layout.sidebar,
+      child: Box(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [StateMessage.unauthorized(host: 'local')],
+        ),
+      ),
+    ),
+    _ => UsageMenu(rows: rows, maxHeight: cap),
+  };
+  return LayoutBuilder(
+    builder: (context, box) => Align(
+      alignment: Alignment.topRight,
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s16),
+        // The room under the anchor, as the Floor passes it on.
+        child: menu(box.maxHeight - Space.s16 * 2),
+      ),
+    ),
+  );
+}

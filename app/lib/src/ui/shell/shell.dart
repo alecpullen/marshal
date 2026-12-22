@@ -1587,6 +1587,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _written = page.place;
     _notice = page.notice;
     _floorSelection = page.place.floorItem;
+    _floorView = _workViewOf(page.place) ?? _floorView;
   }
 
   /// Makes [next] the place on screen without asking the guard: the address
@@ -1597,6 +1598,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       _notice = null;
       _place = next;
       _floorSelection = next.floorItem;
+      _floorView = _workViewOf(next) ?? _floorView;
     });
   }
 
@@ -2033,8 +2035,40 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // item it opens is the one the address names: a reload, Back and a
       // notification all land on the same ask.
       _floorSelection = next.floorItem;
+      _floorView = _workViewOf(next) ?? _floorView;
     });
     _writeAddress(next);
+  }
+
+  /// The view a Work place names, as the screen's own enum: null when the place
+  /// is not Work or names none, so the view the person is on is kept.
+  FloorView? _workViewOf(Place place) {
+    if (place.kind != PlaceKind.floor) return null;
+    return switch (place.workView) {
+      'timeline' => FloorView.timeline,
+      'queue' => FloorView.queue,
+      _ => FloorView.list,
+    };
+  }
+
+  /// Writes the view the person moved Work to into the address, so a reload
+  /// or a shared link opens on it (`/work?view=timeline`).
+  void _writeWorkView(FloorView view) {
+    _floorView = view;
+    if (_place.kind != PlaceKind.floor) return;
+    final item = _place.floorItem;
+    final next = Place.work(
+      host: item?.host,
+      id: item?.id,
+      view: switch (view) {
+        FloorView.list => null,
+        FloorView.timeline => 'timeline',
+        FloorView.queue => 'queue',
+      },
+    );
+    if (next == _place) return;
+    setState(() => _place = next);
+    _writeAddress(next, replace: true);
   }
 
   /// Opens [id] on [host] in the Floor's item surface, and names it in the
@@ -2049,14 +2083,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           : (host: host ?? floorLocalHost, id: id),
     );
     if (_place.kind != PlaceKind.floor) return;
-    final query = {..._place.query};
-    if (id == null || id.isEmpty) {
-      query.remove(linkItemKey);
-    } else {
-      final link = Place.floorWithItem(host ?? floorLocalHost, id);
-      query[linkItemKey] = link.query[linkItemKey]!;
-    }
-    final next = _place.withQuery(Map<String, String>.unmodifiable(query));
+    // The address names the selection as `/work/<host>/<id>` and keeps the view
+    // the person is on.
+    final next = Place.work(
+      host: id == null || id.isEmpty ? null : (host ?? floorLocalHost),
+      id: id == null || id.isEmpty ? null : id,
+      view: _place.workView,
+    );
     setState(() => _place = next);
     _writeAddress(next, replace: true);
   }
@@ -2485,7 +2518,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             range.name,
           );
         },
-        onViewChanged: (view) => _floorView = view,
+        onViewChanged: _writeWorkView,
         onQueueChainChanged: (id) => _floorQueueChain = id,
         onQueueViewChanged: (view) => _floorQueueView = view,
         onSelectProject: (project) =>

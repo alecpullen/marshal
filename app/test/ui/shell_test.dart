@@ -3071,7 +3071,7 @@ void main() {
         .toList();
     expect(written, hasLength(1), reason: '$calls');
     final arguments = written.single.arguments! as Map<Object?, Object?>;
-    expect(arguments['uri'], '/floor?item=wo-plan');
+    expect(arguments['uri'], '/work/local/wo-plan');
     expect(
       arguments['replace'],
       isTrue,

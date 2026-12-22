@@ -26,6 +26,18 @@ GoRouter studioRouter({
         ),
       ],
     ),
+    // Work's selection: `/work/<host>/<id>` is the same place with that item
+    // selected (Studio redesign D14).
+    GoRoute(
+      path: '/work',
+      builder: (context, state) => buildPlace(context, placeOf(state.uri)),
+      routes: [
+        GoRoute(
+          path: ':host/:id',
+          builder: (context, state) => buildPlace(context, placeOf(state.uri)),
+        ),
+      ],
+    ),
     GoRoute(
       path: '/:rest(.*)',
       builder: (context, state) => buildPlace(context, placeOf(state.uri)),

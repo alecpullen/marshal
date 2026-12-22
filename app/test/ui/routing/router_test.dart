@@ -157,4 +157,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(labelOf(const Place.now(show: 'needs'))), findsOneWidget);
   });
+
+  testWidgets('floor redirects to work', (tester) async {
+    final router = studioRouter(
+      initial: const Place.now(),
+      buildPlace: buildPlace,
+    );
+    addTearDown(router.dispose);
+    await pumpRouter(tester, router);
+
+    router.go('/floor');
+    await tester.pumpAndSettle();
+    expect(find.text(labelOf(const Place.floor())), findsOneWidget);
+    expect(locationOf(const Place.floor()), '/work');
+    expect(router.routerDelegate.currentConfiguration.uri.toString(), '/work');
+  });
+
+  testWidgets('a floor item link opens the work item', (tester) async {
+    final router = studioRouter(
+      initial: const Place.now(),
+      buildPlace: buildPlace,
+    );
+    addTearDown(router.dispose);
+    await pumpRouter(tester, router);
+
+    for (final (old, want) in const [
+      ('/floor/strix/wo-1', '/work/strix/wo-1'),
+      ('/floor?item=wo-1', '/work/local/wo-1'),
+      ('/floor?item=strix/wo-1', '/work/strix/wo-1'),
+      ('/floor?view=timeline', '/work?view=timeline'),
+      ('/floor?item=strix/wo-1&view=queue', '/work/strix/wo-1?view=queue'),
+    ]) {
+      router.go(old);
+      await tester.pumpAndSettle();
+      expect(
+        router.routerDelegate.currentConfiguration.uri.toString(),
+        want,
+        reason: old,
+      );
+      expect(find.text(labelOf(parsePlace(want))), findsOneWidget);
+    }
+  });
 }

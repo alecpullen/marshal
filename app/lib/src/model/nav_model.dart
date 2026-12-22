@@ -10,7 +10,7 @@ import 'thread_ref.dart';
 import 'work_item_model.dart' show threadOfItem;
 
 /// The fixed places that sit above the projects in the sidebar; the rest of
-/// [NavModel.fixed] sits below them (Now, Factory floor, Pull requests
+/// [NavModel.fixed] sits below them (Now, Work, Pull requests
 /// and Marshal above the tree; Automations, Library and Settings at its foot).
 const navAboveProjects = 4;
 
@@ -277,7 +277,7 @@ bool isEarlier(ThreadRef thread, DateTime now) =>
 
 /// The sidebar for [place], from what [store] holds.
 ///
-/// The places read Now, Factory floor, Pull requests, Marshal (Studio redesign
+/// The places read Now, Work, Pull requests, Marshal (Studio redesign
 /// R2). The plan also lists Conversations after Pull requests, but no place
 /// lists conversations: they are the threads under each project, so the row
 /// is not drawn rather than invented (recorded in
@@ -416,7 +416,7 @@ int? _countOrNull(int count) => count == 0 ? null : count;
 /// called Needs you on screen: its kind, its route and `Place.inbox()` keep
 /// their names, and only the visible words say Needs you.
 String _label(PlaceKind kind) => switch (kind) {
-  PlaceKind.floor => 'Factory floor',
+  PlaceKind.floor => 'Work',
   PlaceKind.now => 'Now',
   PlaceKind.overview => 'Overview',
   PlaceKind.inbox => 'Needs you',

@@ -1086,8 +1086,7 @@ class _FloorScreenState extends State<FloorScreen> {
     return switch (state) {
       StateKind.loading => const StateMessage.loading(lines: 4),
       StateKind.empty => StateMessage.empty(
-        message:
-            widget.stateDetail ?? 'No active work items on the factory floor.',
+        message: widget.stateDetail ?? 'No active work items.',
         action: StateAction(
           widget.onNewWorkOrder != null ? 'New work item' : 'Try again',
           onTap: widget.onNewWorkOrder ?? widget.onRetry ?? () {},
@@ -1098,7 +1097,7 @@ class _FloorScreenState extends State<FloorScreen> {
         detail: widget.stateDetail,
       ),
       StateKind.error => StateMessage.error(
-        message: widget.stateDetail ?? 'The factory floor could not be read.',
+        message: widget.stateDetail ?? 'Work could not be read.',
         retry: retry,
       ),
       StateKind.unavailable => StateMessage.unavailable(
@@ -1110,7 +1109,7 @@ class _FloorScreenState extends State<FloorScreen> {
         host: widget.stateDetail,
       ),
       StateKind.planned => const StateMessage.planned(
-        name: 'Factory floor',
+        name: 'Work',
         note: 'Not built yet.',
       ),
     };
@@ -1255,7 +1254,7 @@ class _FloorScreenState extends State<FloorScreen> {
     required bool showPrimaryAction,
     bool showAttention = true,
   }) {
-    final title = 'Factory floor';
+    final title = 'Work';
     final subtitle = showAttention ? attentionLine(model.allOrders) : null;
     final extras = [
       for (final h in model.hosts)

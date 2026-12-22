@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"path/filepath"
 	"reflect"
 	"runtime/debug"
 	"sort"
@@ -4369,6 +4370,12 @@ type FactoryController struct {
 	// after: a test drives the five-minute threshold without sleeping and
 	// the loop's poll delay stays what the loop waits on.
 	passWatchAfter func(time.Duration) <-chan time.Time
+	// stuckDir is where a stuck pass writes its goroutine dump
+	// (factory_watchdog.go). It is empty when the controller has no store.
+	stuckDir string
+	// selfRestart, when set, asks for a forced restart of the running build.
+	// A nil seam only dumps and reports (factory_watchdog.go).
+	selfRestart func(reason string)
 	// obsMu guards obs and tickObs: the scheduler and the ready monitor both
 	// observe items. See factory_forge_errors.go.
 	obsMu sync.Mutex
@@ -4513,6 +4520,9 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 		}
 	}
 	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, pendingSlots: map[string]struct{}{}, tickWait: factoryTickWaitsDispatched, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	if store != nil {
+		c.stuckDir = filepath.Join(store.dir, "..", "stuck-pass")
+	}
 	// Health, the queue and the admission gate all read this mirror. A pause
 	// survives a restart, so the replacement must report it before its first
 	// tick — and before an HTTP or MCP pause measures an idempotent repeat.
@@ -5717,39 +5727,48 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// Read the host's pause once for this pass, before anything is prepared.
 	// The mirror is what the admission gate and a health read consult; the
 	// store is read here and nowhere on the dispatch path.
-	c.refreshPause()
+	if err := c.passStep("refreshPause", func() error { c.refreshPause(); return nil }); err != nil {
+		return err
+	}
 	// Each host's capacity report is read on the home's scheduling cadence
 	// before anything is placed on a host (multi-host factory design H5,
 	// decision 1). Only a configured multi-host factory reads one; with one
 	// local host nothing changes.
 	now := c.now()
-	c.refreshHostReach(now)
-	_ = c.refreshCapacities(ctx)
-	if err := c.releaseReturnedHosts(ctx, now); err != nil {
+	if err := c.passStep("refreshHostReach", func() error { c.refreshHostReach(now); return nil }); err != nil {
 		return err
 	}
-	if err := c.advanceHostLosses(ctx, now); err != nil {
+	if err := c.passStep("refreshCapacities", func() error {
+		_ = c.refreshCapacities(ctx)
+		return nil
+	}); err != nil {
 		return err
 	}
-	if err := c.reconcileHosts(ctx); err != nil {
+	if err := c.passStep("releaseReturnedHosts", func() error { return c.releaseReturnedHosts(ctx, now) }); err != nil {
+		return err
+	}
+	if err := c.passStep("advanceHostLosses", func() error { return c.advanceHostLosses(ctx, now) }); err != nil {
+		return err
+	}
+	if err := c.passStep("reconcileHosts", func() error { return c.reconcileHosts(ctx) }); err != nil {
 		return err
 	}
 	// A durable follow-up intent and an authorized amendment settle at the
 	// same safe boundary the scheduler uses. Neither dispatches anything here:
 	// a ready PR's return to draft is an ordinary journaled effect the
 	// scheduler below executes.
-	if err := c.reconcileRevisionFollowUps(); err != nil {
+	if err := c.passStep("reconcileRevisionFollowUps", func() error { return c.reconcileRevisionFollowUps() }); err != nil {
 		return err
 	}
 	// Pauses first: an item whose affected work was asked to stop must not have
 	// a revision steered into the turn that is being cancelled.
-	if err := c.advanceRevisionPauses(ctx); err != nil {
+	if err := c.passStep("advanceRevisionPauses", func() error { return c.advanceRevisionPauses(ctx) }); err != nil {
 		return err
 	}
-	if err := c.deliverAuthorizedRevisions(ctx); err != nil {
+	if err := c.passStep("deliverAuthorizedRevisions", func() error { return c.deliverAuthorizedRevisions(ctx) }); err != nil {
 		return err
 	}
-	if err := c.activateRevisionAtSafeBoundary(ctx); err != nil {
+	if err := c.passStep("activateRevisionAtSafeBoundary", func() error { return c.activateRevisionAtSafeBoundary(ctx) }); err != nil {
 		return err
 	}
 	// A question the project lets the factory answer is answered here, before
@@ -5757,29 +5776,29 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// stopping for a person who would have taken the same choice (factory
 	// reliability finding 9). It runs before the journal is listed below, so
 	// the rest of this pass reads the answered item.
-	if err := c.answerRecommendedQuestions(ctx); err != nil {
+	if err := c.passStep("answerRecommendedQuestions", func() error { return c.answerRecommendedQuestions(ctx) }); err != nil {
 		return err
 	}
 	// A request the factory itself answers — a reviewer's mode request, a child
 	// on a model its approval does not allow — is refused here, before the
 	// journal is listed, so this pass reads the answered item and the queue never
 	// reports a wait on a person who has nothing to decide (design D5, D7).
-	if err := c.refuseWorkerRequests(ctx); err != nil {
+	if err := c.passStep("refuseWorkerRequests", func() error { return c.refuseWorkerRequests(ctx) }); err != nil {
 		return err
 	}
 	// A merge declined for a moved target goes ahead on the updated head once
 	// it is ready again, when nothing revoked it (factory_merge_target.go).
-	if err := c.carryMergeRequests(ctx); err != nil {
+	if err := c.passStep("carryMergeRequests", func() error { return c.carryMergeRequests(ctx) }); err != nil {
 		return err
 	}
 	// A confirmed merge batch reconciles whatever it dispatched before it
 	// merges anything else, and sends at most one reviewed merge per pass.
-	if err := c.advanceCompletionBatches(ctx); err != nil {
+	if err := c.passStep("advanceCompletionBatches", func() error { return c.advanceCompletionBatches(ctx) }); err != nil {
 		return err
 	}
 	// A run the completion asked to stop settles from observation: only the
 	// journal may call it stopped, and only once nothing is running.
-	if err := c.settleCompletionStops(ctx); err != nil {
+	if err := c.passStep("settleCompletionStops", func() error { return c.settleCompletionStops(ctx) }); err != nil {
 		return err
 	}
 	// One tick reads each item once: the closure pass below and the scheduler
@@ -5789,15 +5808,21 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	defer func() {
 		factoryLocked(&c.obsMu, func() { c.tickObs = nil })
 	}()
-	items := c.store.List()
+	var items []FactoryItem
+	if err := c.passStep("list", func() error { items = c.store.List(); return nil }); err != nil {
+		return err
+	}
 	// The forge and git reads this pass will need are made up front, a few items
 	// at a time, so one busy forge round-trip does not hold the whole factory
 	// behind it. The closure and scheduler passes below still run in their
 	// deterministic order and read what this filled in.
-	c.prefetchTickObservations(ctx, items)
+	if err := c.passStep("prefetch", func() error { c.prefetchTickObservations(ctx, items); return nil }); err != nil {
+		return err
+	}
 	// Observe closure even while a turn is dispatched or a stage is prepared.
 	// Persist stopping before cancellation so completion cannot restart stages.
 	for _, item := range items {
+		c.notePassWork("closure item " + item.ID)
 		if !factoryOwnsState(item.State) || item.State == "stopping" || len(item.PRs) == 0 {
 			continue
 		}
@@ -5913,7 +5938,7 @@ func (c *FactoryController) tick(ctx context.Context) error {
 		// Named for the stuck-pass warning (factory_health.go): a pass held on
 		// one item says which, so a person reading the log knows where it
 		// stopped. No lock is held here.
-		c.notePassWork("item " + item.ID)
+		c.notePassWork("schedule item " + item.ID)
 		if queue.backfillEligible(item) {
 			// An approved item with every need met and no holder is the
 			// backfill lane's work: the normal pass leaves it queued, and the
@@ -5921,7 +5946,7 @@ func (c *FactoryController) tick(ctx context.Context) error {
 			// journaling why (idle-slot backfill spec D1, D3).
 			continue
 		}
-		if err := c.scheduleItem(ctx, item); err != nil {
+		if err := c.passTimed("schedule item "+item.ID, func() error { return c.scheduleItem(ctx, item) }); err != nil {
 			// Losing a write to another observer of the same item — the ready
 			// monitor watching its pull request, a completion, a person's
 			// command — is not this tick's failure. The winner's journal entry
@@ -8760,8 +8785,10 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 		return FactoryItem{}, err
 	}
 	// The effective automatic-assessment preference is read before the
-	// journal append and recorded on the proposal in that same mutation.
-	autoAssess := c.autoAssess(before.ProjectRoot)
+	// journal append and recorded on the proposal in that same mutation. A host
+	// with no planner installed records no intent, because no pass could honour
+	// it: the proposal then reaches the person in the same request.
+	autoAssess := c.autoAssess(before.ProjectRoot) && c.plannerInstalled()
 	// Every command is applied with the journal's other items in view: an
 	// approval reads where the queue ends, and the queue commands read the
 	// neighbour they name. Both are read under the store's lock, so neither can

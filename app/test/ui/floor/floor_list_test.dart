@@ -429,10 +429,7 @@ void main() {
     );
 
     // It is not counted as an item that needs a decision.
-    expect(
-      tester.widget<TelemetryBar>(find.byType(TelemetryBar)).subtitle,
-      '1 running',
-    );
+    expect(tester.widget<TopBar>(find.byType(TopBar)).subtitle, '1 running');
 
     final copy = find.descendant(
       of: list,

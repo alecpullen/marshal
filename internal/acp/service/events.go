@@ -58,6 +58,8 @@ func newSession(d Deps) *Session {
 		suggest:               d.Suggest,
 		verifyProposal:        d.VerifyProposal,
 		reflect:               d.Reflect,
+		learnDraft:            d.LearnDraft,
+		learnLearner:          d.LearnLearner,
 		swarm:                 d.Swarm,
 		newPlanRun:            d.NewPlanRun,
 		planPreflight:         d.PlanPreflight,

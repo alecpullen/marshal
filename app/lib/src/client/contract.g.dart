@@ -11294,6 +11294,7 @@ class FactoryCheck {
     required this.conclusion,
     required this.url,
     required this.logTail,
+    this.logRef,
     required this.observedAt,
     this.completedAt,
     this.runBase,
@@ -11306,6 +11307,10 @@ class FactoryCheck {
   final String conclusion;
   final String url;
   final String logTail;
+  /// LogRef names the blob holding the check's full log tail when LogTail is
+  /// only the last factoryLogExcerpt bytes: "sha256:&lt;hex&gt;". It is omitted
+  /// when empty, so a record journalled before it existed replays unchanged.
+  final String? logRef;
   final String observedAt;
   /// CompletedAt is when the forge says the check finished, when it reports
   /// one. A forge that re-runs a check in place keeps its id and moves this;
@@ -11334,6 +11339,7 @@ class FactoryCheck {
       conclusion: json['conclusion'] as String,
       url: json['url'] as String,
       logTail: json['logTail'] as String,
+      logRef: json['logRef'] as String?,
       observedAt: json['observedAt'] as String,
       completedAt: json['completedAt'] as String?,
       runBase: json['runBase'] as String?,
@@ -11349,6 +11355,9 @@ class FactoryCheck {
     json['conclusion'] = conclusion;
     json['url'] = url;
     json['logTail'] = logTail;
+    if (logRef != null) {
+      json['logRef'] = logRef;
+    }
     json['observedAt'] = observedAt;
     if (completedAt != null) {
       json['completedAt'] = completedAt;
@@ -19170,6 +19179,8 @@ class FactoryHealth {
     required this.scheduler,
     required this.lastPassAt,
     this.passStartedAt,
+    this.passWork,
+    this.stuckDump,
     required this.failures,
     this.lastError,
     required this.lastErrorAt,
@@ -19184,7 +19195,8 @@ class FactoryHealth {
   });
 
   /// Scheduler is "waiting" (start-up recovery has not admitted it),
-  /// "running" or "stopped".
+  /// "running", "paused", "stuck" (a pass is stuck past the self-restart
+  /// cap and a person must look) or "stopped".
   final String scheduler;
   /// LastPassAt is when a pass last completed without failing, or zero when
   /// none has. It is the last good pass and not the last attempt, so an
@@ -19196,6 +19208,13 @@ class FactoryHealth {
   /// threshold and says the scheduler is stuck past it (reliability finding
   /// 2). Absent rather than zero, so an older client ignores it.
   final String? passStartedAt;
+  /// PassWork names the step or item the running pass is on, or empty when a
+  /// pass is not running. It is what the log's stuck-pass warning says, so a
+  /// Studio reading health names the same step.
+  final String? passWork;
+  /// StuckDump is the newest stack dump a stuck pass left, or empty when
+  /// there is none.
+  final String? stuckDump;
   /// Failures is the run of consecutive passes that failed, or 0 when the
   /// last pass was good.
   final int failures;
@@ -19250,6 +19269,8 @@ class FactoryHealth {
       scheduler: json['scheduler'] as String,
       lastPassAt: json['lastPassAt'] as String,
       passStartedAt: json['passStartedAt'] as String?,
+      passWork: json['passWork'] as String?,
+      stuckDump: json['stuckDump'] as String?,
       failures: (json['failures'] as num).toInt(),
       lastError: json['lastError'] as String?,
       lastErrorAt: json['lastErrorAt'] as String,
@@ -19285,6 +19306,12 @@ class FactoryHealth {
     json['lastPassAt'] = lastPassAt;
     if (passStartedAt != null) {
       json['passStartedAt'] = passStartedAt;
+    }
+    if (passWork != null) {
+      json['passWork'] = passWork;
+    }
+    if (stuckDump != null) {
+      json['stuckDump'] = stuckDump;
     }
     json['failures'] = failures;
     if (lastError != null) {
@@ -21863,12 +21890,18 @@ class SkillEntry {
     required this.description,
     required this.risk,
     required this.scope,
+    this.source,
+    this.type,
+    this.typeLabel,
   });
 
   final String name;
   final String description;
   final String risk;
   final String scope;
+  final String? source;
+  final String? type;
+  final String? typeLabel;
 
   factory SkillEntry.fromJson(Map<String, dynamic> json) {
     return SkillEntry(
@@ -21876,6 +21909,9 @@ class SkillEntry {
       description: json['description'] as String,
       risk: json['risk'] as String,
       scope: json['scope'] as String,
+      source: json['source'] as String?,
+      type: json['type'] as String?,
+      typeLabel: json['typeLabel'] as String?,
     );
   }
 
@@ -21885,6 +21921,15 @@ class SkillEntry {
     json['description'] = description;
     json['risk'] = risk;
     json['scope'] = scope;
+    if (source != null) {
+      json['source'] = source;
+    }
+    if (type != null) {
+      json['type'] = type;
+    }
+    if (typeLabel != null) {
+      json['typeLabel'] = typeLabel;
+    }
     return json;
   }
 }
@@ -21949,6 +21994,485 @@ class SkillList {
     json['skills'] = [
       for (final value in skills) value.toJson(),
     ];
+    return json;
+  }
+}
+
+/// SkillDraftCitation names one piece of evidence: a session turn by its
+/// reference, or a captured file excerpt by path and 1-based line range.
+class SkillDraftCitation {
+  const SkillDraftCitation({
+    this.ref,
+    this.path,
+    this.startLine,
+    this.endLine,
+    this.text,
+    this.available,
+    this.stale,
+  });
+
+  final String? ref;
+  final String? path;
+  final int? startLine;
+  final int? endLine;
+  final String? text;
+  final bool? available;
+  final bool? stale;
+
+  factory SkillDraftCitation.fromJson(Map<String, dynamic> json) {
+    return SkillDraftCitation(
+      ref: json['ref'] as String?,
+      path: json['path'] as String?,
+      startLine: (json['startLine'] as num?)?.toInt(),
+      endLine: (json['endLine'] as num?)?.toInt(),
+      text: json['text'] as String?,
+      available: json['available'] as bool?,
+      stale: json['stale'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (ref != null) {
+      json['ref'] = ref;
+    }
+    if (path != null) {
+      json['path'] = path;
+    }
+    if (startLine != null) {
+      json['startLine'] = startLine;
+    }
+    if (endLine != null) {
+      json['endLine'] = endLine;
+    }
+    if (text != null) {
+      json['text'] = text;
+    }
+    if (available != null) {
+      json['available'] = available;
+    }
+    if (stale != null) {
+      json['stale'] = stale;
+    }
+    return json;
+  }
+}
+
+/// SkillDraft is one /learn draft as the Studio shows and acts on it.
+class SkillDraft {
+  const SkillDraft({
+    required this.id,
+    required this.revision,
+    required this.status,
+    required this.kind,
+    this.type,
+    this.typeLabel,
+    this.purpose,
+    this.rationale,
+    this.turns,
+    this.files,
+    this.original,
+    this.content,
+    this.targetScope,
+    this.targetSource,
+    this.targetPath,
+    this.shadowing,
+    this.stale,
+    this.staleReason,
+    this.sourceUnavailable,
+    this.error,
+    this.canRevert,
+  });
+
+  final int id;
+  final int revision;
+  final String status;
+  final String kind;
+  final String? type;
+  final String? typeLabel;
+  final String? purpose;
+  final String? rationale;
+  final List<SkillDraftCitation>? turns;
+  final List<SkillDraftCitation>? files;
+  final String? original;
+  final String? content;
+  final String? targetScope;
+  final String? targetSource;
+  final String? targetPath;
+  final String? shadowing;
+  final bool? stale;
+  final String? staleReason;
+  final bool? sourceUnavailable;
+  final String? error;
+  final bool? canRevert;
+
+  factory SkillDraft.fromJson(Map<String, dynamic> json) {
+    return SkillDraft(
+      id: (json['id'] as num).toInt(),
+      revision: (json['revision'] as num).toInt(),
+      status: json['status'] as String,
+      kind: json['kind'] as String,
+      type: json['type'] as String?,
+      typeLabel: json['typeLabel'] as String?,
+      purpose: json['purpose'] as String?,
+      rationale: json['rationale'] as String?,
+      turns: _listOrNull(
+        json['turns'],
+        (value) => _object(value, SkillDraftCitation.fromJson),
+      ),
+      files: _listOrNull(
+        json['files'],
+        (value) => _object(value, SkillDraftCitation.fromJson),
+      ),
+      original: json['original'] as String?,
+      content: json['content'] as String?,
+      targetScope: json['targetScope'] as String?,
+      targetSource: json['targetSource'] as String?,
+      targetPath: json['targetPath'] as String?,
+      shadowing: json['shadowing'] as String?,
+      stale: json['stale'] as bool?,
+      staleReason: json['staleReason'] as String?,
+      sourceUnavailable: json['sourceUnavailable'] as bool?,
+      error: json['error'] as String?,
+      canRevert: json['canRevert'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['revision'] = revision;
+    json['status'] = status;
+    json['kind'] = kind;
+    if (type != null) {
+      json['type'] = type;
+    }
+    if (typeLabel != null) {
+      json['typeLabel'] = typeLabel;
+    }
+    if (purpose != null) {
+      json['purpose'] = purpose;
+    }
+    if (rationale != null) {
+      json['rationale'] = rationale;
+    }
+    if (turns != null) {
+      json['turns'] = [
+        for (final value in turns!) value.toJson(),
+      ];
+    }
+    if (files != null) {
+      json['files'] = [
+        for (final value in files!) value.toJson(),
+      ];
+    }
+    if (original != null) {
+      json['original'] = original;
+    }
+    if (content != null) {
+      json['content'] = content;
+    }
+    if (targetScope != null) {
+      json['targetScope'] = targetScope;
+    }
+    if (targetSource != null) {
+      json['targetSource'] = targetSource;
+    }
+    if (targetPath != null) {
+      json['targetPath'] = targetPath;
+    }
+    if (shadowing != null) {
+      json['shadowing'] = shadowing;
+    }
+    if (stale != null) {
+      json['stale'] = stale;
+    }
+    if (staleReason != null) {
+      json['staleReason'] = staleReason;
+    }
+    if (sourceUnavailable != null) {
+      json['sourceUnavailable'] = sourceUnavailable;
+    }
+    if (error != null) {
+      json['error'] = error;
+    }
+    if (canRevert != null) {
+      json['canRevert'] = canRevert;
+    }
+    return json;
+  }
+}
+
+/// SkillDraftList is GET /api/library/skills/drafts' body.
+class SkillDraftList {
+  const SkillDraftList({
+    required this.drafts,
+  });
+
+  final List<SkillDraft> drafts;
+
+  factory SkillDraftList.fromJson(Map<String, dynamic> json) {
+    return SkillDraftList(
+      drafts: _list(
+        json['drafts'],
+        (value) => _object(value, SkillDraft.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['drafts'] = [
+      for (final value in drafts) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// SkillDraftManualBody, SkillDraftEditBody, SkillDraftApplyBody and
+/// SkillDraftResolveBody are the bodies the draft routes take.
+class SkillDraftManualBody {
+  const SkillDraftManualBody({
+    this.template,
+    this.target,
+    this.scope,
+    this.project,
+  });
+
+  final String? template;
+  final String? target;
+  final String? scope;
+  final String? project;
+
+  factory SkillDraftManualBody.fromJson(Map<String, dynamic> json) {
+    return SkillDraftManualBody(
+      template: json['template'] as String?,
+      target: json['target'] as String?,
+      scope: json['scope'] as String?,
+      project: json['project'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (template != null) {
+      json['template'] = template;
+    }
+    if (target != null) {
+      json['target'] = target;
+    }
+    if (scope != null) {
+      json['scope'] = scope;
+    }
+    if (project != null) {
+      json['project'] = project;
+    }
+    return json;
+  }
+}
+
+class SkillDraftEditBody {
+  const SkillDraftEditBody({
+    required this.id,
+    required this.revision,
+    this.content,
+    this.type,
+    this.scope,
+    this.project,
+  });
+
+  final int id;
+  final int revision;
+  final String? content;
+  final String? type;
+  final String? scope;
+  final String? project;
+
+  factory SkillDraftEditBody.fromJson(Map<String, dynamic> json) {
+    return SkillDraftEditBody(
+      id: (json['id'] as num).toInt(),
+      revision: (json['revision'] as num).toInt(),
+      content: json['content'] as String?,
+      type: json['type'] as String?,
+      scope: json['scope'] as String?,
+      project: json['project'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['revision'] = revision;
+    if (content != null) {
+      json['content'] = content;
+    }
+    if (type != null) {
+      json['type'] = type;
+    }
+    if (scope != null) {
+      json['scope'] = scope;
+    }
+    if (project != null) {
+      json['project'] = project;
+    }
+    return json;
+  }
+}
+
+class SkillDraftApplyBody {
+  const SkillDraftApplyBody({
+    required this.id,
+    required this.revision,
+    required this.content,
+    this.targetPath,
+    this.ackStale,
+    this.scope,
+    this.project,
+  });
+
+  final int id;
+  final int revision;
+  final String content;
+  final String? targetPath;
+  final bool? ackStale;
+  final String? scope;
+  final String? project;
+
+  factory SkillDraftApplyBody.fromJson(Map<String, dynamic> json) {
+    return SkillDraftApplyBody(
+      id: (json['id'] as num).toInt(),
+      revision: (json['revision'] as num).toInt(),
+      content: json['content'] as String,
+      targetPath: json['targetPath'] as String?,
+      ackStale: json['ackStale'] as bool?,
+      scope: json['scope'] as String?,
+      project: json['project'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['revision'] = revision;
+    json['content'] = content;
+    if (targetPath != null) {
+      json['targetPath'] = targetPath;
+    }
+    if (ackStale != null) {
+      json['ackStale'] = ackStale;
+    }
+    if (scope != null) {
+      json['scope'] = scope;
+    }
+    if (project != null) {
+      json['project'] = project;
+    }
+    return json;
+  }
+}
+
+class SkillDraftResolveBody {
+  const SkillDraftResolveBody({
+    required this.id,
+    this.scope,
+    this.project,
+  });
+
+  final int id;
+  final String? scope;
+  final String? project;
+
+  factory SkillDraftResolveBody.fromJson(Map<String, dynamic> json) {
+    return SkillDraftResolveBody(
+      id: (json['id'] as num).toInt(),
+      scope: json['scope'] as String?,
+      project: json['project'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (scope != null) {
+      json['scope'] = scope;
+    }
+    if (project != null) {
+      json['project'] = project;
+    }
+    return json;
+  }
+}
+
+/// SkillTypeBody and SkillTypeView are the bodies the skill type routes take
+/// and answer.
+class SkillTypeBody {
+  const SkillTypeBody({
+    required this.scope,
+    required this.source,
+    required this.type,
+    this.project,
+  });
+
+  final String scope;
+  final String source;
+  final String type;
+  final String? project;
+
+  factory SkillTypeBody.fromJson(Map<String, dynamic> json) {
+    return SkillTypeBody(
+      scope: json['scope'] as String,
+      source: json['source'] as String,
+      type: json['type'] as String,
+      project: json['project'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['scope'] = scope;
+    json['source'] = source;
+    json['type'] = type;
+    if (project != null) {
+      json['project'] = project;
+    }
+    return json;
+  }
+}
+
+class SkillTypeView {
+  const SkillTypeView({
+    required this.scope,
+    required this.source,
+    required this.type,
+    required this.typeLabel,
+    this.canUndo,
+  });
+
+  final String scope;
+  final String source;
+  final String type;
+  final String typeLabel;
+  final bool? canUndo;
+
+  factory SkillTypeView.fromJson(Map<String, dynamic> json) {
+    return SkillTypeView(
+      scope: json['scope'] as String,
+      source: json['source'] as String,
+      type: json['type'] as String,
+      typeLabel: json['typeLabel'] as String,
+      canUndo: json['canUndo'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['scope'] = scope;
+    json['source'] = source;
+    json['type'] = type;
+    json['typeLabel'] = typeLabel;
+    if (canUndo != null) {
+      json['canUndo'] = canUndo;
+    }
     return json;
   }
 }
@@ -27526,6 +28050,367 @@ class PushDeviceEdit {
     final json = <String, dynamic>{};
     json['name'] = name;
     json['events'] = events;
+    return json;
+  }
+}
+
+/// RecallRef names one eligible turn canonically. Live turns set MessageID and
+/// Live; archived turns set GenerationID and GenerationSeq. CreatedAt is
+/// RFC3339.
+class RecallRef {
+  const RecallRef({
+    required this.sessionID,
+    this.generationID,
+    this.generationSeq,
+    required this.turnSeq,
+    this.messageID,
+    required this.role,
+    required this.createdAt,
+    this.live,
+  });
+
+  final String sessionID;
+  final String? generationID;
+  final int? generationSeq;
+  final int turnSeq;
+  final int? messageID;
+  final String role;
+  final String createdAt;
+  final bool? live;
+
+  factory RecallRef.fromJson(Map<String, dynamic> json) {
+    return RecallRef(
+      sessionID: json['sessionId'] as String,
+      generationID: json['generationId'] as String?,
+      generationSeq: (json['generationSeq'] as num?)?.toInt(),
+      turnSeq: (json['turnSeq'] as num).toInt(),
+      messageID: (json['messageId'] as num?)?.toInt(),
+      role: json['role'] as String,
+      createdAt: json['createdAt'] as String,
+      live: json['live'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    if (generationID != null) {
+      json['generationId'] = generationID;
+    }
+    if (generationSeq != null) {
+      json['generationSeq'] = generationSeq;
+    }
+    json['turnSeq'] = turnSeq;
+    if (messageID != null) {
+      json['messageId'] = messageID;
+    }
+    json['role'] = role;
+    json['createdAt'] = createdAt;
+    if (live != null) {
+      json['live'] = live;
+    }
+    return json;
+  }
+}
+
+/// RecallSnippet is the bounded snippet around a match: OmittedBefore and
+/// OmittedAfter mark ellipsis the server inserted rather than text it sent.
+class RecallSnippet {
+  const RecallSnippet({
+    this.before,
+    required this.match,
+    this.after,
+    this.omittedBefore,
+    this.omittedAfter,
+  });
+
+  final String? before;
+  final String match;
+  final String? after;
+  final bool? omittedBefore;
+  final bool? omittedAfter;
+
+  factory RecallSnippet.fromJson(Map<String, dynamic> json) {
+    return RecallSnippet(
+      before: json['before'] as String?,
+      match: json['match'] as String,
+      after: json['after'] as String?,
+      omittedBefore: json['omittedBefore'] as bool?,
+      omittedAfter: json['omittedAfter'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (before != null) {
+      json['before'] = before;
+    }
+    json['match'] = match;
+    if (after != null) {
+      json['after'] = after;
+    }
+    if (omittedBefore != null) {
+      json['omittedBefore'] = omittedBefore;
+    }
+    if (omittedAfter != null) {
+      json['omittedAfter'] = omittedAfter;
+    }
+    return json;
+  }
+}
+
+/// RecallHit is one result: its canonical ref, its snippet and its score.
+class RecallHit {
+  const RecallHit({
+    required this.ref,
+    required this.snippet,
+    required this.score,
+  });
+
+  final RecallRef ref;
+  final RecallSnippet snippet;
+  final int score;
+
+  factory RecallHit.fromJson(Map<String, dynamic> json) {
+    return RecallHit(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      snippet: _object(
+        json['snippet'],
+        RecallSnippet.fromJson,
+      ),
+      score: (json['score'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    json['snippet'] = snippet.toJson();
+    json['score'] = score;
+    return json;
+  }
+}
+
+/// RecallResponse is the GET /api/sessions/{id}/recall answer.
+class RecallResponse {
+  const RecallResponse({
+    this.hits,
+    this.nextCursor,
+    this.unavailable,
+    required this.total,
+  });
+
+  final List<RecallHit>? hits;
+  final String? nextCursor;
+  final List<String>? unavailable;
+  final int total;
+
+  factory RecallResponse.fromJson(Map<String, dynamic> json) {
+    return RecallResponse(
+      hits: _listOrNull(
+        json['hits'],
+        (value) => _object(value, RecallHit.fromJson),
+      ),
+      nextCursor: json['nextCursor'] as String?,
+      unavailable: _listOrNull(
+        json['unavailable'],
+        (value) => value as String,
+      ),
+      total: (json['total'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (hits != null) {
+      json['hits'] = [
+        for (final value in hits!) value.toJson(),
+      ];
+    }
+    if (nextCursor != null) {
+      json['nextCursor'] = nextCursor;
+    }
+    if (unavailable != null) {
+      json['unavailable'] = unavailable!;
+    }
+    json['total'] = total;
+    return json;
+  }
+}
+
+/// RecallContextRequest is the POST /api/sessions/{id}/recall/context body.
+class RecallContextRequest {
+  const RecallContextRequest({
+    required this.ref,
+    this.loadMore,
+  });
+
+  final RecallRef ref;
+  final String? loadMore;
+
+  factory RecallContextRequest.fromJson(Map<String, dynamic> json) {
+    return RecallContextRequest(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      loadMore: json['loadMore'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    if (loadMore != null) {
+      json['loadMore'] = loadMore;
+    }
+    return json;
+  }
+}
+
+/// RecallTurn is one inspected eligible turn, Matched for the result's own turn.
+class RecallTurn {
+  const RecallTurn({
+    required this.ref,
+    required this.content,
+    this.matched,
+  });
+
+  final RecallRef ref;
+  final String content;
+  final bool? matched;
+
+  factory RecallTurn.fromJson(Map<String, dynamic> json) {
+    return RecallTurn(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      content: json['content'] as String,
+      matched: json['matched'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    json['content'] = content;
+    if (matched != null) {
+      json['matched'] = matched;
+    }
+    return json;
+  }
+}
+
+/// RecallContextResponse is the POST /api/sessions/{id}/recall/context answer.
+class RecallContextResponse {
+  const RecallContextResponse({
+    required this.ref,
+    this.turns,
+    this.moreBefore,
+    this.moreAfter,
+  });
+
+  final RecallRef ref;
+  final List<RecallTurn>? turns;
+  final bool? moreBefore;
+  final bool? moreAfter;
+
+  factory RecallContextResponse.fromJson(Map<String, dynamic> json) {
+    return RecallContextResponse(
+      ref: _object(
+        json['ref'],
+        RecallRef.fromJson,
+      ),
+      turns: _listOrNull(
+        json['turns'],
+        (value) => _object(value, RecallTurn.fromJson),
+      ),
+      moreBefore: json['moreBefore'] as bool?,
+      moreAfter: json['moreAfter'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref.toJson();
+    if (turns != null) {
+      json['turns'] = [
+        for (final value in turns!) value.toJson(),
+      ];
+    }
+    if (moreBefore != null) {
+      json['moreBefore'] = moreBefore;
+    }
+    if (moreAfter != null) {
+      json['moreAfter'] = moreAfter;
+    }
+    return json;
+  }
+}
+
+/// RecallQuoteRequest is the POST /api/sessions/{id}/recall/quote body.
+class RecallQuoteRequest {
+  const RecallQuoteRequest({
+    required this.refs,
+    required this.existingDraft,
+  });
+
+  final List<RecallRef> refs;
+  final String existingDraft;
+
+  factory RecallQuoteRequest.fromJson(Map<String, dynamic> json) {
+    return RecallQuoteRequest(
+      refs: _list(
+        json['refs'],
+        (value) => _object(value, RecallRef.fromJson),
+      ),
+      existingDraft: json['existingDraft'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['refs'] = [
+      for (final value in refs) value.toJson(),
+    ];
+    json['existingDraft'] = existingDraft;
+    return json;
+  }
+}
+
+/// RecallQuoteResponse is the POST /api/sessions/{id}/recall/quote answer.
+class RecallQuoteResponse {
+  const RecallQuoteResponse({
+    required this.text,
+    this.truncated,
+    this.omitted,
+  });
+
+  final String text;
+  final bool? truncated;
+  final int? omitted;
+
+  factory RecallQuoteResponse.fromJson(Map<String, dynamic> json) {
+    return RecallQuoteResponse(
+      text: json['text'] as String,
+      truncated: json['truncated'] as bool?,
+      omitted: (json['omitted'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['text'] = text;
+    if (truncated != null) {
+      json['truncated'] = truncated;
+    }
+    if (omitted != null) {
+      json['omitted'] = omitted;
+    }
     return json;
   }
 }

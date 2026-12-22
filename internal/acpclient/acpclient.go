@@ -801,6 +801,61 @@ type Session interface {
 	// ACP: session/skill_gate_clear (exists).
 	ClearSkillGateDecision(ctx context.Context, skill string) error
 
+	// Learn runs one explicit /learn on the session: it claims the run slot,
+	// gathers bounded evidence and persists up to three pending drafts, or
+	// reports the manual path.
+	//
+	// ACP: session/learn (exists).
+	Learn(ctx context.Context, params acpwire.LearnParams) (acpwire.LearnResult, error)
+
+	// LearnManual creates one pending draft with no model call, from a named
+	// template or as a refinement of one refinable project skill.
+	//
+	// ACP: session/learn_manual (exists).
+	LearnManual(ctx context.Context, params acpwire.LearnManualParams) (acpwire.SkillDraft, error)
+
+	// LearnDrafts lists the session's drafts, pending and resolved, with
+	// each citation recomputed now.
+	//
+	// ACP: session/learn_drafts (exists).
+	LearnDrafts(ctx context.Context) ([]acpwire.SkillDraft, error)
+
+	// EditLearnDraft replaces a pending draft's content or type when its
+	// revision still matches.
+	//
+	// ACP: session/learn_draft_edit (exists).
+	EditLearnDraft(ctx context.Context, params acpwire.SkillDraftEditParams) (acpwire.SkillDraft, error)
+
+	// ApplyLearnDraft writes a pending draft's reviewed content into the
+	// trusted project's skill store.
+	//
+	// ACP: session/learn_draft_apply (exists).
+	ApplyLearnDraft(ctx context.Context, params acpwire.SkillDraftApplyParams) (acpwire.SkillDraft, error)
+
+	// DismissLearnDraft marks a pending draft dismissed; a resolved draft is
+	// never reopened.
+	//
+	// ACP: session/learn_draft_dismiss (exists).
+	DismissLearnDraft(ctx context.Context, params acpwire.SkillDraftResolveParams) (acpwire.SkillDraft, error)
+
+	// RevertLearnDraft removes an applied new-skill file or restores the
+	// bytes its refinement replaced, only while the target matches.
+	//
+	// ACP: session/learn_draft_revert (exists).
+	RevertLearnDraft(ctx context.Context, params acpwire.SkillDraftResolveParams) (acpwire.SkillDraft, error)
+
+	// SetSkillType writes a Marshal-managed copy's optional type into its
+	// skill file.
+	//
+	// ACP: session/skills_set_type (exists).
+	SetSkillType(ctx context.Context, params acpwire.SkillTypeParams) (acpwire.SkillTypeResult, error)
+
+	// UndoSkillType restores the type ML-04 replaced, while the stored type
+	// still equals what it set.
+	//
+	// ACP: session/skills_undo_type (exists).
+	UndoSkillType(ctx context.Context, params acpwire.SkillTypeParams) (acpwire.SkillTypeResult, error)
+
 	// PrepareMCPLogin checks that the OAuth sign-in for the session's MCP
 	// server called server can start: the server resolves and the token store
 	// opens. Its error is the sentence the client shows.
@@ -962,4 +1017,27 @@ type Session interface {
 	// ACP: session/file (exists). A marshal client's call is served by the
 	// session's service.
 	ReadFile(ctx context.Context, path string) (acpwire.FileContent, error)
+
+	// Recall searches the active project's live transcripts and archived
+	// generations for one literal phrase. An empty or whitespace-only query
+	// makes no read and fails. Unavailable names each corpus the service
+	// could not read ("live", "archived").
+	//
+	// ACP: session/recall (exists).
+	Recall(ctx context.Context, query, cursor string) (acpwire.RecallResult, error)
+
+	// RecallContext returns the matching turn with one eligible preceding and
+	// following turn of the same session and generation, or five more on the
+	// side loadMore names ("before" or "after"). A source that no longer
+	// resolves fails with recall.ErrSourceUnavailable.
+	//
+	// ACP: session/recall_context (exists).
+	RecallContext(ctx context.Context, ref acpwire.RecallRef, loadMore string) (acpwire.RecallContext, error)
+
+	// RecallQuote re-resolves every selected ref and returns existingDraft with
+	// the cited quote appended, capped at recall.QuoteMax bytes of turn text.
+	// It never sends a message.
+	//
+	// ACP: session/recall_quote (exists).
+	RecallQuote(ctx context.Context, refs []acpwire.RecallRef, existingDraft string) (acpwire.RecallQuoteResult, error)
 }

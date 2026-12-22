@@ -86,6 +86,17 @@
     ]
   },
   {
+    "method": "applySkillDraft",
+    "http": "POST",
+    "path": "/api/library/skills/drafts/apply",
+    "query": [],
+    "body": [
+      "content",
+      "id",
+      "revision"
+    ]
+  },
+  {
     "method": "approveIntake",
     "http": "POST",
     "path": "/api/pending/id-1/approve",
@@ -575,6 +586,15 @@
     ]
   },
   {
+    "method": "dismissSkillDraft",
+    "http": "POST",
+    "path": "/api/library/skills/drafts/dismiss",
+    "query": [],
+    "body": [
+      "id"
+    ]
+  },
+  {
     "method": "editReviewDraft",
     "http": "PUT",
     "path": "/api/automations/review/drafts/draft-1",
@@ -582,6 +602,17 @@
     "body": [
       "findings",
       "summary"
+    ]
+  },
+  {
+    "method": "editSkillDraft",
+    "http": "POST",
+    "path": "/api/library/skills/drafts/edit",
+    "query": [],
+    "body": [
+      "content",
+      "id",
+      "revision"
     ]
   },
   {
@@ -984,6 +1015,16 @@
     "path": "/api/sessions/session-1/last-request",
     "query": [],
     "body": []
+  },
+  {
+    "method": "manualSkillDraft",
+    "http": "POST",
+    "path": "/api/library/skills/drafts/manual",
+    "query": [],
+    "body": [
+      "scope",
+      "template"
+    ]
   },
   {
     "method": "marshalAccess",
@@ -1440,6 +1481,54 @@
     ]
   },
   {
+    "method": "recall",
+    "http": "GET",
+    "path": "/api/sessions/session-1/recall",
+    "query": [
+      "cursor",
+      "q"
+    ],
+    "body": []
+  },
+  {
+    "method": "recall",
+    "http": "GET",
+    "path": "/api/sessions/session-1/recall",
+    "query": [
+      "q"
+    ],
+    "body": []
+  },
+  {
+    "method": "recallContext",
+    "http": "POST",
+    "path": "/api/sessions/session-1/recall/context",
+    "query": [],
+    "body": [
+      "loadMore",
+      "ref"
+    ]
+  },
+  {
+    "method": "recallContext",
+    "http": "POST",
+    "path": "/api/sessions/session-1/recall/context",
+    "query": [],
+    "body": [
+      "ref"
+    ]
+  },
+  {
+    "method": "recallQuote",
+    "http": "POST",
+    "path": "/api/sessions/session-1/recall/quote",
+    "query": [],
+    "body": [
+      "existingDraft",
+      "refs"
+    ]
+  },
+  {
     "method": "recentPrompts",
     "http": "GET",
     "path": "/api/prompts/recent",
@@ -1580,6 +1669,15 @@
     "path": "/api/coordinator/tasks/task-1/assignments/assignment-1/retry",
     "query": [],
     "body": []
+  },
+  {
+    "method": "revertSkillDraft",
+    "http": "POST",
+    "path": "/api/library/skills/drafts/revert",
+    "query": [],
+    "body": [
+      "id"
+    ]
   },
   {
     "method": "reviewComments",
@@ -1934,6 +2032,26 @@
     "body": []
   },
   {
+    "method": "setSkillType",
+    "http": "POST",
+    "path": "/api/library/skills/type",
+    "query": [],
+    "body": [
+      "scope",
+      "source",
+      "type"
+    ]
+  },
+  {
+    "method": "skillDrafts",
+    "http": "GET",
+    "path": "/api/library/skills/drafts",
+    "query": [
+      "scope"
+    ],
+    "body": []
+  },
+  {
     "method": "skills",
     "http": "GET",
     "path": "/api/library/skills",
@@ -2112,6 +2230,17 @@
     "path": "/api/reroutes/reroute-1/undo",
     "query": [],
     "body": []
+  },
+  {
+    "method": "undoSkillType",
+    "http": "POST",
+    "path": "/api/library/skills/type/undo",
+    "query": [],
+    "body": [
+      "scope",
+      "source",
+      "type"
+    ]
   },
   {
     "method": "updateBacklogEntry",

@@ -30,6 +30,11 @@ type CommandRuntime struct {
 	// order, and note that a supplied opener's error propagates rather than
 	// being retried against the real OS keychain.
 	OpenStore func() (credentials.Store, error)
+
+	// Learn runs one explicit /learn over the session's service seam: the
+	// wire command session/command runs /learn on it. Nil means the session
+	// cannot draft over the wire.
+	Learn func(ctx context.Context, params acpwire.LearnParams) (acpwire.LearnResult, error)
 }
 
 // CommandLookup returns the runtime registered for an ACP session id.

@@ -627,6 +627,12 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// on a model its approval does not allow — is read and refused here rather
 	// than parked on a person (factory_worker_request.go).
 	c.SetWorkerRequest(f.factoryWorkerRequest, f.factoryRefuseWorkerRequest)
+	// A stuck pass asks the fleet for a forced restart of the running build,
+	// which is the path `marshal daemon restart --now` takes (factory pass
+	// watchdog, design D4). A fleet with no own binary only dumps and reports.
+	if f.hasOwnBinary() {
+		c.SetSelfRestart(func(r string) { go f.forceSelfRestart(r) })
+	}
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.

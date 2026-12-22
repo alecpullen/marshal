@@ -75,6 +75,16 @@ func (c *FactoryController) revisionPlannerOrDefault() revisionPlanner {
 	return c.planner
 }
 
+// plannerInstalled reports whether a real revision planner is installed. A host
+// with none can honour no assessment intent, so the command path records none:
+// the proposal reaches the person in the same request instead of waiting for a
+// pass that would only report the planner unavailable.
+func (c *FactoryController) plannerInstalled() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.planner != nil
+}
+
 // setRevisionPlanner installs the planner a bridge dispatches to. It is
 // instance-owned and never a package global, so two bridges in one process keep
 // their own planners.

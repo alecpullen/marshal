@@ -171,6 +171,7 @@ const (
 	RunSDD     RunKind = "sdd"     // session/sdd_start and session/sdd_answer
 	RunAuthor  RunKind = "author"  // session/sdd_author
 	RunReflect RunKind = "reflect" // session/reflect
+	RunLearn   RunKind = "learn"   // session/learn
 )
 
 // RunOutcome is how a finished run ended (P4 D4).

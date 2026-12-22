@@ -8,6 +8,7 @@ import '../../model/inbox_model.dart' as asks_model;
 import '../../model/inspector_state.dart';
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
+import '../../model/recall_model.dart';
 import '../../model/selection.dart';
 import '../../model/session_overview.dart';
 import '../../model/stack_store.dart';
@@ -19,6 +20,7 @@ import '../inspector/session_overview.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
+import '../recall/recall_panel.dart';
 import 'child_panel.dart';
 import 'review_head.dart';
 import 'session_progress.dart';
@@ -132,6 +134,7 @@ class ThreadScreen extends StatefulWidget {
     this.state,
     this.onOpenNode,
     this.onShare,
+    this.recall,
     this.onStop,
     this.onNewWork,
     this.onNewWorkFromKeys,
@@ -194,6 +197,10 @@ class ThreadScreen extends StatefulWidget {
 
   /// Shares a read-only status link; null until F7.
   final VoidCallback? onShare;
+
+  /// What the Recall panel asks the bridge for, bound to this session
+  /// (ML-05). Null leaves the thread without the Recall action.
+  final RecallSource? recall;
 
   /// Stops the thread.
   final VoidCallback? onStop;
@@ -375,11 +382,66 @@ class _ThreadScreenState extends State<ThreadScreen> {
     }
   }
 
+  /// The navigator this screen sits on, saved while the context is active so
+  /// dispose can close the Recall sheet without an ancestor lookup.
+  NavigatorState? _navigator;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _navigator = Navigator.maybeOf(context);
+  }
+
   @override
   void dispose() {
+    // The Recall sheet closes with the thread: quoting only ever wrote the
+    // unsent draft, so nothing is left behind to land anywhere else.
+    if (_recallOpen) _navigator?.pop();
     _focus.dispose();
     if (widget.selection == null) _selection.dispose();
     super.dispose();
+  }
+
+  /// The active session's Recall action (ML-05): opens the Recall panel as a
+  /// sheet for this session. The sheet keeps its own view state (query,
+  /// results, inspection, selection) while the thread reconnects to the same
+  /// session; quote writes only the unsent draft, through [ThreadViewState].
+  bool _recallOpen = false;
+
+  void _openRecall(RecallSource source) {
+    _recallOpen = true;
+    unawaited(
+      showRecallSheet(
+        context,
+        source: source,
+        draft: () => widget.view.draft,
+        onQuote: (text) => widget.view.draft = text,
+      ).whenComplete(() => _recallOpen = false),
+    );
+  }
+
+  Widget _recallAction(RecallSource source) {
+    final e = Ember.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        0,
+        Layout.pageSide,
+        Space.s8,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              "Search this project's recent and archived conversation.",
+              style: e.small.tint(e.muted),
+            ),
+          ),
+          const SizedBox(width: Space.s12),
+          Btn('Recall', onTap: () => _openRecall(source)),
+        ],
+      ),
+    );
   }
 
   List<TranscriptRow> get _rows => flattenRows(widget.store, widget.view);
@@ -663,6 +725,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
             onInspect: _inspectorBelowBreakpoint ? _openInspector : null,
           ),
         ),
+        if (widget.recall != null) _recallAction(widget.recall!),
         if (widget.held) _heldLine(),
         if (_holdFailure != null) _failureLine(_holdFailure!),
         if (_deleteFailure != null) _failureLine(_deleteFailure!),

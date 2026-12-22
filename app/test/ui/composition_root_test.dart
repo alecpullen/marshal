@@ -9,14 +9,17 @@ import 'package:marshal_app/src/client/host.dart'
     show HostKind, HostRegistry, HostSpec;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/client/url_hosts.dart' show UrlHosts;
+import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/nav_model.dart' show searchWork;
 import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/selection.dart' show ProjectMemory;
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/ui/shell/search_popover.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
@@ -118,6 +121,7 @@ void main() {
     ModelFixture fixture, {
     required ProjectMemory memory,
     Place place = const Place.conversation(),
+    FactoryStore? factory,
   }) {
     final inbox = InboxModel(fixture.store, client: fixture.clientFor);
     addTearDown(inbox.dispose);
@@ -127,6 +131,7 @@ void main() {
         services: fakeServices(
           store: fixture.store,
           inbox: inbox,
+          factory: factory,
           memory: memory,
           newWorkFor: (host, root) => NewWorkModel.forProject(
             project(root),
@@ -373,5 +378,39 @@ void main() {
     expect(body['id'], 'sess_1');
     expect(body['project'], '/home/u/marshal');
     expect(body['daemon'], 'local');
+  });
+
+  testWidgets('the Studio bar searches the work items the daemon lists', (
+    tester,
+  ) async {
+    // The composition root hands the Studio its work items and workers, so the
+    // bar's search finds work from every place. The items come from the host's
+    // factory list, not from the Floor place (plan, task 7).
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          factoryItems: [factoryItem(id: 'wo-1', title: 'Cache the reads')],
+        ),
+      ]),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await tester.runAsync(() => factory.refresh('local'));
+    final memory = studioMemory(hosts: fixture.registry, store: fixture.store);
+
+    await tester.pumpWidget(studio(fixture, memory: memory, factory: factory));
+    await settle(tester);
+
+    final popover = tester.widget<SearchPopover>(find.byType(SearchPopover));
+    final found = searchWork(popover.workItems, popover.workers, 'cache');
+    expect(found.items, hasLength(1));
+    expect(found.items.single.code, 'WO-1');
   });
 }

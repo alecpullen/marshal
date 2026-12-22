@@ -8244,6 +8244,13 @@ type factoryWorktreeCheckpointer interface {
 	CheckpointWorkerWorktree(context.Context, FactoryItem, FactoryWorker, FactoryEffect) (string, error)
 }
 
+// factoryWorkerTmpSweeper is the part of an effects adapter that reclaims
+// worker temp space when a worker turn failed because a filesystem was full. An
+// adapter that offers none sweeps nothing.
+type factoryWorkerTmpSweeper interface {
+	SweepWorkerTmpFor(agentID string)
+}
+
 func (c *FactoryController) finishEffect(ctx context.Context, dispatched FactoryItem, e FactoryEffect, execute func(context.Context, FactoryItem, FactoryEffect) (FactoryOutcome, error)) error {
 	out, runErr := execute(ctx, dispatched, e)
 	if len(out.StackConflict) > 0 && dispatched.Stack != nil {
@@ -8252,6 +8259,24 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 		out.Error = factoryStackConflictReason(c.factoryNeedView(), *dispatched.Stack, out.StackConflict)
 	}
 	stallCause, stalled := factoryStreamStalled(runErr)
+	if cause, full := factoryDiskFull(runErr); full {
+		// A worker turn that failed because a filesystem was full is not a
+		// failure the model can answer: the space its next attempt needs is
+		// reclaimed first — the sweep, and the failed attempt's own root — and
+		// the same step is re-dispatched within the stall budget
+		// (factory-worker-tmp, R4). The disk-full wording wins over a
+		// transport-stall marker in the same result: a synthesis refusal
+		// wraps the worker's own turn error, which can name both, and the
+		// space is what a person would otherwise have to reclaim by hand.
+		workerAgentID := ""
+		if e.Worker != nil {
+			workerAgentID = e.Worker.AgentID
+		}
+		if sweeper, ok := c.effects.(factoryWorkerTmpSweeper); ok {
+			sweeper.SweepWorkerTmpFor(workerAgentID)
+		}
+		stallCause, stalled = factoryDiskFullCause+cause, true
+	}
 	checkpoint := ""
 	if stalled && e.Worker != nil && e.Kind == "implement" {
 		// The stalled implementer turn's uncommitted worktree is checkpointed
@@ -8592,7 +8617,13 @@ func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffec
 		// normal completion path, so the criterion evidence, the history event
 		// and the prefixed reason the status projection reads are the same as
 		// any other completed worker effect's.
-		next, err := CompleteFactoryEffect(*dst, e.ID, FactoryOutcome{EffectID: e.ID, Error: cause, Confirmed: true}, c.now())
+		reason := cause
+		if strings.HasPrefix(cause, factoryDiskFullCause) {
+			// The reason a person reads names the full filesystem and how
+			// much space is free on it (factory-worker-tmp, R4).
+			reason += workerTmpFreeText()
+		}
+		next, err := CompleteFactoryEffect(*dst, e.ID, FactoryOutcome{EffectID: e.ID, Error: reason, Confirmed: true}, c.now())
 		if err != nil {
 			return err
 		}

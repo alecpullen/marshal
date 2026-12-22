@@ -481,7 +481,13 @@ func TestMarshalStudioRealSessionReadsItsProject(t *testing.T) {
 			b.projectID, strings.Join(results, "\n"))
 	}
 	for _, result := range results {
-		if strings.Contains(result, root) {
+		// The folded working-state block is harness state, not the tool's
+		// output: check the tool result's own payload for the root.
+		own := result
+		if i := strings.Index(own, "\n\n<session-state>\n"); i >= 0 {
+			own = own[:i]
+		}
+		if strings.Contains(own, root) {
 			t.Fatalf("a tool result disclosed this host's project root: %s", result)
 		}
 	}

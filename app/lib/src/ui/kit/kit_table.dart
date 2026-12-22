@@ -48,17 +48,12 @@ class KitTable extends StatelessWidget {
               horizontal: Space.s12,
               vertical: Space.s6,
             ),
-            child: _cells(
-              [
-                for (final column in columns)
-                  Text(column.label, style: e.small.tint(e.muted)),
-              ],
-            ),
+            child: _cells([
+              for (final column in columns)
+                Text(column.label, style: e.small.tint(e.muted)),
+            ]),
           ),
-          for (final row in rows) ...[
-            const Hairline(),
-            _Row(row),
-          ],
+          for (final row in rows) ...[const Hairline(), _Row(row)],
         ],
       ),
     );

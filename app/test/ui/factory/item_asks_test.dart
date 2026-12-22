@@ -1810,10 +1810,7 @@ void main() {
       height: 2200,
     );
     await tester.tap(
-      find.descendant(
-        of: find.byType(Tabs),
-        matching: find.text('Changes'),
-      ),
+      find.descendant(of: find.byType(Tabs), matching: find.text('Changes')),
     );
     await tester.pump();
   }

@@ -20,12 +20,9 @@ class AgentsTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final open = onOpen;
-    if (item.workers.isEmpty) {
-      return StateMessage.empty(
-        message:
-            'No worker yet: the factory starts one when the plan is approved.',
-      );
-    }
+    // An item with no worker draws no table: the section is a fact about the
+    // workers the factory started, so an empty one is left out (D11).
+    if (item.workers.isEmpty) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -40,38 +37,35 @@ class AgentsTab extends StatelessWidget {
           ],
           rows: [
             for (final worker in item.workers)
-              KitRow(
-                onTap: open == null ? null : () => open(worker),
-                [
-                  Row(
-                    children: [
-                      Dot(_statusOf(worker.state)),
-                      const SizedBox(width: Space.s6),
-                      Flexible(
-                        child: Text(
-                          worker.words,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: e.bodyStrong,
-                        ),
+              KitRow(onTap: open == null ? null : () => open(worker), [
+                Row(
+                  children: [
+                    Dot(_statusOf(worker.state)),
+                    const SizedBox(width: Space.s6),
+                    Flexible(
+                      child: Text(
+                        worker.words,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: e.bodyStrong,
                       ),
-                    ],
-                  ),
-                  Text(
-                    worker.agentID,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.mono,
-                  ),
-                  Text(
-                    worker.stateWords,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.small.tint(e.muted),
-                  ),
-                  Text('—', style: e.mono.tint(e.faint)),
-                ],
-              ),
+                    ),
+                  ],
+                ),
+                Text(
+                  worker.agentID,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.mono,
+                ),
+                Text(
+                  worker.stateWords,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.small.tint(e.muted),
+                ),
+                Text('—', style: e.mono.tint(e.faint)),
+              ]),
           ],
         ),
       ],

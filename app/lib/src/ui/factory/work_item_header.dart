@@ -76,11 +76,8 @@ class WorkItemHeader extends StatelessWidget {
         const SizedBox(width: Space.s4),
         Menu(
           choices: more,
-          anchor: (context, toggle) => IconBtn(
-            Glyphs.ellipsis,
-            tooltip: 'More actions',
-            onTap: toggle,
-          ),
+          anchor: (context, toggle) =>
+              IconBtn(Glyphs.ellipsis, tooltip: 'More actions', onTap: toggle),
         ),
       ],
     ];
@@ -149,12 +146,9 @@ class WorkItemHeader extends StatelessWidget {
         Tip(
           message: 'Copy id',
           child: Press(
-            onTap: () =>
-                Clipboard.setData(ClipboardData(text: id)),
-            builder: (context, state) => Text(
-              id,
-              style: e.mono.tint(state.hovered ? e.fg : e.muted),
-            ),
+            onTap: () => Clipboard.setData(ClipboardData(text: id)),
+            builder: (context, state) =>
+                Text(id, style: e.mono.tint(state.hovered ? e.fg : e.muted)),
           ),
         ),
       ],
@@ -198,11 +192,7 @@ class WorkItemHeader extends StatelessWidget {
       if (meta.pr case final pr? when pr.isNotEmpty) ...[
         Text(' · ', style: muted),
         Flexible(
-          child: _link(
-            pr,
-            style: e.small.tint(e.accent),
-            onTap: meta.onOpenPr,
-          ),
+          child: _link(pr, style: e.small.tint(e.accent), onTap: meta.onOpenPr),
         ),
       ],
       if (meta.spend case final spend? when spend.isNotEmpty) ...[
@@ -219,7 +209,11 @@ class WorkItemHeader extends StatelessWidget {
     ];
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
-      children: [meta.stage, const SizedBox(width: Space.s8), ...parts],
+      children: [
+        meta.stage,
+        const SizedBox(width: Space.s8),
+        ...parts,
+      ],
     );
   }
 
@@ -245,8 +239,6 @@ class WorkItemHeader extends StatelessWidget {
         ? Btn.primary(action.label, onTap: action.onTap)
         : Btn(action.label, onTap: action.onTap);
     final note = action.note;
-    return note == null
-        ? button
-        : Tip(message: note, child: button);
+    return note == null ? button : Tip(message: note, child: button);
   }
 }

@@ -676,7 +676,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               if (state == StateKind.stale) ...[
                 StateMessage.stale(
                   age: relativeAge(item.lastActive, _now),
-                  detail: 'The factory has not answered; this is what it '
+                  detail:
+                      'The factory has not answered; this is what it '
                       'last said.',
                 ),
                 const SizedBox(height: Space.s16),
@@ -689,9 +690,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                 onChanged: (index) => setState(() => _tab = index),
               ),
               const SizedBox(height: Space.s12),
-              _tab == 0
-                  ? _overview(context, item, main)
-                  : _tabContent(context),
+              _tab == 0 ? _overview(context, item, main) : _tabContent(context),
             ],
           ),
         ),
@@ -763,9 +762,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final startedAt = item.createdAt;
     final who = item.activity.isEmpty
         ? 'you'
-        : (item.activity.first.who == 'You'
-              ? 'you'
-              : item.activity.first.who);
+        : (item.activity.first.who == 'You' ? 'you' : item.activity.first.who);
     final usage = widget.usage;
     final hasUsage =
         usage != null &&
@@ -782,11 +779,15 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             tone: failed > 0 ? Status.failed : Status.ready,
           ),
         if (startedAt != null)
-          Property(
-            'Started',
-            '${relativeAge(startedAt, _now)} ago by $who',
-          ),
+          Property('Started', '${relativeAge(startedAt, _now)} ago by $who'),
         if (hasUsage) Property('Spend', usage.totalValue),
+        // A ready item's one-fact Now row is gone (D13): how many steps are
+        // left for a person lives in the property column.
+        if (item.state == 'ready' && item.leftForPerson.isNotEmpty)
+          Property(
+            readyToMergeRowName,
+            leftForPersonCountWords(item.leftForPerson.length),
+          ),
       ],
       neededBy: [
         for (final dependent in item.dependents)
@@ -796,7 +797,11 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         for (final need in item.needs)
           (need.title, () => widget.onOpenItem?.call(need.id)),
       ],
-      activity: item.activity.reversed.take(latestActivityCount).toList(),
+      // A discarded item's page shows the reason once, under its notice, so
+      // the property column leaves the history out (factory-authoring 1 D4).
+      activity: item.state == 'discarded'
+          ? const []
+          : item.activity.reversed.take(latestActivityCount).toList(),
       onAllActivity: () => unawaited(_showAllActivity()),
       now: _now,
       priority: Column(
@@ -815,13 +820,13 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     if (asks.isEmpty) return const [];
     final first = asks.first;
     final convergence = item.convergence;
-    final accept = convergence != null &&
+    final accept =
+        convergence != null &&
         first.kind == model.AskKind.recovery &&
         widget.onAccept != null &&
         !first.actions.any((action) => action.label == acceptLabel);
     return <model.AskAction>[
-      if (accept)
-        model.AskAction(acceptLabel, primary: convergence.canAccept),
+      if (accept) model.AskAction(acceptLabel, primary: convergence.canAccept),
       ...first.actions,
     ];
   }
@@ -904,17 +909,16 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       id: item.id,
       title: item.title,
       status: status,
-      chip:
-          discarded
-              ? 'Discarded'
-              : item.endWord ??
+      chip: discarded
+          ? 'Discarded'
+          : item.endWord ??
                 switch (status) {
-            Status.failed => 'Stopped',
-            Status.needsYou => 'Needs you',
-            Status.running => 'Running',
-            Status.ready => 'Ready',
-            Status.idle => 'Queued',
-          },
+                  Status.failed => 'Stopped',
+                  Status.needsYou => 'Needs you',
+                  Status.running => 'Running',
+                  Status.ready => 'Ready',
+                  Status.idle => 'Queued',
+                },
       primary: discarded
           ? null
           : lifted(actions.isEmpty ? null : actions.first, primary: true),
@@ -971,10 +975,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           final choice = choices[index];
           return widget.onAnswer == null
               ? noTap(null)
-              : (
-                  onTap: () => unawaited(widget.onAnswer!(choice)),
-                  note: null,
-                );
+              : (onTap: () => unawaited(widget.onAnswer!(choice)), note: null);
         }
         if (_askDraft.answer.text.trim().isEmpty) {
           return noTap('Type your answer first');
@@ -1063,26 +1064,31 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             return pending || widget.onRetryWork == null
                 ? noTap(null)
                 : (
-                    onTap: () => unawaited(
-                      widget.onRetryWork!(const RecoveryChoice()),
-                    ),
+                    onTap: () {
+                      // The card owns the refusal it shows: a header action
+                      // runs through the card's state when it is mounted, so
+                      // a refused retry reads beneath the card rather than
+                      // being thrown at the page.
+                      final state = _asks.currentState;
+                      if (state != null && identical(state.widget.item, item)) {
+                        state.actFromHeader(context, ask, action);
+                      } else {
+                        unawaited(widget.onRetryWork!(const RecoveryChoice()));
+                      }
+                    },
                     note: null,
                   );
           case checkAgainLabel:
           case continueLabel:
             return pending || widget.onReconcile == null
                 ? noTap(null)
-                : (
-                    onTap: () => unawaited(widget.onReconcile!()),
-                    note: null,
-                  );
+                : (onTap: () => unawaited(widget.onReconcile!()), note: null);
           case dropNeedLabel:
             return pending || widget.onDropNeed == null
                 ? noTap(null)
                 : (
-                    onTap: () => unawaited(
-                      widget.onDropNeed!(item.decisionNeedID),
-                    ),
+                    onTap: () =>
+                        unawaited(widget.onDropNeed!(item.decisionNeedID)),
                     note: null,
                   );
           case stopLabel:
@@ -1107,9 +1113,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             return pending || widget.onDeliveryChoice == null || choice == null
                 ? noTap(null)
                 : (
-                    onTap: () => unawaited(
-                      widget.onDeliveryChoice!(choice, ''),
-                    ),
+                    onTap: () =>
+                        unawaited(widget.onDeliveryChoice!(choice, '')),
                     note: null,
                   );
           default:
@@ -1188,7 +1193,11 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         item.status == ThreadStatus.failed ||
         item.state == 'stopped' ||
         item.state == 'stopping';
-    final caused = item.decisionKind.isNotEmpty;
+    // A delivery choice is a completion ask, not a stop with a cause: its card
+    // shows the bridge's sentence itself (D12).
+    final caused =
+        item.decisionKind.isNotEmpty &&
+        item.decisionKind != 'delivery_decision';
     if (!stopped && !caused) return null;
     final copy = stopCopyOf(item.decisionKind, '');
     final sentence = item.decisionReason.isNotEmpty
@@ -1327,8 +1336,6 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final info = item.priority;
     final canSet = item.canSetPriority && widget.onSetPriority != null;
     return [
-      const Label('Priority'),
-      const SizedBox(height: Space.s4),
       PriorityPickerMenu(
         info: info,
         onSelect: canSet ? widget.onSetPriority : null,
@@ -1379,8 +1386,12 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             note: 'This Studio does not read a work item’s branch yet.',
           ),
       const SizedBox(height: Space.s16),
-      const Label('Pull requests'),
-      const SizedBox(height: Space.s8),
+      // A pull request list carries its own label with its count; the empty
+      // one is still under a label (D11).
+      if (widget.pulls.isEmpty) ...[
+        const Label('Pull requests'),
+        const SizedBox(height: Space.s8),
+      ],
       PullsTab(
         pulls: widget.pulls,
         now: _now,

@@ -2,16 +2,10 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart' hide CheckState;
+import 'package:marshal_app/src/ui/factory/work_item_header.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/model/work_item_model.dart'
-    show
-        WorkItemView,
-        adoptHeadLabel,
-        latestActivityCount,
-        latestActivityLabel,
-        nowLabel,
-        retryLabel,
-        showAllActivityLabel;
+    show WorkItemView, adoptHeadLabel, nowLabel, retryLabel;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
@@ -183,48 +177,51 @@ void main() {
   String answerText(WidgetTester tester) =>
       tester.widget<EditableText>(find.byType(EditableText)).controller.text;
 
-  testWidgets('strip shows the stage', (tester) async {
+  testWidgets('the meta line shows the stage', (tester) async {
     await pump(tester, item(state: 'reviewing'));
-    final strip = tester.widget<StageStrip>(find.byType(StageStrip));
-    expect(strip.current, 3);
-    expect(strip.labels, ['Plan', 'Implement', 'Checks', 'Review', 'Ready']);
-    expect(strip.status, Status.running);
-    expect(strip.endWord, isNull);
+    final marker = tester.widget<StageMarker>(find.byType(StageMarker));
+    expect(marker.stages, 5);
+    expect(marker.current, 3);
+    expect(marker.status, Status.running);
+    expect(marker.tooltip, 'Reviewing');
+    // No stage labels: the meta line words the stage (D6, D11).
+    expect(find.text('Reviewing'), findsOneWidget);
   });
 
   testWidgets('an item waiting on CI is at the Checks step, not Review', (
     tester,
   ) async {
     await pump(tester, item(state: 'checking'));
-    final strip = tester.widget<StageStrip>(find.byType(StageStrip));
-    expect(strip.current, 2);
-    expect(strip.labels[strip.current], 'Checks');
-    expect(strip.status, Status.running);
-    expect(
-      find.descendant(
-        of: find.byType(StageStrip),
-        matching: find.text('Checks'),
-      ),
-      findsOneWidget,
-    );
+    final marker = tester.widget<StageMarker>(find.byType(StageMarker));
+    expect(marker.current, 2);
+    expect(marker.tooltip, 'Waiting for checks');
+    expect(marker.status, Status.running);
+    expect(find.text('Waiting for checks'), findsOneWidget);
   });
 
   testWidgets('end state is a word, not a stage', (tester) async {
     await pump(tester, item(state: 'stopped', stage: 'ready'));
-    final strip = tester.widget<StageStrip>(find.byType(StageStrip));
+    final marker = tester.widget<StageMarker>(find.byType(StageMarker));
     // The stage the item reached is still the one it is drawn at.
-    expect(strip.current, 4);
-    // Stopping, stopped and closed are words beside the strip.
-    expect(strip.endWord, 'Stopped');
-    expect(find.text('Stopped'), findsWidgets);
+    expect(marker.current, 4);
+    // Stopping, stopped and closed are words in the title row's chip.
+    expect(
+      tester.widget<WorkItemHeader>(find.byType(WorkItemHeader)).chip,
+      'Stopped',
+    );
+    expect(find.text('Stopped'), findsOneWidget);
   });
 
-  testWidgets('activity names who acted', (tester) async {
+  testWidgets('the full history names who acted', (tester) async {
     await pump(tester, item());
+    // The property column's activity says what happened; who acted is one tap
+    // away, in the full history (D13).
+    await tester.tap(find.text('All activity'));
+    await tester.pumpAndSettle();
     expect(find.text('You'), findsWidgets);
     expect(find.text('The implementer'), findsWidgets);
-    expect(find.text('the implementer started'), findsOneWidget);
-    expect(find.text('the reviewer answered'), findsOneWidget);
+    expect(find.text('the implementer started'), findsWidgets);
+    expect(find.text('the reviewer answered'), findsWidgets);
   });
 
   testWidgets('the Plan tab reads the approved plan and its settings', (
@@ -255,9 +252,9 @@ void main() {
     );
   });
 
-  testWidgets('the Agents tab lists each worker by role', (tester) async {
+  testWidgets('the Agents table lists each worker by role', (tester) async {
     await pump(tester, item());
-    await openTab(tester, 'Agents');
+    // The table is in the Overview, not a tab of its own (D11).
     expect(find.text('agent-imp'), findsOneWidget);
     // The word is the one the item's own effect supports, not "Working" by
     // default.
@@ -265,9 +262,10 @@ void main() {
     expect(find.text('Working'), findsNothing);
   });
 
-  testWidgets('the Agents tab calls a resumed worker Working', (tester) async {
+  testWidgets('the Agents table calls a resumed worker Working', (
+    tester,
+  ) async {
     await pump(tester, resumedWorkerItem());
-    await openTab(tester, 'Agents');
     // The state is the newest effect of the worker's role, not the spawn that
     // completed long ago (resumed-worker-transcript).
     expect(find.text('Working'), findsOneWidget);
@@ -308,7 +306,14 @@ void main() {
     expect(find.textContaining('unreachable'), findsNothing);
     expect(find.textContaining('Last seen'), findsNothing);
     expect(
-      tester.widget<StateMessage>(find.byType(StateMessage)).kind,
+      tester
+          .widget<StateMessage>(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is StateMessage && widget.kind == StateKind.planned,
+            ),
+          )
+          .kind,
       StateKind.planned,
     );
   });
@@ -337,9 +342,10 @@ void main() {
     );
   });
 
-  testWidgets('the Pull requests tab says there is none yet', (tester) async {
+  testWidgets('pull requests show under changes', (tester) async {
     await pump(tester, item());
-    await openTab(tester, 'Pull requests');
+    // Pull requests are under the Changes tab (D11).
+    await openTab(tester, 'Changes');
     expect(
       find.text(
         'No pull request yet: one appears once the work reaches a push.',
@@ -352,11 +358,11 @@ void main() {
     await pump(tester, item());
     final tabs = tester.widget<Tabs>(find.byType(Tabs));
     expect(tabs.tabs.map((tab) => tab.label), [
-      'Plan',
-      'Agents',
-      'Checks',
+      'Overview',
+      'Transcript',
       'Changes',
-      'Pull requests',
+      'Checks',
+      'Plan',
     ]);
     // The tab set is the work item's, not the agent's (F6 decision 6).
     expect(
@@ -366,45 +372,34 @@ void main() {
     );
   });
 
-  testWidgets('now and the latest activity come before the tabs', (
+  testWidgets('the tabs sit under the header, and the plan is one tap away', (
     tester,
   ) async {
     await show(tester, item(), onProposeChange: () {}, height: 2400);
 
-    // The labels are drawn in the kit's uppercase, so they are found as the
-    // labels they are rather than by their text.
-    Finder label(String text) => find.byWidgetPredicate(
-      (widget) => widget is Label && widget.text == text,
-    );
-    final now = label(nowLabel);
-    final latest = label(latestActivityLabel);
-    final firstTab = find.descendant(
-      of: find.byType(Tabs),
-      matching: find.text('Plan'),
-    );
-    expect(now, findsOneWidget);
-    expect(latest, findsOneWidget);
-    expect(firstTab, findsOneWidget);
+    final tabs = find.byType(Tabs);
+    expect(tabs, findsOneWidget);
     expect(
-      tester.getTopLeft(now).dy,
-      lessThan(tester.getTopLeft(latest).dy),
-      reason: 'what it is doing now leads what already happened',
+      tester.getTopLeft(find.byType(WorkItemHeader)).dy,
+      lessThan(tester.getTopLeft(tabs).dy),
+      reason: 'the header leads the tabs',
     );
+    // The tabs are seen without scrolling (D11).
     expect(
-      tester.getTopLeft(latest).dy,
-      lessThan(tester.getTopLeft(firstTab).dy),
-      reason: 'what just happened is above the reference the tabs hold',
+      tester.getTopLeft(tabs).dy,
+      lessThan(600),
+      reason: 'the tabs sit right under the header',
     );
 
     // The reference is still one tap away, and revising the plan is still
-    // reachable: it moved below the timeline, not out of sight.
+    // reachable.
     await openTab(tester, 'Plan');
     expect(find.text('Propose a change'), findsOneWidget);
   });
 
-  testWidgets('latest activity shows five, newest first, and show all opens '
-      'the rest', (tester) async {
-    // Eight events, so the page has more than it shows above the fold.
+  testWidgets('latest activity shows five, newest first, and all activity '
+      'opens the rest', (tester) async {
+    // Eight events, so the page has more than it shows.
     await show(
       tester,
       factoryItem(
@@ -416,19 +411,16 @@ void main() {
       height: 2400,
     );
 
-    final shown = tester.widgetList<ActivityRow>(find.byType(ActivityRow));
-    expect(shown.length, latestActivityCount);
-    expect(
-      shown.first.text,
-      'entry 8',
-      reason: 'the newest entry is the one a person reads first',
-    );
-    expect(shown.last.text, 'entry 4');
+    // Five words at most, newest first, in the property column (D13).
+    expect(find.text('entry 8'), findsOneWidget);
+    expect(find.text('entry 4'), findsOneWidget);
+    expect(find.text('entry 3'), findsNothing);
+    expect(find.text('entry 1'), findsNothing);
 
-    await tester.tap(find.text(showAllActivityLabel));
+    await tester.tap(find.text('All activity'));
     await tester.pump();
     await tester.pump();
-    // The sheet is the only place every entry is drawn.
+    // The sheet is the only place every entry is drawn, in full.
     final inSheet = find.descendant(
       of: find.byType(Sheet),
       matching: find.byType(ActivityRow),
@@ -437,21 +429,26 @@ void main() {
     expect(tester.widget<ActivityRow>(inSheet.first).text, 'entry 8');
   });
 
-  testWidgets('the activity block after the tabs is gone', (tester) async {
+  testWidgets('one history block remains, in the property column', (
+    tester,
+  ) async {
     await show(tester, item(), height: 2400);
-    // One history block, above the tabs: the page no longer ends with a
-    // second copy of the same list.
+    // One history block, in the property column: the page no longer ends
+    // with a second copy of the same list, and its Now rows are gone (D13).
     expect(
       find.byWidgetPredicate(
         (widget) => widget is Label && widget.text == 'Activity',
       ),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Label && widget.text == nowLabel,
+      ),
       findsNothing,
     );
-    expect(find.byType(ActivityRow), findsWidgets);
-    expect(
-      tester.getTopLeft(find.byType(ActivityRow).first).dy,
-      lessThan(tester.getTopLeft(find.byType(Tabs)).dy),
-    );
+    expect(find.byType(ActivityRow), findsNothing);
+    expect(find.text('the implementer started'), findsOneWidget);
   });
 
   testWidgets('a typed answer survives polling and a worker drill-in', (
@@ -544,9 +541,7 @@ void main() {
     );
   });
 
-  testWidgets('a phone reaches the timeline before the reference', (
-    tester,
-  ) async {
+  testWidgets('a phone sees the tabs without scrolling', (tester) async {
     await show(
       tester,
       item(),
@@ -554,16 +549,14 @@ void main() {
       width: 390,
       height: 2600,
     );
-    final latest = find.byWidgetPredicate(
-      (widget) => widget is Label && widget.text == latestActivityLabel,
-    );
-    expect(latest, findsOneWidget);
+    final tabs = find.byType(Tabs);
+    expect(tabs, findsOneWidget);
     expect(
-      tester.getTopLeft(latest).dy,
-      lessThan(tester.getTopLeft(find.byType(Tabs)).dy),
-      reason: 'what just happened is above the fold on a narrow window too',
+      tester.getTopLeft(tabs).dy,
+      lessThan(390),
+      reason: 'the tabs sit right under the header on a narrow window too',
     );
-    // The revision entry is in the Plan tab, which the timeline now precedes.
+    // The Plan tab still holds the revision entry.
     await openTab(tester, 'Plan');
     expect(find.text('Propose a change'), findsOneWidget);
   });
@@ -582,17 +575,20 @@ void main() {
       width: 1000,
       height: 2000,
     );
-    final strip = tester.widget<StageStrip>(find.byType(StageStrip));
-    expect(strip.current, 1);
-    expect(strip.status, Status.idle);
-    expect(strip.endWord, 'Waiting for the daemon update');
-    expect(find.text('Waiting for the daemon update'), findsWidgets);
+    final marker = tester.widget<StageMarker>(find.byType(StageMarker));
+    expect(marker.current, 1);
+    expect(marker.status, Status.idle);
+    expect(
+      tester.widget<WorkItemHeader>(find.byType(WorkItemHeader)).chip,
+      'Waiting for the daemon update',
+    );
+    expect(find.text('Waiting for the daemon update'), findsOneWidget);
 
     // The same item with nothing holding it is running, so the difference is
     // the hold and not the state.
     await pump(tester, held);
     expect(
-      tester.widget<StageStrip>(find.byType(StageStrip)).status,
+      tester.widget<StageMarker>(find.byType(StageMarker)).status,
       Status.running,
     );
   });

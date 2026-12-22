@@ -1,17 +1,23 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/attention.dart' show AskScope, AskSource;
 import 'package:marshal_app/src/model/factory_priority.dart';
+import 'package:marshal_app/src/model/inbox_model.dart' as model;
+import 'package:marshal_app/src/model/pulls_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
+import 'package:marshal_app/src/ui/factory/agents_tab.dart';
+import 'package:marshal_app/src/ui/factory/plan_change_card.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
+import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
 import '../../support/floor_list.dart';
 import '../../support/kit.dart';
+import '../../support/pulls.dart';
 
-/// The work item page's priority row (factory queue priority D8): its picker
-/// on an active item, a read-only fact on a terminal one, and a link to the
-/// donor that raised the effective tier.
+/// The work item page (D11–D13): the priority row, the tabs, the Overview
+/// and its Why region, the plan checklist and the Agents table.
 void main() {
   final now = DateTime.utc(2026, 12, 12, 12);
 
@@ -19,6 +25,12 @@ void main() {
     String state = 'implementing',
     String? priority,
     DateTime? updatedAt,
+    String? plan,
+    List<FactoryWorker> workers = const [],
+    List<FactoryRound> rounds = const [],
+    List<FactoryPR> prs = const [],
+    List<FactoryEffect> effects = const [],
+    FactoryDecision? decision,
   }) => factoryItem(
     id: 'wo-item',
     title: 'Restack the capture branch',
@@ -26,7 +38,57 @@ void main() {
     project: '/home/u/marshal',
     priority: priority,
     updatedAt: updatedAt,
+    plan: plan ?? '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
+    workers: workers,
+    rounds: rounds,
+    prs: prs,
+    effects: effects,
+    decision: decision,
   );
+
+  FactoryCI ci({int checks = 1}) => FactoryCI.fromJson({
+    'headSha': 'head-1',
+    'checks': [
+      for (var i = 0; i < checks; i++)
+        {
+          'key': {'kind': 'check_run', 'name': 'check $i', 'appId': 7},
+          'id': 'check-$i',
+          'sha': 'head-1',
+          'status': 'completed',
+          'conclusion': 'success',
+          'url': '',
+          'logTail': '',
+          'observedAt': '2026-12-12T11:00:00Z',
+        },
+    ],
+    'complete': true,
+    'observedAt': '2026-12-12T11:00:00Z',
+  });
+
+  FactoryDecision stop(String kind, String reason) => FactoryDecision.fromJson({
+    'id': 'decision-1',
+    'kind': kind,
+    'question': '',
+    'reason': reason,
+    'effectId': 'effect-1',
+    'createdAt': '2026-12-12T11:00:00Z',
+  });
+
+  FactoryRevisionProposal proposal() => FactoryRevisionProposal.fromJson({
+    'id': 'rev-plan-change',
+    'version': 3,
+    'baseRevision': 1,
+    'baseHash': 'hash-1',
+    'plan': '## Task 1\nRead the item.\n## Task 2\nShip it later.\n',
+    'spec': 'Ship the work item thread.',
+    'candidateHash': 'candidate-rev-plan-change',
+    'createdBy': 'studio',
+    'autoAssess': true,
+    'status': 'awaiting_authorization',
+    'assessmentState': 'unavailable',
+    'createdAt': '2026-12-12T10:10:00Z',
+    'updatedAt': '2026-12-12T10:10:00Z',
+  });
 
   Widget screen(
     FactoryItem item, {
@@ -34,6 +96,9 @@ void main() {
     List<FactoryItem> items = const [],
     ValueChanged<FactoryPriority>? onSetPriority,
     void Function(String itemID)? onOpenItem,
+    void Function(WorkItemWorker worker)? onOpenWorker,
+    List<PullView> pulls = const [],
+    List<WorkerAskView> workerAsks = const [],
     Widget? changes,
     StateKind? state,
   }) => WorkItemScreen(
@@ -47,9 +112,19 @@ void main() {
     state: state,
     now: now,
     changes: changes,
+    pulls: pulls,
+    workerAsks: workerAsks,
     onSetPriority: onSetPriority,
     onOpenItem: onOpenItem,
+    onOpenWorker: onOpenWorker,
   );
+
+  Future<void> openTab(WidgetTester tester, String label) async {
+    await tester.tap(
+      find.descendant(of: find.byType(Tabs), matching: find.text(label)),
+    );
+    await tester.pump();
+  }
 
   testWidgets('an active item offers the priority picker', (tester) async {
     final picked = <FactoryPriority>[];
@@ -183,5 +258,241 @@ void main() {
     );
     expect(find.text('strix is signed out'), findsOneWidget);
     expect(find.text('This Studio is signed out'), findsNothing);
+  });
+
+  testWidgets('Overview is the first tab', (tester) async {
+    await pumpKit(
+      tester,
+      screen(item(), onSetPriority: (_) {}),
+      width: 1000,
+      height: 2400,
+    );
+
+    final tabs = tester.widget<Tabs>(find.byType(Tabs));
+    expect(tabs.tabs.first.label, 'Overview');
+    expect(tabs.index, 0);
+    // The Overview is what the item opens at: the Plan checklist is drawn
+    // without opening a tab (D11).
+    expect(find.byType(PlanChecklist), findsOneWidget);
+  });
+
+  testWidgets('changes and checks show counts', (tester) async {
+    await pumpKit(
+      tester,
+      screen(
+        item(rounds: [factoryRound(ci: ci(checks: 2))]),
+        pulls: [
+          pullView(number: 412, factoryItem: 'wo-item'),
+          pullView(number: 413, factoryItem: 'wo-item'),
+        ],
+        onSetPriority: (_) {},
+      ),
+      width: 1000,
+      height: 2400,
+    );
+
+    final tabs = tester.widget<Tabs>(find.byType(Tabs));
+    final byLabel = {for (final tab in tabs.tabs) tab.label: tab.count};
+    expect(byLabel['Changes'], 2);
+    expect(byLabel['Checks'], 2);
+  });
+
+  testWidgets('pull requests show under changes', (tester) async {
+    await pumpKit(
+      tester,
+      screen(
+        item(),
+        pulls: [pullView(number: 412, factoryItem: 'wo-item')],
+        onSetPriority: (_) {},
+      ),
+      width: 1000,
+      height: 2400,
+    );
+
+    await openTab(tester, 'Changes');
+    expect(find.text('Pull requests'), findsOneWidget);
+    expect(find.text('#412'), findsOneWidget);
+  });
+
+  testWidgets('transcript shows a state message without a worker', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      screen(item(), onSetPriority: (_) {}),
+      width: 1000,
+      height: 2400,
+    );
+
+    await openTab(tester, 'Transcript');
+    expect(find.text('No transcript yet'), findsOneWidget);
+    expect(
+      tester.widget<StateMessage>(find.byType(StateMessage)).kind,
+      StateKind.empty,
+    );
+  });
+
+  testWidgets('a stopped item leads with why', (tester) async {
+    await pumpKit(
+      tester,
+      screen(
+        item(
+          state: 'needs_input',
+          decision: stop('worker_failed', 'the worker stopped'),
+        ),
+        onSetPriority: (_) {},
+      ),
+      width: 1000,
+      height: 2400,
+    );
+
+    final why = find.byType(WhyBlock);
+    expect(why, findsOneWidget);
+    expect(find.text('Why it stopped'), findsOneWidget);
+    expect(
+      tester.getTopLeft(why).dy,
+      lessThan(tester.getTopLeft(find.byType(PlanChecklist)).dy),
+      reason: 'the Why region leads the Overview',
+    );
+  });
+
+  testWidgets('a running item leads with the plan', (tester) async {
+    await pumpKit(
+      tester,
+      screen(
+        item(workers: [factoryWorker(agentId: 'agent-imp')]),
+        onSetPriority: (_) {},
+      ),
+      width: 1000,
+      height: 2400,
+    );
+
+    expect(find.byType(WhyBlock), findsNothing);
+    final plan = find.byType(PlanChecklist);
+    expect(plan, findsOneWidget);
+    expect(
+      tester.getTopLeft(plan).dy,
+      lessThan(tester.getTopLeft(find.byType(AgentsTab)).dy),
+      reason: 'the Plan leads the Agents table',
+    );
+  });
+
+  testWidgets('every worker ask is still shown', (tester) async {
+    final ask = model.Ask(
+      host: 'local',
+      id: 'tc-9',
+      sessionId: 'sess-rev',
+      kind: model.AskKind.approval,
+      thread: null,
+      title: 'Subagent will use glm-5.3-flash. Approve?',
+      body: '',
+      actions: const [
+        model.AskAction('Approve once', primary: true),
+        model.AskAction('Deny'),
+      ],
+      since: now.subtract(const Duration(minutes: 20)),
+      source: AskSource.fleet,
+      scope: AskScope.everyone,
+    );
+    await pumpKit(
+      tester,
+      screen(
+        item(),
+        workerAsks: [(role: 'reviewer', ask: ask)],
+        onSetPriority: (_) {},
+      ),
+      width: 1000,
+      height: 2400,
+    );
+
+    expect(find.byType(WorkerAskCard), findsOneWidget);
+    expect(
+      find.text('Subagent will use glm-5.3-flash. Approve?'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a plan change waiting is shown before the plan', (tester) async {
+    final subject = FactoryItem.fromJson({
+      ...item().toJson(),
+      'proposals': [proposal().toJson()],
+    });
+    await pumpKit(
+      tester,
+      screen(subject, onSetPriority: (_) {}),
+      width: 1000,
+      height: 2400,
+    );
+
+    final card = find.byType(PlanChangeCard);
+    expect(card, findsOneWidget);
+    expect(
+      tester.getTopLeft(card).dy,
+      lessThan(tester.getTopLeft(find.byType(PlanChecklist)).dy),
+      reason: 'the plan change is decided before the plan is read',
+    );
+  });
+
+  testWidgets('the plan checklist marks the stopped step', (tester) async {
+    await pumpKit(
+      tester,
+      screen(
+        item(
+          state: 'stopped',
+          decision: stop('worker_failed', 'the worker stopped'),
+        ),
+        onSetPriority: (_) {},
+      ),
+      width: 1000,
+      height: 2400,
+    );
+
+    final checklist = tester.widget<PlanChecklist>(find.byType(PlanChecklist));
+    expect(
+      [for (final step in checklist.steps) step.state],
+      [PlanStepState.stopped, PlanStepState.pending],
+    );
+  });
+
+  testWidgets('an agent row opens its transcript', (tester) async {
+    WorkItemWorker? opened;
+    await pumpKit(
+      tester,
+      screen(
+        item(workers: [factoryWorker(agentId: 'agent-imp')]),
+        onOpenWorker: (worker) => opened = worker,
+        onSetPriority: (_) {},
+      ),
+      width: 1000,
+      height: 2400,
+    );
+
+    await tester.tap(find.text('agent-imp'));
+    await tester.pump();
+    expect(opened?.agentID, 'agent-imp');
+  });
+
+  testWidgets('no one-fact cards remain', (tester) async {
+    final subject = item(
+      effects: [factoryEffect('implement')],
+      prs: [factoryPR()],
+    );
+    final view = WorkItemView.of('strix', subject, now: now);
+    final labels = [for (final row in view.now) row.name];
+    expect(labels, isNotEmpty, reason: 'the fixture has Now facts');
+
+    await pumpKit(
+      tester,
+      screen(subject, onSetPriority: (_) {}),
+      width: 1000,
+      height: 2400,
+    );
+    for (final label in labels) {
+      expect(
+        find.text(label),
+        findsNothing,
+        reason: 'the Now fact "$label" is not a card on the page',
+      );
+    }
   });
 }

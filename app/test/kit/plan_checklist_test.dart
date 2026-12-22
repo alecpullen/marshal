@@ -13,7 +13,11 @@ void main() {
         width: 600,
         child: PlanChecklist(
           steps: [
-            PlanStep('Map the routes', state: PlanStepState.done, duration: '8m'),
+            PlanStep(
+              'Map the routes',
+              state: PlanStepState.done,
+              duration: '8m',
+            ),
             PlanStep('Move validation', state: PlanStepState.done),
             PlanStep('Restack onto main', state: PlanStepState.stopped),
             PlanStep('Write down what changed'),
@@ -51,16 +55,18 @@ void main() {
     expect(styleOf(tester, 'Pending step').color, e.muted);
   });
 
-  testWidgets('a step shows its duration in mono at the right', (
-    tester,
-  ) async {
+  testWidgets('a step shows its duration in mono at the right', (tester) async {
     await pumpKit(
       tester,
       const SizedBox(
         width: 600,
         child: PlanChecklist(
           steps: [
-            PlanStep('Map the routes', state: PlanStepState.done, duration: '8m'),
+            PlanStep(
+              'Map the routes',
+              state: PlanStepState.done,
+              duration: '8m',
+            ),
             PlanStep('Write down what changed'),
           ],
         ),

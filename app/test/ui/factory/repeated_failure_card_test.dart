@@ -73,10 +73,7 @@ void main() {
   testWidgets('the card offers the retry the decision takes', (tester) async {
     await pump(tester);
 
-    final card = find.byType(AskCard).first;
-    expect(
-      find.descendant(of: card, matching: find.widgetWithText(Btn, retryLabel)),
-      findsOneWidget,
-    );
+    // The first decision action is in the page's header (D11).
+    expect(find.widgetWithText(Btn, retryLabel), findsOneWidget);
   });
 }

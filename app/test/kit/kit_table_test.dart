@@ -45,10 +45,7 @@ void main() {
             KitColumn('Time', flex: 1, end: true),
           ],
           rows: [
-            KitRow([
-              Text('Implementer'),
-              Text('41m'),
-            ]),
+            KitRow([Text('Implementer'), Text('41m')]),
           ],
         ),
       ),
@@ -70,10 +67,7 @@ void main() {
       SizedBox(
         width: 500,
         child: KitTable(
-          columns: const [
-            KitColumn('Role'),
-            KitColumn('Model'),
-          ],
+          columns: const [KitColumn('Role'), KitColumn('Model')],
           rows: [
             KitRow(onTap: () => taps++, [
               const Text('Implementer'),

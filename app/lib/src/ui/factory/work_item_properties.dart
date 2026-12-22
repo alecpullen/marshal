@@ -38,13 +38,26 @@ class WorkItemProperties extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final at = now ?? DateTime.now();
+    final e = Ember.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const Label('Properties'),
         const SizedBox(height: Space.s8),
+        // The priority control is a property row: its label lines up with
+        // the list's labels, and its picker opens from the value.
         if (priority case final priority?) ...[
-          priority,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: Sizes.propertyLabel,
+                child: Text('Priority', style: e.small.tint(e.muted)),
+              ),
+              const SizedBox(width: Space.s12),
+              Expanded(child: priority),
+            ],
+          ),
           const SizedBox(height: Space.s8),
         ],
         PropertyList(properties: properties),
@@ -75,23 +88,14 @@ class WorkItemProperties extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   SizedBox(
-                    width: 34,
-                    child: Text(
-                      entry.at == null
-                          ? ''
-                          : relativeAge(entry.at!, at),
-                      style: Ember.of(context).monoSmall.tint(
-                        Ember.of(context).muted,
-                      ),
-                    ),
+                    width: Space.s32,
+                    child: _age(context, entry.at, at),
                   ),
                   const SizedBox(width: Space.s8),
                   Expanded(
                     child: Text(
                       entry.text,
-                      style: Ember.of(context).small.tint(
-                        Ember.of(context).fg,
-                      ),
+                      style: Ember.of(context).small.tint(Ember.of(context).fg),
                     ),
                   ),
                 ],
@@ -111,9 +115,9 @@ class WorkItemProperties extends StatelessWidget {
                     children: [
                       Text(
                         'All activity',
-                        style: e.small.tint(ink).copyWith(
-                          decoration: TextDecoration.underline,
-                        ),
+                        style: e.small
+                            .tint(ink)
+                            .copyWith(decoration: TextDecoration.underline),
                       ),
                       const SizedBox(width: Space.s4),
                       Icon(
@@ -129,6 +133,18 @@ class WorkItemProperties extends StatelessWidget {
           ],
         ],
       ],
+    );
+  }
+
+  /// One activity entry's age: its relative age in mono, with the exact time
+  /// behind it, and "Unknown" when the time could not be read.
+  Widget _age(BuildContext context, DateTime? when, DateTime at) {
+    final e = Ember.of(context);
+    final style = e.monoSmall.tint(e.muted);
+    if (when == null) return Text('Unknown', style: style);
+    return Tip(
+      message: exactTimeLabel(when),
+      child: Text(relativeAge(when, at), style: style),
     );
   }
 

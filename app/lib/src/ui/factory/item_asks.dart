@@ -176,6 +176,18 @@ class ItemAsksState extends State<ItemAsks> {
     unawaited(_accept(context, ask));
   }
 
+  /// Runs one ask's action as the card's control does, with the decision it
+  /// takes and its refusal shown beneath the card. The page's header runs a
+  /// lifted action through this, so a retry refused there reads the same as
+  /// one refused on the card.
+  void actFromHeader(
+    BuildContext context,
+    model.Ask ask,
+    model.AskAction action,
+  ) {
+    _act(context, ask, action);
+  }
+
   /// One ask's action, built exactly as the card draws it: its label, its
   /// disabled note and its callback, so the page's header offers the same
   /// decision once.
@@ -270,9 +282,9 @@ class ItemAsksState extends State<ItemAsks> {
   }
 
   @override
-  void didUpdateWidget(ItemAsks old) {
-    super.didUpdateWidget(old);
-    if (!identical(old.draft, widget.draft)) {
+  void didUpdateWidget(ItemAsks oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.draft, widget.draft)) {
       _draft.removeListener(_changed);
       if (_ownsDraft) _draft.dispose();
       _adopt(widget.draft);
@@ -281,7 +293,7 @@ class ItemAsksState extends State<ItemAsks> {
     // refusal the card was explaining. The form follows the status too: an
     // item that moved on is drawn from its new status, not from a form the
     // person opened for the one before (factory-legibility D4).
-    if (old.item.version != widget.item.version) {
+    if (oldWidget.item.version != widget.item.version) {
       _acceptError = null;
       _adoptError = null;
       _retryError = null;

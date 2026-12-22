@@ -2,7 +2,6 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'hairline.dart';
-import 'label.dart';
 import 'vocabulary.dart';
 
 /// Where one step of a plan's checklist stands: done (`ok`), stopped (`err`)
@@ -51,10 +50,7 @@ class PlanChecklist extends StatelessWidget {
           children: [
             Text(label, style: e.label.tint(e.muted)),
             const SizedBox(width: Space.s8),
-            Text(
-              '$done of ${steps.length} done',
-              style: e.small.tint(e.muted),
-            ),
+            Text('$done of ${steps.length} done', style: e.small.tint(e.muted)),
           ],
         ),
         const SizedBox(height: Space.s4),

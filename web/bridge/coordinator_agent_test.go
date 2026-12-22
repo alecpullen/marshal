@@ -235,13 +235,22 @@ func TestCoordinatorAgentReplacesUnknownSession(t *testing.T) {
 	}
 	child.mu.Unlock()
 
-	if err := fx.srv.coordinatorAgentEnsure(context.Background(), task); err != nil {
+	// A restart has forgotten the agent state: the new server's worker sees
+	// the task's stored session and resumes it, and the agent no longer
+	// knows that session.
+	barrier := make(chan struct{})
+	restarted := NewServer(fx.f, StartupBarrier(barrier))
+	restarted.SetDaemonInfo(testMarshalInstance(testMarshalPID, testMarshalStarted))
+	if err := restarted.coordinatorAgentEnsure(context.Background(), task); err != nil {
 		t.Fatalf("coordinatorAgentEnsure with an unknown session: %v", err)
 	}
 	if got := len(child.calls("session/new")); got != 2 {
 		t.Fatalf("session/new sent %d times, want the replacement's second open", got)
 	}
-	svc, err := fx.srv.coordinatorAvailable()
+	if got := len(child.calls("session/resume")); got != 1 {
+		t.Fatalf("session/resume sent %d times, want the failed attempt", got)
+	}
+	svc, err := restarted.coordinatorAvailable()
 	if err != nil {
 		t.Fatalf("coordinator unavailable: %v", err)
 	}
@@ -252,7 +261,7 @@ func TestCoordinatorAgentReplacesUnknownSession(t *testing.T) {
 	if stored.SessionID != "s-2" {
 		t.Fatalf("stored session = %q, want the replacement s-2", stored.SessionID)
 	}
-	if state, detail := fx.srv.coordinatorAgentState(task.ID); state != contract.CoordinatorAgentRunning || detail != "" {
+	if state, detail := restarted.coordinatorAgentState(task.ID); state != contract.CoordinatorAgentRunning || detail != "" {
 		t.Fatalf("agent state = %q %q, want running with no detail", state, detail)
 	}
 }

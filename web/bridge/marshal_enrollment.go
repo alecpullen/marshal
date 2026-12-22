@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // Enrollment is the one place a built-in session's identity is established. A
@@ -300,6 +302,18 @@ func (s *Server) enrollMarshalSession(req MarshalEnrollmentRequest) (MarshalEnro
 		return MarshalEnrollmentResponse{State: marshalStateUnavailable}, nil
 	}
 
+	// A coordinator task's own working directory is never a project: the host's
+	// one Marshal conversation enrolls under its task while that session is
+	// being opened or when its stored session is the one enrolling, and any
+	// other claim on that root is refused (D3).
+	if task, ok := s.coordinatorTaskForRoot(req.ProjectRoot); ok {
+		opening := s.coordinator != nil && s.coordinator.isOpening(task.ID)
+		if !opening && strings.TrimSpace(task.SessionID) != sessionID {
+			return MarshalEnrollmentResponse{}, errMarshalEnrollmentRefused
+		}
+		return s.enrollCoordinatorSession(task, instanceID, generation, sessionID)
+	}
+
 	associations := s.marshalAssociations(sessionID)
 	if len(associations) == 0 {
 		// The daemon does not run this session. A request cannot introduce
@@ -386,6 +400,40 @@ func (s *Server) enrollMarshalSession(req MarshalEnrollmentRequest) (MarshalEnro
 		ItemID:     picked.assoc.itemID,
 		Role:       picked.assoc.role,
 		Generation: generation,
+	}
+	return s.issueMarshalCredential(binding)
+}
+
+// coordinatorTaskForRoot returns the coordinator task whose daemon-managed work
+// directory is root. It is how enrolment recognises the host's one Marshal
+// conversation before any association lookup, and it reads only the durable
+// store.
+func (s *Server) coordinatorTaskForRoot(root string) (contract.CoordinatorTask, bool) {
+	if s == nil || s.coordinator == nil || s.coordinator.store == nil {
+		return contract.CoordinatorTask{}, false
+	}
+	if strings.TrimSpace(root) == "" {
+		return contract.CoordinatorTask{}, false
+	}
+	return s.coordinator.store.ByWorkDir(root)
+}
+
+// enrollCoordinatorSession binds the host's one Marshal conversation's session
+// to its task (D3). The binding carries the task's id, the session id, and the
+// first scoped project as its project, because a binding needs one project;
+// each call still resolves that project's own access. A task with no project
+// registered on this daemon answers unavailable.
+func (s *Server) enrollCoordinatorSession(task contract.CoordinatorTask, instanceID, generation, sessionID string) (MarshalEnrollmentResponse, error) {
+	projects := s.coordinatorScopedProjects(task)
+	if len(projects) == 0 {
+		return MarshalEnrollmentResponse{State: marshalStateUnavailable}, nil
+	}
+	binding := MarshalSessionBinding{
+		InstanceID:        instanceID,
+		ProjectID:         projects[0],
+		SessionID:         sessionID,
+		CoordinatorTaskID: task.ID,
+		Generation:        generation,
 	}
 	return s.issueMarshalCredential(binding)
 }

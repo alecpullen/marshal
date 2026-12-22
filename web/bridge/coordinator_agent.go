@@ -124,6 +124,28 @@ func (s *Server) coordinatorAgentAdditionalDirectories(task contract.Coordinator
 	if s.fleet == nil || s.fleet.ws == nil {
 		return nil
 	}
+	seen := map[string]bool{}
+	var out []string
+	for _, projectID := range s.coordinatorScopedProjects(task) {
+		root, ok := s.fleet.ws.ProjectRootByID(projectID)
+		if !ok || root == "" || seen[root] {
+			continue
+		}
+		seen[root] = true
+		out = append(out, root)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// coordinatorScopedProjects is the task's scope limited to this daemon's
+// projects: the entries of coordinatorScopeEntries this daemon registered,
+// sorted by project ID. A project another daemon owns is not this daemon's
+// and is left out; a task with none registered has none.
+func (s *Server) coordinatorScopedProjects(task contract.CoordinatorTask) []string {
+	if s == nil || s.fleet == nil || s.fleet.ws == nil {
+		return nil
+	}
 	host := s.instanceIdentity()
 	seen := map[string]bool{}
 	var out []string
@@ -131,12 +153,14 @@ func (s *Server) coordinatorAgentAdditionalDirectories(task contract.Coordinator
 		if h := strings.TrimSpace(entry.Host); h != "" && h != host {
 			continue
 		}
-		root, ok := s.fleet.ws.ProjectRootByID(entry.ProjectID)
-		if !ok || root == "" || seen[root] {
+		if _, ok := s.fleet.ws.ProjectRootByID(entry.ProjectID); !ok {
 			continue
 		}
-		seen[root] = true
-		out = append(out, root)
+		if seen[entry.ProjectID] {
+			continue
+		}
+		seen[entry.ProjectID] = true
+		out = append(out, entry.ProjectID)
 	}
 	sort.Strings(out)
 	return out
@@ -163,12 +187,21 @@ func (s *Server) coordinatorAgentEnsure(ctx context.Context, task contract.Coord
 	if err != nil {
 		return err
 	}
+	if s.coordinatorAgentLive(svc, current) {
+		// Another opener has already started this agent while this one
+		// waited on the task lock, so there is nothing to start again.
+		return nil
+	}
 	workDir, err := svc.store.WorkDir(current.ID)
 	if err != nil {
 		svc.coordinatorAgentFailed(current.ID, err)
 		return err
 	}
 	svc.coordinatorAgentStarting(current.ID)
+	// The opening mark lets the enrollment the agent makes during the open
+	// bind this task and nothing else on its work directory (D3).
+	endOpening := svc.beginOpening(current.ID)
+	defer endOpening()
 	pc, err := s.fleet.projectChildFor(ctx, workDir)
 	if err != nil {
 		svc.coordinatorAgentFailed(current.ID, err)

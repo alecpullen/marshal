@@ -63,6 +63,37 @@ type coordinatorService struct {
 	// (coordinator_agent.go). The agent is serialized per task with lockTask.
 	agentMu sync.Mutex
 	agents  map[string]*coordinatorAgentStatus
+	// openingMu guards opening, the tasks whose coordinator session is being
+	// opened right now. An enrollment on such a task's work directory binds to
+	// the task only while this mark is set or its stored session id matches
+	// (D3); any other claim on that root is refused.
+	openingMu sync.Mutex
+	opening   map[string]bool
+}
+
+// beginOpening marks one task's coordinator session as being opened, and
+// returns the release that clears the mark. It is held by
+// coordinatorAgentEnsure for the length of the open, so the enrollment the
+// agent makes during session/new binds to the task and nothing else can.
+func (svc *coordinatorService) beginOpening(taskID string) func() {
+	svc.openingMu.Lock()
+	if svc.opening == nil {
+		svc.opening = map[string]bool{}
+	}
+	svc.opening[taskID] = true
+	svc.openingMu.Unlock()
+	return func() {
+		svc.openingMu.Lock()
+		delete(svc.opening, taskID)
+		svc.openingMu.Unlock()
+	}
+}
+
+// isOpening reports whether one task's coordinator session is being opened.
+func (svc *coordinatorService) isOpening(taskID string) bool {
+	svc.openingMu.Lock()
+	defer svc.openingMu.Unlock()
+	return svc.opening[taskID]
 }
 
 // lockAssignment serializes one assignment's dispatch attempts and returns the

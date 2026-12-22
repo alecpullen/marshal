@@ -57,6 +57,7 @@ func TestFactoryStreamStalledClassifiesTransportError(t *testing.T) {
 		{"wrapped uncertain by Execute", fmt.Errorf("%w: %v", ErrFactoryUncertain, stalledTurnError()), true},
 		{"interrupted response", errors.New("the provider's response was interrupted before it finished: agent: provider stream ended before completion"), true},
 		{"idle timeout", errors.New("read stream: context deadline exceeded"), true},
+		{"request ceiling", &rpcError{Code: -32000, Message: "server error: turn failed: request ceiling exceeded: no completion from deepseek/deepseek-v4.1-flash:1017 within 15m0s (stream was active); raise agent.request_ceiling_seconds if this model legitimately needs longer"}, true},
 		{"generic deadline is not a stall", errors.New("synthesis request timed out: context deadline exceeded"), false},
 		{"other error is not a stall", errors.New("factory: missing final JSON report"), false},
 	}
@@ -259,6 +260,54 @@ func TestStalledWorkerRetryBudgetExhausted(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if n := len(fx.executed()); n != ranBefore {
 		t.Fatalf("the step ran %d extra times past the budget", n-ranBefore)
+	}
+}
+
+// TestRequestCeilingIsStalledWorkerRetry: a worker turn that fails with the
+// agent's request-ceiling error is re-dispatched through the same bounded
+// stall budget, and past the budget it is a definite worker_failed decision
+// naming the ceiling setting — never an uncertain recovery.
+func TestRequestCeilingIsStalledWorkerRetry(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	clock := &safeClock{at: time.Date(2026, 12, 21, 7, 20, 0, 0, time.UTC)}
+	const ceilingText = "request ceiling exceeded: no completion from deepseek/deepseek-v4.1-flash:1017 within 15m0s (stream was active); raise agent.request_ceiling_seconds if this model legitimately needs longer"
+	ceiling := &rpcError{Code: -32000, Message: "server error: turn failed: " + ceilingText}
+	fx := &stalledWorkerEffects{failure: ceiling, obs: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+	item := stalledItem(t, s, "ceiling", clock.now())
+	c.admitAfterRecovery()
+
+	for attempt := 1; attempt <= factoryStallRetryLimit+1; attempt++ {
+		got := getItem(t, s, item.ID)
+		if got.Decision != nil {
+			t.Fatalf("attempt %d raised a decision before the budget was spent: %+v", attempt, got.Decision)
+		}
+		last := got.Effects[len(got.Effects)-1]
+		if last.ID != item.Effects[1].ID || last.Status != "prepared" {
+			t.Fatalf("attempt %d is effect %s %s, want the same step prepared", attempt, last.ID, last.Status)
+		}
+		if err := c.dispatch(context.Background(), got, last); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 5*time.Second, "the ceiling-stalled turn to settle", func() bool {
+			cur := getItem(t, s, item.ID)
+			return cur.Effects[1].Status != "dispatched" || cur.Decision != nil
+		})
+	}
+	got := getItem(t, s, item.ID)
+	if got.Decision == nil || got.Decision.Kind != "worker_failed" {
+		t.Fatalf("after the budget the item has decision %+v, want worker_failed", got.Decision)
+	}
+	if !strings.Contains(got.Decision.Reason, "request ceiling exceeded") || !strings.Contains(got.Decision.Reason, "agent.request_ceiling_seconds") {
+		t.Fatalf("the worker_failed reason %q does not name the ceiling and its setting", got.Decision.Reason)
+	}
+	if got.Effects[1].Outcome == nil || !got.Effects[1].Outcome.Confirmed {
+		t.Fatalf("the exhausted ceiling outcome is not confirmed: %+v", got.Effects[1].Outcome)
 	}
 }
 

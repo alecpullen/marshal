@@ -68,12 +68,22 @@ func (s *Session) Command(ctx context.Context, name string, args []string) (acpw
 	}
 	if serviceCommandNames[strings.ToLower(strings.TrimSpace(name))] {
 		res, err := s.Reflect(ctx)
-		return acpwire.CommandResult{Text: res.Text}, err
+		return acpwire.CommandResult{Text: appendSummary(res.Text, res.SuggestionSummary)}, err
 	}
 	if cmd.Handler == nil {
 		return acpwire.CommandResult{}, nil
 	}
 	return s.wireResult(cmd.Handler(s.state, args)), nil
+}
+
+// appendSummary appends the result-time suggestion summary to text's display
+// text: the one place a wire client sees it. An empty summary leaves text as
+// it is.
+func appendSummary(text, summary string) string {
+	if summary == "" {
+		return text
+	}
+	return text + "\n" + summary
 }
 
 // CommandAction runs the row action id names and returns its output. The action

@@ -630,7 +630,11 @@ type FactoryCheck struct {
 	Conclusion string          `json:"conclusion"`
 	URL        string          `json:"url"`
 	LogTail    string          `json:"logTail"`
-	ObservedAt time.Time       `json:"observedAt"`
+	// LogRef names the blob holding the check's full log tail when LogTail is
+	// only the last factoryLogExcerpt bytes: "sha256:<hex>". It is omitted
+	// when empty, so a record journalled before it existed replays unchanged.
+	LogRef     string    `json:"logRef,omitempty"`
+	ObservedAt time.Time `json:"observedAt"`
 	// CompletedAt is when the forge says the check finished, when it reports
 	// one. A forge that re-runs a check in place keeps its id and moves this;
 	// it is what tells a re-run's own failure apart from the report it
@@ -1213,14 +1217,21 @@ type FactoryOutcome struct {
 	// one: the command, how long it took and whether it passed. The controller
 	// copies it onto the round, where the item's activity and timeline read it.
 	// It is omitted when no check ran.
-	PrePush   *FactoryPrePush `json:"prePush,omitempty"`
-	HeadSHA   string          `json:"headSha"`
-	TreeSHA   string          `json:"treeSha"`
-	BaseSHA   string          `json:"baseSha"`
-	Worker    *FactoryWorker  `json:"worker"`
-	PR        *FactoryPR      `json:"pr"`
-	Report    *FactoryReport  `json:"report"`
-	Confirmed bool            `json:"confirmed"`
+	PrePush *FactoryPrePush `json:"prePush,omitempty"`
+	// PublishRewind is the refusal of a publication that would rewind the
+	// delivery branch: the checkout's head is an ancestor of the branch's head,
+	// so nothing was pushed and the outcome is a definite failure. The
+	// implementer's prompt names both heads so it can catch its checkout up.
+	// It is omitted on every other outcome, so a record journalled before it
+	// existed keeps its bytes.
+	PublishRewind *FactoryPublishRewind `json:"publishRewind,omitempty"`
+	HeadSHA       string                `json:"headSha"`
+	TreeSHA       string                `json:"treeSha"`
+	BaseSHA       string                `json:"baseSha"`
+	Worker        *FactoryWorker        `json:"worker"`
+	PR            *FactoryPR            `json:"pr"`
+	Report        *FactoryReport        `json:"report"`
+	Confirmed     bool                  `json:"confirmed"`
 	// Delegated is the waiting turn a worker effect hands back instead of a
 	// result: the turn launched children it did not prove settled, so the report
 	// it wrote before they settled is early and is never applied. It is omitted
@@ -1264,6 +1275,16 @@ type FactoryOutcome struct {
 	// on the wire: CompleteFactoryEffect copies it onto the effect's own
 	// FailureCode.
 	FailureCode string `json:"-"`
+}
+
+// FactoryPublishRewind is a publication the bridge refused because the
+// checkout's head is an ancestor of the delivery branch's head: publishing it
+// would move the branch backwards and discard the remote's commits. Nothing was
+// pushed. Remote is the head the delivery branch stood on and Head the
+// checkout's head that is its ancestor.
+type FactoryPublishRewind struct {
+	Remote string `json:"remote"`
+	Head   string `json:"head"`
 }
 
 // FactoryDecision is the question a work item stops on: its kind, the words a
@@ -1324,6 +1345,20 @@ type FactoryDecision struct {
 	// kind, and on every decision journalled before it existed, so replay is
 	// unchanged and an absent flag reads as "the factory may answer it".
 	PersonOnly bool `json:"personOnly,omitempty"`
+	// WorkerRequest names the pending mid-turn question a factory worker's
+	// agent parked, when the decision was raised to surface it (factory worker
+	// questions D3). Answering the decision resolves that request instead of
+	// starting a new turn. It is absent on every other kind, and on every
+	// decision journalled before it existed, so replay is unchanged.
+	WorkerRequest *FactoryWorkerRequest `json:"workerRequest,omitempty"`
+}
+
+// FactoryWorkerRequest names one pending mid-turn question a factory worker's
+// agent parked: the session that issued the request and the question's id, so
+// answering the item's decision resolves that request and no other.
+type FactoryWorkerRequest struct {
+	SessionID  string `json:"sessionId"`
+	QuestionID string `json:"questionId"`
 }
 
 // FactoryProvenance attributes one journaled factory mutation to the MCP

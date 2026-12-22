@@ -78,15 +78,17 @@ func (c *FactoryController) factoryRestartCasualty(item FactoryItem, e FactoryEf
 		return "", false
 	}
 	if e.Delegated != nil {
-		// A turn that handed back delegated work is settled against the
-		// continuation it journalled, never against the observation alone
-		// (reconcileDelegated). The continuation runs on a worker of its own —
-		// Delegated.WorkerID/SessionID, not the effect's own worker — and the
-		// children the turn left may still be running, so recovering it here
-		// would attest the wrong worker and leave the continuation unsettled.
-		// That reconciliation runs after this pass, and raises as it always did
-		// when it cannot prove the continuation's own outcome.
-		return "", false
+		// A delegated review or description changes nothing, so a restart may
+		// prepare it again (design D2). Delegated implementer work still needs a
+		// person: its children may have written files. And a continuation that
+		// was dispatched may still be running on its worker, so only one that
+		// never was is a restart's casualty.
+		if e.Kind != "review" && e.Kind != "describe" {
+			return "", false
+		}
+		if e.Delegated.State == factoryDelegatedDispatched {
+			return "", false
+		}
 	}
 	boot := c.bootID()
 	if boot == "" || e.BootID == "" || e.BootID == boot {
@@ -98,13 +100,24 @@ func (c *FactoryController) factoryRestartCasualty(item FactoryItem, e FactoryEf
 		// The observation did not read: absence is unknown, not proven.
 		return "", false
 	}
-	worker := factoryEffectWorker(item, e)
-	if worker == nil || worker.AgentID == "" {
+	agentID := ""
+	if e.Delegated != nil && e.Delegated.WorkerID != "" {
+		// A delegated turn runs on the continuation's own worker, not the
+		// effect's: that is the worker whose runtime the restart took.
+		agentID = e.Delegated.WorkerID
+	} else {
+		worker := factoryEffectWorker(item, e)
+		if worker == nil {
+			return "", false
+		}
+		agentID = worker.AgentID
+	}
+	if agentID == "" {
 		return "", false
 	}
 	absent := false
 	for _, id := range obs.AbsentWorkers {
-		if id == worker.AgentID {
+		if id == agentID {
 			absent = true
 			break
 		}

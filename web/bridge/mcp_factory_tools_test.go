@@ -1126,10 +1126,23 @@ func revisionGrant() MCPFactoryProjectGrant {
 	}
 }
 
+// installRevisionPlanner installs a planner, so a proposed revision records
+// the assessment intent these tools claim and answer. A host with no planner
+// records none, which is the revision visibility spec's D2.
+func (f *mcpFactoryToolFixture) installRevisionPlanner(t *testing.T) {
+	t.Helper()
+	concrete, ok := f.api.(*factoryAPI)
+	if !ok || concrete.controller == nil {
+		t.Fatal("the fixture has no factory controller to install a planner on")
+	}
+	concrete.controller.setRevisionPlanner(&fakeRevisionPlanner{available: true})
+}
+
 // revisionItem creates one approved item and proposes a revision against it,
 // recording the assessment intent the project's default asks for.
 func (f *mcpFactoryToolFixture) revisionItem(t *testing.T, requestID, plan, spec string) (FactoryItem, FactoryRevisionProposal) {
 	t.Helper()
+	f.installRevisionPlanner(t)
 	item := f.createDraft(t, f.clientID, f.handoff("create-"+requestID))
 	approved, err := f.api.Command(context.Background(), item.ID, FactoryCommand{
 		RequestID: "approve-" + requestID, Kind: "approve", ExpectedVersion: item.Version,
@@ -3189,8 +3202,10 @@ func TestMCPUpdateDraftPreservesOrResetsPriority(t *testing.T) {
 		t.Fatalf("the tier move stored %v, want low", movedItem["priority"])
 	}
 	again := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, replay)
-	if again["title"] != replayed["title"] || again["version"] != replayed["version"] {
-		t.Fatalf("the retry answered %v, want the item the first call made %v", again, replayed)
+	// A patch record answers the item at its current version, so the retry is
+	// not refused on the tier it now carries and writes nothing (design D5).
+	if again["title"] != movedItem["title"] || again["version"] != movedItem["version"] {
+		t.Fatalf("the retry answered %v, want the item at its current version %v", again, movedItem)
 	}
 	stored, err = f.store.Get(itemID)
 	if err != nil {

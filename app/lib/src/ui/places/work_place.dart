@@ -423,6 +423,7 @@ class WorkPlace extends StatelessWidget {
       return FloorScreen(
         model: floorModel,
         now: store.now,
+        seen: services.places.seen,
         usage: services.attention.plans,
         showQueue: floorView == FloorView.queue,
         showTimeline: floorView == FloorView.timeline,
@@ -473,6 +474,10 @@ class WorkPlace extends StatelessWidget {
             unawaited(_readFloorTimelines(context, floorModel, store.now)),
         onViewChanged: (view) {
           onViewChanged(view);
+          // The Timeline draws items merged on earlier days, which the hot
+          // list leaves out once they are archived (spec D3): it asks the
+          // bridge for closed items while it is the one shown.
+          services.factory.factory?.includeClosed(view == FloorView.timeline);
           if (view == FloorView.timeline) {
             unawaited(_readFloorTimelines(context, floorModel, store.now));
           } else {

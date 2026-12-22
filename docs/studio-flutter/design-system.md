@@ -42,7 +42,7 @@ other file contains a colour value.
 | Token | Dark | Light | Use |
 |---|---|---|---|
 | `bg` | `#0C0D10` | `#F7F4EE` | Ground canvas (DAG floor, app root) |
-| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: navigation panel, telemetry bar, worker rack, item panel |
+| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: navigation panel, top bar, worker rack, item panel |
 | `card` | `#181B23` | `#FFFFFF` | Selectable objects: list rows, DAG nodes, rack slots |
 | `border` | `#262B36` | `#DDD6CA` | Every 1px border and hairline |
 | `fg` | `#ECE9E4` | `#1E1B18` | Primary text and neutral data marks |
@@ -175,7 +175,7 @@ Rules:
 |---|---|
 | Navigation panel, expanded | 252 wide |
 | Navigation panel, slim | 52 wide |
-| Telemetry bar | 48 tall |
+| Top bar | 48 tall, full width right of the `Rail` and the sidebar, above the page content |
 | DAG node | 200 × 96 |
 | DAG column, least width | 176 wide (200 less one spacing step); narrower, the canvas pans inside its own frame (§10) |
 | Worker rack | 96 tall |
@@ -270,7 +270,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why. The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
 | `NavPanel` | The one navigation panel, slim (52) or expanded (252) | The same `NavPanelItem`s in both states: a labelled `NavRow` expanded, an icon with a required tooltip and a count badge slim. The toggle sits first and every icon keeps its place across it. Expanded adds a `header` and a `body` below the items and a pinned `footer`; slim draws the items alone. The app's places and Settings' sections are both drawn by it, so they share width, padding, row height, type and selection. With no toggle it fills its parent: the narrow layout's drawer. Never draws a second column beside itself |
-| `TelemetryBar` | A 48px Factory Floor header bar | Title, optional subtitle, host status chips, optional spend `Meter`, filter chip slot, and single primary action button |
+| `TopBar` | A 48px Studio header bar, above every page | The page's title, optional subtitle, flexible extras (running pill, host chips), fixed facts (spend `Meter`, filter menu), at most one primary action first among its actions, and the shell's leading, search and status chrome. Compact draws two rows. `TopBarScope` carries the shell's chrome into every `PageBody` |
 | `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Status conduits run on their own vertical track in each gap, with gaps sized by the lines crossing them, and each node card carries its status dot, its status in words, and its own open control. A card's tap (or keyboard activation) highlights its chain and fades the rest; tapping it again or tapping the background clears it. Columns are at least `Layout.dagNodeMinWidth` wide and the canvas pans horizontally inside its own frame when they do not fit — by a drag, a horizontal wheel or a chevron at the frame's edge, and clipped there, so it is no `Scrollable` — a chevron at the frame's edge saying there is more. Below `Layout.narrow` it draws one item's chain — its needs above, the item, and its dependents below — and says to pick an item with nothing selected (see "A readable `DagCanvas`" in §10) |
 | `WorkerRack` | The Factory Floor's workers, folded to one line | Closed it is a `Press` line: a chevron, the label ("Workers") and one summary of facts the caller wrote — "8 of 8 lanes busy · 1 needs you · 5 running · 31 parked" — with a dot beside the label only while a worker needs the person or has failed. Opened, it lists the running workers first, then the lanes as compact chips, then the parked group (see "The worker rack folds" in §10). A worker is a card: the status dot, the role, a word for any state but running, its age, then the item, what it is doing, one progress row for each thing counted (`RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero), the children line (`RackSlotData.childrenLine`, see §10), and one faint mono line for its host and model route. Wide, the cards are tiles up to `Layout.rackSlotMax`; below `Layout.narrow` the rack is a list, one full-width card for each worker, whose lines wrap, and every line that opens something meets the 44 target. The rack is controlled: `open`/`onToggle` and `parkedOpen`/`onToggleParked`, which the Floor keeps with its attention list's folding choices (`rack`, `rack:parked`; closed unless a person opens them). With no `onToggle` it is always open |
 | `TuiAttachBtn` | A standardized `Open in TUI` handoff button | Required tooltip naming the exact `marshal attach …` command |
@@ -908,6 +908,46 @@ What it must not be used for:
   something in the field it belongs to; anything else is `Rows`.
 - A picker of a value the field already holds. A suggestion list never
   re-selects what is already written.
+
+### The top bar above every page (added for the unified Studio bar)
+
+`TelemetryBar` was promoted to `TopBar` (`kit/top_bar.dart`) and
+`Layout.telemetryBar` became `Layout.topBar`, still 48. One `TopBar` sits
+above every Studio page: the page's title, optional subtitle, flexible extras
+and fixed facts, at most one primary action first among its actions, and the
+shell's leading, search and status chrome. `TopBar` and `TopBarBuilder` also
+take `TelemetryUsage? usage`, the plan-usage indicator landed on main by the
+unified usage-tracking plan (this parameter is beyond the plan's Contracts and
+is recorded here): the kit's own `TelemetryUsage`, drawn beside the facts and
+before the actions in the wide row and after the facts in the compact bar's
+second-row `Wrap`, with a fault drawn in `err`; null draws none. The shell
+hands its chrome to the pages through `TopBarScope` (`Layout.narrow`'s value,
+read with `TopBarScope.maybeOf`), so `PageBody`, `FloorScreen` and
+`ThreadHeader` take the bar from the scope instead of drawing a heading of
+their own; with no scope above them — the gallery, the kit's own tests — they
+draw exactly what they drew before. At enlarged text the bar gives way rather
+than growing on itself: measured in the text's own units, a bar too narrow
+for its full row drops its usage meter, and a compact bar too narrow in text
+units keeps only its actions in the second row, so the screen's content keeps
+its room (§4, §11). The sidebar's search field left the sidebar: the shell
+owns the one `Field.search` once, and `⌘K` focuses it on every place,
+Settings included.
+
+`docs/provider-usage/usage-ui-design.md`, which the plan's Task 1 would amend,
+is not in this repository (its only copy is the factory's plan-inputs
+snapshot): Task 1's amendment to that file is therefore skipped, and the
+`usage` parameter above is how the usage-tracking plan's indicator is
+recorded here. The shell's bar appends the place-level `New` only when the
+page supplies no primary `Btn` labelled `New` of its own, so the Overview's,
+the Project page's and a `PageBody` page's `New` are not doubled; the Floor's
+distinct `New work item` stays beside the place-level `New`.
+
+What it must not be used for:
+
+- A second heading inside a page's scrolling content when a `TopBarScope` is
+  above it. The page title is the bar's title.
+- A page's own bar drawn beside the shell's. There is one bar per screen, and
+  the page contributes to it.
 
 ## 11. Enforcement
 

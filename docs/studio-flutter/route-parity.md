@@ -146,7 +146,20 @@ issues, and so does a route the client issues that has no row.
 | DELETE | `/api/library/skills/X` | removeSkill |  |
 | POST | `/api/library/skills/confirm` | confirmSkill |  |
 | POST | `/api/library/skills/discard` | discardSkill |  |
+| GET | `/api/library/skills/drafts` | skillDrafts |  |
+| POST | `/api/library/skills/drafts/apply` | applySkillDraft |  |
+| POST | `/api/library/skills/drafts/dismiss` | dismissSkillDraft |  |
+| POST | `/api/library/skills/drafts/edit` | editSkillDraft |  |
+| POST | `/api/library/skills/drafts/manual` | manualSkillDraft |  |
+| POST | `/api/library/skills/drafts/revert` | revertSkillDraft |  |
 | POST | `/api/library/skills/preview` | previewSkill |  |
+| POST | `/api/library/skills/type` | setSkillType |  |
+| POST | `/api/library/skills/type/undo` | undoSkillType |  |
+| GET | `/api/library/suggestions` | suggestions |  |
+| PATCH | `/api/library/suggestions/X` | editSuggestion |  |
+| POST | `/api/library/suggestions/X/approve` | approveSuggestion |  |
+| POST | `/api/library/suggestions/X/dismiss` | dismissSuggestion |  |
+| POST | `/api/library/suggestions/X/undo` | undoSuggestion |  |
 | GET | `/api/marshal/access?host=…` | marshalAccess | the project page's section and a task's access row |
 | PUT | `/api/marshal/access/default` | putMarshalAccessDefault | the project page sets what Marshal may do |
 | PUT | `/api/marshal/access/override` | putMarshalAccessOverride |  |
@@ -243,6 +256,9 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/sessions/X/mode` | setMode |  |
 | GET | `/api/sessions/X/nodes/X` | node |  |
 | POST | `/api/sessions/X/prompt` | prompt |  |
+| GET | `/api/sessions/X/recall?q=&cursor=` | recall | ML-05: the active project's live transcripts and archived generations searched for one literal phrase |
+| POST | `/api/sessions/X/recall/context` | recallContext | ML-05: the matching turn with one eligible neighbour each side, or five more with `loadMore` |
+| POST | `/api/sessions/X/recall/quote` | recallQuote | ML-05: the whole new draft text, quoted turns cited and capped at 8 KiB; never sends |
 | GET | `/api/sessions/X/commands` | commands |  |
 | POST | `/api/sessions/X/commands/X` | runCommand |  |
 | GET | `/api/sessions/X/roster` | sessionRoster |  |

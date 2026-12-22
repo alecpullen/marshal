@@ -3,7 +3,9 @@ import 'package:flutter/foundation.dart';
 import '../client/contract.g.dart';
 import 'factory_store.dart';
 import 'fleet_store.dart';
+import 'floor_model.dart' show FloorOrderSummary;
 import 'place.dart';
+import 'rack_model.dart' show RackSlot;
 import 'thread_ref.dart';
 import 'work_item_model.dart' show threadOfItem;
 
@@ -200,6 +202,66 @@ NavSearch searchNav(
     projects: List.unmodifiable([
       for (final project in projects)
         if (matches(project.name)) project,
+    ]),
+  );
+}
+
+/// What the bar's work-item search found: the orders and the worker agents
+/// whose code, title, project, host or role hold every word of the query.
+@immutable
+class WorkSearch {
+  const WorkSearch({this.items = const [], this.workers = const []});
+
+  /// The work orders a page knows, matched by code, title, project or host.
+  final List<FloorOrderSummary> items;
+
+  /// The worker agents the rack knows, matched by role, host, detail or slot.
+  final List<RackSlot> workers;
+
+  /// Nothing matched, so the search says so.
+  bool get isEmpty => items.isEmpty && workers.isEmpty;
+}
+
+/// The orders and workers whose text holds every word of [query], ignoring
+/// case. A blank query finds nothing.
+WorkSearch searchWork(
+  List<FloorOrderSummary> orders,
+  List<RackSlot> workers,
+  String query,
+) {
+  final words = [
+    for (final word in query.toLowerCase().split(RegExp(r'\s+')))
+      if (word.isNotEmpty) word,
+  ];
+  if (words.isEmpty) return const WorkSearch();
+
+  bool matches(Iterable<String> texts) {
+    final fields = [for (final text in texts) text.toLowerCase()];
+    return words.every((word) => fields.any((field) => field.contains(word)));
+  }
+
+  return WorkSearch(
+    items: List.unmodifiable([
+      for (final order in orders)
+        if (matches([
+          order.code,
+          order.item.title,
+          order.projectName,
+          order.host,
+        ]))
+          order,
+    ]),
+    workers: List.unmodifiable([
+      for (final slot in workers)
+        if (matches([
+          slot.role,
+          slot.host,
+          slot.detail,
+          slot.slotCode,
+          slot.summary,
+          slot.agentId,
+        ]))
+          slot,
     ]),
   );
 }

@@ -43,6 +43,11 @@ type FactoryItemStatus struct {
 	// refused (design D3, D7). It is omitted when false, so a status a client
 	// reads from an older bridge keeps its shape.
 	RetryNeedsMerges bool `json:"retryNeedsMerges,omitempty"`
+	// RetryBrief is the instruction the bridge suggests for a retry of the
+	// item's current decision: the findings that keep it from converging, or
+	// the failure that stopped it. Empty when there is none. A client
+	// pre-fills its retry reason with it.
+	RetryBrief string `json:"retryBrief,omitempty"`
 	// Worker is the item's newest worker as the fleet holds it, or nil when
 	// the item has none.
 	Worker *FactoryWorkerStatus `json:"worker,omitempty"`
@@ -323,7 +328,8 @@ type FactoryProviderPoolStatus struct {
 // the route makes no forge call, so a Studio poll never spends GitHub quota.
 type FactoryHealth struct {
 	// Scheduler is "waiting" (start-up recovery has not admitted it),
-	// "running" or "stopped".
+	// "running", "paused", "stuck" (a pass is stuck past the self-restart
+	// cap and a person must look) or "stopped".
 	Scheduler string `json:"scheduler"`
 	// LastPassAt is when a pass last completed without failing, or zero when
 	// none has. It is the last good pass and not the last attempt, so an
@@ -335,6 +341,13 @@ type FactoryHealth struct {
 	// threshold and says the scheduler is stuck past it (reliability finding
 	// 2). Absent rather than zero, so an older client ignores it.
 	PassStartedAt *time.Time `json:"passStartedAt,omitempty"`
+	// PassWork names the step or item the running pass is on, or empty when a
+	// pass is not running. It is what the log's stuck-pass warning says, so a
+	// Studio reading health names the same step.
+	PassWork string `json:"passWork,omitempty"`
+	// StuckDump is the newest stack dump a stuck pass left, or empty when
+	// there is none.
+	StuckDump string `json:"stuckDump,omitempty"`
 	// Failures is the run of consecutive passes that failed, or 0 when the
 	// last pass was good.
 	Failures int `json:"failures"`

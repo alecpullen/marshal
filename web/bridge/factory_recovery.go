@@ -93,7 +93,10 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 		return ErrFactoryUnavailable
 	}
 	var errs []error
-	for _, item := range c.store.List() {
+	// Recovery visits every item at start-up, archived ones included (spec D3):
+	// an unfinished item closed more than a day ago still needs its effects
+	// reconciled.
+	for _, item := range c.store.ListAll() {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -688,7 +691,7 @@ func (c *FactoryController) continuationSeams() (factoryContinuationSeams, bool)
 // report that names it. Everything else becomes uncertain and surfaces the
 // existing recovery decision: nothing here re-sends a prompt on a guess, and a
 // report is never accepted while new children remain running or unknown.
-func (c *FactoryController) reconcileDelegated(ctx context.Context, item FactoryItem, e FactoryEffect, obs FactoryObservation) (FactoryItem, error) {
+func (c *FactoryController) reconcileDelegated(ctx context.Context, item FactoryItem, e FactoryEffect, obs FactoryObservation, attest bool, reason string) (FactoryItem, error) {
 	d := *e.Delegated
 	if item.State == "stopping" {
 		// A stop owns this turn's children: cancel them and wait for terminal
@@ -697,9 +700,10 @@ func (c *FactoryController) reconcileDelegated(ctx context.Context, item Factory
 		return c.stopDelegated(ctx, item, e, obs)
 	}
 	switch d.State {
-	case "", factoryDelegatedWaiting:
+	case "", factoryDelegatedWaiting, factoryDelegatedAbandoned:
 		// The turn is still waiting on its children: the scheduler resumes the
-		// cycle, and no prompt is sent from here.
+		// cycle, and no prompt is sent from here. A continuation an
+		// attestation settled is terminal and has nothing left to reconcile.
 		return item, nil
 	case factoryDelegatedPrepared:
 		proof, err := c.continuationEvidence(ctx, item, e)
@@ -735,22 +739,95 @@ func (c *FactoryController) reconcileDelegated(ctx context.Context, item Factory
 		if next, ok := c.collectWorkerEffect(item, e); ok {
 			return next, nil
 		}
+		w := factoryDelegatedWorker(item, e)
+		if attest {
+			refused := factoryWorkerAttestationRefusal(item, w, obs, reason)
+			if refused == "" && !factoryDelegatedSettled(d, obs) && !factoryWorkerGone(obs, w.AgentID) {
+				// The worker's children are not proven stopped and its runtime
+				// is not absent, so they may still be running: an attestation
+				// that the worker stopped cannot settle them.
+				refused = "the turn's child work is not proven stopped"
+			}
+			if refused != "" {
+				return c.delegatedUncertain(item, e, "attestation refused: "+refused)
+			}
+			return c.attestEffect(item, e, w, reason)
+		}
 		if d.State == factoryDelegatedUncertain {
-			return item, nil
+			// A delegated turn left uncertain says why it still is, so the
+			// timeline and the decision card tell the person what settles it.
+			msg := "continuation outcome unconfirmed"
+			if factoryWorkerGone(obs, w.AgentID) {
+				msg = "worker runtime gone; confirm worker " + w.AgentID + " stopped to settle"
+			}
+			if item.Decision != nil && item.Decision.Reason == msg {
+				return item, nil
+			}
+			return c.delegatedUncertain(item, e, msg)
 		}
 		return c.delegatedUncertain(item, e, "continuation outcome unconfirmed: "+factoryReason(err))
 	}
 	return c.delegatedUncertain(item, e, "continuation state "+d.State+" is not reconcilable")
 }
 
+// attestEffect records the operator's attestation that the effect's worker known
+// stopped, completing the effect with an unconfirmed outcome.
+//
+// The attestation is journalled as the park it stands for, so the rest of the
+// journal reads it the way it reads any other park: the worker it released, and
+// the step the retry that follows resumes (spec §3.3). The step is derived
+// from the completed effect, because a failed turn resumes that turn and never
+// the step it would have handed on to. A delegated continuation the
+// attestation settles becomes terminal: nothing of it is re-sent or reconciled.
+func (c *FactoryController) attestEffect(item FactoryItem, e FactoryEffect, known FactoryWorker, reason string) (FactoryItem, error) {
+	return c.internalUpdate(item, "attested", func(dst *FactoryItem) error {
+		now := c.now()
+		last := &dst.Effects[len(dst.Effects)-1]
+		last.Status = "completed"
+		last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "operator attested previous worker stopped: " + known.AgentID + "; " + reason, Confirmed: false}
+		if d := last.Delegated; d != nil {
+			next := *d
+			next.State = factoryDelegatedAbandoned
+			last.Delegated = &next
+		}
+		attested := known
+		derive := factoryCopy(*dst)
+		derive.Decision = nil
+		derive.State = "needs_input"
+		last.Worker = &attested
+		last.ResumeTo = factoryResumeTo(derive, now)
+		// Parked, so the reconcile pass stops asking after a runtime the
+		// attestation has already accounted for and the lane the worker
+		// held is released to the factory.
+		for n := range dst.Workers {
+			if dst.Workers[n].AgentID == known.AgentID {
+				dst.Workers[n].Parked = true
+			}
+		}
+		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "operator_attestation", EffectID: e.ID, Message: "previous worker " + known.AgentID + " stopped: " + reason})
+		factoryDecision(dst, "worker_failed", factoryWorkerStoppedReason, now)
+		return nil
+	})
+}
+
 // stopDelegated asks the children this turn owns to stop and waits for their
 // terminal outcomes. An acknowledgement is not one, so the item keeps stopping
 // until the projection says each child finished.
 func (c *FactoryController) stopDelegated(ctx context.Context, item FactoryItem, e FactoryEffect, obs FactoryObservation) (FactoryItem, error) {
-	if !factoryDelegatedSettled(*e.Delegated, obs) {
+	worker := factoryDelegatedWorker(item, e)
+	absent := factoryWorkerGone(obs, worker.AgentID)
+	if e.BootID != "" && e.BootID != c.bootID() && (absent || (obs.RuntimeKnown && obs.TurnIdle)) {
+		// A delegated turn from an earlier boot whose worker's turn is idle, or
+		// whose runtime is gone, cannot still have children running: their
+		// parent process is gone. The stop settles them as abandoned by that
+		// restart rather than waiting for a projection that will never report
+		// them terminal.
+		return c.settleStoppedDelegated(item, e)
+	}
+	if !factoryDelegatedSettled(*e.Delegated, obs) && !absent {
 		if err := c.cancelDelegatedChildren(ctx, item); err != nil {
 			_, _ = c.internalUpdate(item, "stop_cancel_children", func(dst *FactoryItem) error {
-				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stop_cancel_children_uncertain", EffectID: e.ID, Message: err.Error()})
+				c.journalStopCancelChildren(dst, e.ID, err.Error())
 				return nil
 			})
 		}
@@ -770,6 +847,34 @@ func (c *FactoryController) stopDelegated(ctx context.Context, item FactoryItem,
 		dst.State = "stopping"
 		return nil
 	})
+}
+
+// journalStopCancelChildren appends the stop_cancel_children_uncertain event
+// unless the item's newest such event already says the same thing in this boot.
+// A cancellation that keeps failing journals once per reason per boot, so the
+// journal does not grow a record on every pass that retries it.
+func (c *FactoryController) journalStopCancelChildren(dst *FactoryItem, effectID, message string) {
+	key := dst.ID + "\x00" + message
+	for n := len(dst.History) - 1; n >= 0; n-- {
+		h := dst.History[n]
+		if h.Kind != "stop_cancel_children_uncertain" {
+			continue
+		}
+		c.noteMu.Lock()
+		seen := c.stopCancelSeen[key]
+		c.noteMu.Unlock()
+		if h.Message != message || !seen {
+			break
+		}
+		return
+	}
+	c.noteMu.Lock()
+	if c.stopCancelSeen == nil {
+		c.stopCancelSeen = map[string]bool{}
+	}
+	c.stopCancelSeen[key] = true
+	c.noteMu.Unlock()
+	dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stop_cancel_children_uncertain", EffectID: effectID, Message: message})
 }
 
 // delegatedUncertain records a continuation whose dispatch or outcome the
@@ -1094,6 +1199,34 @@ func (c *FactoryController) finishCollector(effectID string, collector *factoryC
 // delegated work it handed back, or — when nothing named the turn any more — an
 // uncertain effect with the recovery decision every unreadable step raises.
 //
+// factoryClearSettledRecovery clears the recovery decision raised for effect
+// effectID once that effect is completed and no effect is dispatched or
+// uncertain: the step settled and the decision was only about its outcome. The
+// item takes the state its next step runs in, as factoryStateAfterRecovery does.
+func factoryClearSettledRecovery(dst *FactoryItem, effectID string) {
+	if dst.Decision == nil || dst.Decision.Kind != "recovery" {
+		return
+	}
+	var settled *FactoryEffect
+	for n := range dst.Effects {
+		e := &dst.Effects[n]
+		if e.ID == effectID {
+			settled = e
+			continue
+		}
+		if e.Status == "dispatched" || e.Status == "uncertain" {
+			return
+		}
+	}
+	if settled == nil || settled.Status != "completed" {
+		return
+	}
+	dst.Decision = nil
+	if dst.State == "recovering" || dst.State == "needs_input" {
+		dst.State = factoryStateAfterRecovery(*settled)
+	}
+}
+
 // A step the journal left uncertain because the bridge shut down before its turn
 // ended, or because its dispatch was cancelled, is completed too: the turn the
 // journal names the collection read is proof of what the step did, whatever the
@@ -1233,9 +1366,7 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 		// a recovery of that kind.
 		next.State = factoryStateAfterRecovery(e)
 	}
-	if next.State != "recovering" && next.Decision != nil && next.Decision.Kind == "recovery" {
-		next.Decision = nil
-	}
+	factoryClearSettledRecovery(&next, e.ID)
 	if uncertain {
 		next.History = append(next.History, FactoryEvent{At: c.now(), Kind: "collected", EffectID: e.ID,
 			Message: "the turn the journal named was collected after the step was left uncertain; its outcome completes the " + e.Kind + " step"})
@@ -1314,7 +1445,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			// A turn that handed back delegated work is reconciled against the
 			// continuation it journaled, never against the observation alone.
 			if e.Delegated != nil {
-				return c.reconcileDelegated(ctx, item, e, obs)
+				return c.reconcileDelegated(ctx, item, e, obs, attest, reason)
 			}
 			// A step whose turn the journal named is collected from that turn
 			// when its worker's runtime is live: the agent kept the turn running
@@ -1330,14 +1461,12 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				copy.Effects[len(copy.Effects)-1].Status = "dispatched"
 				next, err := CompleteFactoryEffect(copy, e.ID, out, c.now())
 				if err == nil {
+					factoryClearSettledRecovery(&next, e.ID)
 					if (e.Kind == "spawn" || e.Kind == "resume") && !obs.RuntimeKnown {
 						factoryDecision(&next, "recovery", "worker found; runtime and active work remain unconfirmed", c.now())
 						next.State = "recovering"
 					} else if item.State == "recovering" && next.State == "recovering" {
 						next.State = factoryStateAfterRecovery(e)
-					}
-					if next.State != "recovering" && next.Decision != nil && next.Decision.Kind == "recovery" {
-						next.Decision = nil
 					}
 					if next.Decision == nil && next.State == "needs_input" {
 						// The step the reconcile just confirmed is the factory's
@@ -1448,35 +1577,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			}
 			if attest && refused == "" {
 				known := factoryAttestedWorker(item, &e)
-				return c.internalUpdate(item, "attested", func(dst *FactoryItem) error {
-					now := c.now()
-					last := &dst.Effects[len(dst.Effects)-1]
-					last.Status = "completed"
-					last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "operator attested previous worker stopped: " + known.AgentID + "; " + reason, Confirmed: false}
-					// The attestation is journalled as the park it stands for, so
-					// the rest of the journal reads it the way it reads any other
-					// park: the worker it released, and the step the retry that
-					// follows resumes (spec §3.3). The step is derived from the
-					// completed effect, because a failed turn resumes that turn and
-					// never the step it would have handed on to.
-					attested := known
-					derive := factoryCopy(*dst)
-					derive.Decision = nil
-					derive.State = "needs_input"
-					last.Worker = &attested
-					last.ResumeTo = factoryResumeTo(derive, now)
-					// Parked, so the reconcile pass stops asking after a runtime the
-					// attestation has already accounted for and the lane the worker
-					// held is released to the factory.
-					for n := range dst.Workers {
-						if dst.Workers[n].AgentID == known.AgentID {
-							dst.Workers[n].Parked = true
-						}
-					}
-					dst.History = append(dst.History, FactoryEvent{At: now, Kind: "operator_attestation", EffectID: e.ID, Message: "previous worker " + known.AgentID + " stopped: " + reason})
-					factoryDecision(dst, "worker_failed", factoryWorkerStoppedReason, now)
-					return nil
-				})
+				return c.attestEffect(item, e, known, reason)
 			}
 			// An effect a cancellation or a bridge shutdown left uncertain is
 			// classified from the observation the pass already reads, after every
@@ -1497,6 +1598,13 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				}
 				if refused != "" {
 					msg += "; attestation refused: " + refused
+				}
+				if note := c.factoryPendingQuestionNote(ctx, item, e.Worker); note != "" {
+					// The worker is waiting on a question: the recovery
+					// message names it rather than leaving the person to
+					// read an unconfirmed outcome (factory worker
+					// questions D4).
+					msg += "; " + note
 				}
 				last := &dst.Effects[len(dst.Effects)-1]
 				if last.Status == "dispatched" || last.Status == "uncertain" {
@@ -2177,6 +2285,19 @@ func factoryAttestedWorker(item FactoryItem, e *FactoryEffect) FactoryWorker {
 		return FactoryWorker{}
 	}
 	return item.Workers[len(item.Workers)-1]
+}
+
+// factoryDelegatedWorker is the worker a delegated turn ran on: the item's worker
+// whose agent is the delegated worker, falling back to the effect's worker.
+func factoryDelegatedWorker(item FactoryItem, e FactoryEffect) FactoryWorker {
+	if d := e.Delegated; d != nil && d.WorkerID != "" {
+		for _, w := range item.Workers {
+			if w.AgentID == d.WorkerID {
+				return w
+			}
+		}
+	}
+	return factoryAttestedWorker(item, &e)
 }
 
 // factoryAttestationWorker is the worker an attestation on item is about when

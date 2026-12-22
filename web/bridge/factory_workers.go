@@ -200,9 +200,9 @@ const factoryStallRetryLimit = 2
 // bridge either wrapped in a factory sentinel (a synthesis refusal) or raw, as
 // the agent's ACP session/prompt error ("turn failed: <err>") that wraps no
 // factory sentinel, so the agent's own stall wording is what classifies it:
-// silence past the idle bound, the reconnect budget, or failTurn's
-// interrupted response. Generic deadline text is not matched on its own, so an
-// unrelated timeout is not retried as a stall.
+// silence past the idle bound, the reconnect budget, the request ceiling, or
+// failTurn's interrupted response. Generic deadline text is not matched on its
+// own, so an unrelated timeout is not retried as a stall.
 func factoryStreamStalled(err error) (string, bool) {
 	if err == nil {
 		return "", false
@@ -211,6 +211,7 @@ func factoryStreamStalled(err error) (string, bool) {
 	for _, marker := range []string{
 		"no stream activity from",
 		"reconnect budget of",
+		"request ceiling exceeded",
 		"read stream: context deadline exceeded",
 		"the provider's response was interrupted before it finished",
 	} {
@@ -220,6 +221,40 @@ func factoryStreamStalled(err error) (string, bool) {
 	}
 	return "", false
 }
+
+// factoryDiskFull reports whether a worker result failed because a filesystem
+// was full, and names the text that says so. A build that ran out of space
+// reports "no space left on device", a report may name ENOSPC, and a
+// synthesizer's reason may say "disk exhaustion" or "disk full": all of them
+// are the same failure, which the worker's own temp root can answer once the
+// space it needs is reclaimed (factory-worker-tmp, R4).
+func factoryDiskFull(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	if isEnospc(err) {
+		return err.Error(), true
+	}
+	text := err.Error()
+	lower := strings.ToLower(text)
+	for _, marker := range []string{
+		"no space left on device",
+		"enospc",
+		"disk exhaustion",
+		"disk full",
+	} {
+		if strings.Contains(lower, marker) {
+			return text, true
+		}
+	}
+	return "", false
+}
+
+// factoryDiskFullCause is the stall cause a worker turn that failed because a
+// filesystem was full is re-dispatched with. The settlement path re-dispatches
+// it within the stall budget (factoryStallRetryLimit) and, past the budget,
+// confirms a worker failure whose reason names the full filesystem.
+const factoryDiskFullCause = "disk full: "
 
 // resumeCheckpoint resets the worker's checkout to the checkpoint head a
 // stalled turn recorded, so the retry continues from the committed work rather
@@ -627,6 +662,39 @@ func (w *factoryWorkers) recordTurn(item FactoryItem, effect FactoryEffect, turn
 	}
 }
 
+// recordCheckoutSynced journals the checkout the bridge fast-forwarded onto the
+// head the journal adopted for the delivery pull request, before the
+// implementer's turn is sent. The event is evidence about the checkout, not
+// about the step's outcome: a write that loses its race with the item's own
+// move changes nothing, so it is logged and never fails the turn.
+func (w *factoryWorkers) recordCheckoutSynced(item FactoryItem, effect FactoryEffect, head string) {
+	if head == "" || w == nil || w.fleet == nil || w.fleet.factory == nil || w.fleet.factory.store == nil {
+		return
+	}
+	c := w.fleet.factory
+	latest, err := c.store.Get(item.ID)
+	if err != nil {
+		return
+	}
+	_, err = c.internalUpdate(latest, "checkout_synced", func(dst *FactoryItem) error {
+		if len(dst.Effects) == 0 {
+			return ErrFactoryConflict
+		}
+		last := dst.Effects[len(dst.Effects)-1]
+		if last.ID != effect.ID || last.Status != "dispatched" {
+			// The step moved on while the checkout was synced: another
+			// writer owns it, and there is nothing to record.
+			return ErrFactoryConflict
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "checkout_synced", EffectID: effect.ID,
+			Message: "the checkout was fast-forwarded onto the adopted head " + factorySeedShortSHA(head)})
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrFactoryConflict) {
+		slog.Default().Warn("webbridge: record the synced checkout", "item", item.ID, "effect", effect.ID, "err", err)
+	}
+}
+
 // factoryReviewCheckoutChangedError is the definite invalid review a reviewer's
 // own turn proves when the exact worker is owned, its turn and active work are
 // idle, and its checkout head is readable and off the head the review was
@@ -1003,7 +1071,46 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			item = latest
 		}
 	}
-	prompt, err := buildFactoryPrompt(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff)
+	// A stored check holds only the last 4 KB of its log and the ref naming
+	// the blob with the whole log; the prompt's round-causes section hydrates
+	// the newest round's checks from that blob so the worker sees the full log
+	// (design D3).
+	if w.fleet.factory != nil && w.fleet.factory.store != nil {
+		item = w.fleet.factory.store.HydrateCheckLogs(item)
+	}
+	// An implementer's checkout is brought onto the head the journal adopted
+	// for the delivery pull request before its turn is sent: a publication of
+	// a checkout left behind the branch would be refused, so the checkout is
+	// fast-forwarded first, and what it could not be fast-forwarded onto is
+	// named in the prompt below.
+	checkoutBehind := ""
+	if effect.Kind == "implement" && worker.Role == "implementer" {
+		git := newFactoryGit(w.fleet)
+		moved, err := git.syncAdoptedHead(ctx, item, worker)
+		if err != nil {
+			return result, err
+		}
+		if moved {
+			if len(item.PRs) > 0 {
+				w.recordCheckoutSynced(item, effect, item.PRs[len(item.PRs)-1].HeadSHA)
+			}
+			// Re-read the item after the checkout_synced event is journalled:
+			// the prompt built below retires the refused rewind from that
+			// event, so the implementer is not told to catch up a checkout
+			// that already stands on the adopted head.
+			if w.fleet.factory != nil && w.fleet.factory.store != nil {
+				if latest, getErr := w.fleet.factory.store.Get(item.ID); getErr == nil {
+					item = latest
+				}
+			}
+		} else if remote, head, ok, serr := git.adoptedHeadBehind(ctx, item, worker); serr == nil && ok {
+			// The checkout could not be fast-forwarded — it is dirty, or it
+			// has commits of its own — so the implementer is told both heads
+			// and catches it up itself.
+			checkoutBehind = factoryCheckoutBehindSection(remote, head, item.Branch)
+		}
+	}
+	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind)
 	if err != nil {
 		return result, err
 	}
@@ -2376,7 +2483,19 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 // all refused, so a stop never ends a turn on a guess.
 func (f *Fleet) confirmFactoryRuntimeIdle(ctx context.Context, rt *agentRuntime, worker FactoryWorker) error {
 	_, ok := rt.reg.lookup(worker.SessionID)
-	if !ok || f.workerRunning(ctx, rt, worker.SessionID) || rt.reg.Pending(worker.SessionID) != "" {
+	if !ok {
+		return fmt.Errorf("factory: turn is not confirmed idle")
+	}
+	// A pending question is a request waiting for an answer, and the refusal
+	// names it rather than calling the turn merely unconfirmed idleness
+	// (factory worker questions D4).
+	if rt.reg.Pending(worker.SessionID) != "" {
+		if note := factoryPendingQuestionRefusal(rt.reg, worker.SessionID); note != "" {
+			return fmt.Errorf("factory: %s", note)
+		}
+		return fmt.Errorf("factory: turn is not confirmed idle")
+	}
+	if f.workerRunning(ctx, rt, worker.SessionID) {
 		return fmt.Errorf("factory: turn is not confirmed idle")
 	}
 	raw, err := rt.child.Request(ctx, "session/end_work", map[string]any{"sessionId": worker.SessionID})
@@ -2418,6 +2537,10 @@ func (f *Fleet) endFactoryRuntime(rt *agentRuntime, a Agent, worker FactoryWorke
 	if err := f.ws.PutAgent(a); err != nil {
 		return fmt.Errorf("factory: persist parked worker: %w", err)
 	}
+	// The worker's temp root ends with the runtime that built in it
+	// (factory-worker-tmp, R2): the process is stopped and confirmed gone
+	// above, so nothing builds there any more, and a resume recreates it.
+	f.removeWorkerTmp(worker.AgentID)
 	f.closeTerminals(worker.AgentID)
 	rt.stopTimeout()
 	if f.egress != nil {

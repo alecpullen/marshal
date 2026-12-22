@@ -673,6 +673,15 @@ List<HealthRow> factoryHealthRows(
       ),
     );
   }
+  if (restartRow == null && health.scheduler == 'stuck') {
+    rows.add(
+      HealthRow(
+        'Scheduler',
+        'The factory is stuck on $host and stopped restarting itself. '
+            '${health.lastError}',
+      ),
+    );
+  }
 
   // A pass that has not returned, far past the time a pass takes (reliability
   // finding 2): the scheduler is inside one pass, so it is not starting the

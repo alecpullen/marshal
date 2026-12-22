@@ -15,6 +15,7 @@ import 'src/client/host_discovery_stub.dart'
 import 'src/client/platform.dart' show isPhone, runsLocalDaemon;
 import 'src/client/preference_store.dart';
 import 'src/client/push.dart';
+import 'src/client/seen_watch.dart';
 import 'src/client/transport.dart';
 import 'src/client/url_hosts.dart';
 import 'src/menu/desktop_stub.dart'
@@ -36,6 +37,7 @@ import 'src/model/environments_model.dart';
 import 'src/model/factory_store.dart';
 import 'src/model/factory_settings_model.dart';
 import 'src/model/fleet_store.dart';
+import 'src/model/floor_seen_model.dart';
 import 'src/model/general_model.dart';
 import 'src/model/handoff_choices.dart';
 import 'src/model/handoff_model.dart';
@@ -46,6 +48,7 @@ import 'src/model/hosts_model.dart';
 import 'src/model/inbox_model.dart';
 import 'src/model/inspector_state.dart';
 import 'src/model/library_model.dart';
+import 'src/model/suggestions_model.dart';
 import 'src/model/marshal_access_model.dart';
 import 'src/model/marshal_model.dart';
 import 'src/model/models_model.dart';
@@ -148,6 +151,18 @@ Future<void> main([List<String> args = const []]) async {
   // the store remembers in it which hosts were set up once, so the Overview's
   // "Getting set up" card does not come back for a host that was ready before.
   final preferenceStore = await openPreferenceStore();
+  // The Floor's "Moved" bookkeeping (spec B.2): what this browser last saw
+  // of each item is kept under `floor.seen`, and the watch says when another
+  // tab writes it and when the document goes behind.
+  final seenWatch = openSeenWatch('floor.seen');
+  final seen = FloorSeenModel(
+    read: preferenceStore?.read,
+    write: preferenceStore?.write,
+  );
+  seenWatch
+    ..storeChanged = seen.reread
+    ..foregroundChanged = () => seen.setForeground(seenWatch.foreground);
+  seen.setForeground(seenWatch.foreground);
   final urlHosts = UrlHosts(preferenceStore);
   // Whether this desktop app runs Marshal here or reaches one elsewhere (D3).
   // It is this device's choice, kept beside the addresses it added, and
@@ -796,6 +811,7 @@ Future<void> main([List<String> args = const []]) async {
     ),
     places: PlaceServices(
       read: readFleet,
+      seen: seen,
       // The Overview's activity feed and the spend figures, read from the
       // selected set of hosts — the switcher's scope, or the whole fleet —
       // one request per host over that host's own client, which a browser
@@ -1734,6 +1750,8 @@ class _Sections {
               ],
               project: project,
               modelFor: models.memory.of,
+              suggestions: models.suggestions.of(project),
+              suggestionsFor: models.suggestions.of,
             ),
       sessions: (tabs, state) =>
           SessionsTab(model: models.sessions, tabs: tabs, state: state),
@@ -1897,6 +1915,11 @@ class _Library {
         final model = MemoryModel(client, project: project);
         unawaited(model.load());
         return model;
+      }, dispose: (model) => model.dispose()),
+      suggestions = ForProject<SuggestionsModel>((project) {
+        final model = SuggestionsModel(client: client, project: project);
+        unawaited(model.load());
+        return model;
       }, dispose: (model) => model.dispose()) {
     for (final model in <SectionModel<Object>>[
       skills,
@@ -1919,9 +1942,13 @@ class _Library {
   /// Memory is kept per project, so it waits for the host to list one.
   final ForProject<MemoryModel> memory;
 
-  /// Disposes the five models this set built, and nothing that is not its own.
+  /// The project suggestions to review, kept per project as memory is.
+  final ForProject<SuggestionsModel> suggestions;
+
+  /// Disposes the models this set built, and nothing that is not its own.
   void dispose() {
     memory.dispose();
+    suggestions.dispose();
     for (final model in <SectionModel<Object>>[
       skills,
       plugins,

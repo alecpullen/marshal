@@ -294,10 +294,11 @@ func factoryPlanTasks(plan string) []int {
 
 // factorySummaryList answers the items a summary request asks for. The default
 // list is the live work: closed items stay out, except one a listed item
-// needs, so an edge to finished work still resolves. `state=closed` answers
+// needs, so an edge to finished work still resolves, and one an archived
+// request asked for through `include=closed` (spec D3). `state=closed` answers
 // the closed items alone, newest first, a page at a time from the `before`
 // cursor the previous page returned.
-func factorySummaryList(items []FactoryItem, closedOnly bool, before string, limit int) (FactoryItemPage, error) {
+func factorySummaryList(items []FactoryItem, closedOnly, includeClosed bool, before string, limit int) (FactoryItemPage, error) {
 	if closedOnly {
 		return factoryClosedPage(items, before, limit)
 	}
@@ -314,7 +315,7 @@ func factorySummaryList(items []FactoryItem, closedOnly bool, before string, lim
 	blockedCounts, blockedIDs := factoryBlockedQueuedCounts(items)
 	seen := map[string]bool{}
 	for _, item := range items {
-		if item.State == "closed" && !needed[item.ID] {
+		if item.State == "closed" && !needed[item.ID] && !includeClosed {
 			for _, w := range item.Workers {
 				if w.AgentID != "" && !seen[w.AgentID] {
 					seen[w.AgentID] = true

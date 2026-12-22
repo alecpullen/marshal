@@ -451,6 +451,7 @@ class _NowDetailState extends State<NowDetail> {
       inbox.AskKind.decision => 'Decision',
       inbox.AskKind.recovery => 'Stopped',
       inbox.AskKind.completion => 'Completion',
+      inbox.AskKind.planChange => 'Plan change',
       inbox.AskKind.budgetPaused => 'Budget',
     };
   }
@@ -507,6 +508,7 @@ class _NowDetailState extends State<NowDetail> {
     inbox.AskKind.decision => AskKind.decision,
     inbox.AskKind.recovery => AskKind.decision,
     inbox.AskKind.completion => AskKind.decision,
+    inbox.AskKind.planChange => AskKind.decision,
     inbox.AskKind.budgetPaused => AskKind.budgetPaused,
   };
 

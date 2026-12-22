@@ -205,6 +205,11 @@ type Fleet struct {
 	// capability report they choose.
 	forgeBuild func(Repo, *http.Client) (Forge, error)
 
+	// workerTmpSweepOnce starts the sweep that reclaims factory worker
+	// temp space (factory-worker-tmp, R3). It runs once however many times
+	// start-up recovery is called, so an hourly ticker is never doubled.
+	workerTmpSweepOnce sync.Once
+
 	// previews holds the live preview tokens, created on first use.
 	previewOnce sync.Once
 	previews    *previewStore
@@ -627,6 +632,12 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 	// on a model its approval does not allow — is read and refused here rather
 	// than parked on a person (factory_worker_request.go).
 	c.SetWorkerRequest(f.factoryWorkerRequest, f.factoryRefuseWorkerRequest)
+	// A stuck pass asks the fleet for a forced restart of the running build,
+	// which is the path `marshal daemon restart --now` takes (factory pass
+	// watchdog, design D4). A fleet with no own binary only dumps and reports.
+	if f.hasOwnBinary() {
+		c.SetSelfRestart(func(r string) { go f.forceSelfRestart(r) })
+	}
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.
@@ -757,6 +768,24 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		// a host process.
 		if a.Workspace == nil {
 			child := &Child{MarshalBin: marshalBin, Owner: "agent " + a.ID}
+			if a.FactoryItemID != "" && f.stateDir != "" {
+				// A factory worker builds in a temp root of its own under
+				// the state directory: it would otherwise share the system
+				// temp dir with every other process, and nothing would
+				// reclaim what a killed build left there
+				// (factory-worker-tmp, R1).
+				dir := workerTmpDir(f.stateDir, a.ID)
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					return nil, fmt.Errorf("bridge: create worker temp dir: %w", err)
+				}
+				child.Env = workerTmpEnv(dir)
+				// The child's own working directory is the checkout it
+				// serves: the acp server trusts its working directory and
+				// TMPDIR, and TMPDIR is now the worker's temp root, so
+				// without this the session's cwd — the item's checkout —
+				// is outside every trusted root and the session is refused.
+				child.Dir = a.Project
+			}
 			// A host agent is socket-served unless the fleet is set to pipes
 			// (fast restart, R1): its control channel is a socket of its own
 			// under the state directory, so a re-executed daemon reattaches to
@@ -3241,6 +3270,14 @@ func (f *Fleet) releaseAgent(id string, destroy bool) {
 				"agent", id, "path", rt.viewerSocket, "err", err)
 		}
 	}
+	// A factory worker's temp root goes with the runtime that built in it
+	// (factory-worker-tmp, R2): the child is stopped above, so nothing builds
+	// there any more. A worker whose record is gone removes it anyway,
+	// because nothing will start it again, and a detached child returned
+	// above and keeps the root it is still building in.
+	if a, ok := f.ws.Agent(id); !ok || a.FactoryItemID != "" {
+		f.removeWorkerTmp(id)
+	}
 	// A factory worker's checkout is its item's until the item retires it: a
 	// parked worker resumes against it. Stopping the worker here — a failed
 	// start, a failed restore — stops its compute and keeps the tree.
@@ -3572,6 +3609,10 @@ func (f *Fleet) ReattachAll(ctx context.Context) []error {
 // test can say which record is waiting.
 func (f *Fleet) StartRecovery(ctx context.Context) {
 	f.startRecovery(ctx)
+	// Worker temp space is reclaimed now and hourly from here: the sweep runs
+	// once per daemon however many times recovery is asked for
+	// (factory-worker-tmp, R3).
+	f.startWorkerTmpSweep(ctx)
 
 	var queued []string
 	live := 0

@@ -10,8 +10,11 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
-import 'fleet_store.dart' show describeFailure;
+import 'fleet_store.dart' show FleetStore, describeFailure;
+import 'factory_store.dart' show FactoryStore;
+import 'inbox_model.dart' show InboxModel;
 import 'marshal_reference.dart';
+import 'marshal_watch_model.dart';
 import 'place.dart';
 import 'thread_view_state.dart';
 
@@ -482,6 +485,7 @@ class MarshalModel extends ChangeNotifier {
       String? sessionId,
     })?
     access,
+    MarshalWatchRoutes? watchRoutes,
     String? Function(String key)? read,
     void Function(String key, String value)? save,
     DateTime Function()? now,
@@ -493,6 +497,7 @@ class MarshalModel extends ChangeNotifier {
        _stop = stopTask,
        _targets = targets,
        _access = access,
+       _watchRoutes = watchRoutes,
        _read = read,
        _save = save,
        _now = now ?? DateTime.now,
@@ -530,6 +535,7 @@ class MarshalModel extends ChangeNotifier {
     // field comes from (access finding 1, decision 2).
     access: ({required String projectId, String? sessionId}) =>
         client.marshalAccess(projectId: projectId, sessionId: sessionId),
+    watchRoutes: MarshalWatchRoutes.forClient(client),
     read: read,
     save: save,
     now: now,
@@ -601,6 +607,7 @@ class MarshalModel extends ChangeNotifier {
        _stop = null,
        _targets = null,
        _access = access,
+       _watchRoutes = null,
        _read = null,
        _save = null,
        _now = now ?? DateTime.now,
@@ -670,6 +677,27 @@ class MarshalModel extends ChangeNotifier {
     String? sessionId,
   })?
   _access;
+
+  /// The always-on Marshal's own routes on this host (marshal-always-on). Null
+  /// is a build that wired none, which reads as a daemon that cannot run it.
+  final MarshalWatchRoutes? _watchRoutes;
+
+  /// What Marshal is watching, asking and has done on this host, over the same
+  /// routes and preferences this model reads. The caller disposes it.
+  MarshalWatchModel watchModel({
+    FleetStore? fleet,
+    FactoryStore? factory,
+    InboxModel? inbox,
+  }) => MarshalWatchModel(
+    host: host,
+    routes: _watchRoutes,
+    fleet: fleet,
+    factory: factory,
+    inbox: inbox,
+    read: _read,
+    save: _save,
+    now: _now,
+  );
 
   final String? Function(String key)? _read;
   final void Function(String key, String value)? _save;
@@ -1224,6 +1252,40 @@ class MarshalModel extends ChangeNotifier {
       return;
     }
     await load(select: taskId);
+  }
+
+  /// Opens this host's one Marshal conversation, as `GET /api/marshal/home`
+  /// named it.
+  ///
+  /// It reads nothing: what the conversation is watching and asking is the
+  /// watch's to say. It is not remembered as this host's last task either,
+  /// because it is where `/marshal` opens whatever a person read last.
+  void openPrimary(MarshalTask task) {
+    final current = _task;
+    if (current?.id == task.id && current?.sessionId == task.sessionId) return;
+    _loadSeq++;
+    _loading = false;
+    _draft = null;
+    _leaveTask();
+    _adoptTask(task);
+    notifyListeners();
+  }
+
+  /// Reads which conversations this host holds, without opening one. A read
+  /// that fails leaves the list as it was: the list is a way to earlier
+  /// conversations, and the one on screen does not depend on it.
+  Future<void> readTasks() async {
+    final CoordinatorTaskList answer;
+    try {
+      answer = await _tasks();
+    } catch (_) {
+      return;
+    }
+    if (_disposed) return;
+    _list = List.unmodifiable([
+      for (final task in answer.tasks) MarshalTask.of(task),
+    ]);
+    notifyListeners();
   }
 
   /// Reads this host's task list, restoring [select] or the task remembered for

@@ -1293,7 +1293,9 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 				last.Delegated = &next
 			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "turn_collecting_failed", EffectID: e.ID, Message: err.Error()})
-			factoryDecision(dst, "recovery", err.Error(), c.now())
+			if dst.State != "stopping" {
+				factoryDecision(dst, "recovery", err.Error(), c.now())
+			}
 			return nil
 		})
 		if uerr == nil {
@@ -1349,7 +1351,9 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 				last.Delegated = &next
 			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "turn_collecting_failed", EffectID: e.ID, Message: cerr.Error()})
-			factoryDecision(dst, "recovery", cerr.Error(), c.now())
+			if dst.State != "stopping" {
+				factoryDecision(dst, "recovery", cerr.Error(), c.now())
+			}
 			return nil
 		})
 		if uerr == nil {
@@ -1379,6 +1383,20 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 	if uerr == nil {
 		c.Wake()
 	}
+}
+
+// factoryNoEffectInFlight reports whether every effect the item journalled has
+// settled: nothing is dispatched or uncertain waiting on the forge or a worker to
+// say how it ended. A decision the person is asked on a settled item is the
+// item's to act on; one asked while an effect is still in flight waits until
+// that effect is reconciled.
+func factoryNoEffectInFlight(item FactoryItem) bool {
+	for _, e := range item.Effects {
+		if e.Status == "dispatched" || e.Status == "uncertain" {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, attest bool, reason string) (FactoryItem, error) {
@@ -1707,6 +1725,28 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			dst.State = "recovering"
 			return nil
 		})
+	}
+	if item.Decision != nil && item.Decision.Kind == "nothing_to_repair" && factoryNoEffectInFlight(item) {
+		// "Check the item again" on an item stopped for nothing to repair
+		// clears the decision rather than bumping its version with nothing
+		// behind it (factory nothing-to-repair D3): the item returns to the
+		// state its last effect runs in, a re-derivation reads its pull
+		// request, checks and review again from the evidence it now carries,
+		// and the scheduler is woken so the next pass derives that step.
+		saved, err := c.internalUpdate(item, "nothing_to_repair_rechecked", func(dst *FactoryItem) error {
+			dst.Decision = nil
+			dst.State = "queued"
+			if last := factoryLastEffect(*dst); last != nil {
+				dst.State = factoryStateAfterRecovery(*last)
+			}
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "nothing_to_repair_rechecked",
+				Message: "check again cleared the nothing_to_repair decision; the item re-reads its pull request, checks and review"})
+			return nil
+		})
+		if err == nil {
+			c.Wake()
+		}
+		return saved, err
 	}
 	if item.State == "recovering" && item.Decision != nil && item.Decision.Kind == "recovery" {
 		if len(item.Effects) == 0 && len(item.Workers) == 0 && len(item.PRs) == 0 {

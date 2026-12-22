@@ -75,11 +75,9 @@ void main() {
     height: 2200,
   );
 
-  /// The acceptance the card offers, not the one its sheet draws.
-  Finder cardAccept() => find.descendant(
-    of: find.byType(AskCard),
-    matching: find.widgetWithText(Btn, acceptLabel),
-  );
+  /// The acceptance the header offers, not the one its sheet draws (D11: the
+  /// first two of the item's decision actions are in the header).
+  Finder cardAccept() => find.widgetWithText(Btn, acceptLabel);
 
   /// The acceptance the open sheet draws.
   Finder sheetAccept() => find.descendant(

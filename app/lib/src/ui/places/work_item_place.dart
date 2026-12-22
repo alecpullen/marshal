@@ -8,6 +8,7 @@ import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/factory_usage_model.dart';
 import '../../model/inbox_model.dart';
 import '../../model/model_choices.dart';
+import '../../model/parked_transcript_store.dart';
 import '../../model/pulls_model.dart';
 import '../../model/revision_model.dart';
 import '../../model/stack_store.dart';
@@ -46,11 +47,18 @@ class WorkItemPlace extends StatefulWidget {
     this.onWorkerAsked,
     this.onPriorityChanged,
     this.threadPlaceFor,
+    this.parkedTranscriptFor,
   });
 
   final model.ThreadRef thread;
   final FactoryStore factory;
   final PullsModel? pulls;
+
+  /// Reads a parked worker's stored transcript, the way the Floor reads one
+  /// (D11): the Transcript tab draws the newest worker's. Null leaves the tab
+  /// saying this Studio cannot read one.
+  final ParkedTranscriptStore Function(String host, String agentId)?
+  parkedTranscriptFor;
 
   /// Opens Settings' Audit section filtered to this item: what changed about
   /// it, read from the log rather than guessed (who-did-what D5, plan 3 task
@@ -295,6 +303,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store.statusOf(host, item.id),
+      progress: store.progressOf(host, item.id),
     );
     final worker = _worker;
     final build = widget.threadStore;
@@ -416,6 +425,8 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       },
 
       item: view,
+      density: widget.density,
+      parkedTranscriptFor: widget.parkedTranscriptFor,
       // A worker's request is answered where the item is shown: the bridge's
       // status names each parked worker, and the inbox owns the ask (factory
       // reliability finding 7).

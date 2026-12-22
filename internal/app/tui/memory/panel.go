@@ -16,8 +16,19 @@ import (
 	"marshal/internal/app/tui/theme"
 )
 
+// panelMode is which list the docked browser shows: project memories, or the
+// project suggestions to review.
+type panelMode int
+
+const (
+	modeMemory panelMode = iota
+	modeSuggestions
+)
+
 // BrowserPanel is the docked memory browser. It presents a filterable list of
-// project memories and emits ShowMsg, DeletedMsg, and ClosedMsg.
+// project memories and emits ShowMsg, DeletedMsg, and ClosedMsg; its Suggestions
+// mode (tab) presents pending suggestions and resolved history and emits
+// SuggestionActionMsg.
 type BrowserPanel struct {
 	all         []acpwire.MemoryEntry
 	del         func(id int64) error
@@ -26,6 +37,16 @@ type BrowserPanel struct {
 	cursor      int
 	deleteArmed bool
 	loadErr     error
+
+	mode         panelMode
+	sugg         SuggestionSource
+	suggPending  []acpwire.SuggestionEntry
+	suggResolved []acpwire.SuggestionEntry
+	suggCursor   int
+	suggErr      error
+	suggArmed    bool
+	suggEditing  bool
+	suggKindIdx  int
 }
 
 var _ dock.Panel = (*BrowserPanel)(nil)
@@ -57,9 +78,14 @@ func (p *BrowserPanel) FilterValue() string { return p.filter.Value() }
 func (p *BrowserPanel) Update(msg tea.Msg) tea.Cmd {
 	switch k := msg.(type) {
 	case tea.KeyPressMsg:
+		if p.mode == modeSuggestions {
+			return p.updateSuggestions(k)
+		}
 		switch k.String() {
 		case "esc":
 			return func() tea.Msg { return ClosedMsg{} }
+		case "tab":
+			return p.enterSuggestions()
 		case "enter":
 			if p.cursor < len(p.matches) {
 				entry := p.all[p.matches[p.cursor]]
@@ -155,6 +181,9 @@ func (p *BrowserPanel) Sizing() dock.Sizing { return dock.Docked }
 
 // View renders the browser inside the dock height budget.
 func (p *BrowserPanel) View(width, maxHeight int) string {
+	if p.mode == modeSuggestions {
+		return p.viewSuggestions(width, maxHeight)
+	}
 	pw := layout.PanelWidth(width)
 	inner := pw - 3
 

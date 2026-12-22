@@ -309,6 +309,11 @@ class FleetStore extends ChangeNotifier {
   /// schedules watches this to tell a newer delta from one already handled.
   int schedulesVersion(String host) => _state(host).schedulesSeq;
 
+  /// Bumped by each `marshal_watch` delta [host] sent: what Marshal watches,
+  /// asks or has done changed. The delta carries no rows, so the Marshal page
+  /// reads the watch again when this moves.
+  int marshalWatchVersion(String host) => _state(host).marshalWatchSeq;
+
   /// The listeners told which host sent a schedules delta, so a section that
   /// has shown its schedules reads them again instead of watching every
   /// fleet change for one.
@@ -721,6 +726,10 @@ class FleetStore extends ChangeNotifier {
           // was deciding what to refresh.
           state.schedulesSeq += 1;
           schedules = true;
+        case 'marshal_watch':
+          // What Marshal watches, asks or has done changed. No rows travel
+          // with it: the Marshal page reads the watch again.
+          state.marshalWatchSeq += 1;
         default:
           _applyFleetDelta(host, state, FleetDelta.fromJson(decoded));
       }
@@ -844,6 +853,7 @@ class FleetStore extends ChangeNotifier {
       case DeltaKind.deltaSchedules:
       case DeltaKind.deltaCoordinator:
       case DeltaKind.deltaFactoryItem:
+      case DeltaKind.deltaMarshalWatch:
         // Handled elsewhere, or a kind this build does not know. A project's
         // sessions changed (P7 D9): its index is read in `_applyDelta`, and
         // no agent row changes here. A coordinator delta is recorded in
@@ -1178,6 +1188,10 @@ class _HostState {
   /// Bumped by each schedules delta, so a surface showing the schedules can
   /// tell a newer one from the same one seen again.
   int schedulesSeq = 0;
+
+  /// Bumped by each `marshal_watch` delta, so the Marshal page can tell a
+  /// newer one from the same one seen again.
+  int marshalWatchSeq = 0;
 
   /// Bumped by each read, so a slow answer cannot overwrite a newer one.
   int generation = 0;

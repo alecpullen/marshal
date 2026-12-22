@@ -40,6 +40,8 @@ func newSession(d Deps) *Session {
 		state:                 d.State,
 		gitInfo:               gitInfo,
 		projectID:             d.ProjectID,
+		suggestions:           d.Suggestions,
+		suggestionLessons:     d.SuggestionLessons,
 		headSHA:               gitinfo.HeadSHA,
 		refs:                  d.ReferenceFinder,
 		tools:                 d.Tools,

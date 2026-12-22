@@ -91,6 +91,8 @@ type TurnMetricsRow struct {
 	QuotaPlanType       string
 	// IntentNudges counts the intent-only-final nudges sent this turn (0 or 1).
 	IntentNudges int
+	// ProgressNudges counts the no-change progress nudges sent this turn (0 to 3).
+	ProgressNudges int
 	// ReasoningReplayedChars is the reasoning text attached for replay this
 	// turn, counted once per attached step.
 	ReasoningReplayedChars int
@@ -133,10 +135,10 @@ func (db *DB) InsertTurnMetrics(row TurnMetricsRow) (int64, error) {
 			parse_fail_kind, parse_fail_sample, parse_repairs,
 			failed_repeat_streak, highest_failed_repeat_tier,
 			quota_used_percent, quota_reset_after_secs, quota_plan_type,
-			intent_nudges, reasoning_replayed_chars, reasoning_trimmed,
+			intent_nudges, progress_nudges, reasoning_replayed_chars, reasoning_trimmed,
 			driver_item_id, driver_approval_revision, driver_effect_id, driver_phase,
 			requests, requests_known, usage_gaps, priced
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		row.ProjectID,
 		sessionID,
 		row.StartedAt.UTC().Format(time.RFC3339),
@@ -171,6 +173,7 @@ func (db *DB) InsertTurnMetrics(row TurnMetricsRow) (int64, error) {
 		row.QuotaResetAfterSecs,
 		row.QuotaPlanType,
 		row.IntentNudges,
+		row.ProgressNudges,
 		row.ReasoningReplayedChars,
 		row.ReasoningTrimmed,
 		row.DriverItemID,
@@ -222,6 +225,7 @@ func (db *DB) RecentTurnMetrics(projectID int64, limit int) ([]TurnMetricsRow, e
 			salvage_reason, prompt_tokens, completion_tokens,
 			reasoning_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_cents, estimated_cost_micro_usd,
 			parse_fail_kind, parse_fail_sample, parse_repairs,
+			progress_nudges,
 			quota_used_percent, quota_reset_after_secs, quota_plan_type,
 			driver_item_id, driver_approval_revision, driver_effect_id, driver_phase,
 			requests, requests_known, usage_gaps, priced
@@ -249,6 +253,7 @@ func (db *DB) RecentTurnMetrics(projectID int64, limit int) ([]TurnMetricsRow, e
 			&r.CompletionTokens,
 			&r.ReasoningTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.EstimatedCostCents, &r.EstimatedCostMicroUSD,
 			&r.ParseFailKind, &r.ParseFailSample, &r.ParseRepairs,
+			&r.ProgressNudges,
 			&r.QuotaUsedPercent, &r.QuotaResetAfterSecs, &r.QuotaPlanType,
 			&r.DriverItemID, &r.DriverApprovalRevision, &r.DriverEffectID, &r.DriverPhase,
 			&r.Requests, &r.RequestsKnown, &r.UsageGaps, &r.Priced,
@@ -289,6 +294,7 @@ func (db *DB) RecentTurnMetricsForSession(projectID int64, sessionID string, lim
 			salvage_reason, prompt_tokens, completion_tokens,
 			reasoning_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_cents, estimated_cost_micro_usd,
 			parse_fail_kind, parse_fail_sample, parse_repairs,
+			progress_nudges,
 			quota_used_percent, quota_reset_after_secs, quota_plan_type,
 			driver_item_id, driver_approval_revision, driver_effect_id, driver_phase,
 			requests, requests_known, usage_gaps, priced
@@ -316,6 +322,7 @@ func (db *DB) RecentTurnMetricsForSession(projectID int64, sessionID string, lim
 			&r.CompletionTokens,
 			&r.ReasoningTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.EstimatedCostCents, &r.EstimatedCostMicroUSD,
 			&r.ParseFailKind, &r.ParseFailSample, &r.ParseRepairs,
+			&r.ProgressNudges,
 			&r.QuotaUsedPercent, &r.QuotaResetAfterSecs, &r.QuotaPlanType,
 			&r.DriverItemID, &r.DriverApprovalRevision, &r.DriverEffectID, &r.DriverPhase,
 			&r.Requests, &r.RequestsKnown, &r.UsageGaps, &r.Priced,

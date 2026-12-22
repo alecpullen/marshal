@@ -589,6 +589,24 @@ void main() {
       );
     });
 
+    test('an escalation step the factory took is its own, not the person’s', () {
+      // An `auto` entry matches no role prefix and points at no effect, so
+      // without reading the flag it would be attributed to the person reading.
+      final entry = activityOf(
+        factoryItem(
+          history: [
+            factoryEvent(
+              1,
+              'escalation_grant',
+              'guided round granted instead of not_converging',
+              auto: true,
+            ),
+          ],
+        ),
+      ).single;
+      expect(entry.who, 'The factory');
+    });
+
     test('a provider limit says which provider stopped which turn', () {
       final entry = entryOf(
         'provider_limited',

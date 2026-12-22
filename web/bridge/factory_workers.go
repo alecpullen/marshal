@@ -200,9 +200,9 @@ const factoryStallRetryLimit = 2
 // bridge either wrapped in a factory sentinel (a synthesis refusal) or raw, as
 // the agent's ACP session/prompt error ("turn failed: <err>") that wraps no
 // factory sentinel, so the agent's own stall wording is what classifies it:
-// silence past the idle bound, the reconnect budget, or failTurn's
-// interrupted response. Generic deadline text is not matched on its own, so an
-// unrelated timeout is not retried as a stall.
+// silence past the idle bound, the reconnect budget, the request ceiling, or
+// failTurn's interrupted response. Generic deadline text is not matched on its
+// own, so an unrelated timeout is not retried as a stall.
 func factoryStreamStalled(err error) (string, bool) {
 	if err == nil {
 		return "", false
@@ -211,6 +211,7 @@ func factoryStreamStalled(err error) (string, bool) {
 	for _, marker := range []string{
 		"no stream activity from",
 		"reconnect budget of",
+		"request ceiling exceeded",
 		"read stream: context deadline exceeded",
 		"the provider's response was interrupted before it finished",
 	} {
@@ -220,6 +221,40 @@ func factoryStreamStalled(err error) (string, bool) {
 	}
 	return "", false
 }
+
+// factoryDiskFull reports whether a worker result failed because a filesystem
+// was full, and names the text that says so. A build that ran out of space
+// reports "no space left on device", a report may name ENOSPC, and a
+// synthesizer's reason may say "disk exhaustion" or "disk full": all of them
+// are the same failure, which the worker's own temp root can answer once the
+// space it needs is reclaimed (factory-worker-tmp, R4).
+func factoryDiskFull(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	if isEnospc(err) {
+		return err.Error(), true
+	}
+	text := err.Error()
+	lower := strings.ToLower(text)
+	for _, marker := range []string{
+		"no space left on device",
+		"enospc",
+		"disk exhaustion",
+		"disk full",
+	} {
+		if strings.Contains(lower, marker) {
+			return text, true
+		}
+	}
+	return "", false
+}
+
+// factoryDiskFullCause is the stall cause a worker turn that failed because a
+// filesystem was full is re-dispatched with. The settlement path re-dispatches
+// it within the stall budget (factoryStallRetryLimit) and, past the budget,
+// confirms a worker failure whose reason names the full filesystem.
+const factoryDiskFullCause = "disk full: "
 
 // resumeCheckpoint resets the worker's checkout to the checkpoint head a
 // stalled turn recorded, so the retry continues from the committed work rather
@@ -932,6 +967,12 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
+		if errors.Is(err, errFrameTooLarge) {
+			// The bridge refused an oversized frame before writing any of
+			// it, so the prompt was never sent: the step is refused, and
+			// can be retried, rather than left uncertain (design D4).
+			err = fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
 		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryWorkerRestarted(err) && !isFactoryWorkerExited(err) && !isFactoryProviderLimited(err) && !isFactoryProviderCapacity(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
@@ -1666,7 +1707,15 @@ func factoryEffectRole(kind string) string {
 	return ""
 }
 
-// factoryDescribeDiff reads the full diff the branch carries against the item's
+// factoryDescribeDiffLimit bounds the diff text a describe prompt carries:
+// the full diffstat is always kept, the diff itself is cut at a file boundary
+// past this many bytes, and the files left out are named (design D2).
+const factoryDescribeDiffLimit = 200 << 10
+
+// factoryDescribeLeftOutCap bounds how many left-out paths the prompt names.
+const factoryDescribeLeftOutCap = 100
+
+// factoryDescribeDiff reads the diff the branch carries against the item's
 // base, which the describe step is shown so its narration describes the whole
 // change rather than its last round (design D7).
 func (w *factoryWorkers) factoryDescribeDiff(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect) (string, error) {
@@ -1695,11 +1744,134 @@ func (w *factoryWorkers) factoryDescribeDiff(ctx context.Context, item FactoryIt
 	}
 	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
 	defer cancel()
+	// A branch that merged its target during the round stands behind the
+	// merge, so the round's base measures the target's own work too: the
+	// pull request's base moves the diff to their merge base when that is
+	// newer (design D1).
+	prBase := ""
+	if len(item.PRs) > 0 {
+		prBase = item.PRs[len(item.PRs)-1].BaseSHA
+	}
+	base = w.factoryDescribeBase(ctx, a.Project, base, prBase, head)
+	stat, serr := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "diff", "--stat=200", base+".."+head)
+	if serr != nil {
+		return "", fmt.Errorf("%w: describe diffstat: %v", ErrFactoryUncertain, serr)
+	}
 	raw, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "diff", base+".."+head)
 	if err != nil {
 		return "", fmt.Errorf("%w: describe diff: %v", ErrFactoryUncertain, err)
 	}
-	return string(raw), nil
+	return factoryDescribeBoundedDiff(string(stat), raw, base, head), nil
+}
+
+// factoryDescribeBase is the base the describe step's diff is measured from.
+// When the branch has since merged its target, the round's base sits behind
+// the merge and the diff would carry the target's own work; the base then
+// moves to the merge base of the pull request's base and the head when that
+// merge base is newer than the round's base (design D1). A pull request base
+// that is empty, the round's base itself or missing from this checkout
+// leaves the round's base in place.
+func (w *factoryWorkers) factoryDescribeBase(ctx context.Context, dir, base, prBase, head string) string {
+	if prBase == "" || prBase == base || w == nil || w.fleet == nil || w.fleet.git == nil {
+		return base
+	}
+	out, err := w.fleet.git.runCtx(ctx, dir, Credential{}, "merge-base", prBase, head)
+	if err != nil {
+		return base
+	}
+	mb := strings.TrimSpace(string(out))
+	if mb == "" {
+		return base
+	}
+	if _, err := w.fleet.git.runCtx(ctx, dir, Credential{}, "merge-base", "--is-ancestor", base, mb); err != nil {
+		return base
+	}
+	return mb
+}
+
+// factoryDescribeBoundedDiff composes the describe prompt's diff text: the
+// full diffstat first, then the whole diff of every file that fits within
+// factoryDescribeDiffLimit, skipping a file that does not fit and going on to
+// later, smaller ones. When any file was left out, the text ends naming them
+// and the command that reads them in the worker's checkout (design D2).
+func factoryDescribeBoundedDiff(stat string, raw []byte, base, head string) string {
+	var b strings.Builder
+	b.WriteString(stat)
+	if stat != "" && !strings.HasSuffix(stat, "\n") {
+		b.WriteString("\n")
+	}
+	total := 0
+	var leftOut []string
+	for _, file := range factoryDescribeDiffFiles(string(raw)) {
+		if total+len(file.text) > factoryDescribeDiffLimit {
+			leftOut = append(leftOut, file.path)
+			continue
+		}
+		b.WriteString(file.text)
+		total += len(file.text)
+	}
+	if len(leftOut) > 0 {
+		fmt.Fprintf(&b, "%d files are not shown here because the change is large. Read them in the checkout with git diff %s..%s -- <path>:\n", len(leftOut), base, head)
+		if len(leftOut) > factoryDescribeLeftOutCap {
+			leftOut = leftOut[:factoryDescribeLeftOutCap]
+		}
+		for _, path := range leftOut {
+			b.WriteString(path + "\n")
+		}
+	}
+	return b.String()
+}
+
+// factoryDescribeDiffFile is one file's whole diff, split off at its header.
+type factoryDescribeDiffFile struct {
+	path string
+	text string
+}
+
+// factoryDescribeDiffFiles splits a unified diff at the `diff --git ` lines
+// that begin each file's section, answering each file's whole diff and its
+// path. A diff that carries no such line is one chunk with no path. Each
+// section is sliced out of raw once, so the split is linear in the diff's
+// size and the describe step's time budget does not grow with it.
+func factoryDescribeDiffFiles(raw string) []factoryDescribeDiffFile {
+	if raw == "" {
+		return nil
+	}
+	var files []factoryDescribeDiffFile
+	sectionStart := -1
+	path := ""
+	for i := 0; i < len(raw); {
+		next := len(raw)
+		if j := strings.IndexByte(raw[i:], '\n'); j >= 0 {
+			next = i + j + 1
+		}
+		line := raw[i:next]
+		if strings.HasPrefix(line, "diff --git ") {
+			if sectionStart >= 0 {
+				files = append(files, factoryDescribeDiffFile{path: path, text: raw[sectionStart:i]})
+			}
+			sectionStart = i
+			path = factoryDescribeDiffPath(line)
+		}
+		i = next
+	}
+	if sectionStart >= 0 {
+		files = append(files, factoryDescribeDiffFile{path: path, text: raw[sectionStart:]})
+	}
+	if len(files) == 0 {
+		return []factoryDescribeDiffFile{{text: raw}}
+	}
+	return files
+}
+
+// factoryDescribeDiffPath is the path a `diff --git` header names: the
+// target side of the pair, so a renamed file is read under its new name.
+func factoryDescribeDiffPath(header string) string {
+	rest := strings.TrimSpace(strings.TrimPrefix(header, "diff --git "))
+	if i := strings.LastIndex(rest, " b/"); i >= 0 {
+		return rest[i+3:]
+	}
+	return rest
 }
 
 // factoryItemWorker is one recorded worker by its agent identity.
@@ -1881,6 +2053,12 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
+		if errors.Is(err, errFrameTooLarge) {
+			// The bridge refused an oversized frame before writing any of
+			// it, so the prompt was never sent: the step is refused, and
+			// can be retried, rather than left uncertain (design D4).
+			err = fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
 		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryProviderLimited(err) && !isFactoryProviderCapacity(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
@@ -2502,6 +2680,10 @@ func (f *Fleet) endFactoryRuntime(rt *agentRuntime, a Agent, worker FactoryWorke
 	if err := f.ws.PutAgent(a); err != nil {
 		return fmt.Errorf("factory: persist parked worker: %w", err)
 	}
+	// The worker's temp root ends with the runtime that built in it
+	// (factory-worker-tmp, R2): the process is stopped and confirmed gone
+	// above, so nothing builds there any more, and a resume recreates it.
+	f.removeWorkerTmp(worker.AgentID)
 	f.closeTerminals(worker.AgentID)
 	rt.stopTimeout()
 	if f.egress != nil {

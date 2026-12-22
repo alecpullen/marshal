@@ -22,7 +22,7 @@ import (
 
 // viewerMaxFrameBytes is the largest frame a viewer connection reads: P3's
 // frame cap, rpc.MaxFrameBytes.
-const viewerMaxFrameBytes = 64 << 20
+const viewerMaxFrameBytes = defaultMaxLineBytes
 
 // ViewersEnv is the variable the bridge names a container's viewer socket in
 // (decision 3).
@@ -230,6 +230,12 @@ func viewerHostRunConfig(log *slog.Logger, home string, trustStore *trust.Store,
 // (P4 D2): stdio serves the bridge's own connection while any number of
 // marshal clients attach on the socket.
 func RunWithViewers(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, path string) error {
+	return RunWithViewersOptions(ctx, stdin, stdout, stderr, path, RunOptions{})
+}
+
+// RunWithViewersOptions is RunWithViewers with the options a stdio agent is
+// given.
+func RunWithViewersOptions(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, path string, runOpts RunOptions) error {
 	log := logging.New(stderr, acpLogLevel(), false)
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -249,6 +255,7 @@ func RunWithViewers(ctx context.Context, stdin io.Reader, stdout, stderr io.Writ
 	}
 	cfg.startRuntime = func(ctx context.Context, opts ...app.Option) (*app.Runtime, error) {
 		opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
+		opts = appendCoordinatorOptions(opts, runOpts.Coordinator)
 		return app.StartRuntime(ctx, opts...)
 	}
 	cfg.lister = newPerCwdLister()

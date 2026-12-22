@@ -353,6 +353,7 @@ func init() {
 	migrations = append(migrations, migrateMessageReflection)
 	migrations = append(migrations, migrateToolAuditVerification)
 	migrations = append(migrations, migrateSkillDrafts)
+	migrations = append(migrations, migrateProjectSuggestions)
 }
 
 // migrateChunkLexicalIndex (version 6) populates chunk_fts for the chunk rows

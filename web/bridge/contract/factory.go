@@ -348,6 +348,23 @@ type FactoryConfig struct {
 	// It is normalized where a draft is made and omitted when empty, so a
 	// configuration written before touches existed keeps its bytes.
 	Touches []string `json:"touches,omitempty"`
+	// Escalation is the budget the factory spends before a convergence or
+	// allowance stop reaches a person. It is optional and omitted when unset,
+	// so a configuration written before escalation existed keeps its bytes.
+	Escalation *FactoryEscalation `json:"escalation,omitempty"`
+}
+
+// FactoryEscalation is the budget the factory spends before a convergence or
+// allowance stop reaches a person.
+type FactoryEscalation struct {
+	// Rounds is how many guided rounds to grant, each carrying the retry brief.
+	Rounds int `json:"rounds,omitempty"`
+	// ImplementerFallback is the implementer route to try once the guided
+	// rounds are spent; empty means no fallback.
+	ImplementerFallback json.RawMessage `json:"implementerFallback,omitempty"`
+	// FallbackRounds is how many rounds the fallback route gets (default 1
+	// when a fallback is set).
+	FallbackRounds int `json:"fallbackRounds,omitempty"`
 }
 
 // FactorySourceRef is one file at one ref, as a create or an update names it:
@@ -669,10 +686,27 @@ type FactoryChoice struct {
 
 // FindingAnswer is a repeat review's answer about one blocking or should-fix
 // finding of the review before it: whether the repair fixed it (design D5). ID
-// is the id the repair review prompt gave that finding.
+// is the id the repair review prompt gave that finding. Verdict is accepted or
+// rejected when the implementer disputed or deferred the finding, and Reason is
+// the reviewer's wording for it; both are optional and appended after Fixed,
+// so an answer written before they existed replays unchanged.
 type FindingAnswer struct {
-	ID    string `json:"id"`
-	Fixed bool   `json:"fixed"`
+	ID      string `json:"id"`
+	Fixed   bool   `json:"fixed"`
+	Verdict string `json:"verdict,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// FindingResponse is an implementer's answer to one finding it was sent. ID is
+// "<round>/<index>", as the repair prompt listed the finding; Status is fixed,
+// disputed or deferred, or unanswered when the report did not mention the id;
+// Where is what a fixed answer names as its commit or path:line, and Reason is
+// why a disputed or deferred answer says so.
+type FindingResponse struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Where  string `json:"where,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // FactoryOCRDisposition is the reviewer's validated adjudication of one OCR
@@ -750,6 +784,11 @@ type FactoryReport struct {
 	// this report's retained findings. It is omitted when empty and appended
 	// last, so a report journalled before it existed keeps its bytes.
 	OCRDispositions []FactoryOCRDisposition `json:"ocrDispositions,omitempty"`
+	// FindingResponses is an implementer's answer to each finding its repair
+	// report was sent: fixed, disputed or deferred, or unanswered when the
+	// report did not mention the id. It is omitted when empty and appended
+	// last, so a report journalled before it existed keeps its bytes.
+	FindingResponses []FindingResponse `json:"findingResponses,omitempty"`
 }
 
 // FactoryNarration is the engineer's account of the change: the issue and the
@@ -1416,9 +1455,10 @@ type FactoryEvent struct {
 	// what was unpublished (multi-host factory design H7, decision 3). It is
 	// omitted on every other event, so an earlier record keeps its bytes.
 	HostLoss *FactoryHostLoss `json:"hostLoss,omitempty"`
-	// Auto marks an event the factory journalled on a person's behalf: a check,
-	// retry or settlement a person would otherwise have had to send. Omitted
-	// when false, so every earlier record keeps its bytes.
+	// Auto marks an event the factory journalled on a person's behalf — a
+	// check, retry or settlement — or an entry the factory wrote on its own,
+	// without a person: an escalation grant or fallback (factory auto-settle).
+	// Omitted when false, so every earlier record keeps its bytes.
 	Auto bool `json:"auto,omitempty"`
 }
 

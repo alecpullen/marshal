@@ -147,7 +147,10 @@ repair section.
   round of the approval, and that count has not fallen across the last three
   reviews, the item stops with a new decision, `not_converging`. Not falling
   means: this review's count is at least the previous one, and the previous
-  one is at least the one before.
+  one is at least the one before. Counts alone are not enough: the newest
+  review's sending-back findings must also substantially repeat the earlier
+  findings in the window (the same path and an overlapping title or body), so
+  a repair that keeps finding different defects keeps running.
 - **The reason** lists the counts and the open findings' titles.
 - **Against the evidence:**
   - Plan 22 would have stopped at round 9, with counts 1, 1, 1, instead of
@@ -155,7 +158,9 @@ repair section.
   - Legibility 1 would have reached ready at round 3 under C1 alone.
 - **Exempt rounds:** CI failures and conflict repairs are not reviews, so
   they neither feed nor trip the rule. Rounds from an earlier approval do not
-  count.
+  count. A review that follows a conflict-merge round (a target merge or a
+  restack repair) does not count either when its findings concern only the
+  pull request description.
 - **The window is a constant, not a setting.** Revisit it with real runs.
 
 ### C4. The person can accept an item with known findings

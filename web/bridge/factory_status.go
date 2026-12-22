@@ -699,6 +699,7 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		NextRound:         factoryNextRound(item, next),
 		RetryNeedsRounds:  factoryRetryNeedsRounds(item, next),
 		RetryNeedsMerges:  factoryRetryNeedsMerges(item, next),
+		RetryBrief:        factoryRetryBrief(item),
 		Actions:           factoryAdmittedActions(item, nil, queue.itemsFunc(), now),
 		Priority:          priority.Own,
 		EffectivePriority: priority.Effective,
@@ -735,6 +736,11 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	if a.controller != nil {
 		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
+		if st.WaitingOn == contract.FactoryWaitingNeed || st.WaitingOn == contract.FactoryWaitingNotAlongside {
+			// The queue names the items a need or a not-alongside wait waits
+			// for, so the status carries them (design D3).
+			_, st.WaitingItems = queue.waiting(item)
+		}
 		// The plan change the person has to answer travels with the status so
 		// a client opens the one thing being asked without reading the item's
 		// whole proposal history (plan change review plan, task 1). It is

@@ -161,6 +161,87 @@ void main() {
     });
   });
 
+  group('the change waiting for the person', () {
+    FactoryItemStatus pendingStatus({String id = 'rev-1'}) =>
+        FactoryItemStatus.fromJson({
+          ...personStatus('item-1').toJson(),
+          'pendingRevision': {
+            'id': id,
+            'version': 3,
+            'baseRevision': 1,
+            'baseHash': 'hash-1',
+            'candidateHash': 'candidate-$id',
+            'createdBy': 'marshal',
+            'createdAt': '2026-12-15T11:00:00Z',
+            'status': 'proposed',
+          },
+        });
+
+    test('is named by the status when the item is a summary', () {
+      // The Floor's list reads summaries, which carry no proposals.
+      final waiting = planChangeWaitingOn(factoryItem(), pendingStatus());
+      expect(waiting?.createdBy, 'marshal');
+      expect(waiting?.createdAt, DateTime.utc(2026, 12, 15, 11));
+    });
+
+    test('is named by the journal when there is no status', () {
+      final waiting = planChangeWaitingOn(
+        factoryItem(proposals: [proposal()]),
+        null,
+      );
+      expect(waiting?.createdBy, 'studio');
+    });
+
+    test('is gone once answered, though the status still names it', () {
+      for (final status in ['authorized', 'rejected', 'superseded']) {
+        expect(
+          planChangeWaitingOn(
+            factoryItem(proposals: [proposal(status: status)]),
+            pendingStatus(),
+          ),
+          isNull,
+          reason: status,
+        );
+      }
+    });
+
+    test('is a newer change the journal at hand does not hold yet', () {
+      final waiting = planChangeWaitingOn(
+        factoryItem(proposals: [proposal(status: 'rejected')]),
+        pendingStatus(id: 'rev-2'),
+      );
+      expect(waiting?.createdBy, 'marshal');
+    });
+
+    test('is none without a change, or on a closed item', () {
+      expect(planChangeWaitingOn(factoryItem(), null), isNull);
+      expect(
+        planChangeWaitingOn(factoryItem(state: 'closed'), pendingStatus()),
+        isNull,
+      );
+    });
+
+    test('names the row of a summary item too', () {
+      final statuses = {('strix', 'item-1'): pendingStatus()};
+      final orders = buildFloorModel(
+        items: [(host: 'strix', item: factoryItem(state: 'ready'))],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        statuses: statuses,
+      ).allOrders;
+      final you = floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      ).first;
+      expect(you.title, 'Waiting on you');
+      expect(you.rows.single.nowLine, planChangeWaitingLabel);
+    });
+  });
+
   group('the Floor row', () {
     test('says a plan change waits for you, and opens it', () {
       final orders = ordersOf([

@@ -13,6 +13,7 @@ import 'provider_words.dart';
 import 'queue_graph_layout.dart';
 import 'queue_model.dart' show QueueRow;
 import 'rack_model.dart';
+import 'revision_model.dart' show PlanChangeWaiting, planChangeWaitingOn;
 import 'thread_ref.dart';
 import 'work_item_model.dart';
 
@@ -37,6 +38,7 @@ class FloorOrderSummary {
     this.pauseWords,
     this.handover = false,
     this.workerAsk,
+    this.planChange,
     this.priority = const PriorityInfo.normal(),
     this.placedHost = '',
     this.unreachableSince,
@@ -87,6 +89,11 @@ class FloorOrderSummary {
   /// or a question, as the bridge's queue reported it. Null otherwise — the
   /// Floor never guesses a worker's ask from anything but that answer.
   final FactoryWorkerAsk? workerAsk;
+
+  /// The plan change waiting for the person's authorization, or null when none
+  /// is. One the person authorized applies at the item's next step and is not
+  /// their move any more, so it is not held here.
+  final PlanChangeWaiting? planChange;
 
   /// The host the item's work runs on, as the home placed it (multi-host
   /// factory design H5, decision 3), or empty when it is placed on no host
@@ -2106,6 +2113,7 @@ FloorOrderSummary _summarize(
     pauseWords: paused ? pauseWords!.trim() : null,
     handover: handover,
     workerAsk: waitsOnPerson(waiting) ? wait?.ask : null,
+    planChange: planChangeWaitingOn(item, itemStatus),
     priority: _priorityOf(
       own: itemStatus?.priority ?? item.priority,
       effective: itemStatus?.effectivePriority,

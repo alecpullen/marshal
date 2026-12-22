@@ -179,6 +179,7 @@ var migrationColumns = []columnAdd{
 	{"tool_calls", "step_seq", "INTEGER"},
 	{"tool_calls", "tool_call_id", "TEXT"},
 	{"turn_metrics", "intent_nudges", "INTEGER NOT NULL DEFAULT 0"},
+	{"turn_metrics", "progress_nudges", "INTEGER NOT NULL DEFAULT 0"},
 	{"turn_metrics", "reasoning_replayed_chars", "INTEGER NOT NULL DEFAULT 0"},
 	{"turn_metrics", "reasoning_trimmed", "INTEGER NOT NULL DEFAULT 0"},
 	// Trusted Factory dispatch attribution and coverage. Rows written before
@@ -309,14 +310,15 @@ func (db *DB) runMigrations(tx execer) error {
 // tableColumns. The list is the union of every table referenced by
 // Migrate()'s column-add backfill branches.
 var allowedTableInfo = map[string]bool{
-	"tool_calls":     true,
-	"files":          true,
-	"messages":       true,
-	"agent_sessions": true,
-	"turn_metrics":   true,
-	"symbols":        true,
-	"file_writes":    true,
-	"file_reads":     true,
+	"tool_calls":          true,
+	"files":               true,
+	"messages":            true,
+	"agent_sessions":      true,
+	"turn_metrics":        true,
+	"symbols":             true,
+	"file_writes":         true,
+	"file_reads":          true,
+	"project_suggestions": true,
 }
 
 // tableColumns returns the set of column names for the given table, read

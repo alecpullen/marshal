@@ -344,6 +344,137 @@ func factoryStackConflictNeedIDs(i FactoryItem, heads []string) []string {
 	return ids
 }
 
+// factoryNeedActive reports whether need is unmerged and still owned by the
+// factory: one of the active working states whose own turns move its head. A
+// ready, merged, stopped or closed need is settled, and a conflict it is part
+// of is the person's to resolve.
+func factoryNeedActive(need FactoryItem) bool {
+	if factoryNeedMerged(need) {
+		return false
+	}
+	switch need.State {
+	case "queued", "implementing", "reviewing", "repairing", "checking":
+		return true
+	}
+	return false
+}
+
+// factoryConflictNeedsWaiting answers the conflicting needs that are unmerged
+// and still owned by the factory. When at least one is, the conflict is a wait
+// and no need_conflict question is raised until every conflicting need is
+// settled.
+func factoryConflictNeedsWaiting(view factoryItemView, ids []string) []string {
+	var waiting []string
+	for _, id := range ids {
+		need, ok := factoryEdgeTarget(view, id)
+		if !ok || !factoryNeedActive(need) {
+			continue
+		}
+		waiting = append(waiting, id)
+	}
+	return waiting
+}
+
+// factoryNeedBlockID answers the need a factoryStackPlan error names.
+func factoryNeedBlockID(err error) (string, bool) {
+	var block *factoryNeedBlock
+	if !errors.As(err, &block) || block.need == "" {
+		return "", false
+	}
+	return block.need, true
+}
+
+// factoryNeedConflictStackSnapshot is the plan a waiting need conflict records:
+// it names every need at its head and merge state when the item began waiting,
+// so stacking is tried again once a need's head moves or merges.
+func factoryNeedConflictStackSnapshot(view factoryItemView, i FactoryItem) FactoryStack {
+	stack := FactoryStack{BaseBranch: factoryTargetBranch(i), Kind: factoryStackTarget, State: factoryStackWaiting}
+	if i.Stack != nil {
+		stack = *i.Stack
+		stack.State = factoryStackWaiting
+		stack.Needs = append([]FactoryStackNeed(nil), i.Stack.Needs...)
+	}
+	if len(stack.Needs) == 0 {
+		for _, id := range i.Needs {
+			stack.Needs = append(stack.Needs, FactoryStackNeed{ItemID: id})
+		}
+	}
+	for n := range stack.Needs {
+		need, ok := factoryEdgeTarget(view, stack.Needs[n].ItemID)
+		if !ok {
+			stack.Needs[n].Merged = false
+			stack.Needs[n].HeadSHA = ""
+			continue
+		}
+		stack.Needs[n].Merged = factoryNeedMerged(need)
+		stack.Needs[n].HeadSHA = factoryNeedHead(need)
+	}
+	return stack
+}
+
+// factoryNeedConflictWaitingMessage is the history message a need-conflict wait
+// journals, naming the needs it waits for when the view holds them.
+func factoryNeedConflictWaitingMessage(view factoryItemView, ids []string) string {
+	names := make([]string, 0, len(ids))
+	for _, id := range ids {
+		names = append(names, factoryNeedLabel(view, id))
+	}
+	if len(names) == 0 {
+		return "waiting for a conflicting need that is still in progress to move or merge; stacking is tried again when it does"
+	}
+	return "waiting for the conflicting need " + factoryJoinNeedLabels(names) + " to move or merge; stacking is tried again when it does"
+}
+
+// factoryWaitNeedConflict records the item waiting on a need conflict instead
+// of raising the person's need_conflict question. The item waits in the queue,
+// with the needs' heads recorded, so stacking is tried again when a need's head
+// moves or merges.
+func factoryWaitNeedConflict(i *FactoryItem, view factoryItemView, ids []string, now time.Time) {
+	if i == nil || i.Decision != nil {
+		return
+	}
+	stack := factoryNeedConflictStackSnapshot(view, *i)
+	i.State = "queued"
+	i.Stack = &stack
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "need_conflict_waiting", Message: factoryNeedConflictWaitingMessage(view, ids)})
+}
+
+// factoryNeedConflictWaiting reports whether the item's newest need-conflict
+// event is a wait: a conflict with needs the factory still owns, waiting for a
+// need's head to move or merge rather than for the person to answer.
+func factoryNeedConflictWaiting(i FactoryItem) bool {
+	for n := len(i.History) - 1; n >= 0; n-- {
+		switch i.History[n].Kind {
+		case "need_conflict_waiting":
+			return i.Stack != nil && i.Stack.State == factoryStackWaiting && i.Decision == nil
+		case "need_conflict_resolved", "need_conflict_answered", "need_conflict_retry":
+			return false
+		}
+	}
+	return false
+}
+
+// factoryNeedConflictWaitingChanged reports whether a need's head or merge
+// state has moved since the item began waiting on a need conflict.
+func factoryNeedConflictWaitingChanged(view factoryItemView, i FactoryItem) bool {
+	if i.Stack == nil {
+		return true
+	}
+	for _, need := range i.Stack.Needs {
+		current, ok := factoryEdgeTarget(view, need.ItemID)
+		if !ok {
+			return true
+		}
+		if factoryNeedMerged(current) != need.Merged {
+			return true
+		}
+		if factoryNeedHead(current) != need.HeadSHA {
+			return true
+		}
+	}
+	return false
+}
+
 // The kinds of need a plan cannot build on. They tell the decision that raises
 // the block which sentence to write; the plan's own wrapped errors are unchanged.
 const (

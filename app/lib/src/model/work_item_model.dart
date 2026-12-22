@@ -9,6 +9,7 @@ import 'inbox_model.dart';
 import 'merge_order.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
+import 'plan_progress.dart' show PlanTaskStep, planTaskStepsOf;
 import 'provider_words.dart';
 import 'revision_model.dart' show PlanChangeView;
 import 'thread_ref.dart';
@@ -883,6 +884,10 @@ String whoActed(FactoryItem item, FactoryEvent event) {
       event.kind == 'publish_failed') {
     return 'The factory';
   }
+  // An entry the factory wrote on its own carries `auto`: an escalation grant,
+  // fallback or restore has no effect and no role prefix, so without this it
+  // would be shown as the person's own action (factory stop escalation).
+  if (event.auto == true) return 'The factory';
   final named = actorWords(event.provenance?.actor);
   if (named != null) return named;
   for (final effect in item.effects) {
@@ -1874,6 +1879,8 @@ List<Ask> asksOf(
   final decision = waitsForChecksItself(item) ? null : item.decision;
   if (decision != null && decision.kind == 'question') {
     asks.add(_questionAsk(host, item, thread, decision, since));
+  } else if (decision != null && decision.kind == 'finding_dispute') {
+    asks.add(_findingDisputeAsk(host, item, thread, decision, since));
   } else if (decision != null && isNeedDecision(decision.kind)) {
     // A need that failed, a base the needs no longer share, or a pull request
     // the forge cannot move: each is answered by dropping the need the item
@@ -2102,7 +2109,7 @@ List<Ask> asksOf(
           // (the Inbox) opens that item rather than the ask's own.
           if (waiting != null)
             AskAction(
-              'Open ${waiting.shortID}',
+              openNeedLabel(waiting),
               primary: true,
               kind: AskActionKind.open,
               opens: waiting.id,
@@ -2213,6 +2220,55 @@ Ask _questionAsk(
       // A choice is answered by its own button, so the reply is the card's
       // primary only when there is nothing else to press.
       AskAction('Answer', primary: choices.isEmpty, kind: AskActionKind.reply),
+    ],
+    since: DateTime.tryParse(decision.createdAt) ?? since,
+    source: AskSource.factory,
+    project: item.projectRoot,
+    scope: AskScope.projectWide,
+  );
+}
+
+/// The ask a disputed finding builds (factory finding dialogue D3): the finding
+/// title is the reason's clause before the bridge's colon, and the body is the
+/// two sides both gave. The three choice labels are the card's actions, with
+/// the reviewer's side primary and first.
+Ask _findingDisputeAsk(
+  String host,
+  FactoryItem item,
+  ThreadRef thread,
+  FactoryDecision decision,
+  DateTime since,
+) {
+  final reason = decision.reason.trim();
+  final cut = reason.indexOf(':');
+  final title = (cut < 0 ? reason : reason.substring(0, cut)).trim();
+  final body = cut < 0 ? '' : reason.substring(cut + 1).trim();
+  var labels = [
+    for (final choice in decision.choices ?? const <FactoryChoice>[])
+      choice.label.trim(),
+  ];
+  if (labels.isEmpty) {
+    labels = const [
+      'Side with the implementer',
+      'Side with the reviewer',
+      'Stop',
+    ];
+  }
+  const reviewer = 'Side with the reviewer';
+  final ordered = [
+    if (labels.contains(reviewer)) reviewer,
+    for (final label in labels)
+      if (label != reviewer && label.isNotEmpty) label,
+  ];
+  return Ask(
+    host: host,
+    id: '${item.id}:decision',
+    kind: AskKind.decision,
+    thread: thread,
+    title: title.isEmpty ? 'A finding is disputed' : title,
+    body: body,
+    actions: [
+      for (final label in ordered) AskAction(label, primary: label == reviewer),
     ],
     since: DateTime.tryParse(decision.createdAt) ?? since,
     source: AskSource.factory,
@@ -2342,6 +2398,70 @@ WorkerState workerStateOf(FactoryItem item, FactoryWorker worker) {
   };
 }
 
+/// When [worker]'s newest step ran, from the item's effects, or null when
+/// the record names none this build can read.
+///
+/// It is the same step [workerStateOf] reads, timed by its `createdAt`, so
+/// the Agents table's Time column sits beside the state that describes it.
+DateTime? workerTimeOf(FactoryItem item, FactoryWorker worker) {
+  final effects = item.effects;
+  final spawn = effects.indexWhere((e) => e.id == worker.spawnEffectID);
+  if (spawn < 0) return null;
+  final later = {
+    for (final other in item.workers)
+      if (other.spawnEffectID != worker.spawnEffectID &&
+          other.role == worker.role)
+        other.spawnEffectID,
+  };
+  var latest = effects[spawn];
+  for (var i = spawn + 1; i < effects.length; i++) {
+    final effect = effects[i];
+    if (later.contains(effect.id)) break;
+    if (effect.workerRole != worker.role) continue;
+    if (effect.kind == 'spawn') break;
+    if (_workerStepKinds.contains(effect.kind)) latest = effect;
+  }
+  return DateTime.tryParse(latest.createdAt);
+}
+
+/// What the action that opens the merge coming first says: the item's title
+/// when it is known, cut to fit a button, else its short id.
+String openNeedLabel(MergeOrderNeed need) {
+  final title = need.title.trim();
+  if (title.isEmpty) return 'Open ${need.shortID}';
+  return title.length <= 28
+      ? 'Open $title'
+      : 'Open ${title.substring(0, 27).trimRight()}…';
+}
+
+/// When [worker] was started, from its spawn effect, or null when the item's
+/// effects do not hold it.
+DateTime? workerStartOf(FactoryItem item, FactoryWorker worker) {
+  for (final effect in item.effects) {
+    if (effect.id == worker.spawnEffectID) {
+      return DateTime.tryParse(effect.createdAt);
+    }
+  }
+  return null;
+}
+
+/// The model [role]'s turns run on: the route the implementer's turn was
+/// admitted on, else the approved routing for the role; empty when none names
+/// one (the planner has no routing of its own).
+String workerModelOf(
+  String role,
+  FactoryConfig config,
+  FactoryItemStatus? status,
+) {
+  if (role == 'implementer') {
+    final route = status?.route?.model.trim() ?? '';
+    if (route.isNotEmpty) return route;
+    return RouteSpec.of(config.implementerRouting).model;
+  }
+  if (role == 'reviewer') return RouteSpec.of(config.reviewerRouting).model;
+  return '';
+}
+
 /// One worker as a work item's screen draws it.
 class WorkItemWorker {
   const WorkItemWorker({
@@ -2350,6 +2470,9 @@ class WorkItemWorker {
     required this.role,
     required this.parked,
     required this.state,
+    this.at,
+    this.startedAt,
+    this.model = '',
   });
 
   final String agentID;
@@ -2364,6 +2487,28 @@ class WorkItemWorker {
 
   /// What the item's own record confirms about this worker.
   final WorkerState state;
+
+  /// When the worker's newest step ran, from the item's effects, or null
+  /// when the record names none: the Agents table draws "—" then.
+  final DateTime? at;
+
+  /// When the worker was started, from its spawn effect, or null when the
+  /// record names none.
+  final DateTime? startedAt;
+
+  /// The model the worker's role runs on, from the turn's route or the
+  /// approved routing; empty when the record names none.
+  final String model;
+
+  /// How long the worker has worked: from its start to now while it works,
+  /// and to its newest step otherwise. Null when the record names no start.
+  Duration? workedFor(DateTime now) {
+    final start = startedAt;
+    if (start == null) return null;
+    final end = state == WorkerState.working ? now : (at ?? now);
+    final span = end.difference(start);
+    return span.isNegative ? Duration.zero : span;
+  }
 
   /// The role in the design system's words.
   String get words => roleWords(role);
@@ -3839,6 +3984,7 @@ class WorkItemView {
     required this.status,
     this.retryNeedsRounds = true,
     this.retryNeedsMerges = false,
+    this.retryBrief = '',
     required this.endWord,
     required this.lastActive,
     required this.version,
@@ -3850,6 +3996,8 @@ class WorkItemView {
     required this.workerID,
     required this.revision,
     required this.baseHash,
+    this.branch = '',
+    this.createdAt,
     required this.plan,
     required this.spec,
     required this.settings,
@@ -3889,7 +4037,13 @@ class WorkItemView {
     this.blockedQueuedCount = 0,
     this.canSoftStart = false,
     this.ocr,
+    this.planSteps = const [],
   });
+
+  /// The approved plan's `## Task N` headings as the Overview checklist
+  /// draws them: done where the implementer's commits name a task, stopped at
+  /// the first undone step of a stopped item, pending for the rest.
+  final List<PlanTaskStep> planSteps;
 
   /// The newest round's Open Code Review shadow evidence, or null when the
   /// round recorded none — the legacy record, and every project with OCR off.
@@ -3977,6 +4131,7 @@ class WorkItemView {
     FactoryItemStatus? status,
     DateTime? now,
     bool whole = true,
+    FactoryWorkerProgress? progress,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -3993,6 +4148,7 @@ class WorkItemView {
           const <FactoryResolvedAcceptanceCriterion>[],
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
       retryNeedsMerges: status?.retryNeedsMerges ?? false,
+      retryBrief: status?.retryBrief ?? '',
       discarded: _discardedOf(item),
       // An approved item reads its approval's record; a draft reads its own.
       // Both were copied from the request when the text was read.
@@ -4013,7 +4169,17 @@ class WorkItemView {
       workerID: workerIDOf(item),
       revision: approval?.revision ?? 0,
       baseHash: approval?.planHash ?? '',
+      branch: item.branch,
+      createdAt: DateTime.tryParse(item.createdAt) ?? lastActiveOfItem(item),
       plan: approval?.plan ?? item.draft.plan,
+      planSteps: planTaskStepsOf(
+        approval?.plan ?? item.draft.plan,
+        done: progress != null && progress.known ? progress.tasksDone : null,
+        stopped:
+            item.state == 'stopped' ||
+            item.state == 'stopping' ||
+            statusOfItem(item, held: held) == ThreadStatus.failed,
+      ),
       spec: approval?.spec ?? item.draft.spec,
       settings: _settings(config, approval, roundLine: roundLineOf(item)),
       workers: [
@@ -4024,6 +4190,9 @@ class WorkItemView {
             role: worker.role,
             parked: worker.parked,
             state: workerStateOf(item, worker),
+            at: workerTimeOf(item, worker),
+            startedAt: workerStartOf(item, worker),
+            model: workerModelOf(worker.role, config, status),
           ),
       ],
       checks: [
@@ -4262,6 +4431,12 @@ class WorkItemView {
   /// merges (design D3, D7). With no status this is false.
   final bool retryNeedsMerges;
 
+  /// The instruction the bridge suggests for a retry of the item's current
+  /// decision: the findings that keep it from converging, or the failure that
+  /// stopped it. Empty when there is none. The retry form pre-fills its note
+  /// with it, in place of `Continue`.
+  final String retryBrief;
+
   /// The word beside the strip for an ending item, or null.
   final String? endWord;
 
@@ -4308,6 +4483,12 @@ class WorkItemView {
   /// than rebased.
   final int revision;
   final String baseHash;
+
+  /// The branch the item's work is on: what the property column names.
+  final String branch;
+
+  /// When the item was created, as its record says: what "Started" counts from.
+  final DateTime? createdAt;
 
   final String plan;
   final String spec;
@@ -4439,6 +4620,22 @@ class WorkItemView {
     // it can name: the merge is left as it was rather than replaced by a
     // guess.
     return null;
+  }
+
+  /// The stage alone, in the design system's words: no end word, which the
+  /// status chip beside it already says.
+  String get stageName {
+    if (decisionKind == 'delivery_decision') return 'Merged';
+    return switch (stage) {
+      Stage.plan => 'Planning',
+      Stage.implement => 'Implementing',
+      Stage.checks => stageWordsOfChecks,
+      Stage.review =>
+        checksRunBesideReviewOf(state, checks.map((check) => check.state))
+            ? reviewingWithChecksWords
+            : 'Reviewing',
+      Stage.ready => 'Ready for review',
+    };
   }
 
   /// The stage in the design system's words, with the end word beside it.

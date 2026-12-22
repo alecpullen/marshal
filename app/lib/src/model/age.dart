@@ -19,3 +19,11 @@ String relativeAge(DateTime at, DateTime now) {
   }
   return '${elapsed.inDays}d';
 }
+
+/// How long something took, in the same words as [relativeAge]: "8m",
+/// "1h 12m", "2d". Under a minute reads "<1m" rather than "now", because a
+/// span is not an age.
+String durationWords(Duration span) {
+  if (span.inMinutes < 1) return '<1m';
+  return relativeAge(DateTime(2000), DateTime(2000).add(span));
+}

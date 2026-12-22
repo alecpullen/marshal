@@ -1146,10 +1146,20 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 		}
 		admission.Release()
 	}
+	var todosBefore map[string]bool
+	if toolName == "todo.write" && r.State != nil {
+		todosBefore = completedTodos(r.State.Todos())
+	}
 	endHandler := timing.measure(&timing.handler)
 	result, execErr := tool.Handler(handlerCtx, call)
 	endHandler()
 	timing.handlerError = execErr != nil
+	if len(result.FilesChanged) > 0 {
+		r.noteProgressChange()
+	}
+	if todosBefore != nil && r.State != nil && todoMovedToCompleted(todosBefore, r.State.Todos()) {
+		r.noteProgressChange()
+	}
 	if execErr != nil {
 		// Steering that interrupted an admitted call is not a tool failure:
 		// the call genuinely started, so its partial result is preserved as

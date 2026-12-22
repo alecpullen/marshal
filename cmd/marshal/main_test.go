@@ -109,7 +109,7 @@ func TestRunDispatchesACPSubcommand(t *testing.T) {
 	called := false
 	oldACP := acpRunner
 	defer func() { acpRunner = oldACP }()
-	acpRunner = func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error {
+	acpRunner = func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, opts acp.RunOptions) error {
 		called = true
 		return nil
 	}
@@ -145,7 +145,7 @@ func TestACPListenFlagRoutesToListener(t *testing.T) {
 func TestACPViewersFlagRoutesToTheViewersRunner(t *testing.T) {
 	var gotPath string
 	orig := acpViewersRunner
-	acpViewersRunner = func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, path string) error {
+	acpViewersRunner = func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, path string, opts acp.RunOptions) error {
 		gotPath = path
 		return nil
 	}
@@ -192,6 +192,7 @@ type acpRouted struct {
 	standalone   int    // acpViewersRunner calls
 	standaloneAt string // the socket --viewers alone was given
 	opts         acp.ListenOptions
+	runOpts      acp.RunOptions
 }
 
 // recordACPRouting replaces every runner the acp branch can reach with a
@@ -200,8 +201,9 @@ func recordACPRouting(t *testing.T) *acpRouted {
 	t.Helper()
 	r := &acpRouted{}
 	origRunner, origListener, origListenerWithViewers, origViewers := acpRunner, acpListener, acpListenerWithViewers, acpViewersRunner
-	acpRunner = func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error {
+	acpRunner = func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, opts acp.RunOptions) error {
 		r.stdio++
+		r.runOpts = opts
 		return nil
 	}
 	acpListener = func(ctx context.Context, network, addr string, opts acp.ListenOptions, stderr io.Writer) error {
@@ -216,9 +218,10 @@ func recordACPRouting(t *testing.T) *acpRouted {
 		r.opts = opts
 		return nil
 	}
-	acpViewersRunner = func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, path string) error {
+	acpViewersRunner = func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, path string, opts acp.RunOptions) error {
 		r.standalone++
 		r.standaloneAt = path
+		r.runOpts = opts
 		return nil
 	}
 	t.Cleanup(func() {
@@ -390,6 +393,58 @@ func TestACPOrphanAfterFlagReachesTheListener(t *testing.T) {
 		if r.listen != 0 {
 			t.Errorf("%v: the listener ran, want a refusal first", args)
 		}
+	}
+}
+
+// TestACPCoordinatorFlag pins that --coordinator reaches every runner the acp
+// branch can choose, and is absent by default. A non-boolean value is refused
+// before any runner starts.
+func TestACPCoordinatorFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "stdio", args: []string{"acp", "--coordinator"}},
+		{name: "viewers alone", args: []string{"acp", "--viewers", "unix:///x/v.sock", "--coordinator"}},
+		{name: "listen", args: []string{"acp", "--listen", "unix:///y/a.sock", "--coordinator"}},
+		{name: "listen with viewers", args: []string{"acp", "--listen", "unix:///y/a.sock", "--viewers", "unix:///x/v.sock", "--coordinator=true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := recordACPRouting(t)
+			if err := run(context.Background(), tc.args, strings.NewReader(""), io.Discard, io.Discard); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if r.stdio+r.listen+r.viewers+r.standalone != 1 {
+				t.Fatalf("runner calls = stdio %d listen %d viewers %d standalone %d, want one", r.stdio, r.listen, r.viewers, r.standalone)
+			}
+			got := r.runOpts.Coordinator
+			if r.listen+r.viewers > 0 {
+				got = r.opts.Coordinator
+			}
+			if !got {
+				t.Fatal("the runner was not told --coordinator")
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"acp", "--coordinator=maybe"},
+		{"acp", "--coordinator="},
+	} {
+		r := recordACPRouting(t)
+		if err := run(context.Background(), args, strings.NewReader(""), io.Discard, io.Discard); err == nil {
+			t.Errorf("%v: run succeeded, want a refusal", args)
+		}
+		if r.stdio+r.listen+r.viewers+r.standalone != 0 {
+			t.Errorf("%v: a runner ran, want a refusal first", args)
+		}
+	}
+	// An absent flag stays off, so every existing invocation keeps its shape.
+	r := recordACPRouting(t)
+	if err := run(context.Background(), []string{"acp"}, strings.NewReader(""), io.Discard, io.Discard); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if r.stdio != 1 || r.runOpts.Coordinator {
+		t.Fatalf("stdio calls = %d coordinator = %v, want 1 and false", r.stdio, r.runOpts.Coordinator)
 	}
 }
 

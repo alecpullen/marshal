@@ -614,6 +614,10 @@ func interactionDirective(access interaction.State) string {
 	var b strings.Builder
 	switch access.Mode {
 	case interaction.ModeAsk:
+		if access.Verify {
+			b.WriteString(`You are in Ask mode with the verify grant. You can investigate, explain, review and compare, and you can run tests, builds and repository scripts directly with shell.run, as long as what they write stays out of the tracked files: caches, the temporary directory and ignored paths are fine. You do not need Act for any of that, so do not ask for it. You cannot edit, create or delete tracked files, install dependencies, use the network, or publish. If a command is refused, read the reason and run a narrower one.`)
+			break
+		}
 		b.WriteString(`You are in Ask mode. You can investigate, explain, compare approaches, and discuss or outline designs and plans, but you cannot save those documents or implement them. New actions are limited to read-only tools, read-only shell operations, explicitly read-only MCP tools, read-only delegation (agent.run with "workspace": "shared"), and session bookkeeping or instruction loading. Network requests, tests, builds, dependency installs, scripts, interpreter runs, unknown shell effects, file writes, config writes, and other mutations require Act. Use mode.request to ask the user to grant Act. An allow rule or an ordinary approval cannot widen Ask. Ask does not force a numbered plan, a short Q&A response, or a special role.`)
 	case interaction.ModeAct:
 		b.WriteString("You are in Act mode. Run requested edits, builds, tests, installs, shell and Git operations without permission prompts. Routine file changes need no per-change approval. Honor explicit rules and access limits. Ask only material clarification questions the repository cannot settle; otherwise proceed.")
@@ -999,12 +1003,16 @@ func BuildInteractionStateMessage(access interaction.State) schema.ChatMessage {
 		}
 		return "off"
 	}
+	verify := ""
+	if access.Verify {
+		verify = ", verify=on"
+	}
 	return schema.ChatMessage{
 		Role:     schema.RoleUser,
 		Volatile: true,
 		Content: fmt.Sprintf(
-			"Current interaction state: mode=%s, Auto=%s, System=%s, revision=%d. This is the authoritative state for this request; it supersedes the turn-start description above.",
-			mode, onOff(access.Auto), onOff(access.System), access.Revision,
+			"Current interaction state: mode=%s, Auto=%s, System=%s%s, revision=%d. This is the authoritative state for this request; it supersedes the turn-start description above.",
+			mode, onOff(access.Auto), onOff(access.System), verify, access.Revision,
 		),
 	}
 }

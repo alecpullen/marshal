@@ -343,6 +343,11 @@ class Transcript extends StatefulWidget {
     this.onRetryAssignment,
     this.onOpenSubagent,
     this.accessory,
+    this.turnHeader,
+    this.turnFooter,
+    this.tail,
+    this.links,
+    this.flush = false,
   });
 
   /// The session's tree.
@@ -398,6 +403,27 @@ class Transcript extends StatefulWidget {
   /// as it was: no accessory, no extra row and no folded content changed.
   final Widget? Function(String nodeId)? accessory;
 
+  /// What replaces a turn's prompt, given the prompt's own node, or null to
+  /// draw it as the person's words (marshal-always-on D18). It is how a turn
+  /// the bridge started is not shown as something a person said.
+  final Widget? Function(BuildContext context, WireNode prompt)? turnHeader;
+
+  /// What is drawn after everything one turn holds, by the turn's own id, or
+  /// null for nothing: a question that turn raised.
+  final Widget? Function(BuildContext context, String turnId)? turnFooter;
+
+  /// What is drawn after the last turn, or alone when there is none.
+  final Widget? tail;
+
+  /// How links in the agent's prose are found and followed. Null draws them as
+  /// words, as every thread does.
+  final TranscriptLinks? links;
+
+  /// Whether a turn's rows sit at the column's edge rather than indented under
+  /// their prompt: a conversation whose turns are mostly the agent's own has no
+  /// prompt to hang them from.
+  final bool flush;
+
   /// The node id an accessory is asked for at the handoff boundary: the
   /// boundary above the conversation, where evidence that belongs to no single
   /// message — the current handoff, a typed reference attached to the
@@ -406,6 +432,18 @@ class Transcript extends StatefulWidget {
 
   @override
   State<Transcript> createState() => _TranscriptState();
+}
+
+/// How one conversation's prose links to the work it names.
+@immutable
+class TranscriptLinks {
+  const TranscriptLinks({required this.mark, required this.open});
+
+  /// The prose with what it names made links.
+  final String Function(String text) mark;
+
+  /// What following an address does, or null when it opens nothing here.
+  final VoidCallback? Function(String href) open;
 }
 
 class _TranscriptState extends State<Transcript> {
@@ -452,6 +490,18 @@ class _TranscriptState extends State<Transcript> {
       ..clear()
       ..addEntries([for (final row in _rows) MapEntry(row.id, row.depth)]);
     _groups = projectActivity(widget.store, [for (final row in _rows) row.id]);
+    _turnFor.clear();
+    if (widget.turnFooter == null) return;
+    void own(String id, String turn) {
+      _turnFor[id] = turn;
+      for (final child in widget.store.node(id)?.children ?? const <String>[]) {
+        own(child, turn);
+      }
+    }
+
+    for (final root in widget.store.roots) {
+      own(root, root);
+    }
   }
 
   /// The list's own box: the viewport a row's offset is measured from.
@@ -669,6 +719,12 @@ class _TranscriptState extends State<Transcript> {
       old.view.removeListener(_onView);
       widget.view.addListener(_onView);
       _recompute();
+    }
+    // What a caller draws after a turn arrives without a row of its own, so a
+    // person at the live end is kept there.
+    if (widget.view.following &&
+        (widget.turnFooter != null || widget.tail != null)) {
+      _followSoon();
     }
   }
 
@@ -1026,10 +1082,16 @@ class _TranscriptState extends State<Transcript> {
                         itemCount: items.length,
                         itemBuilder: (context, index) {
                           final item = items[index];
-                          final pinned = _asksFor(
-                            item.lastId,
-                            index == items.length - 1,
-                          );
+                          final last = index == items.length - 1;
+                          final pinned = _asksFor(item.lastId, last);
+                          final turn = _turnOf(item);
+                          // A turn's footer follows its last drawn row, which
+                          // is the one before the next turn's first.
+                          final closes =
+                              last || _turnOf(items[index + 1]) != turn;
+                          final footer = turn == null || !closes
+                              ? null
+                              : widget.turnFooter?.call(context, turn);
                           return Align(
                             alignment: Alignment.topCenter,
                             child: ConstrainedBox(
@@ -1046,6 +1108,8 @@ class _TranscriptState extends State<Transcript> {
                                       now: widget.now,
                                       onAnswer: widget.onAnswer,
                                     ),
+                                  ?footer,
+                                  if (last) ?widget.tail,
                                 ],
                               ),
                             ),
@@ -1059,6 +1123,11 @@ class _TranscriptState extends State<Transcript> {
       ],
     );
   }
+
+  /// The turn each drawn row belongs to.
+  final _turnFor = <String, String>{};
+
+  String? _turnOf(_ViewItem item) => _turnFor[item.lastId];
 
   /// The display items a mode draws, in order.
   ///
@@ -1170,7 +1239,9 @@ class _TranscriptState extends State<Transcript> {
             nodeId: id,
             child: _Row(
               nodeId: id,
-              depth: _depthOf[id] ?? 0,
+              depth: widget.flush ? 0 : _depthOf[id] ?? 0,
+              turnHeader: widget.turnHeader,
+              links: widget.links,
               store: widget.store,
               view: widget.view,
               density: mode,
@@ -1225,7 +1296,8 @@ class _TranscriptState extends State<Transcript> {
                 [id],
                 _Row(
                   nodeId: id,
-                  depth: _depthOf[id] ?? 0,
+                  depth: widget.flush ? 0 : _depthOf[id] ?? 0,
+                  links: widget.links,
                   store: widget.store,
                   view: widget.view,
                   density: Density.comfortable,
@@ -1266,6 +1338,7 @@ class _TranscriptState extends State<Transcript> {
   /// offers what is waiting on the person.
   Widget _asksAlone() {
     final asks = _allAsks;
+    final tail = widget.tail;
     return ListView.builder(
       key: _listKey,
       controller: _controller,
@@ -1273,8 +1346,17 @@ class _TranscriptState extends State<Transcript> {
         horizontal: Layout.pageSide,
         vertical: Space.s12,
       ),
-      itemCount: asks.length,
+      itemCount: asks.length + (tail == null ? 0 : 1),
       itemBuilder: (context, index) {
+        if (index == asks.length) {
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: Layout.reading),
+              child: SizedBox(width: double.infinity, child: tail),
+            ),
+          );
+        }
         final ask = asks[index];
         return Align(
           alignment: Alignment.topCenter,
@@ -1552,8 +1634,12 @@ class _Row extends StatelessWidget {
     this.density = Density.comfortable,
     this.onOpen,
     this.onOpenSubagent,
+    this.turnHeader,
+    this.links,
   });
 
+  final Widget? Function(BuildContext context, WireNode prompt)? turnHeader;
+  final TranscriptLinks? links;
   final String nodeId;
   final int depth;
   final StackStore store;
@@ -1604,7 +1690,8 @@ class _Row extends StatelessWidget {
           if ((message.contentType ?? '').trim().toLowerCase() == 'steering') {
             return _SteeringRow(text: message.content);
           }
-          return TurnPrompt(text: message.content);
+          return turnHeader?.call(context, node) ??
+              TurnPrompt(text: message.content);
         }
         // A system message is the harness speaking: a snapshot warning, a
         // rollback, a compaction. Drawn as narration it would read as the
@@ -1618,7 +1705,7 @@ class _Row extends StatelessWidget {
           return Notice(text: _rollbackFirst(message.content));
         }
         if (message.content.trim().isEmpty) return const SizedBox.shrink();
-        return Narration(text: message.content);
+        return _prose(message.content);
       case 'step':
         final step = node.step;
         if (step == null) return const SizedBox.shrink();
@@ -1632,9 +1719,7 @@ class _Row extends StatelessWidget {
         if (compact) {
           // Conversation draws the beat's prose in regular body type rather
           // than a prominent numbered row.
-          return Narration(
-            text: [headline, if (rest.isNotEmpty) rest].join('\n\n'),
-          );
+          return _prose([headline, if (rest.isNotEmpty) rest].join('\n\n'));
         }
         final foldable = (node.children ?? const <String>[]).isNotEmpty;
         return StepHeader(
@@ -1785,8 +1870,17 @@ class _Row extends StatelessWidget {
       default:
         final text = store.plainText(nodeId);
         if (text.isEmpty || compact) return const SizedBox.shrink();
-        return Narration(text: text);
+        return _prose(text);
     }
+  }
+
+  /// The agent's prose, with its links followed where the conversation says
+  /// what they open.
+  Widget _prose(String text) {
+    final links = this.links;
+    return links == null
+        ? Narration(text: text)
+        : Narration(text: links.mark(text), linkFor: links.open);
   }
 
   /// The kind with its first letter in capitals: a notice's leading word.

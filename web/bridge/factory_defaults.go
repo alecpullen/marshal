@@ -166,6 +166,7 @@ var factoryInheritableFields = []struct {
 	{"ciWaitSeconds", func(c FactoryConfig) bool { return c.CIWaitSeconds != 0 }},
 	{"prePublishProfile", func(c FactoryConfig) bool { return c.PrePublishProfile != "" }},
 	{"ocr", func(c FactoryConfig) bool { return c.OCR != nil }},
+	{"escalation", func(c FactoryConfig) bool { return c.Escalation != nil }},
 }
 
 // factoryRequestSources answers, for every inheritable field, whether the
@@ -369,6 +370,10 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 		inherited := *d.OCR
 		inherited.Digest, inherited.Origin, inherited.Model, inherited.Version = "", "", "", ""
 		c.OCR = &inherited
+	}
+	if c.Escalation == nil && d.Escalation != nil {
+		inherited := *d.Escalation
+		c.Escalation = &inherited
 	}
 	// The subagent overrides are resolved per role and per field, not copied:
 	// the handoff keeps only the overrides it stated, and the project's
@@ -579,6 +584,19 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 	}
 	if err := factoryValidateOCRDefault(d.OCR); err != nil {
 		return fmt.Errorf("factory defaults: ocr %v", err)
+	}
+	if e := d.Escalation; e != nil {
+		if e.Rounds < 0 {
+			return fmt.Errorf("factory defaults: escalation rounds must not be negative")
+		}
+		if e.FallbackRounds < 0 {
+			return fmt.Errorf("factory defaults: escalation fallbackRounds must not be negative")
+		}
+		if len(e.ImplementerFallback) != 0 {
+			if err := factoryValidateDefaultRoute(e.ImplementerFallback); err != nil {
+				return fmt.Errorf("factory defaults: escalation implementerFallback %v", err)
+			}
+		}
 	}
 	return nil
 }

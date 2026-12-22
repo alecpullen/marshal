@@ -65,7 +65,9 @@ above. Three mechanisms keep machine-local state out of it:
 `$XDG_CONFIG_HOME/marshal`) relocates the user config directory;
 `MARSHAL_DATA_DIR` (or `$XDG_DATA_HOME/marshal`) relocates the data
 directory holding the trust store, model cache, and logs. Defaults remain
-`~/.config/marshal` and `~/.local/share/marshal`.
+`~/.config/marshal` and `~/.local/share/marshal`. `MARSHAL_STATE_TAIL=messages`
+sends the per-request working-state tail as its own messages instead of folding
+it into the last tool result (see `docs/prompt-caching/design.md`).
 
 ## SDD plan workflow
 

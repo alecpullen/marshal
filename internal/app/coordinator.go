@@ -3,7 +3,7 @@ package app
 import (
 	"strings"
 
-	"marshal/internal/agent"
+	"marshal/internal/llm/routing"
 	"marshal/internal/tools/registry"
 )
 
@@ -32,12 +32,11 @@ import (
 
 // CoordinatorRole is the runtime role of a coordinator conversation.
 //
-// It is an agent.AgentRole (an alias of routing.AgentRole) so it flows through
-// the same role plumbing every other runner uses, but it is deliberately absent
-// from routing.AllRoles: it has no dedicated route, resolves through the
-// configured implementer binding, and must not appear in /agents settings as a
-// role a person can rebind independently of the work that role does.
-const CoordinatorRole agent.AgentRole = "coordinator"
+// It is routing.RoleCoordinator, so it flows through the same role plumbing
+// every other runner uses, but it is deliberately absent from routing.AllRoles:
+// it must not appear in /agents settings as a role a person can rebind
+// independently of the work that role does.
+const CoordinatorRole = routing.RoleCoordinator
 
 // coordinationTools is the explicit coordination-only tool set. A name not
 // listed here is not offered to a coordinator conversation.
@@ -69,7 +68,10 @@ func CoordinationRegistry(src *registry.Registry) *registry.Registry {
 		return view
 	}
 	for _, tool := range src.List() {
-		if !coordinationTools[tool.Name] {
+		// The built-in Studio client's tools are Marshal's own surface and
+		// stay; every other MCP server's tools are outside this role, and so
+		// is a standard tool not listed above.
+		if !coordinationTools[tool.Name] && tool.Source != registry.ToolSourceMarshalStudio {
 			continue
 		}
 		_ = view.Register(tool)

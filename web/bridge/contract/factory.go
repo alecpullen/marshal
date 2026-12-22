@@ -1165,6 +1165,10 @@ type FactoryEffect struct {
 	// so a record journalled before it existed keeps its bytes and a client
 	// falls back to the decision's own prose.
 	FailureCode string `json:"failureCode,omitempty"`
+	// Comment is the person's words a `close_pr` effect writes on the pull
+	// request before closing it (factory pause and close D3). Every other kind
+	// leaves it empty, so an earlier record keeps its bytes.
+	Comment string `json:"comment,omitempty"`
 }
 
 // FactoryDirectCIRepair is the compact evidence a direct CI repair carries: the
@@ -1789,6 +1793,14 @@ type FactoryItemPage struct {
 	ClosedWorkerIDs []string `json:"closedWorkerIds,omitempty"`
 }
 
+// FactoryCloseCommand is what the person chose about the pull request of an
+// item they closed: ClosePR asks the factory to comment the reason on the pull
+// request and close it (factory pause and close D3). A close without it leaves
+// the pull request open.
+type FactoryCloseCommand struct {
+	ClosePR bool `json:"closePR"`
+}
+
 type FactoryCommand struct {
 	RequestID        string `json:"requestId"`
 	Kind             string `json:"kind"`
@@ -1824,6 +1836,11 @@ type FactoryCommand struct {
 	// choice and the brief. Every other kind leaves it nil, so a command those
 	// kinds do not carry marshals as it always did.
 	Delivery *FactoryDeliveryChoice `json:"delivery,omitempty"`
+	// Close is the optional payload of the `close` command: whether the person
+	// also chose to close the pull request (factory pause and close D3). Every
+	// other kind leaves it nil, so a command those kinds do not carry marshals
+	// as it always did.
+	Close *FactoryCloseCommand `json:"close,omitempty"`
 	// Queue is the structured payload of the `rank` command: the neighbour the
 	// item is placed beside, or neither for the bottom of the queue. Every
 	// other kind leaves it nil, so a command those kinds do not carry marshals

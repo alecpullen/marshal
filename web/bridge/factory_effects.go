@@ -1045,6 +1045,40 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return o, err
 		}
 		return o, nil
+	case "close_pr":
+		// The person's close ends the pull request too: the comment the effect
+		// carries is written on it and it is closed through the forge's
+		// optional closer (factory pause and close D3). A forge without one
+		// leaves it open and says so.
+		if len(item.PRs) == 0 {
+			out.Confirmed = true
+			out.Error = "the item links no pull request; nothing was closed"
+			return out, nil
+		}
+		before := item.PRs[len(item.PRs)-1]
+		if before.State == "closed" || before.State == "merged" {
+			out.PR = &before
+			out.Confirmed = true
+			return out, nil
+		}
+		repo, baseForge, forge, cred, err := f.forge(ctx, item)
+		if err != nil {
+			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
+		closer, err := FactoryPRCloserFor(baseForge)
+		if err != nil {
+			out.Confirmed = true
+			out.Error = "the forge cannot close pull requests; it is still open"
+			return out, nil
+		}
+		if err := closer.CloseFactoryPR(ctx, repo, before.Number, e.Comment, cred); err != nil {
+			return out, fmt.Errorf("%w: close PR: %v", ErrFactoryUncertain, err)
+		}
+		after, err := forge.GetFactoryPR(ctx, repo, before.Number, cred)
+		if err != nil {
+			return out, fmt.Errorf("%w: PR postcheck: %v", ErrFactoryUncertain, err)
+		}
+		out.PR = &after
 	case factoryRetireKind:
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: retire worker missing", ErrFactoryRefused)

@@ -26,7 +26,7 @@ import (
 // capability. delivery_choice answers the delivery decision a continued run
 // raises, and is offered for that decision alone.
 var factoryRunControls = []string{
-	"retry", "stop", "resume", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
+	"retry", "stop", "resume", "close", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
 	"set_route",
 }
 
@@ -36,7 +36,7 @@ var factoryRunControls = []string{
 // (factory-manager design D6). A client renders them in this order rather than
 // rediscovering one.
 var factoryActionKinds = []string{
-	"retry", "stop", "resume", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
+	"retry", "stop", "resume", "close", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
 	"set_route", "approve", "answer", "accept",
 	"merge_pr", "merge_and_complete", "complete", "reopen",
 }
@@ -526,6 +526,8 @@ func factoryActionWords(action string) (verb, noun string) {
 		return "Stop", "work items"
 	case "resume":
 		return "Resume", "work items"
+	case "close":
+		return "Close", "work items"
 	case "reconcile":
 		return "Check again on", "work items"
 	case "drop_need":

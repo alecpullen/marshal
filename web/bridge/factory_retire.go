@@ -42,7 +42,7 @@ const factoryRetireKind = "retire"
 func factoryClosedAt(i FactoryItem) time.Time {
 	for n := len(i.History) - 1; n >= 0; n-- {
 		switch i.History[n].Kind {
-		case "pr_closed", "discarded":
+		case "pr_closed", "discarded", "closed_by_person":
 			return i.History[n].At
 		}
 	}

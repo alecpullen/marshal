@@ -6135,6 +6135,9 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// The pass runs after the scheduler so an item that closed on this very tick
 	// is retired from the next one: the closure is journalled here, and the
 	// grace is measured from it (factory_retire.go).
+	if err := c.dispatchClosePR(ctx); err != nil {
+		return err
+	}
 	if err := c.retireFinishedCheckouts(ctx); err != nil {
 		itemErrs = append(itemErrs, err)
 	}
@@ -6463,6 +6466,30 @@ func (c *FactoryController) pausedObserveDue(id string, now time.Time) bool {
 	}
 	c.pausedObserved[id] = now
 	return true
+}
+
+// dispatchClosePR dispatches the close_pr effects a person's close queued: the
+// effect comments the reason on the pull request and closes it, and it is a
+// non-lane effect of a closed item, so it is dispatched here the way
+// retirement's own is (factory pause and close D3).
+func (c *FactoryController) dispatchClosePR(ctx context.Context) error {
+	if !c.isReady() {
+		return nil
+	}
+	var errs []error
+	for _, item := range c.store.List() {
+		if item.State != "closed" && item.State != "stopping" && item.State != "stopped" {
+			continue
+		}
+		last := factoryLastEffect(item)
+		if last == nil || last.Kind != "close_pr" || last.Status != "prepared" {
+			continue
+		}
+		if err := c.dispatch(ctx, item, *last); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			errs = append(errs, fmt.Errorf("item %s: %w", item.ID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // observeFor reads an item for the scheduler: at most once per tick, and not
@@ -9556,6 +9583,43 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			message += ": " + reason
 		}
 		i.History = append(i.History, p.event("resumed", message, "", now))
+	case "close":
+		// A close is the one manual end (factory pause and close D3): it is
+		// admitted on a paused item, or one waiting on the person or ready.
+		switch i.State {
+		case "stopped", "needs_input", "ready":
+		default:
+			return fmt.Errorf("%w: only a stopped, waiting or ready item can be closed; the item is %s", ErrFactoryConflict, i.State)
+		}
+		reason := strings.TrimSpace(c.Reason)
+		if reason == "" {
+			return fmt.Errorf("%w: a close needs the person's reason", ErrFactoryConflict)
+		}
+		closePR := c.Close != nil && c.Close.ClosePR
+		message := "the person closed the item: " + reason
+		if closePR {
+			message += "; the pull request is closed too"
+		} else {
+			message += "; the pull request is left open"
+		}
+		// closed_by_person starts the retirement grace (factory pause and
+		// close D3), and factorySettleClosedRun ends the run, through
+		// stopping first while an effect is in flight or a worker is live.
+		i.History = append(i.History, p.event("closed_by_person", message, "", now))
+		factorySettleClosedRun(i, "closed by person", now)
+		if closePR && len(i.PRs) > 0 {
+			last := i.PRs[len(i.PRs)-1]
+			if last.State == "" || last.State == "open" {
+				// The close_pr effect comments the reason and closes the pull
+				// request, and it is admitted for a closed item the way the
+				// retire effect is: a non-lane effect.
+				factoryNextBased(i, "close_pr", "", 0, "", now)
+				e := &i.Effects[len(i.Effects)-1]
+				e.Comment = reason
+				e.ExpectedHead = last.HeadSHA
+				e.ExpectedBase = last.BaseRef
+			}
+		}
 	case "rank":
 		return factoryApplyRank(i, c, items, p, now)
 	case "set_priority":

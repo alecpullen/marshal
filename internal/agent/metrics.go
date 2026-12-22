@@ -72,6 +72,8 @@ type TurnMetrics struct {
 	HighestFailedRepeatTier int
 	// IntentNudges counts intent-only-final nudges sent this turn (0 or 1).
 	IntentNudges int
+	// ProgressNudges counts no-change progress nudges sent this turn (0 to 3).
+	ProgressNudges int
 	// ReasoningReplayedChars is the reasoning text attached for replay this
 	// turn, counted once per attached step.
 	ReasoningReplayedChars int

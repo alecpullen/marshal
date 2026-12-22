@@ -1293,7 +1293,9 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 				last.Delegated = &next
 			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "turn_collecting_failed", EffectID: e.ID, Message: err.Error()})
-			factoryDecision(dst, "recovery", err.Error(), c.now())
+			if dst.State != "stopping" {
+				factoryDecision(dst, "recovery", err.Error(), c.now())
+			}
 			return nil
 		})
 		if uerr == nil {
@@ -1349,7 +1351,9 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 				last.Delegated = &next
 			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "turn_collecting_failed", EffectID: e.ID, Message: cerr.Error()})
-			factoryDecision(dst, "recovery", cerr.Error(), c.now())
+			if dst.State != "stopping" {
+				factoryDecision(dst, "recovery", cerr.Error(), c.now())
+			}
 			return nil
 		})
 		if uerr == nil {

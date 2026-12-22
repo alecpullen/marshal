@@ -168,6 +168,9 @@ type factorySynthResponse struct {
 	InputsAccessible *bool                 `json:"inputsAccessible"`
 	Findings         []factorySynthFinding `json:"findings"`
 	FindingAnswers   []FindingAnswer       `json:"findingAnswers"`
+	// FindingResponses is an implementer's answer to each finding its repair
+	// report was sent. It is empty on every other report.
+	FindingResponses []FindingResponse `json:"findingResponses"`
 	// OCRDispositions is a reviewer's adjudication of the supplied OCR
 	// evidence in assisted mode (factory OCR D5). It is empty on every other
 	// review.
@@ -489,7 +492,13 @@ func (w *factoryWorkers) synthesizeReportOn(ctx context.Context, item FactoryIte
 	if w.fleet != nil {
 		w.fleet.recordSynthesisUsage(item, effect, worker, res)
 	}
-	report, err := factoryReportFromSynthesisOCR(res, effect, worker.Role, req.TurnError, req.OCRContext, factoryReviewRequiredAnswerIDs(item, effect)...)
+	var required []string
+	if worker.Role == "reviewer" {
+		required = factoryReviewRequiredAnswerIDs(item, effect)
+	} else {
+		required = factoryRepairRequiredIDs(item, effect)
+	}
+	report, err := factoryReportFromSynthesisOCR(res, effect, worker.Role, req.TurnError, req.OCRContext, required...)
 	if err != nil {
 		// The synthesizer answered, and the answer itself is unusable: that
 		// is a semantic report failure, which another turn cannot repair.
@@ -916,6 +925,7 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 			if err := validateFactoryRoundNote(report.RoundNote); err != nil {
 				return FactoryReport{}, err
 			}
+			report.FindingResponses = factorySynthFindingResponses(res.FindingResponses, requiredAnswers)
 		}
 	default:
 		return FactoryReport{}, fmt.Errorf("factory: unknown worker role")
@@ -1189,6 +1199,42 @@ func factorySynthFindings(findings []factorySynthFinding) ([]ReviewFinding, erro
 	return kept, nil
 }
 
+// factorySynthFindingResponses normalizes an implementer's synthesized finding
+// responses: the id is trimmed, an entry whose status is not fixed, disputed,
+// deferred or unanswered is dropped, a repeated id keeps its first answer, and
+// every required id the report did not mention is recorded as unanswered, so a
+// required finding is never silently left without an answer.
+func factorySynthFindingResponses(responses []FindingResponse, required []string) []FindingResponse {
+	seen := make(map[string]bool, len(responses))
+	kept := make([]FindingResponse, 0, len(responses)+len(required))
+	for _, response := range responses {
+		id := strings.TrimSpace(response.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		status := strings.TrimSpace(response.Status)
+		switch status {
+		case "fixed", "disputed", "deferred", "unanswered":
+		default:
+			continue
+		}
+		seen[id] = true
+		kept = append(kept, FindingResponse{ID: id, Status: status, Where: strings.TrimSpace(response.Where), Reason: strings.TrimSpace(response.Reason)})
+	}
+	for _, id := range required {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		kept = append(kept, FindingResponse{ID: id, Status: "unanswered"})
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
+}
+
 // factorySynthFindingAnswers normalizes a synthesized repeat review's answers
 // about earlier findings: the id is trimmed, an answer with no id is dropped
 // because it names nothing a check can match, and an id the answer lists twice
@@ -1203,6 +1249,13 @@ func factorySynthFindingAnswers(answers []FindingAnswer) ([]FindingAnswer, error
 		if id == "" {
 			continue
 		}
+		verdict := strings.TrimSpace(answer.Verdict)
+		switch verdict {
+		case "", "accepted", "rejected":
+		default:
+			return nil, fmt.Errorf("factory: finding answers verdict %q is not accepted or rejected", verdict)
+		}
+		reason := strings.TrimSpace(answer.Reason)
 		if prev, ok := fixed[id]; ok {
 			if prev != answer.Fixed {
 				return nil, fmt.Errorf("factory: finding answers list %q with conflicting fixed values", id)
@@ -1210,7 +1263,7 @@ func factorySynthFindingAnswers(answers []FindingAnswer) ([]FindingAnswer, error
 			continue
 		}
 		fixed[id] = answer.Fixed
-		kept = append(kept, FindingAnswer{ID: id, Fixed: answer.Fixed})
+		kept = append(kept, FindingAnswer{ID: id, Fixed: answer.Fixed || verdict == "accepted", Verdict: verdict, Reason: reason})
 	}
 	return kept, nil
 }

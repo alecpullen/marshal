@@ -109,13 +109,26 @@ archives or history replay, and every request (main loop, finalize,
 handoff summary, plan) carries the current copy. The one exception is
 `Runner.Chat`, the side-call used for rollover digests: it bypasses
 `chatOnceAttempt`, so digest requests carry no tail (the next loop request
-does). Because the tail is the last message of every request, its header
-frames it as "Current working state (reference only, refreshed every
-request; act on the latest user or system message above):" so stale todos
-cannot override the latest request. Budget checks measure the
-wire including the tail. Moving the tail makes the relative scratchpad
-ages harmless, so they stay: they are useful to the model, and absolute
-timestamps would add nothing once the section no longer sits in the prefix.
+does). Its header frames it as "Current working state (status only, not a
+request; continue the work in progress):" so stale todos cannot override
+the latest request. Budget checks measure the wire including the tail.
+Moving the tail makes the relative scratchpad ages harmless, so they stay:
+they are useful to the model, and absolute timestamps would add nothing
+once the section no longer sits in the prefix.
+
+**D2a — The tail sits inside the last tool result on the wire.** When the
+request's last stable message is a tool result, the OpenAI-compatible,
+Responses (Codex included) and Ollama encoders fold the `Volatile` tail into
+that tool result, inside one `<session-state>` block
+(`schema.FoldVolatileTail`), so no agent-made user message follows it. The
+agent's own messages are unchanged: `withWorkingState` still produces
+`Volatile` messages, so estimates, compaction, snapshots and the prefix rule
+work as they do now, and the stored transcript never holds the state. The
+Anthropic encoder already puts the tail in the same user message as the
+tool result, after its cache breakpoint. With no tool result to fold into
+(turn start, a steer or a nudge), the tail is still sent as messages.
+`MARSHAL_STATE_TAIL=messages` restores the uncollapsed layout, where the
+tail rides as its own messages on every encoder.
 
 **D3 — `schema.ChatMessage.Volatile`.** A new bool marks a message that is
 regenerated for every request. Encoders send it like any other message.

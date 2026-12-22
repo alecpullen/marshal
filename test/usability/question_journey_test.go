@@ -173,27 +173,34 @@ func TestScriptedQuestionsPartialSkip(t *testing.T) {
 				t.Fatalf("tool result call id = %q, want call_1", msgs[0].CallID)
 			}
 
+			// The provider's record is the wire message, which carries the
+			// harness state the encoder folds into the last tool result
+			// (schema.FoldVolatileTail). These assertions are about what the
+			// tool reported, not the harness state, so read the tool's own
+			// content.
+			content := toolOwnContent(msgs[0].Content)
+
 			if tc.want == nil {
 				// Every question was skipped. The agent loop reports that as one
 				// decline message — the branch it takes only when every answer is
 				// session.AnswerUnanswered — and sends no pair at all, so no
 				// fabricated value can stand in for a skipped answer.
-				if msgs[0].Content != questionDeclinedResult {
-					t.Fatalf("skip-all tool result = %q, want %q", msgs[0].Content, questionDeclinedResult)
+				if content != questionDeclinedResult {
+					t.Fatalf("skip-all tool result = %q, want %q", content, questionDeclinedResult)
 				}
-				if got := answerLines(msgs[0].Content); len(got) != 0 {
+				if got := answerLines(content); len(got) != 0 {
 					t.Fatalf("skip-all tool result carries answer lines %q, want none", got)
 				}
 			} else {
-				if !strings.HasPrefix(msgs[0].Content, questionResultHeader+"\n") {
-					t.Fatalf("tool result = %q, want it to report %q", msgs[0].Content, questionResultHeader)
+				if !strings.HasPrefix(content, questionResultHeader+"\n") {
+					t.Fatalf("tool result = %q, want it to report %q", content, questionResultHeader)
 				}
 				// The recorded lines are exactly the expected ones, in the order
 				// the questions were asked. Comparing the whole ordered list is
 				// what rules out a fabricated value standing in for a skipped
 				// answer: a skipped question may carry the sentinel and nothing
 				// else.
-				if got := answerLines(msgs[0].Content); !equalStrings(got, tc.want) {
+				if got := answerLines(content); !equalStrings(got, tc.want) {
 					t.Fatalf("recorded answers = %q, want %q", got, tc.want)
 				}
 			}

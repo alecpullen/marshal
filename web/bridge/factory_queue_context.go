@@ -1144,8 +1144,10 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	// cannot stand against an effect that is in flight or holds a lane
 	// (factoryLaneWantStands), so this reads only a step that is not running.
 	switch waiting {
-	case "need", "not_alongside":
+	case "need":
 		return contract.FactoryWaitingNeed, since
+	case "not_alongside":
+		return contract.FactoryWaitingNotAlongside, since
 	case "target":
 		if w, ok := factoryRoundTargetWait(i); ok && !w.Since.IsZero() {
 			return contract.FactoryWaitingTarget, w.Since

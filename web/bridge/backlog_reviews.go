@@ -30,13 +30,15 @@ const (
 // backlogReviewCandidate is one finding the filing pass may file: its round,
 // its index in that round's review, the finding, and whether the round's
 // acceptance rather than its review is what carries it. OutsideRepair marks a
-// should-fix finding outside the repair that the clearing review filed.
+// should-fix finding outside the repair that the clearing review filed, and
+// Deferred marks a should-fix finding whose deferral the reviewer accepted.
 type backlogReviewCandidate struct {
 	Round         FactoryRound
 	Index         int
 	Finding       ReviewFinding
 	Accepted      bool
 	OutsideRepair bool
+	Deferred      bool
 }
 
 // backlogReviewCandidates lists the findings of an item the pass may file, in
@@ -57,11 +59,16 @@ func backlogReviewCandidates(item FactoryItem) []backlogReviewCandidate {
 					out = append(out, backlogReviewCandidate{Round: round, Index: n, Finding: f})
 				}
 			}
-			if round.Review.Outcome == "complete" && factoryRoundReviewClears(item, round) {
-				for n, f := range round.Review.Findings {
-					if f.Severity == "should-fix" && f.OutsideRepair && strings.TrimSpace(f.Title) != "" {
-						out = append(out, backlogReviewCandidate{Round: round, Index: n, Finding: f, OutsideRepair: true})
-					}
+			for n, f := range round.Review.Findings {
+				if f.Severity != "should-fix" || strings.TrimSpace(f.Title) == "" {
+					continue
+				}
+				if factoryFindingDeferralAccepted(item, factoryEarlierFindingID(round.Number, n)) {
+					out = append(out, backlogReviewCandidate{Round: round, Index: n, Finding: f, Deferred: true})
+					continue
+				}
+				if round.Review.Outcome == "complete" && f.OutsideRepair && factoryRoundReviewClears(item, round) {
+					out = append(out, backlogReviewCandidate{Round: round, Index: n, Finding: f, OutsideRepair: true})
 				}
 			}
 		}
@@ -162,7 +169,7 @@ func backlogReviewCreate(item FactoryItem, c backlogReviewCandidate) BacklogEntr
 	tag := backlogTagNit
 	if c.Accepted {
 		tag = backlogTagAccepted
-	} else if c.OutsideRepair {
+	} else if c.OutsideRepair || c.Deferred {
 		tag = backlogTagShouldFix
 	}
 	return BacklogEntryCreate{

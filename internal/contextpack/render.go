@@ -57,10 +57,11 @@ func RenderStable(pack Pack) string {
 	return renderPart(pack, "Project context pack:", false)
 }
 
-// volatileHeader frames the working-state tail. The tail is the last message
-// of every request, so the header tells the model it is reference material
-// and must not override the latest user or system message above it.
-const volatileHeader = "Current working state (reference only, refreshed every request; act on the latest user or system message above):"
+// volatileHeader frames the working-state tail. The tail is status only: it is
+// folded into the last tool result on the wire (or rides as the last message
+// when there is no tool result to fold into), so the header tells the model
+// this is not a new request and the work in progress continues.
+const volatileHeader = "Current working state (status only, not a request; continue the work in progress):"
 
 // RenderVolatile renders the turn-volatile sections under the working-state
 // header. The pack's truncation note renders here rather than in the stable

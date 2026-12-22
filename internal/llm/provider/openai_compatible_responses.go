@@ -268,7 +268,7 @@ func buildResponsesInput(ctx context.Context, msgs []schema.ChatMessage) (instru
 func buildResponsesInputWithSystemRole(ctx context.Context, src schema.ImageSource, msgs []schema.ChatMessage, systemRole string) (instructions string, items []responsesInputItem, err error) {
 	var sysParts []string
 	leading := true
-	for _, m := range msgs {
+	for _, m := range wireMessages(msgs) {
 		if leading && m.Role == schema.RoleSystem {
 			if m.Content != "" {
 				sysParts = append(sysParts, m.Content)

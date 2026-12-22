@@ -4092,6 +4092,18 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // A finding both sides disagree about, the implementer disputing it and the
+  // reviewer rejecting the dispute: the person chooses which side is right
+  // (factory finding dialogue D3).
+  ScreenCase(
+    name: 'work item · a finding dispute',
+    ready: () => _workItemScreen(decisionKind: 'finding_dispute'),
+    states: {
+      for (final state in requiredStates)
+        state: () =>
+            _workItemScreen(state: state, decisionKind: 'finding_dispute'),
+    },
+  ),
   // An unknown outcome after a worker's turn: the stop names the worker.
   ScreenCase(
     name: 'work item · an unknown outcome',
@@ -7285,12 +7297,18 @@ contract.FactoryItem _workItem({
           'kind': decisionKind,
           // A delivery decision is journalled with no question, only the
           // sentence naming the pull request that merged (factory_delivery.go).
-          'question': decisionKind == 'delivery_decision'
+          'question':
+              decisionKind == 'delivery_decision' ||
+                  decisionKind == 'finding_dispute'
               ? ''
               : 'Which inspection does the inspector show?',
           'reason': decisionKind == 'delivery_decision'
               ? 'the completion merged delivery pull request #412; decide '
                     'what the continued run does next'
+              : decisionKind == 'finding_dispute'
+              ? 'the gate lets it through (web/gate.go): the implementer '
+                    'disputes it — the check is intended; the reviewer '
+                    'keeps it — a real defect'
               : 'the plan names both',
           'effectId': 'effect-implementer',
           'createdAt': '2026-11-17T04:05:00Z',
@@ -7305,6 +7323,12 @@ contract.FactoryItem _workItem({
                 'detail': 'shows what happened',
                 'recommended': true,
               },
+            ],
+          if (decisionKind == 'finding_dispute')
+            'choices': <Object?>[
+              {'label': 'Side with the implementer'},
+              {'label': 'Side with the reviewer'},
+              {'label': 'Stop'},
             ],
         },
   if (delivery != null) 'delivery': delivery.toJson(),

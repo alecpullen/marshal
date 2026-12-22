@@ -538,7 +538,7 @@ FloorWaitGroup? _waitGroupOf(
     // D3 puts a forge the factory cannot read in Waiting on checks: the item
     // is waiting on the forge's answer like it waits on CI's.
     'checks' || 'forge' => FloorWaitGroup.checks,
-    'need' || 'lane' => FloorWaitGroup.queued,
+    'need' || 'not_alongside' || 'lane' => FloorWaitGroup.queued,
     // A party a newer bridge named is shown as waiting on the scheduler rather
     // than dropped: an item that vanished would be work nobody can see.
     _ =>
@@ -738,6 +738,15 @@ String _queuedNowLine(
       return 'Waits for disk';
     case 'provider':
       return 'Waits for its model provider';
+    case 'not_alongside':
+      // The bridge names the partners a not-alongside edge holds the item
+      // against, so the row names the first and counts the rest (design D3).
+      final partners = status?.waitingItems ?? const <String>[];
+      final title = partners.isEmpty ? null : titles[partners.first];
+      if (title == null) return 'Waiting for another work item to finish';
+      final rest = partners.length - 1;
+      final more = rest > 0 ? ' and $rest more' : '';
+      return 'Waiting for ${_lower(title)}$more to finish';
     case 'need':
       if (needs.isEmpty) return 'Waits for a need';
       final title = titles[needs.first];

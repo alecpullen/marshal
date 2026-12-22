@@ -420,7 +420,9 @@ class ItemAsksState extends State<ItemAsks> {
     // The answer field is the card's own, inside its border and ahead of the
     // action it enables (§5): a field drawn under the card asks for an answer
     // outside the room the question was given.
-    final answerField = ask.kind == model.AskKind.decision
+    final answerField =
+        ask.kind == model.AskKind.decision &&
+            widget.item.decisionKind != 'finding_dispute'
         ? Field(
             label: 'Your answer',
             controller: _draft.answer,
@@ -1052,7 +1054,12 @@ class ItemAsksState extends State<ItemAsks> {
         // drawn label of a recommended choice carries its suffix and the sent
         // answer must not.
         if (action.kind == model.AskActionKind.option) {
-          final choice = _choiceOf(ask, action);
+          // A finding dispute's three choices are their own labels, so the
+          // label is sent as it is drawn; a question's option is read from
+          // the item's choices by the action's position.
+          final choice = widget.item.decisionKind == 'finding_dispute'
+              ? action.label
+              : _choiceOf(ask, action);
           if (choice == null) return;
           _run(ask.id, () async {
             await widget.onAnswer?.call(choice);

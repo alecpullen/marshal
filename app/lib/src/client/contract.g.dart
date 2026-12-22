@@ -11443,20 +11443,29 @@ class FactoryChoice {
 
 /// FindingAnswer is a repeat review's answer about one blocking or should-fix
 /// finding of the review before it: whether the repair fixed it (design D5). ID
-/// is the id the repair review prompt gave that finding.
+/// is the id the repair review prompt gave that finding. Verdict is accepted or
+/// rejected when the implementer disputed or deferred the finding, and Reason is
+/// the reviewer's wording for it; both are optional and appended after Fixed,
+/// so an answer written before they existed replays unchanged.
 class FindingAnswer {
   const FindingAnswer({
     required this.id,
     required this.fixed,
+    this.verdict,
+    this.reason,
   });
 
   final String id;
   final bool fixed;
+  final String? verdict;
+  final String? reason;
 
   factory FindingAnswer.fromJson(Map<String, dynamic> json) {
     return FindingAnswer(
       id: json['id'] as String,
       fixed: json['fixed'] as bool,
+      verdict: json['verdict'] as String?,
+      reason: json['reason'] as String?,
     );
   }
 
@@ -11464,6 +11473,53 @@ class FindingAnswer {
     final json = <String, dynamic>{};
     json['id'] = id;
     json['fixed'] = fixed;
+    if (verdict != null) {
+      json['verdict'] = verdict;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// FindingResponse is an implementer's answer to one finding it was sent. ID is
+/// "&lt;round&gt;/&lt;index&gt;", as the repair prompt listed the finding; Status is fixed,
+/// disputed or deferred, or unanswered when the report did not mention the id;
+/// Where is what a fixed answer names as its commit or path:line, and Reason is
+/// why a disputed or deferred answer says so.
+class FindingResponse {
+  const FindingResponse({
+    required this.id,
+    required this.status,
+    this.where,
+    this.reason,
+  });
+
+  final String id;
+  final String status;
+  final String? where;
+  final String? reason;
+
+  factory FindingResponse.fromJson(Map<String, dynamic> json) {
+    return FindingResponse(
+      id: json['id'] as String,
+      status: json['status'] as String,
+      where: json['where'] as String?,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['status'] = status;
+    if (where != null) {
+      json['where'] = where;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
     return json;
   }
 }
@@ -11535,6 +11591,7 @@ class FactoryReport {
     this.leftForPerson,
     this.findingAnswers,
     this.ocrDispositions,
+    this.findingResponses,
   });
 
   final String operationID;
@@ -11597,6 +11654,11 @@ class FactoryReport {
   /// this report's retained findings. It is omitted when empty and appended
   /// last, so a report journalled before it existed keeps its bytes.
   final List<FactoryOCRDisposition>? ocrDispositions;
+  /// FindingResponses is an implementer's answer to each finding its repair
+  /// report was sent: fixed, disputed or deferred, or unanswered when the
+  /// report did not mention the id. It is omitted when empty and appended
+  /// last, so a report journalled before it existed keeps its bytes.
+  final List<FindingResponse>? findingResponses;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -11637,6 +11699,10 @@ class FactoryReport {
       ocrDispositions: _listOrNull(
         json['ocrDispositions'],
         (value) => _object(value, FactoryOCRDisposition.fromJson),
+      ),
+      findingResponses: _listOrNull(
+        json['findingResponses'],
+        (value) => _object(value, FindingResponse.fromJson),
       ),
     );
   }
@@ -11682,6 +11748,11 @@ class FactoryReport {
     if (ocrDispositions != null) {
       json['ocrDispositions'] = [
         for (final value in ocrDispositions!) value.toJson(),
+      ];
+    }
+    if (findingResponses != null) {
+      json['findingResponses'] = [
+        for (final value in findingResponses!) value.toJson(),
       ];
     }
     return json;
@@ -18660,6 +18731,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.waitingItems,
     this.waitingReason,
     this.route,
     this.asks,
@@ -18726,11 +18798,17 @@ class FactoryItemStatus {
   /// with no drain in flight.
   final FactoryHold? held;
   /// WaitingOn is who has the item's next move, from a closed vocabulary:
-  /// person, worker, checks, forge, need, target, lane, disk, provider, none.
+  /// person, worker, checks, forge, need, not_alongside, target, lane, disk,
+  /// provider, none.
   final String? waitingOn;
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// WaitingItems names the items WaitingOn waits for when WaitingOn is need
+  /// or not_alongside, and is empty for every other wait. It is derived
+  /// from the queue's own answer, so a client names the partners without
+  /// deriving the needs graph itself.
+  final List<String>? waitingItems;
   /// WaitingReason says, in words, what the item is about to do when the
   /// scheduler has its next move and the queue names no gate: an item in
   /// checking whose checks have finished on the head it pushed and whose
@@ -18818,6 +18896,10 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      waitingItems: _listOrNull(
+        json['waitingItems'],
+        (value) => value as String,
+      ),
       waitingReason: json['waitingReason'] as String?,
       route: _objectOrNull(
         json['route'],
@@ -18891,6 +18973,9 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (waitingItems != null) {
+      json['waitingItems'] = waitingItems!;
+    }
     if (waitingReason != null) {
       json['waitingReason'] = waitingReason;
     }

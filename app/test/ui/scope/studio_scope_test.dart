@@ -133,6 +133,9 @@ void main() {
     final parameters = RegExp(
       r'this\.(\w+)',
     ).allMatches(ctor.group(1)!).map((m) => m.group(1)!).toList()..sort();
-    expect(parameters, equals(['initialPlace', 'services', 'startPage']));
+    expect(
+      parameters,
+      equals(['initialPlace', 'routed', 'services', 'startPage']),
+    );
   });
 }

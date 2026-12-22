@@ -38,6 +38,8 @@ String placeTitle(Place place, NavModel nav) => _about(place, nav).$1;
   switch (place.kind) {
     case PlaceKind.floor:
       return ('Factory floor', 'The Factory floor opens in the main shell');
+    case PlaceKind.now:
+      return ('Now', 'Now opens in the main shell');
     case PlaceKind.overview:
       // F2's Overview lands with the next step of this phase.
       return (

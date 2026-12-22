@@ -122,9 +122,10 @@ void main() {
     });
     await tester.pump();
 
-    // The ask is gone, and the Inbox says so rather than pretending work.
+    // The ask is gone, and Now's empty state says so rather than pretending
+    // work (Studio redesign D4: the Inbox is Now with needs shown).
     expect(inbox.asks, isEmpty);
-    expect(find.text('Nothing is waiting on you.'), findsWidgets);
+    expect(find.text('Nothing needs you'), findsWidgets);
     expect(find.byType(AskCard), findsNothing);
   });
 }

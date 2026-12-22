@@ -17,7 +17,11 @@ Widget studioRouted({
   brightness: brightness ?? Brightness.light,
   routerConfig: studioRouter(
     initial: startPage?.place ?? initialPlace,
-    buildPlace: (context, place) =>
-        Studio(services: services, initialPlace: place, startPage: startPage),
+    buildPlace: (context, place) => Studio(
+      services: services,
+      initialPlace: place,
+      startPage: startPage,
+      routed: true,
+    ),
   ),
 );

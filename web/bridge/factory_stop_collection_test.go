@@ -168,3 +168,89 @@ func TestCancelledCollectionStillAsks(t *testing.T) {
 		t.Fatalf("effect = %+v, want uncertain", last)
 	}
 }
+
+// TestStopDuringCollectionSettlesByPassesAlone: a stop left stopping after a
+// cancelled collection finishes through the scheduler's own passes, with no
+// reconcile call and no command. The item reaches stopped, its worker parks,
+// the stop is journalled, and no decision is open.
+func TestStopDuringCollectionSettlesByPassesAlone(t *testing.T) {
+	fx, item, e := stopDuringCollectionFixture(t, "stop-collect-passes")
+	c := collectionController(fx)
+	c.applyCollected(item, e, FactoryOutcome{}, cancelledTurnError())
+	if got := storeItem(t, fx.store, item.ID); got.State != "stopping" || got.Decision != nil {
+		t.Fatalf("after the cancelled collection: state=%q decision=%+v, want stopping and no decision", got.State, got.Decision)
+	}
+
+	loop := &loopEffects{store: fx.store, observation: FactoryObservation{
+		BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true,
+	}}
+	stop := NewFactoryController(fx.store, loop, time.Now)
+	stop.admitAfterRecovery()
+	done := tickUntil(t, stop, fx.store, item.ID, func(i FactoryItem) bool { return i.State == "stopped" })
+	if done.Decision != nil {
+		t.Fatalf("the settled stop raised a decision: %+v", done.Decision)
+	}
+	if len(done.Workers) != 1 || !done.Workers[0].Parked {
+		t.Fatalf("the settled stop did not park its worker: %+v", done.Workers)
+	}
+	if !factoryHistoryHas(done, "stop_observed_idle") {
+		t.Fatalf("the settled stop did not journal stop_observed_idle: %+v", done.History)
+	}
+}
+
+// TestCancelledStopWaitsWhileWorkerBusy: while the worker is not observed
+// idle, settleCancelledStops leaves the item stopping, with the same version
+// and no decision, for the next pass to look at again.
+func TestCancelledStopWaitsWhileWorkerBusy(t *testing.T) {
+	fx, item, e := stopDuringCollectionFixture(t, "stop-collect-busy")
+	c := collectionController(fx)
+	c.applyCollected(item, e, FactoryOutcome{}, cancelledTurnError())
+	before := storeItem(t, fx.store, item.ID)
+
+	loop := &loopEffects{store: fx.store, observation: FactoryObservation{
+		BaseSHA: "base", RuntimeKnown: true, TurnIdle: false, ActiveWorkKnown: true, WorkIdle: true,
+	}}
+	stop := NewFactoryController(fx.store, loop, time.Now)
+	if err := stop.settleCancelledStops(context.Background()); err != nil {
+		t.Fatalf("settleCancelledStops: %v", err)
+	}
+	got := storeItem(t, fx.store, item.ID)
+	if got.State != "stopping" {
+		t.Fatalf("state = %q, want %q: the busy worker's stop settled early", got.State, "stopping")
+	}
+	if got.Version != before.Version {
+		t.Fatalf("version = %d, want %d: the busy worker's stop changed", got.Version, before.Version)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none: the busy worker's stop raised a decision", got.Decision)
+	}
+}
+
+// TestCancelledStopSkipsOtherStates: settleCancelledStops only settles items
+// that are stopping. An implementing item with an uncertain step keeps its
+// version.
+func TestCancelledStopSkipsOtherStates(t *testing.T) {
+	fx, item, _ := stopDuringCollectionFixture(t, "stop-collect-other")
+	updated, err := fx.store.Update(item.ID, "stop-collect-other-implementing", item.Version, json.RawMessage(`{"implementing":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Decision = nil
+		dst.Effects[len(dst.Effects)-1].Status = "uncertain"
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := storeItem(t, fx.store, updated.ID)
+
+	loop := &loopEffects{store: fx.store, observation: FactoryObservation{
+		BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true,
+	}}
+	stop := NewFactoryController(fx.store, loop, time.Now)
+	if err := stop.settleCancelledStops(context.Background()); err != nil {
+		t.Fatalf("settleCancelledStops: %v", err)
+	}
+	got := storeItem(t, fx.store, before.ID)
+	if got.Version != before.Version {
+		t.Fatalf("version = %d, want %d: settleCancelledStops changed a non-stopping item", got.Version, before.Version)
+	}
+}

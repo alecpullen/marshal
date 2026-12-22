@@ -36,8 +36,9 @@ void main() {
 
     for (final place in <Place>[
       Place.floor(),
-      Place.overview(),
-      Place(PlaceKind.inbox),
+      Place.now(),
+      Place.now(host: 'studio-box', id: 'wo-1'),
+      Place.now(show: 'needs'),
       Place(PlaceKind.pulls),
       Place(PlaceKind.automations),
       Place(PlaceKind.automations, section: 'schedules'),
@@ -102,5 +103,58 @@ void main() {
     router.go('/nothing');
     await tester.pumpAndSettle();
     expect(find.text(labelOf(const Place.floor())), findsOneWidget);
+  });
+
+  testWidgets('overview redirects to now', (tester) async {
+    final router = studioRouter(
+      initial: const Place.floor(),
+      buildPlace: buildPlace,
+    );
+    addTearDown(router.dispose);
+    await pumpRouter(tester, router);
+
+    router.go('/overview');
+    await tester.pumpAndSettle();
+    expect(find.text(labelOf(const Place.now())), findsOneWidget);
+    expect(find.text(labelOf(const Place.overview())), findsNothing);
+  });
+
+  testWidgets('inbox redirects to now with needs shown', (tester) async {
+    final router = studioRouter(
+      initial: const Place.floor(),
+      buildPlace: buildPlace,
+    );
+    addTearDown(router.dispose);
+    await pumpRouter(tester, router);
+
+    router.go('/inbox');
+    await tester.pumpAndSettle();
+    expect(find.text(labelOf(const Place.now(show: 'needs'))), findsOneWidget);
+  });
+
+  testWidgets('the start page is now', (tester) async {
+    final router = studioRouter(
+      initial: const Place.floor(),
+      buildPlace: buildPlace,
+    );
+    addTearDown(router.dispose);
+    await pumpRouter(tester, router);
+
+    router.go('/');
+    await tester.pumpAndSettle();
+    expect(find.text(labelOf(const Place.now())), findsOneWidget);
+  });
+
+  testWidgets('an old inbox link still opens', (tester) async {
+    final router = studioRouter(
+      initial: const Place.floor(),
+      buildPlace: buildPlace,
+    );
+    addTearDown(router.dispose);
+    await pumpRouter(tester, router);
+
+    router.go('/inbox/a-1');
+    await tester.pumpAndSettle();
+    expect(find.text(labelOf(const Place.now(show: 'needs'))), findsOneWidget);
   });
 }

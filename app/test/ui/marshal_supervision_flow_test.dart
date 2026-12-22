@@ -101,9 +101,11 @@ void main() {
         );
 
         // The navigation keeps the global destinations and selects Marshal.
+        // Overview and the Inbox are retired (Studio redesign D4): Now is the
+        // start page, and Factory floor stays beside it.
         final nav = shellNavFor(first);
         final labels = [for (final place in nav.fixed) place.label];
-        expect(labels, containsAll(['Overview', 'Needs you', 'Pull requests']));
+        expect(labels, containsAll(['Now', 'Factory floor', 'Pull requests']));
         expect(
           [
             for (final place in nav.fixed)

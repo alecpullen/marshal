@@ -33,6 +33,7 @@ class AnswerableAsk extends StatefulWidget {
     this.onOpenSource,
     this.onOpenInbox,
     this.onOpenItem,
+    this.showHeader = true,
   });
 
   final model.Ask ask;
@@ -50,6 +51,10 @@ class AnswerableAsk extends StatefulWidget {
   /// The Overview's way out for an ask it has no room to collect: a
   /// multi-question ask offers Open Needs you instead of its fields.
   final VoidCallback? onOpenInbox;
+
+  /// Whether the card draws its own title line; a pane that names the ask in
+  /// its header leaves it out (see [AskCard.showHeader]).
+  final bool showHeader;
 
   @override
   State<AnswerableAsk> createState() => _AnswerableAskState();
@@ -114,6 +119,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
           source: ask.provenance,
           onOpenSource: widget.onOpenSource,
           placement: widget.placement,
+          showHeader: widget.showHeader,
           actions: _actions(ask),
         ),
         // The Overview has no room to collect them: it offers Open inbox
@@ -148,7 +154,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
                 : null,
           ),
         ],
-        AskPlacement.inbox => [
+        AskPlacement.inbox || AskPlacement.detail => [
           // The one thing the list can do with an ask it does not answer:
           // open where it is answered. A stop on known findings is drawn
           // this way, so the acceptance that needs the findings in view is
@@ -164,7 +170,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
               ),
         ],
         AskPlacement.thread => _offered(ask),
-        AskPlacement.detail || AskPlacement.deck => const [],
+        AskPlacement.deck => const [],
       };
     }
     if (_many) {

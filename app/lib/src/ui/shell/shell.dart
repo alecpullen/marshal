@@ -10,6 +10,7 @@ import '../../model/child_thread_model.dart';
 import '../../model/drafts_model.dart';
 import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
+import '../../model/factory_usage_model.dart' show formatUsageMicroUSD;
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
@@ -38,7 +39,6 @@ import '../../model/route_translation.dart';
 import '../../model/selection.dart' show ProjectMemory, SharedPlace;
 import '../../model/session_access_model.dart';
 import '../../model/signals_store.dart';
-import '../../model/source_state.dart';
 import '../../model/pulls_model.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
@@ -49,12 +49,13 @@ import '../../model/work_item_model.dart'
 import '../floor/floor_item_view.dart';
 import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
-import '../inbox/inbox.dart' show Inbox;
 import '../factory/approve_together_sheet.dart';
 import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
+import '../factory/item_asks.dart' show ItemAsks;
+import '../factory/stop_confirm.dart' show confirmStopWork;
 import '../kit/kit.dart';
-import '../overview/overview.dart' show Overview;
+import '../now/now_place.dart';
 import '../project/project_page.dart';
 import '../pulls/fix_control.dart';
 import '../pulls/pulls_place.dart';
@@ -203,7 +204,7 @@ class Shell extends StatefulWidget {
     this.onAttachTui,
     this.onDismissNotice,
     this.searchFocus,
-    this.initiallyExpanded = false,
+    this.initiallyExpanded,
     this.onHostScope,
     this.onNavigation,
     this.subagentStore,
@@ -305,7 +306,7 @@ class Shell extends StatefulWidget {
   final FocusNode? searchFocus;
 
   /// Starts with the navigation panel expanded rather than slim.
-  final bool initiallyExpanded;
+  final bool? initiallyExpanded;
 
   /// Called when the host scope changes: the screen that reads the fleet's
   /// audit and usage reads them again for the newly selected hosts, so a scope
@@ -358,7 +359,13 @@ class _ShellState extends State<Shell> {
 
   /// The navigation panel is expanded on the wide layout, or open on the narrow
   /// one, where it is a drawer beneath the bar.
-  late bool _panel = widget.initiallyExpanded;
+  late bool _panel = widget.initiallyExpanded ?? false;
+
+  /// Whether the panel is open only because a wide window opens it by default
+  /// (Studio redesign D5). On a narrow window the same flag is the drawer,
+  /// which must not open by itself, so a default-open panel shows as the
+  /// drawer being closed until the person asks for it.
+  bool _byDefault = false;
 
   /// The bar's search: its field, what was typed in it, and whether the
   /// narrow layout's search sheet is open.
@@ -386,9 +393,15 @@ class _ShellState extends State<Shell> {
   /// Opens the narrow layout's search sheet.
   void _openSearch() => setState(() => _searchOpen = true);
 
+  /// Whether the window is wide enough for the labelled sidebar to stand
+  /// beside the page (Studio redesign D8): at or above `Layout.medium`. Between
+  /// `Layout.narrow` and `Layout.medium` the sidebar is the rail, and below
+  /// `Layout.narrow` it is a drawer over the page.
+  bool get _wide => MediaQuery.sizeOf(context).width >= Layout.medium;
+
   /// Whether the window is wide enough for the panel to stand beside the page
   /// rather than be a drawer over it.
-  bool get _wide => MediaQuery.sizeOf(context).width >= Layout.narrow;
+  bool get _docked => MediaQuery.sizeOf(context).width >= Layout.narrow;
 
   /// Whether the first place's panel has been settled; see
   /// [didChangeDependencies].
@@ -408,6 +421,12 @@ class _ShellState extends State<Shell> {
     // into Settings expands here rather than in initState.
     if (_panelSettled) return;
     _panelSettled = true;
+    // A wide window boots with the labelled sidebar; a caller that names the
+    // state (a test, a deep link) keeps it. The person may still collapse it.
+    if (widget.initiallyExpanded == null && _wide) {
+      _panel = true;
+      _byDefault = true;
+    }
     _expandForSettings();
   }
 
@@ -440,28 +459,34 @@ class _ShellState extends State<Shell> {
     if (host != null && !widget.hosts.any((each) => each.name == host)) {
       _host = null;
     }
-    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final narrow = !_docked;
+    // A panel open by default is not a drawer: on a narrow window it is shut.
+    final open = _open;
+    final labelled = open && _wide;
     final layout = narrow
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // The open drawer sits beneath the compact bar (design-system.md
               // §5): no page body stands above it to supply one, so the shell
-              // draws the bar for the place the drawer covers.
-              if (_panel) _bar(title: placeTitle(widget.place, widget.nav)),
+              // draws the bar for the place the drawer covers. Now draws its
+              // own header (Studio redesign D10), so the shell draws the bar
+              // for it on a narrow window too.
+              if (open || widget.place.kind == PlaceKind.now)
+                _bar(title: placeTitle(widget.place, widget.nav)),
               Expanded(
-                child: _panel
+                child: open
                     ? _shellSidebar(expanded: true, docked: false)
                     : TopBarScope(bar: _bar, child: _content()),
               ),
             ],
           )
         : ShellDesktop(
-            panel: _panel,
+            panel: labelled,
             sidebar: _shellSidebar(
-              expanded: _panel,
+              expanded: labelled,
               docked: true,
-              onToggle: _togglePanel,
+              onToggle: _wide ? _togglePanel : null,
             ),
             content: TopBarScope(bar: _bar, child: _content()),
           );
@@ -478,14 +503,24 @@ class _ShellState extends State<Shell> {
     );
   }
 
-  String get _panelTooltip =>
-      _panel ? 'Close the navigation' : 'Projects and threads';
+  /// Whether the panel shows: open, and not merely the wide default seen from
+  /// a narrow window.
+  bool get _open => _panel && !(_byDefault && !_wide);
 
-  void _togglePanel() => setState(() => _panel = !_panel);
+  String get _panelTooltip =>
+      _open ? 'Close the navigation' : 'Projects and threads';
+
+  void _togglePanel() => setState(() {
+    _panel = !_open;
+    _byDefault = false;
+  });
 
   void _closeNarrowPanel() {
     if (_panel && MediaQuery.sizeOf(context).width < Layout.narrow) {
-      setState(() => _panel = false);
+      setState(() {
+        _panel = false;
+        _byDefault = false;
+      });
     }
   }
 
@@ -665,7 +700,7 @@ class _ShellState extends State<Shell> {
       compact: narrow,
       leading: narrow
           ? IconBtn(
-              _panel ? Glyphs.xmark : Glyphs.sidebar_left,
+              _open ? Glyphs.xmark : Glyphs.sidebar_left,
               tooltip: _panelTooltip,
               onTap: _togglePanel,
             )
@@ -934,7 +969,13 @@ class Studio extends StatefulWidget {
     required this.services,
     required this.initialPlace,
     this.startPage,
+    this.routed = false,
   });
+
+  /// Whether the router built this screen for its address (architecture.md §3).
+  /// A routed screen does not adopt a start page the router redirected away
+  /// from (D4: `/overview` is Now).
+  final bool routed;
 
   /// Everything a place needs from outside the UI (architecture.md §1).
   final StudioServices services;
@@ -952,7 +993,19 @@ class Studio extends StatefulWidget {
 }
 
 class _StudioState extends State<Studio> with WidgetsBindingObserver {
-  late Place _place = widget.initialPlace;
+  late Place _current = widget.initialPlace;
+
+  /// The place being shown. Overview and the Inbox are retired (Studio
+  /// redesign D4, task 6): either opens Now, with `show=needs` for the
+  /// Inbox, so the sidebar lights the Now row and the title says Now.
+  Place get _place {
+    final current = _current;
+    if (current.kind == PlaceKind.overview) return const Place.now();
+    if (current.kind == PlaceKind.inbox) return Place.now(show: 'needs');
+    return current;
+  }
+
+  set _place(Place place) => _current = place;
 
   /// What this window remembers between visits: the project selected last and
   /// the thread read there last (agent-first Studio, task 2). A screen handed
@@ -1525,6 +1578,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   void _adoptStartPage() {
     final page = widget.startPage;
     if (page == null) return;
+    // A redirected start page (D4: `/overview` is Now) is not adopted: the
+    // router already opened the place it redirected to, and re-adopting here
+    // would draw the old place. A later push builds this screen again, so
+    // this is also what keeps a stale start page from overriding it.
+    if (widget.routed && widget.initialPlace != page.place) return;
     _place = page.place;
     _written = page.place;
     _notice = page.notice;
@@ -1786,9 +1844,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           // than from what it said when the screen was built (fast restart, R8).
           if (widget.services.factory.drainUpdates != null)
             widget.services.factory.drainUpdates!,
-          if (_place.kind == PlaceKind.overview &&
-              widget.services.attention.signals != null)
-            widget.services.attention.signals!,
         ]),
         builder: (context, _) {
           final store = widget.services.fleet.store;
@@ -1881,6 +1936,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
                   // composer are text rather than navigation, exactly as `⌘N` is
                   // (f9-parity decision 6). One guard, one spelling.
+                  GoNowIntent: CallbackAction<GoNowIntent>(
+                    onInvoke: (_) {
+                      if (_editingText()) return null;
+                      _go(const Place.now());
+                      return null;
+                    },
+                  ),
                   GoFloorIntent: CallbackAction<GoFloorIntent>(
                     onInvoke: (_) {
                       if (_editingText()) return null;
@@ -1888,17 +1950,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                       return null;
                     },
                   ),
-                  GoOverviewIntent: CallbackAction<GoOverviewIntent>(
-                    onInvoke: (_) {
-                      if (_editingText()) return null;
-                      _go(const Place.overview());
-                      return null;
-                    },
-                  ),
                   GoInboxIntent: CallbackAction<GoInboxIntent>(
                     onInvoke: (_) {
                       if (_editingText()) return null;
-                      _go(const Place(PlaceKind.inbox));
+                      _go(Place.now(show: 'needs'));
                       return null;
                     },
                   ),
@@ -2273,6 +2328,83 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   /// The shell's state, from what the store holds.
+  /// How long ago the oldest stale host last answered ("4m"), or null when no
+  /// host is stale: the age Now's stale banner states.
+  String? _staleAge(FleetStore store) {
+    DateTime? oldest;
+    for (final host in store.hosts) {
+      if (host.reach.name != 'stale') continue;
+      final at = host.lastContact;
+      if (at == null) continue;
+      if (oldest == null || at.isBefore(oldest)) oldest = at;
+    }
+    return oldest == null ? null : relativeAge(oldest, store.now);
+  }
+
+  /// A work item's asks, wired to the factory store the way the item's page
+  /// wires them (`WorkItemPlace`), for Now's pane and rows. Both draw them
+  /// from one `ItemAskController`, so a press does what the page's does.
+  ItemAsks _nowItemAsks(
+    FactoryStore store,
+    WorkItemView view, {
+    required Future<void> Function(Future<Object?> Function() action) command,
+    String? error,
+  }) {
+    final host = view.host;
+    final id = view.id;
+    return ItemAsks(
+      item: view,
+      now: widget.services.fleet.store.now,
+      conflict: error ?? store.conflictOf(host, id),
+      outcome: store.outcomeOf(host, id),
+      onApprove: () => command(() => store.approve(host, id)),
+      onAnswer: (answer) => command(
+        () => store.answerDecision(
+          host,
+          id,
+          decisionID: view.decisionID,
+          answer: answer,
+        ),
+      ),
+      onRetryWork: (choice) => command(
+        () => store.retry(
+          host,
+          id,
+          reason: choice.note,
+          rounds: choice.rounds,
+          merges: choice.merges,
+          implementerRoute: choice.route.isEmpty ? null : choice.route,
+        ),
+      ),
+      onReconcile: ({bool stopped = false}) => command(
+        () => store.reconcile(
+          host,
+          id,
+          stoppedWorker: stopped ? view.workerID : null,
+        ),
+      ),
+      onComplete: () => command(() => store.complete(host, id)),
+      onMergeAndComplete: (runChoice) =>
+          command(() => store.mergeAndComplete(host, id, runChoice: runChoice)),
+      onReopen: () => command(() => store.reopen(host, id)),
+      onDropNeed: (needID) => command(() => store.dropNeed(host, id, needID)),
+      // Stopping from an ask takes the same confirmation the item's page does:
+      // it is destructive either way (§9).
+      onStop: () async {
+        if (!await confirmStopWork(context)) return;
+        await command(() => store.stopItem(host, id));
+      },
+      // A refusal of these is the card's to say, in the bridge's words and
+      // with the reason the person typed kept, so it is thrown to the card.
+      onAccept: (reason) => store.accept(host, id, view.decisionID, reason),
+      onAdoptHead: (reason) =>
+          store.adoptHead(host, id, view.decisionID, reason),
+      onStopWorker: () => store.stopWorker(host, id, view.decisionID),
+      onDeliveryChoice: (choice, brief) =>
+          store.deliveryChoice(host, id, view.decisionID, choice, brief: brief),
+    );
+  }
+
   StateKind? _state(FleetStore store) {
     final hosts = store.hosts;
     final anyAgents = store.agents().isNotEmpty;
@@ -2383,47 +2515,111 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         soleHostOf: _soleHostOf,
       );
     }
-    if (place.kind == PlaceKind.overview) {
-      final overview = Overview(
-        overview: buildOverview(
-          widget.services.fleet.store,
-          widget.services.attention.inbox,
-          audit: _audit,
-          pulls: widget.services.attention.pulls?.views ?? const [],
-          usageByProject: _spendByProject,
-          usageByDay: _spendByDay,
-          usageByRole: _spendByRole,
-        ),
-        now: widget.services.fleet.store.now,
-        hosts: widget.services.fleet.store.hosts,
-        automations: widget.services.attention.signals?.tripped ?? const [],
-        manyHosts: widget.services.attention.signals?.manyHosts ?? false,
+    if (place.kind == PlaceKind.now ||
+        place.kind == PlaceKind.overview ||
+        place.kind == PlaceKind.inbox) {
+      // Overview and the Inbox are retired (Studio redesign D4, task 6): an old
+      // link parsed into either opens Now, with `show=needs` for the Inbox.
+      final nowPlace = place.kind == PlaceKind.now
+          ? place
+          : place.kind == PlaceKind.inbox
+          ? Place.now(show: 'needs')
+          : const Place.now();
+      final store = widget.services.fleet.store;
+      final inbox = widget.services.attention.inbox;
+      final factory = widget.services.factory.factory;
+      final items = [
+        if (factory != null)
+          for (final host in store.hosts)
+            for (final item in factory.items(host: host.name))
+              (host: host.name, item: item),
+      ];
+      final statuses = {
+        for (final entry in items)
+          (entry.host, entry.item.id): ?factory?.statusOf(
+            entry.host,
+            entry.item.id,
+          ),
+      };
+      final overview = buildOverview(
+        store,
+        inbox,
+        audit: _audit,
         pulls: widget.services.attention.pulls?.views ?? const [],
-        state: _state(widget.services.fleet.store),
-        onSelect: navigation.go,
-        onAnswer: widget.services.attention.inbox.answer,
-        onRetry: _reread,
-        // The Overview's "New" (design.md, "Starting work") opens the
-        // conversation entry, which resolves the project: the last one
-        // selected, a selector when several could be meant, or Connect
-        // repository when none is (agent-first Studio, task 2).
-        onNewWork: widget.services.compose.newWorkFor == null ? null : _newWork,
+        usageByProject: _spendByProject,
+        usageByDay: _spendByDay,
+        usageByRole: _spendByRole,
       );
-      return overview;
-    }
-    if (place.kind == PlaceKind.inbox) {
-      return Inbox(
-        asks: widget.services.attention.inbox.asks,
-        pulls: widget.services.attention.pulls?.views ?? const [],
-        now: widget.services.fleet.store.now,
-        state: _state(widget.services.fleet.store),
-        sources: sourceStates(
-          widget.services.fleet.store,
-          factory: widget.services.factory.factory,
-        ),
-        onSelect: navigation.go,
-        onAnswer: widget.services.attention.inbox.answer,
+      final floor = buildFloorModel(
+        items: items,
+        independentAgents: const [],
+        hosts: const [],
+        needsYouCount: inbox.asks.length,
+        readyPullCount: widget.services.attention.pulls?.readyCount ?? 0,
+        statuses: statuses,
+        now: store.now,
+      );
+      final spend = overview.spend;
+      return NowPlace(
+        asks: inbox.asks,
+        orders: floor.allOrders,
+        statuses: statuses,
+        now: store.now,
+        host: nowPlace.host,
+        id: nowPlace.id,
+        showNeeds: nowPlace.showNeeds,
+        spendToday: spend == null
+            ? null
+            : '\$${spend.spentUSD.toStringAsFixed(2)} today',
+        state: _state(store),
+        staleAge: _staleAge(store),
+        onSelect: (entry) =>
+            navigation.go(Place.now(host: entry.host, id: entry.id)),
+        onAnswer: (ask, action, {reply, answers}) =>
+            inbox.answer(ask, action, reply: reply, answers: answers),
+        itemAsksFor: factory == null
+            ? null
+            : (view, {required command, error}) =>
+                  _nowItemAsks(factory, view, command: command, error: error),
+        onOpenItem: (host, itemID) =>
+            navigation.go(Place(PlaceKind.thread, host: host, id: itemID)),
+        onClose: () => navigation.go(const Place.now()),
+        modelFor: (entry) {
+          final order = entry.order;
+          if (order == null) return null;
+          final route = statuses[(order.host, order.item.id)]?.route;
+          final model = route?.model.trim() ?? '';
+          return model.isEmpty ? null : model;
+        },
+        onNewWork: widget.services.compose.newWorkFor == null ? null : _newWork,
         onRetry: _reread,
+        // *Open full page ↗* opens today's work-item page, and *All activity
+        // →* the same page's whole history.
+        onOpenFullPage: (entry) => navigation.go(
+          Place(
+            PlaceKind.thread,
+            host: entry.host,
+            id: entry.order?.item.id ?? entry.ask?.thread?.id ?? entry.id,
+          ),
+        ),
+        onOpenActivity: (entry) => navigation.go(
+          Place(
+            PlaceKind.thread,
+            host: entry.host,
+            id: entry.order?.item.id ?? entry.ask?.thread?.id ?? entry.id,
+          ),
+        ),
+        spendFor: (entry) {
+          final order = entry.order;
+          if (order == null) return null;
+          final usage = factory?.usageOf(order.host, order.item.id);
+          final totals = usage?.totals;
+          if (totals == null) return null;
+          if (totals.costMicroUSD == 0 && (totals.unpricedTurns ?? 0) > 0) {
+            return 'Unpriced';
+          }
+          return formatUsageMicroUSD(totals.costMicroUSD);
+        },
       );
     }
     if (place.kind == PlaceKind.pulls) {

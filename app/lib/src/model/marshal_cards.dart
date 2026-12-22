@@ -975,7 +975,7 @@ Future<MarshalCards> buildMarshalCards({
           at: row.updatedAt ?? handoff.resultAt ?? handoff.observedAt,
           source: row.thread ?? handoff.task,
           review: row.blocked
-              ? const Place(PlaceKind.inbox)
+              ? Place.now(show: 'needs')
               : const Place(PlaceKind.floor),
           current: true,
         ),

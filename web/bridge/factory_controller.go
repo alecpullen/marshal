@@ -6353,6 +6353,11 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if err := c.passStep("settleCompletionStops", func() error { return c.settleCompletionStops(ctx) }); err != nil {
 		return err
 	}
+	// A stop that cancelled a turn being collected leaves that step uncertain,
+	// and the scheduler below skips it, so it is finished here.
+	if err := c.passStep("settleCancelledStops", func() error { return c.settleCancelledStops(ctx) }); err != nil {
+		return err
+	}
 	// One tick reads each item once: the closure pass below and the scheduler
 	// after it share what the first read, for as long as the item has not
 	// moved under it. Each read is two forge calls and a git ls-remote.
@@ -8116,20 +8121,25 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 	// prepared and the next pass after a route settles or its wait lifts
 	// chooses again.
 	var poolRoute *FactoryProviderPoolRoute
+	var poolReason string
 	if e.Kind == "implement" && e.PoolRoute == nil {
 		if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
 			settings, _, serr := c.store.HostSettings()
 			if serr != nil {
 				settings = FactoryHostSettings{}
 			}
-			capacity := c.factoryPoolCapacityFor(routes, c.store.List(), settings, c.now())
-			route, ok := factorySelectPoolRoute(routes, capacity, c.now())
+			items, now := c.store.List(), c.now()
+			urgentReason := factoryPoolUrgentReason(i, e, items)
+			ordered := factoryOrderPoolRoutes(routes, settings.ProviderBudgets, urgentReason != "", c.factoryMaySpill(settings, now))
+			capacity := c.factoryPoolCapacityFor(ordered, items, settings, now)
+			route, ok := factorySelectPoolRoute(ordered, capacity, now)
 			if !ok {
 				c.mu.Unlock()
 				c.notePoolWant(i, e.Kind, e.WorkerRole)
 				return nil
 			}
 			poolRoute = &route
+			poolReason = factoryPoolChoiceReason(route, settings.ProviderBudgets, urgentReason)
 		}
 	}
 	// Reserve before prepared → dispatched. A drain that is installing or draining
@@ -8148,6 +8158,7 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 		if poolRoute != nil && last.PoolRoute == nil {
 			route := *poolRoute
 			last.PoolRoute = &route
+			last.PoolReason = poolReason
 		}
 		// The process generation that sent this effect, so a later boot can
 		// prove a restart, and not the step itself, left it in flight (design

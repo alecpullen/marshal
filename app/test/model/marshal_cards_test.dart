@@ -651,7 +651,7 @@ void main() {
         card.source,
         const Place(PlaceKind.thread, host: 'alpha', id: 'th-1'),
       );
-      expect(card.review, const Place(PlaceKind.inbox));
+      expect(card.review, Place.now(show: 'needs'));
     },
   );
 

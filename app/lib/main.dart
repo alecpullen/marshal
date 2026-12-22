@@ -903,11 +903,19 @@ Future<void> main([List<String> args = const []]) async {
     ),
   );
   final router = studioRouter(
-    initial: page?.place ?? const Place.floor(),
+    // The start page is Now (Studio redesign D4), whichever build opens it.
+    initial: page?.place ?? const Place.now(),
     buildPlace: (context, place) => FirstRunGate(
       enabled: isPhone && urlHosts.read().isEmpty,
       model: firstRunHosts,
-      studio: Studio(services: services, initialPlace: place, startPage: page),
+      studio: Studio(
+        services: services,
+        initialPlace: place,
+        startPage: page,
+        // The router owns the address: a start page it redirected away from
+        // (`/overview` is Now) is not adopted over the place it opened.
+        routed: true,
+      ),
     ),
   );
   usePathUrlStrategy();

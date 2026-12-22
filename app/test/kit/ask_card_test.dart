@@ -11,6 +11,7 @@ void main() {
     AskPlacement placement = AskPlacement.inbox,
     List<AskAction>? actions,
     VoidCallback? onOpenSource,
+    bool showHeader = true,
   }) => AskCard(
     kind: kind,
     title: kind == AskKind.approval
@@ -22,6 +23,7 @@ void main() {
     source: 'marshal › Reliable session recovery',
     onOpenSource: onOpenSource,
     placement: placement,
+    showHeader: showHeader,
     actions:
         actions ??
         [
@@ -192,6 +194,24 @@ void main() {
       ).fontSize,
       e.reading.fontSize,
     );
+  });
+
+  testWidgets('detail placement can leave out the header a pane has', (
+    tester,
+  ) async {
+    await pump(tester, ask(placement: AskPlacement.detail, showHeader: false));
+    // Neither the kind and wait line nor the title is drawn twice; the context
+    // and the actions are.
+    expect(
+      find.text('Should recovery survive a daemon restart?'),
+      findsNothing,
+    );
+    expect(find.text('waiting 12m'), findsNothing);
+    expect(
+      find.text('Persisting approvals widens the scope by one pull request.'),
+      findsOneWidget,
+    );
+    expect(find.byType(Btn), findsWidgets);
   });
 
   testWidgets('deck stacks its actions full width', (tester) async {

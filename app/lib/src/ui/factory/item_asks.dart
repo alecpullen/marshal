@@ -406,6 +406,35 @@ class ItemAskController extends ChangeNotifier {
     return _action(context, ask, action, !pending && !merging);
   }
 
+  /// The first two decisions of [ask], built as the card draws them, for a
+  /// list row that offers them inline (Now, Studio redesign D6). Empty for a
+  /// question, whose choices stay with it, so the row offers *Answer* instead.
+  /// A press does what the card's would: the confirmation, the form, the
+  /// pending state and the refusal are the controller's, and [onNeedsCard]
+  /// asks the screen to show where they are drawn.
+  List<AskAction> rowActions(BuildContext context, model.Ask ask) {
+    if (_keepsChoices(ask)) return const [];
+    final rows = <AskAction>[];
+    for (final (index, action) in _actions(ask).take(2).indexed) {
+      final card = built(context, ask, action);
+      final tap = card.onTap;
+      rows.add(
+        AskAction(
+          card.label,
+          primary: index == 0 && card.primary,
+          note: card.note,
+          onTap: tap == null
+              ? null
+              : () {
+                  tap();
+                  _toCard();
+                },
+        ),
+      );
+    }
+    return rows;
+  }
+
   Future<void> _run(String id, Future<void> Function() action) async {
     if (_draft.isPending(id)) return;
     _draft.begin(id);

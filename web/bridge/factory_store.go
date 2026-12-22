@@ -1711,6 +1711,9 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if v.ReserveSlotsForPriority < 0 {
 		return fmt.Errorf("host settings reserve slots for priority %d", v.ReserveSlotsForPriority)
 	}
+	if err := factoryValidateWorkerEnv(v.WorkerEnv); err != nil {
+		return err
+	}
 	return nil
 }
 

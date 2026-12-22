@@ -16351,6 +16351,7 @@ class FactoryHostSettings {
     this.pausedBy,
     this.pausedReason,
     this.providerSpillPercent,
+    this.workerEnv,
   });
 
   final int lanes;
@@ -16435,6 +16436,12 @@ class FactoryHostSettings {
   /// Absent (0) is the default of 50 (background lanes D3). It is omitted
   /// when zero, so a host that never wrote it keeps the bytes it had.
   final int? providerSpillPercent;
+  /// WorkerEnv is the environment this host adds to its factory workers'
+  /// host processes. The values are stored as plain text: put no secret here.
+  /// Names the factory owns are refused (factory shared build cache D1-D3),
+  /// and it is omitted when empty, so a host that never wrote it keeps the
+  /// bytes it had.
+  final Map<String, String>? workerEnv;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -16464,6 +16471,10 @@ class FactoryHostSettings {
       pausedBy: json['pausedBy'] as String?,
       pausedReason: json['pausedReason'] as String?,
       providerSpillPercent: (json['providerSpillPercent'] as num?)?.toInt(),
+      workerEnv: _mapOrNull(
+        json['workerEnv'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -16519,6 +16530,9 @@ class FactoryHostSettings {
     }
     if (providerSpillPercent != null) {
       json['providerSpillPercent'] = providerSpillPercent;
+    }
+    if (workerEnv != null) {
+      json['workerEnv'] = workerEnv!;
     }
     return json;
   }

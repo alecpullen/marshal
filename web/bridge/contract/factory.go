@@ -2399,6 +2399,13 @@ type FactoryHostSettings struct {
 	// Absent (0) is the default of 50 (background lanes D3). It is omitted
 	// when zero, so a host that never wrote it keeps the bytes it had.
 	ProviderSpillPercent int `json:"providerSpillPercent,omitempty"`
+
+	// WorkerEnv is the environment this host adds to its factory workers'
+	// host processes. The values are stored as plain text: put no secret here.
+	// Names the factory owns are refused (factory shared build cache D1-D3),
+	// and it is omitted when empty, so a host that never wrote it keeps the
+	// bytes it had.
+	WorkerEnv map[string]string `json:"workerEnv,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical

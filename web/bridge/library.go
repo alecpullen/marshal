@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -598,6 +599,174 @@ func (s *Server) suggestionUndo(w http.ResponseWriter, r *http.Request) {
 	writeRaw(w, raw)
 }
 
+// preferenceID validates a preference route's string id.
+func preferenceID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "preference id is required"})
+		return "", false
+	}
+	return id, true
+}
+
+func (s *Server) preferenceList(w http.ResponseWriter, r *http.Request) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/preferences_list", nil)
+	if err != nil {
+		// The typed refusal is read first: a code word that merely appears
+		// in a message (an invalid_params sentence naming the code) must not
+		// be taken for the missing-ledger refusal.
+		var coded interface{ refusal() (string, string, bool) }
+		if errors.As(err, &coded) {
+			if code, message, ok := coded.refusal(); ok && code == "no_database" {
+				writeJSON(w, http.StatusOK, map[string]string{"unavailable": message})
+				return
+			}
+		}
+		var rpc *rpcError
+		if errors.As(err, &rpc) && strings.Contains(rpc.Message, "no_database") {
+			writeJSON(w, http.StatusOK, map[string]string{"unavailable": rpc.Message})
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	writeRaw(w, raw)
+}
+
+func (s *Server) preferenceCreate(w http.ResponseWriter, r *http.Request) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if strings.TrimSpace(body.Text) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/preferences_create", map[string]any{"text": body.Text})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.fleet.auditf(AuditEvent{Event: AuditPreferenceCreated, OwnerID: DefaultOwnerID})
+	writeRaw(w, raw)
+}
+
+func (s *Server) preferenceEdit(w http.ResponseWriter, r *http.Request) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	id, ok := preferenceID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Revision int64  `json:"revision"`
+		Text     string `json:"text"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/preferences_edit",
+		map[string]any{"id": id, "revision": body.Revision, "text": body.Text})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.fleet.auditf(AuditEvent{Event: AuditPreferenceEdited, OwnerID: DefaultOwnerID, Detail: id})
+	writeRaw(w, raw)
+}
+
+func (s *Server) preferenceApprove(w http.ResponseWriter, r *http.Request) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	id, ok := preferenceID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Revision int64  `json:"revision"`
+		Text     string `json:"text"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/preferences_approve",
+		map[string]any{"id": id, "revision": body.Revision, "text": body.Text})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.fleet.auditf(AuditEvent{Event: AuditPreferenceApproved, OwnerID: DefaultOwnerID, Detail: id})
+	writeRaw(w, raw)
+}
+
+func (s *Server) preferenceDismiss(w http.ResponseWriter, r *http.Request) {
+	s.preferenceDecision(w, r, "session/preferences_dismiss", AuditPreferenceDismissed)
+}
+
+func (s *Server) preferenceForget(w http.ResponseWriter, r *http.Request) {
+	s.preferenceDecision(w, r, "session/preferences_forget", AuditPreferenceForgotten)
+}
+
+func (s *Server) preferenceDecision(w http.ResponseWriter, r *http.Request, method, event string) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	id, ok := preferenceID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Revision int64 `json:"revision"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, method,
+		map[string]any{"id": id, "revision": body.Revision})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.fleet.auditf(AuditEvent{Event: event, OwnerID: DefaultOwnerID, Detail: id})
+	writeRaw(w, raw)
+}
+
+func (s *Server) preferenceConvert(w http.ResponseWriter, r *http.Request) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		SuggestionID int64 `json:"suggestionId"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/preferences_convert",
+		map[string]any{"suggestionId": body.SuggestionID})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.fleet.auditf(AuditEvent{Event: AuditPreferenceConverted, OwnerID: DefaultOwnerID, Detail: strconv.FormatInt(body.SuggestionID, 10)})
+	writeRaw(w, raw)
+}
+
 // libraryRoutes registers the library's routes. The two kinds are written
 // out one by one rather than built in a loop, so every pattern is a literal
 // the audit walk can read beside the fragments table (see
@@ -626,6 +795,13 @@ func (s *Server) libraryRoutes() {
 	s.mux.HandleFunc("DELETE /api/library/memory/{id}", s.memoryDelete)
 	s.mux.HandleFunc("POST /api/library/memory/{id}/promote", s.memoryPromote)
 	s.mux.HandleFunc("POST /api/library/memory/{id}/confidence", s.memorySetConfidence)
+	s.mux.HandleFunc("GET /api/library/preferences", s.preferenceList)
+	s.mux.HandleFunc("POST /api/library/preferences", s.preferenceCreate)
+	s.mux.HandleFunc("PATCH /api/library/preferences/{id}", s.preferenceEdit)
+	s.mux.HandleFunc("POST /api/library/preferences/{id}/approve", s.preferenceApprove)
+	s.mux.HandleFunc("POST /api/library/preferences/{id}/dismiss", s.preferenceDismiss)
+	s.mux.HandleFunc("POST /api/library/preferences/{id}/forget", s.preferenceForget)
+	s.mux.HandleFunc("POST /api/library/preferences/convert", s.preferenceConvert)
 	s.mux.HandleFunc("GET /api/library/suggestions", s.suggestionList)
 	s.mux.HandleFunc("PATCH /api/library/suggestions/{id}", s.suggestionEdit)
 	s.mux.HandleFunc("POST /api/library/suggestions/{id}/approve", s.suggestionApprove)

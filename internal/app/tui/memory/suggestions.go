@@ -201,10 +201,7 @@ func (p *BrowserPanel) updateSuggestions(k tea.KeyPressMsg) tea.Cmd {
 	case "esc":
 		return func() tea.Msg { return ClosedMsg{} }
 	case "tab":
-		p.mode = modeMemory
-		p.suggArmed = false
-		p.suggEditing = false
-		return nil
+		return p.cycleView()
 	case "up":
 		p.moveSuggestionCursor(-1)
 		return nil
@@ -231,6 +228,8 @@ func (p *BrowserPanel) updateSuggestions(k tea.KeyPressMsg) tea.Cmd {
 			title := memoryTitle(e.Lesson)
 			return func() tea.Msg { return SuggestionActionMsg{Action: "source", Text: title} }
 		}
+	case "c":
+		return p.convertSuggestion()
 	}
 	return nil
 }
@@ -297,6 +296,42 @@ func (p *BrowserPanel) undoSuggestion() tea.Cmd {
 	}
 	p.loadSuggestions()
 	return func() tea.Msg { return SuggestionActionMsg{Action: "undo", Text: title} }
+}
+
+// convertSuggestion proposes the selected ML-02 suggestion as a separate pending
+// preference proposal, with no model call, and opens Preferences so the new
+// proposal is the one shown. The suggestion itself is left unchanged.
+func (p *BrowserPanel) convertSuggestion() tea.Cmd {
+	e, ok := p.selectedSuggestion()
+	if !ok || e.State != suggestionPending {
+		return nil
+	}
+	p.suggArmed = false
+	title := memoryTitle(e.Lesson)
+	if p.prefs.Convert == nil {
+		err := fmt.Errorf("no session")
+		p.suggErr = err
+		return func() tea.Msg { return SuggestionActionMsg{Action: "convert", Text: title, Err: err} }
+	}
+	res, err := p.prefs.Convert(e.ID)
+	if err != nil {
+		p.suggErr = err
+		return func() tea.Msg { return SuggestionActionMsg{Action: "convert", Text: title, Err: err} }
+	}
+	p.mode = modePreferences
+	p.prefArmed = false
+	p.prefEditing = false
+	p.prefCreating = false
+	p.loadPreferences()
+	for i, entry := range p.prefEntries {
+		if entry.ID == res.Entry.ID {
+			p.prefCursor = i
+			break
+		}
+	}
+	return func() tea.Msg {
+		return PreferenceActionMsg{Action: "convert", ID: res.Entry.ID, Revision: res.Entry.Revision, Text: res.Entry.Text}
+	}
 }
 
 // beginEditSuggestion starts editing a pending suggestion: the browser's filter
@@ -399,6 +434,6 @@ func (p *BrowserPanel) viewSuggestions(width, maxHeight int) string {
 	}
 	ph := min(lipgloss.Height(content)+1, maxHeight)
 	return chrome.PanelWithHints("Suggestions",
-		"⏎ approve · e edit · k kind · ctrl+d dismiss · u undo · tab memory · esc close",
+		"⏎ approve · e edit · k kind · ctrl+d dismiss · u undo · c convert · tab next · esc close",
 		content, pw, ph, true, theme.Current())
 }

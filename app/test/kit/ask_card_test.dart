@@ -48,7 +48,7 @@ void main() {
   testWidgets('a review draft or intake is there to look at: plain border', (
     tester,
   ) async {
-    for (final kind in [AskKind.review, AskKind.intake]) {
+    for (final kind in [AskKind.review, AskKind.intake, AskKind.preference]) {
       await pump(tester, ask(kind: kind));
       expect(tester.widget<Box>(find.byType(Box)).tone, BoxTone.plain);
       expect(tester.widget<Icon>(find.byType(Icon).first).color, e.muted);

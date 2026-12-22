@@ -18,6 +18,15 @@ import (
 // verifyProposalPrompt is the proposal subagent's goal, unchanged from the TUI.
 const verifyProposalPrompt = "Inspect this repository and return exactly one JSON object with \"build\" and \"test\" fields: the shell commands (argv, no pipes) to compile and test it, or empty strings if a step does not apply. Only propose commands that will actually work."
 
+// preferenceInference reports the configured local learning toggle. It reads
+// the current merged config under the runtime's pointer mutex, so a settings
+// change takes effect without a restart.
+func (rt *Runtime) preferenceInference() bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.Config.Learning.PreferenceInference
+}
+
 // TurnRunner returns the runtime's current agent runner, or nil while the
 // provider is not built. An external session answers the engine that runs its
 // turns instead: its turns are the agent's own, so a runtime with no provider
@@ -211,4 +220,6 @@ func bindTurnDeps(d *service.Deps, rt *Runtime) {
 	d.AuthorPlan = rt.AuthorPlan
 	d.End = &endService{rt: rt}
 	d.NewSession = rt.NewSession
+	d.Preferences = rt.preferencesLedger
+	d.PreferenceInference = rt.preferenceInference
 }

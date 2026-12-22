@@ -738,6 +738,44 @@ type Session interface {
 	// ACP: session/suggestion_undo (exists).
 	UndoSuggestion(ctx context.Context, id int64) (acpwire.SuggestionResult, error)
 
+	// Preferences lists the host-local preference records: pending
+	// proposals, active preferences, then resolved history.
+	//
+	// ACP: session/preferences_list (exists).
+	Preferences(ctx context.Context) (acpwire.PreferencesResult, error)
+
+	// CreatePreference saves a person-authored preference, active at once.
+	//
+	// ACP: session/preferences_create (exists).
+	CreatePreference(ctx context.Context, text string) (acpwire.PreferenceMutationResult, error)
+
+	// EditPreference changes a pending proposal's or an active preference's
+	// wording at revision.
+	//
+	// ACP: session/preferences_edit (exists).
+	EditPreference(ctx context.Context, id string, revision int64, text string) (acpwire.PreferenceMutationResult, error)
+
+	// ApprovePreference confirms a pending proposal with the reviewed wording.
+	//
+	// ACP: session/preferences_approve (exists).
+	ApprovePreference(ctx context.Context, id string, revision int64, text string) (acpwire.PreferenceMutationResult, error)
+
+	// DismissPreference refuses a pending proposal.
+	//
+	// ACP: session/preferences_dismiss (exists).
+	DismissPreference(ctx context.Context, id string, revision int64) (acpwire.PreferenceMutationResult, error)
+
+	// ForgetPreference erases an active preference's text and leaves a tombstone.
+	//
+	// ACP: session/preferences_forget (exists).
+	ForgetPreference(ctx context.Context, id string, revision int64) (acpwire.PreferenceMutationResult, error)
+
+	// ConvertSuggestionToPreference creates a separate pending proposal from
+	// an ML-02 suggestion's reviewed lesson.
+	//
+	// ACP: session/preferences_convert (exists).
+	ConvertSuggestionToPreference(ctx context.Context, suggestionID int64) (acpwire.PreferenceMutationResult, error)
+
 	// Plugins lists the installed plugins: the global lockfile's, then the
 	// project lockfile's when the session is trusted.
 	//

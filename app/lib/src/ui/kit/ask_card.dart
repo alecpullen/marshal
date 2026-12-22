@@ -19,6 +19,10 @@ enum AskKind {
   intake('Intake', Glyphs.tray_arrow_down, blocking: false),
   pull('Pull request', Glyphs.arrow_merge, blocking: false),
 
+  /// A settled personal preference (ML-03): it is there to read or edit,
+  /// never something waiting on an answer, so it is non-blocking.
+  preference('Preference', Glyphs.checkmark_circle, blocking: false),
+
   /// An agent stopped at its own budget, and a person may let it continue
   /// (agent control, decision 4). It does not block work the way a question
   /// does: the work is already stopped, and nothing is waiting on the answer

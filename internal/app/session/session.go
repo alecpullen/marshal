@@ -270,6 +270,10 @@ type State struct {
 	inProgress InProgressMessage
 	notice     Notice
 	noticeSet  bool
+	// preferenceSnapshotErr is the last preference snapshot failure (nil
+	// when the last turn boundary loaded one), which the preference list
+	// reports as its unavailable status. Guarded by mu.
+	preferenceSnapshotErr error
 	// visionForced records the provider/model pairs the user chose to send
 	// images on despite a refusal; guarded by mu. In-memory and
 	// session-scoped: the user is answering a question about this image on
@@ -1756,6 +1760,22 @@ func (s *State) SetSudoUnlockEnabled(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sudoUnlock = on
+}
+
+// SetPreferenceSnapshotError records the last preference snapshot failure (nil
+// when the last turn boundary loaded one), which the session's preference list
+// reports as its unavailable status.
+func (s *State) SetPreferenceSnapshotError(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.preferenceSnapshotErr = err
+}
+
+// PreferenceSnapshotError is the last preference snapshot failure, or nil.
+func (s *State) PreferenceSnapshotError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.preferenceSnapshotErr
 }
 
 // TryLockSudo attempts to take the session-wide privileged-command lock,

@@ -1146,6 +1146,13 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	suggestions := NewSuggestionManager(SuggestionManagerConfig{Lookup: manager.Service})
 	registerSuggestions(srv, suggestions)
 
+	// The preference handlers serve a marshal client's host-local preference
+	// ledger on the session's service. They are new-only, as the suggestion
+	// handlers are: no older peer serves them, so registerPreferences gives
+	// them no marshalOr branch and no entry in others.
+	prefMgr := NewPreferenceManager(PreferenceManagerConfig{Lookup: manager.Service})
+	registerPreferences(srv, prefMgr)
+
 	// session/command runs a slash command, and a command can start independent
 	// work of its own. It is registered here, after the fence above ran, so it
 	// is fenced by name: a submission after the fence is refused with the typed

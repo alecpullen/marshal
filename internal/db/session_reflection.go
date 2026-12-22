@@ -43,3 +43,44 @@ func (db *DB) SaveReflectionMessage(sessionID, content string, createdAt time.Ti
 	}
 	return id, nil
 }
+
+// ReflectionRow is one stored Reflection message's validated candidate, read back
+// so a proposal the host ledger never committed reconciles from the durable entry.
+type ReflectionRow struct {
+	MessageID      int64
+	SessionID      string
+	CreatedAt      time.Time
+	ReflectionJSON string
+}
+
+// LoadReflectionRows returns the session's Reflection messages, newest first.
+func (db *DB) LoadReflectionRows(sessionID string) ([]ReflectionRow, error) {
+	rows, err := db.sqlDB.Query(
+		`SELECT id, session_id, created_at, reflection_json FROM messages
+		 WHERE session_id = ? AND content_type = 'reflection'
+		 ORDER BY id DESC`,
+		sessionID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query reflection rows: %w", err)
+	}
+	defer rows.Close()
+	var out []ReflectionRow
+	for rows.Next() {
+		var row ReflectionRow
+		var created string
+		if err := rows.Scan(&row.MessageID, &row.SessionID, &created, &row.ReflectionJSON); err != nil {
+			return nil, fmt.Errorf("scan reflection row: %w", err)
+		}
+		parsed, err := time.Parse(time.RFC3339, created)
+		if err != nil {
+			return nil, fmt.Errorf("parse reflection created_at: %w", err)
+		}
+		row.CreatedAt = parsed.UTC()
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate reflection rows: %w", err)
+	}
+	return out, nil
+}

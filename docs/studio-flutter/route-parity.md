@@ -140,6 +140,13 @@ until the work it names lands.
 | POST | `/api/library/memory/X/confidence` | setMemoryConfidence |  |
 | POST | `/api/library/memory/X/promote` | promoteMemory |  |
 | GET | `/api/library/memory/suggestions` | memorySuggestions |  |
+| GET | `/api/library/preferences` | preferences |  |
+| POST | `/api/library/preferences` | createPreference |  |
+| PATCH | `/api/library/preferences/X` | editPreference |  |
+| POST | `/api/library/preferences/X/approve` | approvePreference |  |
+| POST | `/api/library/preferences/X/dismiss` | dismissPreference |  |
+| POST | `/api/library/preferences/X/forget` | forgetPreference |  |
+| POST | `/api/library/preferences/convert` | convertSuggestionToPreference |  |
 | GET | `/api/library/plugins` | plugins |  |
 | DELETE | `/api/library/plugins/X` | removePlugin |  |
 | POST | `/api/library/plugins/confirm` | confirmPlugin |  |

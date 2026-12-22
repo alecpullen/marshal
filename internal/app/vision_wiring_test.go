@@ -159,7 +159,7 @@ func TestBuildAgentRunnerWiresVisionIntoChildren(t *testing.T) {
 	cfg := nativeToolAgentConfig("test-provider")
 	store := visionTestStore(t)
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
-	runner, _, _, _, _, _, _, _, subagentFactory, _, _, _, err := buildAgentRunnerWithLock(ctx, cfg, state, nil, 0, nil, t.TempDir(), store, nil, nil, nil, nil, nil, "", &swarm.WriteLock{}, nil, nil, nil)
+	runner, _, _, _, _, _, _, _, subagentFactory, _, _, _, err := buildAgentRunnerWithLock(ctx, cfg, state, nil, 0, nil, t.TempDir(), store, nil, nil, nil, nil, nil, "", &swarm.WriteLock{}, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("buildAgentRunnerWithLock: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestPlanAuthorRunnerCarriesImageSource(t *testing.T) {
 	dir := t.TempDir()
 	state := session.New(cfg, dir, time.Now(), session.Persistence{})
 
-	factory := buildPlanAuthorFactory(cfg, state, registry.New(), policy.NewEngine(&cfg, nil), resolver, nil, 0, idx, nil, nil, resolver.vision.images)
+	factory := buildPlanAuthorFactory(cfg, state, registry.New(), policy.NewEngine(&cfg, nil), resolver, nil, 0, idx, nil, nil, resolver.vision.images, nil)
 	author, err := factory(sddauthor.Request{RepoRoot: dir, PlanPath: filepath.Join(dir, "docs", "plans", "p.md")})
 	if err != nil {
 		t.Fatalf("plan author factory: %v", err)

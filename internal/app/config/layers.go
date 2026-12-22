@@ -66,6 +66,10 @@ type Layers struct {
 	// before merge so a repository cannot approve a check profile to run on
 	// the user's machine.
 	ProjectVerificationIgnored bool
+	// ProjectLearningIgnored reports that the project file carried a [learning]
+	// table, which is user-global only. The table is stripped before merge so
+	// a repository cannot choose what the user's agent learns locally.
+	ProjectLearningIgnored bool
 	// ProjectOCRIgnored reports that the project file carried an [ocr] table,
 	// which is user-global only. The table is stripped before merge so a
 	// repository cannot grant itself an OCR runner or widen its project list.
@@ -192,6 +196,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	projectPreferSharedIgnored := false
 	projectExternalAgentsIgnored := false
 	projectVerificationIgnored := false
+	projectLearningIgnored := false
 	projectOCRIgnored := false
 	projectModelsIgnored := false
 	if applyProject {
@@ -248,6 +253,13 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		if mergeProject.Verification != nil {
 			projectVerificationIgnored = true
 			mergeProject.Verification = nil
+		}
+		// [learning] is user-global only: a project file never chooses what
+		// the user's agent learns locally, so the table is stripped before
+		// merge and reported, as [verification] is.
+		if mergeProject.Learning != nil {
+			projectLearningIgnored = true
+			mergeProject.Learning = nil
 		}
 		// [ocr] is user-global only: which OCR runner and endpoint may see the
 		// user's source, and which projects it is allowed on, is the user's
@@ -342,6 +354,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		ProjectPreferSharedIgnored:   projectPreferSharedIgnored,
 		ProjectExternalAgentsIgnored: projectExternalAgentsIgnored,
 		ProjectVerificationIgnored:   projectVerificationIgnored,
+		ProjectLearningIgnored:       projectLearningIgnored,
 		ProjectOCRIgnored:            projectOCRIgnored,
 		ProjectModelsIgnored:         projectModelsIgnored,
 		BudgetFixes:                  budgetFixes,

@@ -1956,6 +1956,12 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		writeSendRefusal(w, err, admission.receipt)
 		return
 	}
+	// The person's own word to this session (D7): it is what the watch's
+	// quiet rule waits for before it speaks. The watcher's own sends never
+	// pass through here, so this hook sees people only.
+	if admission.dispatch != nil && !admission.replay {
+		s.marshalWatchPersonSpoke(sessionID, body.RequestID)
+	}
 	// A turn blocks until it ends, so the acknowledgement is the admission and
 	// the dispatch runs on its own goroutine.
 	s.answerSend(w, admission, contract.SendOperationPrompt, true)
@@ -2054,6 +2060,7 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
+		s.marshalWatchPersonSpoke(sessionID, body.RequestID)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "steered"})
 		return
 	}
@@ -2061,6 +2068,10 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeSendRefusal(w, err, admission.receipt)
 		return
+	}
+	// The person's own word, as the prompt's hook records it (D7).
+	if admission.dispatch != nil && !admission.replay {
+		s.marshalWatchPersonSpoke(sessionID, body.RequestID)
 	}
 	// The queued steer answers when the instruction is enqueued, so the
 	// acknowledgement waits for the record: the caller learns whether it was

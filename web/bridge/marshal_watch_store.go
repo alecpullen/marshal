@@ -160,6 +160,11 @@ type marshalWatcherState struct {
 	// SchedulerSaid is what the watcher last told Marshal about the
 	// scheduler's machinery, held until the health read says it has cleared.
 	SchedulerSaid string `json:"schedulerSaid,omitempty"`
+	// PendingUpdateID is the update the bridge reserved a send identity for
+	// and has not yet admitted. A bridge that died between the reservation
+	// and the admission sends the same request the next time, so the turn is
+	// one and the receipts answer it again.
+	PendingUpdateID string `json:"pendingUpdateId,omitempty"`
 }
 
 // marshalWatchStore owns the watch on disk. Every mutation is serialized under

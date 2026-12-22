@@ -461,27 +461,33 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 	}
 
 	wrote := first || len(items) > 0 || checkDue || said != state.SchedulerSaid ||
-		len(heldNext) != heldBefore
+		len(heldNext) != heldBefore || visibleChanged
 
-	if !wrote {
+	if wrote {
+		if _, err := store.WatcherApply(func(w *marshalWatcherEdit) (bool, bool) {
+			*w.Watcher = next
+			*w.Watching = visible
+			return wrote, visibleChanged
+		}); err != nil {
+			slog.Default().Warn("webbridge: the watcher's state was not kept", "err", err)
+			return
+		}
+	} else if next.FirstHeldAt.IsZero() {
+		// Nothing was written and nothing is held; there is nothing to say.
 		return
 	}
-	if _, err := store.WatcherApply(func(w *marshalWatcherEdit) (bool, bool) {
-		*w.Watcher = next
-		*w.Watching = visible
-		return wrote, visibleChanged
-	}); err != nil {
-		slog.Default().Warn("webbridge: the watcher's state was not kept", "err", err)
+
+	// Whether an update is due is the send's question (MA-3 task 3), answered
+	// on every pass that holds something: a hold whose gather is out needs no
+	// new factory change to send, only the next pass.
+	if first {
 		return
 	}
-
-	// Whether an update is due is the send's question (MA-3 task 3); the pass
-	// holds everything until then.
 	busy := false
 	if conversation, ok := s.coordinatorPrimaryConversation(svc); ok {
 		busy = registrySessionBusy(conversation.Reg, conversation.Session)
 	}
-	due := !first && marshalUpdateDue(marshalPace{
+	due := marshalUpdateDue(marshalPace{
 		FirstHeldAt:  next.FirstHeldAt,
 		LastUpdateAt: next.LastUpdateAt,
 		LastPersonAt: next.LastPersonAt,
@@ -491,7 +497,12 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 	// The send is the impure half's other end (MA-3 task 3): an update that
 	// is due goes out from here, delivered through the conversation's
 	// admission rather than past it.
-	_ = due
+	if !due {
+		return
+	}
+	if conversation, ok := s.coordinatorPrimaryConversation(svc); ok {
+		s.marshalSendUpdate(svc, store, conversation, heldNext, now)
+	}
 }
 
 // mergeMarshalNotables merges what one read made with what was already held:

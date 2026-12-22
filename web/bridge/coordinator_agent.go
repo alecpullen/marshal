@@ -101,7 +101,9 @@ func (svc *coordinatorService) coordinatorAgentLocked(taskID string) *coordinato
 // agent and why it is not running, in words.
 //
 // A task nothing has started yet reads as starting: the worker starts it on its
-// first pass, or on the next pass after the backoff lapses.
+// first pass, or on the next pass after the backoff lapses. A running agent
+// whose watch holds what it could not send answers the watch's sentence
+// instead (MA-3: "Watching, but over budget").
 func (s *Server) coordinatorAgentState(taskID string) (contract.CoordinatorAgentState, string) {
 	svc, err := s.coordinatorAvailable()
 	if err != nil {
@@ -112,6 +114,9 @@ func (s *Server) coordinatorAgentState(taskID string) (contract.CoordinatorAgent
 	rec := svc.agents[taskID]
 	if rec == nil || rec.state == "" {
 		return contract.CoordinatorAgentStarting, ""
+	}
+	if rec.state == contract.CoordinatorAgentRunning && svc.watcherDetail != "" {
+		return rec.state, svc.watcherDetail
 	}
 	return rec.state, rec.detail
 }

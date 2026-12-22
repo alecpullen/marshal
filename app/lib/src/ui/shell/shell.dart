@@ -10,6 +10,7 @@ import '../../model/child_thread_model.dart';
 import '../../model/drafts_model.dart';
 import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
+import '../../model/factory_usage_model.dart' show formatUsageMicroUSD;
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
@@ -2313,6 +2314,33 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onAnswer: inbox.answer,
         onNewWork: widget.services.compose.newWorkFor == null ? null : _newWork,
         onRetry: _reread,
+        // *Open full page ↗* opens today's work-item page, and *All activity
+        // →* the same page's whole history.
+        onOpenFullPage: (entry) => navigation.go(
+          Place(
+            PlaceKind.thread,
+            host: entry.host,
+            id: entry.order?.item.id ?? entry.ask?.thread?.id ?? entry.id,
+          ),
+        ),
+        onOpenActivity: (entry) => navigation.go(
+          Place(
+            PlaceKind.thread,
+            host: entry.host,
+            id: entry.order?.item.id ?? entry.ask?.thread?.id ?? entry.id,
+          ),
+        ),
+        spendFor: (entry) {
+          final order = entry.order;
+          if (order == null) return null;
+          final usage = factory?.usageOf(order.host, order.item.id);
+          final totals = usage?.totals;
+          if (totals == null) return null;
+          if (totals.costMicroUSD == 0 && (totals.unpricedTurns ?? 0) > 0) {
+            return 'Unpriced';
+          }
+          return formatUsageMicroUSD(totals.costMicroUSD);
+        },
       );
     }
     if (place.kind == PlaceKind.overview) {

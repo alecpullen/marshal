@@ -677,16 +677,55 @@ contract.FactoryItemStatus _nowStatus(
   observedAt: shellNow.toIso8601String(),
 );
 
-/// The Now screen (Studio redesign D8, D9): a needs-you ask, a stopped item
-/// with its retry actions, a running item, one ready to merge and one done
-/// today, with today's spend in the header.
-Widget _now({StateKind? state}) {
+/// The Now screen (Studio redesign D8, D9, D10): a question, an approval, a
+/// stopped item with its retry actions, a running item, one ready to merge
+/// and one done today, with today's spend in the header. [host] and [id] select
+/// one entry's detail, and [state] asks for a data state.
+Widget _now({StateKind? state, String? host, String? id}) {
   final asks = [
     _overviewAsk(
       'tc-1',
       'git push',
       model.AskKind.approval,
       const Duration(minutes: 12),
+    ),
+    model.Ask(
+      host: 'local',
+      id: 'q-question',
+      kind: model.AskKind.question,
+      thread: model.ThreadRef(
+        host: 'local',
+        id: 'wo-checks',
+        project: '/home/u/marshal',
+        title: 'Checks station on the assembly line',
+        kind: model.ThreadKind.workItem,
+        status: model.ThreadStatus.running,
+        headline: '2 of 3 checks passed',
+        lastActive: shellNow.subtract(const Duration(minutes: 4)),
+      ),
+      title: 'Restack the capture branch',
+      body:
+          'Should the capture branch keep the old shim? The plan names both: '
+          'keeping it means two code paths until 0.9; dropping it breaks the '
+          'TUI attach on older daemons.',
+      actions: const [
+        model.AskAction('Keep the shim'),
+        model.AskAction('Drop it (recommended)', primary: true),
+        model.AskAction('Reply', kind: model.AskActionKind.reply),
+      ],
+      questions: const [
+        model.AskQuestion(
+          text: 'Should the capture branch keep the old shim?',
+          options: [
+            model.AskOption('Keep the shim'),
+            model.AskOption('Drop it'),
+          ],
+        ),
+      ],
+      since: shellNow.subtract(const Duration(hours: 6)),
+      source: AskSource.factory,
+      project: '/home/u/marshal',
+      scope: AskScope.everyone,
     ),
     // A stopped item's ask is its retry actions, and leaving Needs you.
     model.Ask(
@@ -776,12 +815,18 @@ Widget _now({StateKind? state}) {
     orders: floor.allOrders,
     statuses: statuses,
     now: shellNow,
+    host: host,
+    id: id,
     spendToday: '\$4.20 today',
     state: state,
     onSelect: (_) {},
     onAnswer: (_, _, {reply, answers}) {},
     onNewWork: () {},
     onRetry: () {},
+    onOpenFullPage: (_) {},
+    onOpenActivity: (_) {},
+    modelFor: (_) => 'claude-sonnet-5-5',
+    spendFor: (entry) => entry.id == 'wo-rebase' ? '\$0.84' : '\$0.62',
   );
 }
 
@@ -3072,6 +3117,21 @@ final screens = <ScreenCase>[
     ready: () => _now(),
     states: {for (final kind in requiredStates) kind: () => _now(state: kind)},
   ),
+  // The detail pane (D10): a question, an approval and a stopped item
+  // selected, each with its own pane beside the list at 1440.
+  for (final (name, host, id) in const [
+    ('question', 'local', 'q-question'),
+    ('approval', 'local', 'tc-1'),
+    ('stopped', 'local', 'wo-rebase'),
+  ])
+    ScreenCase(
+      name: 'now · $name',
+      ready: () => _now(host: host, id: id),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _now(state: kind, host: host, id: id),
+      },
+    ),
   ScreenCase(
     name: 'marshal',
     ready: () => _marshalPlace(),

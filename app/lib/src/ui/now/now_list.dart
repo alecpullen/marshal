@@ -178,20 +178,7 @@ class _NowListState extends State<NowList> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _heading(context, group),
-                      AnimatedSize(
-                        duration: Motion.of(context, Motion.base),
-                        curve: Motion.curve,
-                        alignment: Alignment.topCenter,
-                        child: _collapsed.contains(group.kind)
-                            ? const SizedBox.shrink()
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  for (final entry in group.entries)
-                                    _row(context, entry),
-                                ],
-                              ),
-                      ),
+                      _groupBody(context, group),
                     ],
                   ),
                 ),
@@ -201,6 +188,28 @@ class _NowListState extends State<NowList> {
           ),
         ),
       ),
+    );
+  }
+
+  /// A group's rows: collapsed to nothing when [NowList] hides it, expanding
+  /// with a size transition at [Motion.base]. Under Reduce Motion the change
+  /// is immediate (design-system §9): an `AnimatedSize` of zero duration
+  /// marks itself for layout while it is being laid out, which a frame
+  /// rejects.
+  Widget _groupBody(BuildContext context, NowGroup group) {
+    final duration = Motion.of(context, Motion.base);
+    final child = _collapsed.contains(group.kind)
+        ? const SizedBox.shrink()
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [for (final entry in group.entries) _row(context, entry)],
+          );
+    if (duration == Duration.zero) return child;
+    return AnimatedSize(
+      duration: duration,
+      curve: Motion.curve,
+      alignment: Alignment.topCenter,
+      child: child,
     );
   }
 

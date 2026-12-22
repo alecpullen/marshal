@@ -20,7 +20,8 @@ import 'package:marshal_app/src/model/selection.dart' show ProjectMemory;
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
-import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/model/marshal_model.dart';
+import 'package:marshal_app/src/ui/marshal/reference_picker.dart';
 import 'package:marshal_app/src/ui/shell/search_popover.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
@@ -303,29 +304,37 @@ void main() {
 
     final model = studioMarshalModel(hosts: fixture.registry, host: 'local');
     addTearDown(model.dispose);
-    await tester.runAsync(() => model.open(draft: 'draft-1'));
-    await tester.runAsync(() => model.readTargets());
-
-    expect(model.offersTargets, isTrue);
-    expect(model.availableTargets, hasLength(2));
-
+    model.openPrimary(
+      MarshalTask(
+        id: 'primary',
+        sessionId: 'coord-1',
+        title: 'Marshal',
+        state: MarshalTaskState.open,
+        updatedAt: now,
+      ),
+    );
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: MarshalPlace(model: model, host: 'local', now: now),
+        home: Builder(
+          builder: (context) => Btn(
+            'Attach',
+            onTap: () => attachMarshalReference(context, model: model),
+          ),
+        ),
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.runAsync(() => model.readTargets());
+    expect(model.offersTargets, isTrue);
+    expect(model.availableTargets, hasLength(2));
 
-    // The scope is a header disclosure: opening it shows the projects the
-    // draft can name, each with its owning host.
-    await tester.tap(find.text('Scope'));
+    // The conversation is this host's, so its picker names this host's project
+    // and leaves the other daemon's out.
+    await tester.tap(find.text('Attach'));
     await tester.pump();
-    expect(find.text('Projects in this task'), findsOneWidget);
+    await tester.pump();
     expect(find.text('alpha'), findsOneWidget);
-    expect(find.text('beta'), findsOneWidget);
-    expect(find.text('on box-1'), findsOneWidget);
+    expect(find.text('beta'), findsNothing);
   });
 
   testWidgets('opening a thread posts its destination to the daemon', (

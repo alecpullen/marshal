@@ -3,19 +3,21 @@ import 'dart:async';
 import '../../model/child_thread_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/factory_store.dart';
-import '../../model/fleet_store.dart' show describeFailure;
+import '../../model/fleet_store.dart' show FleetStore, describeFailure;
 import '../../model/inbox_model.dart';
-import '../../model/marshal_activity.dart' show MarshalAuditSource;
+import '../../model/marshal_asks.dart';
 import '../../model/marshal_blocker.dart' show buildMarshalBlocker;
 import '../../model/marshal_cards.dart';
 import '../../model/marshal_model.dart';
+import '../../model/marshal_projection.dart';
 import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/marshal_supervisor.dart';
+import '../../model/marshal_watch_model.dart';
 import '../../model/marshal_work.dart'
     show
         MarshalReadiness,
-        MarshalSubmissionLink,
+        MarshalSubmission,
         MarshalWork,
         MarshalWorkItem,
         MarshalWorkWorker;
@@ -27,17 +29,17 @@ import '../../model/place_host.dart' show placeHost;
 import '../../model/pulls_model.dart';
 import '../../model/queue_model.dart';
 import '../../model/session_access_model.dart';
-import '../../model/session_overview.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
 import '../marshal/blocker_detail.dart';
 import '../marshal/conversation_card.dart';
+import '../marshal/earlier_conversation.dart';
+import '../marshal/marshal_permissions.dart';
 import '../marshal/marshal_place.dart';
+import '../marshal/proposal_review.dart';
 import '../marshal/reference_picker.dart';
-import '../marshal/supervisor_overview.dart' show SupervisorCurrentTask;
-import '../marshal/supervisor_panel.dart' show SupervisorPanelMemory;
 import '../marshal/worker_detail.dart';
 import '../scope/studio_scope.dart';
 import '../shell/placeholder.dart';
@@ -46,29 +48,22 @@ import '../thread/child_panel.dart';
 import '../thread/thread_composer.dart';
 import '../thread/transcript.dart' show Transcript;
 
-/// Marshal's destination (agent-first Studio, task 5): the host-local
-/// conversation, its recent tasks and New, and the read-only attention
-/// result.
+/// Marshal's destination: the host's one conversation (marshal-always-on §4.5),
+/// or an earlier one a link names, read only.
 ///
-/// The host is the link's own when it names one — a task lives on one daemon,
-/// so the same id elsewhere is a different task — and the sidebar's switcher
-/// scope otherwise. Neither is invented: a fleet that lists no host leaves
-/// the place planned rather than reading a daemon nobody named.
+/// The host is the link's own when it names one and the sidebar's switcher
+/// scope otherwise. Neither is invented: a fleet that lists no host leaves the
+/// place planned rather than reading a daemon nobody named.
 ///
-/// The services come from [StudioScope.of]; the text *Ask Marshal* put in a
-/// draft's composer, its typed reference, the audit records and the shell's
-/// frozen factories are passed in by the shell.
+/// The services come from [StudioScope.of]; what *Ask Marshal* is bringing to
+/// the conversation and the shell's approval sheet are passed in by the shell.
 class MarshalPlaceHost extends StatefulWidget {
   const MarshalPlaceHost({
     super.key,
     required this.place,
     required this.nav,
     required this.navigation,
-    required this.about,
-    required this.references,
-    required this.audit,
-    required this.panelMemory,
-    required this.openMarshalAbout,
+    required this.asks,
     required this.openApproveTogether,
     required this.queueFor,
     required this.canonicalProjectId,
@@ -80,30 +75,8 @@ class MarshalPlaceHost extends StatefulWidget {
   final NavModel nav;
   final PlaceNavigation navigation;
 
-  /// The text *Ask Marshal* put in a draft's composer, by draft or task id
-  /// (factory-manager design D10).
-  final Map<String, String> about;
-
-  /// The typed reference *Ask Marshal* or *Discuss with Marshal* attaches
-  /// with that draft or task (supervisor design D3).
-  final Map<String, MarshalReference> references;
-
-  /// Each host's accessible who-did-what audit records the last read
-  /// answered: the supervisor's Activity view.
-  final List<MarshalAuditSource> audit;
-
-  /// The supervisor panel's tab and Activity row focus for each
-  /// conversation, kept by the shell so returning after a place change
-  /// reopens the tab (supervisor design D1).
-  final SupervisorPanelMemory Function(Place place, String host) panelMemory;
-
-  /// Opens Marshal about one reference.
-  final void Function({
-    required String host,
-    required String text,
-    required MarshalReference reference,
-  })
-  openMarshalAbout;
+  /// What *Ask Marshal* and *Discuss with Marshal* are bringing here.
+  final MarshalAsks asks;
 
   /// Confirms one reviewed proposal, confined to the exact set the review
   /// approved (plan 06-proposals task 2).
@@ -157,13 +130,11 @@ class _MarshalPlaceHostState extends State<MarshalPlaceHost> {
       key: ValueKey('marshal/$host'),
       host: host,
       taskId: widget.place.id,
-      draft: widget.place.draft,
-      about: widget.about[widget.place.draft ?? widget.place.id],
-      reference: widget.references[widget.place.draft ?? widget.place.id],
+      asks: widget.asks,
       build: build,
       canApprove: services.marshal.canApproveMarshal,
       supervisorFor: _supervisorFor(context, widget.navigation),
-      panelMemory: widget.panelMemory(widget.place, host),
+      fleet: services.fleet.store,
       threadStore: services.fleet.threadStore,
       composerFor: services.compose.composerFor,
       childStoreFor: services.fleet.subagentStore,
@@ -174,21 +145,25 @@ class _MarshalPlaceHostState extends State<MarshalPlaceHost> {
       inbox: services.attention.inbox,
       factory: services.factory.factory,
       pulls: services.attention.pulls,
-      audit: widget.audit,
       identityOf: (host) => _marshalIdentityOf(context, host),
       onDiscuss: (item) {
         final itemHost = item.host.trim().isEmpty ? host : item.host.trim();
-        widget.openMarshalAbout(
-          host: itemHost,
-          text: MarshalModel.askAboutText(title: item.title),
-          reference: MarshalReference(
-            kind: MarshalReferenceKind.item,
-            host: itemHost,
-            projectId: item.projectId,
-            resourceId: item.id,
-            name: item.title,
+        widget.asks.add(
+          itemHost,
+          MarshalAsk(
+            text: MarshalModel.askAboutText(title: item.title),
+            reference: MarshalReference(
+              kind: MarshalReferenceKind.item,
+              host: itemHost,
+              projectId: item.projectId,
+              resourceId: item.id,
+              name: item.title,
+            ),
           ),
         );
+        if (itemHost != host) {
+          widget.navigation.go(Place.marshal(host: itemHost));
+        }
       },
       // The review's approval is the one action that leaves Marshal for the
       // Floor's sheet, confined to the exact set the review approved: it
@@ -366,123 +341,90 @@ class _MarshalPlaceHostState extends State<MarshalPlaceHost> {
   }
 }
 
-/// Marshal's destination, mounted for one host (agent-first Studio, task 5).
+/// One host's Marshal, mounted (marshal-always-on §4.5).
 ///
-/// It owns the host's [MarshalModel] and the session the open task's
-/// transcript and composer read: the same [StackStore] and [ComposerModel] a
-/// thread place builds, so Marshal talks to its conversation with the thread's
-/// transcript and the thread's composer rather than a second pair of them.
+/// It owns the host's [MarshalModel] and [MarshalWatchModel], and the session
+/// the conversation's transcript and composer read: the same [StackStore] and
+/// [ComposerModel] a thread place builds, so Marshal talks through the thread's
+/// transcript and composer rather than a second pair of them.
 class _MarshalRegion extends StatefulWidget {
   const _MarshalRegion({
     super.key,
     required this.host,
     required this.taskId,
-    required this.draft,
+    required this.asks,
     required this.build,
     required this.navigation,
+    required this.fleet,
     this.supervisorFor,
     this.threadStore,
     this.composerFor,
     this.childStoreFor,
     this.childThreadFor,
-    this.about,
-    this.reference,
     this.canApprove,
     this.now,
     this.more,
     this.inbox,
     this.factory,
     this.pulls,
-    this.audit = const [],
     this.identityOf,
     this.onDiscuss,
     this.onApproveProposal,
-    this.panelMemory,
   });
 
   final String host;
 
-  /// The task the link names, or null for the host's last one.
+  /// The conversation the link names, or null for Marshal's own. A link to a
+  /// draft names none either: there is one conversation, and it opens that.
   final String? taskId;
 
-  /// The draft New opened and the link named, or null.
-  final String? draft;
-
-  /// The text the composer starts with, when the place was opened with one:
-  /// the Floor's *Ask Marshal* asks about an item, and puts the item in the
-  /// box (factory-manager design D10). Null is an ordinary open.
-  final String? about;
-
-  /// The typed reference *Ask Marshal* or *Discuss with Marshal* attaches
-  /// with that text (supervisor design D3). It is checked against the open
-  /// task's scope, or the draft's picked targets: a compatible conversation
-  /// receives it, and an incompatible scope opens a new draft on this daemon
-  /// and leaves the previous draft intact.
-  final MarshalReference? reference;
+  /// What *Ask Marshal* is bringing to this host's conversation.
+  final MarshalAsks asks;
 
   final MarshalModel Function(String host) build;
 
-  /// Whether this session may approve work in one project's factory: the
-  /// project's Marshal access `approveAndQueue` (design D4). Null leaves the
-  /// bridge the authority.
+  /// Whether this session may approve work in one project's factory. Null
+  /// leaves the bridge the authority.
   final Future<bool> Function(String host, String projectRoot)? canApprove;
 
-  /// Builds the scoped supervisor over the host's model (supervisor design
-  /// D1-D2). Null leaves the panel on what the conversation alone read.
+  /// Builds the scoped supervisor over the host's model: the scope the
+  /// conversation's cards and the details behind its links are resolved in.
   final MarshalSupervisor Function(MarshalModel model)? supervisorFor;
 
-  /// Further already-authorized references the screen read from other
-  /// sources: the host's pending intake submissions and the pull requests'
-  /// checks (supervisor design D3). Null offers only the model's own.
+  /// Further already-authorized references the picker offers.
   final List<MarshalReference> Function()? more;
 
-  /// The fleet's asks, which own an exact answer in the Overview.
+  final FleetStore fleet;
   final InboxModel? inbox;
-
-  /// The work items, for their priority and PR evidence in the Work view.
   final FactoryStore? factory;
-
-  /// The pull requests, for their observations in the Activity view.
   final PullsModel? pulls;
-
-  /// Each host's accessible who-did-what audit records the last read
-  /// answered, for the Activity view.
-  final List<MarshalAuditSource> audit;
 
   /// Reads which daemon one host alias reaches.
   final MarshalIdentityOf? identityOf;
 
-  /// Opens Marshal about one work item (*Discuss with Marshal*).
+  /// Brings one work item to the composer (*Discuss with Marshal*).
   final void Function(MarshalWorkItem item)? onDiscuss;
 
-  /// Confirms one reviewed proposal: opens the approval for exactly the set
-  /// the review approved, never for a wider one (plan 06-proposals task 2).
+  /// Confirms one reviewed proposal: opens the approval for exactly the set the
+  /// review approved, never for a wider one.
   final void Function(MarshalProposal proposal, MarshalReviewedSet set)?
   onApproveProposal;
 
-  /// The panel's tab and Activity row focus kept by the shell, so returning
-  /// after a place change reopens the tab and returns focus to the row it
-  /// opened from (supervisor design D1).
-  final SupervisorPanelMemory? panelMemory;
-
   final PlaceNavigation navigation;
 
-  /// Builds the store a task's transcript reads, as a thread place does. Null
-  /// leaves the conversation area saying the bridge is not wired.
+  /// Builds the store a conversation's transcript reads.
   final StackStore Function(model.ThreadRef thread)? threadStore;
 
-  /// Builds the composer that drives the task's coordinator session.
+  /// Builds the composer that drives the conversation's session.
   final ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
   composerFor;
 
-  /// Builds one investigative child's own store, by its id. Null leaves the
-  /// child reading the parent's transcript.
+  /// Builds one investigative child's own store, by its id.
   final StackStore Function(model.ThreadRef thread, int subagentId)?
   childStoreFor;
 
-  /// Builds one investigative child's model, with its label, actual state and
-  /// its own labelled controls. Null leaves the child unselectable rather than
-  /// drawing a panel that cannot steer it.
+  /// Builds one investigative child's model. Null leaves the child
+  /// unselectable rather than drawing a panel that cannot steer it.
   final ChildThreadBuilder? childThreadFor;
 
   final DateTime? now;
@@ -492,38 +434,43 @@ class _MarshalRegion extends StatefulWidget {
 }
 
 class _MarshalRegionState extends State<_MarshalRegion> {
-  /// The host's tasks, drafts and attention result: one per mounted host, so
-  /// switching places inside it keeps each view's draft.
   late final MarshalModel _model = widget.build(widget.host);
+  late final MarshalWatchModel _watch = _model.watchModel(
+    fleet: widget.fleet,
+    factory: widget.factory,
+    inbox: widget.inbox,
+  );
 
-  /// The scoped supervisor over [_model], disposed with this region: its
-  /// listeners follow the stores the Studio already reads, and are removed
-  /// when the destination goes (supervisor design D1-D2). It is adopted again
-  /// only when the shell's supervisor factory changes — same stores and host
-  /// keep it, because its closures read the current lists at each derive.
+  /// The scoped supervisor and the work it projects, adopted again only when
+  /// the shell's factory for it changes.
   MarshalSupervisor? _supervisor;
+  MarshalProjection? _projection;
 
-  /// The open task's session, rebuilt when the task changes.
+  /// The open conversation's session, rebuilt when the conversation changes.
   StackStore? _store;
   ComposerModel? _composer;
   ThreadViewState? _view;
   String? _sessionId;
-
-  /// The open task's thread reference, rebuilt with the session: what an
-  /// investigative child builds its own store and model from.
   model.ThreadRef? _thread;
 
-  /// The one investigative child selected from the current-task slot
-  /// (supervisor design D3): its id, its own model and view and the store it
-  /// owns. Null leaves the coordinator's conversation alone.
+  /// Whether the session last reported a running turn.
+  bool _running = false;
+
+  /// The newest update already remembered as seen.
+  DateTime? _seen;
+
   int? _childId;
   ChildThreadModel? _childModel;
   StackStore? _childOwnedStore;
   ThreadViewState? _childView;
 
-  /// Selects one investigative child from the current-task slot. Only the
-  /// roster's drillable children reach here, and one at a time: a second
-  /// selection releases the first child's own store, model and view first.
+  /// Whether the link names a conversation other than Marshal's own.
+  bool get _isEarlier =>
+      widget.taskId != null && widget.taskId != _watch.task?.id;
+
+  /// Selects one investigative child from the row that started it, one at a
+  /// time: a second selection releases the first child's own store, model and
+  /// view first.
   void _openChild(int id) {
     final parent = _store;
     final thread = _thread;
@@ -660,7 +607,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     ];
     // Verified submission links: a typed submission reference resolved to the
     // proven daemon from the snapshot's own scope entries.
-    final links = _linkedSubmissions(snapshot.scope);
+    final links = MarshalProjection.linkedSubmissions(_model, snapshot.scope);
     final factory = widget.factory;
     final fresh = factory?.items() ?? const [];
     unawaited(
@@ -698,28 +645,6 @@ class _MarshalRegionState extends State<_MarshalRegion> {
       onOpen: widget.navigation.go,
       onDiscuss: _discussCard,
     );
-  }
-
-  /// The submissions this conversation attached explicitly: a typed identity
-  /// resolved to the proven daemon from the snapshot's scope entries.
-  Iterable<MarshalSubmissionLink> _linkedSubmissions(MarshalScope scope) sync* {
-    for (final reference in _model.references) {
-      if (reference.kind != MarshalReferenceKind.submission) continue;
-      final projectId = reference.projectId.trim();
-      final id = reference.resourceId.trim();
-      if (projectId.isEmpty || id.isEmpty) continue;
-      final host = reference.host.trim();
-      for (final entry in scope.entries) {
-        if (entry.projectId != projectId) continue;
-        if (host.isNotEmpty && entry.host != host) continue;
-        yield MarshalSubmissionLink(
-          instance: entry.instance,
-          projectId: projectId,
-          id: id,
-        );
-        break;
-      }
-    }
   }
 
   /// Adds one card as a removable reference to the coordinator's draft, and
@@ -792,18 +717,67 @@ class _MarshalRegionState extends State<_MarshalRegion> {
   @override
   void initState() {
     super.initState();
-    _follow();
+    _watch.addListener(_watchMoved);
+    widget.asks.addListener(_takeAsks);
     _adoptSupervisor();
-    _applyAbout();
+    _follow();
+    unawaited(_watch.refresh());
+    unawaited(_model.readTasks());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _resolveCards();
     });
   }
 
+  @override
+  void didUpdateWidget(_MarshalRegion old) {
+    super.didUpdateWidget(old);
+    if (old.supervisorFor != widget.supervisorFor) {
+      _releaseSupervisor();
+      _adoptSupervisor();
+      _resolveCards();
+    }
+    if (old.asks != widget.asks) {
+      old.asks.removeListener(_takeAsks);
+      widget.asks.addListener(_takeAsks);
+    }
+    if (old.taskId != widget.taskId) _follow();
+    if (old.factory != widget.factory) _resolveCards();
+  }
+
+  @override
+  void dispose() {
+    widget.asks.removeListener(_takeAsks);
+    _watch.removeListener(_watchMoved);
+    _releaseSupervisor();
+    _releaseChild();
+    _releaseSession();
+    _watch.dispose();
+    _model.dispose();
+    super.dispose();
+  }
+
   void _adoptSupervisor() {
-    _supervisor = widget.supervisorFor?.call(_model);
-    _supervisor?.addListener(_supervisorMoved);
-    _supervisor?.start();
+    final supervisor = _supervisor = widget.supervisorFor?.call(_model);
+    if (supervisor == null) return;
+    supervisor.addListener(_supervisorMoved);
+    _projection = MarshalProjection(
+      model: _model,
+      supervisor: supervisor,
+      factory: widget.factory,
+      identityOf: widget.identityOf,
+    )..addListener(_projectionMoved);
+    supervisor.start();
+  }
+
+  void _releaseSupervisor() {
+    _projection
+      ?..removeListener(_projectionMoved)
+      ..dispose();
+    _projection = null;
+    _supervisor
+      ?..removeListener(_supervisorMoved)
+      ..dispose();
+    _supervisor = null;
   }
 
   /// The supervisor's snapshot moved: the cards are resolved again from the
@@ -812,156 +786,100 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     if (mounted) _resolveCards();
   }
 
-  @override
-  void didUpdateWidget(_MarshalRegion old) {
-    super.didUpdateWidget(old);
-    if (old.supervisorFor != widget.supervisorFor) {
-      _supervisor?.removeListener(_supervisorMoved);
-      _supervisor?.dispose();
-      _adoptSupervisor();
-      _resolveCards();
-    }
-    if (old.taskId != widget.taskId || old.draft != widget.draft) _follow();
-    if (old.about != widget.about ||
-        old.reference != widget.reference ||
-        old.taskId != widget.taskId ||
-        old.draft != widget.draft) {
-      _applyAbout();
-    }
-    if (old.factory != widget.factory) _resolveCards();
+  void _projectionMoved() {
+    if (mounted) setState(() {});
   }
 
-  /// Puts the text and the typed reference the place was opened with in the
-  /// composer it names, with the cursor after it, and sends nothing
-  /// (factory-manager design D10, supervisor design D3): a person's question
-  /// is the first turn Marshal sees, not this.
-  void _applyAbout() {
-    final about = widget.about;
-    final reference = widget.reference;
-    if ((about == null || about.isEmpty) && reference == null) return;
-    if (widget.draft != null) {
-      _applyAboutNow();
-      return;
-    }
-    final id = widget.taskId;
-    if (id == null || _model.task?.id == id) {
-      _applyAboutNow();
-      return;
-    }
-    // A task's recorded scope decides whether the reference is compatible,
-    // so it is checked once the task itself has loaded.
-    unawaited(_whenTask(id));
+  /// The daemon named its conversation, or what it watches moved.
+  void _watchMoved() {
+    if (!mounted) return;
+    _follow();
+    _rememberSeen();
+    setState(() {});
   }
 
-  Future<void> _whenTask(String id) async {
-    if (_model.task?.id != id) await _model.open(taskId: id);
-    if (!mounted || widget.taskId != id) return;
-    _applyAboutNow();
+  /// Remembers the newest update on this device, so the next visit's rule is
+  /// drawn after it.
+  void _rememberSeen() {
+    if (_isEarlier) return;
+    final newest = _watch.newestUpdateAt;
+    if (newest == null || newest == _seen) return;
+    _seen = newest;
+    _watch.markSeen(newest);
   }
 
-  void _applyAboutNow() {
-    final about = widget.about;
-    final reference = widget.reference;
-    if ((about == null || about.isEmpty) && reference == null) return;
-    // A reference without a canonical project id is malformed: the attach is
-    // refused, and the text still opens the conversation without a chip.
-    if (reference != null &&
-        reference.isValid &&
-        !_model.allowsReference(reference)) {
-      _newDraftFor(reference, about);
-      return;
-    }
-    if (about != null && about.isNotEmpty) {
-      _model.prefillComposer(
-        text: about,
-        taskId: widget.taskId,
-        draft: widget.draft,
-      );
-    }
-    if (reference != null && reference.isValid) {
-      _model.attachReference(reference);
-    }
-  }
-
-  /// A reference the open task's recorded scope does not allow: a new draft
-  /// is offered on this daemon, carrying the reference's target, and the
-  /// previous conversation's text and chips stay exactly as they were.
-  ///
-  /// The target is named by its canonical project id, and its display name
-  /// comes from the catalogue when the fleet already listed it — never the
-  /// reference's own name, which is an item's or pull request's title.
-  void _newDraftFor(MarshalReference reference, String? about) {
-    final host = reference.host.trim().isEmpty
-        ? widget.host
-        : reference.host.trim();
-    final draft = _model.newDraft();
-    if (reference.kind != MarshalReferenceKind.host &&
-        reference.projectId.isNotEmpty) {
-      _model.retainTargets([
-        MarshalTarget(
-          host: host == widget.host ? '' : host,
-          projectId: reference.projectId,
-          projectName: _projectNameFor(host, reference.projectId),
-        ),
-      ]);
-    }
-    _model.open(draft: draft);
-    if (about != null && about.isNotEmpty) {
-      _model.prefillComposer(text: about, draft: draft);
-    }
-    _model.attachReference(reference);
-    widget.navigation.go(Place.marshalDraft(draft, host: host));
-  }
-
-  /// What the fleet's catalogue calls [projectId] on [host], or empty when
-  /// it names none: the target then shows its canonical id rather than an
-  /// unrelated title.
-  String _projectNameFor(String host, String projectId) {
-    for (final target in _model.availableTargets) {
-      final owner = target.host.trim().isEmpty
-          ? widget.host
-          : target.host.trim();
-      if (owner != host || target.projectId != projectId) continue;
-      return target.projectName;
-    }
-    return '';
-  }
-
-  @override
-  void dispose() {
-    _supervisor?.removeListener(_supervisorMoved);
-    _supervisor?.dispose();
-    _releaseChild();
-    _releaseSession();
-    _model.dispose();
-    super.dispose();
-  }
-
-  /// Follows the place: opens the task or draft it names, or the task this
-  /// host last held when it names none.
+  /// Opens what the link names: Marshal's own conversation, or an earlier one.
   void _follow() {
-    final draft = widget.draft;
-    if (draft != null) {
-      if (_model.draftId != draft) unawaited(_model.open(draft: draft));
+    if (_isEarlier) {
+      if (_undecided) return;
+      if (_model.task?.id == widget.taskId || _opening == widget.taskId) return;
+      _opening = widget.taskId;
+      _readingEarlier = true;
+      unawaited(
+        _model.open(taskId: widget.taskId).whenComplete(() {
+          if (mounted) setState(() => _readingEarlier = false);
+        }),
+      );
       return;
     }
-    if (widget.taskId != null && _model.task?.id == widget.taskId) return;
-    unawaited(_model.open(taskId: widget.taskId));
+    _opening = null;
+    final task = _watch.task;
+    if (task == null) return;
+    _model.openPrimary(task);
+    _takeAsks();
   }
 
-  /// The session the open task's transcript and composer read.
+  /// The earlier conversation whose read was asked for, so a watch that moves
+  /// meanwhile does not ask again.
+  String? _opening;
+  bool _readingEarlier = false;
+
+  /// Whether the home may still name the linked conversation as Marshal's own,
+  /// so it is not called an earlier one yet.
+  bool get _undecided =>
+      _watch.task == null && _watch.state == MarshalPageState.loading;
+
+  /// Puts what was asked about in the composer, with the cursor after it, and
+  /// sends nothing: a person's own question is the turn Marshal sees.
   ///
-  /// It is the thread's: a [StackStore] over the coordinator session, and a
-  /// [ComposerModel] on the same session. Rebuilding one is what a task switch
-  /// costs, and the previous one is released after the frame rather than
-  /// during it.
-  void _session() {
+  /// Words already in the composer are the person's and stay as they are; the
+  /// reference joins them. When a reference cannot be attached — the item's
+  /// project has no canonical id, or is outside this conversation's scope — the
+  /// words still say what was asked about.
+  void _takeAsks() {
+    if (!mounted || _isEarlier) return;
     final task = _model.task;
-    final id = task?.sessionId;
+    if (task == null || task.id != _watch.task?.id) return;
+    final asks = widget.asks.take(widget.host);
+    if (asks.isEmpty) return;
+    final view = _model.viewFor(MarshalModel.viewKeyForTask(task.id));
+    for (final ask in asks) {
+      final attached =
+          ask.reference.isValid && _model.attachReference(ask.reference);
+      if (view.draft.trim().isEmpty) {
+        view.draft = ask.text;
+      } else if (!attached) {
+        view.draft = '${view.draft.trimRight()}\n${ask.text}';
+      }
+    }
+  }
+
+  /// The session the open conversation's transcript and composer read.
+  ///
+  /// Rebuilding one is what changing conversation costs, and the previous one
+  /// is released after the frame rather than during it.
+  void _session() {
+    // The conversation that is not on screen is not followed: while the home
+    // is being read there is nothing to read yet.
+    final task = !_isEarlier && _model.task?.id != _watch.task?.id
+        ? null
+        : _model.task;
+    // A daemon opens Marshal's session after it names the conversation.
+    final id = (task?.sessionId ?? '').isEmpty ? null : task!.sessionId;
     if (id == _sessionId) return;
     _releaseAfterFrame?.call();
     _releaseAfterFrame = null;
-    // Another task never inherits the child selected in the one it replaced.
+    // Another conversation never inherits the child selected in this one.
     _releaseChild();
     final previousStore = _store;
     final previousComposer = _composer;
@@ -970,41 +888,33 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     _view = null;
     _sessionId = id;
     _thread = null;
-    final current = task;
-    if (current != null) {
-      _view = _model.viewFor(MarshalModel.viewKeyForTask(current.id));
-      final thread = model.ThreadRef(
+    _running = false;
+    if (id != null) {
+      final view = _view = _model.viewFor(
+        MarshalModel.viewKeyForTask(task!.id),
+      );
+      final thread = _thread = model.ThreadRef(
         host: widget.host,
-        id: current.sessionId,
+        id: id,
         project: '',
-        title: current.name,
+        title: task.name,
         kind: model.ThreadKind.agent,
         status: model.ThreadStatus.idle,
         headline: '',
-        lastActive: current.updatedAt,
+        lastActive: task.updatedAt,
       );
-      _thread = thread;
-      final buildStore = widget.threadStore;
-      final store = buildStore?.call(thread);
+      final store = _store = widget.threadStore?.call(thread);
       if (store != null) {
-        _store = store;
-        // The coordinator's last message is the Work view's preview, so a
-        // message that arrives redraws the destination (plan 06-proposals
-        // task 1 step 10).
         store.addListener(_transcriptChanged);
-        // A build must not start a stream. Starting one here is a side effect
-        // during the frame, and a stream that answers before the frame ends
-        // notifies listeners of the widgets this build is replacing. The new
-        // store begins on the next frame, once that build is done.
+        // A build must not start a stream: one that answers before the frame
+        // ends notifies listeners of the widgets this build is replacing.
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && identical(_store, store)) store.start();
+          if (!mounted || !identical(_store, store)) return;
+          store.start();
+          _transcriptChanged();
         });
       }
-      final composerFor = widget.composerFor;
-      final view = _view;
-      if (composerFor != null && view != null) {
-        _composer = composerFor(thread, view);
-      }
+      if (!_isEarlier) _composer = widget.composerFor?.call(thread, view);
     }
     if (previousStore == null && previousComposer == null) return;
     _releaseAfterFrame = () {
@@ -1024,33 +934,21 @@ class _MarshalRegionState extends State<_MarshalRegion> {
 
   void _transcriptChanged() {
     if (!mounted) return;
+    final store = _store;
+    if (store != null && !_isEarlier) {
+      final running = store.nodes.any((node) => node.live ?? false);
+      if (running != _running) {
+        _running = running;
+        // The composer steers while a turn runs, one Marshal started included.
+        _composer?.setRunning(running);
+      }
+      _watch.conversation(
+        running: running,
+        empty: store.status == StackStatus.ready && store.roots.isEmpty,
+      );
+    }
     setState(() {});
     _resolveCards();
-  }
-
-  /// The coordinator's own last message for the open task, when it wrote one:
-  /// discussion material for the Work view, never an actionable proposal
-  /// (supervisor design D3; plan 06-proposals task 1 step 10).
-  MarshalProposalPreview? _proposalPreview() {
-    final store = _store;
-    if (store == null) return null;
-    var text = '';
-    for (final node in store.nodes) {
-      final message = node.message;
-      if (message == null) continue;
-      if (message.role.trim().toLowerCase() != 'assistant') continue;
-      final content = message.content.trim();
-      if (content.isNotEmpty) text = content;
-    }
-    if (text.isEmpty) return null;
-    return MarshalProposalPreview(
-      host: widget.host,
-      text: text,
-      note:
-          'The coordinator wrote this in its conversation and has not '
-          'submitted it as drafts, so this is discussion material only: '
-          'nothing here can be approved.',
-    );
   }
 
   void _releaseSession() {
@@ -1065,171 +963,148 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     _sessionId = null;
   }
 
-  /// The destination's data state, in §7's vocabulary. A read this build could
-  /// not refresh is stale rather than failed: the last answer is still what the
-  /// screen shows, marked with its age.
-  ///
-  /// A task or draft keeps its conversation area when an auxiliary read —
-  /// the attention result, the assignments or the permissions — fails: the
-  /// failure is said in the panel or header, and the transcript and draft
-  /// stay readable and usable.
-  StateKind? get _stateKind {
-    final kind = switch (_model.status) {
-      MarshalStatus.loading => StateKind.loading,
-      MarshalStatus.empty => StateKind.empty,
-      MarshalStatus.unauthorized => StateKind.unauthorized,
-      MarshalStatus.unavailable => StateKind.unavailable,
-      MarshalStatus.error => StateKind.error,
-      MarshalStatus.ready => null,
-    };
-    if (_model.task != null || _model.draftId != null) {
-      if (kind == StateKind.error ||
-          kind == StateKind.unavailable ||
-          kind == StateKind.unauthorized) {
-        return null;
-      }
-    }
-    return kind;
-  }
-
   @override
   Widget build(BuildContext context) {
     _session();
-    final store = _store;
-    final view = _view;
-    final composer = _composer;
-    final overview = store == null
-        ? null
-        : SessionOverview.fromStack(
-            store,
-            thread: _thread,
-            historical: _model.task?.state == MarshalTaskState.stopped,
-          );
-    final pending =
-        _model.read?.entries
-            .where((entry) => entry.kind == MarshalEntryKind.ask)
-            .length ??
-        0;
-    final connection = switch (store?.status) {
-      null => null,
-      StackStatus.ready => null,
-      StackStatus.loading => 'Connecting to the session…',
-      StackStatus.error =>
-        store?.failure ?? 'The connection to the session was lost.',
-      StackStatus.unsupported => null,
-      StackStatus.gone => null,
-    };
-    return AnimatedBuilder(
-      animation: _model,
-      builder: (context, _) => MarshalPlace(
+    final now = widget.now ?? DateTime.now();
+    if (_isEarlier && !_undecided) {
+      return EarlierConversation(
         model: _model,
+        reading: _readingEarlier,
+        now: now,
+        store: _store,
+        view: _view,
+        onOpen: widget.navigation.go,
+        onBack: () => widget.navigation.go(Place.marshal(host: widget.host)),
+      );
+    }
+    final composer = _composer;
+    final view = _view;
+    final own = _watch.task?.id;
+    return ListenableBuilder(
+      listenable: _model,
+      builder: (context, _) => MarshalPlace(
+        watch: _watch,
         host: widget.host,
-        state: _stateKind,
-        now: widget.now,
-        more: widget.more,
-        preview: _proposalPreview(),
-        overview: overview,
-        pending: pending,
-        connection: connection,
-        session: store == null ? null : (store.sessionId, store.subagentId),
-        // The thread's transcript, when the shell may build one; the screen
-        // says which state it is in when it may not.
-        transcript: store == null || view == null
-            ? null
-            : Transcript(
-                store: store,
-                view: view,
-                now: widget.now,
-                // The cards resolved for the transcript's own evidence:
-                // drawn above the row they were attached to, never moved
-                // to a parent message or inferred from time proximity.
-                accessory: _accessoryFor,
-              ),
+        now: now,
+        store: _store,
+        view: view,
         composer: composer == null || view == null
             ? null
-            : ThreadComposer(
+            : (consume) => ThreadComposer(
                 model: composer,
                 view: view,
-                // The receipt names the host the task's composer posts to, and
-                // opens that host's update (durable restart, plan 6 task 3).
+                hint: marshalComposerHint,
+                consume: consume,
                 onOpenHost: widget.navigation.go,
-                // The reference slot: visible removable chips and the exact
-                // bounded block a send carries, cleared only after it is
-                // acknowledged.
-                referenceSlot: MarshalReferenceBar(
-                  model: _model,
-                  more: widget.more,
-                ),
+                // Drawn once something is attached: until then the way to
+                // attach is in the page's menu, and the field stands alone.
+                referenceSlot: _model.references.isEmpty
+                    ? null
+                    : MarshalReferenceBar(model: _model, more: widget.more),
                 referenceBlock: () => _model.referencePreview,
                 onReferenceSent: _model.clearReferences,
               ),
+        accessory: _accessoryFor,
+        onOpenSubagent: widget.childThreadFor == null ? null : _openChild,
+        earlier: [
+          for (final task in _model.tasks)
+            if (task.id != own) task,
+        ],
         onOpen: widget.navigation.go,
-        onRetry: () {
-          unawaited(_model.refresh());
-          unawaited(_supervisor?.refresh());
-        },
-        // The task's own Stop, distinct from the composer's turn Stop: it stops
-        // at the scope the task names and shows pending until the daemon answers.
-        onStop: _model.canStop ? () => unawaited(_model.stopTask()) : null,
-        stopping: _model.stopping,
-        supervisor: _supervisor,
-        inbox: widget.inbox,
-        // The reserved current-task slot: the open task's own plan and
-        // investigative agents from its already-authorized transcript, never
-        // an invented task. Selecting a drillable child opens the delivered
-        // child panel beside the coordinator's conversation (supervisor D3).
-        current: store == null
+        onAttach: composer == null
             ? null
-            : SupervisorCurrentTask(
-                store: store,
-                task: _model.task,
-                onOpenChild: widget.childThreadFor == null ? null : _openChild,
+            : () => unawaited(
+                attachMarshalReference(
+                  context,
+                  model: _model,
+                  more: widget.more,
+                ),
               ),
-        factory: widget.factory,
-        pulls: widget.pulls,
-        audit: widget.audit,
-        identityOf: widget.identityOf,
-        onDiscuss: widget.onDiscuss,
-        onApproveProposal: widget.onApproveProposal,
-        canApprove: widget.canApprove,
-        blockerDetail: _blockerDetail,
-        workerDetail: _workerDetail,
-        panelMemory: widget.panelMemory,
+        permissions: _model.canReadAccess && own != null
+            ? (context) => MarshalPermissions(model: _model)
+            : null,
+        detailFor: _detailFor,
         child: _childPanel(),
       ),
     );
   }
 
-  /// One blocked item's detail, presented through the panel's Work route
-  /// (plan 08-conversation-cards task 2): the same [BlockerDetail] the
-  /// blocker route draws, keyed to the item and the work it reads.
-  Widget _blockerDetail(
-    BuildContext context,
-    MarshalWork work,
-    MarshalWorkItem item,
-  ) => BlockerDetail(
-    blocker: buildMarshalBlocker(
-      work: work,
-      item: item,
-      pulls: widget.pulls?.views ?? const [],
-      factory: widget.factory,
-      host: widget.host,
-      now: widget.now,
-    ),
-    onDiscuss: widget.onDiscuss == null ? null : () => widget.onDiscuss!(item),
-  );
+  /// The detail one item opens beside the conversation, or null when its own
+  /// page is where it opens.
+  Widget? _detailFor(BuildContext context, String itemId) {
+    final projection = _projection;
+    final work = projection?.work;
+    final item = projection?.itemOn(widget.host, itemId);
+    if (projection == null || work == null || item == null) return null;
+    final submission = projection.proposalOf(item);
+    if (submission != null) return _proposal(work, submission);
+    if (item.blockers.isNotEmpty) return _blockerDetail(work, item);
+    if (item.worker != null) return _workerDetail(item);
+    return null;
+  }
 
-  /// One item's worker detail, presented through the same route: the
-  /// read-only [WorkerDetail] keyed to the worker the item names. Opening
-  /// it never sends worker input, and it reads the stored transcript where
-  /// no live store is wired.
-  Widget _workerDetail(
-    BuildContext context,
-    MarshalWork work,
-    MarshalWorkItem item,
-  ) {
-    final worker = item.worker;
-    if (worker == null) return const SizedBox.shrink();
+  /// One proposal's review. Its approval leaves Marshal for the Floor's sheet,
+  /// confined to the exact set the review approved.
+  Widget? _proposal(MarshalWork work, MarshalSubmission submission) {
+    final approve = widget.onApproveProposal;
+    final host = submission.host.trim().isEmpty
+        ? widget.host
+        : submission.host.trim();
+    final proposal = resolveSubmissionProposal(
+      work: work,
+      submission: submission,
+      store: widget.factory,
+      host: widget.host,
+      partial: work.partial || work.limited || work.cachedOnly,
+      canApprove: _mayApprove[(host, submission.projectRoot)] ?? true,
+      now: widget.now,
+    );
+    if (proposal == null) return null;
+    _readApproval(host, submission.projectRoot);
+    return ProposalReview(
+      key: ValueKey('proposal/${submission.key}'),
+      proposal: proposal,
+      now: widget.now,
+      onOpen: widget.navigation.go,
+      onApprove: approve == null ? null : (set) => approve(proposal, set),
+    );
+  }
+
+  /// Whether the person may approve work on one host's project, as its Marshal
+  /// access last answered. A read that failed is not a denial: the bridge
+  /// remains the authority.
+  final _mayApprove = <(String, String), bool>{};
+  final _askedApproval = <(String, String)>{};
+
+  void _readApproval(String host, String root) {
+    final read = widget.canApprove;
+    if (read == null || !_askedApproval.add((host, root))) return;
+    unawaited(
+      read(host, root).then((allowed) {
+        if (mounted) setState(() => _mayApprove[(host, root)] = allowed);
+      }, onError: (Object _) {}),
+    );
+  }
+
+  Widget _blockerDetail(MarshalWork work, MarshalWorkItem item) =>
+      BlockerDetail(
+        blocker: buildMarshalBlocker(
+          work: work,
+          item: item,
+          pulls: widget.pulls?.views ?? const [],
+          factory: widget.factory,
+          host: widget.host,
+          now: widget.now,
+        ),
+        onDiscuss: widget.onDiscuss == null
+            ? null
+            : () => widget.onDiscuss!(item),
+      );
+
+  /// One item's worker, read only: opening it sends the worker nothing.
+  Widget _workerDetail(MarshalWorkItem item) {
+    final worker = item.worker!;
     final alias = item.host.trim().isEmpty ? widget.host : item.host.trim();
     return WorkerDetail(
       worker: MarshalWorkerRef(

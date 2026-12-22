@@ -2,11 +2,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart'
     show floorFoldedPreference, floorFoldedValue;
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/marshal_reference.dart';
+import 'package:marshal_app/src/model/marshal_watch_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
 import 'package:marshal_app/src/model/pulls_store.dart';
@@ -51,32 +53,48 @@ void main() {
     project: '/home/u/fleet',
   );
 
-  /// A conversation that reads nothing and writes nothing: the navigation is
-  /// what this test is about.
+  /// The one conversation [host] holds, with nothing said in it yet: the
+  /// navigation is what this test is about.
   MarshalModel conversation(String host) => MarshalModel(
     host: host,
     tasks: () async => const CoordinatorTaskList(tasks: []),
-    attention: (_) async => const CoordinatorAttention(
-      taskID: '',
-      entries: [],
-      sources: [],
-      allClear: true,
-      partial: false,
-      observedAt: '2026-12-12T12:00:00Z',
-    ),
-    create: (request) async => CoordinatorCreateResult(
-      task: CoordinatorTask(
-        id: 'created',
-        sessionID: 's-created',
-        status: CoordinatorTaskStatus.fromWire('open'),
-        revision: 1,
-        projects: const [],
-        createdAt: '2026-12-12T12:00:00Z',
-        updatedAt: '2026-12-12T12:00:00Z',
+    attention: (_) async => throw StateError('nothing reads attention here'),
+    create: (_) async => throw StateError('asking creates nothing'),
+    watchRoutes: MarshalWatchRoutes(
+      home: () async => MarshalHome(
+        task: CoordinatorTask(
+          id: 'primary',
+          sessionID: 'coord-$host',
+          title: 'Marshal',
+          status: CoordinatorTaskStatus.coordinatorTaskOpen,
+          revision: 1,
+          projects: const [],
+          createdAt: '2026-12-12T12:00:00Z',
+          updatedAt: '2026-12-12T12:00:00Z',
+        ),
+        agent: CoordinatorAgentState.coordinatorAgentRunning,
       ),
-      created: true,
+      watch: () async => const MarshalWatch(
+        commitments: [],
+        decisions: [],
+        actions: [],
+        watching: MarshalWatching(
+          paused: false,
+          lastCheckAt: '2026-12-12T11:58:00Z',
+          quietChecks: 0,
+          held: 0,
+          updates: [],
+        ),
+      ),
+      answer: (_, _) async => throw StateError('nothing is answered here'),
+      setPaused: (_) async => throw StateError('nothing is paused here'),
+      drop: (_) async => throw StateError('nothing is dropped here'),
     ),
   );
+
+  /// What the conversation's composer holds.
+  String composerText(MarshalModel model) =>
+      model.viewFor(MarshalModel.viewKeyForTask('primary')).draft;
 
   /// The Studio on a two-host fleet with the item on `strix`, and `alpha`
   /// first and live — so "all hosts" resolves the sidebar's scope to a host
@@ -84,6 +102,7 @@ void main() {
   Future<List<String>> pumpStudio(
     WidgetTester tester, {
     List<MarshalModel>? models,
+    void Function(MarshalModel model)? prepare,
     String? mcpProjectID = 'p-fleet',
     List<InboxItem> inboxQueue = const [],
     List<PullRecord> pullRecords = const [],
@@ -192,8 +211,10 @@ void main() {
           marshalFor: (host) {
             final made = conversation(host);
             models?.add(made);
+            prepare?.call(made);
             return made;
           },
+          composerFor: (thread, view) => ComposerModel.fixture(view: view),
           // The session may read the item's project, so the action is offered.
           canAskMarshal: (host, root) async => true,
         ),
@@ -227,7 +248,8 @@ void main() {
     // the one that can read the item, so the place must name strix — not the
     // scope's host.
     expect(place.host, 'strix', reason: addresses.last);
-    expect(place.draft, isNotNull, reason: 'asking starts a draft, not a task');
+    expect(place.id, isNull, reason: 'the host has one conversation');
+    expect(place.draft, isNull, reason: 'asking starts no second one');
     expect(
       place.host,
       isNot('alpha'),
@@ -261,10 +283,7 @@ void main() {
     // The verified source link opens the Floor item, never a guessed URL.
     expect(reference.source?.floorItem?.id, 'wo-answer');
 
-    final place = parsePlace(addresses.last);
-    final text = model
-        .viewFor(MarshalModel.viewKeyForDraft(place.draft!))
-        .draft;
+    final text = composerText(model);
     expect(text, contains('About *Restack the capture branch*'));
     final block = model.referencePreview;
     expect(block, contains('id=wo-answer'));
@@ -298,11 +317,32 @@ void main() {
       isEmpty,
       reason: 'a project root path is never a canonical project id',
     );
-    final place = parsePlace(addresses.last);
-    final text = model
-        .viewFor(MarshalModel.viewKeyForDraft(place.draft!))
-        .draft;
+    final text = composerText(model);
     expect(text, contains('About *Restack the capture branch*'));
+  });
+
+  testWidgets('asking keeps what was already written and adds its reference', (
+    tester,
+  ) async {
+    final models = <MarshalModel>[];
+    await pumpStudio(
+      tester,
+      models: models,
+      prepare: (model) =>
+          model.viewFor(MarshalModel.viewKeyForTask('primary')).draft =
+              'Before the release, ',
+    );
+    await tester.tap(
+      find.descendant(
+        of: find.byType(FloorItemView),
+        matching: find.text(askMarshalLabel),
+      ),
+    );
+    await settle(tester);
+
+    final model = models.last;
+    expect(composerText(model), 'Before the release, ');
+    expect(model.references.single.resourceId, 'wo-answer');
   });
 
   testWidgets(

@@ -730,3 +730,83 @@ func TestFactoryLiveLowerPriorityWorkerIsNotPreempted(t *testing.T) {
 		t.Fatal("the urgent item started while the only lane was held by a live worker")
 	}
 }
+
+func TestCISameInSubstanceIgnoresOrder(t *testing.T) {
+	at := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	checks := []FactoryCheck{
+		{Key: FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 1}, ID: "1", SHA: "head", Status: "completed", Conclusion: "success", ObservedAt: at},
+		{Key: FactoryCheckKey{Kind: "check_run", Name: "test", AppID: 1}, ID: "2", SHA: "head", Status: "completed", Conclusion: "success", ObservedAt: at},
+		{Key: FactoryCheckKey{Kind: "commit_status", Name: "ci/lint"}, ID: "3", SHA: "head", Status: "completed", Conclusion: "success", ObservedAt: at},
+	}
+	a := FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: at, Checks: checks}
+	b := FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: at.Add(time.Minute), Checks: []FactoryCheck{checks[2], checks[0], checks[1]}}
+	if !factoryCISameInSubstance(a, b) {
+		t.Fatal("the same checks in another order read as a change")
+	}
+	if !factoryCISameInSubstance(a, a) {
+		t.Fatal("the same reading read as a change")
+	}
+}
+
+func TestCISameInSubstanceSeesChanges(t *testing.T) {
+	at := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	check := func(name, conclusion string) FactoryCheck {
+		return FactoryCheck{Key: FactoryCheckKey{Kind: "check_run", Name: name, AppID: 1}, ID: name, SHA: "head", Status: "completed", Conclusion: conclusion, ObservedAt: at}
+	}
+	a := FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: at, Checks: []FactoryCheck{check("build", "success"), check("test", "success")}}
+	for _, tc := range []struct {
+		name string
+		b    FactoryCI
+	}{
+		{"new conclusion", FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: at, Checks: []FactoryCheck{check("build", "failure"), check("test", "success")}}},
+		{"added check", FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: at, Checks: []FactoryCheck{check("build", "success"), check("test", "success"), check("lint", "success")}}},
+		{"removed check", FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: at, Checks: []FactoryCheck{check("build", "success")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if factoryCISameInSubstance(a, tc.b) {
+				t.Fatal("a change read as the same checks")
+			}
+			if factoryCISameInSubstance(tc.b, a) {
+				t.Fatal("a change read as the same checks in reverse")
+			}
+		})
+	}
+}
+
+// TestUnchangedChecksWriteNothing proves two controller passes over a parked
+// item, with its checks shuffled between them, leave its version unchanged: the
+// forge returns the checks in a fixed order and the comparison ignores order
+// (design D1, D2).
+func TestUnchangedChecksWriteNothing(t *testing.T) {
+	r := newLaneRig(t, 1)
+	r.holder("holder")
+	s := r.started("started")
+	checks := []FactoryCheck{
+		{Key: FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 1}, ID: "1", SHA: "head", Status: "completed", Conclusion: "success"},
+		{Key: FactoryCheckKey{Kind: "check_run", Name: "test", AppID: 1}, ID: "2", SHA: "head", Status: "completed", Conclusion: "success"},
+		{Key: FactoryCheckKey{Kind: "commit_status", Name: "ci/lint"}, ID: "3", SHA: "head", Status: "completed", Conclusion: "success"},
+	}
+	observe := func(order []int, at time.Time) FactoryObservation {
+		c := make([]FactoryCheck, 0, len(checks))
+		for _, n := range order {
+			check := checks[n]
+			check.ObservedAt = at
+			c = append(c, check)
+		}
+		return FactoryObservation{BaseSHA: "base", CI: &FactoryCI{HeadSHA: "head", Complete: true, ObservedAt: at, Checks: c}}
+	}
+	r.f.observation = observe([]int{0, 1, 2}, r.clock.at)
+	r.tick()
+	first := r.get(s.ID)
+	if first.Rounds[0].CI == nil || !first.Rounds[0].CI.Complete {
+		t.Fatalf("the finished checks were not recorded while waiting for a lane: %+v", first.Rounds[0].CI)
+	}
+	for n, order := range [][]int{{2, 0, 1}, {1, 2, 0}} {
+		r.clock.advance(time.Minute)
+		r.f.observation = observe(order, r.clock.at)
+		r.tick()
+		if after := r.get(s.ID); after.Version != first.Version {
+			t.Fatalf("pass %d: version %d -> %d, want no write while the same checks were shuffled", n+1, first.Version, after.Version)
+		}
+	}
+}

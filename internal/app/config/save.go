@@ -552,6 +552,9 @@ func writeSections(file *configFile, cfg Config, def Config) {
 	if cfg.Postmortem != def.Postmortem {
 		file.Postmortem = &filePostmortem{OnExit: strutil.Ptr(cfg.Postmortem.OnExit)}
 	}
+	if cfg.Learning != def.Learning {
+		file.Learning = &fileLearning{PreferenceInference: strutil.Ptr(cfg.Learning.PreferenceInference)}
+	}
 	// A pristine file omits a default-valued section, and since the default
 	// rule set is no longer empty, "has rules" no longer means "differs from
 	// the default". The file clause keeps a cleared rule set explicit: the

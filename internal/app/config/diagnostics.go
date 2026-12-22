@@ -350,6 +350,15 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 		})
 	}
 
+	if layers.ProjectLearningIgnored {
+		ds = append(ds, Diagnostic{
+			Severity: SeverityWarning,
+			Path:     "learning",
+			Message:  "[learning] in the project config is ignored; it belongs in the user config",
+			Source:   LayerProject.String(),
+		})
+	}
+
 	if layers.ProjectCredentialsIgnored {
 		ds = append(ds, Diagnostic{
 			Severity: SeverityWarning,

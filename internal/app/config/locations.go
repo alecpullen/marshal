@@ -52,3 +52,9 @@ func DaemonDir(home string) string {
 func DaemonSocketPath(home string) string {
 	return filepath.Join(DaemonDir(home), "marshal.sock")
 }
+
+// PreferenceLedgerPath is the host-local preference ledger file:
+// DataDir(home)/preferences/ledger.db. It is outside every project directory.
+func PreferenceLedgerPath(home string) string {
+	return filepath.Join(DataDir(home), "preferences", "ledger.db")
+}

@@ -292,6 +292,10 @@ type filePostmortem struct {
 	OnExit *string `toml:"on_exit"`
 }
 
+type fileLearning struct {
+	PreferenceInference *bool `toml:"preference_inference"`
+}
+
 type fileSnapshots struct {
 	Enabled           *bool  `toml:"enabled"`
 	RetentionDays     *int   `toml:"retention_days"`
@@ -433,6 +437,7 @@ type configFile struct {
 	Titling     *fileTitling     `toml:"titling"`
 	Watch       *fileWatch       `toml:"watch"`
 	Postmortem  *filePostmortem  `toml:"postmortem"`
+	Learning    *fileLearning    `toml:"learning"`
 	History     *fileHistory     `toml:"history"`
 	TUI         *fileTUI         `toml:"tui"`
 	Permissions *filePermissions `toml:"permissions"`

@@ -1582,10 +1582,8 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time) {
 				return
 			}
 		}
-		// The choice the person made is the closure having been dealt with too
-		// (factoryApplyDeliveryChoice): the question is raised only while neither
-		// an answer nor any other decision holds the item. The answer covers the
-		// merge it was asked about, not every merge after it: a new_pr record
+		// The choice the person made covers the merge it was asked about, not
+		// every merge after it (factoryApplyDeliveryChoice): a new_pr record
 		// names the branch the continued work stands on, and the pull request on
 		// that branch is a new one's, so the person is asked again. The merge the
 		// record answered is on the branch the work left, already journalled when
@@ -1593,7 +1591,26 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time) {
 		// them apart once the merge is journalled, so the question is still asked
 		// on a later pass when an effect in flight made this one record the merge
 		// and wait.
-		if i.Decision == nil && (i.Delivery == nil || i.Delivery.Branch != "" && p.HeadRef == i.Delivery.Branch) {
+		asks := i.Delivery == nil || i.Delivery.Branch != "" && p.HeadRef == i.Delivery.Branch
+		if !asks {
+			return
+		}
+		// Any other decision the item is parked on is about work on the merged
+		// pull request, which no longer waits for anything (design D1, D2): a
+		// worker's question, a recovery hold or an allowance that ran out is
+		// superseded rather than left standing, and the history keeps its words
+		// with the pull request's number. The delivery question itself is the
+		// one decision this merge is about, so it is never superseded by it.
+		superseded := false
+		if i.Decision != nil && i.Decision.Kind != "delivery_decision" {
+			text := i.Decision.Question
+			if strings.TrimSpace(text) == "" {
+				text = i.Decision.Reason
+			}
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "question_superseded", Message: fmt.Sprintf("pull request #%d merged, so this no longer needs an answer: %s", p.Number, text)})
+			superseded = true
+		}
+		if i.Decision == nil || superseded {
 			factoryDecision(i, "delivery_decision", fmt.Sprintf("delivery pull request #%d merged while the run was going; decide what the run does next", p.Number), now)
 		}
 	default:
@@ -1623,16 +1640,21 @@ func factoryClosureRecorded(i FactoryItem, p FactoryPR) bool {
 	if factoryEffectInFlight(i) {
 		return true
 	}
-	// With nothing in flight, a decision is the closure having been dealt with:
-	// the merge is in the journal and factoryBeginClosure would find nothing
-	// left to change. It need not be the delivery question — a worker's
-	// question, a failed worker, an exhausted allowance or a recovery hold the
-	// item just the same, and the person's answer is what moves it next. The
+	// With nothing in flight, a decision is the closure having been dealt with
+	// when the pull request merged: the merge is in the journal and
+	// factoryBeginClosure would find nothing left to change. Only the delivery
+	// question counts there: a worker's question, a failed worker, an exhausted
+	// allowance or a recovery hold is about work on a pull request that has
+	// merged, so factoryBeginClosure supersedes it and asks what the run does
+	// next, and the pass below falls through to that (design D1, D4). The
 	// delivery choice the person made is dealt with in the same way
 	// (factoryApplyDeliveryChoice): the question is not raised again, and the
 	// run it continued or ended is the scheduler's to move. The case with
 	// neither has to fall through, because that is the pass that raises the
 	// delivery question.
+	if p.State == "merged" {
+		return (i.Decision != nil && i.Decision.Kind == "delivery_decision") || i.Delivery != nil
+	}
 	return i.Decision != nil || i.Delivery != nil
 }
 

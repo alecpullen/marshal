@@ -806,7 +806,7 @@ void main() {
 
   testWidgets('Back returns to the place before Settings', (tester) async {
     // Settings is a place like any other, so its Back row leaves it for the
-    // place the person came from (F2), here the Factory floor the Studio
+    // place the person came from (F2), here Work, the place the Studio
     // opened at.
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
@@ -848,7 +848,7 @@ void main() {
           .items
           .where((item) => item.active)
           .map((item) => item.label),
-      ['Factory floor'],
+      ['Work'],
     );
 
     // Back returns wherever the person came from, not only where the Studio
@@ -1148,7 +1148,7 @@ void main() {
     expect(find.byTooltip('Expand the navigation'), findsOneWidget);
     for (final tip in [
       'Now',
-      'Factory floor',
+      'Work',
       'Marshal',
       'Pull requests',
       'Automations',
@@ -1591,7 +1591,7 @@ void main() {
     final bars = tester.widgetList<TopBar>(find.byType(TopBar));
     expect(bars, hasLength(1));
     final bar = bars.single;
-    expect(bar.title, 'Factory floor');
+    expect(bar.title, 'Work');
     expect(bar.leading, isNull);
     expect(bar.search, isA<SearchPopover>());
     expect(bar.status, isNotNull);

@@ -133,10 +133,7 @@ void main() {
     calls.clear();
 
     await tester.tap(
-      find.descendant(
-        of: find.byType(NavPanel),
-        matching: find.text('Factory floor'),
-      ),
+      find.descendant(of: find.byType(NavPanel), matching: find.text('Work')),
     );
     await tester.pump();
 
@@ -144,7 +141,7 @@ void main() {
         .where((call) => call.method == 'routeInformationUpdated')
         .toList();
     expect(written, hasLength(1), reason: '$calls');
-    expect(written.single.arguments['uri'], '/floor');
+    expect(written.single.arguments['uri'], '/work');
     expect(
       written.single.arguments['replace'],
       isFalse,

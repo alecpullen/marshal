@@ -19,6 +19,13 @@ import '../../support/kit.dart';
 /// detail pane Now draws beside it, and the actions both go through the one set
 /// of ask rules. Everything here is built through `WorkDesk`, as the shell
 /// builds it.
+/// Pumps a frame, then past the menu's and the pane's short motion. A screen
+/// with a running dot never goes quiet, so this does not wait for it to.
+Future<void> settle(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
 void main() {
   final now = DateTime.utc(2026, 12, 12, 9, 35);
 
@@ -232,11 +239,11 @@ void main() {
     );
     expect(find.text('Group by'), findsNothing);
     await tester.tap(find.text('Waiting on \u25BE'));
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(find.text('Programme'), findsOneWidget);
     expect(find.text('Stage'), findsOneWidget);
     await tester.tap(find.text('Programme'));
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(chosen, [FloorGrouping.programme]);
   });
 
@@ -250,7 +257,7 @@ void main() {
     );
     expect(find.byType(NowDetail), findsNothing);
     await tester.tap(find.text('Checks station on the assembly line'));
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(selected, [('strix', 'wo-work')]);
     expect(find.byType(NowDetail), findsOneWidget);
     expect(find.text('Open full page \u2197'), findsOneWidget);
@@ -302,7 +309,7 @@ void main() {
     );
     expect(find.text('Retry'), findsOneWidget);
     await tester.tap(find.text('Retry'));
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(retried, ['wo-rebase']);
   });
 
@@ -317,7 +324,7 @@ void main() {
       height: 900,
     );
     await tester.tap(find.text('Retry').first);
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(retried, ['wo-rebase']);
     // The press did not hide or advance anything: the item and its action are
     // still there for the person to decide again.

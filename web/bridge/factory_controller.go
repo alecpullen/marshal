@@ -3059,12 +3059,44 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			} else if factoryRoundRepairsNothing(i, round) {
 				// The round exists only because someone granted it: the journal
 				// owes no conflict, finding, failed check, answer, interruption
-				// or hand-back it would answer. Sending an implementer to change
-				// nothing is the loop that spends rounds on no work, so the
-				// person is told instead and offered the item's checks again
-				// (design D4).
-				factoryDecision(&i, "nothing_to_repair", factoryNothingToRepairReason(round), now)
-				return i, nil, nil
+				// or hand-back it would answer. The derivation and the journal
+				// disagree, so the round is not opened empty: the newest
+				// round's evidence is re-read and the step it supports derived
+				// instead (factory nothing-to-repair D1).
+				if next, nextRole, wait, ok := factoryRepairlessNext(i, prev); ok {
+					if wait {
+						// The checks on the round's published head are still
+						// running: the item waits for them in checking, as it
+						// does after a publish, and the next pass derives the
+						// step they support.
+						conf := i.Approvals[len(i.Approvals)-1].Config
+						factoryNoteChecksWait(&i, prev, conf, now)
+						i.State = "checking"
+						return i, nil, nil
+					}
+					kind, role = next, nextRole
+					if kind != "implement" {
+						round = 0
+					}
+				} else if factoryRoundCIState(i, prev) == "failed" {
+					// A failed check on the round's head is a cause the round
+					// answers, even when the journal's causes missed it because
+					// the result arrived after the round was recorded: the
+					// observed checks are copied onto the round so the prompt's
+					// causes name the check, and the round opens as an
+					// ordinary CI repair (design D1).
+					if observed.CI != nil && observed.CI.HeadSHA == prev.HeadSHA {
+						c := factoryCopy(*observed.CI)
+						i.Rounds[len(i.Rounds)-1].CI = &c
+					}
+				} else {
+					// Nothing the evidence carries places a step: the pull
+					// request's head is not the round's, and nothing is
+					// unpublished, so the person is told what was seen instead
+					// and offered the item's checks again (design D2).
+					factoryDecision(&i, "nothing_to_repair", factoryNothingToRepairDetail(i, prev, round), now)
+					return i, nil, nil
+				}
 			}
 		}
 		if kind == "implement" && !prePushRepair && !rewindRepair && !continuesRound {
@@ -3402,6 +3434,44 @@ func factoryRoundRepairsNothing(i FactoryItem, round int) bool {
 	return !factoryRoundCausesOf(i, round, len(i.Effects)).any()
 }
 
+// factoryRepairlessNext re-reads the newest round's evidence for a round the
+// journal owes no cause (factory nothing-to-repair D1): the round exists because
+// someone granted it, and the derivation and the journal disagree, so the step the
+// evidence supports is derived instead of opening the round empty.
+//
+// The evidence is read in the order the item acts on it: the published head
+// (a pull request whose head is not the round's head survives from a head never
+// published, which the unpublished-round rule answers, or one that moved), the
+// checks on that head (failed is a cause the round answers as an ordinary CI
+// repair, and still running or unread is a wait), the review of that head (a head
+// no complete review has read gets the reviewer), and the readiness a clean review
+// and passed checks support. ok is false when none of them places a step, which
+// is the only case a person is asked (design D2).
+func factoryRepairlessNext(i FactoryItem, prev FactoryRound) (kind, role string, wait bool, ok bool) {
+	if len(i.PRs) == 0 || i.PRs[len(i.PRs)-1].HeadSHA != prev.HeadSHA {
+		return "", "", false, false
+	}
+	switch factoryRoundCIState(i, prev) {
+	case "failed":
+		// A failed check on the round's head is a cause: the caller opens the
+		// round as an ordinary CI repair with the check named.
+		return "", "", false, false
+	case "waiting", "unavailable", "":
+		// The checks on the published head are still running, or have not been
+		// read on it yet: the item waits for them as it does after a publish.
+		return "", "", true, true
+	}
+	if !factoryRoundReviewCovers(i, prev) {
+		// No complete review describes this head yet: the reviewer is the whole
+		// next step, as the post-publish rule derives it.
+		return "spawn", "reviewer", false, true
+	}
+	if prev.Review.Outcome == "complete" && factoryRoundReviewClears(i, prev) && factoryRoundCIState(i, prev) == "passed" {
+		return "set_ready", "", false, true
+	}
+	return "", "", false, false
+}
+
 // factoryPublishRewindRefused reports whether the item's newest publication was
 // refused because the checkout's head stood behind the delivery branch: nothing
 // was pushed, so the round published nothing and the implementer catches its
@@ -3450,11 +3520,25 @@ func factoryRoundAwaitsReview(i FactoryItem) bool {
 	return r.HeadSHA != "" && r.Review == nil && r.FinishedAt.IsZero()
 }
 
-// factoryNothingToRepairReason says, in words for the person, that the round has
-// nothing to repair and what they can do instead: check the item again, which
-// re-reads its pull request and checks, or stop it.
-func factoryNothingToRepairReason(round int) string {
-	return fmt.Sprintf("round %d has nothing to repair: the journal records no conflict, finding, failed check, answered question, interrupted turn or hand-back for it to answer, so an implementer would change nothing; check the item again to re-read its pull request and checks, or stop it", round)
+// factoryNothingToRepairDetail says, in words for the person, that the round has
+// nothing to repair, what the re-read of its evidence saw — the pull request's
+// head, the round's head, the checks' state and the review's outcome — and what
+// they can do instead: check the item again, which clears the decision and
+// re-derives the item, or stop it (factory nothing-to-repair D2).
+func factoryNothingToRepairDetail(i FactoryItem, prev FactoryRound, round int) string {
+	prHead := ""
+	if len(i.PRs) > 0 {
+		prHead = i.PRs[len(i.PRs)-1].HeadSHA
+	}
+	review := "none"
+	if prev.Review != nil {
+		review = prev.Review.Outcome
+		if review == "" {
+			review = "unread"
+		}
+	}
+	return fmt.Sprintf("round %d has nothing to repair: the journal records no conflict, finding, failed check, answered question, interrupted turn or hand-back for it to answer, so an implementer would change nothing; the pull request's head is %q and the round's head is %q, the checks are %s and the review is %s; check the item again to re-read its pull request and checks, or stop it",
+		round, prHead, prev.HeadSHA, factoryRoundCIState(i, prev), review)
 }
 
 // factoryNoProgressRepair reports whether the newest round failed to make

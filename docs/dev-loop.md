@@ -396,6 +396,40 @@ bridge and its containers resolve the same files. On Linux a container needs
 those binds, so a rootless Podman or Docker is required and a rootful one is
 refused. `--status` prints the directory.
 
+## Factory worker temp space
+
+A factory worker runs as a host process of the daemon, so it would otherwise
+build in the same system temp dir the daemon uses, and a `go build` or `go test`
+killed mid-run — a worker stopped, a turn cancelled or stalled, a daemon restart
+— leaves its `go-build*` directory there for good. Left alone those fill `/tmp`
+until a verification step fails with `no space left on device`.
+
+So each factory worker gets a temp root of its own, `<state>/tmp/<agent>` under
+the state dir above, created mode `0700` when the worker spawns. `TMPDIR` and
+`GOTMPDIR` in the child's environment point at it; every other agent and
+project child keeps the environment it always had, and a containerized agent
+keeps its own `/tmp`. The root sits outside the checkout, so a restack never
+sees it.
+
+The root is removed when the worker's runtime ends for good: on park, on stop and
+on item close or discard. A re-executed daemon that reattaches to a worker that
+kept its turn keeps the root.
+
+At daemon start, and hourly after, the bridge sweeps worker temp space: a
+`<state>/tmp/<id>` whose agent is unknown or has no live runtime, and a
+`go-build*` directory directly under the system temp dir that is older than six
+hours and referenced by no process's working directory or open files. Whether a
+process holds a directory is read from `/proc`, so on a platform without it that
+part is skipped. What was removed, and how many bytes, is logged.
+
+A worker turn that ends incomplete, or a run error, whose text names disk
+exhaustion (`no space left on device`, `ENOSPC`, `disk exhaustion`, `disk full`)
+runs that sweep first, reclaims what the failed attempt left under the worker's
+own root, and is re-dispatched within the same stall retry budget a stalled
+stream uses, journalled as `stall_retry` with the cause `disk full: <text>`.
+Past the budget the item is a `worker_failed` decision whose reason names the
+full filesystem and how much space is free on it.
+
 ## Reaching a host from the TUI fleet screen
 
 The studio is not something the fleet screen reaches: the profile shape that

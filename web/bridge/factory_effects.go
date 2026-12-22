@@ -118,6 +118,16 @@ func (f *factoryEffects) CheckpointWorkerWorktree(ctx context.Context, item Fact
 	return f.git.checkpointWorkerWorktree(ctx, item, worker, effect)
 }
 
+// SweepWorkerTmpFor reclaims worker temp space for a worker whose turn failed
+// because a filesystem was full: the orphan and stale go-build sweep, and the
+// failed attempt's own root (factory-worker-tmp, R4).
+func (f *factoryEffects) SweepWorkerTmpFor(agentID string) {
+	if f == nil || f.fleet == nil {
+		return
+	}
+	f.fleet.SweepWorkerTmpFor(agentID)
+}
+
 // factoryHosts answers the host map the controller holds beside its effects.
 func (f *factoryEffects) factoryHosts() map[string]factoryHost {
 	if f == nil {

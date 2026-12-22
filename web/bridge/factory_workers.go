@@ -221,6 +221,40 @@ func factoryStreamStalled(err error) (string, bool) {
 	return "", false
 }
 
+// factoryDiskFull reports whether a worker result failed because a filesystem
+// was full, and names the text that says so. A build that ran out of space
+// reports "no space left on device", a report may name ENOSPC, and a
+// synthesizer's reason may say "disk exhaustion" or "disk full": all of them
+// are the same failure, which the worker's own temp root can answer once the
+// space it needs is reclaimed (factory-worker-tmp, R4).
+func factoryDiskFull(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	if isEnospc(err) {
+		return err.Error(), true
+	}
+	text := err.Error()
+	lower := strings.ToLower(text)
+	for _, marker := range []string{
+		"no space left on device",
+		"enospc",
+		"disk exhaustion",
+		"disk full",
+	} {
+		if strings.Contains(lower, marker) {
+			return text, true
+		}
+	}
+	return "", false
+}
+
+// factoryDiskFullCause is the stall cause a worker turn that failed because a
+// filesystem was full is re-dispatched with. The settlement path re-dispatches
+// it within the stall budget (factoryStallRetryLimit) and, past the budget,
+// confirms a worker failure whose reason names the full filesystem.
+const factoryDiskFullCause = "disk full: "
+
 // resumeCheckpoint resets the worker's checkout to the checkpoint head a
 // stalled turn recorded, so the retry continues from the committed work rather
 // than from an uncommitted worktree. The checkout is resolved and verified
@@ -2502,6 +2536,10 @@ func (f *Fleet) endFactoryRuntime(rt *agentRuntime, a Agent, worker FactoryWorke
 	if err := f.ws.PutAgent(a); err != nil {
 		return fmt.Errorf("factory: persist parked worker: %w", err)
 	}
+	// The worker's temp root ends with the runtime that built in it
+	// (factory-worker-tmp, R2): the process is stopped and confirmed gone
+	// above, so nothing builds there any more, and a resume recreates it.
+	f.removeWorkerTmp(worker.AgentID)
 	f.closeTerminals(worker.AgentID)
 	rt.stopTimeout()
 	if f.egress != nil {

@@ -288,6 +288,77 @@ func TestWorkerBuildsOnHeldCommits(t *testing.T) {
 	_ = work
 }
 
+func TestClientPersonBecomesHoldFor(t *testing.T) {
+	grant := operateGrant(factoryAuthorityUserDirected)
+	fx := newFactoryMCPFixture(t, grant)
+	g := grant
+	g.ProjectID = fx.projectID
+	id, token := testAddClient(t, fx.srv, MCPClient{
+		ID: "c-person", Name: "laptop", Person: "sam",
+		FactoryGrants: []MCPFactoryProjectGrant{g},
+	})
+	f := &mcpFactoryToolFixture{factoryMCPFixture: fx, clientID: id, token: token}
+	item := f.seedItem(t, "holdable", nil)
+	args := actArgs(fx.projectID, "hold-person-1", "hold", actItem(item.ID, item.Version, nil))
+	args["reason"] = "fixing the UI by hand"
+	out := factoryToolOK(t, fx.srv, token, factoryToolAct, args)
+	saved, err := fx.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Hold == nil {
+		t.Fatalf("the hold was not recorded: %+v", saved)
+	}
+	if saved.Hold.For != "sam" {
+		t.Fatalf("hold for = %q, want the client's person sam", saved.Hold.For)
+	}
+	if saved.Hold.Owner.Kind != contract.ActorClient || saved.Hold.Owner.Name != "c-person" {
+		t.Fatalf("hold owner = %+v, want the client", saved.Hold.Owner)
+	}
+	items, _ := out["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("factory_act answered %v", out)
+	}
+	entry, _ := items[0].(map[string]any)
+	handover, _ := entry["handover"].(map[string]any)
+	if handover == nil {
+		t.Fatalf("hold answered no handover: %v", entry)
+	}
+	if handover["branch"] != item.Branch || handover["checkout"] == "" {
+		t.Fatalf("handover = %v, want the branch and checkout line", handover)
+	}
+	// An existing client without a person works as before.
+	if plain := (MCPClient{ID: "c-plain", Name: "shared-token"}); plain.Person != "" {
+		t.Fatal("an existing client has a person")
+	}
+}
+
+func TestMarshalCannotTakeOver(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	item := FactoryItem{ID: "i", Hold: &contract.FactoryItemHold{
+		ID: "hold-1", State: contract.FactoryHoldInForce,
+		Owner: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}, Reason: "fixing the UI",
+	}}
+	takeOver := FactoryCommand{Kind: "take_over", Reason: "taking over", Hold: &FactoryHoldCommand{HoldID: "hold-1"}}
+	if marshalMayActAlone(item, takeOver, nil, now) {
+		t.Fatal("Marshal took a person's hold over on its own")
+	}
+	if !marshalMayActAlone(FactoryItem{ID: "i"}, FactoryCommand{Kind: "hold", Reason: "working on it"}, nil, now) {
+		t.Fatal("Marshal could not hold an unheld item")
+	}
+	own := item
+	own.Hold = &contract.FactoryItemHold{ID: "hold-2", State: contract.FactoryHoldInForce,
+		Owner: contract.Actor{Kind: contract.ActorAgent, Name: "session-1"}, Reason: "working on it"}
+	release := FactoryCommand{Kind: "release_hold", Reason: "done", Hold: &FactoryHoldCommand{HoldID: "hold-2", Mode: contract.FactoryReleaseContinue}}
+	if !marshalMayActAlone(own, release, nil, now) {
+		t.Fatal("Marshal could not release its own hold")
+	}
+	release.Hold.HoldID = "hold-1"
+	if marshalMayActAlone(item, release, nil, now) {
+		t.Fatal("Marshal released another person's hold")
+	}
+}
+
 func TestHoldOverdueAsksOnceAndStays(t *testing.T) {
 	store := actionStore(t)
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)

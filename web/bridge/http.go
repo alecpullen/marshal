@@ -2548,6 +2548,7 @@ func (s *Server) listClients(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{
 			"id":            c.ID,
 			"name":          c.Name,
+			"person":        c.Person,
 			"autonomous":    c.Autonomous,
 			"maxConcurrent": c.MaxConcurrent,
 			"maxPerDay":     c.MaxPerDay,
@@ -2564,6 +2565,7 @@ func (s *Server) listClients(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createClient(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name          string   `json:"name"`
+		Person        string   `json:"person"`
 		Autonomous    bool     `json:"autonomous"`
 		MaxConcurrent int      `json:"maxConcurrent"`
 		MaxPerDay     int      `json:"maxPerDay"`
@@ -2584,6 +2586,7 @@ func (s *Server) createClient(w http.ResponseWriter, r *http.Request) {
 	c := MCPClient{
 		ID:            newAgentID(),
 		Name:          body.Name,
+		Person:        strings.TrimSpace(body.Person),
 		TokenHash:     hash,
 		Autonomous:    body.Autonomous,
 		MaxConcurrent: body.MaxConcurrent,

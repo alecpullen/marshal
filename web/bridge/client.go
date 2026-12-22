@@ -19,8 +19,12 @@ import (
 // and because a client holding the shared API bearer could bypass MCP
 // and drive the REST API directly.
 type MCPClient struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Person is whose client this is, when the operator named them: a hold the
+	// client makes then shows it as the hold's For, so a team can tell whose
+	// hold it is. An existing client has none and works as before.
+	Person    string `json:"person,omitempty"`
 	TokenHash string `json:"tokenHash"`
 	// Autonomous skips the confirmation gate for this client.
 	Autonomous bool `json:"autonomous,omitempty"`

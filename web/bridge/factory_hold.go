@@ -359,7 +359,7 @@ func factoryApplyHold(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now
 	until := (*time.Time)(nil)
 	if p != nil {
 		owner = factoryPrincipalActor(p)
-		if owner.Kind == contract.ActorAgent {
+		if owner.Kind == contract.ActorAgent || owner.Kind == contract.ActorClient {
 			forName = strings.TrimSpace(p.ActorFor)
 		}
 	}
@@ -375,7 +375,9 @@ func factoryApplyHold(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now
 			forName = strings.TrimSpace(c.Hold.For)
 		}
 		if owner.Kind != contract.ActorAgent {
-			forName = strings.TrimSpace(c.Hold.For)
+			if named := strings.TrimSpace(c.Hold.For); named != "" {
+				forName = named
+			}
 		}
 	}
 	if owner.Kind == "" {

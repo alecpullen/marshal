@@ -2550,6 +2550,7 @@ class MCPClient {
   const MCPClient({
     required this.id,
     required this.name,
+    this.person,
     this.autonomous,
     this.maxConcurrent,
     this.maxPerDay,
@@ -2560,6 +2561,9 @@ class MCPClient {
 
   final String id;
   final String name;
+  /// Person is whose client this is, when the operator named them: a hold the
+  /// client makes then shows it as the hold's For.
+  final String? person;
   final bool? autonomous;
   final int? maxConcurrent;
   final int? maxPerDay;
@@ -2573,6 +2577,7 @@ class MCPClient {
     return MCPClient(
       id: json['id'] as String,
       name: json['name'] as String,
+      person: json['person'] as String?,
       autonomous: json['autonomous'] as bool?,
       maxConcurrent: (json['maxConcurrent'] as num?)?.toInt(),
       maxPerDay: (json['maxPerDay'] as num?)?.toInt(),
@@ -2589,6 +2594,9 @@ class MCPClient {
     final json = <String, dynamic>{};
     json['id'] = id;
     json['name'] = name;
+    if (person != null) {
+      json['person'] = person;
+    }
     if (autonomous != null) {
       json['autonomous'] = autonomous;
     }
@@ -2611,6 +2619,7 @@ class MCPClient {
 class CreateClientRequest {
   const CreateClientRequest({
     required this.name,
+    this.person,
     this.autonomous,
     this.maxConcurrent,
     this.maxPerDay,
@@ -2618,6 +2627,8 @@ class CreateClientRequest {
   });
 
   final String name;
+  /// Person is whose client this is, when the operator names them.
+  final String? person;
   final bool? autonomous;
   final int? maxConcurrent;
   final int? maxPerDay;
@@ -2626,6 +2637,7 @@ class CreateClientRequest {
   factory CreateClientRequest.fromJson(Map<String, dynamic> json) {
     return CreateClientRequest(
       name: json['name'] as String,
+      person: json['person'] as String?,
       autonomous: json['autonomous'] as bool?,
       maxConcurrent: (json['maxConcurrent'] as num?)?.toInt(),
       maxPerDay: (json['maxPerDay'] as num?)?.toInt(),
@@ -2639,6 +2651,9 @@ class CreateClientRequest {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['name'] = name;
+    if (person != null) {
+      json['person'] = person;
+    }
     if (autonomous != null) {
       json['autonomous'] = autonomous;
     }

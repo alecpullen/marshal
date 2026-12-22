@@ -676,4 +676,12 @@ func TestUnnamedHoldAsksAfterThreeDays(t *testing.T) {
 	if !factoryHoldOverdue(item, since.Add(72*time.Hour)) {
 		t.Fatal("an unnamed hold never asked after three days")
 	}
+	// The daemon's socket owner is a person too (design D15).
+	item.Hold.Owner = contract.Actor{Kind: contract.ActorOwner}
+	if factoryHoldOverdue(item, since.Add(72*time.Hour-time.Second)) {
+		t.Fatal("an owner-actor hold asked before three days passed")
+	}
+	if !factoryHoldOverdue(item, since.Add(72*time.Hour)) {
+		t.Fatal("an owner-actor hold never asked after three days")
+	}
 }

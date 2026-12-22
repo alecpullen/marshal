@@ -187,7 +187,9 @@ func factoryHoldOverdue(i FactoryItem, now time.Time) bool {
 	if h.Until != nil && !h.Until.IsZero() {
 		return !now.Before(*h.Until)
 	}
-	if h.Owner.Kind != contract.ActorPerson && h.Owner.Kind != contract.ActorUnidentified {
+	switch h.Owner.Kind {
+	case contract.ActorPerson, contract.ActorUnidentified, contract.ActorOwner:
+	default:
 		return false
 	}
 	anchor := h.Since

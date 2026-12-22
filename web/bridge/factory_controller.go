@@ -3063,6 +3063,18 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// disagree, so the round is not opened empty: the newest
 				// round's evidence is re-read and the step it supports derived
 				// instead (factory nothing-to-repair D1).
+				//
+				// The checks observed on the round's published head are recorded
+				// on the round before the evidence is read: the round otherwise
+				// holds only the checks it was opened with, so a check that
+				// finished or failed since then would leave the item waiting in
+				// checking for good.
+				if observed.CI != nil && observed.CI.HeadSHA == prev.HeadSHA {
+					c := factoryCopy(*observed.CI)
+					i.Rounds[len(i.Rounds)-1].CI = &c
+					prev = i.Rounds[len(i.Rounds)-1]
+				}
+				ciState := factoryRoundCIState(i, prev)
 				if next, nextRole, wait, ok := factoryRepairlessNext(i, prev); ok {
 					if wait {
 						// The checks on the round's published head are still
@@ -3078,17 +3090,19 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					if kind != "implement" {
 						round = 0
 					}
-				} else if factoryRoundCIState(i, prev) == "failed" {
+				} else if ciState == "failed" {
 					// A failed check on the round's head is a cause the round
 					// answers, even when the journal's causes missed it because
 					// the result arrived after the round was recorded: the
-					// observed checks are copied onto the round so the prompt's
-					// causes name the check, and the round opens as an
+					// observed checks are already recorded on the round, so the
+					// prompt's causes name the check, and the round opens as an
 					// ordinary CI repair (design D1).
-					if observed.CI != nil && observed.CI.HeadSHA == prev.HeadSHA {
-						c := factoryCopy(*observed.CI)
-						i.Rounds[len(i.Rounds)-1].CI = &c
-					}
+				} else if ciState == "blocked" {
+					// The checks on the round's head cannot be read: the item
+					// asks the established question, as the ready-evidence
+					// re-read does when its checks are blocked.
+					factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
+					return i, nil, nil
 				} else {
 					// Nothing the evidence carries places a step: the pull
 					// request's head is not the round's, and nothing is
@@ -3460,6 +3474,10 @@ func factoryRepairlessNext(i FactoryItem, prev FactoryRound) (kind, role string,
 		// The checks on the published head are still running, or have not been
 		// read on it yet: the item waits for them as it does after a publish.
 		return "", "", true, true
+	case "blocked":
+		// The checks on the published head cannot be read: the caller asks the
+		// established ci_unavailable question for them.
+		return "", "", false, false
 	}
 	if !factoryRoundReviewCovers(i, prev) {
 		// No complete review describes this head yet: the reviewer is the whole

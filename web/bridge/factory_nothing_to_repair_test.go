@@ -66,6 +66,61 @@ func TestRepairlessRoundWaitsOnPendingChecks(t *testing.T) {
 	}
 }
 
+// TestRepairlessRoundWaitExitsWhenChecksFinish: the wait in checking is not
+// where the item stays. The checks observed on the round's published head are
+// recorded on the round (factory nothing-to-repair D1), so the pass that reads
+// them finished derives the step they support instead of landing the item in
+// checking again with the checks it was opened with.
+func TestRepairlessRoundWaitExitsWhenChecksFinish(t *testing.T) {
+	i := repairlessRoundItem()
+	now := time.Now()
+	pending := &FactoryCI{HeadSHA: "head", Complete: false,
+		Checks: []FactoryCheck{{Key: FactoryCheckKey{Name: "test"}, SHA: "head", Status: "in_progress"}}}
+	got, e, err := AdvanceFactory(i, FactoryObservation{CI: pending}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e != nil || got.Decision != nil {
+		t.Fatalf("derived %+v decision %+v, want a wait", e, got.Decision)
+	}
+	if got.State != "checking" {
+		t.Fatalf("state = %q, want checking", got.State)
+	}
+	if got.Rounds[0].CI == nil || len(got.Rounds[0].CI.Checks) != 1 {
+		t.Fatalf("the round did not record the observed checks: %+v", got.Rounds[0].CI)
+	}
+	passed := &FactoryCI{HeadSHA: "head", Complete: true}
+	next, e, err := AdvanceFactory(got, FactoryObservation{CI: passed}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Decision != nil {
+		t.Fatalf("decision = %+v, want none: the checks finished", next.Decision)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("derived %+v, want the reviewer spawned once the checks passed", e)
+	}
+}
+
+// TestRepairlessRoundBlockedChecksAsk: a check on the round's head that
+// cannot be read asks the established ci_unavailable question, as the
+// ready-evidence re-read does when its checks are blocked.
+func TestRepairlessRoundBlockedChecksAsk(t *testing.T) {
+	i := repairlessRoundItem()
+	blocked := &FactoryCI{HeadSHA: "head", Complete: true,
+		Checks: []FactoryCheck{{Key: FactoryCheckKey{Name: "test"}, SHA: "head", Status: "completed", Conclusion: "cancelled"}}}
+	got, e, err := AdvanceFactory(i, FactoryObservation{CI: blocked}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e != nil {
+		t.Fatalf("derived %+v, want the question", e)
+	}
+	if got.Decision == nil || got.Decision.Kind != "ci_unavailable" {
+		t.Fatalf("decision = %+v, want ci_unavailable", got.Decision)
+	}
+}
+
 // TestRepairlessRoundSpawnsReviewerWhenUnreviewed: the same item with its
 // checks passed and no review of that head derives the reviewer, the whole
 // post-publish step (factory nothing-to-repair D1).

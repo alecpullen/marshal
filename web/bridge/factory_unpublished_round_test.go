@@ -280,6 +280,69 @@ func TestUnpublishedRoundNeverWaitsOnChecks(t *testing.T) {
 	}
 }
 
+// TestAnsweredQuestionParkDoesNotPublish: an implement turn that ended with
+// needs_input asked the person a question and is not a finished round. The
+// parkWaiting park over that question, in a round the delivery PR has not
+// moved onto, records the round's next implement; once the person answers,
+// the resume continues into it instead of publishing the head.
+func TestAnsweredQuestionParkDoesNotPublish(t *testing.T) {
+	now := time.Date(2026, 12, 21, 21, 0, 0, 0, time.UTC)
+	i := unpublishedRoundItem()
+	// The implement turn has not published yet, so the delivery PR is still
+	// the draft the seed created.
+	i.PRs[0].Draft = true
+	i.Effects = []FactoryEffect{{
+		ID:               "implement-1",
+		Kind:             "implement",
+		Status:           "completed",
+		WorkerRole:       "implementer",
+		Round:            1,
+		ApprovalRevision: 1,
+		Outcome: &FactoryOutcome{
+			EffectID:  "implement-1",
+			Confirmed: true,
+			Report:    &FactoryReport{OperationID: "implement-1", Outcome: "needs_input", Question: "which branch?", Reason: "ambiguous"},
+		},
+	}}
+	i.Workers[0].Parked = false
+	factoryQuestionDecision(&i, "which branch?", "ambiguous", now)
+	i.Decision.EffectID = "implement-1"
+
+	// The step the parked worker resumes into is the round's next implement,
+	// never the publish of a head the question may still change.
+	resumeTo := factoryResumeTo(i, now)
+	if resumeTo != "implement" {
+		t.Fatalf("factoryResumeTo = %q, want implement, never publish", resumeTo)
+	}
+
+	// parkWaiting parks the worker and records that step on the park, and
+	// the person's answer continues the resume into it.
+	i.Effects = append(i.Effects, FactoryEffect{
+		ID:               "park-1",
+		Kind:             "park",
+		Status:           "completed",
+		WorkerRole:       "implementer",
+		ApprovalRevision: 1,
+		Worker:           &i.Workers[0],
+		ResumeTo:         resumeTo,
+	})
+	i.Workers[0].Parked = true
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "parked_waiting", EffectID: "park-1"})
+	if err := factoryAnswerQuestion(&i, i.Decision.ID, "the main branch", factoryAnswerKind, nil, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "resume" {
+		t.Fatalf("derived %+v (decision %+v), want the parked worker resumed", e, got.Decision)
+	}
+	if next := factoryParkedResumeTo(got); next != "implement" {
+		t.Fatalf("factoryParkedResumeTo = %q, want the round's next implement", next)
+	}
+}
+
 // TestPublishedRoundStillWaitsOnChecks: a round whose head equals the PR head
 // still waits on its checks after a park, as it does today.
 func TestPublishedRoundStillWaitsOnChecks(t *testing.T) {

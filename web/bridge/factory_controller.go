@@ -1029,8 +1029,12 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 	}
 	if last := factoryLastEffect(i); last != nil &&
 		last.Kind == "implement" && last.Status == "completed" && last.WorkerRole == "implementer" &&
-		last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome != "partial" &&
+		last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "complete" &&
 		factoryRoundUnpublished(i) {
+		// Only a genuinely finished round resumes into publish. A turn that
+		// ended with needs_input asked the person a question and is not finished:
+		// its next step is the round's next implement, never a publish of a head
+		// the question may still change.
 		return "publish"
 	}
 	_, e, err := AdvanceFactory(cleared, FactoryObservation{}, now)

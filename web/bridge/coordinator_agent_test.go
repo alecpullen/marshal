@@ -382,3 +382,101 @@ func TestMarshalHomeReportsFailure(t *testing.T) {
 		t.Fatalf("home detail = %q, want it to say why", home.Detail)
 	}
 }
+
+// TestCoordinatorAgentResumesAfterDeath pins that an agent whose child died
+// and whose restart never came back stops reporting running: home reports not
+// running, a pass records the failure, and after the backoff a pass builds a
+// fresh child and resumes the stored session.
+func TestCoordinatorAgentResumesAfterDeath(t *testing.T) {
+	fx := newCoordinatorAgentFixture(t)
+	task := fx.primary()
+	if err := fx.srv.coordinatorAgentEnsure(context.Background(), task); err != nil {
+		t.Fatalf("coordinatorAgentEnsure: %v", err)
+	}
+	workDir := fx.workDir(task.ID)
+	old := fx.child(workDir)
+	// The current generation dies and its replacement cannot start, so the
+	// child's supervision gives up: ready is still true from the handshake
+	// that succeeded, but the process is gone.
+	old.mu.Lock()
+	old.openFailFrom = 2
+	old.mu.Unlock()
+	old.die()
+	svc, err := fx.srv.coordinatorAvailable()
+	if err != nil {
+		t.Fatalf("coordinator unavailable: %v", err)
+	}
+	pc := fx.f.projectChild(workDir)
+	waitFor(t, 5*time.Second, "the coordinator child's supervision to give up", func() bool {
+		pc.mu.Lock()
+		child := pc.child
+		pc.mu.Unlock()
+		return child != nil && child.ended()
+	})
+	if state, detail := fx.srv.coordinatorAgentState(task.ID); state != contract.CoordinatorAgentFailed || detail != coordinatorAgentNotRunningDetail {
+		t.Fatalf("home state with a dead child = %q %q, want failed %q", state, detail, coordinatorAgentNotRunningDetail)
+	}
+
+	// The first pass records the loss and waits out the backoff, so it does
+	// not try to start the child immediately; after twenty seconds it does.
+	fx.srv.coordinatorSuperviseOnce(context.Background())
+	if state, detail := fx.srv.coordinatorAgentState(task.ID); state != contract.CoordinatorAgentFailed || detail != coordinatorAgentNotRunningDetail {
+		t.Fatalf("state during backoff = %q %q, want failed %q", state, detail, coordinatorAgentNotRunningDetail)
+	}
+	fx.now = fx.now.Add(21 * time.Second)
+	fx.srv.coordinatorSuperviseOnce(context.Background())
+	_ = svc
+	if state, detail := fx.srv.coordinatorAgentState(task.ID); state != contract.CoordinatorAgentRunning || detail != "" {
+		t.Fatalf("agent state after retry = %q %q, want running", state, detail)
+	}
+	fresh := fx.child(workDir)
+	if fresh == old {
+		t.Fatal("a fresh child was not built after the old one died")
+	}
+	if resumes := fresh.calls("session/resume"); len(resumes) != 1 {
+		t.Fatalf("session/resume sent %d times on the fresh child, want 1", len(resumes))
+	}
+	if news := fresh.calls("session/new"); len(news) != 0 {
+		t.Fatalf("session/new sent %d times on the fresh child, want 0", len(news))
+	}
+}
+
+// TestCoordinatorAgentBoundsAdditionalDirectories pins that the session is
+// opened with at most eight additional directories however many projects the
+// task's scope holds: session/new refuses more, so a nine-project host would
+// otherwise never open a session.
+func TestCoordinatorAgentBoundsAdditionalDirectories(t *testing.T) {
+	fx := newCoordinatorAgentFixture(t)
+	for i := 0; i < 9; i++ {
+		if err := fx.ws.AddProject(t.TempDir()); err != nil {
+			t.Fatalf("register extra project %d: %v", i, err)
+		}
+	}
+	task := fx.primary()
+	if got := len(fx.srv.coordinatorScopedProjects(task)); got < 9 {
+		t.Fatalf("scoped projects = %d, want at least 9 so the cap is exercised", got)
+	}
+	dirs := fx.srv.coordinatorAgentAdditionalDirectories(task)
+	if len(dirs) != coordinatorMaxAdditionalDirectories {
+		t.Fatalf("additional directories = %d, want %d", len(dirs), coordinatorMaxAdditionalDirectories)
+	}
+	if !sort.StringsAreSorted(dirs) {
+		t.Fatalf("additional directories = %v, want a stable sorted order", dirs)
+	}
+	if err := fx.srv.coordinatorAgentEnsure(context.Background(), task); err != nil {
+		t.Fatalf("coordinatorAgentEnsure with many projects: %v", err)
+	}
+	child := fx.child(fx.workDir(task.ID))
+	news := child.calls("session/new")
+	if len(news) != 1 {
+		t.Fatalf("session/new sent %d times, want 1", len(news))
+	}
+	params := paramsOf(t, news[0])
+	got, _ := params["additionalDirectories"].([]any)
+	if len(got) != coordinatorMaxAdditionalDirectories {
+		t.Fatalf("session/new additionalDirectories = %d, want %d", len(got), coordinatorMaxAdditionalDirectories)
+	}
+	if state, detail := fx.srv.coordinatorAgentState(task.ID); state != contract.CoordinatorAgentRunning || detail != "" {
+		t.Fatalf("agent state = %q %q, want running", state, detail)
+	}
+}

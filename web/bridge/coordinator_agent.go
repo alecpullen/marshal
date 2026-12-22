@@ -31,6 +31,18 @@ type coordinatorAgentStatus struct {
 	next     time.Time
 }
 
+// coordinatorAgentNotRunningDetail is why a recorded running agent that no
+// longer holds its child's session reports as not running, and the cause a pass
+// records when it finds the agent gone.
+const coordinatorAgentNotRunningDetail = "the coordinator agent is not running"
+
+// coordinatorMaxAdditionalDirectories is the most additional directories a
+// session/new (and session/resume) accepts: the agent refuses more with
+// invalidParams. The task's scope still reaches every project through its
+// coordinator binding; only the roots it can read as additional directories
+// are bounded.
+const coordinatorMaxAdditionalDirectories = 8
+
 // coordinatorAgentBackoff is how long after the nth failure in a row the
 // daemon waits before starting the agent again: 20 seconds, a minute, five
 // minutes, then every five minutes.
@@ -64,6 +76,24 @@ func (svc *coordinatorService) coordinatorAgentRunning(taskID string) {
 	rec.detail = ""
 	rec.failures = 0
 	rec.next = time.Time{}
+}
+
+// coordinatorAgentStopped records that a task recorded as running no longer
+// has an agent behind it: the child died or its restart did not come back. It
+// is a failure for the backoff, so the next pass after it lapses starts the
+// agent again rather than leaving the sticky running state to block every pass.
+// A starting record belongs to an ensure in flight and is left alone.
+func (svc *coordinatorService) coordinatorAgentStopped(taskID string) {
+	svc.agentMu.Lock()
+	defer svc.agentMu.Unlock()
+	rec := svc.agents[taskID]
+	if rec == nil || rec.state != contract.CoordinatorAgentRunning {
+		return
+	}
+	rec.state = contract.CoordinatorAgentFailed
+	rec.detail = coordinatorAgentNotRunningDetail
+	rec.failures++
+	rec.next = svc.now().Add(coordinatorAgentBackoff(rec.failures))
 }
 
 // coordinatorAgentFailed records why the task's agent could not start, and
@@ -108,12 +138,33 @@ func (s *Server) coordinatorAgentState(taskID string) (contract.CoordinatorAgent
 		return contract.CoordinatorAgentFailed, err.Error()
 	}
 	svc.agentMu.Lock()
-	defer svc.agentMu.Unlock()
 	rec := svc.agents[taskID]
 	if rec == nil || rec.state == "" {
+		svc.agentMu.Unlock()
 		return contract.CoordinatorAgentStarting, ""
 	}
-	return rec.state, rec.detail
+	state, detail := rec.state, rec.detail
+	svc.agentMu.Unlock()
+	if state == contract.CoordinatorAgentStarting {
+		return state, detail
+	}
+	// The recorded state is not the answer by itself: an agent whose child has
+	// died is not running however it was last recorded, and one that came back
+	// is running rather than still recorded as failed.
+	task, err := svc.store.Get(taskID)
+	if err != nil {
+		return state, detail
+	}
+	if !s.coordinatorAgentServing(svc, task) {
+		if state == contract.CoordinatorAgentRunning {
+			return contract.CoordinatorAgentFailed, coordinatorAgentNotRunningDetail
+		}
+		return state, detail
+	}
+	if state == contract.CoordinatorAgentFailed {
+		return contract.CoordinatorAgentRunning, ""
+	}
+	return state, detail
 }
 
 // coordinatorAgentAdditionalDirectories is the roots of the task's scoped
@@ -135,6 +186,15 @@ func (s *Server) coordinatorAgentAdditionalDirectories(task contract.Coordinator
 		out = append(out, root)
 	}
 	sort.Strings(out)
+	if len(out) > coordinatorMaxAdditionalDirectories {
+		// session/new (and session/resume) refuses more than eight additional
+		// directories with invalidParams, which would make the conversation
+		// unopenable on the hosts with the most projects. Take the first eight
+		// in a stable order instead: every scoped project still reaches the
+		// conversation through its coordinator binding, so only the roots it may
+		// read as additional directories are bounded here.
+		out = out[:coordinatorMaxAdditionalDirectories]
+	}
 	return out
 }
 
@@ -275,6 +335,14 @@ func (s *Server) coordinatorAgentLive(svc *coordinatorService, task contract.Coo
 	if rec == nil || rec.state != contract.CoordinatorAgentRunning {
 		return false
 	}
+	return s.coordinatorAgentServing(svc, task)
+}
+
+// coordinatorAgentServing reports whether the task's child is up and holds the
+// task's session, whatever state was recorded: a child that died and whose
+// restart never came back no longer serves it, and one that reattached on its
+// own serves it again.
+func (s *Server) coordinatorAgentServing(svc *coordinatorService, task contract.CoordinatorTask) bool {
 	if s.fleet == nil || task.SessionID == "" {
 		return false
 	}
@@ -287,9 +355,27 @@ func (s *Server) coordinatorAgentLive(svc *coordinatorService, task contract.Coo
 		return false
 	}
 	pc.mu.Lock()
-	ready, reg := pc.ready, pc.reg
+	ready, reg, child := pc.ready, pc.reg, pc.child
 	pc.mu.Unlock()
-	return ready && reg != nil && reg.tracked(task.SessionID)
+	// A child whose supervision gave up is not serving, even though the
+	// handshake that last succeeded still set ready: its process is gone and
+	// requests fail, so a replacement has to be built.
+	if !ready || reg == nil || child == nil || child.ended() {
+		return false
+	}
+	return reg.tracked(task.SessionID)
+}
+
+// coordinatorAgentRecordedState returns the state this daemon last recorded
+// for the task's agent, or "" when nothing has been recorded yet.
+func (svc *coordinatorService) coordinatorAgentRecordedState(taskID string) contract.CoordinatorAgentState {
+	svc.agentMu.Lock()
+	defer svc.agentMu.Unlock()
+	rec := svc.agents[taskID]
+	if rec == nil {
+		return ""
+	}
+	return rec.state
 }
 
 // coordinatorAgentDue reports whether a pass may try to start the agent now: a
@@ -335,6 +421,18 @@ func (s *Server) coordinatorAgentPass(ctx context.Context) {
 		if s.coordinatorAgentLive(svc, task) {
 			return
 		}
+		if svc.coordinatorAgentRecordedState(task.ID) == contract.CoordinatorAgentFailed && s.coordinatorAgentServing(svc, task) {
+			// The child came back on its own after a recorded failure and
+			// already holds the session: record it running rather than leave
+			// a stale failed state behind. A fresh server's absent record is
+			// not this case: it still has to resume or open the session.
+			svc.coordinatorAgentRunning(task.ID)
+			return
+		}
+		// The recorded running state no longer matches the child: move it to a
+		// failed record with its backoff, so a sticky running state does not
+		// block every later pass from starting or resuming the agent.
+		svc.coordinatorAgentStopped(task.ID)
 		if !s.coordinatorAgentDue(svc, task.ID) {
 			return
 		}

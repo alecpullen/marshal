@@ -6004,6 +6004,11 @@ func (s *Server) factoryBusinessOutcome(r *http.Request, c MCPClient, projectID 
 		if projectID != principal.Binding.ProjectID {
 			// A session is scoped by the project its binding names; an argument
 			// may not move it to another one.
+			//
+			// This check stays on the binding's own project even for a
+			// coordinator binding whose scope covers other projects: a merge or
+			// completion is always the person's own act (D10), so Marshal must
+			// not merge in any scoped project either.
 			return FactoryItem{}, errFactoryDenied
 		}
 		return s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,

@@ -1139,6 +1139,13 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		acpwire.MethodSkillsRemove:          skillsMgr.SkillsRemove,
 	})
 
+	// The suggestion handlers serve a marshal client's project suggestion
+	// ledger on the session's service. They are new-only: no older peer
+	// serves them, so registerSuggestions gives them no marshalOr branch and
+	// no entry in others.
+	suggestions := NewSuggestionManager(SuggestionManagerConfig{Lookup: manager.Service})
+	registerSuggestions(srv, suggestions)
+
 	// session/command runs a slash command, and a command can start independent
 	// work of its own. It is registered here, after the fence above ran, so it
 	// is fenced by name: a submission after the fence is refused with the typed

@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"reflect"
+	"sort"
 	"time"
 )
 
@@ -296,7 +297,7 @@ func factorySameInSubstance(next, i FactoryItem) bool {
 }
 
 // factoryCISameInSubstance compares two readings of a head's checks without the
-// times they were read at.
+// times they were read at or the order they arrived in.
 func factoryCISameInSubstance(a, b FactoryCI) bool {
 	a, b = factoryCopy(a), factoryCopy(b)
 	for _, c := range []*FactoryCI{&a, &b} {
@@ -304,6 +305,25 @@ func factoryCISameInSubstance(a, b FactoryCI) bool {
 		for n := range c.Checks {
 			c.Checks[n].ObservedAt = time.Time{}
 		}
+		factorySortChecks(c.Checks)
 	}
 	return reflect.DeepEqual(a, b)
+}
+
+// factorySortChecks puts checks in one order, so the same facts from a forge
+// that collects them in maps always give the same list (design D1).
+func factorySortChecks(checks []FactoryCheck) {
+	sort.Slice(checks, func(i, j int) bool {
+		a, b := checks[i], checks[j]
+		if a.Key.Kind != b.Key.Kind {
+			return a.Key.Kind < b.Key.Kind
+		}
+		if a.Key.Name != b.Key.Name {
+			return a.Key.Name < b.Key.Name
+		}
+		if a.Key.AppID != b.Key.AppID {
+			return a.Key.AppID < b.Key.AppID
+		}
+		return a.ID < b.ID
+	})
 }

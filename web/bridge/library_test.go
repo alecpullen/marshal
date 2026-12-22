@@ -292,3 +292,129 @@ func TestLibraryMemoryScopeRoutesAnswer501WithoutTheMethods(t *testing.T) {
 		t.Error("a failed promote was audited")
 	}
 }
+
+func TestSuggestionRoutesForwardToTheAgent(t *testing.T) {
+	s, f, agent := libraryServer(t)
+	root := t.TempDir()
+	agent.results["session/suggestion_list"] = map[string]any{
+		"pending":  []any{map[string]any{"id": 7, "state": "pending", "lesson": "check it"}},
+		"resolved": []any{},
+	}
+	agent.results["session/suggestion_edit"] = map[string]any{"entry": map[string]any{"id": 7, "state": "pending", "revision": 2}}
+	agent.results["session/suggestion_approve"] = map[string]any{"entry": map[string]any{"id": 7, "state": "approved", "revision": 2}}
+	agent.results["session/suggestion_dismiss"] = map[string]any{"entry": map[string]any{"id": 7, "state": "dismissed", "revision": 2}}
+	agent.results["session/suggestion_undo"] = map[string]any{"entry": map[string]any{"id": 7, "state": "undone", "revision": 3}}
+
+	rec := doReq(t, s, http.MethodGet, "/api/library/suggestions?project="+root, nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"pending"`) {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := agent.calls("session/suggestion_list"); len(got) != 1 || !strings.Contains(got[0], `"sessionId":"s-2"`) {
+		t.Fatalf("list params = %v", got)
+	}
+
+	rec = doReq(t, s, http.MethodPatch, "/api/library/suggestions/7?project="+root,
+		map[string]any{"revision": 2, "lesson": "edited lesson", "kind": "decision"}, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"revision":2`) {
+		t.Fatalf("edit: %d %s", rec.Code, rec.Body.String())
+	}
+	got := agent.calls("session/suggestion_edit")
+	if len(got) != 1 || !strings.Contains(got[0], `"id":7`) || !strings.Contains(got[0], `"revision":2`) ||
+		!strings.Contains(got[0], `"lesson":"edited lesson"`) || !strings.Contains(got[0], `"kind":"decision"`) {
+		t.Fatalf("edit params = %v", got)
+	}
+	if e := findEvent(auditTail(t, f), AuditSuggestionEdited); e == nil || e.Detail != "7" {
+		t.Fatalf("edit not audited: %+v", e)
+	}
+
+	rec = doReq(t, s, http.MethodPost, "/api/library/suggestions/7/approve?project="+root, map[string]any{"revision": 2}, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"approved"`) {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
+	}
+	got = agent.calls("session/suggestion_approve")
+	if len(got) != 1 || !strings.Contains(got[0], `"id":7`) || !strings.Contains(got[0], `"revision":2`) {
+		t.Fatalf("approve params = %v", got)
+	}
+	if e := findEvent(auditTail(t, f), AuditSuggestionApproved); e == nil || e.Detail != "7" {
+		t.Fatalf("approve not audited: %+v", e)
+	}
+
+	rec = doReq(t, s, http.MethodPost, "/api/library/suggestions/7/dismiss?project="+root, map[string]any{"revision": 2}, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"dismissed"`) {
+		t.Fatalf("dismiss: %d %s", rec.Code, rec.Body.String())
+	}
+	got = agent.calls("session/suggestion_dismiss")
+	if len(got) != 1 || !strings.Contains(got[0], `"id":7`) || !strings.Contains(got[0], `"revision":2`) {
+		t.Fatalf("dismiss params = %v", got)
+	}
+	if e := findEvent(auditTail(t, f), AuditSuggestionDismissed); e == nil || e.Detail != "7" {
+		t.Fatalf("dismiss not audited: %+v", e)
+	}
+
+	rec = doReq(t, s, http.MethodPost, "/api/library/suggestions/7/undo?project="+root, nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"undone"`) {
+		t.Fatalf("undo: %d %s", rec.Code, rec.Body.String())
+	}
+	got = agent.calls("session/suggestion_undo")
+	if len(got) != 1 || !strings.Contains(got[0], `"id":7`) || strings.Contains(got[0], `"revision"`) {
+		t.Fatalf("undo params = %v, want only the id", got)
+	}
+	if e := findEvent(auditTail(t, f), AuditSuggestionUndone); e == nil || e.Detail != "7" {
+		t.Fatalf("undo not audited: %+v", e)
+	}
+
+	// Bad requests never reach the agent.
+	if rec := doReq(t, s, http.MethodGet, "/api/library/suggestions", nil, nil); rec.Code != http.StatusBadRequest {
+		t.Errorf("list without a project: %d, want 400", rec.Code)
+	}
+	if rec := doReq(t, s, http.MethodPatch, "/api/library/suggestions/abc?project="+root,
+		map[string]any{"revision": 2, "lesson": "l", "kind": "fact"}, nil); rec.Code != http.StatusBadRequest {
+		t.Errorf("edit with a bad id: %d, want 400", rec.Code)
+	}
+	if rec := doReq(t, s, http.MethodPost, "/api/library/suggestions/7/approve", map[string]any{"revision": 2}, nil); rec.Code != http.StatusBadRequest {
+		t.Errorf("approve without a project: %d, want 400", rec.Code)
+	}
+	if n := len(agent.calls("session/suggestion_edit")); n != 1 {
+		t.Errorf("a rejected edit reached the agent (%d calls)", n)
+	}
+	if n := len(agent.calls("session/suggestion_approve")); n != 1 {
+		t.Errorf("a rejected approve reached the agent (%d calls)", n)
+	}
+}
+
+func TestSuggestionRoutesRefuseAnUnknownSessionOrLedger(t *testing.T) {
+	s, f, agent := libraryServer(t)
+	root := t.TempDir()
+	agent.handler = func(m string, _ json.RawMessage) (any, *rpcError, bool) {
+		switch m {
+		case "session/suggestion_list", "session/suggestion_edit", "session/suggestion_approve",
+			"session/suggestion_dismiss", "session/suggestion_undo":
+			return nil, &rpcError{Code: rpcInternalError, Message: "inproc: the session has no database"}, true
+		}
+		return nil, nil, false
+	}
+
+	if rec := doReq(t, s, http.MethodGet, "/api/library/suggestions?project="+root, nil, nil); rec.Code == http.StatusOK {
+		t.Fatalf("list over a missing ledger = %d %s, want an error", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, s, http.MethodPost, "/api/library/suggestions/7/approve?project="+root,
+		map[string]any{"revision": 1}, nil); rec.Code == http.StatusOK {
+		t.Fatalf("approve over a missing ledger = %d %s, want an error", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, s, http.MethodPatch, "/api/library/suggestions/7?project="+root,
+		map[string]any{"revision": 1, "lesson": "l", "kind": "fact"}, nil); rec.Code == http.StatusOK {
+		t.Fatalf("edit over a missing ledger = %d %s, want an error", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, s, http.MethodPost, "/api/library/suggestions/7/dismiss?project="+root,
+		map[string]any{"revision": 1}, nil); rec.Code == http.StatusOK {
+		t.Fatalf("dismiss over a missing ledger = %d %s, want an error", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, s, http.MethodPost, "/api/library/suggestions/7/undo?project="+root, nil, nil); rec.Code == http.StatusOK {
+		t.Fatalf("undo over a missing ledger = %d %s, want an error", rec.Code, rec.Body.String())
+	}
+	for _, event := range []string{AuditSuggestionEdited, AuditSuggestionApproved, AuditSuggestionDismissed, AuditSuggestionUndone} {
+		if findEvent(auditTail(t, f), event) != nil {
+			t.Errorf("a failed %s was audited", event)
+		}
+	}
+}

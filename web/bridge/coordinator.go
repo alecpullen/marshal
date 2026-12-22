@@ -161,6 +161,7 @@ func (s *Server) coordinatorSetup(fleet *Fleet) {
 	// task's own working directory is recognised before the child exists (D1).
 	fleet.coordinator.Store(s.coordinator)
 	s.coordinatorRoutes()
+	s.marshalHomeRoutes()
 	// The daemon-to-daemon half lives beside it: the grants a destination issued,
 	// the receipts it holds for an origin's assignments, and the credentials it
 	// holds as an origin (coordinator_peer.go, federation plan 4 task 3).

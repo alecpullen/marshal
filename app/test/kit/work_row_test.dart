@@ -104,4 +104,25 @@ void main() {
     expect(node.label, contains('Failed'));
     handle.dispose();
   });
+
+  testWidgets('a status tip replaces the status word everywhere it is said', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    await pumpKit(
+      tester,
+      WorkRow(
+        status: Status.ready,
+        statusTip: 'Done',
+        title: 'Checked Journal patches again',
+        sentence: 'Known flaky test, now passing',
+        age: '3m',
+      ),
+    );
+    expect(tester.widget<Dot>(find.byType(Dot)).tooltip, 'Done');
+    final label = tester.getSemantics(find.byType(WorkRow)).label;
+    expect(label, contains('Done'));
+    expect(label, isNot(contains('Ready')));
+    handle.dispose();
+  });
 }

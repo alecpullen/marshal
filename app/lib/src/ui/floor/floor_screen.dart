@@ -22,6 +22,7 @@ import '../factory/route_change_sheet.dart';
 import '../kit/kit.dart';
 import 'floor_item_view.dart';
 import 'floor_list.dart';
+import 'floor_plan_changes.dart';
 import 'floor_queue.dart';
 import 'floor_timeline.dart';
 
@@ -897,6 +898,20 @@ class _FloorScreenState extends State<FloorScreen> {
                 ask,
                 const SizedBox(height: Space.s12),
               ],
+              if (_planChangesOf(model) case final waiting
+                  when waiting.isNotEmpty) ...[
+                PlanChangesCard(
+                  orders: waiting,
+                  now: widget.now,
+                  // Reviewing starts nothing, so a paused factory allows it.
+                  onOpen: (order) => _selectOrder(
+                    order,
+                    openSheet: !_panelShows,
+                    scrollToAsk: true,
+                  ),
+                ),
+                const SizedBox(height: Space.s12),
+              ],
             ],
           ];
           // The view's own content. The list draws its empty state in place —
@@ -1547,6 +1562,17 @@ class _FloorScreenState extends State<FloorScreen> {
         if (order.item.state == 'draft' && (host == null || order.host == host))
           order,
     ];
+  }
+
+  /// The orders whose plan change waits for the person, on the host
+  /// [_draftsOf] reads, oldest first.
+  List<FloorOrderSummary> _planChangesOf(FloorModel model) {
+    final host = model.queueHost;
+    return planChangesOldestFirst([
+      for (final order in model.allOrders)
+        if (order.planChange != null && (host == null || order.host == host))
+          order,
+    ]);
   }
 
   /// One ask per submission of drafts (queue spec §5.4, §8), plus one ask for

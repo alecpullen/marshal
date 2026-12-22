@@ -24,6 +24,8 @@ const Map<String, String> clientCalls = {
       'requests only: the registry is fetched from a network source',
   'agents': 'live/fleet_test.dart',
   'allowExternalAgents': 'requests only: writes the trust store',
+  'answerMarshalDecision':
+      'requests only: the fixture runs no Marshal agent to watch or ask',
   'answerPermission': 'live/fleet_test.dart',
   'answerQuestion': 'live/fleet_test.dart',
   'answerRun':
@@ -33,6 +35,9 @@ const Map<String, String> clientCalls = {
       'store',
   'approveIntake':
       'requests only: intake needs a pending submission from a forge poll',
+  'approveSuggestion':
+      'requests only: a project suggestion is queued by a reflection the '
+      'fixture does not run',
   'audit': 'live/settings_test.dart',
   'auditLog': 'live/settings_test.dart',
   'backlog':
@@ -132,10 +137,18 @@ const Map<String, String> clientCalls = {
   'dismissSkillDraft':
       'requests only: dismissing marks a pending /learn draft, and no live '
       'test drafts one',
+  'dismissSuggestion':
+      'requests only: a project suggestion is queued by a reflection the '
+      'fixture does not run',
+  'dropMarshalCommitment':
+      'requests only: the fixture runs no Marshal agent to watch or ask',
   'editReviewDraft': 'live/automations_test.dart',
   'editSkillDraft':
       'requests only: editing needs a pending /learn draft, and no live test '
       'drafts one',
+  'editSuggestion':
+      'requests only: a project suggestion is queued by a reflection the '
+      'fixture does not run',
   'environment': 'live/settings_test.dart',
   'environmentBuildLog':
       'requests only: an environment build needs a container runtime',
@@ -182,6 +195,10 @@ const Map<String, String> clientCalls = {
   'factorySetPriority':
       'requests only: no screen sets priority until the Studio surfaces land',
   'factorySettingsVersion': 'live/hosts_projects_test.dart',
+  'marshalHome':
+      'requests only: the fixture runs no Marshal agent to watch or ask',
+  'marshalWatch':
+      'requests only: the fixture runs no Marshal agent to watch or ask',
   'pauseFactory':
       'requests only: a pause would halt the host the other live checks use',
   'resumeFactory':
@@ -424,6 +441,8 @@ const Map<String, String> clientCalls = {
   'setExternalAgentSecret':
       'requests only: external agents are user-global configuration the '
       'fixture leaves unset',
+  'setMarshalWatching':
+      'requests only: the fixture runs no Marshal agent to watch or ask',
   'setMemoryConfidence':
       'requests only: a confidence change needs a memory the fixture seeds',
   'setMode': 'live/fleet_test.dart',
@@ -467,6 +486,9 @@ const Map<String, String> clientCalls = {
   'stopWatch': 'live/automations_test.dart',
   'subscribePush':
       'requests only: Web Push needs a VAPID key the fixture does not install',
+  'suggestions':
+      'requests only: a project suggestion is queued by a reflection the '
+      'fixture does not run',
   'terminalEvents':
       'requests only: terminals are a live PTY the fixture does not start',
   'terminalInput':
@@ -486,6 +508,8 @@ const Map<String, String> clientCalls = {
   'undoSkillType':
       'requests only: undoing a type edit needs a type ML-04 set, and no live '
       'suite sets one',
+  'undoSuggestion':
+      'requests only: undoing applies a memory the fixture does not seed',
   'updateBacklogEntry':
       'requests only: the backlog store is per-project state the fixture '
       'does not seed',

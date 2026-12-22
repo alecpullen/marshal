@@ -878,7 +878,7 @@ func factoryApplyAnswer(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, n
 		}
 		return nil
 	}
-	return factoryAnswerQuestion(i, c.DecisionID, c.Answer, factoryAnswerKind, p, now)
+	return factoryAnswerQuestion(i, c.DecisionID, c.Answer, factoryAnswerKind, p, now, c.RequestID)
 }
 
 // factoryAnswerQuestion applies one answer to the question the item is parked
@@ -892,12 +892,22 @@ func factoryApplyAnswer(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, n
 // the entry carries is the only difference — `answer` for a person and
 // `answer_by_policy` for the factory — so a reader can tell the two apart while
 // the step the answer unblocks is shown both the same way.
-func factoryAnswerQuestion(i *FactoryItem, decisionID, answer, kind string, p *factoryPrincipal, now time.Time) error {
+func factoryAnswerQuestion(i *FactoryItem, decisionID, answer, kind string, p *factoryPrincipal, now time.Time, requestID ...string) error {
 	if i.Decision == nil {
 		return fmt.Errorf("%w: the decision was already answered; the item is %s and asks nothing now", ErrFactoryConflict, i.State)
 	}
 	if i.Decision.ID != decisionID {
 		return fmt.Errorf("%w: the decision you answered was already answered; the item now asks a %s decision", ErrFactoryConflict, i.Decision.Kind)
+	}
+	if i.Decision.Kind == factoryDisputeKind {
+		if strings.TrimSpace(answer) == "" {
+			return fmt.Errorf("%w: an answer needs text", ErrFactoryConflict)
+		}
+		reqID := ""
+		if len(requestID) > 0 {
+			reqID = requestID[0]
+		}
+		return factoryApplyDispute(i, decisionID, answer, kind, p, now, reqID)
 	}
 	if i.Decision.Kind != "question" {
 		return fmt.Errorf("%w: the decision is a %s decision, and only a question takes an answer", ErrFactoryConflict, i.Decision.Kind)
@@ -3075,6 +3085,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			// C3). A grant made after the newest review answered it, so a
 			// granted retry is not stopped again by reviews the person has
 			// already seen.
+			if _, f, implReason, reviewReason, ok := factoryDisputedFinding(i); ok {
+				factoryDecision(&i, factoryDisputeKind, factoryDisputeReason(f, implReason, reviewReason), now)
+				i.Decision.Choices = factoryDisputeLabels()
+				return i, nil, nil
+			}
 			reviews := factoryApprovalReviews(i)
 			if factoryReviewsNotConverging(reviews) && !factoryGrantIsAfter(i, reviews[len(reviews)-1].Round.FinishedAt) {
 				factoryDecision(&i, "not_converging", factoryNotConvergingReason(i, reviews), now)
@@ -3521,7 +3536,7 @@ func factoryRoundReviewSendsBack(i FactoryItem, r FactoryRound) bool {
 		}
 	}
 	for _, earlier := range factoryRoundRequiredAnswers(i, r) {
-		if !factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
+		if !factoryFindingAnswerResolved(i, r, earlier.ID) {
 			return true
 		}
 	}
@@ -3543,7 +3558,7 @@ func factoryUnfixedEarlierFindings(i FactoryItem, r FactoryRound) []factoryEarli
 	}
 	var out []factoryEarlierFinding
 	for _, earlier := range required {
-		if factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
+		if factoryFindingAnswerResolved(i, r, earlier.ID) {
 			continue
 		}
 		duplicated := false
@@ -3974,7 +3989,7 @@ func factoryRoundReviewBlocksAcceptance(i FactoryItem, r FactoryRound) bool {
 		}
 	}
 	for _, earlier := range factoryRoundRequiredAnswers(i, r) {
-		if factoryFindingAnswerFixed(r.Review.FindingAnswers, earlier.ID) {
+		if factoryFindingAnswerResolved(i, r, earlier.ID) {
 			continue
 		}
 		switch earlier.Finding.Severity {
@@ -9660,19 +9675,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		// never ran, so it has nothing to stop. Refusing it here keeps it out of
 		// `stopping`, which the stop pass would settle to `stopped` and every
 		// reader would then list again (spec 1 D1, D4).
-		if i.State == "draft" || i.State == "closed" || i.State == "discarded" {
-			return fmt.Errorf("%w: the item is %s and has nothing running to stop", ErrFactoryConflict, i.State)
-		}
-		if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "prepared" {
-			e := &i.Effects[len(i.Effects)-1]
-			e.Status = "completed"
-			e.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "stopped before dispatch", Confirmed: true}
-		}
-		i.State = "stopping"
-		// A stop is two-phase: the action sets `stopping` and clears the
-		// decision it was answering (factory-polish D2), so the item stops
-		// asking a question the person has ended and admits no answer to it.
-		i.Decision = nil
+		return factoryApplyStopCommand(i, now)
 	case "rank":
 		return factoryApplyRank(i, c, items, p, now)
 	case "set_priority":

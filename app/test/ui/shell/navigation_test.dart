@@ -38,7 +38,6 @@ void main() {
   /// The places the slim rail offered, with the words each is called.
   final destinations = {
     Glyphs.square_grid_2x2: 'Factory floor',
-    Glyphs.tray: 'Needs you',
     Glyphs.arrow_merge: 'Pull requests',
     Glyphs.bolt: 'Automations',
     Glyphs.book: 'Library',
@@ -99,12 +98,12 @@ void main() {
     // The places the sidebar always had, and the foot, are there too. Marshal
     // is the workspace name as well as the place, so it is drawn twice.
     expect(inPanel(find.text('Marshal')), findsNWidgets(2));
-    for (final label in ['Overview', 'Open Fleet in TUI']) {
+    for (final label in ['Now', 'Open Fleet in TUI']) {
       expect(inPanel(find.text(label)), findsOneWidget, reason: label);
     }
-    // Counts survive the move: Now and Needs you both carry the queue, and a
-    // pull request its ready count.
-    expect(inPanel(find.text('3')), findsNWidgets(2));
+    // Counts survive the move: Now carries the queue, and a pull request
+    // its ready count.
+    expect(inPanel(find.text('3')), findsOneWidget);
     expect(inPanel(find.text('1')), findsOneWidget);
     // The workspace name, search and tree come in the labelled sidebar: the
     // name and search above the places, Projects below them.
@@ -113,7 +112,7 @@ void main() {
     expect(find.text('Projects'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('Projects')).dy,
-      greaterThan(tester.getBottomLeft(find.text('Overview')).dy),
+      greaterThan(tester.getBottomLeft(find.text('Now')).dy),
     );
 
     await tester.tap(find.text('Library'));
@@ -131,7 +130,10 @@ void main() {
       tester.widget<Icon>(find.byIcon(Glyphs.arrow_merge)).color,
       e.accent,
     );
-    expect(tester.widget<Icon>(find.byIcon(Glyphs.tray)).color, e.muted);
+    expect(
+      tester.widget<Icon>(find.byIcon(Glyphs.square_grid_2x2)).color,
+      e.muted,
+    );
 
     await tester.tap(find.byTooltip('Expand the navigation'));
     await tester.pump();
@@ -225,9 +227,9 @@ void main() {
   testWidgets('Settings rows have the main panel\'s metrics', (tester) async {
     await window(tester, 1440);
     await tester.pumpWidget(shellAt(const Place.floor(), expanded: true));
-    final main = tester.getRect(find.widgetWithText(NavRow, 'Overview'));
+    final main = tester.getRect(find.widgetWithText(NavRow, 'Now'));
     final mainPanel = tester.getRect(find.byType(NavPanel));
-    final mainIcon = tester.getCenter(find.byIcon(Glyphs.gauge));
+    final mainIcon = tester.getCenter(find.byIcon(Glyphs.clock));
 
     await tester.pumpWidget(
       shellAt(

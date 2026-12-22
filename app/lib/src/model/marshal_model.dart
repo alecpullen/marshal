@@ -224,7 +224,7 @@ class MarshalEntry {
     if (place == null) return null;
     return switch (place.kind) {
       PlaceKind.thread => 'Opens the thread the ask came from',
-      PlaceKind.inbox => 'Opens Needs you, where the asks are answered',
+      PlaceKind.now => 'Opens Now, where the asks are answered',
       PlaceKind.pulls => 'Opens Pull requests, where the reviews are',
       _ => 'Opens the source of this ask',
     };
@@ -1740,7 +1740,7 @@ class MarshalModel extends ChangeNotifier {
         place.id == null
             ? null
             : Place(PlaceKind.thread, host: host, id: place.id),
-      PlaceKind.inbox => const Place.inbox(),
+      PlaceKind.inbox => Place.now(show: 'needs'),
       PlaceKind.pulls => const Place(PlaceKind.pulls),
       // The Floor link carries its own query, item and all, so the parsed
       // place is returned unchanged: rebuilding it would drop the item.

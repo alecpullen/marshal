@@ -38,7 +38,6 @@ import '../../model/route_translation.dart';
 import '../../model/selection.dart' show ProjectMemory, SharedPlace;
 import '../../model/session_access_model.dart';
 import '../../model/signals_store.dart';
-import '../../model/source_state.dart';
 import '../../model/pulls_model.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
@@ -49,14 +48,12 @@ import '../../model/work_item_model.dart'
 import '../floor/floor_item_view.dart';
 import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
-import '../inbox/inbox.dart' show Inbox;
 import '../factory/approve_together_sheet.dart';
 import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
 import '../kit/kit.dart';
 import '../marshal/supervisor_panel.dart' show SupervisorPanelMemory;
 import '../now/now_place.dart';
-import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
 import '../pulls/fix_control.dart';
 import '../pulls/pulls_place.dart';
@@ -418,7 +415,7 @@ class _ShellState extends State<Shell> {
                 title: placeTitle(widget.place, widget.nav),
                 onNew: widget.onNew,
                 onNeedsYou: () =>
-                    _leave(() => widget.onSelect(const Place(PlaceKind.inbox))),
+                    _leave(() => widget.onSelect(Place.now(show: 'needs'))),
               ),
               Expanded(
                 child: _panel
@@ -815,7 +812,19 @@ class Studio extends StatefulWidget {
 }
 
 class _StudioState extends State<Studio> with WidgetsBindingObserver {
-  late Place _place = widget.initialPlace;
+  late Place _current = widget.initialPlace;
+
+  /// The place being shown. Overview and the Inbox are retired (Studio
+  /// redesign D4, task 6): either opens Now, with `show=needs` for the
+  /// Inbox, so the sidebar lights the Now row and the title says Now.
+  Place get _place {
+    final current = _current;
+    if (current.kind == PlaceKind.overview) return const Place.now();
+    if (current.kind == PlaceKind.inbox) return Place.now(show: 'needs');
+    return current;
+  }
+
+  set _place(Place place) => _current = place;
 
   /// What this window remembers between visits: the project selected last and
   /// the thread read there last (agent-first Studio, task 2). A screen handed
@@ -1695,9 +1704,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           // than from what it said when the screen was built (fast restart, R8).
           if (widget.services.factory.drainUpdates != null)
             widget.services.factory.drainUpdates!,
-          if (_place.kind == PlaceKind.overview &&
-              widget.services.attention.signals != null)
-            widget.services.attention.signals!,
         ]),
         builder: (context, _) {
           final store = widget.services.fleet.store;
@@ -1784,6 +1790,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
                   // composer are text rather than navigation, exactly as `⌘N` is
                   // (f9-parity decision 6). One guard, one spelling.
+                  GoNowIntent: CallbackAction<GoNowIntent>(
+                    onInvoke: (_) {
+                      if (_editingText()) return null;
+                      _go(const Place.now());
+                      return null;
+                    },
+                  ),
                   GoFloorIntent: CallbackAction<GoFloorIntent>(
                     onInvoke: (_) {
                       if (_editingText()) return null;
@@ -1791,17 +1804,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                       return null;
                     },
                   ),
-                  GoOverviewIntent: CallbackAction<GoOverviewIntent>(
-                    onInvoke: (_) {
-                      if (_editingText()) return null;
-                      _go(const Place.overview());
-                      return null;
-                    },
-                  ),
                   GoInboxIntent: CallbackAction<GoInboxIntent>(
                     onInvoke: (_) {
                       if (_editingText()) return null;
-                      _go(const Place(PlaceKind.inbox));
+                      _go(Place.now(show: 'needs'));
                       return null;
                     },
                   ),
@@ -2261,7 +2267,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         soleHostOf: _soleHostOf,
       );
     }
-    if (place.kind == PlaceKind.now) {
+    if (place.kind == PlaceKind.now ||
+        place.kind == PlaceKind.overview ||
+        place.kind == PlaceKind.inbox) {
+      // Overview and the Inbox are retired (Studio redesign D4, task 6): an old
+      // link parsed into either opens Now, with `show=needs` for the Inbox.
+      final nowPlace = place.kind == PlaceKind.now
+          ? place
+          : place.kind == PlaceKind.inbox
+          ? Place.now(show: 'needs')
+          : const Place.now();
       final store = widget.services.fleet.store;
       final inbox = widget.services.attention.inbox;
       final factory = widget.services.factory.factory;
@@ -2302,9 +2317,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         orders: floor.allOrders,
         statuses: statuses,
         now: store.now,
-        host: place.host,
-        id: place.id,
-        showNeeds: place.showNeeds,
+        host: nowPlace.host,
+        id: nowPlace.id,
+        showNeeds: nowPlace.showNeeds,
         spendToday: spend == null
             ? null
             : '\$${spend.spentUSD.toStringAsFixed(2)} today',
@@ -2341,49 +2356,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           }
           return formatUsageMicroUSD(totals.costMicroUSD);
         },
-      );
-    }
-    if (place.kind == PlaceKind.overview) {
-      final overview = Overview(
-        overview: buildOverview(
-          widget.services.fleet.store,
-          widget.services.attention.inbox,
-          audit: _audit,
-          pulls: widget.services.attention.pulls?.views ?? const [],
-          usageByProject: _spendByProject,
-          usageByDay: _spendByDay,
-          usageByRole: _spendByRole,
-        ),
-        now: widget.services.fleet.store.now,
-        hosts: widget.services.fleet.store.hosts,
-        automations: widget.services.attention.signals?.tripped ?? const [],
-        manyHosts: widget.services.attention.signals?.manyHosts ?? false,
-        pulls: widget.services.attention.pulls?.views ?? const [],
-        state: _state(widget.services.fleet.store),
-        onSelect: navigation.go,
-        onAnswer: widget.services.attention.inbox.answer,
-        onRetry: _reread,
-        // The Overview's "New" (design.md, "Starting work") opens the
-        // conversation entry, which resolves the project: the last one
-        // selected, a selector when several could be meant, or Connect
-        // repository when none is (agent-first Studio, task 2).
-        onNewWork: widget.services.compose.newWorkFor == null ? null : _newWork,
-      );
-      return overview;
-    }
-    if (place.kind == PlaceKind.inbox) {
-      return Inbox(
-        asks: widget.services.attention.inbox.asks,
-        pulls: widget.services.attention.pulls?.views ?? const [],
-        now: widget.services.fleet.store.now,
-        state: _state(widget.services.fleet.store),
-        sources: sourceStates(
-          widget.services.fleet.store,
-          factory: widget.services.factory.factory,
-        ),
-        onSelect: navigation.go,
-        onAnswer: widget.services.attention.inbox.answer,
-        onRetry: _reread,
       );
     }
     if (place.kind == PlaceKind.pulls) {

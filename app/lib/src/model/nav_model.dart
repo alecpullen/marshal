@@ -8,10 +8,9 @@ import 'thread_ref.dart';
 import 'work_item_model.dart' show threadOfItem;
 
 /// The fixed places that sit above the projects in the sidebar; the rest of
-/// [NavModel.fixed] sits below them (Factory floor, Marshal, Overview, Needs you
-/// and Pull requests above the tree; Automations, Library and Settings at its
-/// foot).
-const navAboveProjects = 6;
+/// [NavModel.fixed] sits below them (Now, Factory floor, Marshal and Pull
+/// requests above the tree; Automations, Library and Settings at its foot).
+const navAboveProjects = 4;
 
 /// How old an idle thread must be to count as earlier (F2 Decisions): an
 /// agent that is idle and was last active more than a day ago.
@@ -258,17 +257,6 @@ NavModel buildNavModel(
       kind: PlaceKind.marshal,
       label: _label(PlaceKind.marshal),
       active: place.kind == PlaceKind.marshal,
-    ),
-    NavPlace(
-      kind: PlaceKind.overview,
-      label: 'Overview',
-      active: place.kind == PlaceKind.overview,
-    ),
-    NavPlace(
-      kind: PlaceKind.inbox,
-      label: 'Needs you',
-      count: _countOrNull(inboxCount),
-      active: place.kind == PlaceKind.inbox,
     ),
     NavPlace(
       kind: PlaceKind.pulls,

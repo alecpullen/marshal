@@ -7,6 +7,7 @@ import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/now/now_place.dart';
 import 'package:marshal_app/src/ui/shell/keys.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -16,10 +17,11 @@ import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
 import '../../support/fake_services.dart';
 
-/// The shell's keys (F9 decision 6): `⌘N` starts work from anywhere, `⌘2` opens
-/// Needs you, and neither fires while a composer has the keyboard. The key
-/// table is also checked on its own, so renaming a place's visible words can
-/// never quietly move a shortcut.
+/// The shell's keys (F9 decision 6, Studio redesign D5): `⌘N` starts work
+/// from anywhere, `⌘1` opens Now, `⌘2` opens Needs you in Now, and none of
+/// them fires while a composer has the keyboard. The key table is also
+/// checked on its own, so renaming a place's visible words can never quietly
+/// move a shortcut.
 StackSnapshot _snapshot() => const StackSnapshot(
   sessionID: 'a-1',
   rev: 1,
@@ -121,7 +123,7 @@ void main() {
     expect(find.text('Start a new agent'), findsOneWidget);
   });
 
-  testWidgets('⌘2 opens Needs you', (tester) async {
+  testWidgets('⌘1 opens Now', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -143,11 +145,42 @@ void main() {
       ),
     );
     await settleIo(tester);
-    expect(find.widgetWithText(PageBody, 'Needs you'), findsNothing);
+    expect(find.byType(NowPlace), findsNothing);
+
+    await sendMeta(tester, LogicalKeyboardKey.digit1);
+
+    expect(find.byType(NowPlace), findsOneWidget);
+    expect(tester.widget<NowPlace>(find.byType(NowPlace)).showNeeds, isFalse);
+  });
+
+  testWidgets('⌘2 opens Needs you in Now', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final fixture = await fixtureWithProject(tester);
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          services: fakeServices(store: fixture.store, inbox: inboxModel),
+          initialPlace: const Place.floor(),
+        ),
+      ),
+    );
+    await settleIo(tester);
+    expect(find.byType(NowPlace), findsNothing);
 
     await sendMeta(tester, LogicalKeyboardKey.digit2);
 
-    expect(find.widgetWithText(PageBody, 'Needs you'), findsOneWidget);
+    expect(find.byType(NowPlace), findsOneWidget);
+    expect(tester.widget<NowPlace>(find.byType(NowPlace)).showNeeds, isTrue);
   });
 
   testWidgets('⌘N does nothing while a composer has focus', (tester) async {
@@ -415,7 +448,7 @@ void main() {
     await tester.pump();
     await sendMeta(tester, LogicalKeyboardKey.digit2);
 
-    expect(find.widgetWithText(PageBody, 'Needs you'), findsNothing);
+    expect(find.byType(NowPlace), findsNothing);
     expect(find.byType(ThreadComposer), findsOneWidget);
   });
 
@@ -581,15 +614,15 @@ void main() {
   });
 
   test('the shortcuts keep their destinations', () {
-    // Renaming the place's visible words moves nothing: ⌘1, ⌘2 and ⌘3 mean
-    // Factory floor, Needs you and Pull requests, and the intents are the
-    // ones the shell answers (f9-parity decision 6, FF-5).
+    // Studio redesign D5, task 6: ⌘1 opens Now, ⌘2 opens Needs you in Now,
+    // and ⌘3 opens Pull requests, and the intents are the ones the shell
+    // answers (f9-parity decision 6, FF-5).
     expect(
       shellShortcuts[const SingleActivator(
         LogicalKeyboardKey.digit1,
         meta: true,
       )],
-      isA<GoFloorIntent>(),
+      isA<GoNowIntent>(),
     );
     expect(
       shellShortcuts[const SingleActivator(
@@ -607,7 +640,7 @@ void main() {
     );
   });
 
-  testWidgets('an old Inbox link opens Needs you', (tester) async {
+  testWidgets('an old Inbox link opens Needs you in Now', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -619,8 +652,9 @@ void main() {
     );
     addTearDown(inboxModel.dispose);
 
-    // The link written before the rename is still the way in: `Place.inbox()`
-    // names the same place, and what opens says Needs you.
+    // The link written before the rename still parses (Studio redesign D4):
+    // `Place.inbox()` opens Now with needs shown, and Now is the row it
+    // lights.
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
@@ -632,14 +666,15 @@ void main() {
     );
     await settleIo(tester);
 
-    expect(find.widgetWithText(PageBody, 'Needs you'), findsOneWidget);
+    expect(find.byType(NowPlace), findsOneWidget);
+    expect(tester.widget<NowPlace>(find.byType(NowPlace)).showNeeds, isTrue);
     expect(
       tester
           .widget<NavPanel>(find.byType(NavPanel))
           .items
           .where((item) => item.active)
           .map((item) => item.label),
-      ['Needs you'],
+      ['Now'],
     );
     // No row and no title still says the old word.
     expect(find.text('Inbox'), findsNothing);
@@ -664,17 +699,17 @@ void main() {
         brightness: Brightness.light,
         home: Studio(
           services: fakeServices(store: fixture.store, inbox: inboxModel),
-          initialPlace: const Place.overview(),
+          initialPlace: const Place.now(),
         ),
       ),
     );
     await settleIo(tester);
 
-    // Below 760 the navigation is behind the app bar's button, and the three
-    // fleet screens are all in it.
+    // Below 760 the navigation is behind the app bar's button, and the fleet
+    // screens are all in it.
     await tester.tap(find.byTooltip('Projects and threads').first);
     await tester.pump();
-    for (final label in ['Overview', 'Needs you', 'Pull requests']) {
+    for (final label in ['Now', 'Pull requests']) {
       expect(
         find.descendant(of: find.byType(Sidebar), matching: find.text(label)),
         findsOneWidget,
@@ -686,10 +721,11 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(Sidebar),
-        matching: find.text('Needs you'),
+        matching: find.text('Pull requests'),
       ),
     );
     await tester.pump();
-    expect(find.widgetWithText(PageBody, 'Needs you'), findsOneWidget);
+    expect(find.byType(NowPlace), findsNothing);
+    expect(find.byType(Sidebar), findsNothing);
   });
 }

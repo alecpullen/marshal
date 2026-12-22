@@ -35,7 +35,7 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/route_translation.dart' show StartPlace;
 import 'package:marshal_app/src/model/overview_model.dart'
-    show FleetAudit, FleetUsage, HostReading;
+    show FleetAudit, FleetUsage;
 import 'package:marshal_app/src/model/selection.dart'
     show ProjectMemory, SharedPlace, SharedPlaces;
 import 'package:marshal_app/src/model/place_host.dart'
@@ -46,7 +46,6 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/sections/unsaved_guard.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/shell/host_switcher.dart';
-import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -829,11 +828,11 @@ void main() {
     );
 
     // Back returns wherever the person came from, not only where the Studio
-    // opened: from Needs you, it goes back to Needs you.
+    // opened: from Pull requests, it goes back to Pull requests.
     // Settings left the panel expanded, so its rows are labelled.
     Finder row(String label) =>
         find.descendant(of: find.byType(NavPanel), matching: find.text(label));
-    await tester.tap(row('Needs you'));
+    await tester.tap(row('Pull requests'));
     await tester.pump();
     await tester.tap(row('Settings'));
     await tester.pump();
@@ -846,7 +845,7 @@ void main() {
           .items
           .where((item) => item.active)
           .map((item) => item.label),
-      ['Needs you'],
+      ['Pull requests'],
     );
   });
 
@@ -856,10 +855,10 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    await tester.tap(find.byTooltip('Needs you'));
+    await tester.tap(find.byTooltip('Pull requests'));
     await tester.pump();
 
-    expect(opened, [const Place(PlaceKind.inbox)]);
+    expect(opened, [const Place(PlaceKind.pulls)]);
   });
 
   testWidgets('a thread row opens its thread', (tester) async {
@@ -1005,16 +1004,16 @@ void main() {
 
     // The navigation is behind the app bar's button, not beside the content.
     expect(find.text('Projects'), findsNothing);
-    expect(find.text('Needs you'), findsNothing);
+    expect(find.text('Pull requests'), findsNothing);
 
     await tester.tap(find.byTooltip('Projects and threads').first);
     await tester.pump();
     expect(find.text('Projects'), findsOneWidget);
 
     // Choosing a place closes the panel and opens it.
-    await tester.tap(find.text('Needs you'));
+    await tester.tap(find.text('Pull requests'));
     await tester.pump();
-    expect(opened, [const Place(PlaceKind.inbox)]);
+    expect(opened, [const Place(PlaceKind.pulls)]);
     expect(find.text('Projects'), findsNothing);
   });
 
@@ -1127,8 +1126,6 @@ void main() {
       'Now',
       'Factory floor',
       'Marshal',
-      'Overview',
-      'Needs you',
       'Pull requests',
       'Automations',
       'Library',
@@ -1182,7 +1179,7 @@ void main() {
           find.descendant(of: sidebar, matching: find.text(name));
 
       for (final name in [
-        'Overview',
+        'Now',
         'Projects',
         'Automations',
         'Library',
@@ -1270,7 +1267,7 @@ void main() {
     // places are the panel's items, so they stay where they are.
     expect(find.text('Projects'), findsNothing);
     expect(find.text('Places'), findsNothing);
-    expect(find.text('Needs you'), findsOneWidget);
+    expect(find.text('Pull requests'), findsOneWidget);
   });
 
   testWidgets('Enter opens the first match', (tester) async {
@@ -2217,25 +2214,6 @@ void main() {
     },
   );
 
-  testWidgets('Overview and Factory floor use distinct icons in Sidebar', (
-    tester,
-  ) async {
-    final (sidebar, _) = sidebarAt(const Place.overview());
-    await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: sidebar),
-    );
-
-    final floorRow = tester.widget<NavRow>(
-      find.widgetWithText(NavRow, 'Factory floor'),
-    );
-    final overviewRow = tester.widget<NavRow>(
-      find.widgetWithText(NavRow, 'Overview'),
-    );
-    expect(floorRow.icon, Glyphs.square_grid_2x2);
-    expect(overviewRow.icon, isNot(floorRow.icon));
-    expect(overviewRow.icon, Glyphs.gauge);
-  });
-
   testWidgets(
     'Copied for TUI banner stays visible past 5s and dismisses at 6s',
     (tester) async {
@@ -2369,87 +2347,6 @@ void main() {
       await tester.pump();
     },
   );
-
-  testWidgets('a newer report scope keeps its own partial usage and audit', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1440, 900);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    final fixture = (await tester.runAsync(
-      () => ModelFixture.start([
-        FixtureHost(
-          name: 'local',
-          agents: [agent(id: 'a-1')],
-        ),
-        FixtureHost(name: 'studio'),
-      ]),
-    ))!;
-    await tester.runAsync(() => fixture.refresh());
-    final asks = InboxModel(fixture.store, client: fixture.clientFor);
-    addTearDown(asks.dispose);
-    final audit = <String, Completer<FleetAudit>>{};
-    final usage = <(String, String), Completer<FleetUsage>>{};
-    String scope(Set<String> hosts) => hosts.join(',');
-    final now = DateTime.utc(2026, 12, 13);
-    // A report is awaited inside the screen, so its continuation runs after the
-    // frame a pump draws: the first pump delivers the answer, the second draws
-    // what the screen did with it.
-    Future<void> settle() async {
-      await tester.pump();
-      await tester.pump();
-    }
-
-    await tester.pumpWidget(
-      EmberApp(
-        brightness: Brightness.light,
-        home: Studio(
-          services: fakeServices(
-            store: fixture.store,
-            inbox: asks,
-            readAudit: (hosts) =>
-                (audit[scope(hosts)] = Completer<FleetAudit>()).future,
-            readUsage: (hosts, {by = 'project'}) =>
-                (usage[(scope(hosts), by)] = Completer<FleetUsage>()).future,
-          ),
-          initialPlace: const Place(PlaceKind.overview),
-        ),
-      ),
-    );
-    await tester.pump();
-    final original = audit.keys.single;
-    expect(original.split(','), unorderedEquals(['local', 'studio']));
-    tester.widget<Shell>(find.byType(Shell)).onHostScope!('studio');
-    await tester.pump();
-    final report = FleetUsage(
-      by: 'project',
-      readings: [HostReading(host: 'studio', at: now, failure: 'Offline')],
-    );
-    usage[('studio', 'project')]!.complete(report);
-    usage[('studio', 'role')]!.completeError(StateError('role read failed'));
-    await settle();
-    Overview overview() => tester.widget<Overview>(find.byType(Overview));
-    expect(overview().overview.usageByProject, same(report));
-    expect(overview().overview.usageByProject!.missing, ['studio']);
-    expect(overview().overview.usageByDay, isNull);
-
-    final latestAudit = FleetAudit(
-      readings: [
-        HostReading(host: 'studio', at: now, value: const <AuditEvent>[]),
-      ],
-    );
-    audit['studio']!.complete(latestAudit);
-    usage[('studio', 'day')]!.complete(const FleetUsage(by: 'day'));
-    audit[original]!.complete(const FleetAudit());
-    for (final by in ['project', 'day', 'role']) {
-      usage[(original, by)]!.complete(FleetUsage(by: by));
-    }
-    await settle();
-    expect(overview().overview.audit, same(latestAudit));
-    expect(overview().overview.usageByProject, same(report));
-    expect(overview().overview.usageByDay, isNotNull);
-    expect(overview().overview.usageByRole, isNull);
-  });
 
   testWidgets('New work item on Factory floor opens New work item modal', (
     tester,

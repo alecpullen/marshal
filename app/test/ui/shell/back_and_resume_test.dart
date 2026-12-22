@@ -96,9 +96,9 @@ void main() {
     tester,
   ) async {
     android();
-    await pump(tester, place: const Place(PlaceKind.overview));
+    await pump(tester, place: const Place.now());
 
-    expect(placeOf(tester).kind, PlaceKind.overview);
+    expect(placeOf(tester).kind, PlaceKind.now);
     expect(
       canLeave(tester),
       isFalse,
@@ -115,7 +115,7 @@ void main() {
     tester,
   ) async {
     android();
-    await pump(tester, place: const Place(PlaceKind.overview));
+    await pump(tester, place: const Place.now());
 
     await tester.tap(find.byTooltip('Settings'));
     await tester.pump();
@@ -125,7 +125,7 @@ void main() {
 
     expect(
       placeOf(tester).kind,
-      PlaceKind.overview,
+      PlaceKind.now,
       reason: 'Settings is a place with a place behind it, not a root',
     );
   });
@@ -152,7 +152,7 @@ void main() {
     // binding reports Android unless a test says otherwise, so this one says.
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    await pump(tester, place: const Place(PlaceKind.overview));
+    await pump(tester, place: const Place.now());
 
     expect(canLeave(tester), isTrue);
   });

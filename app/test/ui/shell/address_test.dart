@@ -6,7 +6,7 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/route_translation.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
-import 'package:marshal_app/src/ui/overview/overview.dart';
+import 'package:marshal_app/src/ui/now/now_place.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
@@ -130,21 +130,20 @@ void main() {
     await pumpStudio(
       tester,
       fixture,
-      startPage: const StartPlace(Place.overview()),
+      startPage: const StartPlace(Place.now()),
     );
     // The framework's Navigator announced the route it opened; what this
     // screen asks for is what follows.
     calls.clear();
 
-    await tester.tap(find.byTooltip('Needs you'));
+    await tester.tap(find.byTooltip('Factory floor'));
     await tester.pump();
 
     final written = calls
         .where((call) => call.method == 'routeInformationUpdated')
         .toList();
     expect(written, hasLength(1), reason: '$calls');
-    // `/inbox` redirects to `/now?show=needs` (Studio redesign D4).
-    expect(written.single.arguments['uri'], '/now?show=needs');
+    expect(written.single.arguments['uri'], '/floor');
     expect(
       written.single.arguments['replace'],
       isFalse,
@@ -158,7 +157,7 @@ void main() {
     await pumpStudio(
       tester,
       fixture,
-      startPage: const StartPlace(Place.overview()),
+      startPage: const StartPlace(Place.now()),
     );
     expect(find.byType(ThreadScreen), findsNothing);
     calls.clear();
@@ -190,7 +189,7 @@ void main() {
     );
   });
 
-  testWidgets('Back to the Overview opens Now, not a second screen', (
+  testWidgets('an old Overview link opens Now, not a second screen', (
     tester,
   ) async {
     final calls = recordNavigation(tester);
@@ -198,18 +197,14 @@ void main() {
     await pumpStudio(
       tester,
       fixture,
-      startPage: const StartPlace(Place.overview()),
+      startPage: const StartPlace(Place.now()),
     );
-    // `/overview` redirects to Now (D4): the Overview is not on screen.
-    expect(find.byType(Overview), findsNothing);
-    await tester.tap(find.byTooltip('Needs you'));
-    await tester.pump();
+    expect(find.byType(NowPlace), findsOneWidget);
     calls.clear();
-    expect(find.byType(Overview), findsNothing);
 
-    // The Overview's address redirects to `/now`, not the root: the app around
-    // the Studio answers a root `/` itself by pushing its home route, which
-    // would stack a second Studio and leave this one unable to follow it.
+    // The old address redirects to `/now`, not the root: the app around the
+    // Studio answers a root `/` itself by pushing its home route, which would
+    // stack a second Studio and leave this one unable to follow it.
     await tester.binding.handlePushRoute('/overview');
     await tester.pump();
 
@@ -220,9 +215,9 @@ void main() {
       reason: 'the screen follows the address rather than being replaced',
     );
     expect(
-      find.byType(Overview),
-      findsNothing,
-      reason: 'the Overview redirects to Now (D4)',
+      find.byType(NowPlace),
+      findsOneWidget,
+      reason: 'the old Overview link opens Now (D4)',
     );
     // A platform-delivered address is reported back to the engine with
     // replace, never a new history entry (architecture.md §7).
@@ -248,7 +243,7 @@ void main() {
 
     calls.clear();
 
-    await tester.tap(find.byTooltip('Needs you'));
+    await tester.tap(find.byTooltip('Pull requests'));
     await tester.pump();
 
     expect(calls, isEmpty);

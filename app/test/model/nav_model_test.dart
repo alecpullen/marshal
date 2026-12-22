@@ -46,7 +46,7 @@ void main() {
     final fixture = await ModelFixture.start([
       const FixtureHost(name: 'local'),
     ], now: now);
-    final model = buildNavModel(const Place.overview(), fixture.store);
+    final model = buildNavModel(const Place.now(), fixture.store);
 
     expect(
       [for (final place in model.fixed) place.label],
@@ -54,8 +54,6 @@ void main() {
         'Now',
         'Factory floor',
         'Marshal',
-        'Overview',
-        'Needs you',
         'Pull requests',
         'Automations',
         'Library',
@@ -68,20 +66,19 @@ void main() {
         PlaceKind.now,
         PlaceKind.floor,
         PlaceKind.marshal,
-        PlaceKind.overview,
-        PlaceKind.inbox,
         PlaceKind.pulls,
         PlaceKind.automations,
         PlaceKind.library,
         PlaceKind.settings,
       ],
     );
-    // All nine open a place now: FF-5 brought Factory floor, F5 brought Pull
+    // All seven open a place now: FF-5 brought Factory floor, F5 brought Pull
     // requests, F7 brought Automations, Library and Settings, the agent-first
-    // Studio brought Marshal, and the Studio redesign brought Now. The model
+    // Studio brought Marshal, and the Studio redesign brought Now. Overview
+    // and the Inbox are retired (Studio redesign D4, task 6). The model
     // carries no "planned" flag — a place that cannot be drawn says so on the
     // screen, not in the sidebar.
-    expect(navAboveProjects, 6);
+    expect(navAboveProjects, 4);
   });
 
   test('the current place is the active row', () async {
@@ -95,8 +92,7 @@ void main() {
     ];
 
     expect(active(const Place.floor()), [PlaceKind.floor]);
-    expect(active(const Place.overview()), [PlaceKind.overview]);
-    expect(active(const Place(PlaceKind.inbox)), [PlaceKind.inbox]);
+    expect(active(const Place.now()), [PlaceKind.now]);
     expect(active(const Place(PlaceKind.pulls)), [PlaceKind.pulls]);
     expect(active(const Place(PlaceKind.settings)), [PlaceKind.settings]);
     // A placed thread lights none of the fixed rows.
@@ -295,10 +291,10 @@ void main() {
     // queue's count moving to another place.
     int? needsYouCount() {
       for (final row in buildNavModel(
-        const Place.overview(),
+        const Place.now(),
         fixture.store,
       ).fixed) {
-        if (row.kind == PlaceKind.inbox) return row.count;
+        if (row.kind == PlaceKind.now) return row.count;
       }
       return -1;
     }
@@ -310,56 +306,53 @@ void main() {
 
     // Nothing else carries the queue's size. Pull requests carries its own
     // count — how many wait for review (F5 decision 14) — and none does
-    // here, so only the Needs you row with something waiting is counted.
+    // here, so only the Now row with something waiting is counted.
     expect(
       [
         for (final row in buildNavModel(
-          const Place.overview(),
+          const Place.now(),
           fixture.store,
         ).fixed)
           if (row.count != null) row.label,
       ],
-      ['Now', 'Needs you'],
+      ['Now'],
     );
   });
 
-  test('an old Inbox link opens Needs you', () async {
+  test('an old Inbox link parses, and Now is the row it opens', () async {
     final fixture = await ModelFixture.start([
       const FixtureHost(name: 'local', projects: []),
     ], now: now);
 
-    // The link written before the rename is the same place: the kind, the
-    // route and `Place.inbox()` are untouched, and only the visible words
-    // changed. Opening it lights the Needs you row and nothing else.
+    // The link written before the rename still parses: its kind, its route
+    // and `Place.inbox()` are untouched (Studio redesign D4), and the router
+    // redirects it to `/now?show=needs`. The sidebar draws no Needs you row
+    // any more: Now is the row it lights.
     const legacy = Place.inbox();
     expect(legacy.kind, PlaceKind.inbox);
     final active = [
-      for (final row in buildNavModel(legacy, fixture.store).fixed)
+      for (final row in buildNavModel(
+        Place.now(show: 'needs'),
+        fixture.store,
+      ).fixed)
         if (row.active) row,
     ];
-    expect(active.single.kind, PlaceKind.inbox);
-    expect(active.single.label, 'Needs you');
+    expect(active.single.kind, PlaceKind.now);
+    expect(active.single.label, 'Now');
   });
 
-  test('Now, Factory floor, Marshal, Overview, Needs you and Pull requests are primary navigation', () async {
+  test('Now, Factory floor, Marshal and Pull requests are primary navigation', () async {
     final fixture = await ModelFixture.start([
       const FixtureHost(name: 'local', projects: []),
     ], now: now);
-    final fixed = buildNavModel(const Place.overview(), fixture.store).fixed;
+    final fixed = buildNavModel(const Place.now(), fixture.store).fixed;
 
-    // Now, Factory floor, Marshal and the fleet screens sit above the project
+    // Now, Factory floor, Marshal and Pull requests sit above the project
     // tree, and the management places stay reachable at its foot rather than
     // competing with them.
     expect(
       [for (final row in fixed.take(navAboveProjects)) row.label],
-      [
-        'Now',
-        'Factory floor',
-        'Marshal',
-        'Overview',
-        'Needs you',
-        'Pull requests',
-      ],
+      ['Now', 'Factory floor', 'Marshal', 'Pull requests'],
     );
     expect(
       [for (final row in fixed.skip(navAboveProjects)) row.kind],
@@ -621,8 +614,7 @@ void main() {
     );
 
     final fixed = [
-      place(PlaceKind.overview, 'Overview'),
-      place(PlaceKind.inbox, 'Needs you'),
+      place(PlaceKind.now, 'Now'),
       place(PlaceKind.pulls, 'Pull requests'),
     ];
 
@@ -705,16 +697,17 @@ void main() {
     });
 
     test('a place is found by its visible name', () {
-      // The place the code still calls the inbox is called Needs you on
-      // screen, so that is what the search finds — and the old word finds
-      // nothing at all, because no row says it any more.
-      final needsYou = searchNav(fixed, projects, 'needs you');
+      // A place is found by the words its row draws (Studio redesign D5):
+      // Now, and the old words Overview and Inbox find nothing, because no
+      // row says them any more.
+      final nowPlace = searchNav(fixed, projects, 'now');
       expect(
-        [for (final place in needsYou.places) place.kind],
-        [PlaceKind.inbox],
+        [for (final place in nowPlace.places) place.kind],
+        [PlaceKind.now],
       );
-      expect(needsYou.places.single.label, 'Needs you');
+      expect(nowPlace.places.single.label, 'Now');
       expect(searchNav(fixed, projects, 'inbox').places, isEmpty);
+      expect(searchNav(fixed, projects, 'overview').places, isEmpty);
     });
 
     test('a blank query finds nothing', () {

@@ -121,10 +121,8 @@ import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
-import 'package:marshal_app/src/model/setup_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/session_access_model.dart';
-import 'package:marshal_app/src/model/source_state.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
@@ -174,7 +172,6 @@ import 'package:marshal_app/src/ui/settings/audit_section.dart';
 import 'package:marshal_app/src/ui/settings/agents_section.dart';
 import 'package:marshal_app/src/ui/settings/agent_registry_sheet.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
-import 'package:marshal_app/src/ui/inbox/inbox.dart';
 import 'package:marshal_app/src/ui/now/now_place.dart';
 import 'package:marshal_app/src/ui/marshal/activity_panel.dart';
 import 'package:marshal_app/src/ui/marshal/blocker_detail.dart';
@@ -189,7 +186,6 @@ import 'package:marshal_app/src/ui/inspector/inspect_tab.dart';
 import 'package:marshal_app/src/ui/inspector/preview_tab.dart';
 import 'package:marshal_app/src/ui/inspector/terminal_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
-import 'package:marshal_app/src/ui/overview/overview.dart';
 import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
@@ -427,17 +423,6 @@ NavModel shellNavFor(Place place) => NavModel(
       active: place.kind == PlaceKind.marshal,
     ),
     NavPlace(
-      kind: PlaceKind.overview,
-      label: 'Overview',
-      active: place.kind == PlaceKind.overview,
-    ),
-    NavPlace(
-      kind: PlaceKind.inbox,
-      label: 'Needs you',
-      count: 3,
-      active: place.kind == PlaceKind.inbox,
-    ),
-    NavPlace(
       kind: PlaceKind.pulls,
       label: 'Pull requests',
       // F5: the place exists, so its row opens it and carries the ready count.
@@ -545,119 +530,6 @@ model.Ask _overviewAsk(
   since: shellNow.subtract(age),
   source: source,
   scope: scope,
-);
-
-/// The one fresh-but-failed source a stale screen draws: it holds a snapshot
-/// from four minutes ago and says what did not arrive.
-final List<SourceState> _staleSources = [
-  SourceState(
-    kind: SourceKind.fleet,
-    host: 'local',
-    loaded: true,
-    lastRead: shellNow.subtract(const Duration(minutes: 4)),
-    failureWords: 'offline',
-  ),
-];
-
-/// The Overview's fixture: two asks, one running thread, one project, two
-/// hosts and today's spend.
-OverviewModel _overviewModel({
-  bool stale = false,
-  List<HostSetup> setups = const [],
-}) => OverviewModel(
-  needsYou: [
-    _overviewAsk(
-      'tc-1',
-      'git push',
-      model.AskKind.approval,
-      const Duration(minutes: 12),
-    ),
-    _overviewAsk(
-      'q-1',
-      'Which branch?',
-      model.AskKind.question,
-      const Duration(minutes: 30),
-    ),
-  ],
-  running: [
-    _shellThread(
-      'a-1',
-      'Reliable session recovery',
-      model.ThreadStatus.running,
-    ),
-  ],
-  needsYouTotal: 2,
-  sources: stale ? _staleSources : const [],
-  projects: const [
-    ProjectSummary(
-      id: '/home/u/marshal',
-      name: 'marshal',
-      needsYou: 2,
-      running: 1,
-      ready: 1,
-      failed: 0,
-      idle: 9,
-    ),
-  ],
-  capacity: [
-    HostCapacity(
-      host: 'local',
-      reach: HostReach.live,
-      lastContact: shellNow,
-      threads: 3,
-      needsYou: 2,
-    ),
-    HostCapacity(
-      host: 'studio',
-      reach: HostReach.unreachable,
-      lastContact: shellNow.subtract(const Duration(minutes: 4)),
-      threads: 1,
-      needsYou: 0,
-    ),
-  ],
-  spend: const SpendSummary(
-    day: '2026-11-17',
-    spentUSD: 4.5,
-    capUSD: 10,
-    blocked: false,
-  ),
-  setups: setups,
-);
-
-Widget _inbox({StateKind? state}) => Inbox(
-  asks: [
-    _overviewAsk(
-      'tc-1',
-      'git push',
-      model.AskKind.approval,
-      const Duration(minutes: 12),
-    ),
-    _overviewAsk(
-      's-1',
-      'Fix the flaky test',
-      model.AskKind.intake,
-      const Duration(minutes: 30),
-    ),
-  ],
-  now: shellNow,
-  pulls: [
-    _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-    _pull(
-      number: 132,
-      title: 'Fix flaky calendar test',
-      group: PullGroup.failing,
-      checkSummary: '1 failing: unit',
-      checks: const [
-        PullCheckView('build', PullCheckState.passed),
-        PullCheckView('unit', PullCheckState.failed),
-      ],
-    ),
-  ],
-  state: state,
-  sources: state == StateKind.stale ? _staleSources : const [],
-  onRetry: () {},
-  onSelect: (_) {},
-  onAnswer: (_, _, {reply, answers}) {},
 );
 
 /// One bridge status as the Now fixture writes it.
@@ -829,47 +701,6 @@ Widget _now({StateKind? state, String? host, String? id}) {
     spendFor: (entry) => entry.id == 'wo-rebase' ? '\$0.84' : '\$0.62',
   );
 }
-
-Widget _overview({StateKind? state, List<HostSetup> setups = const []}) =>
-    Overview(
-      overview: _overviewModel(stale: state == StateKind.stale, setups: setups),
-      now: shellNow,
-      hosts: shellHosts,
-      pulls: [
-        _pull(number: 131, title: 'Quiet capture mode', group: PullGroup.ready),
-        _pull(
-          number: 132,
-          title: 'Fix flaky calendar test',
-          group: PullGroup.failing,
-          checkSummary: '1 failing: unit',
-          checks: const [
-            PullCheckView('build', PullCheckState.passed),
-            PullCheckView('unit', PullCheckState.failed),
-          ],
-        ),
-      ],
-      automations: [
-        TrippedWatch(
-          host: 'local',
-          name: 'the gate',
-          agent: 'Agent a-1',
-          action: 'Reroutes default to local/deepseek',
-          age: '4m',
-        ),
-        TrippedWatch(
-          host: 'studio',
-          name: 'the queue',
-          agent: 'studio',
-          action: 'Notifies you',
-          age: '12m',
-        ),
-      ],
-      manyHosts: true,
-      state: state,
-      onRetry: () {},
-      onSelect: (_) {},
-      onAnswer: (_, _, {reply, answers}) {},
-    );
 
 /// The schedules the Automations fixture lists: one that ran on a project, one
 /// paused on a registered repo, and one the bridge cannot run.
@@ -3106,13 +2937,6 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'inbox',
-    ready: () => _inbox(),
-    states: {
-      for (final kind in requiredStates) kind: () => _inbox(state: kind),
-    },
-  ),
-  ScreenCase(
     name: 'now',
     ready: () => _now(),
     states: {for (final kind in requiredStates) kind: () => _now(state: kind)},
@@ -3216,63 +3040,6 @@ final screens = <ScreenCase>[
     name: 'marshal · worker detail',
     ready: _workerDetail,
     states: _supervisorStates(),
-  ),
-  ScreenCase(
-    name: 'overview',
-    ready: () => _overview(),
-    states: {
-      for (final kind in requiredStates) kind: () => _overview(state: kind),
-    },
-  ),
-  // A first run (first-run plan, task 3): the "Getting set up" card, on a new
-  // host, on a host with a provider and no default, and on two hosts in
-  // different states.
-  ScreenCase(
-    name: 'overview · getting set up',
-    ready: () =>
-        _overview(setups: const [HostSetup(host: 'laptop', reachable: true)]),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _overview(
-          state: kind,
-          setups: const [HostSetup(host: 'laptop', reachable: true)],
-        ),
-    },
-  ),
-  ScreenCase(
-    name: 'overview · a provider and no default',
-    ready: () => _overview(
-      setups: const [
-        HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
-      ],
-    ),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _overview(
-          state: kind,
-          setups: const [
-            HostSetup(host: 'laptop', reachable: true, providers: {'local'}),
-          ],
-        ),
-    },
-  ),
-  ScreenCase(
-    name: 'overview · two hosts setting up',
-    ready: () => _overview(
-      setups: const [
-        HostSetup(host: 'laptop', reachable: true),
-        HostSetup(
-          host: 'studio',
-          reachable: true,
-          providers: {'local'},
-          defaultModel: 'local/qwen3-8b',
-        ),
-      ],
-    ),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _overview(state: kind, setups: const []),
-    },
   ),
   ScreenCase(
     name: 'factory floor',

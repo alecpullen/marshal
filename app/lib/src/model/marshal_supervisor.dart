@@ -1355,7 +1355,7 @@ SupervisorAttention _attentionOfAsk(Ask ask, String instance, DateTime now) =>
       projectRoot: ask.project,
       sourceKind: 'ask',
       sourceId: ask.id,
-      place: const Place(PlaceKind.inbox),
+      place: Place.now(show: 'needs'),
     );
 
 /// Whether one queue row is in the snapshot's scope. A row whose item the store

@@ -853,7 +853,7 @@ class _SupervisorPanelState extends State<SupervisorPanel> {
   /// Where an entry opens, in the words the place is named by.
   static String _where(MarshalEntry entry) => switch (entry.place?.kind) {
     PlaceKind.thread => 'opens the thread',
-    PlaceKind.inbox => 'opens Needs you',
+    PlaceKind.now => 'opens Needs you',
     PlaceKind.pulls => 'opens Pull requests',
     _ => 'no link',
   };

@@ -255,7 +255,7 @@ class SupervisorOverview extends StatelessWidget {
                 : () => onOpen!(row.place!),
             onOpenInbox: onOpen == null
                 ? null
-                : () => onOpen!(const Place.inbox()),
+                : () => onOpen!(Place.now(show: 'needs')),
           ),
         );
         rows.add(const SizedBox(height: Space.s8));
@@ -574,7 +574,7 @@ class SupervisorOverview extends StatelessWidget {
   /// What opening a place does, in the row's words.
   static String _where(Place? place) => switch (place?.kind) {
     PlaceKind.thread => 'opens the thread',
-    PlaceKind.inbox => 'opens Needs you',
+    PlaceKind.now => 'opens Needs you',
     PlaceKind.pulls => 'opens Pull requests',
     _ => 'no link',
   };

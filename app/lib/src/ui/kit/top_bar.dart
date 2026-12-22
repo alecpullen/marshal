@@ -26,11 +26,16 @@ class TelemetryUsage {
     required this.fraction,
     required this.onTap,
     this.fault = false,
+    this.anchor,
   });
 
   final double fraction;
   final bool fault;
   final VoidCallback onTap;
+
+  /// Wraps the drawn indicator, so a popover anchors to the indicator itself
+  /// and opens under it, rather than under the whole bar. Null draws it bare.
+  final Widget Function(Widget indicator)? anchor;
 }
 
 /// A compact host status chip a page puts in the top bar's `extras`.
@@ -406,7 +411,7 @@ class _UsageIndicator extends StatelessWidget {
             tooltip: tooltip,
           )
         : Meter(label: '⚡', value: value, fraction: share, tooltip: tooltip);
-    return SizedBox(
+    final indicator = SizedBox(
       width: MediaQuery.textScalerOf(context).scale(Space.s32 * 4),
       child: Press(
         onTap: usage.onTap,
@@ -414,6 +419,7 @@ class _UsageIndicator extends StatelessWidget {
         builder: (context, state) => meter,
       ),
     );
+    return usage.anchor?.call(indicator) ?? indicator;
   }
 }
 

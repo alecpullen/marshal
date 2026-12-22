@@ -54,6 +54,12 @@ const (
 	WorkspaceEffectManaged
 )
 
+// ToolSourceMarshalStudio is the Source of a tool registered by the built-in
+// Marshal Studio MCP client. It is provenance recorded at registration, never
+// inferred from a tool's name: a configured MCP server could be called
+// marshal-studio too.
+const ToolSourceMarshalStudio = "marshal-studio"
+
 type Tool struct {
 	Name            string
 	Description     string
@@ -62,6 +68,10 @@ type Tool struct {
 	WorkspaceEffect WorkspaceEffect
 	Cacheable       bool
 	Deferred        bool
+	// Source is the provenance of a tool registered by a client rather than
+	// by this build: what registered it, for a view that keeps or drops a
+	// client's tools. Empty for a native tool.
+	Source string
 	// Internal tools are dispatchable by the runtime (envelope-mode patch
 	// actions, role views that re-expose them) but are never offered to the
 	// model: no tool definition, no prompt listing, no deferred announcement.

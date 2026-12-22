@@ -268,6 +268,11 @@ type sessionParams struct {
 	SessionID   string             `json:"sessionId,omitempty"`
 	MCPServers  *[]json.RawMessage `json:"mcpServers,omitempty"`
 	ClientTrust bool               `json:"clientTrust,omitempty"`
+	// AdditionalDirectories are the extra project roots a session may read
+	// beside its working directory. A coordinator conversation is given the
+	// roots of its task's scoped projects (D4); every other session names
+	// none.
+	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	// Routing is the session's model routing, forwarded as it was approved.
 	// session/load applies it in place of the one the session recorded.
 	Routing json.RawMessage `json:"routing,omitempty"`
@@ -281,7 +286,14 @@ type sessionParams struct {
 // New creates a session (session/new), or resumes an existing one when
 // sessionId is non-empty. Returns the active session id.
 func (r *Registry) New(ctx context.Context, cwd AgentPath, sessionId string) (string, error) {
-	res, err := r.child.Request(ctx, "session/new", sessionParams{Cwd: cwd, SessionID: sessionId, MCPServers: &[]json.RawMessage{}, ClientTrust: r.ClientTrust})
+	return r.NewWithAdditionalDirectories(ctx, cwd, sessionId, nil)
+}
+
+// NewWithAdditionalDirectories is New with the additional directories the
+// session may read beside its working directory: the roots of a coordinator
+// task's scoped projects (D4).
+func (r *Registry) NewWithAdditionalDirectories(ctx context.Context, cwd AgentPath, sessionId string, additional []string) (string, error) {
+	res, err := r.child.Request(ctx, "session/new", sessionParams{Cwd: cwd, SessionID: sessionId, MCPServers: &[]json.RawMessage{}, AdditionalDirectories: additional, ClientTrust: r.ClientTrust})
 	if err != nil {
 		return "", err
 	}
@@ -470,7 +482,14 @@ func (r *Registry) tracksClient(id string) bool {
 // Resume resumes a stored session (session/resume, which replays nothing)
 // and tracks it.
 func (r *Registry) Resume(ctx context.Context, cwd AgentPath, id string) error {
-	if _, err := r.child.Request(ctx, "session/resume", sessionParams{Cwd: cwd, SessionID: id, MCPServers: &[]json.RawMessage{}, ClientTrust: r.ClientTrust}); err != nil {
+	return r.ResumeWithAdditionalDirectories(ctx, cwd, id, nil)
+}
+
+// ResumeWithAdditionalDirectories is Resume with the additional directories
+// the session may read beside its working directory, so a restarted
+// coordinator conversation keeps its task's scoped project roots (D4).
+func (r *Registry) ResumeWithAdditionalDirectories(ctx context.Context, cwd AgentPath, id string, additional []string) error {
+	if _, err := r.child.Request(ctx, "session/resume", sessionParams{Cwd: cwd, SessionID: id, MCPServers: &[]json.RawMessage{}, AdditionalDirectories: additional, ClientTrust: r.ClientTrust}); err != nil {
 		return err
 	}
 	r.track(id, cwd)

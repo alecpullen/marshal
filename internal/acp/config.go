@@ -272,6 +272,7 @@ type modelSlotsWire struct {
 	Default   string `json:"default,omitempty"`
 	Fast      string `json:"fast,omitempty"`
 	Reviewer  string `json:"reviewer,omitempty"`
+	Marshal   string `json:"marshal,omitempty"`
 	Embedding string `json:"embedding,omitempty"`
 }
 
@@ -351,6 +352,7 @@ func (m *ConfigManager) snapshot(cfg config.Config) ConfigGetResult {
 			Default:   cfg.Models.Default,
 			Fast:      cfg.Models.Fast,
 			Reviewer:  cfg.Models.Reviewer,
+			Marshal:   cfg.Models.Marshal,
 			Embedding: cfg.Indexing.EmbeddingModel,
 		},
 		Overrides:    map[string]modelOverrideWire{},
@@ -538,15 +540,16 @@ func (m *ConfigManager) SetProviderKey(ctx context.Context, params json.RawMessa
 }
 
 // SetRouting handles config/set_routing. Omitted fields keep their values.
-// The direct-model slots (default, fast, reviewer, embedding) are the flat
-// surface: an empty string clears an optional slot, and a non-empty one must
-// name a configured provider. The preset-era fields are still accepted until
-// M6.
+// The direct-model slots (default, fast, reviewer, marshal, embedding) are the
+// flat surface: an empty string clears an optional slot, and a non-empty one
+// must name a configured provider. The preset-era fields are still accepted
+// until M6.
 func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
 		Default   *string `json:"default"`
 		Fast      *string `json:"fast"`
 		Reviewer  *string `json:"reviewer"`
+		Marshal   *string `json:"marshal"`
 		Embedding *string `json:"embedding"`
 	}
 	if err := decodeParams(params, &p, "config/set_routing"); err != nil {
@@ -593,6 +596,13 @@ func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) 
 			return nil, err
 		}
 		cfg.Models.Reviewer = *p.Reviewer
+		slotsChanged = true
+	}
+	if p.Marshal != nil {
+		if err := validateSlot("marshal", *p.Marshal); err != nil {
+			return nil, err
+		}
+		cfg.Models.Marshal = *p.Marshal
 		slotsChanged = true
 	}
 	if p.Embedding != nil {

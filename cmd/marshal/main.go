@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,10 +41,10 @@ var fleetHostWait = 5 * time.Second
 // runner was handed: launch's options are unexported.
 var notifyOption = launch.WithNotify
 
-var acpRunner = acp.Run
+var acpRunner = acp.RunWithOptions
 var acpListener = acp.ListenAndServeWithOptions
 var acpListenerWithViewers = acp.ListenAndServeWithViewersOptions
-var acpViewersRunner = acp.RunWithViewers
+var acpViewersRunner = acp.RunWithViewersOptions
 var historyRunner = runHistory
 var transcriptRunner = runTranscript
 var calibrateRunner = runCalibrateTokens
@@ -137,6 +138,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if err != nil {
 			return err
 		}
+		coordinator, err := acpCoordinatorFlag(args[1:])
+		if err != nil {
+			return err
+		}
 		// Decision 3: the bridge names a container's viewer socket in the
 		// environment rather than a flag, so a marshal that predates this
 		// still starts. Read it once, here, and remove it again before any
@@ -153,18 +158,18 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if token != "" {
 			os.Unsetenv(acp.AgentTokenEnv)
 		}
-		options := acp.ListenOptions{Token: token, OrphanAfter: orphanAfter}
+		options := acp.ListenOptions{Token: token, OrphanAfter: orphanAfter, Coordinator: coordinator}
 		if spec == "" {
 			// --viewers alone ignores the variable: stdio, with or without
 			// a viewer socket of its own.
 			if viewers == "" {
-				return acpRunner(ctx, stdin, stdout, stderr)
+				return acpRunner(ctx, stdin, stdout, stderr, acp.RunOptions{Coordinator: coordinator})
 			}
 			path, err := acpUnixViewerPath(viewers, "--viewers")
 			if err != nil {
 				return err
 			}
-			return acpViewersRunner(ctx, stdin, stdout, stderr, path)
+			return acpViewersRunner(ctx, stdin, stdout, stderr, path, acp.RunOptions{Coordinator: coordinator})
 		}
 		network, addr, err := acp.ParseListenAddr(spec)
 		if err != nil {
@@ -791,6 +796,33 @@ func acpOrphanAfterSpec(args []string) (time.Duration, error) {
 		}
 	}
 	return d, nil
+}
+
+// acpCoordinatorFlag extracts the boolean --coordinator flag from the acp
+// subcommand's arguments. A bare flag is true; --coordinator=false turns it
+// off. An absent flag is false, so every existing acp invocation keeps its
+// shape.
+func acpCoordinatorFlag(args []string) (bool, error) {
+	coordinator := false
+	set := func(value string) error {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("marshal acp: --coordinator takes a boolean, got %q", value)
+		}
+		coordinator = parsed
+		return nil
+	}
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--coordinator":
+			coordinator = true
+		case strings.HasPrefix(args[i], "--coordinator="):
+			if err := set(strings.TrimPrefix(args[i], "--coordinator=")); err != nil {
+				return false, err
+			}
+		}
+	}
+	return coordinator, nil
 }
 
 // recordPermanentTrust writes a permanent trust record for the current

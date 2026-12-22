@@ -41,6 +41,7 @@ func RenameProvider(cfg *Config, old, new string, discovered map[string][]schema
 	cfg.Models.Default = renameModelRef(cfg.Models.Default, old, new)
 	cfg.Models.Fast = renameModelRef(cfg.Models.Fast, old, new)
 	cfg.Models.Reviewer = renameModelRef(cfg.Models.Reviewer, old, new)
+	cfg.Models.Marshal = renameModelRef(cfg.Models.Marshal, old, new)
 	cfg.Indexing.EmbeddingModel = renameModelRef(cfg.Indexing.EmbeddingModel, old, new)
 	if len(cfg.Models.Overrides) > 0 {
 		renamed := make(map[string]routing.ModelOverride, len(cfg.Models.Overrides))

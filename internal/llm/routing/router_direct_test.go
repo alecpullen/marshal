@@ -53,9 +53,11 @@ func directRouter(cfg Config) *StaticRouter {
 	base.DefaultModel = cfg.DefaultModel
 	base.FastModel = cfg.FastModel
 	base.ReviewerModel = cfg.ReviewerModel
+	base.MarshalModel = cfg.MarshalModel
 	base.EmbeddingModel = cfg.EmbeddingModel
 	base.SessionThinking = cfg.SessionThinking
 	base.Overrides = cfg.Overrides
+	base.RunRoleOverrides = cfg.RunRoleOverrides
 	base.RemoteAllowed = cfg.RemoteAllowed
 	return NewStaticRouter(base)
 }

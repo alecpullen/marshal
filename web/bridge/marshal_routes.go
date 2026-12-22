@@ -11,11 +11,11 @@ import (
 // (docs/marshal-always-on).
 //
 // The Studio's Marshal page ships ahead of its backend, so the daemon it talks
-// to serves these five routes and says plainly that it cannot do the work yet.
+// to serves these four routes and says plainly that it cannot do the work yet.
 // Each checks the shape of its request and answers 501: nothing is stored,
-// nothing is started and nothing is read. Plans MA-1 to MA-3 replace each
-// handler with the real one: MA-1 the home, MA-2 the watch, the answer and the
-// drop, and MA-3 the pause.
+// nothing is started and nothing is read. MA-1 replaced the home with the real
+// route (coordinator.go); MA-2 replaces the watch, the answer and the drop,
+// and MA-3 the pause.
 
 // marshalUnavailable is what every one of them says.
 const marshalUnavailable = "This daemon can't run Marshal yet."
@@ -23,7 +23,6 @@ const marshalUnavailable = "This daemon can't run Marshal yet."
 // marshalHomeRoutes registers them on the /api mux, beside the coordinator
 // routes and under the same listener and principal rules.
 func (s *Server) marshalHomeRoutes() {
-	s.mux.HandleFunc("GET /api/marshal/home", s.marshalNotYet)
 	s.mux.HandleFunc("GET /api/marshal/watch", s.marshalNotYet)
 	s.mux.HandleFunc("POST /api/marshal/decisions/{id}/answer", s.marshalAnswerNotYet)
 	s.mux.HandleFunc("POST /api/marshal/watching", s.marshalWatchingNotYet)

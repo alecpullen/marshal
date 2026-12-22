@@ -1552,9 +1552,11 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 // operation (decision 5).
 func (s *Server) factoryToolSubmissionApproval(c MCPClient, projectID string, plans []factorySubmissionPlan, authority string) error {
 	if binding, builtin := s.marshalBindingFor(c.ID); builtin {
-		if projectID != binding.ProjectID {
-			// A session is scoped by the project its binding names; an argument
-			// may not move it to another one.
+		binding, ok := s.marshalBindingIn(binding, projectID)
+		if !ok {
+			// A session is scoped by the project its binding names, or by a
+			// project a coordinator task's scope covers; an argument may not
+			// move it anywhere else.
 			return errFactoryDenied
 		}
 		if authority != factoryAuthorityStanding {
@@ -1611,7 +1613,8 @@ func (s *Server) factoryToolSubmissionApprove(r *http.Request, c MCPClient, proj
 	}
 	cmd := FactoryCommand{RequestID: requestID, Kind: "approve", ExpectedVersion: item.Version}
 	if binding, builtin := s.marshalBindingFor(c.ID); builtin {
-		if projectID != binding.ProjectID {
+		binding, ok := s.marshalBindingIn(binding, projectID)
+		if !ok {
 			return FactoryItem{}, errFactoryDenied
 		}
 		return s.factoryAuth.WithAuthorizedMarshalUserDirection(binding, item.RepoID,
@@ -1983,10 +1986,15 @@ func factoryToolSubmitShapeFailure(err error) factoryToolFailure {
 // answer names no plan and no repository.
 func (s *Server) factoryToolSubmissionPrincipal(c MCPClient, projectID string, plans []factorySubmissionPlan) (factoryPrincipal, error) {
 	binding, builtin := s.marshalBindingFor(c.ID)
-	if builtin && projectID != binding.ProjectID {
-		// A session is scoped by the project its binding names; an argument may
-		// not move it to another one.
-		return factoryPrincipal{}, errFactoryDenied
+	if builtin {
+		var ok bool
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
+			// A session is scoped by the project its binding names, or by a
+			// project a coordinator task's scope covers; an argument may not
+			// move it anywhere else.
+			return factoryPrincipal{}, errFactoryDenied
+		}
 	}
 	seen := make(map[string]bool, len(plans))
 	for _, plan := range plans {
@@ -2355,13 +2363,15 @@ func (s *Server) factoryToolApproveAndQueue(w http.ResponseWriter, r *http.Reque
 	// argument above is a claim in both cases: it selects nothing and is never
 	// the evidence.
 	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
-		if a.ProjectID != principal.Binding.ProjectID {
-			// A session is scoped by the project its binding names; an
-			// argument may not move it to another one.
+		binding, bound := s.marshalBindingIn(principal.Binding, a.ProjectID)
+		if !bound {
+			// A session is scoped by the project its binding names, or by a
+			// project a coordinator task's scope covers; an argument may not
+			// move it anywhere else.
 			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
 			return
 		}
-		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(principal.Binding, factoryCapabilityApproveAndQueue,
+		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(binding, factoryCapabilityApproveAndQueue,
 			marshalUserDirectionReceiptID(r), target, a.RequestID,
 			factoryActSummary("approve", items, factorySummaryArgs{}), apply)
 	} else {
@@ -2490,11 +2500,12 @@ func (s *Server) factoryToolAnswerQuestion(w http.ResponseWriter, r *http.Reques
 	// user-directed one, a receipt this bridge minted for exactly this
 	// decision and answer request.
 	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
-		if a.ProjectID != principal.Binding.ProjectID || capability != factoryCapabilityAnswerQuestion {
+		binding, bound := s.marshalBindingIn(principal.Binding, a.ProjectID)
+		if !bound || capability != factoryCapabilityAnswerQuestion {
 			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
 			return
 		}
-		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID, capability,
+		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(binding, item.RepoID, capability,
 			marshalUserDirectionReceiptID(r),
 			marshalUserDirectionTarget(a.ItemID, a.ExpectedVersion, a.DecisionID), a.RequestID,
 			factoryActSummary("answer", []FactoryItem{item}, factorySummaryArgs{}),
@@ -2577,13 +2588,15 @@ func (s *Server) factoryToolAccept(w http.ResponseWriter, r *http.Request, c MCP
 	// argument above is a claim in both cases: it selects nothing and is never
 	// the evidence.
 	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
-		if a.ProjectID != principal.Binding.ProjectID {
-			// A session is scoped by the project its binding names; an
-			// argument may not move it to another one.
+		binding, bound := s.marshalBindingIn(principal.Binding, a.ProjectID)
+		if !bound {
+			// A session is scoped by the project its binding names, or by a
+			// project a coordinator task's scope covers; an argument may not
+			// move it anywhere else.
 			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
 			return
 		}
-		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,
+		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(binding, item.RepoID,
 			factoryCapabilityApproveAndQueue, marshalUserDirectionReceiptID(r),
 			marshalUserDirectionTarget(a.ItemID, a.ExpectedVersion, a.DecisionID), a.RequestID,
 			factoryActSummary("accept", []FactoryItem{item}, factorySummaryArgs{}),
@@ -3468,13 +3481,15 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	}
 	var saved []FactoryItem
 	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
-		if a.ProjectID != principal.Binding.ProjectID {
-			// A session is scoped by the project its binding names; an argument
-			// may not move it to another one.
+		binding, bound := s.marshalBindingIn(principal.Binding, a.ProjectID)
+		if !bound {
+			// A session is scoped by the project its binding names, or by a
+			// project a coordinator task's scope covers; an argument may not
+			// move it anywhere else.
 			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
 			return
 		}
-		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(principal.Binding, factoryCapabilityOperate,
+		saved, err = s.factoryAuth.WithAuthorizedMarshalUserDirectionList(binding, factoryCapabilityOperate,
 			marshalUserDirectionReceiptID(r), target, a.RequestID, summary, apply)
 	} else {
 		saved, err = s.factoryAuth.WithAuthorizedListMutation(c.ID, a.ProjectID, repos, factoryCapabilityOperate,
@@ -3560,7 +3575,8 @@ func (s *Server) factoryToolHostRoot(c MCPClient, projectID, capability string) 
 		return "", ErrFactoryUnavailable
 	}
 	if binding, ok := s.marshalBindingFor(c.ID); ok {
-		if projectID != binding.ProjectID {
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
 			return "", errFactoryDenied
 		}
 		if err := s.factoryAuth.AuthorizeMarshalCapability(binding, "", capability); err != nil {
@@ -4255,7 +4271,8 @@ func (s *Server) factoryToolDryRunDraft(w http.ResponseWriter, id json.RawMessag
 // nothing, and it must not be a weaker check than the real call.
 func (s *Server) factoryToolDryRunCapability(c MCPClient, projectID, repoID, capability string) error {
 	if binding, ok := s.marshalBindingFor(c.ID); ok {
-		if projectID != binding.ProjectID {
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
 			return errFactoryDenied
 		}
 		return s.factoryAuth.AuthorizeMarshalCapability(binding, repoID, capability)
@@ -4299,7 +4316,8 @@ func (s *Server) factoryToolDryRunBacklog(root, entryID, itemID string) error {
 // CreateDraftAuthorized and ReplaceDraftAuthorized hash.
 func (s *Server) factoryToolJournalRequestID(c MCPClient, projectID, requestID string) (string, error) {
 	if binding, ok := s.marshalBindingFor(c.ID); ok {
-		if projectID != binding.ProjectID {
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
 			return "", errFactoryDenied
 		}
 		return marshalScopedRequestID(binding.InstanceID, binding.ProjectID, binding.SessionID, binding.WorkerID, requestID), nil
@@ -5986,6 +6004,11 @@ func (s *Server) factoryBusinessOutcome(r *http.Request, c MCPClient, projectID 
 		if projectID != principal.Binding.ProjectID {
 			// A session is scoped by the project its binding names; an argument
 			// may not move it to another one.
+			//
+			// This check stays on the binding's own project even for a
+			// coordinator binding whose scope covers other projects: a merge or
+			// completion is always the person's own act (D10), so Marshal must
+			// not merge in any scoped project either.
 			return FactoryItem{}, errFactoryDenied
 		}
 		return s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,

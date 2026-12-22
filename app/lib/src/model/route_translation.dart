@@ -175,9 +175,7 @@ Place _section(PlaceKind kind, String section) => Place(kind, section: section);
 /// where a person starts work when the link names no project.
 Place _scoped(String? projectRoot) {
   final root = projectRoot == null ? '' : _decode(projectRoot);
-  return root.isEmpty
-      ? const Place.now()
-      : Place(PlaceKind.project, id: root);
+  return root.isEmpty ? const Place.now() : Place(PlaceKind.project, id: root);
 }
 
 /// The factory's hashes: the global list, a project's list, the working

@@ -186,9 +186,7 @@ void main() {
     expect(model.hasUnsavedEdits, isFalse);
   });
 
-  testWidgets('leaving a dirty place through Now asks first', (
-    tester,
-  ) async {
+  testWidgets('leaving a dirty place through Now asks first', (tester) async {
     final model = _Section(['nightly']);
     await model.load();
     model.edit('nightly');

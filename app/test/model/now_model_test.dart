@@ -167,10 +167,7 @@ void main() {
   test('queued work is not on Now', () {
     final orders = ordersOf([order('item-queued', state: 'queued')]);
     final statuses = {
-      ('strix', 'item-queued'): statusOf(
-        id: 'item-queued',
-        waitingOn: 'lane',
-      ),
+      ('strix', 'item-queued'): statusOf(id: 'item-queued', waitingOn: 'lane'),
     };
     final groups = nowGroups(
       asks: const [],

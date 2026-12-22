@@ -127,11 +127,7 @@ void main() {
   testWidgets('opening a place writes its address', (tester) async {
     final calls = recordNavigation(tester);
     final fixture = await fixtureWithThread(tester);
-    await pumpStudio(
-      tester,
-      fixture,
-      startPage: const StartPlace(Place.now()),
-    );
+    await pumpStudio(tester, fixture, startPage: const StartPlace(Place.now()));
     // The framework's Navigator announced the route it opened; what this
     // screen asks for is what follows.
     calls.clear();
@@ -154,11 +150,7 @@ void main() {
   testWidgets('Back opens the place the address names', (tester) async {
     final calls = recordNavigation(tester);
     final fixture = await fixtureWithThread(tester);
-    await pumpStudio(
-      tester,
-      fixture,
-      startPage: const StartPlace(Place.now()),
-    );
+    await pumpStudio(tester, fixture, startPage: const StartPlace(Place.now()));
     expect(find.byType(ThreadScreen), findsNothing);
     calls.clear();
 
@@ -194,11 +186,7 @@ void main() {
   ) async {
     final calls = recordNavigation(tester);
     final fixture = await fixtureWithThread(tester);
-    await pumpStudio(
-      tester,
-      fixture,
-      startPage: const StartPlace(Place.now()),
-    );
+    await pumpStudio(tester, fixture, startPage: const StartPlace(Place.now()));
     expect(find.byType(NowPlace), findsOneWidget);
     calls.clear();
 

@@ -5,11 +5,11 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
-import 'floor_list_model.dart' show floorNowLine, floorWaitGroupOf, FloorWaitGroup;
+import 'floor_list_model.dart'
+    show floorNowLine, floorWaitGroupOf, FloorWaitGroup;
 import 'floor_model.dart' show FloorOrderSummary;
 import 'inbox_model.dart' show Ask;
-import 'work_item_model.dart'
-    show Stage, lastActiveOfItem, roundLineOf;
+import 'work_item_model.dart' show Stage, lastActiveOfItem, roundLineOf;
 
 /// How Now's list is grouped (D9).
 enum NowGroupKind { needsYou, stopped, running, ready, doneToday }

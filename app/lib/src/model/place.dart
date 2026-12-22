@@ -618,10 +618,7 @@ String formatPlace(Place place) {
         };
   final show = place.show;
   if (place.query.isEmpty && show == null) return path;
-  final entries = <String, String>{
-    ...place.query,
-    linkShowKey: ?show,
-  };
+  final entries = <String, String>{...place.query, linkShowKey: ?show};
   final keys = entries.keys.toList()..sort();
   final query = [
     for (final key in keys)

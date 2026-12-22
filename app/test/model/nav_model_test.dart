@@ -290,10 +290,7 @@ void main() {
     // navigation gains a row (Marshal, agent-first Studio task 5) without the
     // queue's count moving to another place.
     int? needsYouCount() {
-      for (final row in buildNavModel(
-        const Place.now(),
-        fixture.store,
-      ).fixed) {
+      for (final row in buildNavModel(const Place.now(), fixture.store).fixed) {
         if (row.kind == PlaceKind.now) return row.count;
       }
       return -1;
@@ -309,10 +306,7 @@ void main() {
     // here, so only the Now row with something waiting is counted.
     expect(
       [
-        for (final row in buildNavModel(
-          const Place.now(),
-          fixture.store,
-        ).fixed)
+        for (final row in buildNavModel(const Place.now(), fixture.store).fixed)
           if (row.count != null) row.label,
       ],
       ['Now'],
@@ -341,24 +335,27 @@ void main() {
     expect(active.single.label, 'Now');
   });
 
-  test('Now, Factory floor, Marshal and Pull requests are primary navigation', () async {
-    final fixture = await ModelFixture.start([
-      const FixtureHost(name: 'local', projects: []),
-    ], now: now);
-    final fixed = buildNavModel(const Place.now(), fixture.store).fixed;
+  test(
+    'Now, Factory floor, Marshal and Pull requests are primary navigation',
+    () async {
+      final fixture = await ModelFixture.start([
+        const FixtureHost(name: 'local', projects: []),
+      ], now: now);
+      final fixed = buildNavModel(const Place.now(), fixture.store).fixed;
 
-    // Now, Factory floor, Marshal and Pull requests sit above the project
-    // tree, and the management places stay reachable at its foot rather than
-    // competing with them.
-    expect(
-      [for (final row in fixed.take(navAboveProjects)) row.label],
-      ['Now', 'Factory floor', 'Marshal', 'Pull requests'],
-    );
-    expect(
-      [for (final row in fixed.skip(navAboveProjects)) row.kind],
-      [PlaceKind.automations, PlaceKind.library, PlaceKind.settings],
-    );
-  });
+      // Now, Factory floor, Marshal and Pull requests sit above the project
+      // tree, and the management places stay reachable at its foot rather than
+      // competing with them.
+      expect(
+        [for (final row in fixed.take(navAboveProjects)) row.label],
+        ['Now', 'Factory floor', 'Marshal', 'Pull requests'],
+      );
+      expect(
+        [for (final row in fixed.skip(navAboveProjects)) row.kind],
+        [PlaceKind.automations, PlaceKind.library, PlaceKind.settings],
+      );
+    },
+  );
 
   test('two hosts are one tree', () async {
     final fixture = await ModelFixture.start([

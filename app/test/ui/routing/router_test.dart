@@ -128,10 +128,7 @@ void main() {
 
     router.go('/inbox');
     await tester.pumpAndSettle();
-    expect(
-      find.text(labelOf(const Place.now(show: 'needs'))),
-      findsOneWidget,
-    );
+    expect(find.text(labelOf(const Place.now(show: 'needs'))), findsOneWidget);
   });
 
   testWidgets('the start page is now', (tester) async {
@@ -157,9 +154,6 @@ void main() {
 
     router.go('/inbox/a-1');
     await tester.pumpAndSettle();
-    expect(
-      find.text(labelOf(const Place.now(show: 'needs'))),
-      findsOneWidget,
-    );
+    expect(find.text(labelOf(const Place.now(show: 'needs'))), findsOneWidget);
   });
 }

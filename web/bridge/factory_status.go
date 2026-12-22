@@ -716,6 +716,7 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		owner := &factoryPrincipal{Actor: item.Hold.Owner}
 		st.Actions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, nil)
 		st.OwnerActions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, owner)
+		st.Handover = factoryHoldHandover(item)
 	}
 	if continuing, ok := factoryContinuing(item); ok {
 		// The item is working through a hand-back: the status line says how

@@ -3539,7 +3539,13 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	}
 	result := factoryToolCommanded{ProjectID: a.ProjectID, Action: action, Items: make([]factoryToolCommandedItem, 0, len(saved))}
 	for _, item := range saved {
-		result.Items = append(result.Items, factoryToolCommandedItemOf(s.factoryToolLink(item.ID), item))
+		entry := factoryToolCommandedItemOf(s.factoryToolLink(item.ID), item)
+		if action == "hold" || action == "take_over" {
+			// A hold and a take over answer what the owner now needs to work
+			// on the branch, so the caller never has to read it from a status.
+			entry.Handover = factoryHoldHandover(item)
+		}
+		result.Items = append(result.Items, entry)
 	}
 	writeFactoryToolResult(w, id, result)
 }
@@ -4003,6 +4009,9 @@ type factoryToolCommandedItem struct {
 	State   string `json:"state"`
 	Version uint64 `json:"version"`
 	Link    string `json:"link,omitempty"`
+	// Handover is what a hold or a take over answers its owner: the branch,
+	// its head and base, the pull request and the checkout line (design D4).
+	Handover *contract.FactoryHoldHandover `json:"handover,omitempty"`
 }
 
 // factoryToolCommandedItemOf renders one item one call moved.

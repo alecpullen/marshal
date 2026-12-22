@@ -126,6 +126,11 @@ type FactoryItemStatus struct {
 	// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
 	// accept.
 	Actions []string `json:"actions,omitempty"`
+	// Handover is what the hold's owner needs to work on the branch: the
+	// branch, its head and base, the pull request and one line on how to check
+	// it out, or the wait while a step still runs. It is present only while
+	// the item is held.
+	Handover *FactoryHoldHandover `json:"handover,omitempty"`
 	// OwnerActions is what the hold's owner may do now, probed as the owner.
 	// It is present only while the item is held, and absent from Actions.
 	OwnerActions []string `json:"ownerActions,omitempty"`

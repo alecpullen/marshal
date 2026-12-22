@@ -287,6 +287,44 @@ func TestWorkerBuildsOnHeldCommits(t *testing.T) {
 	_ = work
 }
 
+func TestHoldAnswersHandover(t *testing.T) {
+	item, _ := releaseTestItem(t, "aaaa")
+	h := factoryHoldHandover(item)
+	if h == nil {
+		t.Fatal("a held item answered no handover")
+	}
+	if !h.Ready || h.Wait != "" {
+		t.Fatalf("handover = %+v, want it ready with no wait", h)
+	}
+	if h.Branch != item.Branch || h.Head != "aaaa" || h.Base != "base" {
+		t.Fatalf("handover = %+v, want the branch, its head and base", h)
+	}
+	if h.PRNumber != 7 || h.PRURL != "" {
+		t.Fatalf("handover pull request = %d %q, want #7", h.PRNumber, h.PRURL)
+	}
+	if want := "git fetch origin " + item.Branch + " && git checkout -B " + item.Branch + " origin/" + item.Branch; h.Checkout != want {
+		t.Fatalf("checkout = %q, want %q", h.Checkout, want)
+	}
+	if factoryHoldHandover(FactoryItem{ID: "i"}) != nil {
+		t.Fatal("an unheld item answered a handover")
+	}
+}
+
+func TestHandoverNotReadyWhileTaking(t *testing.T) {
+	item, _ := releaseTestItem(t, "aaaa")
+	item.Hold.State = contract.FactoryHoldTaking
+	h := factoryHoldHandover(item)
+	if h == nil {
+		t.Fatal("a taking hold answered no handover")
+	}
+	if h.Ready {
+		t.Fatalf("handover = %+v, want not ready while the step runs", h)
+	}
+	if h.Wait != "Wait for the running step to end before you push" {
+		t.Fatalf("wait = %q, want the running-step wait", h.Wait)
+	}
+}
+
 func TestReleaseContinuePromptNamesCommits(t *testing.T) {
 	item, now := releaseTestItem(t, "aaaa")
 	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}

@@ -18699,6 +18699,71 @@ enum FactoryReleaseMode {
   }
 }
 
+/// FactoryHoldHandover is what a hold's owner needs to work on the branch.
+class FactoryHoldHandover {
+  const FactoryHoldHandover({
+    required this.ready,
+    this.wait,
+    this.branch,
+    this.head,
+    this.base,
+    this.prNumber,
+    this.prurl,
+    this.checkout,
+  });
+
+  /// Ready is false while a step still runs: the owner must not push yet.
+  final bool ready;
+  /// why it is not ready, in words
+  final String? wait;
+  final String? branch;
+  final String? head;
+  final String? base;
+  final int? prNumber;
+  final String? prurl;
+  final String? checkout;
+
+  factory FactoryHoldHandover.fromJson(Map<String, dynamic> json) {
+    return FactoryHoldHandover(
+      ready: json['ready'] as bool,
+      wait: json['wait'] as String?,
+      branch: json['branch'] as String?,
+      head: json['head'] as String?,
+      base: json['base'] as String?,
+      prNumber: (json['prNumber'] as num?)?.toInt(),
+      prurl: json['prUrl'] as String?,
+      checkout: json['checkout'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ready'] = ready;
+    if (wait != null) {
+      json['wait'] = wait;
+    }
+    if (branch != null) {
+      json['branch'] = branch;
+    }
+    if (head != null) {
+      json['head'] = head;
+    }
+    if (base != null) {
+      json['base'] = base;
+    }
+    if (prNumber != null) {
+      json['prNumber'] = prNumber;
+    }
+    if (prurl != null) {
+      json['prUrl'] = prurl;
+    }
+    if (checkout != null) {
+      json['checkout'] = checkout;
+    }
+    return json;
+  }
+}
+
 /// FactoryHoldCommand is the argument of the hold commands.
 class FactoryHoldCommand {
   const FactoryHoldCommand({
@@ -19219,6 +19284,7 @@ class FactoryItemStatus {
     this.asks,
     this.pendingRevision,
     this.actions,
+    this.handover,
     this.ownerActions,
     this.priority,
     this.effectivePriority,
@@ -19334,6 +19400,11 @@ class FactoryItemStatus {
   /// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
   /// accept.
   final List<String>? actions;
+  /// Handover is what the hold's owner needs to work on the branch: the
+  /// branch, its head and base, the pull request and one line on how to check
+  /// it out, or the wait while a step still runs. It is present only while
+  /// the item is held.
+  final FactoryHoldHandover? handover;
   /// OwnerActions is what the hold's owner may do now, probed as the owner.
   /// It is present only while the item is held, and absent from Actions.
   final List<String>? ownerActions;
@@ -19406,6 +19477,10 @@ class FactoryItemStatus {
       actions: _listOrNull(
         json['actions'],
         (value) => value as String,
+      ),
+      handover: _objectOrNull(
+        json['handover'],
+        FactoryHoldHandover.fromJson,
       ),
       ownerActions: _listOrNull(
         json['ownerActions'],
@@ -19489,6 +19564,9 @@ class FactoryItemStatus {
     }
     if (actions != null) {
       json['actions'] = actions!;
+    }
+    if (handover != null) {
+      json['handover'] = handover!.toJson();
     }
     if (ownerActions != null) {
       json['ownerActions'] = ownerActions!;

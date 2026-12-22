@@ -111,6 +111,50 @@ func factoryHoldHolder(h *contract.FactoryItemHold) string {
 	return label
 }
 
+// factoryHoldHandover answers what a hold's owner needs to work on the branch:
+// the branch, its head and base, the pull request, and one line on how to check
+// it out. While the hold is taking, the running step is named as the wait and
+// the owner is told not to push yet (design D4).
+func factoryHoldHandover(i FactoryItem) *contract.FactoryHoldHandover {
+	if i.Hold == nil {
+		return nil
+	}
+	h := &contract.FactoryHoldHandover{
+		Ready:  true,
+		Branch: i.Branch,
+		Head:   strings.TrimSpace(i.Hold.Head),
+		Base:   i.BaseSHA,
+	}
+	if len(i.PRs) > 0 {
+		pr := i.PRs[len(i.PRs)-1]
+		h.PRNumber = pr.Number
+		h.PRURL = pr.URL
+		if strings.TrimSpace(pr.HeadSHA) != "" {
+			h.Head = pr.HeadSHA
+		}
+		if strings.TrimSpace(pr.BaseSHA) != "" {
+			h.Base = pr.BaseSHA
+		}
+	}
+	if len(i.Rounds) > 0 {
+		r := i.Rounds[len(i.Rounds)-1]
+		if strings.TrimSpace(r.BaseSHA) != "" {
+			h.Base = r.BaseSHA
+		}
+		if h.Head == "" && strings.TrimSpace(r.HeadSHA) != "" {
+			h.Head = r.HeadSHA
+		}
+	}
+	if h.Branch != "" {
+		h.Checkout = fmt.Sprintf("git fetch origin %s && git checkout -B %s origin/%s", h.Branch, h.Branch, h.Branch)
+	}
+	if i.Hold.State == contract.FactoryHoldTaking {
+		h.Ready = false
+		h.Wait = "Wait for the running step to end before you push"
+	}
+	return h
+}
+
 // factoryHoldHead answers the commit the item's branch was at when a hold was
 // taken: the last pull request's head, or else the last round's.
 func factoryHoldHead(i FactoryItem) string {

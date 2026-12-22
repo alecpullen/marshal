@@ -24,6 +24,12 @@ import (
 // *json.RawMessage with omitempty would omit it.
 var nullID = json.RawMessage("null")
 
+// defaultMaxLineBytes is the one frame limit both ends of the bridge share:
+// the bridge's maxFrameBytes (web/bridge/child.go) and the agent side's
+// fallback for MaxLineBytes. An oversized frame ends the scanner, and the
+// agent hangs up; the limit is 64 MiB so a large stack or diff passes.
+const defaultMaxLineBytes = 64 << 20
+
 // joinErrors returns the joined error of all non-nil errors. When only
 // one non-nil error is present it is returned unwrapped so callers can
 // use == comparison with sentinel errors (context.Canceled, etc.).
@@ -159,8 +165,9 @@ type Server struct {
 	handlerShutdownTimeout time.Duration
 
 	// MaxLineBytes is the maximum token size for the bufio.Scanner used
-	// in scanLines. If zero or negative, a default of 1 MiB is used.
-	// Set this before calling Serve (F-POL-60).
+	// in scanLines. If zero or negative, defaultMaxLineBytes (64 MiB, the
+	// bridge's maxFrameBytes) is used. Set this before calling Serve
+	// (F-POL-60).
 	MaxLineBytes int
 
 	// EndOnPanic makes a handler's panic end the connection: the panic is
@@ -407,12 +414,14 @@ func (s *Server) Serve(ctx context.Context) error {
 
 // scanLines reads from s.in using a bufio.Scanner and sends each
 // trimmed non-empty line to the frames channel. It exits when the
-// scanner finishes (EOF or error) or serveCtx is cancelled.
+// scanner finishes (EOF or error) or serveCtx is cancelled. A line over
+// the limit ends the scanner without a word, so the limit is logged once
+// before the connection closes.
 func (s *Server) scanLines(serveCtx context.Context, frames chan<- []byte, done chan<- error) {
 	sc := bufio.NewScanner(s.in)
 	maxLine := s.MaxLineBytes
 	if maxLine <= 0 {
-		maxLine = 1 << 20 // 1 MiB default
+		maxLine = defaultMaxLineBytes
 	}
 	sc.Buffer(make([]byte, 0, 64*1024), maxLine)
 	for sc.Scan() {
@@ -427,7 +436,11 @@ func (s *Server) scanLines(serveCtx context.Context, frames chan<- []byte, done 
 			return
 		}
 	}
-	done <- sc.Err()
+	err := sc.Err()
+	if errors.Is(err, bufio.ErrTooLong) {
+		s.log().Error("acp: inbound frame exceeds the line limit", "limit", maxLine)
+	}
+	done <- err
 }
 
 // inflight is one inbound request the server is still handling. A

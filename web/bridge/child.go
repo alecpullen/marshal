@@ -60,6 +60,11 @@ const stderrCap = 64 << 10
 // delivered to every pending request when Stop runs.
 var errStopped = errors.New("bridge: child stopped")
 
+// errFrameTooLarge is returned by writeFrame when a frame is longer than
+// maxFrameBytes: nothing is written, so the caller knows the message never
+// left the bridge and can treat the step as refused rather than uncertain.
+var errFrameTooLarge = errors.New("bridge: the message is too large to send")
+
 // errRequestCancelled is the handler's error when the child cancelled the
 // request; answerRequest answers it as JSON-RPC -32800.
 var errRequestCancelled = errors.New("bridge: the child cancelled the request")
@@ -884,13 +889,18 @@ func (c *Child) handleCancelRequest(params json.RawMessage) {
 
 // writeFrame marshals v as one JSON object and writes it plus a
 // trailing newline to the child's stdin. Concurrent callers are
-// serialized so frames never interleave mid-line.
+// serialized so frames never interleave mid-line. A frame over
+// maxFrameBytes is refused before anything is written: the agent's own
+// scanner could not read it back, and it would hang up on the frame.
 func (c *Child) writeFrame(v any) error {
 	body, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	body = append(body, '\n')
+	if len(body) > maxFrameBytes {
+		return fmt.Errorf("%w: %d bytes, and the limit is %d", errFrameTooLarge, len(body), maxFrameBytes)
+	}
 
 	c.mu.Lock()
 	stdin := c.stdin

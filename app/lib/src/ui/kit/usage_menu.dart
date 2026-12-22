@@ -151,13 +151,21 @@ class UsageMenu extends StatelessWidget {
         // rows' column both fill the height they are given, and an overlay
         // gives a popover the whole screen's, so the body sits in a column
         // that shrinks to it (usage UI design §2.6).
-        child: Box(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Flexible(child: SingleChildScrollView(child: _body(context))),
-            ],
+        // A popover sits over the page, so it carries its own fill: a Box is
+        // unfilled, and the page would show through its rows.
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Ember.of(context).bg,
+            borderRadius: BorderRadius.circular(Radii.panel),
+          ),
+          child: Box(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(child: SingleChildScrollView(child: _body(context))),
+              ],
+            ),
           ),
         ),
       ),

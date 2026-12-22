@@ -243,6 +243,7 @@ import '../ui/floor/rack_fixture.dart'
 import 'floor_list.dart'
     show factoryStatusOf, floorGroupsOf, floorItemBuilder, floorItemFor;
 import 'marshal_screens.dart';
+import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
@@ -3337,7 +3338,7 @@ final screens = <ScreenCase>[
   // popover lists each provider's windows, resets, ages and errors.
   ScreenCase(
     name: 'factory floor · plan usage',
-    ready: () => _floorScreen(usage: _plans()),
+    ready: () => _OpenUsageMenu(child: _floorScreen(usage: _plans())),
     states: {
       for (final kind in requiredStates)
         kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
@@ -3835,6 +3836,51 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _workItemScreen(state: kind),
+    },
+  ),
+  // A stopped run with its progress: the pull request and the implementer's
+  // model in the meta and the Agents table, a plan with a step done and one
+  // where it stopped, and the failed tone for a stop that nobody decided.
+  ScreenCase(
+    name: 'work item · a stopped run with progress',
+    ready: () => _workItemScreen(
+      itemState: 'stopped',
+      decisionKind: 'worker_failed',
+      resumedWorker: true,
+      progressed: true,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'stopped',
+          decisionKind: 'worker_failed',
+          resumedWorker: true,
+          progressed: true,
+        ),
+    },
+  ),
+  // A stopped item nobody is asked about: the chip and the Why block take the
+  // failed tone (red), not the attention one.
+  ScreenCase(
+    name: 'work item · a stopped run in the failed tone',
+    ready: () => _workItemScreen(
+      itemState: 'stopped',
+      decisionKind: null,
+      resumedWorker: true,
+      progressed: true,
+      failedStop: true,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'stopped',
+          decisionKind: null,
+          resumedWorker: true,
+          progressed: true,
+          failedStop: true,
+        ),
     },
   ),
   // An implementer that was parked and then resumed and is working: its spawn
@@ -7060,9 +7106,19 @@ contract.FactoryItem _workItem({
   // The newest round's Open Code Review shadow evidence (factory OCR D4): the
   // Checks tab draws it beside the verdict, and the legacy fixture carries none.
   contract.FactoryOCRRun? ocrRun,
+  // A stop the factory itself recorded as failed (a merge that did not land),
+  // which is the one stop that reads red.
+  bool failedStop = false,
 }) => contract.FactoryItem.fromJson({
   'id': id,
   'title': title,
+  if (failedStop)
+    'completion': {
+      'status': 'failed',
+      'links': <Object?>[],
+      'records': <Object?>[],
+      'stopState': 'failed',
+    },
   'state': reviewingBesideChecks ? 'reviewing' : itemState,
   'stage': reviewingBesideChecks ? 'review' : 'implement',
   'repoId': 'repo-1',
@@ -7648,6 +7704,11 @@ Widget _workItemScreen({
   List<String> leftForPerson = const [],
   List<Map<String, Object?>> proposals = const [],
   bool planChangeActions = false,
+  // A run the page can say a lot about: a pull request in the meta line, the
+  // model the implementer runs on, a plan with one step done and the next one
+  // where it stopped, and the files its branch changes.
+  bool progressed = false,
+  bool failedStop = false,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
@@ -7673,6 +7734,7 @@ Widget _workItemScreen({
       named: named,
       resumedWorker: resumedWorker,
       proposals: proposals,
+      failedStop: failedStop,
     ),
     items: items.isNotEmpty
         ? items
@@ -7687,15 +7749,38 @@ Widget _workItemScreen({
           ],
     status:
         status ??
-        factoryStatusOf(
-          id,
-          priority: 'normal',
-          effectivePriority: 'urgent',
-          inheritedFrom: 'wo-donor',
-        ),
+        (progressed
+            ? contract.FactoryItemStatus(
+                itemID: id,
+                retryNeedsRounds: false,
+                unpushed: 0,
+                unpushedKnown: false,
+                observedAt: '',
+                waitingSince: DateTime.utc(1).toIso8601String(),
+                route: const contract.FactoryProviderPoolRoute(
+                  model: 'claude-sonnet-5-5',
+                ),
+              )
+            : factoryStatusOf(
+                id,
+                priority: 'normal',
+                effectivePriority: 'urgent',
+                inheritedFrom: 'wo-donor',
+              )),
+    progress: progressed
+        ? contract.FactoryWorkerProgress(
+            itemID: id,
+            known: true,
+            tasksDone: const [1],
+          )
+        : null,
   ),
   state: state,
   now: shellNow,
+  pulls: progressed
+      ? [pullView(number: 108, draft: true, factoryItem: id)]
+      : const [],
+  changedFiles: progressed ? 12 : null,
   // The drafts a discard would carry with it, and the action itself: a host
   // that wired none gets a page that only reads (factory-authoring 1 §4.3).
   dependents: dependents,
@@ -11730,4 +11815,57 @@ Widget _usageMenuScreen({StateKind? state}) {
       ),
     ),
   );
+}
+
+/// Opens the first menu anchor below it once the first frame is drawn, so a
+/// case shows a popover open on the real screen, under the real control that
+/// opens it. A popover drawn alone cannot show where it lands or what is
+/// behind it.
+class _OpenUsageMenu extends StatefulWidget {
+  const _OpenUsageMenu({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_OpenUsageMenu> createState() => _OpenUsageMenuState();
+}
+
+class _OpenUsageMenuState extends State<_OpenUsageMenu> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      bool holdsBolt(Element element) {
+        var found = false;
+        void look(Element e) {
+          if (found) return;
+          final w = e.widget;
+          if (w is RichText && w.text.toPlainText().contains('⚡')) {
+            found = true;
+            return;
+          }
+          e.visitChildren(look);
+        }
+
+        look(element);
+        return found;
+      }
+
+      void visit(Element element) {
+        if (element.widget is RawMenuAnchor && holdsBolt(element)) {
+          element.visitChildren(
+            (child) => MenuController.maybeOf(child)?.open(),
+          );
+          return;
+        }
+        element.visitChildren(visit);
+      }
+
+      context.visitChildElements(visit);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

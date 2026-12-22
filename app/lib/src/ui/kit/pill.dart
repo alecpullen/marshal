@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'tip.dart';
+import 'vocabulary.dart';
 
 /// A small outlined chip (design-system.md §5): a fact or a setting, never
 /// an action that leaves the screen.
@@ -10,8 +11,13 @@ import 'tip.dart';
 /// icon needs naming (§9) its tooltip is required.
 class Pill extends StatelessWidget {
   /// A chip of words, with an optional tooltip.
-  const Pill(this.label, {super.key, this.tooltip, this.mono = false})
-    : icon = null;
+  const Pill(
+    this.label, {
+    super.key,
+    this.tooltip,
+    this.mono = false,
+    this.status,
+  }) : icon = null;
 
   /// A chip led by an icon, which its [tooltip] names.
   const Pill.icon(
@@ -20,6 +26,7 @@ class Pill extends StatelessWidget {
     required IconData this.icon,
     required String this.tooltip,
     this.mono = false,
+    this.status,
   });
 
   final String label;
@@ -29,23 +36,31 @@ class Pill extends StatelessWidget {
   /// Set the label in mono: for an identifier such as a branch or a model.
   final bool mono;
 
+  /// Tints the label and its border in the status's colour (D11).
+  final Status? status;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final status = this.status;
+    final ink = status == null ? e.muted : status.color(e);
     final pill = Container(
       padding: const EdgeInsets.symmetric(
         horizontal: Space.s8,
         vertical: Space.s2,
       ),
       decoration: BoxDecoration(
-        border: Border.all(color: e.border, width: Sizes.border),
+        border: Border.all(
+          color: status == null ? e.border : ink,
+          width: Sizes.border,
+        ),
         borderRadius: BorderRadius.circular(Radii.full),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: Sizes.iconInline, color: e.muted),
+            Icon(icon, size: Sizes.iconInline, color: ink),
             const SizedBox(width: Space.s4),
           ],
           Flexible(
@@ -53,7 +68,7 @@ class Pill extends StatelessWidget {
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: (mono ? e.monoSmall : e.caption).tint(e.muted),
+              style: (mono ? e.monoSmall : e.caption).tint(ink),
             ),
           ),
         ],

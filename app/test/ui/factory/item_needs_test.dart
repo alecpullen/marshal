@@ -71,6 +71,15 @@ void main() {
     height: 2200,
   );
 
+  /// Opens the Plan tab, where today's plan view lives (D11): the item opens
+  /// at Overview, so the plan's block is one tab away.
+  Future<void> openPlan(WidgetTester tester) async {
+    await tester.tap(
+      find.descendant(of: find.byType(Tabs), matching: find.text('Plan')),
+    );
+    await tester.pump();
+  }
+
   /// The rows the Plan tab's "Builds on" block draws: the first `Rows` under
   /// the tab, which is the needs — Settings is the second.
   List<RowItem> buildsOnRows(WidgetTester tester) => tester
@@ -84,6 +93,7 @@ void main() {
   testWidgets('builds on shows each need', (tester) async {
     final opened = <String>[];
     await pump(tester, stacked(), items: repo(), onOpenItem: opened.add);
+    await openPlan(tester);
 
     // The block is on the Plan tab, which the item opens at. `Label` is the
     // one uppercase text in the design system (§3).
@@ -104,6 +114,7 @@ void main() {
     tester,
   ) async {
     await pump(tester, stacked(), items: repo());
+    await openPlan(tester);
     expect(
       [for (final row in buildsOnRows(tester)) row.onTap],
       [null, null],
@@ -127,11 +138,9 @@ void main() {
       onOpenItem: opened.add,
     );
 
+    // Pull requests moved under the Changes tab (D11).
     await tester.tap(
-      find.descendant(
-        of: find.byType(Tabs),
-        matching: find.text('Pull requests'),
-      ),
+      find.descendant(of: find.byType(Tabs), matching: find.text('Changes')),
     );
     await tester.pump();
 

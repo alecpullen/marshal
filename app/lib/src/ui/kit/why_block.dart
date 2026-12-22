@@ -19,6 +19,9 @@ class WhyBlock extends StatelessWidget {
     required this.heading,
     required this.sentence,
     this.excerpt,
+    this.detail,
+    this.waiting,
+    this.footer,
     this.actions = const [],
   });
 
@@ -32,6 +35,18 @@ class WhyBlock extends StatelessWidget {
 
   /// The evidence, in mono inside a `codeBg` block.
   final String? excerpt;
+
+  /// What the answer is read against, when the block is also the decision an
+  /// item waits on: the findings, the merges that come first, the answer
+  /// field, a form. It sits between the evidence and the actions.
+  final Widget? detail;
+
+  /// How long the item has waited on the person, short ("7m"), at the end of
+  /// the heading line. Null draws nothing.
+  final String? waiting;
+
+  /// What follows the actions: a refusal, a confirmation, a pending note.
+  final Widget? footer;
 
   final List<AskAction> actions;
 
@@ -62,7 +77,19 @@ class WhyBlock extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(heading, style: e.bodyStrong.tint(headingInk)),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Expanded(
+                  child: Text(heading, style: e.bodyStrong.tint(headingInk)),
+                ),
+                if (waiting case final waiting?) ...[
+                  const SizedBox(width: Space.s12),
+                  Text('waiting $waiting', style: e.monoSmall.tint(e.muted)),
+                ],
+              ],
+            ),
             const SizedBox(height: Space.s8),
             Text.rich(TextSpan(children: emphasis(sentence, e.reading))),
             if (excerpt != null) ...[
@@ -77,6 +104,10 @@ class WhyBlock extends StatelessWidget {
                 child: Text(excerpt, style: e.mono),
               ),
             ],
+            if (detail case final detail?) ...[
+              const SizedBox(height: Space.s12),
+              detail,
+            ],
             if (actions.isNotEmpty) ...[
               const SizedBox(height: Space.s16),
               Wrap(
@@ -84,6 +115,10 @@ class WhyBlock extends StatelessWidget {
                 runSpacing: Space.s8,
                 children: [for (final action in actions) _action(action)],
               ),
+            ],
+            if (footer case final footer?) ...[
+              const SizedBox(height: Space.s8),
+              footer,
             ],
           ],
         ),

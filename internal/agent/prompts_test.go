@@ -30,10 +30,11 @@ func dummyTools() []registry.Tool {
 }
 
 var (
-	promptAccessAsk    = interaction.State{Mode: interaction.ModeAsk, Revision: 1}
-	promptAccessAct    = interaction.State{Mode: interaction.ModeAct, Revision: 1}
-	promptAccessAuto   = interaction.State{Mode: interaction.ModeAct, Auto: true, Revision: 1}
-	promptAccessSystem = interaction.State{Mode: interaction.ModeAct, System: true, Revision: 1}
+	promptAccessAsk       = interaction.State{Mode: interaction.ModeAsk, Revision: 1}
+	promptAccessVerifyAsk = interaction.State{Mode: interaction.ModeAsk, Verify: true, Revision: 1}
+	promptAccessAct       = interaction.State{Mode: interaction.ModeAct, Revision: 1}
+	promptAccessAuto      = interaction.State{Mode: interaction.ModeAct, Auto: true, Revision: 1}
+	promptAccessSystem    = interaction.State{Mode: interaction.ModeAct, System: true, Revision: 1}
 )
 
 func TestBuildSystemPromptIncludesToolArgHints(t *testing.T) {
@@ -1938,6 +1939,44 @@ func TestAskDirectiveMatchesAdmittedCapabilities(t *testing.T) {
 		if !strings.Contains(d, want) {
 			t.Fatalf("Ask directive missing %q:\n%s", want, d)
 		}
+	}
+}
+
+func TestAskDirectiveWithVerify(t *testing.T) {
+	d := interactionDirective(promptAccessVerifyAsk)
+	for _, want := range []string{"tests", "builds", "scripts", "verify grant", "shell.run"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("verify Ask directive missing %q:\n%s", want, d)
+		}
+	}
+	for _, notWant := range []string{"require Act", "mode.request"} {
+		if strings.Contains(d, notWant) {
+			t.Errorf("verify Ask directive should not contain %q:\n%s", notWant, d)
+		}
+	}
+}
+
+func TestAskDirectiveWithoutVerifyUnchanged(t *testing.T) {
+	want := `You are in Ask mode. You can investigate, explain, compare approaches, and discuss or outline designs and plans, but you cannot save those documents or implement them. New actions are limited to read-only tools, read-only shell operations, explicitly read-only MCP tools, read-only delegation (agent.run with "workspace": "shared"), and session bookkeeping or instruction loading. Network requests, tests, builds, dependency installs, scripts, interpreter runs, unknown shell effects, file writes, config writes, and other mutations require Act. Use mode.request to ask the user to grant Act. An allow rule or an ordinary approval cannot widen Ask. Ask does not force a numbered plan, a short Q&A response, or a special role.`
+	if got := interactionDirective(promptAccessAsk); got != want {
+		t.Fatalf("plain Ask directive changed:\n got: %s\nwant: %s", got, want)
+	}
+}
+
+func TestInteractionStateSaysVerify(t *testing.T) {
+	msg := BuildInteractionStateMessage(promptAccessVerifyAsk)
+	if !strings.Contains(msg.Content, "verify=on") {
+		t.Fatalf("interaction state missing verify=on:\n%s", msg.Content)
+	}
+	if !strings.Contains(msg.Content, "mode=Ask") {
+		t.Fatalf("interaction state missing mode=Ask:\n%s", msg.Content)
+	}
+}
+
+func TestInteractionStateWithoutVerifyUnchanged(t *testing.T) {
+	want := "Current interaction state: mode=Ask, Auto=off, System=off, revision=1. This is the authoritative state for this request; it supersedes the turn-start description above."
+	if got := BuildInteractionStateMessage(promptAccessAsk).Content; got != want {
+		t.Fatalf("plain interaction state changed:\n got: %s\nwant: %s", got, want)
 	}
 }
 

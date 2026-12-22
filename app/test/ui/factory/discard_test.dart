@@ -40,6 +40,13 @@ void main() {
     ),
   );
 
+  /// Opens the header's `⋯` menu, where every action but the first two
+  /// decisions lives (D11).
+  Future<void> openMore(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pumpAndSettle();
+  }
+
   testWidgets('discard is offered only on a draft', (tester) async {
     var calls = 0;
     await pump(
@@ -47,6 +54,7 @@ void main() {
       factoryItem(id: 'item-1', state: 'draft'),
       onDiscard: (_, _) => calls++,
     );
+    await openMore(tester);
     expect(find.text(discardDraftLabel), findsOneWidget);
 
     // The same wiring on an item that has left draft: no discard, because only
@@ -56,6 +64,8 @@ void main() {
       factoryItem(id: 'item-2', state: 'implementing'),
       onDiscard: (_, _) => calls++,
     );
+    // No action is left in the header's menu, so it is not drawn at all.
+    expect(find.byTooltip('More actions'), findsNothing);
     expect(find.text(discardDraftLabel), findsNothing);
     expect(calls, 0);
   });
@@ -77,6 +87,7 @@ void main() {
       },
     );
 
+    await openMore(tester);
     await tester.tap(find.text(discardDraftLabel));
     await tester.pumpAndSettle();
 
@@ -110,6 +121,7 @@ void main() {
       },
     );
 
+    await openMore(tester);
     await tester.tap(find.text(discardDraftLabel));
     await tester.pumpAndSettle();
     expect(find.text('Discard this draft?'), findsOneWidget);
@@ -136,6 +148,7 @@ void main() {
       onDiscard: (_, _) => calls++,
     );
 
+    await openMore(tester);
     await tester.tap(find.text(discardDraftLabel));
     await tester.pumpAndSettle();
 
@@ -162,6 +175,7 @@ void main() {
       onDiscard: (_, _) => calls++,
     );
 
+    await openMore(tester);
     await tester.tap(find.text(discardDraftLabel));
     await tester.pumpAndSettle();
 

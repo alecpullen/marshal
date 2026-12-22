@@ -2667,6 +2667,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           composerFor: widget.services.compose.composerFor,
           now: widget.services.fleet.store.now,
           density: widget.services.preferences.density,
+          parkedTranscriptFor: widget.services.fleet.parkedTranscriptFor,
           onRetry: () => unawaited(factory.refresh(thread.host)),
           // A worker's request is answered here as it is in Needs you: the
           // inbox owns the ask, and the item's status is asked for again once

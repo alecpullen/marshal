@@ -672,6 +672,34 @@ func TestChildOversizedFrameFailsTheChild(t *testing.T) {
 	})
 }
 
+// TestWriteFrameRefusesOversize pins design D4: a frame over maxFrameBytes
+// is refused before anything is written, and the child keeps answering.
+func TestWriteFrameRefusesOversize(t *testing.T) {
+	prev := maxFrameBytes
+	maxFrameBytes = 1 << 20
+	defer func() { maxFrameBytes = prev }()
+
+	c := newTestChild(t, "normal")
+	if err := c.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer c.Stop()
+
+	ctx, cancel := testContext(t)
+	defer cancel()
+	_, err := c.Request(ctx, "session/new", map[string]any{"cwd": "/tmp", "pad": strings.Repeat("x", 2<<20)})
+	if !errors.Is(err, errFrameTooLarge) {
+		t.Fatalf("Request error = %v, want errFrameTooLarge", err)
+	}
+	if !strings.Contains(err.Error(), "limit is 1048576") {
+		t.Fatalf("Request error = %q, want it to name the limit", err)
+	}
+	// The refused frame was never written, so the child is still usable.
+	if _, err := c.Request(ctx, "ping", nil); err != nil {
+		t.Fatalf("the child was unusable after a refused frame: %v", err)
+	}
+}
+
 func TestChildConcurrentRequests(t *testing.T) {
 	c := newTestChild(t, "normal")
 	if err := c.Start(); err != nil {

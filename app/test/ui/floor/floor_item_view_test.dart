@@ -479,7 +479,7 @@ void main() {
 
     expect(find.text('Urgent · inherited'), findsOneWidget);
     expect(find.text('Inherited from'), findsOneWidget);
-    await tester.tap(find.widgetWithText(Btn, 'Urgent fix'));
+    await tester.tap(find.text('Urgent fix'));
     await tester.pump();
     expect(opened, [('strix', 'wo-donor')]);
   });

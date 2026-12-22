@@ -3007,6 +3007,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		prePushRepair = true
 	}
 	if kind == "implement" {
+		if factoryEscalationRestoreDue(i) {
+			// The fallback route's rounds are spent: switch the implementer
+			// back to the route the approval before the fallback recorded
+			// before deriving this implement.
+			if err := factoryEscalationRestore(&i, now); err != nil {
+				return item, nil, err
+			}
+		}
 		// continuesRound is set when this turn is the newest round's own work
 		// continued rather than a new round opened (design D2). The rules that
 		// govern a new round — readiness, progress, convergence, the allowance —
@@ -3138,7 +3146,18 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 			reviews := factoryApprovalReviews(i)
 			if factoryReviewsNotConverging(reviews) && !factoryGrantIsAfter(i, reviews[len(reviews)-1].Round.FinishedAt) {
-				factoryDecision(&i, "not_converging", factoryNotConvergingReason(i, reviews), now)
+				reason := factoryNotConvergingReason(i, reviews)
+				acted, tried, err := factoryEscalateFrom(&i, "not_converging", reason, now)
+				if err != nil {
+					return item, nil, err
+				}
+				if acted {
+					return i, nil, nil
+				}
+				if len(tried) > 0 {
+					reason += "; already tried: " + strings.Join(tried, ", ")
+				}
+				factoryDecision(&i, "not_converging", reason, now)
 				return i, nil, nil
 			}
 		}
@@ -3165,6 +3184,16 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "partial" {
 					reason += "; still to do: " + factoryRemainingMessage(last.Outcome.Report.Remaining)
 				}
+			}
+			acted, tried, err := factoryEscalateFrom(&i, "exhausted", reason, now)
+			if err != nil {
+				return item, nil, err
+			}
+			if acted {
+				return i, nil, nil
+			}
+			if len(tried) > 0 {
+				reason += "; already tried: " + strings.Join(tried, ", ")
 			}
 			factoryDecision(&i, "exhausted", reason, now)
 			return i, nil, nil
@@ -9037,7 +9066,47 @@ func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffec
 			// much space is free on it (factory-worker-tmp, R4).
 			reason += workerTmpFreeText()
 		}
-		next, err := CompleteFactoryEffect(*dst, e.ID, FactoryOutcome{EffectID: e.ID, Error: reason, Confirmed: true}, c.now())
+		now := c.now()
+		// A step whose stall retries are spent takes the escalation ladder
+		// before it becomes a worker failure (factory stop escalation R4a): a
+		// guided round, then a fallback route, then the person.
+		approvalsBefore := len(dst.Approvals)
+		acted, tried, roundErr := factoryEscalateFrom(dst, "exhausted", reason, now)
+		if roundErr != nil {
+			return roundErr
+		}
+		if acted {
+			if len(dst.Approvals) > approvalsBefore {
+				// The fallback rung moved the implementer route: the stalled
+				// turn is not re-dispatched on the worker that started under
+				// the previous route — that turn would never be governed by
+				// the fallback route, and its review would spend the fallback
+				// round. The turn is settled as a failed one without a
+				// decision, so the next derive sees the moved route and
+				// spawns a fresh implementer on the fallback route, which
+				// opens the fallback round there.
+				last.Status = "completed"
+				last.Outcome = &FactoryOutcome{EffectID: last.ID, Error: reason, Confirmed: true}
+				dst.Stage = last.Kind
+				dst.History = append(dst.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: last.ID, Message: last.Kind})
+				return nil
+			}
+			// The guided rung granted a round on the route in force: the
+			// granted round re-dispatches the step, and the effect is prepared
+			// the same way the in-budget stall retry prepares it.
+			if d := last.Delegated; d != nil && d.State == factoryDelegatedDispatched {
+				next := *d
+				next.State = factoryDelegatedPrepared
+				last.Delegated = &next
+			} else {
+				last.Status = "prepared"
+			}
+			return nil
+		}
+		if len(tried) > 0 {
+			reason += "; already tried: " + strings.Join(tried, ", ")
+		}
+		next, err := CompleteFactoryEffect(*dst, e.ID, FactoryOutcome{EffectID: e.ID, Error: reason, Confirmed: true}, now)
 		if err != nil {
 			return err
 		}

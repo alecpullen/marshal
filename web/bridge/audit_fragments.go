@@ -229,6 +229,12 @@ var auditFragments = map[string]auditFragment{
 
 	// The library.
 	"DELETE /api/library/memory/{id}":            {Fragment: "removed a memory"},
+	"POST /api/library/preferences":              {Fragment: "created a preference"},
+	"PATCH /api/library/preferences/{id}":        {Fragment: "edited a preference"},
+	"POST /api/library/preferences/{id}/approve": {Fragment: "approved a preference"},
+	"POST /api/library/preferences/{id}/dismiss": {Fragment: "dismissed a preference"},
+	"POST /api/library/preferences/{id}/forget":  {Fragment: "forgot a preference"},
+	"POST /api/library/preferences/convert":      {Fragment: "converted a suggestion into a preference"},
 	"POST /api/library/memory/{id}/promote":      {Fragment: "promoted a memory"},
 	"POST /api/library/memory/{id}/confidence":   {Fragment: "set a memory's confidence"},
 	"PATCH /api/library/suggestions/{id}":        {Fragment: "edited a suggestion"},

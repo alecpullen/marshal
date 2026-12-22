@@ -8,6 +8,11 @@ export '../client/contract.g.dart'
     show
         MemoryEntry,
         MemorySuggestion,
+        PreferenceCitation,
+        PreferenceEntry,
+        PreferenceMutationResult,
+        PreferenceSource,
+        PreferencesResult,
         PluginContents,
         PluginEntry,
         PluginScan,

@@ -919,6 +919,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // Retry-After, a start the drain refused → 503 with Retry-After and the
 // daemon_draining code, anything else from the child → 502.
 func writeErr(w http.ResponseWriter, err error) {
+	var child *childError
+	if errors.As(err, &child) {
+		if code, message, ok := child.refusal(); ok && code == "no_database" {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": message})
+			return
+		}
+	}
 	var unsupported ErrUnsupported
 	var rpc *rpcError
 	var budget ErrBudget

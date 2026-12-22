@@ -104,6 +104,18 @@
     "body": []
   },
   {
+    "method": "approvePreference",
+    "http": "POST",
+    "path": "/api/library/preferences/p-1/approve",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "revision",
+      "text"
+    ]
+  },
+  {
     "method": "approveSuggestion",
     "http": "POST",
     "path": "/api/library/suggestions/1/approve",
@@ -244,6 +256,17 @@
     ]
   },
   {
+    "method": "convertSuggestionToPreference",
+    "http": "POST",
+    "path": "/api/library/preferences/convert",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "suggestionId"
+    ]
+  },
+  {
     "method": "convertWorkingDraft",
     "http": "POST",
     "path": "/api/factory/working-drafts/draft-1/convert",
@@ -355,6 +378,17 @@
       "requestId",
       "spec",
       "title"
+    ]
+  },
+  {
+    "method": "createPreference",
+    "http": "POST",
+    "path": "/api/library/preferences",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "text"
     ]
   },
   {
@@ -597,6 +631,17 @@
     ]
   },
   {
+    "method": "dismissPreference",
+    "http": "POST",
+    "path": "/api/library/preferences/p-1/dismiss",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "revision"
+    ]
+  },
+  {
     "method": "dismissSkillDraft",
     "http": "POST",
     "path": "/api/library/skills/drafts/dismiss",
@@ -614,6 +659,18 @@
     ],
     "body": [
       "revision"
+    ]
+  },
+  {
+    "method": "editPreference",
+    "http": "PATCH",
+    "path": "/api/library/preferences/p-1",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "revision",
+      "text"
     ]
   },
   {
@@ -945,6 +1002,17 @@
     "path": "/api/repos/repo-1/factory-capabilities",
     "query": [],
     "body": []
+  },
+  {
+    "method": "forgetPreference",
+    "http": "POST",
+    "path": "/api/library/preferences/p-1/forget",
+    "query": [
+      "project"
+    ],
+    "body": [
+      "revision"
+    ]
   },
   {
     "method": "freezePlan",
@@ -1283,6 +1351,15 @@
     "http": "POST",
     "path": "/api/automations/review/drafts/draft-1/post",
     "query": [],
+    "body": []
+  },
+  {
+    "method": "preferences",
+    "http": "GET",
+    "path": "/api/library/preferences",
+    "query": [
+      "project"
+    ],
     "body": []
   },
   {

@@ -99,6 +99,7 @@ import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/host_grants_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/library_model.dart';
+import 'package:marshal_app/src/model/preferences_model.dart' as preferences;
 import 'package:marshal_app/src/model/suggestions_model.dart' as suggestions;
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/marshal_activity.dart';
@@ -162,6 +163,7 @@ import 'package:marshal_app/src/ui/library/memory_tab.dart';
 import 'package:marshal_app/src/ui/library/plugins_tab.dart';
 import 'package:marshal_app/src/ui/library/sessions_tab.dart';
 import 'package:marshal_app/src/ui/library/skills_tab.dart';
+import 'package:marshal_app/src/ui/library/preferences_section.dart';
 import 'package:marshal_app/src/ui/library/suggestions_section.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
@@ -1317,6 +1319,171 @@ ScreenCase _suggestionsCase(
         state: kind,
         pending: pending,
         resolved: resolved,
+        error: error,
+      ),
+  },
+);
+
+/// One pending preference proposal: cited turns that resolve, with its
+/// original model wording and rationale.
+const _pendingPreference = preferences.PreferenceEntry(
+  id: 'p-1',
+  state: 'pending',
+  origin: 'reflection',
+  text: 'run the focused tests first',
+  originalText: 'run the focused tests first',
+  rationale: 'user asked and the test passed',
+  revision: 1,
+  sources: [
+    preferences.PreferenceSource(
+      origin: 'reflection',
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      reflectionID: '7',
+      rationale: 'user asked and the test passed',
+      citations: [
+        preferences.PreferenceCitation(turn: 'Turns 1', accessible: true),
+      ],
+    ),
+  ],
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+);
+
+/// One pending proposal whose every cited turn is gone.
+const _unavailableSourcePreference = preferences.PreferenceEntry(
+  id: 'p-2',
+  state: 'pending',
+  origin: 'reflection',
+  text: 'name test files after the behaviour',
+  originalText: 'name test files after the behaviour',
+  rationale: 'user asked and the test passed',
+  revision: 1,
+  sources: [
+    preferences.PreferenceSource(
+      origin: 'reflection',
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      reflectionID: '8',
+      rationale: 'user asked and the test passed',
+      citations: [
+        preferences.PreferenceCitation(turn: 'Turns 2', accessible: false),
+      ],
+    ),
+  ],
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+);
+
+/// One active preference the person authored directly: no citations exist.
+const _manualPreference = preferences.PreferenceEntry(
+  id: 'p-3',
+  state: 'active',
+  origin: 'manual',
+  text: 'keep commits small and focused',
+  revision: 1,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+);
+
+/// One active preference confirmed from a reflection.
+const _confirmedPreference = preferences.PreferenceEntry(
+  id: 'p-4',
+  state: 'active',
+  origin: 'reflection',
+  text: 'prefer short file names',
+  originalText: 'prefer short file names',
+  rationale: 'user asked and the test passed',
+  revision: 2,
+  sources: [
+    preferences.PreferenceSource(
+      origin: 'reflection',
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      reflectionID: '7',
+      rationale: 'user asked and the test passed',
+      citations: [
+        preferences.PreferenceCitation(turn: 'Turns 1', accessible: true),
+      ],
+    ),
+  ],
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+);
+
+/// One resolved preference in a given state.
+preferences.PreferenceEntry _resolvedPreference(String id, String state) =>
+    preferences.PreferenceEntry(
+      id: id,
+      state: state,
+      origin: 'reflection',
+      text: 'use the shared cache',
+      originalText: 'use the shared cache',
+      rationale: 'user asked and the test passed',
+      revision: 2,
+      resolvedAt: '2026-11-17T03:06:00Z',
+      createdAt: '2026-11-17T03:00:00Z',
+      updatedAt: '2026-11-17T03:05:00Z',
+    );
+
+/// One forgotten tombstone: no wording, rationale or citations kept.
+const _forgottenPreference = preferences.PreferenceEntry(
+  id: 'p-9',
+  state: 'forgotten',
+  origin: 'reflection',
+  text: '',
+  revision: 3,
+  sources: [
+    preferences.PreferenceSource(
+      origin: 'reflection',
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      reflectionID: '7',
+    ),
+  ],
+  resolvedAt: '2026-11-17T03:06:00Z',
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+);
+
+/// The Preferences section pumped inside the app, with one fixture.
+Widget _preferences({
+  StateKind? state,
+  List<preferences.PreferenceEntry> entries = const [_pendingPreference],
+  String? unavailable,
+  String? error,
+}) {
+  final model = preferences.PreferencesModel.fixture(
+    entries,
+    project: '/home/u/marshal',
+    unavailable: unavailable,
+    error: error,
+  );
+  return EmberApp(
+    brightness: Brightness.light,
+    home: SingleChildScrollView(
+      padding: const EdgeInsets.all(Space.s20),
+      child: PreferencesSection(model: model, state: state),
+    ),
+  );
+}
+
+/// One registered Preferences screen case, with every required state.
+ScreenCase _preferencesCase(
+  String name, {
+  List<preferences.PreferenceEntry> entries = const [_pendingPreference],
+  String? unavailable,
+  String? error,
+}) => ScreenCase(
+  name: name,
+  ready: () =>
+      _preferences(entries: entries, unavailable: unavailable, error: error),
+  states: {
+    for (final kind in requiredStates)
+      kind: () => _preferences(
+        state: kind,
+        entries: entries,
+        unavailable: unavailable,
         error: error,
       ),
   },
@@ -4891,6 +5058,40 @@ final screens = <ScreenCase>[
   _suggestionsCase(
     'library · suggestions · unavailable ledger',
     error: 'The daemon has no database for this project.',
+  ),
+  _preferencesCase('library · preferences'),
+  _preferencesCase(
+    'library · preferences · pending',
+    entries: const [_pendingPreference],
+  ),
+  _preferencesCase(
+    'library · preferences · active',
+    entries: const [_manualPreference, _confirmedPreference],
+  ),
+  _preferencesCase('library · preferences · empty', entries: const []),
+  _preferencesCase(
+    'library · preferences · dismissed',
+    entries: [_resolvedPreference('p-5', 'dismissed')],
+  ),
+  _preferencesCase(
+    'library · preferences · covered',
+    entries: [_resolvedPreference('p-6', 'covered')],
+  ),
+  _preferencesCase(
+    'library · preferences · forgotten',
+    entries: const [_forgottenPreference],
+  ),
+  _preferencesCase(
+    'library · preferences · inaccessible source',
+    entries: const [_unavailableSourcePreference],
+  ),
+  _preferencesCase(
+    'library · preferences · stale revision',
+    error: 'preference revision is stale',
+  ),
+  _preferencesCase(
+    'library · preferences · unavailable ledger',
+    unavailable: 'preferences unavailable: no host-local preference ledger',
   ),
   ScreenCase(
     name: 'settings · hosts',

@@ -2500,8 +2500,39 @@ class FactoryStore extends ChangeNotifier {
 
   /// Stops the work, keeping what it produced. It is destructive and the
   /// screen confirms it first. It is not [stop], which stops the poller.
+  ///
+  /// A stop is a pause: the item stays `stopped` and can be resumed with
+  /// [resumeItem] (factory pause and close D4).
   Future<FactoryItem> stopItem(String host, String id, {String reason = ''}) =>
       command(host, id, _command({'kind': 'stop', 'reason': reason}));
+
+  /// Continues a paused item (factory pause and close D1): the bridge refuses
+  /// it unless the item is `stopped`. The reason travels with the `resumed`
+  /// event, and the item returns to the state its newest effect implies.
+  Future<FactoryItem> resumeItem(
+    String host,
+    String id, {
+    String reason = '',
+  }) => command(host, id, _command({'kind': 'resume', 'reason': reason}));
+
+  /// Ends the work, whether or not it landed (factory pause and close D3). It
+  /// is the one manual end, and a reason is required. With [closePR], the
+  /// factory comments the reason on the open pull request and closes it too;
+  /// without it the pull request is left open.
+  Future<FactoryItem> closeItem(
+    String host,
+    String id, {
+    required String reason,
+    bool closePR = false,
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'close',
+      'reason': reason,
+      'close': {'closePR': closePR},
+    }),
+  );
 
   /// Discards a draft: it leaves every list, the queue and the Floor, and it
   /// can never be approved (factory-authoring 1 D1). It is not [stopItem],

@@ -12,6 +12,7 @@ import 'adopt_head_sheet.dart';
 import 'convergence_card.dart';
 import 'delivery_choice_sheet.dart';
 import 'merge_run_sheet.dart';
+import 'reason_sheet.dart';
 import 'recovery_form.dart';
 
 /// What the item waits on a person for, as the cards its thread pins at the
@@ -47,6 +48,8 @@ class ItemAsks extends StatefulWidget {
     this.onProposeChange,
     this.onDropNeed,
     this.onStop,
+    this.onResume,
+    this.onClose,
     this.onAccept,
     this.onAdoptHead,
     this.onStopWorker,
@@ -110,8 +113,17 @@ class ItemAsks extends StatefulWidget {
   /// item rather than from its prose.
   final Future<void> Function(String needID)? onDropNeed;
 
-  /// Stops the work, after the confirmation the screen shows.
+  /// Pauses the work, after the confirmation the screen shows.
   final Future<void> Function()? onStop;
+
+  /// Continues a paused item (factory pause and close D1). Null on a host
+  /// that cannot resume it, which draws no such action.
+  final Future<void> Function()? onResume;
+
+  /// Ends the work, with the reason the person gives and whether to close the
+  /// pull request too (factory pause and close D3). Null on a host that cannot
+  /// close, which draws no such action.
+  final Future<void> Function(String reason, bool closePR)? onClose;
 
   /// Accepts the findings the item stopped on, with the reason the person
   /// gives: the answer design C5 gives a stop on known findings. It names the
@@ -162,6 +174,19 @@ const stopWorkerLoss =
     'resumes from them when you retry. If the worker is in the middle of a '
     'turn nothing is stopped.';
 
+/// What a close asks, and what it does: the item ends and cannot be reopened
+/// (factory pause and close D3).
+const closeWorkTitle = 'End this work?';
+const closeWorkBody =
+    'The item is closed and cannot be reopened. Its branch and its pull '
+    'request stay.';
+const closeReasonHint = 'Why this work is ending';
+const closeReasonRequired = 'A close needs a reason';
+const closePRLabel = 'Also close the pull request';
+const closePRSelectedLabel = 'Closing the pull request too';
+const closePRExplains =
+    'The reason is commented on the pull request and it is closed.';
+
 class _ItemAsksState extends State<ItemAsks> {
   /// The person's unsaved work: the screen's when it keeps one, so a poll or a
   /// worker drill-in does not lose it.
@@ -170,6 +195,21 @@ class _ItemAsksState extends State<ItemAsks> {
 
   /// What the retry's fields hold now: the card's one action sends them.
   RecoveryChoice _choice = const RecoveryChoice();
+
+  /// The reason the person typed for a close, kept after a refusal so
+  /// deciding again costs no retyping (factory pause and close D3).
+  final _closeReason = TextEditingController();
+
+  /// The ask whose Close form is open, or null: pressing Close asks for the
+  /// reason and whether to close the pull request before anything is sent.
+  String? _closing;
+
+  /// Whether the pull request is closed with the item: the form's own choice,
+  /// off unless the person turns it on.
+  bool _closePR = false;
+
+  /// The bridge's refusal of the last close, in its own words (§7).
+  String? _closeError;
 
   /// Whether the person asked for the rounds and profile form on a card the
   /// status did not make one (factory-legibility D4): the allowance is not
@@ -259,7 +299,9 @@ class _ItemAsksState extends State<ItemAsks> {
       _adoptError = null;
       _retryError = null;
       _deliveryError = null;
+      _closeError = null;
       _changing = false;
+      _closing = null;
     }
     _draft.settle(widget.item.version);
   }
@@ -268,6 +310,7 @@ class _ItemAsksState extends State<ItemAsks> {
   void dispose() {
     _draft.removeListener(_changed);
     if (_ownsDraft) _draft.dispose();
+    _closeReason.dispose();
     super.dispose();
   }
 
@@ -499,6 +542,12 @@ class _ItemAsksState extends State<ItemAsks> {
             onChanged: (choice) => setState(() => _choice = choice),
           ),
         ],
+        // The Close form, drawn in place as the retry's is: the reason and
+        // whether to close the pull request (factory pause and close D3).
+        if (_closing == ask.id) ...[
+          const SizedBox(height: Space.s12),
+          _closeForm(context, ask, enabled),
+        ],
         if (_attesting == ask.id) ...[
           const SizedBox(height: Space.s8),
           ConfirmAction(
@@ -560,6 +609,96 @@ class _ItemAsksState extends State<ItemAsks> {
           widget.item.retryNeedsMerges ||
           _changing);
 
+  /// The Close form, drawn in place beneath the card: the reason, whether to
+  /// close the pull request, and the one primary action, drawn disabled with
+  /// its reason until there are words (design-system.md §7, §9). It is the
+  /// retry form's own shape, never a second component.
+  Widget _closeForm(BuildContext context, model.Ask ask, bool enabled) {
+    final e = Ember.of(context);
+    final sending = _draft.isPending(ask.id);
+    final ready = _closeReason.text.trim().isNotEmpty;
+    final button = Btn.primary(
+      closeLabel,
+      onTap: enabled && !sending && ready ? () => _close(ask) : null,
+    );
+    final error = _closeError;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(closeWorkTitle, style: e.bodyStrong),
+        const SizedBox(height: Space.s4),
+        Text(closeWorkBody, style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s12),
+        Field(
+          label: reasonLabel,
+          controller: _closeReason,
+          hint: closeReasonHint,
+          enabled: enabled && !sending,
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _close(ask),
+        ),
+        const SizedBox(height: Space.s8),
+        Btn(
+          _closePR ? closePRSelectedLabel : closePRLabel,
+          icon: _closePR ? Glyphs.checkmark : null,
+          onTap: sending ? null : () => setState(() => _closePR = !_closePR),
+        ),
+        const SizedBox(height: Space.s4),
+        Text(closePRExplains, style: e.small.tint(e.muted)),
+        if (error != null) ...[
+          const SizedBox(height: Space.s12),
+          StateMessage.error(
+            message: error,
+            retry: StateAction('Try again', onTap: () => _close(ask)),
+          ),
+        ],
+        const SizedBox(height: Space.s16),
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            ready || sending
+                ? button
+                : Tip(message: closeReasonRequired, child: button),
+            Btn('Cancel', onTap: () => setState(() => _closing = null)),
+          ],
+        ),
+        if (sending) ...[
+          const SizedBox(height: Space.s4),
+          Text('Sending…', style: e.small.tint(e.muted)),
+        ],
+      ],
+    );
+  }
+
+  /// Closes the item with the reason the person typed and whether they chose
+  /// to close the pull request too (factory pause and close D3). A refusal is
+  /// the bridge's own words, kept beneath the form with the reason still in
+  /// place (§7).
+  void _close(model.Ask ask) {
+    final close = widget.onClose;
+    if (close == null) return;
+    final reason = _closeReason.text.trim();
+    if (reason.isEmpty) return;
+    final closePR = _closePR;
+    _run(ask.id, () async {
+      setState(() => _closeError = null);
+      try {
+        await close(reason, closePR);
+        if (!mounted) return;
+        setState(() {
+          _closing = null;
+          _closePR = false;
+          _closeReason.clear();
+        });
+      } catch (error) {
+        if (mounted) setState(() => _closeError = describeFailure(error));
+      }
+    });
+  }
+
   /// Which limit the retry [ask] extends: the conflict-merge cap when the
   /// bridge says a retry must grant merges, else the repair allowance
   /// (design D3, D7).
@@ -591,6 +730,8 @@ class _ItemAsksState extends State<ItemAsks> {
   bool _hostCanTake(String label) => switch (label) {
     adoptHeadLabel => widget.onAdoptHead != null,
     stopWorkerLabel => widget.onStopWorker != null,
+    resumeLabel => widget.onResume != null,
+    closeLabel => widget.onClose != null,
     finishHereLabel ||
     newPullRequestLabel ||
     handOverLabel => widget.onDeliveryChoice != null,
@@ -766,6 +907,15 @@ class _ItemAsksState extends State<ItemAsks> {
               ),
             const model.AskAction(stopLabel),
           ];
+    // The Close form is showing, so the action that opens it has nothing
+    // left to do: pressing Close again asks nothing new (factory pause and
+    // close D3, design D7's pattern).
+    if (_closing == ask.id) {
+      return [
+        for (final action in actions)
+          if (action.label != closeLabel) action,
+      ];
+    }
     // The form is showing, so the action that opens it has nothing left to
     // do (factory-legibility D4).
     if (!_showsForm(ask)) return actions;
@@ -1095,6 +1245,17 @@ class _ItemAsksState extends State<ItemAsks> {
             _run(ask.id, () async {
               await widget.onStop?.call();
             });
+          // Resume is one click: a paused item continues where its newest
+          // effect left it (factory pause and close D1).
+          case resumeLabel:
+            _run(ask.id, () async {
+              await widget.onResume?.call();
+            });
+          // Close is the one manual end, and it asks for the reason and
+          // whether to close the pull request first (factory pause and close
+          // D3). The form is drawn in place, as the retry's is.
+          case closeLabel:
+            setState(() => _closing = ask.id);
           case workerStoppedLabel:
             setState(() => _attesting = ask.id);
           case stopWorkerLabel:

@@ -1864,6 +1864,41 @@ List<Ask> asksOf(
     );
   }
 
+  // A paused item has nothing to answer: the bridge clears the decision when
+  // it stops, and admits Resume and Close on the stopped item alone
+  // (factory pause and close D1, D3). The card offers exactly those two, in
+  // the order the bridge served them, with Resume never Close as the primary:
+  // a close cannot be undone.
+  if (item.state == 'stopped') {
+    final served = [
+      for (final action in status?.actions ?? const <String>[])
+        if (action == 'resume' || action == 'close') action,
+    ];
+    if (served.isNotEmpty) {
+      asks.add(
+        Ask(
+          host: host,
+          id: '${item.id}:paused',
+          kind: AskKind.recovery,
+          thread: thread,
+          title: pausedAskTitle,
+          body: pausedAskBody,
+          actions: [
+            for (final kind in served)
+              AskAction(
+                kind == 'resume' ? resumeLabel : closeLabel,
+                primary: kind == served.first,
+              ),
+          ],
+          since: since,
+          source: AskSource.factory,
+          project: item.projectRoot,
+          scope: AskScope.projectWide,
+        ),
+      );
+    }
+  }
+
   // The bridge answers a decision only when its kind is exactly a question
   // (`web/bridge/factory_controller.go`). Every other kind says what the work
   // waits for, and offers the one command that kind can take: a retry for a
@@ -3709,6 +3744,10 @@ const stopLabel = 'Pause';
 const resumeLabel = 'Resume';
 const closeLabel = 'Close';
 const needFailedAskTitle = 'The work this builds on has stopped';
+const pausedAskTitle = 'The work is paused';
+const pausedAskBody =
+    'Resume it to go on from where it stopped, or close it to end it for '
+    'good.';
 const needConflictAskTitle = 'The work this builds on has moved';
 const retargetAskTitle = 'The pull request has to move to another base';
 

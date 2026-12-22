@@ -1,3 +1,4 @@
+import '../../model/age.dart';
 import '../../model/work_item_model.dart';
 import '../kit/kit.dart';
 
@@ -9,17 +10,21 @@ import '../kit/kit.dart';
 /// screen behind it opens that agent's transcript. A host that passes none
 /// draws the rows as facts, which is what the read-only thread needs.
 class AgentsTab extends StatelessWidget {
-  const AgentsTab({super.key, required this.item, this.onOpen});
+  const AgentsTab({super.key, required this.item, this.onOpen, this.now});
 
   final WorkItemView item;
 
   /// Opens a worker's conversation. Null leaves the rows closed.
   final void Function(WorkItemWorker worker)? onOpen;
 
+  /// What relative ages are measured against.
+  final DateTime? now;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final open = onOpen;
+    final at = now ?? DateTime.now();
     // An item with no worker draws no table: the section is a fact about the
     // workers the factory started, so an empty one is left out (D11).
     if (item.workers.isEmpty) return const SizedBox.shrink();
@@ -64,7 +69,17 @@ class AgentsTab extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: e.small.tint(e.muted),
                 ),
-                Text('—', style: e.mono.tint(e.faint)),
+                // When the worker's newest step ran, read from the item's
+                // effects; "—" only when the record names none.
+                switch (worker.at) {
+                  null => Text('—', style: e.mono.tint(e.faint)),
+                  final stamp => Text(
+                    relativeAge(stamp, at),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.monoSmall.tint(e.muted),
+                  ),
+                },
               ]),
           ],
         ),

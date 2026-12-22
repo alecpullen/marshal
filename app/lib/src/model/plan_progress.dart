@@ -64,6 +64,11 @@ class PlanTaskStep {
   final PlanTaskState state;
 
   /// How long the step took, already in words: "8m". Null draws none.
+  ///
+  /// The bridge's `FactoryWorkerProgress` reports only the task numbers the
+  /// commits name (`tasksDone`), with no per-task duration, so this build
+  /// leaves it null and the checklist draws no duration. A contract field is
+  /// outside this round's scope.
   final String? duration;
 }
 

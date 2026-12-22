@@ -7,10 +7,13 @@ import '../../model/inbox_model.dart' as model;
 import '../../model/merge_target.dart' show noMergeTargetNote;
 import '../../model/model_choices.dart';
 import '../../model/nav_model.dart' show projectName;
+import '../../model/parked_transcript_store.dart';
 import '../../model/plan_progress.dart' show PlanTaskState;
 import '../../model/pulls_model.dart';
 import '../../model/thread_ref.dart';
+import '../../model/thread_view_state.dart' show Density;
 import '../../model/work_item_model.dart';
+import '../floor/parked_transcript_body.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import 'activity_block.dart';
@@ -182,9 +185,20 @@ class WorkItemScreen extends StatefulWidget {
     this.onRejectPlanChange,
     this.onWithdrawPlanChange,
     this.onReproposePlanChange,
+    this.parkedTranscriptFor,
+    this.density = Density.comfortable,
   });
 
   final WorkItemView item;
+
+  /// Reads the newest worker's stored transcript, the way the Floor reads a
+  /// parked worker's (D11). Null leaves the transcript tab saying this
+  /// Studio cannot read one rather than drawing an empty one.
+  final ParkedTranscriptStore Function(String host, String agentId)?
+  parkedTranscriptFor;
+
+  /// The density the transcript opens at.
+  final Density density;
 
   /// The store's data state, when it is not ready (§7).
   final StateKind? state;
@@ -635,7 +649,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           ..._rounds(context, item),
         ],
         const SizedBox(height: Space.s16),
-        AgentsTab(item: item, onOpen: widget.onOpenWorker),
+        AgentsTab(item: item, onOpen: widget.onOpenWorker, now: _now),
       ],
     );
   }
@@ -939,9 +953,21 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         pr: pull == null
             ? null
             : 'PR #${pull.number}${pull.draft ? ' draft' : ''}',
+        // The PR is a link (D11): the host's forge action when it supplies
+        // one, else the Changes tab, which holds the pull request's card.
+        onOpenPr: pull == null ? null : _openPr(context, pull),
         spend: spend,
       ),
     );
+  }
+
+  /// What tapping the meta line's PR opens (D11): the host's forge action
+  /// when it supplies one, else the Changes tab, which holds the pull
+  /// request's card.
+  VoidCallback _openPr(BuildContext context, PullView pull) {
+    final actions = widget.pullActionsFor?.call(context, pull);
+    final onForge = actions?.openOnForge;
+    return onForge ?? () => setState(() => _tab = 2);
   }
 
   /// What one ask action does from the header when the card is not yet
@@ -1204,9 +1230,12 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         ? item.decisionReason
         : copy.explanation.isNotEmpty
         ? copy.explanation
-        : item.stageWords;
+        : copy.title;
+    // The tone belongs to the item's own status (§9.2): a stopped item that
+    // needs a person takes `attention`, and a failed one takes `failing`, so
+    // the block matches the chip above it.
     return WhyBlock(
-      status: Status.failed,
+      status: _status(item),
       heading: 'Why it stopped',
       sentence: sentence,
     );
@@ -1336,9 +1365,13 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final info = item.priority;
     final canSet = item.canSetPriority && widget.onSetPriority != null;
     return [
+      // In the 250-wide column the picker draws the tier's word alone, and the
+      // line beneath names the donor: `· inherited` clipped the value mid-word
+      // (D11's property column).
       PriorityPickerMenu(
         info: info,
         onSelect: canSet ? widget.onSetPriority : null,
+        compact: true,
       ),
       if (info.inherited) ...[
         const SizedBox(height: Space.s6),
@@ -1364,15 +1397,36 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     ),
   };
 
-  /// The newest worker's transcript (D11), or a state message when there is
-  /// none.
+  /// The newest worker's transcript (D11): the Floor's parked-worker widget
+  /// when the host can read one, or a state message when there is no worker.
   Widget _transcript(BuildContext context) {
-    if (widget.item.workers.isEmpty) {
+    final workers = widget.item.workers;
+    if (workers.isEmpty) {
       return const StateMessage.empty(message: 'No transcript yet');
     }
-    return const StateMessage.planned(
-      name: 'The transcript',
-      note: 'This Studio does not read a worker’s transcript here yet.',
+    final worker = workers.last;
+    final build = widget.parkedTranscriptFor;
+    if (build == null) {
+      return const StateMessage.unreadable(
+        what: 'The transcript',
+        reason: 'This Studio cannot read a parked worker’s transcript.',
+      );
+    }
+    return _WorkerTranscript(
+      key: ValueKey('worker-transcript:${worker.agentID}:${worker.sessionID}'),
+      build: () => build(widget.item.host, worker.agentID),
+      density: widget.density,
+      now: _now,
+      host: widget.item.host,
+      live: () => StateMessage.empty(
+        message: 'The worker is running live.',
+        action: widget.onOpenWorker == null
+            ? null
+            : StateAction(
+                'Open worker',
+                onTap: () => widget.onOpenWorker!(worker),
+              ),
+      ),
     );
   }
 
@@ -1480,4 +1534,47 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       ),
     };
   }
+}
+
+/// Owns the read of one worker's stored transcript for the life of the tab
+/// (D11): the Floor's parked-worker widget, with its store disposed when the
+/// worker changes.
+class _WorkerTranscript extends StatefulWidget {
+  const _WorkerTranscript({
+    super.key,
+    required this.build,
+    required this.density,
+    required this.now,
+    required this.host,
+    required this.live,
+  });
+
+  final ParkedTranscriptStore Function() build;
+  final Density density;
+  final DateTime now;
+  final String host;
+  final Widget Function() live;
+
+  @override
+  State<_WorkerTranscript> createState() => _WorkerTranscriptState();
+}
+
+class _WorkerTranscriptState extends State<_WorkerTranscript> {
+  late final ParkedTranscriptStore _store = widget.build();
+
+  @override
+  void dispose() {
+    _store.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ParkedTranscriptBody(
+    store: _store,
+    density: widget.density,
+    now: widget.now,
+    host: widget.host,
+    what: 'The worker’s transcript',
+    live: widget.live,
+  );
 }

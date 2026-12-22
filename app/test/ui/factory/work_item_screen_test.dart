@@ -3,11 +3,13 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/attention.dart' show AskScope, AskSource;
 import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as model;
+import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 import 'package:marshal_app/src/ui/factory/agents_tab.dart';
 import 'package:marshal_app/src/ui/factory/plan_change_card.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
+import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -101,6 +103,8 @@ void main() {
     List<WorkerAskView> workerAsks = const [],
     Widget? changes,
     StateKind? state,
+    ParkedTranscriptStore Function(String host, String agentId)?
+    parkedTranscriptFor,
   }) => WorkItemScreen(
     item: WorkItemView.of(
       'strix',
@@ -117,6 +121,7 @@ void main() {
     onSetPriority: onSetPriority,
     onOpenItem: onOpenItem,
     onOpenWorker: onOpenWorker,
+    parkedTranscriptFor: parkedTranscriptFor,
   );
 
   Future<void> openTab(WidgetTester tester, String label) async {
@@ -204,7 +209,7 @@ void main() {
       height: 2400,
     );
 
-    expect(find.text('Urgent · inherited'), findsOneWidget);
+    expect(find.text('Urgent'), findsOneWidget);
     expect(find.text('Inherited from'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(Btn, 'Urgent fix'));
@@ -330,6 +335,40 @@ void main() {
       tester.widget<StateMessage>(find.byType(StateMessage)).kind,
       StateKind.empty,
     );
+  });
+
+  testWidgets('transcript draws the newest worker\u2019s stored transcript', (
+    tester,
+  ) async {
+    final built = <(String, String)>[];
+    await pumpKit(
+      tester,
+      screen(
+        item(
+          workers: [
+            factoryWorker(agentId: 'agent-imp', sessionId: 'sess-imp'),
+            factoryWorker(
+              agentId: 'agent-rev',
+              sessionId: 'sess-rev',
+              role: 'reviewer',
+            ),
+          ],
+        ),
+        parkedTranscriptFor: (host, agentId) {
+          built.add((host, agentId));
+          return ParkedTranscriptStore.preset(
+            status: ParkedTranscriptStatus.empty,
+          );
+        },
+        onSetPriority: (_) {},
+      ),
+      width: 1000,
+      height: 2400,
+    );
+
+    await openTab(tester, 'Transcript');
+    expect(find.byType(ParkedTranscriptBody), findsOneWidget);
+    expect(built, [('strix', 'agent-rev')]);
   });
 
   testWidgets('a stopped item leads with why', (tester) async {

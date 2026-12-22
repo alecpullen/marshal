@@ -2337,6 +2337,32 @@ WorkerState workerStateOf(FactoryItem item, FactoryWorker worker) {
   };
 }
 
+/// When [worker]'s newest step ran, from the item's effects, or null when
+/// the record names none this build can read.
+///
+/// It is the same step [workerStateOf] reads, timed by its `createdAt`, so
+/// the Agents table's Time column sits beside the state that describes it.
+DateTime? workerTimeOf(FactoryItem item, FactoryWorker worker) {
+  final effects = item.effects;
+  final spawn = effects.indexWhere((e) => e.id == worker.spawnEffectID);
+  if (spawn < 0) return null;
+  final later = {
+    for (final other in item.workers)
+      if (other.spawnEffectID != worker.spawnEffectID &&
+          other.role == worker.role)
+        other.spawnEffectID,
+  };
+  var latest = effects[spawn];
+  for (var i = spawn + 1; i < effects.length; i++) {
+    final effect = effects[i];
+    if (later.contains(effect.id)) break;
+    if (effect.workerRole != worker.role) continue;
+    if (effect.kind == 'spawn') break;
+    if (_workerStepKinds.contains(effect.kind)) latest = effect;
+  }
+  return DateTime.tryParse(latest.createdAt);
+}
+
 /// One worker as a work item's screen draws it.
 class WorkItemWorker {
   const WorkItemWorker({
@@ -2345,6 +2371,7 @@ class WorkItemWorker {
     required this.role,
     required this.parked,
     required this.state,
+    this.at,
   });
 
   final String agentID;
@@ -2359,6 +2386,10 @@ class WorkItemWorker {
 
   /// What the item's own record confirms about this worker.
   final WorkerState state;
+
+  /// When the worker's newest step ran, from the item's effects, or null
+  /// when the record names none: the Agents table draws "—" then.
+  final DateTime? at;
 
   /// The role in the design system's words.
   String get words => roleWords(role);
@@ -4040,6 +4071,7 @@ class WorkItemView {
             role: worker.role,
             parked: worker.parked,
             state: workerStateOf(item, worker),
+            at: workerTimeOf(item, worker),
           ),
       ],
       checks: [

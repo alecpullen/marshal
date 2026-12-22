@@ -967,6 +967,12 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
+		if errors.Is(err, errFrameTooLarge) {
+			// The bridge refused an oversized frame before writing any of
+			// it, so the prompt was never sent: the step is refused, and
+			// can be retried, rather than left uncertain (design D4).
+			err = fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
 		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryWorkerRestarted(err) && !isFactoryWorkerExited(err) && !isFactoryProviderLimited(err) && !isFactoryProviderCapacity(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
@@ -2041,6 +2047,12 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
+		if errors.Is(err, errFrameTooLarge) {
+			// The bridge refused an oversized frame before writing any of
+			// it, so the prompt was never sent: the step is refused, and
+			// can be retried, rather than left uncertain (design D4).
+			err = fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+		}
 		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !errors.Is(err, ErrFactoryYielded) && !isFactoryProviderLimited(err) && !isFactoryProviderCapacity(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)

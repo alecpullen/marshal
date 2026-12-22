@@ -1152,6 +1152,23 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('coordinatorAttention', () => c.coordinatorAttention('task-1'));
   await r.call('coordinatorPeerGrants', c.coordinatorPeerGrants);
+  await r.call('marshalHome', c.marshalHome);
+  await r.call('marshalWatch', c.marshalWatch);
+  await r.call(
+    'answerMarshalDecision',
+    () => c.answerMarshalDecision(
+      'decision-1',
+      const MarshalAnswerRequest(optionID: 'merge'),
+    ),
+  );
+  await r.call(
+    'setMarshalWatching',
+    () => c.setMarshalWatching(const MarshalWatchingRequest(paused: true)),
+  );
+  await r.call(
+    'dropMarshalCommitment',
+    () => c.dropMarshalCommitment('commitment-1'),
+  );
   await r.call(
     'issueCoordinatorPeerGrant',
     () => c.issueCoordinatorPeerGrant(

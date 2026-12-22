@@ -40,6 +40,7 @@ class WorkRow extends StatelessWidget {
     this.onTap,
     this.form = WorkRowForm.wide,
     this.semanticsLabel,
+    this.statusTip,
   }) : assert(actions.length <= 2, 'A WorkRow shows at most two actions.');
 
   final Status status;
@@ -70,6 +71,11 @@ class WorkRow extends StatelessWidget {
   /// when null.
   final String? semanticsLabel;
 
+  /// What the dot says instead of its status word, for a row whose mark stands
+  /// for something the five words do not name: something watched, or something
+  /// already done.
+  final String? statusTip;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -81,6 +87,8 @@ class WorkRow extends StatelessWidget {
     };
     final where = this.where;
     final mark = stage;
+    final said =
+        semanticsLabel ?? '$title, ${statusTip ?? status.word}, $sentence';
 
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -117,7 +125,10 @@ class WorkRow extends StatelessWidget {
           width: Space.s16,
           child: Padding(
             padding: const EdgeInsets.only(top: Space.s4),
-            child: Align(alignment: Alignment.topLeft, child: Dot(status)),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: Dot(status, tooltip: statusTip),
+            ),
           ),
         ),
         Expanded(child: content),
@@ -144,12 +155,12 @@ class WorkRow extends StatelessWidget {
     );
 
     return Semantics(
-      label: semanticsLabel ?? '$title, ${status.word}, $sentence',
+      label: said,
       container: true,
       child: Press(
         onTap: onTap,
         selected: selected,
-        semanticLabel: semanticsLabel ?? '$title, ${status.word}, $sentence',
+        semanticLabel: said,
         builder: (context, state) => Container(
           padding: EdgeInsets.symmetric(
             horizontal: Space.s12,

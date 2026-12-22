@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -558,5 +559,45 @@ func TestFactoryGitHubReadsCheckOnAnotherCommit(t *testing.T) {
 	}
 	if _, found, err := g.ReadFactoryCheck(ctx, repo, "target", FactoryCheckKey{Kind: "check_run", Name: "never", AppID: 7}, Credential{Kind: "pat"}); err != nil || found {
 		t.Fatalf("an absent check read as found=%v err=%v, want absent", found, err)
+	}
+}
+
+// TestObserveFactoryCIStableOrder proves the GitHub adapter returns the same
+// checks in the same order on every read: it collects them in Go maps, and a
+// map's order is randomized, so a list appended in map order would rewrite an
+// unchanged item on every pass (design D1).
+func TestObserveFactoryCIStableOrder(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "check-runs") {
+			fmt.Fprint(w, `{"total_count":3,"check_runs":[
+				{"id":1,"name":"test","head_sha":"sha","status":"completed","conclusion":"success","app":{"id":2}},
+				{"id":2,"name":"lint","head_sha":"sha","status":"completed","conclusion":"success","app":{"id":1}},
+				{"id":3,"name":"build","head_sha":"sha","status":"completed","conclusion":"success","app":{"id":1}}]}`)
+			return
+		}
+		fmt.Fprint(w, `[{"id":1,"context":"zeta","state":"success"},{"id":2,"context":"alpha","state":"success"}]`)
+	}))
+	defer srv.Close()
+	g := &githubForge{srv.Client()}
+	repo := Repo{URL: "https://github.com/o/r", APIBase: srv.URL}
+	want := []FactoryCheckKey{
+		{Kind: "check_run", Name: "build", AppID: 1},
+		{Kind: "check_run", Name: "lint", AppID: 1},
+		{Kind: "check_run", Name: "test", AppID: 2},
+		{Kind: "commit_status", Name: "alpha"},
+		{Kind: "commit_status", Name: "zeta"},
+	}
+	for n := 0; n < 20; n++ {
+		ci, err := g.ObserveFactoryCI(context.Background(), repo, "sha", Credential{})
+		if err != nil || !ci.Complete || len(ci.Checks) != len(want) {
+			t.Fatalf("read %d: ci=%+v err=%v", n, ci, err)
+		}
+		var got []FactoryCheckKey
+		for _, c := range ci.Checks {
+			got = append(got, c.Key)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("read %d gave %v, want the fixed order %v", n, got, want)
+		}
 	}
 }

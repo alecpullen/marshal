@@ -11443,20 +11443,29 @@ class FactoryChoice {
 
 /// FindingAnswer is a repeat review's answer about one blocking or should-fix
 /// finding of the review before it: whether the repair fixed it (design D5). ID
-/// is the id the repair review prompt gave that finding.
+/// is the id the repair review prompt gave that finding. Verdict is accepted or
+/// rejected when the implementer disputed or deferred the finding, and Reason is
+/// the reviewer's wording for it; both are optional and appended after Fixed,
+/// so an answer written before they existed replays unchanged.
 class FindingAnswer {
   const FindingAnswer({
     required this.id,
     required this.fixed,
+    this.verdict,
+    this.reason,
   });
 
   final String id;
   final bool fixed;
+  final String? verdict;
+  final String? reason;
 
   factory FindingAnswer.fromJson(Map<String, dynamic> json) {
     return FindingAnswer(
       id: json['id'] as String,
       fixed: json['fixed'] as bool,
+      verdict: json['verdict'] as String?,
+      reason: json['reason'] as String?,
     );
   }
 
@@ -11464,6 +11473,53 @@ class FindingAnswer {
     final json = <String, dynamic>{};
     json['id'] = id;
     json['fixed'] = fixed;
+    if (verdict != null) {
+      json['verdict'] = verdict;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// FindingResponse is an implementer's answer to one finding it was sent. ID is
+/// "&lt;round&gt;/&lt;index&gt;", as the repair prompt listed the finding; Status is fixed,
+/// disputed or deferred, or unanswered when the report did not mention the id;
+/// Where is what a fixed answer names as its commit or path:line, and Reason is
+/// why a disputed or deferred answer says so.
+class FindingResponse {
+  const FindingResponse({
+    required this.id,
+    required this.status,
+    this.where,
+    this.reason,
+  });
+
+  final String id;
+  final String status;
+  final String? where;
+  final String? reason;
+
+  factory FindingResponse.fromJson(Map<String, dynamic> json) {
+    return FindingResponse(
+      id: json['id'] as String,
+      status: json['status'] as String,
+      where: json['where'] as String?,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['status'] = status;
+    if (where != null) {
+      json['where'] = where;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
     return json;
   }
 }
@@ -11535,6 +11591,7 @@ class FactoryReport {
     this.leftForPerson,
     this.findingAnswers,
     this.ocrDispositions,
+    this.findingResponses,
   });
 
   final String operationID;
@@ -11597,6 +11654,11 @@ class FactoryReport {
   /// this report's retained findings. It is omitted when empty and appended
   /// last, so a report journalled before it existed keeps its bytes.
   final List<FactoryOCRDisposition>? ocrDispositions;
+  /// FindingResponses is an implementer's answer to each finding its repair
+  /// report was sent: fixed, disputed or deferred, or unanswered when the
+  /// report did not mention the id. It is omitted when empty and appended
+  /// last, so a report journalled before it existed keeps its bytes.
+  final List<FindingResponse>? findingResponses;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -11637,6 +11699,10 @@ class FactoryReport {
       ocrDispositions: _listOrNull(
         json['ocrDispositions'],
         (value) => _object(value, FactoryOCRDisposition.fromJson),
+      ),
+      findingResponses: _listOrNull(
+        json['findingResponses'],
+        (value) => _object(value, FindingResponse.fromJson),
       ),
     );
   }
@@ -11682,6 +11748,11 @@ class FactoryReport {
     if (ocrDispositions != null) {
       json['ocrDispositions'] = [
         for (final value in ocrDispositions!) value.toJson(),
+      ];
+    }
+    if (findingResponses != null) {
+      json['findingResponses'] = [
+        for (final value in findingResponses!) value.toJson(),
       ];
     }
     return json;
@@ -18660,6 +18731,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.waitingItems,
     this.waitingReason,
     this.route,
     this.asks,
@@ -18726,11 +18798,17 @@ class FactoryItemStatus {
   /// with no drain in flight.
   final FactoryHold? held;
   /// WaitingOn is who has the item's next move, from a closed vocabulary:
-  /// person, worker, checks, forge, need, target, lane, disk, provider, none.
+  /// person, worker, checks, forge, need, not_alongside, target, lane, disk,
+  /// provider, none.
   final String? waitingOn;
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// WaitingItems names the items WaitingOn waits for when WaitingOn is need
+  /// or not_alongside, and is empty for every other wait. It is derived
+  /// from the queue's own answer, so a client names the partners without
+  /// deriving the needs graph itself.
+  final List<String>? waitingItems;
   /// WaitingReason says, in words, what the item is about to do when the
   /// scheduler has its next move and the queue names no gate: an item in
   /// checking whose checks have finished on the head it pushed and whose
@@ -18818,6 +18896,10 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      waitingItems: _listOrNull(
+        json['waitingItems'],
+        (value) => value as String,
+      ),
       waitingReason: json['waitingReason'] as String?,
       route: _objectOrNull(
         json['route'],
@@ -18891,6 +18973,9 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (waitingItems != null) {
+      json['waitingItems'] = waitingItems!;
+    }
     if (waitingReason != null) {
       json['waitingReason'] = waitingReason;
     }
@@ -23125,6 +23210,669 @@ class MemoryConfidence {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['confidence'] = confidence;
+    return json;
+  }
+}
+
+/// CoordinatorAgentState is whether Marshal's conversation has a running agent.
+enum CoordinatorAgentState {
+  coordinatorAgentStarting('starting'),
+  coordinatorAgentRunning('running'),
+  coordinatorAgentFailed('failed'),
+  unknown('unknown');
+
+  const CoordinatorAgentState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static CoordinatorAgentState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// MarshalHome is GET /api/marshal/home's answer: this host's one Marshal
+/// conversation, and whether an agent is behind it.
+class MarshalHome {
+  const MarshalHome({
+    required this.task,
+    required this.agent,
+    this.detail,
+    this.rawEnums = const {},
+  });
+
+  final CoordinatorTask task;
+  final CoordinatorAgentState agent;
+  /// Detail is why the agent is not running, in words. Empty when it is.
+  final String? detail;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory MarshalHome.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final agentWire = json['agent'] as String;
+    final agent = CoordinatorAgentState.fromWire(agentWire);
+    if (agent == CoordinatorAgentState.unknown) {
+      rawEnums['agent'] = agentWire;
+    }
+    return MarshalHome(
+      task: _object(
+        json['task'],
+        CoordinatorTask.fromJson,
+      ),
+      agent: agent,
+      detail: json['detail'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['task'] = task.toJson();
+    json['agent'] = rawEnums['agent'] ?? agent.wire;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    return json;
+  }
+}
+
+/// MarshalCommitmentStatus is where a commitment stands.
+enum MarshalCommitmentStatus {
+  marshalCommitmentWatching('watching'),
+  marshalCommitmentDone('done'),
+  marshalCommitmentDropped('dropped'),
+  unknown('unknown');
+
+  const MarshalCommitmentStatus(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static MarshalCommitmentStatus fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// MarshalCommitment is something Marshal watches until it is done.
+class MarshalCommitment {
+  const MarshalCommitment({
+    required this.id,
+    required this.title,
+    required this.goal,
+    this.waitingOn,
+    this.next,
+    this.itemIDs,
+    required this.status,
+    this.outcome,
+    required this.createdAt,
+    required this.updatedAt,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  /// at most 80 characters
+  final String title;
+  /// at most 500
+  final String goal;
+  /// one sentence, at most 160
+  final String? waitingOn;
+  /// at most 160
+  final String? next;
+  /// at most 30
+  final List<String>? itemIDs;
+  final MarshalCommitmentStatus status;
+  final String? outcome;
+  final String createdAt;
+  final String updatedAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory MarshalCommitment.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final statusWire = json['status'] as String;
+    final status = MarshalCommitmentStatus.fromWire(statusWire);
+    if (status == MarshalCommitmentStatus.unknown) {
+      rawEnums['status'] = statusWire;
+    }
+    return MarshalCommitment(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      goal: json['goal'] as String,
+      waitingOn: json['waitingOn'] as String?,
+      next: json['next'] as String?,
+      itemIDs: _listOrNull(
+        json['itemIds'],
+        (value) => value as String,
+      ),
+      status: status,
+      outcome: json['outcome'] as String?,
+      createdAt: json['createdAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
+    json['goal'] = goal;
+    if (waitingOn != null) {
+      json['waitingOn'] = waitingOn;
+    }
+    if (next != null) {
+      json['next'] = next;
+    }
+    if (itemIDs != null) {
+      json['itemIds'] = itemIDs!;
+    }
+    json['status'] = rawEnums['status'] ?? status.wire;
+    if (outcome != null) {
+      json['outcome'] = outcome;
+    }
+    json['createdAt'] = createdAt;
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// MarshalDecisionStatus is where a decision stands.
+enum MarshalDecisionStatus {
+  marshalDecisionOpen('open'),
+  marshalDecisionAnswered('answered'),
+  marshalDecisionSuperseded('superseded'),
+  unknown('unknown');
+
+  const MarshalDecisionStatus(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static MarshalDecisionStatus fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// MarshalDecisionBasis is one fact a decision rests on. When it stops being
+/// true, the decision lapses.
+class MarshalDecisionBasis {
+  const MarshalDecisionBasis({
+    required this.itemID,
+    required this.state,
+  });
+
+  final String itemID;
+  final String state;
+
+  factory MarshalDecisionBasis.fromJson(Map<String, dynamic> json) {
+    return MarshalDecisionBasis(
+      itemID: json['itemId'] as String,
+      state: json['state'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['state'] = state;
+    return json;
+  }
+}
+
+/// MarshalDecisionOption is one way to answer a decision.
+class MarshalDecisionOption {
+  const MarshalDecisionOption({
+    required this.id,
+    required this.label,
+    this.command,
+    this.openItem,
+    this.reply,
+  });
+
+  final String id;
+  /// a verb and an object, at most 32 characters
+  final String label;
+  /// Exactly one of the three. Command runs as the person who presses it.
+  final MarshalDecisionCommand? command;
+  final String? openItem;
+  final String? reply;
+
+  factory MarshalDecisionOption.fromJson(Map<String, dynamic> json) {
+    return MarshalDecisionOption(
+      id: json['id'] as String,
+      label: json['label'] as String,
+      command: _objectOrNull(
+        json['command'],
+        MarshalDecisionCommand.fromJson,
+      ),
+      openItem: json['openItem'] as String?,
+      reply: json['reply'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['label'] = label;
+    if (command != null) {
+      json['command'] = command!.toJson();
+    }
+    if (openItem != null) {
+      json['openItem'] = openItem;
+    }
+    if (reply != null) {
+      json['reply'] = reply;
+    }
+    return json;
+  }
+}
+
+/// MarshalDecisionCommand is a factory command an option runs as the person.
+class MarshalDecisionCommand {
+  const MarshalDecisionCommand({
+    required this.kind,
+    required this.itemID,
+    required this.reason,
+  });
+
+  /// approve, retry, reconcile, stop, merge_pr
+  final String kind;
+  final String itemID;
+  final String reason;
+
+  factory MarshalDecisionCommand.fromJson(Map<String, dynamic> json) {
+    return MarshalDecisionCommand(
+      kind: json['kind'] as String,
+      itemID: json['itemId'] as String,
+      reason: json['reason'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['itemId'] = itemID;
+    json['reason'] = reason;
+    return json;
+  }
+}
+
+/// MarshalDecision is one question Marshal asks, with its recommendation.
+class MarshalDecision {
+  const MarshalDecision({
+    required this.id,
+    required this.question,
+    required this.why,
+    required this.recommended,
+    required this.options,
+    required this.basis,
+    required this.status,
+    this.answer,
+    this.detail,
+    required this.createdAt,
+    this.settledAt,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  /// at most 120
+  final String question;
+  /// at most 400
+  final String why;
+  /// an option id
+  final String recommended;
+  /// 2 or 3
+  final List<MarshalDecisionOption> options;
+  final List<MarshalDecisionBasis> basis;
+  final MarshalDecisionStatus status;
+  /// the option pressed
+  final String? answer;
+  /// why it was superseded
+  final String? detail;
+  final String createdAt;
+  final String? settledAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory MarshalDecision.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final statusWire = json['status'] as String;
+    final status = MarshalDecisionStatus.fromWire(statusWire);
+    if (status == MarshalDecisionStatus.unknown) {
+      rawEnums['status'] = statusWire;
+    }
+    return MarshalDecision(
+      id: json['id'] as String,
+      question: json['question'] as String,
+      why: json['why'] as String,
+      recommended: json['recommended'] as String,
+      options: _list(
+        json['options'],
+        (value) => _object(value, MarshalDecisionOption.fromJson),
+      ),
+      basis: _list(
+        json['basis'],
+        (value) => _object(value, MarshalDecisionBasis.fromJson),
+      ),
+      status: status,
+      answer: json['answer'] as String?,
+      detail: json['detail'] as String?,
+      createdAt: json['createdAt'] as String,
+      settledAt: json['settledAt'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['question'] = question;
+    json['why'] = why;
+    json['recommended'] = recommended;
+    json['options'] = [
+      for (final value in options) value.toJson(),
+    ];
+    json['basis'] = [
+      for (final value in basis) value.toJson(),
+    ];
+    json['status'] = rawEnums['status'] ?? status.wire;
+    if (answer != null) {
+      json['answer'] = answer;
+    }
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    json['createdAt'] = createdAt;
+    if (settledAt != null) {
+      json['settledAt'] = settledAt;
+    }
+    return json;
+  }
+}
+
+/// MarshalAction is something Marshal did without being asked, as the bridge
+/// recorded it.
+class MarshalAction {
+  const MarshalAction({
+    required this.id,
+    required this.at,
+    required this.kind,
+    required this.itemID,
+    required this.title,
+    required this.reason,
+  });
+
+  final String id;
+  final String at;
+  /// the factory command kind, or create_draft
+  final String kind;
+  final String itemID;
+  final String title;
+  final String reason;
+
+  factory MarshalAction.fromJson(Map<String, dynamic> json) {
+    return MarshalAction(
+      id: json['id'] as String,
+      at: json['at'] as String,
+      kind: json['kind'] as String,
+      itemID: json['itemId'] as String,
+      title: json['title'] as String,
+      reason: json['reason'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['at'] = at;
+    json['kind'] = kind;
+    json['itemId'] = itemID;
+    json['title'] = title;
+    json['reason'] = reason;
+    return json;
+  }
+}
+
+/// MarshalWatch is GET /api/marshal/watch.
+class MarshalWatch {
+  const MarshalWatch({
+    required this.commitments,
+    required this.decisions,
+    required this.actions,
+    required this.watching,
+  });
+
+  final List<MarshalCommitment> commitments;
+  final List<MarshalDecision> decisions;
+  /// newest first, at most 50
+  final List<MarshalAction> actions;
+  final MarshalWatching watching;
+
+  factory MarshalWatch.fromJson(Map<String, dynamic> json) {
+    return MarshalWatch(
+      commitments: _list(
+        json['commitments'],
+        (value) => _object(value, MarshalCommitment.fromJson),
+      ),
+      decisions: _list(
+        json['decisions'],
+        (value) => _object(value, MarshalDecision.fromJson),
+      ),
+      actions: _list(
+        json['actions'],
+        (value) => _object(value, MarshalAction.fromJson),
+      ),
+      watching: _object(
+        json['watching'],
+        MarshalWatching.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['commitments'] = [
+      for (final value in commitments) value.toJson(),
+    ];
+    json['decisions'] = [
+      for (final value in decisions) value.toJson(),
+    ];
+    json['actions'] = [
+      for (final value in actions) value.toJson(),
+    ];
+    json['watching'] = watching.toJson();
+    return json;
+  }
+}
+
+/// MarshalUpdate is one turn the bridge started because something changed.
+class MarshalUpdate {
+  const MarshalUpdate({
+    required this.id,
+    required this.at,
+    this.items,
+    required this.cause,
+  });
+
+  final String id;
+  final String at;
+  final List<String>? items;
+  /// "changes", "factory_stopped"
+  final String cause;
+
+  factory MarshalUpdate.fromJson(Map<String, dynamic> json) {
+    return MarshalUpdate(
+      id: json['id'] as String,
+      at: json['at'] as String,
+      items: _listOrNull(
+        json['items'],
+        (value) => value as String,
+      ),
+      cause: json['cause'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['at'] = at;
+    if (items != null) {
+      json['items'] = items!;
+    }
+    json['cause'] = cause;
+    return json;
+  }
+}
+
+/// MarshalWatching is the state of the watch itself.
+class MarshalWatching {
+  const MarshalWatching({
+    required this.paused,
+    required this.lastCheckAt,
+    this.quietSince,
+    required this.quietChecks,
+    required this.held,
+    required this.updates,
+  });
+
+  final bool paused;
+  final String lastCheckAt;
+  final String? quietSince;
+  final int quietChecks;
+  /// changes waiting to be told
+  final int held;
+  /// newest 100
+  final List<MarshalUpdate> updates;
+
+  factory MarshalWatching.fromJson(Map<String, dynamic> json) {
+    return MarshalWatching(
+      paused: json['paused'] as bool,
+      lastCheckAt: json['lastCheckAt'] as String,
+      quietSince: json['quietSince'] as String?,
+      quietChecks: (json['quietChecks'] as num).toInt(),
+      held: (json['held'] as num).toInt(),
+      updates: _list(
+        json['updates'],
+        (value) => _object(value, MarshalUpdate.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['paused'] = paused;
+    json['lastCheckAt'] = lastCheckAt;
+    if (quietSince != null) {
+      json['quietSince'] = quietSince;
+    }
+    json['quietChecks'] = quietChecks;
+    json['held'] = held;
+    json['updates'] = [
+      for (final value in updates) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// MarshalWatchDelta says the watch changed and should be read again.
+class MarshalWatchDelta {
+  const MarshalWatchDelta({
+    required this.kind,
+    this.rawEnums = const {},
+  });
+
+  final DeltaKind kind;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory MarshalWatchDelta.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = DeltaKind.fromWire(kindWire);
+    if (kind == DeltaKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return MarshalWatchDelta(
+      kind: kind,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    return json;
+  }
+}
+
+/// MarshalAnswerRequest is POST /api/marshal/decisions/{id}/answer.
+class MarshalAnswerRequest {
+  const MarshalAnswerRequest({
+    required this.optionID,
+  });
+
+  final String optionID;
+
+  factory MarshalAnswerRequest.fromJson(Map<String, dynamic> json) {
+    return MarshalAnswerRequest(
+      optionID: json['optionId'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['optionId'] = optionID;
+    return json;
+  }
+}
+
+/// MarshalWatchingRequest is POST /api/marshal/watching.
+class MarshalWatchingRequest {
+  const MarshalWatchingRequest({
+    required this.paused,
+  });
+
+  final bool paused;
+
+  factory MarshalWatchingRequest.fromJson(Map<String, dynamic> json) {
+    return MarshalWatchingRequest(
+      paused: json['paused'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['paused'] = paused;
     return json;
   }
 }
@@ -31810,6 +32558,7 @@ class StatusLinkCreated {
 /// DeltaKind is the discriminator of a fleet-stream delta.
 enum DeltaKind {
   deltaCoordinator('coordinator'),
+  deltaMarshalWatch('marshal_watch'),
   deltaActivity('activity'),
   deltaMode('mode'),
   deltaTelemetry('telemetry'),

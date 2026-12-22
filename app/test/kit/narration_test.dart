@@ -79,4 +79,28 @@ void main() {
     expect(find.text('Just words'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('a link is words until the caller says what it opens', (
+    tester,
+  ) async {
+    final opened = <String>[];
+    await pumpKit(
+      tester,
+      Narration(
+        text: 'See [the change](/floor?item=a) and [the log](/nowhere).',
+        linkFor: (href) => href == '/nowhere' ? null : () => opened.add(href),
+      ),
+    );
+    await tester.tapOnText(find.textRange.ofSubstring('the change'));
+    expect(opened, ['/floor?item=a']);
+
+    // An address nothing here opens is drawn as the prose around it.
+    final rich = tester.widget<Text>(find.byType(Text));
+    final spans = (rich.textSpan! as TextSpan).children!.cast<TextSpan>();
+    final link = spans.firstWhere((span) => span.text == 'the change');
+    final words = spans.firstWhere((span) => span.text == 'the log');
+    expect(link.style!.color, tokens().accent);
+    expect(words.style!.color, tokens().reading.color);
+    expect(words.recognizer, isNull);
+  });
 }

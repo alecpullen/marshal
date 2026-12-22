@@ -181,6 +181,10 @@ type SynthesizeReportResult struct {
 	// should-fix finding of the review before: whether the repair fixed it
 	// (design D5). Empty on a first review.
 	FindingAnswers []SynthesizeFindingAnswer `json:"findingAnswers,omitempty"`
+	// FindingResponses is an implementer's answer to each finding its repair
+	// report was sent: fixed, disputed or deferred, or unanswered when the
+	// report did not mention the id. Empty on every other implementer report.
+	FindingResponses []SynthesizeFindingResponse `json:"findingResponses,omitempty"`
 	// OCRDispositions is a reviewer's adjudication of the OCR evidence
 	// supplied in assisted mode (factory OCR D5). It is empty on every other
 	// review, and omitted when empty.
@@ -245,10 +249,25 @@ type SynthesizeFinding struct {
 
 // SynthesizeFindingAnswer is a repeat review's answer about one earlier
 // finding: the id the repair review prompt gave it, and whether the repair
-// fixed it (design D5).
+// fixed it (design D5). Verdict is accepted or rejected when the implementer
+// disputed or deferred the finding, with the reviewer's reason; both are
+// optional and appended after Fixed.
 type SynthesizeFindingAnswer struct {
-	ID    string `json:"id"`
-	Fixed bool   `json:"fixed"`
+	ID      string `json:"id"`
+	Fixed   bool   `json:"fixed"`
+	Verdict string `json:"verdict,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// SynthesizeFindingResponse is an implementer's answer to one finding it was
+// sent: its id, its status (fixed, disputed, deferred or unanswered), and
+// what a fixed answer names as its commit or path:line or why a disputed or
+// deferred answer says so.
+type SynthesizeFindingResponse struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Where  string `json:"where,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // SynthesizeNarration is a completed implementer's structured account of the

@@ -47,6 +47,11 @@ const marshalSegment = 'marshal';
 /// sixteen bytes of hex (`coordinatorRandomID`).
 const marshalNewSegment = 'new';
 
+/// What follows a host to name its one conversation without naming a task:
+/// `/marshal/<host>/home`. It is reserved as [marshalNewSegment] is, and no
+/// task id is ever this word.
+const marshalHomeSegment = 'home';
+
 /// The path segment that names a project's conversation rather than its
 /// board: `/conversation/<host>/<root>`, or `/conversation/<root>` for a
 /// conversation no host is named for.
@@ -563,12 +568,16 @@ Place _placeOf(List<String> parts) {
       // the host as well; `/marshal/new/<draft>` is a draft New opened, which
       // is no task yet, and `/marshal/<host>/new/<draft>` is a draft started
       // for a host already known (Ask Marshal on a Floor item). `new` is a
-      // host's position, which is what reserves it.
+      // host's position, which is what reserves it. `/marshal/<host>/home` is
+      // that host's own conversation, for a link that knows the host and no
+      // task.
       if (parts.length == 1) return const Place.marshal();
       if (parts.length == 2) return Place.marshal(id: parts[1]);
       if (parts.length == 3) {
         return parts[1] == marshalNewSegment
             ? Place.marshalDraft(parts[2])
+            : parts[2] == marshalHomeSegment
+            ? Place.marshal(host: parts[1])
             : Place.marshal(host: parts[1], id: parts[2]);
       }
       if (parts.length == 4 && parts[2] == marshalNewSegment) {
@@ -668,7 +677,7 @@ String _conversationPath(Place place) {
   return '/$conversationSegment/${Uri.encodeComponent(host)}/$encoded';
 }
 
-/// `/marshal`, `/marshal/new/<draft>`, `/marshal/<host>/new/<draft>`,
+/// `/marshal`, `/marshal/<host>/home`, `/marshal/new/<draft>`, `/marshal/<host>/new/<draft>`,
 /// `/marshal/<task>` or `/marshal/<host>/<task>`: the path [parsePlace] reads
 /// back as a Marshal place.
 String _marshalPath(Place place) {
@@ -683,7 +692,11 @@ String _marshalPath(Place place) {
         '/$marshalNewSegment/$encoded';
   }
   final id = place.id;
-  if (id == null) return '/$marshalSegment';
+  if (id == null) {
+    return host == null
+        ? '/$marshalSegment'
+        : '/$marshalSegment/${Uri.encodeComponent(host)}/$marshalHomeSegment';
+  }
   final encoded = Uri.encodeComponent(id);
   if (host == null) return '/$marshalSegment/$encoded';
   return '/$marshalSegment/${Uri.encodeComponent(host)}/$encoded';

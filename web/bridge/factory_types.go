@@ -109,6 +109,9 @@ type (
 	// FindingAnswer is contract.FindingAnswer: a repeat review's answer about
 	// one earlier finding.
 	FindingAnswer = contract.FindingAnswer
+	// FindingResponse is contract.FindingResponse: an implementer's answer to
+	// one finding it was sent.
+	FindingResponse = contract.FindingResponse
 	// FactoryNarration is contract.FactoryNarration.
 	FactoryNarration = contract.FactoryNarration
 	// FactoryExcerpt is contract.FactoryExcerpt.

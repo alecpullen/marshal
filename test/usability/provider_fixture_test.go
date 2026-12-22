@@ -346,6 +346,17 @@ func messageText(raw json.RawMessage) string {
 	return string(raw)
 }
 
+// toolOwnContent returns the content a tool result carried, without the
+// harness <session-state> block the encoder folds into the last tool result of a
+// request (schema.FoldVolatileTail). The provider records the wire message;
+// tests that assert what a tool reported read the tool's own content.
+func toolOwnContent(content string) string {
+	if i := strings.Index(content, "\n\n<session-state>\n"); i >= 0 {
+		return content[:i]
+	}
+	return content
+}
+
 // postChat sends one chat completion request. The caller owns the response
 // body.
 func postChat(t *testing.T, url string, stream bool, messages []map[string]any) *http.Response {

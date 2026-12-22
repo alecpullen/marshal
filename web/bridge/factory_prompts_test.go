@@ -872,7 +872,7 @@ func TestFactoryRepairReviewNamesEarlierFindings(t *testing.T) {
 		"- round 2 [should-fix] the round ignores the plan's second step (web/bridge/factory_controller.go) [id 2/0]",
 		// The rules a repair review is graded by, including D5's outsideRepair
 		// label and the fixed answer about each earlier finding.
-		"For each blocking or should-fix finding of the review before, listed below with its id, say whether the repair fixed it",
+		"For each blocking or should-fix finding of the review before, answer it: fixed true when the repair fixed it, false when it did not; and when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.",
 		"report it with outsideRepair",
 		"A should-fix finding outside the repair goes to the project backlog and does not send the change back; a blocking finding always sends it back.",
 		"Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.",
@@ -1740,7 +1740,7 @@ func TestFactoryRepairReviewChecksTheRepair(t *testing.T) {
 				for _, want := range []string{
 					"Review the repair's own range head-1..head-2 for new defects rather than re-auditing unchanged code",
 					"- round 1 [" + sev + "] defect (a.go) [id 1/0]",
-					"say whether the repair fixed it: fixed true when it did, false when it did not.",
+					"answer it: fixed true when the repair fixed it, false when it did not; and when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.",
 					"report it with outsideRepair",
 				} {
 					if !strings.Contains(prompt, want) {

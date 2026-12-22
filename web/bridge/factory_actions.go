@@ -218,9 +218,14 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		// Both take the decision they answer and a text the item's own state
 		// does not supply: the answer is the person's words, and the acceptance
 		// is their reason. The probe only asks whether the item is in a state
-		// that takes one, so the placeholder never reaches a journal.
+		// that takes one, so the placeholder never reaches a journal. A
+		// finding_dispute decision accepts only one of its three labels, so the
+		// probe names the reviewer's side of it.
 		cmd.Answer = factoryActionProbeText
 		cmd.Reason = factoryActionProbeText
+		if kind == "answer" && i.Decision != nil && i.Decision.Kind == factoryDisputeKind {
+			cmd.Answer = factoryDisputeSideReviewer
+		}
 	case "merge_pr", "merge_and_complete":
 		// A merge is probed with the evidence the item's own journal holds: the
 		// pull requests it linked, at the heads it recorded. No forge call is

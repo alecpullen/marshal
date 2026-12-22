@@ -102,6 +102,9 @@ void main() {
       // An animation that disableAnimations does not stop (a spinner) would
       // leave the frame mid-flight; one more frame lands it.
       await tester.pump(const Duration(milliseconds: 100));
+      // A screen that measures what it drew settles over the next frames.
+      await tester.pump();
+      await tester.pump();
 
       await tester.runAsync(() async {
         final boundary =

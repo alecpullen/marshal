@@ -607,7 +607,8 @@ func (s *Server) factoryToolStatusView(item FactoryItem, status FactoryItemStatu
 	priority, effective := factoryToolPriorityTiers(status.Priority, status.EffectivePriority)
 	view := factoryToolStatusView{
 		ItemID: item.ID, Title: item.Title, State: item.State,
-		WaitingOn: status.WaitingOn, Cause: status.Cause, Next: status.Next,
+		WaitingOn: status.WaitingOn, WaitingItems: status.WaitingItems,
+		Cause: status.Cause, Next: status.Next,
 		RetryNeedsRounds:  status.RetryNeedsRounds,
 		Actions:           status.Actions,
 		Priority:          priority,
@@ -4498,6 +4499,7 @@ type factoryToolStatusView struct {
 	Title            string     `json:"title"`
 	State            string     `json:"state"`
 	WaitingOn        string     `json:"waitingOn,omitempty"`
+	WaitingItems     []string   `json:"waitingItems,omitempty"`
 	WaitingSince     *time.Time `json:"waitingSince,omitempty"`
 	Cause            string     `json:"cause,omitempty"`
 	Next             string     `json:"next,omitempty"`

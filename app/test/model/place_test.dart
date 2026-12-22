@@ -101,6 +101,7 @@ void main() {
   test('a task and a draft route round trip with their host', () {
     const tasks = [
       Place.marshal(),
+      Place.marshal(host: 'strix'),
       Place.marshal(id: 'a-1'),
       Place.marshal(host: 'local', id: 'a-1'),
       Place.marshalDraft('d-1'),

@@ -17,7 +17,7 @@ import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/marshal_access_model.dart';
-import '../../model/marshal_activity.dart' show MarshalAuditSource;
+import '../../model/marshal_asks.dart';
 import '../../model/marshal_model.dart';
 import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
@@ -53,7 +53,6 @@ import '../factory/approve_together_sheet.dart';
 import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
 import '../kit/kit.dart';
-import '../marshal/supervisor_panel.dart' show SupervisorPanelMemory;
 import '../now/now_place.dart';
 import '../project/project_page.dart';
 import '../pulls/fix_control.dart';
@@ -1030,31 +1029,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       widget.services.preferences.readPreference?.call(floorPinnedPreference) ==
       'true';
 
-  /// The text *Ask Marshal* put in a draft's composer, by draft or task id
-  /// (factory-manager design D10). It is kept here rather than in the place
-  /// because the address carries an id, not prose; the Marshal region applies
-  /// it to its own model and sends nothing.
-  final _marshalAbout = <String, String>{};
-
-  /// The typed reference *Ask Marshal* or *Discuss with Marshal* attaches
-  /// with that draft or task (supervisor design D3). It is context, never
-  /// consent: the region attaches it to the model at attach and send, and
-  /// nothing here is sent by opening a conversation.
-  final _marshalReferences = <String, MarshalReference>{};
-
-  /// The supervisor panel's tab and Activity row focus for each conversation,
-  /// kept by this screen so returning after a place change reopens the tab and
-  /// returns focus to the initiating row (supervisor design D1).
-  final _marshalPanelMemories = <String, SupervisorPanelMemory>{};
-
-  SupervisorPanelMemory _marshalPanelMemory(Place place, String host) {
-    final key = '$host\u0000${place.id ?? ''}\u0000${place.draft ?? ''}';
-    return _marshalPanelMemories.putIfAbsent(key, SupervisorPanelMemory.new);
-  }
-
-  /// How many drafts *Ask Marshal* has opened, so each has its own id: a reused
-  /// draft id would replay whatever task it first created.
-  int _askMarshalDrafts = 0;
+  /// What *Ask Marshal* and *Discuss with Marshal* are bringing to each host's
+  /// conversation. It is kept here because the address carries an id and not
+  /// prose; the conversation takes it once, and nothing here is sent.
+  final _marshalAsks = MarshalAsks();
 
   /// What each thread's screen keeps between visits: the density, the browse
   /// cursor, the folds and the draft a person chose, by host, thread and child
@@ -1142,11 +1120,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// read time: the Overview's activity feed. Empty when no read has
   /// succeeded.
   FleetAudit _audit = const FleetAudit();
-
-  /// Each host's accessible who-did-what audit records the last read
-  /// answered: the supervisor's Activity view. Empty when no read has
-  /// succeeded.
-  List<MarshalAuditSource> _auditRecords = const [];
 
   /// The spend figures' day series and role split, over the hosts the last
   /// read asked; null when no read has succeeded.
@@ -1629,10 +1602,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       view.dispose();
     }
     _threadViews.clear();
-    for (final memory in _marshalPanelMemories.values) {
-      memory.dispose();
-    }
-    _marshalPanelMemories.clear();
+    _marshalAsks.dispose();
     super.dispose();
   }
 
@@ -1780,7 +1750,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       setState(() {
         _reportHosts = selected;
         _audit = const FleetAudit();
-        _auditRecords = const [];
         _spendByProject = null;
         _spendByDay = null;
         _spendByRole = null;
@@ -1795,17 +1764,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           () => readAudit(selected),
           const FleetAudit(),
           (audit) => _audit = audit,
-        ),
-      );
-    }
-    final readAuditRecords = widget.services.places.readAuditRecords;
-    if (readAuditRecords != null) {
-      unawaited(
-        _readReport<List<MarshalAuditSource>>(
-          generation,
-          () => readAuditRecords(selected),
-          const [],
-          (records) => _auditRecords = records,
         ),
       );
     }
@@ -2180,35 +2138,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return '';
   }
 
-  /// Opens Marshal about one reference: a conversation already open on that
-  /// host is used as it is (its scope is checked by the region, which opens
-  /// a new draft when the reference is outside it), and otherwise a new draft
-  /// starts on the item's host.
-  ///
-  /// The text and the reference are kept here and handed to the region,
-  /// which applies them to the composer the place names and sends nothing.
+  /// Opens Marshal about one reference, on the host that holds it: a
+  /// conversation on the wrong daemon could not answer for it (factory-manager
+  /// D10). The words and the reference join whatever is in its composer, and
+  /// nothing is sent.
   void _openMarshalAbout({
     required String host,
     required String text,
     required MarshalReference reference,
   }) {
-    final open = _place.kind == PlaceKind.marshal && _place.host == host
-        ? _place.id
-        : null;
-    if (open != null) {
-      _marshalAbout[open] = text;
-      _marshalReferences[open] = reference;
-      _go(Place.marshal(host: host, id: open));
-      return;
-    }
-    final draft = 'marshal-about-${++_askMarshalDrafts}';
-    _marshalAbout[draft] = text;
-    _marshalReferences[draft] = reference;
-    // The item's host travels with the draft: on a fleet-wide Floor the
-    // selected scope (or the first live host) is not necessarily the host
-    // that holds the item, and a conversation opened on the wrong daemon
-    // could not answer for it (factory-manager D10).
-    _go(Place.marshalDraft(draft, host: host));
+    _marshalAsks.add(host, MarshalAsk(text: text, reference: reference));
+    _go(Place.marshal(host: host));
   }
 
   /// Opens Marshal about one pull request: *Discuss with Marshal* offers it
@@ -2464,11 +2404,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         place: place,
         nav: nav,
         navigation: navigation,
-        about: _marshalAbout,
-        references: _marshalReferences,
-        audit: _auditRecords,
-        panelMemory: _marshalPanelMemory,
-        openMarshalAbout: _openMarshalAbout,
+        asks: _marshalAsks,
         openApproveTogether: _openApproveTogether,
         queueFor: _queueFor,
         canonicalProjectId: _canonicalProjectId,

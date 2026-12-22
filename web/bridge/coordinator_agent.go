@@ -143,7 +143,10 @@ func (s *Server) coordinatorAgentState(taskID string) (contract.CoordinatorAgent
 		svc.agentMu.Unlock()
 		return contract.CoordinatorAgentStarting, ""
 	}
-	state, detail := rec.state, rec.detail
+	// The watch's detail travels with the recorded state: the code after the
+	// unlock probes the task and the child outside agentMu, so reading the
+	// field there would race the writer the watch's sends run under (MA-3).
+	state, detail, watch := rec.state, rec.detail, svc.watcherDetail
 	svc.agentMu.Unlock()
 	if state == contract.CoordinatorAgentStarting {
 		return state, detail
@@ -164,8 +167,8 @@ func (s *Server) coordinatorAgentState(taskID string) (contract.CoordinatorAgent
 	if state == contract.CoordinatorAgentFailed {
 		return contract.CoordinatorAgentRunning, ""
 	}
-	if state == contract.CoordinatorAgentRunning && svc.watcherDetail != "" {
-		return state, svc.watcherDetail
+	if state == contract.CoordinatorAgentRunning && watch != "" {
+		return state, watch
 	}
 	return state, detail
 }

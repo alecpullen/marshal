@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -429,5 +430,41 @@ func TestWorkerQuestionRecommendationSwitchOff(t *testing.T) {
 	}
 	if after.Decision.WorkerRequest == nil || after.Decision.WorkerRequest.QuestionID != "q-1" {
 		t.Fatalf("decision worker request = %+v", after.Decision.WorkerRequest)
+	}
+}
+
+// TestStopWorkerNamesPendingQuestion pins D4 for stop_worker: a worker whose
+// session waits on a question refuses the stop with a message that names the
+// question, not "turn is not confirmed idle", and its runtime stays live.
+func TestStopWorkerNamesPendingQuestion(t *testing.T) {
+	ctx := context.Background()
+	sw := newStuckWorker(t, json.RawMessage(`{}`), stuckTurn, "implementer")
+	params := json.RawMessage(`{"sessionId":"` + sw.w.SessionID + `","questionId":"q-1","questions":[{"question":"Should the guard cover the batch path?","options":[{"label":"Cover it"},{"label":"Leave it"}]}]}`)
+	parkWorkerQuestion(sw.f.runtimes[sw.w.AgentID].reg, sw.w.SessionID, "q-1", params)
+
+	_, err := sw.c.Command(ctx, sw.item.ID, sw.stopCommand("stop", sw.item.Decision.ID, sw.item.Version))
+	if !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("stop_worker error = %v, want ErrFactoryConflict", err)
+	}
+	if !strings.Contains(err.Error(), "the worker is waiting on a question: Should the guard cover the batch path?") {
+		t.Fatalf("the refusal does not name the question: %v", err)
+	}
+	if strings.Contains(err.Error(), "turn is not confirmed idle") {
+		t.Fatalf("the refusal still says the turn is not confirmed idle: %v", err)
+	}
+	if !sw.live() {
+		t.Fatal("the refused stop_worker ended the runtime")
+	}
+	cur, err := sw.s.Get(sw.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.Decision == nil || cur.Decision.Kind != "recovery" {
+		t.Fatalf("the refused stop_worker settled the recovery decision: %+v", cur.Decision)
+	}
+	// The recovery message names it too.
+	note := sw.c.factoryPendingQuestionNote(ctx, cur, &sw.w)
+	if want := "the worker is waiting on a question: Should the guard cover the batch path?; answer it on the item"; note != want {
+		t.Fatalf("pending question note = %q, want %q", note, want)
 	}
 }

@@ -426,3 +426,63 @@ func (c *FactoryController) answerWorkerQuestion(ctx context.Context, itemID str
 	}
 	return saved, true, err
 }
+
+// factoryWorkerQuestionText is the length a refusal clips a pending question
+// to: the first 120 runes, as the spec's honest refusals name it.
+const factoryWorkerQuestionText = 120
+
+// factoryWorkerQuestionLine is the question a worker's request asks, on one
+// line and clipped to 120 runes: what a refusal names. An unreadable payload
+// answers the fallback text rather than failing.
+func factoryWorkerQuestionLine(q factoryWorkerQuestion) string {
+	text := ""
+	if len(q.Questions) > 0 {
+		text = strings.TrimSpace(q.Questions[0].Question)
+	}
+	text = strings.TrimSpace(strings.SplitN(text, "\n", 2)[0])
+	if text == "" {
+		text = "A question for you"
+	}
+	if runes := []rune(text); len(runes) > factoryWorkerQuestionText {
+		text = string(runes[:factoryWorkerQuestionText]) + "…"
+	}
+	return text
+}
+
+// factoryPendingQuestionRefusal is the sentence a refusal names a worker's
+// pending question with, or "" when the session is not waiting on one. It
+// reads the registry's own request, for the paths that hold the runtime
+// rather than the effects host.
+func factoryPendingQuestionRefusal(reg *Registry, sessionID string) string {
+	if reg == nil {
+		return ""
+	}
+	req, ok := reg.PendingRequest(sessionID)
+	if !ok || req.Kind != contract.PendingQuestion {
+		return ""
+	}
+	q, _ := factoryDecodeWorkerQuestion(req.Params)
+	return "the worker is waiting on a question: " + factoryWorkerQuestionLine(q) + "; answer it on the item"
+}
+
+// factoryPendingQuestionNote is the same sentence through the effects host, for
+// the recovery message: "" when the host lacks the seam or the worker has no
+// question to show.
+func (c *FactoryController) factoryPendingQuestionNote(ctx context.Context, item FactoryItem, worker *FactoryWorker) string {
+	if worker == nil {
+		return ""
+	}
+	host, err := c.hostForWorker(item, worker)
+	if err != nil {
+		return ""
+	}
+	questions, ok := host.(factoryWorkerQuestions)
+	if !ok {
+		return ""
+	}
+	q, ok, err := questions.PendingQuestion(ctx, item, *worker)
+	if err != nil || !ok {
+		return ""
+	}
+	return "the worker is waiting on a question: " + factoryWorkerQuestionLine(q) + "; answer it on the item"
+}

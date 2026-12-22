@@ -1498,6 +1498,13 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				if refused != "" {
 					msg += "; attestation refused: " + refused
 				}
+				if note := c.factoryPendingQuestionNote(ctx, item, e.Worker); note != "" {
+					// The worker is waiting on a question: the recovery
+					// message names it rather than leaving the person to
+					// read an unconfirmed outcome (factory worker
+					// questions D4).
+					msg += "; " + note
+				}
 				last := &dst.Effects[len(dst.Effects)-1]
 				if last.Status == "dispatched" || last.Status == "uncertain" {
 					if last.Kind == "review" && obs.HeadSHA != "" && obs.HeadSHA != last.ExpectedHead {

@@ -207,9 +207,9 @@ void main() {
     // Stopping, stopped and closed are words in the title row's chip.
     expect(
       tester.widget<WorkItemHeader>(find.byType(WorkItemHeader)).chip,
-      'Stopped',
+      'Paused',
     );
-    expect(find.text('Stopped'), findsOneWidget);
+    expect(find.text('Paused'), findsOneWidget);
   });
 
   testWidgets('the full history names who acted', (tester) async {

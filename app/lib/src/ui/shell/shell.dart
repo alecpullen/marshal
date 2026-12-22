@@ -2434,6 +2434,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         if (!await confirmStopWork(context)) return;
         await command(() => store.stopItem(host, id));
       },
+      // Resume and Close are the item page's own: a paused item's row and pane
+      // on Work and Now do what its page does (factory pause and close D1, D3).
+      onResume: () => command(() => store.resumeItem(host, id)),
+      onClose: (reason, closePR) => command(
+        () => store.closeItem(host, id, reason: reason, closePR: closePR),
+      ),
       // A refusal of these is the card's to say, in the bridge's words and
       // with the reason the person typed kept, so it is thrown to the card.
       onAccept: (reason) => store.accept(host, id, view.decisionID, reason),

@@ -922,6 +922,51 @@ func (g *giteaForge) UpdateFactoryPRDescription(ctx context.Context, repo Repo, 
 	return nil
 }
 
+// CloseFactoryPR comments the person's reason on the pull request and closes
+// it, then confirms the response names the pull request it was asked to close
+// (factory pause and close D3).
+func (g *giteaForge) CloseFactoryPR(ctx context.Context, repo Repo, number int, comment string, cred Credential) error {
+	if number <= 0 {
+		return fmt.Errorf("gitea: a pull request number is required to close a pull request")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return err
+	}
+	if text := strings.TrimSpace(comment); text != "" {
+		payload, err := json.Marshal(map[string]string{"body": text})
+		if err != nil {
+			return err
+		}
+		req, err := g.newRequest(repo, "POST", root+"/issues/"+strconv.Itoa(number)+"/comments", bytes.NewReader(payload), cred)
+		if err != nil {
+			return err
+		}
+		var c struct {
+			ID int `json:"id"`
+		}
+		if err := doJSON(ctx, g.client, req, &c); err != nil {
+			return err
+		}
+	}
+	payload, err := json.Marshal(map[string]string{"state": "closed"})
+	if err != nil {
+		return err
+	}
+	req, err := g.newRequest(repo, "PATCH", root+"/pulls/"+strconv.Itoa(number), bytes.NewReader(payload), cred)
+	if err != nil {
+		return err
+	}
+	var p giteaPR
+	if err := doJSON(ctx, g.client, req, &p); err != nil {
+		return err
+	}
+	if n := giteaFactoryPR(p).Number; n != number {
+		return fmt.Errorf("gitea: close returned mismatched pull request confirmation")
+	}
+	return nil
+}
+
 // SetFactoryPRBase moves a pull request onto another base branch, which is what
 // a dependent's delivery pull request needs once the need it was built on has
 // merged (spec §4.5). The answer is read back: a forge that reported a

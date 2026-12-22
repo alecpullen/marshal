@@ -11185,6 +11185,7 @@ class FactoryWorker {
     this.approvalRevision,
     this.subagents,
     this.host,
+    this.retired,
   });
 
   final String agentID;
@@ -11204,6 +11205,11 @@ class FactoryWorker {
   /// carries no host and reads as local. It is omitted when empty, so an
   /// older record keeps the bytes it always wrote.
   final String? host;
+  /// Retired marks a paused worker whose checkout the pause reclaimed: the
+  /// record is kept so a resume prepares the checkout again from the item's
+  /// branch (factory pause and close D6). It is omitted when false, so a
+  /// record written before it existed keeps its bytes.
+  final bool? retired;
 
   factory FactoryWorker.fromJson(Map<String, dynamic> json) {
     return FactoryWorker(
@@ -11218,6 +11224,7 @@ class FactoryWorker {
         FactorySubagentSettings.fromJson,
       ),
       host: json['host'] as String?,
+      retired: json['retired'] as bool?,
     );
   }
 
@@ -11236,6 +11243,9 @@ class FactoryWorker {
     }
     if (host != null) {
       json['host'] = host;
+    }
+    if (retired != null) {
+      json['retired'] = retired;
     }
     return json;
   }
@@ -12965,6 +12975,7 @@ class FactoryEffect {
     this.stallCause,
     this.checkpoint,
     this.failureCode,
+    this.comment,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -13057,6 +13068,10 @@ class FactoryEffect {
   /// so a record journalled before it existed keeps its bytes and a client
   /// falls back to the decision's own prose.
   final String? failureCode;
+  /// Comment is the person's words a `close_pr` effect writes on the pull
+  /// request before closing it (factory pause and close D3). Every other kind
+  /// leaves it empty, so an earlier record keeps its bytes.
+  final String? comment;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -13106,6 +13121,7 @@ class FactoryEffect {
       stallCause: json['stallCause'] as String?,
       checkpoint: json['checkpoint'] as String?,
       failureCode: json['failureCode'] as String?,
+      comment: json['comment'] as String?,
     );
   }
 
@@ -13163,6 +13179,9 @@ class FactoryEffect {
     }
     if (failureCode != null) {
       json['failureCode'] = failureCode;
+    }
+    if (comment != null) {
+      json['comment'] = comment;
     }
     return json;
   }
@@ -14931,6 +14950,30 @@ class FactoryItemPage {
   }
 }
 
+/// FactoryCloseCommand is what the person chose about the pull request of an
+/// item they closed: ClosePR asks the factory to comment the reason on the pull
+/// request and close it (factory pause and close D3). A close without it leaves
+/// the pull request open.
+class FactoryCloseCommand {
+  const FactoryCloseCommand({
+    required this.closePR,
+  });
+
+  final bool closePR;
+
+  factory FactoryCloseCommand.fromJson(Map<String, dynamic> json) {
+    return FactoryCloseCommand(
+      closePR: json['closePR'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['closePR'] = closePR;
+    return json;
+  }
+}
+
 class FactoryCommand {
   const FactoryCommand({
     required this.requestID,
@@ -14948,6 +14991,7 @@ class FactoryCommand {
     this.revision,
     this.completion,
     this.delivery,
+    this.close,
     this.queue,
     this.settingsVersion,
     this.head,
@@ -14989,6 +15033,11 @@ class FactoryCommand {
   /// choice and the brief. Every other kind leaves it nil, so a command those
   /// kinds do not carry marshals as it always did.
   final FactoryDeliveryChoice? delivery;
+  /// Close is the optional payload of the `close` command: whether the person
+  /// also chose to close the pull request (factory pause and close D3). Every
+  /// other kind leaves it nil, so a command those kinds do not carry marshals
+  /// as it always did.
+  final FactoryCloseCommand? close;
   /// Queue is the structured payload of the `rank` command: the neighbour the
   /// item is placed beside, or neither for the bottom of the queue. Every
   /// other kind leaves it nil, so a command those kinds do not carry marshals
@@ -15046,6 +15095,10 @@ class FactoryCommand {
         json['delivery'],
         FactoryDeliveryChoice.fromJson,
       ),
+      close: _objectOrNull(
+        json['close'],
+        FactoryCloseCommand.fromJson,
+      ),
       queue: _objectOrNull(
         json['queue'],
         FactoryQueueCommand.fromJson,
@@ -15084,6 +15137,9 @@ class FactoryCommand {
     }
     if (delivery != null) {
       json['delivery'] = delivery!.toJson();
+    }
+    if (close != null) {
+      json['close'] = close!.toJson();
     }
     if (queue != null) {
       json['queue'] = queue!.toJson();

@@ -118,6 +118,8 @@ class FloorItemView extends StatefulWidget {
     this.onSoftStart,
     this.onStopWorker,
     this.onStop,
+    this.onResume,
+    this.onCloseWork,
     this.onDeliveryChoice,
     this.onRetryWork,
     this.onReconcile,
@@ -207,8 +209,16 @@ class FloorItemView extends StatefulWidget {
   final Future<void> Function()? onSoftStart;
   final Future<void> Function()? onStopWorker;
 
-  /// Stops the item: the ask's own Stop, which the page wires the same way.
+  /// Pauses the item: the ask's own Pause, which the page wires the same way.
   final Future<void> Function()? onStop;
+
+  /// Continues a paused item (factory pause and close D1).
+  final Future<void> Function()? onResume;
+
+  /// Ends the item, with the reason the person gives and whether they chose
+  /// to close the pull request too (factory pause and close D3). It is not
+  /// [onClose], which only shuts this panel.
+  final Future<void> Function(String reason, bool closePR)? onCloseWork;
   final Future<void> Function(String choice, String brief)? onDeliveryChoice;
   final Future<void> Function(RecoveryChoice choice)? onRetryWork;
   final Future<void> Function({bool stopped})? onReconcile;
@@ -655,6 +665,8 @@ class _FloorItemViewState extends State<FloorItemView> {
               onAdoptHead: widget.onAdoptHead,
               onStopWorker: widget.onStopWorker,
               onStop: widget.onStop,
+              onResume: widget.onResume,
+              onClose: widget.onCloseWork,
               onDeliveryChoice: widget.onDeliveryChoice,
               onRetryWork: widget.onRetryWork,
               onReconcile: widget.onReconcile,

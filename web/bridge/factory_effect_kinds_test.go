@@ -47,6 +47,7 @@ var heldEffectKinds = map[string]string{
 	"resume":          "changes a worker's state rather than making progress",
 	"set_ready":       "changes a forge record's state rather than making progress",
 	"set_draft":       "changes a forge record's state rather than making progress",
+	"close_pr":        "closes a forge pull request: a state flip nobody waits on",
 	"retire":          "reclaims a finished item's checkout: housekeeping nobody waits on",
 	"verify_criteria": "runs approved checks against the candidate in a worker's session: bounded host work a full drain waits for, never a state flip",
 }

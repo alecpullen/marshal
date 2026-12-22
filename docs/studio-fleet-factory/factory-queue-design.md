@@ -171,9 +171,11 @@ All read from `main` at `47c62b8a`. Nothing was run.
     B's PR to A's base branch (a new forge call). If A was merged by squash or
     rebase, B is also restacked onto the target branch. B's own base branch,
     from decision 15, is deleted once its last need merges.
-19. **When A is closed without merging, or stopped**, B gets a decision: drop
-    the need and restack onto the target branch, or stop B. A B that has not
-    started waits on the same decision.
+19. **When A is closed without merging, or discarded**, B gets a decision:
+    drop the need and restack onto the target branch, or stop B. A B that has
+    not started waits on the same decision. A **paused** A is not that: a stop
+    is a pause, so B waits on the paused need (see
+    [factory-pause-close.md](factory-pause-close.md)).
 20. **B cannot be merged ahead of its needs.** Its PR is based on A's branch,
     so merging it would land in A's branch, not the target. The factory refuses
     that merge and says which needs come first. The Studio offers A's merge,

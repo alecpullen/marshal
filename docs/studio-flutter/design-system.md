@@ -294,11 +294,12 @@ columns of navigation side by side.
 
 **Sidebar places (Studio redesign R2).** On a window at or above `Layout.medium`
 the sidebar opens labelled (`Layout.sidebarLabelled`, 212) by default, and a
-person's collapse to the rail is kept. Its places read Now, Factory floor,
+person's collapse to the rail is kept. Its places read Now, Work,
 Pull requests, Marshal. The redesign plan also lists a *Conversations* row
 after Pull requests; no place lists conversations (they are the threads under
 each project), so the row is deliberately not drawn, and is left to a later
-round that gives it a destination. Naming the floor *Work* belongs to R4.
+round that gives it a destination. The floor is named *Work* (R4): it opens at `/work`, and an old `/floor` link
+redirects to it.
 
 - **Slim** (`Layout.rail`, 52): the toggle, then each destination as an icon
   with its label as a tooltip and its count as a badge. The selected place is
@@ -315,8 +316,8 @@ wide as the slim panel's items. The panel is the app's chrome on desktop
 (`width >= Layout.narrow`) and its state is the shell's: it opens slim, stays
 as chosen while people navigate, and is not saved between launches.
 
-The destinations are the model's fixed places, in order: **Factory floor**
-(`/floor`, and `/` resolves to it, the default home), **Marshal**, **Overview**,
+The destinations are the model's fixed places, in order: **Work**
+(`/work`; `/floor` redirects to it, and `/` resolves to Now), **Marshal**, **Overview**,
 **Needs you** (with its live ask count), **Pull requests** (with its ready
 count), **Automations**, **Library** and **Settings**. **⌘K** expands the panel
 and focuses its search.

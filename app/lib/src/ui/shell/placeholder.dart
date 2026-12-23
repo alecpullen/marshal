@@ -37,7 +37,7 @@ String placeTitle(Place place, NavModel nav) => _about(place, nav).$1;
 (String, String) _about(Place place, NavModel nav) {
   switch (place.kind) {
     case PlaceKind.floor:
-      return ('Factory floor', 'The Factory floor opens in the main shell');
+      return ('Work', 'Work opens in the main shell');
     case PlaceKind.now:
       return ('Now', 'Now opens in the main shell');
     case PlaceKind.overview:

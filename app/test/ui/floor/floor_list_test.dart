@@ -1,5 +1,4 @@
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show Container;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
@@ -11,6 +10,7 @@ import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/kit/press.dart' show Press;
 
 import '../../model/support.dart';
 import '../../support/floor_list.dart';
@@ -243,15 +243,12 @@ void main() {
       width: 1440,
       height: 900,
     );
-    final strips = find.descendant(
+    // Each row draws its stage as the kit's marker, and an age at its right.
+    final markers = find.descendant(
       of: find.byType(FloorList),
-      matching: find.byType(StageStrip),
+      matching: find.byType(StageMarker),
     );
-    expect(strips, findsNWidgets(2));
-    expect(
-      tester.getTopLeft(strips.first).dx,
-      closeTo(tester.getTopLeft(strips.last).dx, 0.01),
-    );
+    expect(markers, findsNWidgets(2));
     final list = find.byType(FloorList);
     final dots = tester.widgetList<Dot>(
       find.descendant(of: list, matching: find.byType(Dot)),
@@ -263,60 +260,61 @@ void main() {
     );
   });
 
-  testWidgets('a ready item sits above Waiting on you and opens its ask', (
-    tester,
-  ) async {
-    final ready = factoryItem(
-      id: 'wo-ready',
-      title: 'Add the capture mode',
-      state: 'ready',
-      project: '/home/u/marshal',
-    );
-    final model = floor([answeredQuestion(), ready]);
-    final selected = <String>[];
-    final statuses = {
-      ...decemberStatuses(),
-      ('strix', 'wo-ready'): factoryStatusOf(
-        'wo-ready',
-        waitingOn: 'person',
-        since: DateTime.utc(2026, 12, 12, 8, 35),
-      ),
-    };
+  testWidgets(
+    'what waits on you sits above a ready item, which opens its ask',
+    (tester) async {
+      final ready = factoryItem(
+        id: 'wo-ready',
+        title: 'Add the capture mode',
+        state: 'ready',
+        project: '/home/u/marshal',
+      );
+      final model = floor([answeredQuestion(), ready]);
+      final selected = <String>[];
+      final statuses = {
+        ...decemberStatuses(),
+        ('strix', 'wo-ready'): factoryStatusOf(
+          'wo-ready',
+          waitingOn: 'person',
+          since: DateTime.utc(2026, 12, 12, 8, 35),
+        ),
+      };
 
-    await pumpKit(
-      tester,
-      screen(
-        model,
-        statuses: statuses,
-        onSelectOrder: (host, id) => selected.add(id),
-      ),
-      width: 1440,
-      height: 900,
-    );
+      await pumpKit(
+        tester,
+        screen(
+          model,
+          statuses: statuses,
+          onSelectOrder: (host, id) => selected.add(id),
+        ),
+        width: 1440,
+        height: 900,
+      );
 
-    // The heading, and the row's own Now line under it.
-    final list = find.byType(FloorList);
-    final readyText = find.descendant(
-      of: list,
-      matching: find.text('Ready to merge'),
-    );
-    expect(readyText, findsNWidgets(2));
-    expect(
-      tester.getTopLeft(readyText.first).dy,
-      lessThan(tester.getTopLeft(find.text('Waiting on you')).dy),
-    );
+      // The heading, and the row's own Now line under it.
+      final list = find.byType(FloorList);
+      final readyText = find.descendant(
+        of: list,
+        matching: find.text('Ready to merge'),
+      );
+      expect(readyText, findsNWidgets(2));
+      expect(
+        tester.getTopLeft(find.text('Waiting on you')).dy,
+        lessThan(tester.getTopLeft(readyText.first).dy),
+      );
 
-    // The row's button is the finish ask's own primary action, and — like
-    // every person row — it only opens the item (D3).
-    final button = find.descendant(
-      of: list,
-      matching: find.widgetWithText(Btn, 'Complete'),
-    );
-    expect(button, findsOneWidget);
-    await tester.tap(button);
-    await tester.pump();
-    expect(selected, ['wo-ready']);
-  });
+      // The row's button is the finish ask's own primary action, and — like
+      // every person row — it only opens the item (D3).
+      final button = find.descendant(
+        of: list,
+        matching: find.widgetWithText(Btn, 'Complete'),
+      );
+      expect(button, findsOneWidget);
+      await tester.tap(button);
+      await tester.pump();
+      expect(selected, ['wo-ready']);
+    },
+  );
 
   testWidgets('the action button opens the item and answers nothing', (
     tester,
@@ -461,7 +459,7 @@ void main() {
     // The count is the heading's own — scoped to it, so this cannot pass on
     // some other "1" elsewhere on the screen.
     final heading = find
-        .ancestor(of: find.text('Queued'), matching: find.byType(Surface))
+        .ancestor(of: find.text('Queued'), matching: find.byType(Press))
         .first;
     expect(
       find.descendant(of: heading, matching: find.text('1')),
@@ -491,8 +489,13 @@ void main() {
       height: 900,
     );
 
+    // The dropdown opens on the current grouping, and choosing one regroups.
+    await tester.tap(find.text('Waiting on \u25BE'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('Programme'));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
     // The screen hands the choice to its caller, which keeps it in the store.
     expect(chosen, [FloorGrouping.programme]);
@@ -509,11 +512,8 @@ void main() {
       width: 1440,
       height: 900,
     );
-    final programme = tester.widget<Btn>(
-      find.ancestor(of: find.text('Programme'), matching: find.byType(Btn)),
-    );
-    expect(programme.selected, isTrue);
-    expect(programme.primary, isFalse);
+    expect(find.text('Programme \u25BE'), findsOneWidget);
+    expect(find.text('Waiting on \u25BE'), findsNothing);
   });
 
   testWidgets('a folding choice is kept, and the other groups keep their '
@@ -660,7 +660,9 @@ void main() {
     );
   });
 
-  testWidgets('narrow rows are cards with a 44-tall action', (tester) async {
+  testWidgets('narrow rows are WorkRows with the action under the sentence', (
+    tester,
+  ) async {
     final model = floor([answeredQuestion(), mergedAt('wo-merged', 'Merged')]);
 
     await pumpKit(
@@ -670,32 +672,17 @@ void main() {
       height: 900,
     );
 
+    // Below `Layout.narrow` the row is the narrow form (D16): the action sits
+    // under the sentence, and the stage marker is dropped.
+    final row = tester.widget<WorkRow>(find.byType(WorkRow).first);
+    expect(row.form, WorkRowForm.narrow);
     final action = find.widgetWithText(Btn, 'Answer');
     expect(action, findsOneWidget);
-    // The drawn button, not the tap area `Press` grows around it: a 28-tall
-    // control inside a 44-tall wrapper is exactly the bug this pins (D10).
-    // The button's box is what is measured — its border sits inside it, so its
-    // own child is 2 short of the 44 it draws.
-    final drawn = find
-        .descendant(of: action, matching: find.byType(Container))
-        .first;
-    expect(tester.getSize(drawn).height, Sizes.touch);
-    // Full width means as wide as the card's own content: the stage strip is
-    // the sibling that already fills it, so the two measure the same.
     expect(
-      tester.getSize(drawn).width,
-      tester.getSize(find.byType(Segments).first).width,
+      tester.getTopLeft(action).dy,
+      greaterThan(tester.getBottomLeft(find.text(row.sentence)).dy - 1),
     );
-
-    // The card is full width: measured on the Surface the button sits in, not
-    // on the screen's own root Surface.
-    final card = find
-        .ancestor(of: action, matching: find.byType(Surface))
-        .first;
-    expect(
-      tester.getSize(card).width,
-      greaterThan(tester.getSize(drawn).width),
-    );
+    expect(find.byType(StageMarker), findsNothing);
   });
 
   testWidgets('the health line is present on an empty floor and on a failed '
@@ -804,7 +791,8 @@ void main() {
     expect(find.text('Running'), findsOneWidget);
     expect(find.text('Lanes 1 of 4'), findsOneWidget);
     expect(find.text('Idle slots: 3'), findsOneWidget);
-    expect(find.text('Lost now 0'), findsOneWidget);
+    // Nothing lost is no fact worth a place on the line.
+    expect(find.text('Lost now 0'), findsNothing);
   });
 
   testWidgets('floorHealthLine carries the queue\'s idle slots', (

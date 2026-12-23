@@ -862,17 +862,19 @@ class _RenderWideRow extends RenderBox
       placed++;
     }
 
+    // Centred in the height the row ends up with, not the tallest child's: the
+    // bar's minimum height is taller than a row of small controls, and measured
+    // against the child they sat against the top edge.
+    size = constraints.constrain(Size(x, maxHeight));
     for (var i = 0; i < children.length; i++) {
       final c = children[i];
       final pd = c.parentData! as _HeaderParentData;
       if (_hidden.contains(c)) {
         pd.offset = Offset.zero;
       } else {
-        pd.offset = Offset(xs[i], (maxHeight - c.size.height) / 2);
+        pd.offset = Offset(xs[i], (size.height - c.size.height) / 2);
       }
     }
-
-    size = constraints.constrain(Size(x, maxHeight));
   }
 
   @override

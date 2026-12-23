@@ -1042,6 +1042,7 @@ class FloorModel {
     this.health = const [],
     this.spend,
     this.departed = const {},
+    this.pausedOrders = const [],
     this.unreadable = const [],
     this.paused = false,
     this.pausedBy = '',
@@ -1050,6 +1051,12 @@ class FloorModel {
 
   final Map<Stage, List<FloorOrderSummary>> byStage;
   final List<FloorOrderSummary> allOrders;
+
+  /// The items a person paused (state `stopped`), which Work lists in a group
+  /// of its own. They are not in [allOrders]: a paused item is not running,
+  /// does not need the person and holds no lane, so it is in none of the
+  /// counts, the rack, the graph or the queue that are drawn from [allOrders].
+  final List<FloorOrderSummary> pausedOrders;
 
   /// The items this Studio could not decode, one row each, kept beside the
   /// readable orders rather than emptying the Floor.
@@ -1404,6 +1411,16 @@ FloorModel buildFloorModel({
       summarize(entry),
   ]..sort(_compareOrders);
 
+  // Paused items, which the list shows apart from everything above.
+  final pausedOrders = [
+    for (final entry in items)
+      if (entry.item.state == 'stopped' &&
+          (activeFilter == null ||
+              projectName(entry.item.projectRoot) == activeFilter ||
+              entry.item.projectRoot == activeFilter))
+        summarize(entry),
+  ]..sort(_compareOrders);
+
   final timelineOrders = [
     for (final entry in [...filteredItems, ...mergedRecentlyForFilter])
       summarize(entry),
@@ -1444,6 +1461,7 @@ FloorModel buildFloorModel({
   return FloorModel(
     byStage: byStage,
     allOrders: List.unmodifiable(allOrders),
+    pausedOrders: List.unmodifiable(pausedOrders),
     timelineOrders: List.unmodifiable(timelineOrders),
     selectedOrder: selectedOrder,
     selectedNode: selectedNode,

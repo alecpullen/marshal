@@ -62,7 +62,7 @@ void main() {
   });
 
   test('the paths are the ones the design names', () {
-    expect(locationOf(const Place.floor()), '/floor');
+    expect(locationOf(const Place.floor()), '/work');
     expect(locationOf(const Place.overview()), '/overview');
     expect(locationOf(const Place(PlaceKind.inbox)), '/inbox');
     expect(locationOf(const Place(PlaceKind.pulls)), '/pulls');
@@ -124,7 +124,7 @@ void main() {
       '/nothing',
       '/inbox/extra',
       '/project',
-      '/floor/a-host/an-id',
+      '/work/only-one',
       '/floor?nope=1',
       '/pulls/today',
     ]) {

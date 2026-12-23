@@ -440,6 +440,7 @@ class ActivityEntry {
     required this.text,
     required this.at,
     this.detail,
+    this.auto = false,
   });
 
   /// The person or role, in words: "You", "The planner", "The implementer",
@@ -451,6 +452,10 @@ class ActivityEntry {
 
   /// Anything the entry carried beyond its message, or null.
   final String? detail;
+
+  /// Whether the factory took this action itself, in place of a person: the row
+  /// says "automatically" beside the time (spec R3).
+  final bool auto;
 
   /// When it happened, or null when the timestamp is absent or unreadable:
   /// an unknown time is shown as unknown, never as a fabricated date.
@@ -487,6 +492,7 @@ List<ActivityEntry> activityOf(FactoryItem item) {
           detail:
               _policyAnswerAlternatives(item, event) ??
               (sentence != null && message.isNotEmpty ? message : event.kind),
+          auto: event.auto ?? false,
           at: DateTime.tryParse(event.at),
         );
       }(),

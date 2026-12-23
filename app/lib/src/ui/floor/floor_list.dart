@@ -3,20 +3,22 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../../model/floor_list_model.dart';
+import '../../model/now_model.dart' show stageWordOf;
 import '../../model/floor_model.dart' show FloorUnreadableRow, hostLossWords;
 import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../factory/priority_control.dart';
 import '../kit/kit.dart';
+import '../kit/press.dart';
 import 'floor_wait.dart';
 
 /// The key the narrow list gives the group that holds the worker rack, so a
 /// folded Workers group stays folded like any other.
 const floorWorkersGroupKey = 'workers';
 
-/// The Floor's attention list (floor-attention spec D1, D3, D4, D9, D10): a
-/// heading per group, a table line per item at and above `Layout.narrow`, and
-/// a full-width card per item below it.
+/// Work's list (Studio redesign D14, over floor-attention D1, D3, D4, D10): a
+/// header with the grouping in one dropdown, a coloured label per group, and a
+/// [WorkRow] for each item — the same row Now draws.
 ///
 /// The list draws; it decides nothing. Which group a row is in, how long it has
 /// waited and what to call its action were all worked out by
@@ -35,6 +37,8 @@ class FloorList extends StatelessWidget {
     this.rowKey,
     this.workers,
     this.moved,
+    this.selected,
+    this.actionsFor,
   });
 
   /// The groups, already ordered by the grouping in force.
@@ -56,9 +60,19 @@ class FloorList extends StatelessWidget {
   /// Opens the item a row is about.
   final void Function(FloorListRow row) onOpen;
 
-  /// The row's primary action. It opens the item at its ask (D3): the `AskCard`
-  /// stays the only way an ask is answered, so a row never answers one.
+  /// The row's primary action when [actionsFor] is not given: it opens the item
+  /// at its ask (D3). It never answers one itself.
   final void Function(FloorListRow row) onAct;
+
+  /// The selected row's host and id, drawn with the `selected` fill.
+  final ({String host, String id})? selected;
+
+  /// A row's inline actions, at most two, built from the one set of ask rules
+  /// the item's page, the Inbox and Now use (`ItemAskController`), so a row
+  /// never offers what the pane would not do. Null draws the row's own
+  /// [FloorListRow.action] as one button that opens the item.
+  final List<AskAction> Function(BuildContext context, FloorListRow row)?
+  actionsFor;
 
   final ValueChanged<FloorGrouping> onGrouping;
 
@@ -72,21 +86,37 @@ class FloorList extends StatelessWidget {
   /// was not looking (spec B.2).
   final MovedMark? Function(FloorListRow row)? moved;
 
+  /// The Waiting on grouping, in the order the person reads it: what needs
+  /// them, then what is running, then what is ready to merge, then what is
+  /// queued. The model lists ready first; the order is decided where it is
+  /// drawn. Another grouping's groups keep the order they came in.
+  static List<FloorListGroup> _drawnOrder(List<FloorListGroup> groups) {
+    const order = [
+      floorYouGroupKey,
+      floorWorkingGroupKey,
+      floorChecksGroupKey,
+      floorReadyGroupKey,
+      floorQueuedGroupKey,
+      floorPausedGroupKey,
+      floorMergedGroupKey,
+    ];
+    if (groups.any((group) => !order.contains(group.key))) return groups;
+    return [...groups]
+      ..sort((a, b) => order.indexOf(a.key).compareTo(order.indexOf(b.key)));
+  }
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final narrow = width < Layout.narrow;
-        final wide = width >= Layout.medium;
+        final narrow = constraints.maxWidth < Layout.narrow;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            _groupingControl(context, narrow: narrow),
-            const SizedBox(height: Space.s12),
-            for (final group in groups)
-              _group(context, group, narrow: narrow, wide: wide),
+            _header(context),
+            for (final group in _drawnOrder(groups))
+              _group(context, group, narrow: narrow),
             if (narrow && workers != null) _workers(context),
           ],
         );
@@ -94,75 +124,85 @@ class FloorList extends StatelessWidget {
     );
   }
 
-  /// Group by, as three choices (D4). The kit has no choice chip — `Pill` is a
-  /// fact and `Segments` is a progress bar — so the choices are `Btn`s, the
-  /// current one [Btn.selected] rather than primary: the screen's one primary
-  /// action is elsewhere, and a choice must not compete with it.
-  Widget _groupingControl(BuildContext context, {required bool narrow}) {
-    Widget chip(FloorGrouping value, String label) {
-      final button = Btn(
-        label,
-        onTap: () => onGrouping(value),
-        selected: value == grouping,
-      );
-      if (!narrow) return button;
-      // A touch target is 44: the button stretches to it rather than the row
-      // offering a sliver of itself.
-      return SizedBox(height: Sizes.touch, child: button);
-    }
+  /// The grouping's words in the dropdown and on its button.
+  static String groupingWords(FloorGrouping value) => switch (value) {
+    FloorGrouping.waitingOn => 'Waiting on',
+    FloorGrouping.programme => 'Programme',
+    FloorGrouping.stage => 'Stage',
+  };
 
-    return Wrap(
-      spacing: Space.s8,
-      runSpacing: Space.s8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Text(
-          'Group by',
-          style: Ember.of(context).label.tint(Ember.of(context).muted),
-        ),
-        chip(FloorGrouping.waitingOn, 'Waiting on'),
-        chip(FloorGrouping.programme, 'Programme'),
-        chip(FloorGrouping.stage, 'Stage'),
-      ],
+  /// The header: *Work* in `title`, how many items it holds in `muted`, and at
+  /// the right one dropdown for the grouping (D4) in place of three chips.
+  Widget _header(BuildContext context) {
+    final e = Ember.of(context);
+    final count = groups.fold(0, (total, group) => total + group.count);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Space.s12,
+        Space.s4,
+        Space.s12,
+        Space.s8,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Text('Work', style: e.title),
+          const SizedBox(width: Space.s8),
+          Text('$count', style: e.body.tint(e.muted)),
+          const Spacer(),
+          Menu(
+            choices: [
+              for (final value in FloorGrouping.values)
+                MenuChoice(groupingWords(value), switch (value) {
+                  FloorGrouping.waitingOn => 'Who has the next move',
+                  FloorGrouping.programme => 'The submission it belongs to',
+                  FloorGrouping.stage => 'Where it is on the line',
+                }, onSelect: () => onGrouping(value)),
+            ],
+            anchor: (context, toggle) =>
+                Btn('${groupingWords(grouping)} \u25BE', onTap: toggle),
+          ),
+        ],
+      ),
     );
   }
 
-  /// A group: its heading, then its rows unless it is folded.
+  /// A group: its label, then its rows unless it is folded. Groups are
+  /// separated by space and a coloured word, never a border or a box.
   Widget _group(
     BuildContext context,
     FloorListGroup group, {
     required bool narrow,
-    required bool wide,
   }) {
     final isFolded = folded.contains(group.key);
     final programme = group.key.startsWith(programmeKeyPrefix);
-    return Column(
-      key: ValueKey(group.key),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _heading(context, group, folded: isFolded),
-        if (programme && !isFolded) _programmeLines(context, group),
-        if (!isFolded)
-          // A programme's rows sit under its own lines; every other group's
-          // rows follow its heading directly.
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final row in group.rows)
-                KeyedSubtree(
-                  key:
-                      rowKey?.call(row) ??
-                      ValueKey((row.order.host, row.order.item.id)),
-                  child: narrow
-                      ? _narrowRow(context, row)
-                      : _wideRow(context, row, wide: wide),
-                ),
-              for (final row in group.unreadable) _unreadableRow(context, row),
-            ],
-          ),
-      ],
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.s12),
+      child: Column(
+        key: ValueKey(group.key),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _heading(context, group, folded: isFolded),
+          if (programme && !isFolded) _programmeLines(context, group),
+          if (!isFolded)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final row in group.rows)
+                  KeyedSubtree(
+                    key:
+                        rowKey?.call(row) ??
+                        ValueKey((row.order.host, row.order.item.id)),
+                    child: _row(context, row, narrow: narrow),
+                  ),
+                for (final row in group.unreadable)
+                  _unreadableRow(context, row),
+              ],
+            ),
+        ],
+      ),
     );
   }
 
@@ -211,8 +251,8 @@ class FloorList extends StatelessWidget {
     );
   }
 
-  /// A group's heading: a 44-tall button with a chevron, the title in the
-  /// group's status colour and how many rows it holds (D3, D10).
+  /// A group's heading: its label in the group's status colour, and how many
+  /// rows it holds (D3). It folds the group; a folded one draws a chevron.
   Widget _heading(
     BuildContext context,
     FloorListGroup group, {
@@ -220,59 +260,59 @@ class FloorList extends StatelessWidget {
   }) {
     final e = Ember.of(context);
     final colour = _groupColour(context, group);
-    return Surface.flush(
-      level: SurfaceLevel.bg,
-      bordered: false,
-      radius: Radii.bar,
+    return Press(
       onTap: () => onToggleGroup(group.key),
-      child: ConstrainedBox(
+      builder: (context, state) => ConstrainedBox(
         constraints: const BoxConstraints(minHeight: Sizes.touch),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Icon(
-              folded ? Glyphs.chevron_right : Glyphs.chevron_down,
-              size: Sizes.iconRow,
-              color: e.muted,
-            ),
-            const SizedBox(width: Space.s8),
-            Flexible(
-              child: Text(
-                group.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: colour == null
-                    ? e.bodyStrong
-                    : e.bodyStrong.tint(colour),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Space.s12,
+            Space.s8,
+            Space.s12,
+            Space.s4,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (folded) ...[
+                Icon(Glyphs.chevron_right, size: Sizes.iconRow, color: e.muted),
+                const SizedBox(width: Space.s4),
+              ],
+              Flexible(
+                child: Text(
+                  group.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.label.tint(colour),
+                ),
               ),
-            ),
-            const SizedBox(width: Space.s6),
-            Text('${group.count}', style: e.monoSmall.tint(e.muted)),
-          ],
+              const SizedBox(width: Space.s8),
+              Text('${group.count}', style: e.monoSmall.tint(e.muted)),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  /// A group's colour, or null for the default: only the Waiting on grouping's
-  /// headings are coloured by the party that has the next move.
-  ///
-  /// A Programme or Stage heading holds rows waiting on several parties, so
-  /// colouring it by whichever row happens to sort first would call a
-  /// mostly-running stage amber on the strength of its oldest item. Checks
-  /// keeps the default rather than a terminal blue, which the design system
-  /// keeps to the terminal widget.
-  Color? _groupColour(BuildContext context, FloorListGroup group) {
-    if (grouping != FloorGrouping.waitingOn) return null;
-    if (group.rows.isEmpty) return null;
+  /// A group's label colour: the Waiting on grouping's labels are coloured by
+  /// the party that has the next move, as Now's are. A Programme or Stage
+  /// group holds rows waiting on several parties, so its label is `muted`:
+  /// colouring it by whichever row sorts first would call a mostly-running
+  /// stage amber on the strength of its oldest item.
+  Color _groupColour(BuildContext context, FloorListGroup group) {
     final e = Ember.of(context);
-    return switch (group.rows.first.group) {
-      FloorWaitGroup.you => e.warn,
+    if (grouping != FloorGrouping.waitingOn) return e.muted;
+    if (group.rows.isEmpty) return e.muted;
+    final first = group.rows.first;
+    return switch (first.group) {
+      FloorWaitGroup.you => first.stopped ? e.err : e.warn,
       FloorWaitGroup.working => e.active,
-      FloorWaitGroup.ready ||
+      FloorWaitGroup.ready => e.ok,
       FloorWaitGroup.checks ||
       FloorWaitGroup.queued ||
-      FloorWaitGroup.merged => null,
+      FloorWaitGroup.paused ||
+      FloorWaitGroup.merged => e.muted,
     };
   }
 
@@ -283,7 +323,7 @@ class FloorList extends StatelessWidget {
     final e = Ember.of(context);
     final blocked = group.blockerLine;
     return Padding(
-      padding: const EdgeInsets.only(bottom: Space.s8),
+      padding: const EdgeInsets.fromLTRB(Space.s12, 0, Space.s12, Space.s8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
@@ -313,264 +353,105 @@ class FloorList extends StatelessWidget {
     );
   }
 
-  /// One table line (D3, D10's wide and medium layouts): the status, the item
-  /// with its programme and Now lines, the stage, the age and one control.
-  Widget _wideRow(
-    BuildContext context,
-    FloorListRow row, {
-    required bool wide,
-  }) {
-    final e = Ember.of(context);
-    final order = row.order;
-    final mark = moved?.call(row);
-    final showStatusWord = grouping != FloorGrouping.waitingOn;
-    final title = order.item.title.trim().isEmpty
-        ? order.item.id
-        : order.item.title.trim();
-    // The rows the person acts on: those waiting on them, and those only
-    // waiting for their merge.
-    final you =
-        row.group == FloorWaitGroup.you || row.group == FloorWaitGroup.ready;
-    // The line under the title: the programme, and — when the floor shows more
-    // than one host — the host this item lives on (F06), and the host its
-    // work runs on when the home placed it on one (multi-host factory design
-    // H9, decision 2). A lost or unreachable host says so on the same line.
-    final placed = order.placedHost;
-    final loss = order.hostLoss;
-    final lost = loss != null && loss.host.trim() == placed;
-    final unreachable =
-        order.unreachableSince != null && placed.isNotEmpty && !lost;
-    final secondary = [
-      if (row.programmeLine.isNotEmpty) row.programmeLine,
-      if (placed.isNotEmpty)
-        'on $placed'
-      else if (showHosts)
-        'on ${order.host}',
-      if (lost) hostLossWords(loss),
-      if (unreachable)
-        'unreachable since ${exactTimeLabel(order.unreachableSince!)}',
-    ].join(' · ');
-    // A `Surface` with no padding is the kit's row: it owns the hover fill,
-    // the pointer cursor and the focus ring the whole line answers to (D3 makes
-    // the whole row the tap target).
-    return Surface.flush(
-      level: SurfaceLevel.bg,
-      bordered: false,
-      radius: Radii.bar,
-      onTap: () => onOpen(row),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: Sizes.row),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: Space.s8),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              if (showStatusWord)
-                Expanded(flex: 3, child: FloorWaitLabel(row.group))
-              else
-                FloorWaitLabel(row.group, showWord: false),
-              const SizedBox(width: Space.s8),
-              Expanded(
-                flex: 10,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _titleLine(context, row, title, maxLines: 1),
-                    if (mark != null) ...[
-                      const SizedBox(height: Space.s6),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Pill(
-                          mark.label,
-                          mono: true,
-                          tooltip: mark.tooltip,
-                        ),
-                      ),
-                    ],
-                    if (secondary.isNotEmpty)
-                      Text(
-                        secondary,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: e.small.tint(e.faint),
-                      ),
-                    Tip(
-                      message: row.nowLine,
-                      child: Text(
-                        row.nowLine,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: e.small.tint(e.muted),
-                      ),
-                    ),
-                    if (row.blockingQueuedLabel.isNotEmpty)
-                      Text(
-                        row.blockingQueuedLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: e.small.tint(e.warn),
-                      ),
-                    // Medium folds the stage column in under the title (D10).
-                    if (!wide) ...[
-                      const SizedBox(height: Space.s6),
-                      _strip(context, row, compact: false),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: Space.s12),
-              if (wide) ...[
-                Expanded(flex: 6, child: _strip(context, row, compact: false)),
-                const SizedBox(width: Space.s12),
-              ],
-              Expanded(
-                flex: 2,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: _forLabel(context, row),
-                ),
-              ),
-              const SizedBox(width: Space.s12),
-              Expanded(
-                flex: 3,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: you
-                      ? Btn(row.action ?? 'Open', onTap: () => onAct(row))
-                      : IconBtn(
-                          Glyphs.chevron_right,
-                          tooltip: 'Open $title',
-                          onTap: () => onOpen(row),
-                        ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  /// The row's status as the kit draws it: who has the move, and — as Now does
+  /// — *failed* when the bridge gave the item a cause for stopping.
+  static Status _statusOf(FloorListRow row) =>
+      row.group == FloorWaitGroup.you && row.stopped
+      ? Status.failed
+      : waitStatus(row.group);
 
-  /// One full-width card (D10's narrow layout): status and age, the title, the
-  /// programme, Now and the stage, then — for an item waiting on you — its
-  /// action as a 44-tall full-width button.
-  Widget _narrowRow(BuildContext context, FloorListRow row) {
-    final e = Ember.of(context);
+  /// One [WorkRow] (D6): the dot, the title, the bridge's sentence, the stage
+  /// marker, the age and — for an item waiting on a person — its actions.
+  Widget _row(BuildContext context, FloorListRow row, {required bool narrow}) {
     final order = row.order;
     final mark = moved?.call(row);
-    final showStatusWord = grouping != FloorGrouping.waitingOn;
     final title = order.item.title.trim().isEmpty
         ? order.item.id
         : order.item.title.trim();
-    // The rows the person acts on: those waiting on them, and those only
-    // waiting for their merge.
-    final you =
-        row.group == FloorWaitGroup.you || row.group == FloorWaitGroup.ready;
-    // The line under the title, as the wide row words it.
+    final status = _statusOf(row);
+    // The host this item's work runs on when the home placed it on one
+    // (multi-host factory design H9, decision 2). A lost or unreachable host
+    // says so on the row's sentence.
     final placed = order.placedHost;
     final loss = order.hostLoss;
     final lost = loss != null && loss.host.trim() == placed;
     final unreachable =
         order.unreachableSince != null && placed.isNotEmpty && !lost;
-    final secondary = [
-      if (row.programmeLine.isNotEmpty) row.programmeLine,
-      if (placed.isNotEmpty)
-        'on $placed'
-      else if (showHosts)
-        'on ${order.host}',
+    // The Programme and Stage groupings do not say who has the move in their
+    // labels, so the sentence's first word does.
+    final sentence = [
+      if (grouping != FloorGrouping.waitingOn &&
+          !row.stopped &&
+          !row.nowLine.toLowerCase().startsWith(
+            waitWord(row.group).toLowerCase(),
+          ))
+        waitWord(row.group),
+      row.nowLine,
+      if (row.blockingQueuedLabel.isNotEmpty) row.blockingQueuedLabel,
+      // The narrow row has no where column, and two daemons can hold work that
+      // reads the same: the sentence names the host instead (F06, F13).
+      if (narrow && showHosts && order.host.isNotEmpty) order.host,
+      if (placed.isNotEmpty) 'on $placed',
       if (lost) hostLossWords(loss),
       if (unreachable)
         'unreachable since ${exactTimeLabel(order.unreachableSince!)}',
-    ].join(' · ');
-    return Padding(
-      padding: const EdgeInsets.only(bottom: Space.s8),
-      child: Surface(
-        onTap: () => onOpen(row),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: showStatusWord
-                      ? FloorWaitLabel(row.group)
-                      : Row(
-                          children: [
-                            FloorWaitLabel(row.group, showWord: false),
-                            const SizedBox(width: Space.s6),
-                            Expanded(
-                              child: _titleLine(
-                                context,
-                                row,
-                                title,
-                                maxLines: 2,
-                              ),
-                            ),
-                          ],
-                        ),
-                ),
-                if (row.forLabel.isNotEmpty) ...[
-                  const SizedBox(width: Space.s8),
-                  _forLabel(context, row),
-                ],
-              ],
-            ),
-            if (showStatusWord) ...[
-              const SizedBox(height: Space.s8),
-              _titleLine(context, row, title, maxLines: 2),
-            ],
-            if (mark != null) ...[
-              const SizedBox(height: Space.s6),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Pill(mark.label, mono: true, tooltip: mark.tooltip),
-              ),
-            ],
-            if (secondary.isNotEmpty) ...[
-              const SizedBox(height: Space.s4),
-              Text(
-                secondary,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: e.small.tint(e.faint),
-              ),
-            ],
-            const SizedBox(height: Space.s6),
-            Text(
-              row.nowLine,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: e.reading.tint(e.muted),
-            ),
-            if (row.blockingQueuedLabel.isNotEmpty) ...[
-              const SizedBox(height: Space.s6),
-              Text(
-                row.blockingQueuedLabel,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: e.small.tint(e.warn),
-              ),
-            ],
-            const SizedBox(height: Space.s8),
-            _strip(context, row, compact: true),
-            if (you) ...[
-              const SizedBox(height: Space.s12),
-              // Drawn full width at the 44 touch height, not merely given a 44
-              // tap area around a 28-tall control (D10).
-              ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: Sizes.touch),
-                child: Btn(
-                  row.action ?? 'Open',
-                  onTap: () => onAct(row),
-                  expand: true,
-                ),
-              ),
-            ],
-          ],
-        ),
+    ].where((part) => part.trim().isNotEmpty).join(' \u00B7 ');
+    final priority = row.order.priority;
+    final terminal =
+        row.group == FloorWaitGroup.merged ||
+        switch (order.item.state) {
+          'closed' || 'discarded' => true,
+          _ => false,
+        };
+    final pills = [
+      if (!terminal && priority.isNotable) PriorityPill(priority),
+      if (mark != null) Pill(mark.label, mono: true, tooltip: mark.tooltip),
+    ];
+    final actions =
+        actionsFor?.call(context, row) ??
+        [
+          if (row.action != null)
+            AskAction(row.action!, primary: true, onTap: () => onAct(row)),
+        ];
+    final stage = order.stage.index;
+    final isSelected =
+        selected != null &&
+        selected!.host == order.host &&
+        selected!.id == order.item.id;
+    final workRow = WorkRow(
+      status: status,
+      title: title,
+      sentence: sentence,
+      stage: StageMarker(
+        stages: floorStageLabels.length,
+        current: stage,
+        status: status,
+        tooltip: stageWordOf(order.stage),
       ),
+      where: showHosts ? order.host : null,
+      age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
+      actions: actions.length > 2 ? actions.take(2).toList() : actions,
+      selected: isSelected,
+      onTap: () => onOpen(row),
+      form: narrow ? WorkRowForm.narrow : WorkRowForm.wide,
+      statusTip: row.stopped ? null : waitWord(row.group),
+    );
+    if (pills.isEmpty) return workRow;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        workRow,
+        // The priority and the `Moved` mark sit under the row, aligned with
+        // its title (the dot's cell and the row's padding).
+        Padding(
+          padding: const EdgeInsets.only(
+            left: Space.s12 + Space.s16,
+            bottom: Space.s4,
+          ),
+          child: Wrap(spacing: Space.s8, runSpacing: Space.s4, children: pills),
+        ),
+      ],
     );
   }
 
@@ -631,97 +512,6 @@ class FloorList extends StatelessWidget {
       ),
     );
   }
-
-  /// The title with its quiet priority chip beside it (factory queue priority
-  /// D8), on every row that is not terminal: an item that finished or was
-  /// thrown away keeps no priority a person could still act on. The pill is
-  /// only drawn when the tier is notable, so an unprioritized row is unchanged.
-  Widget _titleLine(
-    BuildContext context,
-    FloorListRow row,
-    String title, {
-    required int maxLines,
-  }) {
-    final e = Ember.of(context);
-    final priority = row.order.priority;
-    final terminal =
-        row.group == FloorWaitGroup.merged ||
-        switch (row.order.item.state) {
-          'closed' || 'discarded' => true,
-          _ => false,
-        };
-    final text = Text(
-      title,
-      maxLines: maxLines,
-      overflow: TextOverflow.ellipsis,
-      style: e.bodyStrong,
-    );
-    if (terminal || !priority.isNotable) return text;
-    return Wrap(
-      spacing: Space.s8,
-      runSpacing: Space.s4,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [text, PriorityPill(priority)],
-    );
-  }
-
-  /// The item's stage. Below `Layout.narrow` it is compact — the bar plus the
-  /// stage's own word — because five stage names do not fit across a phone
-  /// without breaking mid-word (D10). Everywhere else it is the full strip.
-  Widget _strip(
-    BuildContext context,
-    FloorListRow row, {
-    required bool compact,
-  }) {
-    final status = waitStatus(row.group);
-    final current = row.order.stage.index;
-    if (!compact) {
-      return StageStrip(
-        labels: floorStageLabels,
-        current: current,
-        status: status,
-      );
-    }
-    final e = Ember.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Segments(done: current, total: floorStageLabels.length, status: status),
-        const SizedBox(height: Space.s6),
-        Text(
-          floorStageLabels[current],
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: e.small.tint(e.muted),
-        ),
-      ],
-    );
-  }
-
-  /// How long the item has waited, in mono, in `warn` while it waits on a
-  /// person — with the exact time behind it in a tip (D10: the age is never
-  /// hover-only, so a touch long press opens it).
-  Widget _forLabel(BuildContext context, FloorListRow row) {
-    final e = Ember.of(context);
-    if (row.forLabel.isEmpty) return const SizedBox.shrink();
-    final text = Text(
-      row.forLabel,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: e.monoSmall.tint(
-        row.group == FloorWaitGroup.you ? e.warn : e.muted,
-      ),
-    );
-    final since = row.since;
-    if (since == null) return text;
-    return Tip(
-      message: row.group == FloorWaitGroup.merged
-          ? 'Merged at ${exactTimeLabel(since)}'
-          : 'Waiting since ${exactTimeLabel(since)}',
-      child: text,
-    );
-  }
 }
 
 /// The Floor's one health line (D9): whether the factory is running, the lanes
@@ -732,27 +522,26 @@ class FloorList extends StatelessWidget {
 /// can be in: an empty floor and a floor whose read failed both still say what
 /// the factory is doing. It wraps rather than scrolling sideways at 390 (D10).
 class FloorHealthBar extends StatelessWidget {
-  const FloorHealthBar({super.key, required this.health, this.onOpenTimeline});
+  const FloorHealthBar({super.key, required this.health});
 
   final FloorHealthLine health;
-
-  /// Opens the Timeline view (D9's link). Null draws the link inert, as a
-  /// caller with no Timeline to show does.
-  final VoidCallback? onOpenTimeline;
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final (status, word) = _scheduler(health);
     final parts = <Widget>[
-      Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Dot(status, tooltip: 'Scheduler ${word.toLowerCase()}'),
-          const SizedBox(width: Space.s6),
-          Text(word, style: e.small.tint(status.color(e))),
-        ],
-      ),
+      // A scheduler the bridge said nothing about has no word to give: an
+      // "Unknown" fact says nothing a person can act on.
+      if (word != null)
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Dot(status, tooltip: 'Scheduler ${word.toLowerCase()}'),
+            const SizedBox(width: Space.s6),
+            Text(word, style: e.small.tint(status.color(e))),
+          ],
+        ),
       if (health.lanes > 0)
         Text(
           'Lanes ${health.lanesBusy} of ${health.lanes}',
@@ -765,19 +554,16 @@ class FloorHealthBar extends StatelessWidget {
           'Idle slots: ${health.idleSlots}',
           style: e.monoSmall.tint(e.muted),
         ),
-      Text(
-        'Lost now ${health.lostNow}',
-        style: e.monoSmall.tint(health.lostNow > 0 ? e.warn : e.muted),
-      ),
+      // Nothing lost is not a fact worth a place on the line.
+      if (health.lostNow > 0)
+        Text('Lost now ${health.lostNow}', style: e.monoSmall.tint(e.warn)),
       if (health.hasLostRecent)
         Text(
           'Lost in 12h ${_durationLabel(health.lostRecent)}',
           style: e.monoSmall.tint(e.warn),
         ),
-      // The way to the Timeline view (D8, D9): the lost time beside it is the
-      // sum this view reads, so the link goes where the number came from.
-      Btn('Timeline →', onTap: onOpenTimeline),
     ];
+    if (parts.isEmpty) return const SizedBox.shrink();
     return Wrap(
       spacing: Space.s12,
       runSpacing: Space.s8,
@@ -788,13 +574,13 @@ class FloorHealthBar extends StatelessWidget {
 
   /// The scheduler's dot and its word. A bridge that said nothing about its
   /// scheduler is drawn as unknown, never as a running factory.
-  static (Status, String) _scheduler(FloorHealthLine health) =>
+  static (Status, String?) _scheduler(FloorHealthLine health) =>
       switch (health.scheduler) {
         'running' => (Status.running, 'Running'),
         'waiting' => (Status.ready, 'Waiting'),
         'stopped' => (Status.idle, 'Paused'),
         'stuck' => (Status.failed, 'Stuck'),
-        _ => (Status.idle, 'Unknown'),
+        _ => (Status.idle, null),
       };
 }
 

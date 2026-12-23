@@ -531,6 +531,39 @@ void main() {
       expect(model.canStart, isTrue);
       model.dispose();
     });
+
+    test('a live setup unblocks a start the opening setup blocked', () {
+      var ready = false;
+      final live = NewWorkModel(
+        defaults: NewWorkDefaults.fromProject(_project),
+        recentPrompts: () async => const RecentPrompts(prompts: []),
+        issues: (project) async => const [],
+        recipes: () async => const [],
+        spawn: (request) async => const SpawnResult(agentID: 'a-9'),
+        options: const {
+          'Workspace': ['Project'],
+        },
+        setup: const HostSetup(
+          host: 'local',
+          reachable: true,
+          hasProject: true,
+        ),
+        setupOf: (host) => HostSetup(
+          host: host,
+          reachable: true,
+          providers: ready ? const {'local'} : const {},
+          defaultModel: ready ? 'local/qwen3-8b' : '',
+          hasProject: true,
+        ),
+      );
+
+      expect(live.startBlocker, 'Connect a model provider.');
+      ready = true;
+      expect(live.startBlocker, isNull);
+      expect(live.startBlocked, isFalse);
+
+      live.dispose();
+    });
   });
 
   test('start posts the request and keeps the new thread', () async {

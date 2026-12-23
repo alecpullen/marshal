@@ -696,6 +696,7 @@ Future<void> main([List<String> args = const []]) async {
             _clientFor(hosts, host),
             host: host,
             setup: store.setup(host),
+            setupOf: store.setup,
           );
         }
         // The thread's host opens it, then the first live host — which is
@@ -714,6 +715,7 @@ Future<void> main([List<String> args = const []]) async {
           routes: routes,
           project: _newWorkProject(store, open, project),
           setups: setups,
+          setupOf: store.setup,
         );
       },
       // Makes a project from the sidebar's plus (new-project.md): it

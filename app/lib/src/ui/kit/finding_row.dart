@@ -45,10 +45,20 @@ class FindingRow extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(title, style: e.bodyStrong),
+            Text.rich(
+              TextSpan(children: emphasis(title, e.bodyStrong, code: e.mono)),
+            ),
             if (detail.isNotEmpty) ...[
               const SizedBox(height: Space.s2),
-              Text(detail, style: e.small.tint(e.muted)),
+              Text.rich(
+                TextSpan(
+                  children: emphasis(
+                    detail,
+                    e.small.tint(e.muted),
+                    code: e.monoSmall.tint(e.muted),
+                  ),
+                ),
+              ),
             ],
             if (word != null || file.isNotEmpty) ...[
               const SizedBox(height: Space.s2),

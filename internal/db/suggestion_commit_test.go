@@ -69,6 +69,46 @@ func TestSaveReflectionCommitWritesRowTipAndSuggestions(t *testing.T) {
 	}
 }
 
+func TestReflectionCommitRoundTripsCitationIdentity(t *testing.T) {
+	d := openMemDB(t)
+	a, _ := twoProjects(t, d)
+	now := time.Unix(2000, 0).UTC()
+	if err := d.CreateSession("sess-cite", a, "reflect", now); err != nil {
+		t.Fatal(err)
+	}
+	q := suggestionQueue("check the package first", 0, "Turns 1", "Turns 2")
+	q.Source.MessageIDs = map[string]int64{"Turns 1": 42}
+	_, outcomes := commitForTest(t, d, "sess-cite", a, q)
+	if len(outcomes) != 1 || outcomes[0].Action != QueueQueued {
+		t.Fatalf("outcomes = %+v, want one queued", outcomes)
+	}
+	rows := listForTest(t, d, a)
+	if len(rows) != 1 || len(rows[0].Sources) != 1 {
+		t.Fatalf("rows = %+v, want one source", rows)
+	}
+	got := rows[0].Sources[0].MessageIDs
+	if len(got) != 1 || got["Turns 1"] != 42 {
+		t.Fatalf("message ids = %+v, want Turns 1 -> 42", got)
+	}
+
+	// A legacy source JSON without a messageIds map still parses, leaving no
+	// durable proof.
+	legacy := `[{"reflectionId":7,"sessionId":"sess-cite","generation":"gen-1","rationale":"old","turns":["Turns 1"]}]`
+	if _, err := d.SQLDB().Exec(`UPDATE project_suggestions SET sources_json = ? WHERE id = ?`, legacy, rows[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	rows = listForTest(t, d, a)
+	if len(rows) != 1 || len(rows[0].Sources) != 1 {
+		t.Fatalf("legacy rows = %+v, want one source", rows)
+	}
+	if len(rows[0].Sources[0].MessageIDs) != 0 {
+		t.Fatalf("legacy message ids = %+v, want none", rows[0].Sources[0].MessageIDs)
+	}
+	if len(rows[0].Sources[0].Turns) != 1 || rows[0].Sources[0].Turns[0] != "Turns 1" {
+		t.Fatalf("legacy turns = %+v, want the cited turn", rows[0].Sources[0].Turns)
+	}
+}
+
 func TestSaveReflectionCommitRollsBackEverythingOnSuggestionFailure(t *testing.T) {
 	d := openMemDB(t)
 	a, _ := twoProjects(t, d)

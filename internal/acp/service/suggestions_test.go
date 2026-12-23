@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,21 +24,23 @@ import (
 type suggestionStub struct {
 	mu sync.Mutex
 
-	rows        []db.Suggestion
-	listErr     error
-	getRow      db.Suggestion
-	getErr      error
-	editRow     db.Suggestion
-	editErr     error
-	approveRow  db.Suggestion
-	approveErr  error
-	dismissRow  db.Suggestion
-	dismissErr  error
-	undoRow     db.Suggestion
-	undoErr     error
-	reviewed    string
-	reviewedErr error
-	archived    map[string]map[int]bool
+	rows         []db.Suggestion
+	listErr      error
+	getRow       db.Suggestion
+	getErr       error
+	editRow      db.Suggestion
+	editErr      error
+	approveRow   db.Suggestion
+	approveErr   error
+	dismissRow   db.Suggestion
+	dismissErr   error
+	undoRow      db.Suggestion
+	undoErr      error
+	reviewed     string
+	reviewedErr  error
+	archived     map[string]map[int]bool
+	memoryStatus db.SuggestionMemoryStatus
+	memoryErr    error
 
 	calls         []string
 	lastProjectID int64
@@ -121,6 +125,16 @@ func (s *suggestionStub) GenerationTurnExists(generationID string, turnSeq int) 
 	return s.archived[generationID][turnSeq], nil
 }
 
+func (s *suggestionStub) SuggestionMemoryStatus(ctx context.Context, row db.Suggestion) (db.SuggestionMemoryStatus, error) {
+	s.record("SuggestionMemoryStatus", row.ProjectID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.memoryStatus == "" {
+		return db.SuggestionMemoryUnknown, s.memoryErr
+	}
+	return s.memoryStatus, s.memoryErr
+}
+
 func liveTurnRef(t *testing.T, state *session.State, text string) string {
 	t.Helper()
 	state.AddMessage(session.RoleUser, text, session.ContentTypePlain)
@@ -149,7 +163,7 @@ func TestSuggestionsListsPendingAndResolvedWithSources(t *testing.T) {
 	if res.Pending[0].ID != 1 || res.Pending[1].ID != 2 || res.Resolved[0].ID != 3 {
 		t.Fatalf("order = %+v / %+v, want store order", res.Pending, res.Resolved)
 	}
-	for _, entry := range append(append([]acpwire.SuggestionEntry(nil), res.Pending...), res.Resolved...) {
+	for _, entry := range res.Pending {
 		if !entry.SourceAvailable {
 			t.Fatalf("entry %d unavailable, want available", entry.ID)
 		}
@@ -158,6 +172,22 @@ func TestSuggestionsListsPendingAndResolvedWithSources(t *testing.T) {
 		}
 		if c := entry.Sources[0].Citations[0]; c.Turn != ref || !c.Accessible || c.Generation != "gen-1" {
 			t.Fatalf("entry %d citation = %+v, want accessible %s", entry.ID, c, ref)
+		}
+	}
+	// A resolved row without durable proof is unverified: its legacy rationale
+	// is not exposed.
+	for _, entry := range res.Resolved {
+		if entry.SourceAvailable {
+			t.Fatalf("resolved entry %d available without proof, want unavailable", entry.ID)
+		}
+		if len(entry.Sources) != 1 || len(entry.Sources[0].Citations) != 1 {
+			t.Fatalf("resolved entry %d sources = %+v", entry.ID, entry.Sources)
+		}
+		if entry.Sources[0].EvidenceVerified || entry.Sources[0].Rationale != "" {
+			t.Fatalf("resolved entry %d source = %+v, want unverified rationale stripped", entry.ID, entry.Sources[0])
+		}
+		if c := entry.Sources[0].Citations[0]; c.Accessible {
+			t.Fatalf("resolved entry %d citation = %+v, want inaccessible", entry.ID, c)
 		}
 	}
 	if stub.lastProjectID != 42 {
@@ -318,6 +348,326 @@ func TestReviewedLessonPassesTheProjectAndMutatesNothing(t *testing.T) {
 	}
 	if stub.lastProjectID != 12 || stub.lastID != 34 {
 		t.Fatalf("recorded project/id = %d/%d, want the passed 12/34", stub.lastProjectID, stub.lastID)
+	}
+}
+
+// seededSuggestion is one pending suggestion whose source carries durable proof
+// in a real project database.
+type seededSuggestion struct {
+	state        *session.State
+	db           *db.DB
+	projectID    int64
+	sessionID    string
+	row          db.Suggestion
+	turns        []string
+	userText     string
+	reflectionID int64
+}
+
+// seedSuggestionProof persists one reflection whose lesson cites the given user
+// messages, with the durable citation map bound as AddReflectionQueued does.
+func seedSuggestionProof(t *testing.T, sessionID, lesson string, userTexts ...string) seededSuggestion {
+	t.Helper()
+	state, dbConn := newReflectState(t, sessionID)
+	projectID := reflectProjectID(t, dbConn)
+	now := time.Unix(200, 0).UTC()
+	if err := dbConn.BeginGeneration(db.Generation{ID: "gen-1", SessionID: sessionID, Seq: 1, StartedAt: now}); err != nil {
+		t.Fatalf("BeginGeneration: %v", err)
+	}
+	turns := make([]string, 0, len(userTexts))
+	for _, text := range userTexts {
+		state.AddMessage(session.RoleUser, text, session.ContentTypePlain)
+		msgs := state.Messages()
+		turns = append(turns, strconv.FormatInt(msgs[len(msgs)-1].ID, 10))
+	}
+	candidate := session.ReflectionCandidate{
+		Generation: "gen-1",
+		FirstTurn:  turns[0],
+		LastTurn:   turns[len(turns)-1],
+		Lessons: []session.ReflectionLesson{
+			{Lesson: lesson, Rationale: "rationale for lesson", Turns: turns},
+		},
+	}
+	msg, outcomes, err := state.AddReflectionQueued("Reflection body", candidate, projectID, "")
+	if err != nil {
+		t.Fatalf("AddReflectionQueued: %v", err)
+	}
+	if len(outcomes) != 1 || outcomes[0].Action != db.QueueQueued {
+		t.Fatalf("outcomes = %+v, want one queued", outcomes)
+	}
+	row, err := dbConn.GetSuggestion(context.Background(), projectID, outcomes[0].SuggestionID)
+	if err != nil {
+		t.Fatalf("GetSuggestion: %v", err)
+	}
+	return seededSuggestion{
+		state:        state,
+		db:           dbConn,
+		projectID:    projectID,
+		sessionID:    sessionID,
+		row:          row,
+		turns:        turns,
+		userText:     userTexts[0],
+		reflectionID: msg.DBID,
+	}
+}
+
+func TestResolvedSuggestionStatusAndEvidence(t *testing.T) {
+	ctx := context.Background()
+	resolvedAt := time.Unix(400, 0).UTC()
+
+	t.Run("mixed citations and projection", func(t *testing.T) {
+		seed := seedSuggestionProof(t, "suggestion-mixed", "check the package first", "first question", "second question")
+		approved, err := seed.db.ApproveSuggestion(ctx, seed.projectID, seed.row.ID, 1, "", resolvedAt)
+		if err != nil {
+			t.Fatalf("ApproveSuggestion: %v", err)
+		}
+		// Drop durable proof for the second citation only.
+		mixed := approved
+		mixed.Sources = append([]db.SuggestionSource(nil), approved.Sources...)
+		src := mixed.Sources[0]
+		src.MessageIDs = map[string]int64{seed.turns[0]: src.MessageIDs[seed.turns[0]]}
+		mixed.Sources[0] = src
+
+		stub := &suggestionStub{rows: []db.Suggestion{mixed}, getRow: mixed, memoryStatus: db.SuggestionMemoryMatch}
+		_, sess := New(Deps{State: seed.state, ProjectID: seed.projectID, Suggestions: stub})
+		res, err := sess.Suggestions(ctx)
+		if err != nil {
+			t.Fatalf("Suggestions: %v", err)
+		}
+		if len(res.Resolved) != 1 {
+			t.Fatalf("resolved = %+v, want one", res.Resolved)
+		}
+		entry := res.Resolved[0]
+		if entry.MemoryStatus != string(db.SuggestionMemoryMatch) {
+			t.Fatalf("memory status = %q, want %q", entry.MemoryStatus, db.SuggestionMemoryMatch)
+		}
+		if len(entry.Sources) != 1 || len(entry.Sources[0].Citations) != 2 {
+			t.Fatalf("sources = %+v, want one source with two citations", entry.Sources)
+		}
+		if entry.Sources[0].EvidenceVerified {
+			t.Fatal("mixed evidence reported verified")
+		}
+		if entry.Sources[0].Rationale != "" {
+			t.Fatalf("mixed evidence rationale = %q, want stripped", entry.Sources[0].Rationale)
+		}
+		if !entry.Sources[0].Citations[0].Accessible || entry.Sources[0].Citations[1].Accessible {
+			t.Fatalf("citations = %+v, want first accessible and second not", entry.Sources[0].Citations)
+		}
+
+		ev, err := sess.SuggestionEvidence(ctx, mixed.ID, 0, 0)
+		if err != nil || !ev.Available || ev.Role != "user" || ev.Text != "first question" {
+			t.Fatalf("first evidence = %+v, %v, want the cited user turn", ev, err)
+		}
+		ev, err = sess.SuggestionEvidence(ctx, mixed.ID, 0, 1)
+		if err != nil || ev.Available || ev.Text != "" || ev.Role != "" {
+			t.Fatalf("unverified evidence = %+v, %v, want unavailable with no text", ev, err)
+		}
+		if ev, err = sess.SuggestionEvidence(ctx, mixed.ID, 1, 0); err != nil || ev.Available {
+			t.Fatalf("out-of-range source = %+v, %v, want unavailable", ev, err)
+		}
+		if ev, err = sess.SuggestionEvidence(ctx, mixed.ID, 0, 9); err != nil || ev.Available {
+			t.Fatalf("out-of-range citation = %+v, %v, want unavailable", ev, err)
+		}
+
+		// A pending row refuses evidence even with a stored source.
+		stub.getRow = seed.row
+		if ev, err = sess.SuggestionEvidence(ctx, seed.row.ID, 0, 0); err != nil || ev.Available || ev.Text != "" {
+			t.Fatalf("pending evidence = %+v, %v, want unavailable", ev, err)
+		}
+		// A missing row does not resolve.
+		stub.getErr = db.ErrSuggestionNotFound
+		if ev, err = sess.SuggestionEvidence(ctx, 9999, 0, 0); err != nil || ev.Available {
+			t.Fatalf("missing row evidence = %+v, %v, want unavailable", ev, err)
+		}
+
+		// Full proof verifies both citations and keeps the rationale.
+		stub.getErr = nil
+		stub.rows = []db.Suggestion{approved}
+		res, err = sess.Suggestions(ctx)
+		if err != nil {
+			t.Fatalf("Suggestions: %v", err)
+		}
+		full := res.Resolved[0]
+		if !full.Sources[0].EvidenceVerified || full.Sources[0].Rationale == "" {
+			t.Fatalf("full source = %+v, want verified with rationale", full.Sources[0])
+		}
+		// A status read failure is unverified, never a positive claim.
+		stub.memoryErr = errors.New("memory read failed")
+		res, err = sess.Suggestions(ctx)
+		if err != nil {
+			t.Fatalf("Suggestions with status failure: %v", err)
+		}
+		if got := res.Resolved[0].MemoryStatus; got != string(db.SuggestionMemoryUnknown) {
+			t.Fatalf("status on failure = %q, want %q", got, db.SuggestionMemoryUnknown)
+		}
+	})
+
+	t.Run("covered and dismissed", func(t *testing.T) {
+		seed := seedSuggestionProof(t, "suggestion-covered", "already covered lesson", "cited question")
+		covered := seed.row
+		covered.State = db.SuggestionStateCovered
+		covered.MemoryID = 0
+		dismissed := seed.row
+		dismissed.ID++
+		dismissed.State = db.SuggestionStateDismissed
+		stub := &suggestionStub{rows: []db.Suggestion{covered, dismissed}}
+		_, sess := New(Deps{State: seed.state, ProjectID: seed.projectID, Suggestions: stub})
+		res, err := sess.Suggestions(ctx)
+		if err != nil {
+			t.Fatalf("Suggestions: %v", err)
+		}
+		if len(res.Resolved) != 2 {
+			t.Fatalf("resolved = %+v, want two", res.Resolved)
+		}
+		for _, entry := range res.Resolved {
+			if entry.MemoryStatus != "" {
+				t.Fatalf("entry %d memory status = %q, want empty", entry.ID, entry.MemoryStatus)
+			}
+			if !entry.SourceAvailable || !entry.Sources[0].EvidenceVerified || entry.Sources[0].Rationale == "" {
+				t.Fatalf("entry %d source = %+v, want verified with rationale", entry.ID, entry.Sources[0])
+			}
+		}
+		for _, name := range stub.called() {
+			if name == "SuggestionMemoryStatus" {
+				t.Fatal("memory status was read for non-approved rows")
+			}
+		}
+	})
+
+	t.Run("archive rollover keeps the original inspectable", func(t *testing.T) {
+		seed := seedSuggestionProof(t, "suggestion-rollover", "survives rollover", "cited after rollover")
+		approved, err := seed.db.ApproveSuggestion(ctx, seed.projectID, seed.row.ID, 1, "", resolvedAt)
+		if err != nil {
+			t.Fatalf("ApproveSuggestion: %v", err)
+		}
+		if err := seed.db.EndGeneration("gen-1", resolvedAt, "rollover"); err != nil {
+			t.Fatalf("EndGeneration: %v", err)
+		}
+		if err := seed.db.ArchiveTurns("gen-1", []db.ArchivedTurn{
+			{TurnSeq: 0, Role: "user", Content: "cited after rollover", CreatedAt: resolvedAt},
+		}, 1024, resolvedAt); err != nil {
+			t.Fatalf("ArchiveTurns: %v", err)
+		}
+		stub := &suggestionStub{rows: []db.Suggestion{approved}, getRow: approved, memoryStatus: db.SuggestionMemoryMatch}
+		_, sess := New(Deps{State: seed.state, ProjectID: seed.projectID, Suggestions: stub})
+		ev, err := sess.SuggestionEvidence(ctx, approved.ID, 0, 0)
+		if err != nil || !ev.Available || ev.Text != "cited after rollover" {
+			t.Fatalf("archived evidence = %+v, %v, want the original turn", ev, err)
+		}
+	})
+
+	t.Run("another session or project is not proof", func(t *testing.T) {
+		seed := seedSuggestionProof(t, "suggestion-own", "own lesson", "unique cited text")
+		approved, err := seed.db.ApproveSuggestion(ctx, seed.projectID, seed.row.ID, 1, "", resolvedAt)
+		if err != nil {
+			t.Fatalf("ApproveSuggestion: %v", err)
+		}
+
+		otherProject, err := seed.db.GetOrCreateProject("/other", "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherSession := "other-sess"
+		if err := seed.db.CreateSession(otherSession, otherProject, "reflect", time.Unix(100, 0)); err != nil {
+			t.Fatal(err)
+		}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		otherState := session.New(config.Default(), t.TempDir(), time.Unix(100, 0),
+			session.Persistence{DB: seed.db, SessionID: otherSession, Logger: logger})
+		otherState.AddMessage(session.RoleUser, "unique cited text", session.ContentTypePlain)
+		otherMsgs := otherState.Messages()
+		otherDurable := otherMsgs[len(otherMsgs)-1].DBID
+		if otherDurable <= 0 {
+			t.Fatal("the other session's message was not persisted")
+		}
+
+		// A session in another project is not a member of this project.
+		alien := approved
+		alien.Sources = []db.SuggestionSource{approved.Sources[0]}
+		alien.Sources[0].SessionID = otherSession
+		stub := &suggestionStub{getRow: alien}
+		_, sess := New(Deps{State: seed.state, ProjectID: seed.projectID, Suggestions: stub})
+		if ev, err := sess.SuggestionEvidence(ctx, alien.ID, 0, 0); err != nil || ev.Available || ev.Text != "" {
+			t.Fatalf("other-project source = %+v, %v, want unavailable", ev, err)
+		}
+
+		// Own session, but the durable proof points at another session's message
+		// with the same content.
+		crossed := approved
+		crossed.Sources = []db.SuggestionSource{approved.Sources[0]}
+		crossed.Sources[0].MessageIDs = map[string]int64{seed.turns[0]: otherDurable}
+		stub.getRow = crossed
+		if ev, err := sess.SuggestionEvidence(ctx, crossed.ID, 0, 0); err != nil || ev.Available || ev.Text != "" {
+			t.Fatalf("cross-session proof = %+v, %v, want unavailable", ev, err)
+		}
+
+		// Revocation between list and detail.
+		stub.getRow = approved
+		stub.rows = []db.Suggestion{approved}
+		res, err := sess.Suggestions(ctx)
+		if err != nil {
+			t.Fatalf("Suggestions: %v", err)
+		}
+		if !res.Resolved[0].Sources[0].Citations[0].Accessible {
+			t.Fatalf("list citation = %+v, want accessible before revocation", res.Resolved[0].Sources[0].Citations[0])
+		}
+		if _, err := seed.db.SQLDB().Exec(`UPDATE agent_sessions SET project_id = ? WHERE id = ?`, otherProject, seed.sessionID); err != nil {
+			t.Fatal(err)
+		}
+		if ev, err := sess.SuggestionEvidence(ctx, approved.ID, 0, 0); err != nil || ev.Available || ev.Text != "" {
+			t.Fatalf("revoked evidence = %+v, %v, want unavailable with no text", ev, err)
+		}
+	})
+}
+
+func TestSuggestionUndoWithoutEvidence(t *testing.T) {
+	ctx := context.Background()
+	seed := seedSuggestionProof(t, "suggestion-undo-noev", "undo without evidence", "cited question")
+	approved, err := seed.db.ApproveSuggestion(ctx, seed.projectID, seed.row.ID, 1, "", time.Unix(400, 0).UTC())
+	if err != nil {
+		t.Fatalf("ApproveSuggestion: %v", err)
+	}
+	legacy := fmt.Sprintf(
+		`[{"reflectionId":%d,"sessionId":%q,"generation":"gen-1","rationale":"legacy rationale","turns":[%q]}]`,
+		approved.Sources[0].ReflectionID, seed.sessionID, approved.Sources[0].Turns[0],
+	)
+	if _, err := seed.db.SQLDB().Exec(`UPDATE project_suggestions SET sources_json = ? WHERE id = ?`, legacy, approved.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, sess := New(Deps{State: seed.state, ProjectID: seed.projectID})
+	res, err := sess.UndoSuggestion(ctx, approved.ID)
+	if err != nil {
+		t.Fatalf("UndoSuggestion without evidence: %v", err)
+	}
+	if res.Entry.State != db.SuggestionStateUndone {
+		t.Fatalf("state = %q, want undone", res.Entry.State)
+	}
+	if res.Entry.MemoryStatus != "" {
+		t.Fatalf("memory status = %q, want empty for an undone row", res.Entry.MemoryStatus)
+	}
+	if len(res.Entry.Sources) != 1 || res.Entry.Sources[0].EvidenceVerified || res.Entry.Sources[0].Rationale != "" {
+		t.Fatalf("sources = %+v, want unverified rationale stripped", res.Entry.Sources)
+	}
+}
+
+func TestSuggestionUndoRefusesAStaleMutation(t *testing.T) {
+	ctx := context.Background()
+	seed := seedSuggestionProof(t, "suggestion-stale-undo", "undo after memory changed", "cited question")
+	approved, err := seed.db.ApproveSuggestion(ctx, seed.projectID, seed.row.ID, 1, "", time.Unix(400, 0).UTC())
+	if err != nil {
+		t.Fatalf("ApproveSuggestion: %v", err)
+	}
+	if _, err := seed.db.SQLDB().Exec(`UPDATE memories SET content = 'changed elsewhere' WHERE id = ?`, approved.MemoryID); err != nil {
+		t.Fatal(err)
+	}
+	_, sess := New(Deps{State: seed.state, ProjectID: seed.projectID})
+	_, err = sess.UndoSuggestion(ctx, approved.ID)
+	if !acpclient.IsCode(err, acpwire.CodeInvalidParams) || !strings.Contains(err.Error(), "undo is unsafe") {
+		t.Fatalf("UndoSuggestion = %v, want the unsafe-undo refusal", err)
+	}
+	m, err := seed.db.GetMemory(approved.MemoryID)
+	if err != nil || m.Content != "changed elsewhere" {
+		t.Fatalf("memory = %+v, %v, want the newer content intact", m, err)
 	}
 }
 

@@ -2355,6 +2355,17 @@
     ]
   },
   {
+    "method": "suggestionEvidence",
+    "http": "GET",
+    "path": "/api/library/suggestions/1/evidence",
+    "query": [
+      "citationIndex",
+      "project",
+      "sourceIndex"
+    ],
+    "body": []
+  },
+  {
     "method": "suggestions",
     "http": "GET",
     "path": "/api/library/suggestions",

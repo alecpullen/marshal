@@ -116,11 +116,15 @@ class _MemoryTabState extends State<MemoryTab> {
   }
 
   /// Rebuilds the suggestions model for [project], as [_chooseProject]
-  /// rebuilds the memory model.
+  /// rebuilds the memory model. The previous scope's visible content and
+  /// decisions are cleared, and the new scope's read is refreshed.
   void _followSuggestions(String project) {
     final next = widget.suggestionsFor?.call(project) ?? widget.suggestions;
+    if (_suggestions != null && _suggestions != next) {
+      _suggestions!.invalidate(clearDecisions: true);
+    }
     _suggestions = next;
-    if (next != null && !next.loaded && !next.loading) {
+    if (next != null && !next.loading) {
       unawaited(next.load());
     }
   }
@@ -151,6 +155,13 @@ class _MemoryTabState extends State<MemoryTab> {
     } else if (widget.preferences != oldWidget.preferences &&
         _project == widget.project) {
       _followPreferences(_project);
+    }
+    // Returning to the live state (a reconnect) refreshes the suggestions.
+    if (oldWidget.state != null && widget.state == null) {
+      final suggestions = _suggestions;
+      if (suggestions != null && !suggestions.loading) {
+        unawaited(suggestions.load());
+      }
     }
   }
 

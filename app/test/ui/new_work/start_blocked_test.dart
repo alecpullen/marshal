@@ -161,14 +161,9 @@ void main() {
     await model.load();
     await tester.pumpAndSettle();
 
-    // The project can isolate its work, and the dialog opens on an isolated
-    // worktree — which an external agent may not join (it runs on this
-    // machine). On the project's own workspace it can, and then nothing about
-    // the host blocks it: Goose brings its own model.
-    expect(model.startBlocked, isTrue);
-    model.setChoice('Workspace', NewWorkDefaults.projectWorkspace);
-    await tester.pumpAndSettle();
-
+    // The dialog opens on an isolated worktree, and an external agent starts
+    // there as Marshal's own does (D1). Nothing about the host blocks it:
+    // Goose brings its own model.
     expect(model.startBlocked, isFalse);
     expect(find.text('Connect a model provider.'), findsNothing);
 

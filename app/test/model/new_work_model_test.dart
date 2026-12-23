@@ -67,6 +67,18 @@ final _notAllowed = bridgeFailure(
   '"code":"agent_not_allowed"}',
 );
 
+/// A refusal of a container workspace, as the bridge writes one (D2).
+final _agentWorkspace = bridgeFailure(
+  409,
+  '{"error":"Claude Agent runs on this machine only. This project\'s agents '
+  'run in a workspace.","code":"agent_workspace"}',
+);
+
+/// What that refusal says, as the composer shows it.
+const _agentWorkspaceWords =
+    "Claude Agent runs on this machine only. This project's agents run in a "
+    'workspace.';
+
 /// A model whose four routes are recorded, so a test sees what was asked.
 class _Routes {
   final spawns = <SpawnRequest>[];
@@ -88,6 +100,10 @@ class _Routes {
     ),
   ];
   bool fail = false;
+
+  /// A refusal the bridge answers a spawn with, when the test wants its own
+  /// code and words rather than a generic failure.
+  BridgeFailure? refusal;
 
   /// This host's configured agents, by the name an entry is stored under.
   Map<String, ExternalAgent> agents = const {};
@@ -117,6 +133,7 @@ class _Routes {
 
   Future<SpawnResult> spawn(SpawnRequest request) async {
     if (fail) throw Exception('refused');
+    if (refusal != null) throw refusal!;
     spawns.add(request);
     return const SpawnResult(agentID: 'a-9');
   }
@@ -1274,22 +1291,54 @@ void main() {
     model.dispose();
   });
 
-  test('a workspace project refuses an external agent before Start', () async {
-    final routes = _Routes()
-      ..agents = {'claude': _agent('Claude Agent')}
-      ..defaultAgent = 'claude';
+  test('an external agent starts in an isolated worktree', () async {
+    final routes = _Routes()..agents = {'claude': _agent('Claude Agent')};
     final model = routes.model();
     await model.load();
+    model.setChoice('Agent', 'Claude Agent');
+    // The Workspace chip is left alone: it opens on the isolated worktree.
+    expect(model.choices['Workspace'], NewWorkDefaults.isolatedWorktree);
 
-    expect(
-      model.chips.first.note,
-      NewWorkModel.agentWorkspaceNote,
-      reason: 'the chip says why before Start is pressed',
-    );
+    await model.start();
+
+    final request = routes.spawns.single;
+    expect(request.agent, 'claude');
+    expect(request.isolated, isTrue);
+    expect(model.chips.first.note, isNull);
+    expect(model.failure, isNull);
+    model.dispose();
+  });
+
+  test('a container workspace is refused in the bridge\'s words', () async {
+    final routes = _Routes()
+      ..agents = {'claude': _agent('Claude Agent')}
+      ..refusal = _agentWorkspace;
+    final model = routes.model();
+    await model.load();
+    model.setChoice('Agent', 'Claude Agent');
+    model.prefill('Fix the login redirect');
+
     await model.start();
 
     expect(routes.spawns, isEmpty);
-    expect(model.failure, NewWorkModel.agentWorkspaceNote);
+    expect(model.failure, _agentWorkspaceWords);
+    expect(model.prompt, 'Fix the login redirect');
+    expect(model.needsPermission, isNull);
+    model.dispose();
+  });
+
+  test('an external agent starts in the project\'s own checkout', () async {
+    final routes = _Routes()..agents = {'claude': _agent('Claude Agent')};
+    final model = routes.model();
+    await model.load();
+    model.setChoice('Agent', 'Claude Agent');
+    model.setChoice('Workspace', NewWorkDefaults.projectWorkspace);
+
+    await model.start();
+
+    final request = routes.spawns.single;
+    expect(request.agent, 'claude');
+    expect(request.isolated, isFalse);
     model.dispose();
   });
 

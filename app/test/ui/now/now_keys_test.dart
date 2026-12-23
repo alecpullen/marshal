@@ -221,6 +221,60 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('the bar, the sidebar, the rail and Now say one need-you count', (
+    tester,
+  ) async {
+    await pumpStudio(tester);
+    final group = tester
+        .widget<NowList>(find.byType(NowList))
+        .groups
+        .firstWhere((each) => each.kind == NowGroupKind.needsYou);
+    final count = group.entries.length;
+    expect(count, greaterThan(0));
+    // A stopped item is in the fixture and is not counted.
+    expect(
+      tester
+          .widget<NowList>(find.byType(NowList))
+          .groups
+          .any((each) => each.kind == NowGroupKind.stopped),
+      isTrue,
+    );
+
+    int tray() => tester
+        .widget<IconBtn>(
+          find.descendant(
+            of: find.byType(StudioBar),
+            matching: find.byWidgetPredicate(
+              (widget) => widget is IconBtn && widget.tooltip == 'Needs you',
+            ),
+          ),
+        )
+        .count!;
+    int badge() => tester
+        .widget<NavPanel>(find.byType(NavPanel))
+        .items
+        .firstWhere((item) => item.label == 'Now')
+        .count!;
+
+    expect(tray(), count);
+    expect(badge(), count);
+    expect(
+      find.descendant(
+        of: find.byType(StudioBar),
+        matching: find.text('$count need you'),
+      ),
+      findsOneWidget,
+    );
+
+    // The rail badges the same number.
+    await tester.tap(find.byTooltip('Collapse the navigation'));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<NavPanel>(find.byType(NavPanel)).expanded, isFalse);
+    expect(badge(), count);
+    expect(tray(), count);
+  });
+
   testWidgets('j selects the next row and updates the URL', (tester) async {
     await pumpStudio(tester);
     expect(shellPlace(tester).id, isNull);

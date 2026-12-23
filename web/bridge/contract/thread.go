@@ -1,0 +1,69 @@
+package contract
+
+import "time"
+
+// ThreadState is where a thread stands. The daemon works it out from records; no
+// model writes it.
+type ThreadState string
+
+const (
+	ThreadAsking  ThreadState = "asking"  // the agent waits for an answer or an approval
+	ThreadWorking ThreadState = "working" // a turn runs, or a message waits to be delivered
+	ThreadIdle    ThreadState = "idle"    // nothing runs; the next word is the person's
+	ThreadFailed  ThreadState = "failed"  // the last message or the agent's start failed
+	ThreadClosed  ThreadState = "closed"  // closed for good
+)
+
+// Thread is one talk with Marshal about one piece of work.
+type Thread struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// ProjectIDs are the projects the thread may read. Empty means every project
+	// registered on this daemon.
+	ProjectIDs []string `json:"projectIds"`
+	// Runner is the external agent that runs the thread; "" is Marshal's own.
+	Runner string `json:"runner,omitempty"`
+	// SessionID is the agent's session; "" until the agent first started.
+	SessionID string      `json:"sessionId,omitempty"`
+	State     ThreadState `json:"state"`
+	// Line says in one sentence where it stands.
+	Line string `json:"line"`
+	// RestartedAt is when the agent's session was lost and a new one began, nil when
+	// it never was. A screen says so in the thread.
+	RestartedAt *time.Time `json:"restartedAt,omitempty"`
+	StartedBy   *Actor     `json:"startedBy,omitempty"`
+	Host        string     `json:"host,omitempty"`
+	Revision    uint64     `json:"revision"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	// ActiveAt is when a message was last sent or a turn last ended. Lists sort by it.
+	ActiveAt time.Time `json:"activeAt"`
+}
+
+// ThreadList is GET /api/threads, newest ActiveAt first.
+type ThreadList struct {
+	Threads []Thread `json:"threads"`
+	Host    string   `json:"host,omitempty"`
+}
+
+// ThreadCreateRequest is POST /api/threads: the thread's first message. Message.RequestID
+// is required and is the create's idempotency key as well as the message's.
+type ThreadCreateRequest struct {
+	ProjectID string `json:"projectId,omitempty"` // "" is any project
+	Runner    string `json:"runner,omitempty"`
+	// Options are the first choices of model and effort: agent option id to value.
+	Options map[string]string `json:"options,omitempty"`
+	Message PromptRequest     `json:"message"`
+}
+
+// ThreadRenameRequest is PATCH /api/threads/{id}.
+type ThreadRenameRequest struct {
+	Title string `json:"title"`
+}
+
+// DeltaThreads is the fleet delta that says a thread changed.
+const DeltaThreads DeltaKind = "threads"
+
+// ThreadsDelta says the threads changed and should be read again.
+type ThreadsDelta struct {
+	Kind DeltaKind `json:"kind"`
+}

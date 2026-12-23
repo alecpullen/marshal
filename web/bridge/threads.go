@@ -1,0 +1,941 @@
+package bridge
+
+// threads.go is the daemon's threads: one talk with Marshal about one piece of
+// work, kept durably by thread_store.go and given an agent session only while
+// it needs one (T35).
+//
+// A person's first message creates the thread and waits for delivery. The
+// delivery pass on the coordinator worker starts the thread's child, resumes or
+// opens its session, hands the waiting message to the agent exactly once and
+// clears it from the store. A restart loses nothing: the message, the session
+// and the recent messages are all on disk, and the same admission makes a
+// retried send resolve the send already made.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+// threadIdleTimeout is how long a thread's session lives after its last turn (T35).
+const threadIdleTimeout = 10 * time.Minute
+
+// threadRetryBase and threadRetryMax bound the wait before a failed thread
+// delivery is tried again: five seconds, doubling to five minutes.
+const (
+	threadRetryBase = 5 * time.Second
+	threadRetryMax  = 5 * time.Minute
+)
+
+// threadRestartNotice is the line put in front of the first message after a
+// lost session, so the agent knows its earlier turns are gone.
+const threadRestartNotice = "This conversation was started again and its earlier turns are gone. The person's last messages were:"
+
+// threadRetry is one thread's delivery backoff after a failed attempt.
+type threadRetry struct {
+	failures int
+	next     time.Time
+}
+
+// threadService is the daemon's threads: the store and one lock per thread.
+type threadService struct {
+	fleet   *Fleet
+	store   *threadStore
+	openErr error
+	now     func() time.Time
+	// onChange announces on the fleet stream that the threads changed.
+	onChange func()
+	// onTurnEnd is told a thread's session changed in a way that may have
+	// freed the turn for a waiting message.
+	onTurnEnd func(sessionID string)
+
+	mu      sync.Mutex
+	locks   map[string]*sync.Mutex
+	retries map[string]*threadRetry
+}
+
+func newThreadService(fleet *Fleet, stateDir string, now func() time.Time) *threadService {
+	if now == nil {
+		now = time.Now
+	}
+	svc := &threadService{
+		fleet:   fleet,
+		now:     now,
+		locks:   map[string]*sync.Mutex{},
+		retries: map[string]*threadRetry{},
+	}
+	store, err := openThreadStore(stateDir, now)
+	if err != nil {
+		svc.openErr = err
+		return svc
+	}
+	svc.store = store
+	return svc
+}
+
+// lockThread serializes thread delivery and mutations per thread.
+func (svc *threadService) lockThread(id string) func() {
+	svc.mu.Lock()
+	lock, ok := svc.locks[id]
+	if !ok {
+		lock = &sync.Mutex{}
+		svc.locks[id] = lock
+	}
+	svc.mu.Unlock()
+	lock.Lock()
+	return lock.Unlock
+}
+
+// changed announces that a store record changed.
+func (svc *threadService) changed() {
+	if svc != nil && svc.onChange != nil {
+		svc.onChange()
+	}
+}
+
+func (svc *threadService) failed(id string, now time.Time) {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	retry := svc.retries[id]
+	if retry == nil {
+		retry = &threadRetry{}
+		svc.retries[id] = retry
+	}
+	retry.failures++
+	delay := threadRetryBase
+	for i := 1; i < retry.failures && delay < threadRetryMax; i++ {
+		delay *= 2
+	}
+	if delay > threadRetryMax {
+		delay = threadRetryMax
+	}
+	retry.next = now.Add(delay)
+}
+
+func (svc *threadService) reset(id string) {
+	svc.mu.Lock()
+	delete(svc.retries, id)
+	svc.mu.Unlock()
+}
+
+func (svc *threadService) due(id string, now time.Time) bool {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	retry := svc.retries[id]
+	if retry == nil || retry.next.IsZero() {
+		return true
+	}
+	return !now.Before(retry.next)
+}
+
+// threadSetup opens the thread store beside the coordinator store and registers
+// the thread routes. Only a daemon with a fleet state directory keeps threads.
+func (s *Server) threadSetup(fleet *Fleet) {
+	if fleet == nil || fleet.stateDir == "" {
+		return
+	}
+	svc := newThreadService(fleet, fleet.stateDir, fleet.now)
+	s.threads = svc
+	fleet.threads.Store(svc)
+	svc.onChange = func() {
+		if s.fleet != nil {
+			s.fleet.emit(contract.ThreadsDelta{Kind: contract.DeltaThreads})
+		}
+	}
+	svc.onTurnEnd = s.threadSessionTurnEnded
+	s.threadRoutes()
+}
+
+// threadAvailable reports the service and its store, or why it cannot answer.
+func (s *Server) threadAvailable() (*threadService, error) {
+	if s == nil || s.threads == nil {
+		return nil, ErrCoordinatorUnavailable
+	}
+	if s.threads.openErr != nil {
+		return nil, s.threads.openErr
+	}
+	if s.threads.store == nil {
+		return nil, ErrCoordinatorUnavailable
+	}
+	return s.threads, nil
+}
+
+// threadUpdated announces a thread store change on the fleet stream.
+func (s *Server) threadUpdated() {
+	if s != nil && s.threads != nil {
+		s.threads.changed()
+	}
+}
+
+// threadWake asks the worker for a pass so a waiting message is delivered now
+// rather than on its next tick.
+func (s *Server) threadWake() {
+	s.coordinatorWake()
+}
+
+// threadSessionTurnEnded finds the thread a session belongs to and asks for its
+// waiting message to be delivered on a goroutine of its own.
+func (s *Server) threadSessionTurnEnded(sessionID string) {
+	svc, err := s.threadAvailable()
+	if err != nil || sessionID == "" {
+		return
+	}
+	for _, rec := range svc.store.List() {
+		if rec.SessionID == sessionID {
+			svc.reset(rec.ID)
+			go s.threadDeliver(context.Background(), rec.ID)
+			return
+		}
+	}
+}
+
+// threadServing reports the registry of a live child that already serves rec's
+// session, without starting anything.
+func (s *Server) threadServing(rec threadRecord, workDir string) (*Registry, bool) {
+	if s.fleet == nil || rec.SessionID == "" {
+		return nil, false
+	}
+	pc := s.fleet.projectChild(workDir)
+	if pc == nil {
+		return nil, false
+	}
+	pc.mu.Lock()
+	ready, reg, child := pc.ready, pc.reg, pc.child
+	pc.mu.Unlock()
+	if !ready || reg == nil || child == nil || child.ended() {
+		return nil, false
+	}
+	if !reg.tracked(rec.SessionID) {
+		return nil, false
+	}
+	return reg, true
+}
+
+// threadRegistry reports the registry of rec's live child, if one is ready. It
+// never starts a child.
+func (s *Server) threadRegistry(rec threadRecord) (*Registry, bool) {
+	if s == nil || s.fleet == nil || rec.SessionID == "" {
+		return nil, false
+	}
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return nil, false
+	}
+	pc := s.fleet.projectChild(svc.store.WorkDir(rec.ID))
+	if pc == nil {
+		return nil, false
+	}
+	pc.mu.Lock()
+	ready, reg, child := pc.ready, pc.reg, pc.child
+	pc.mu.Unlock()
+	if !ready || reg == nil || child == nil || child.ended() {
+		return nil, false
+	}
+	return reg, true
+}
+
+// applyThreadOptions applies the thread's first choices of model and effort to a
+// new session, model before anything else, and clears them from the record. An
+// option the agent refuses is recorded as the thread's failure.
+func (s *Server) applyThreadOptions(ctx context.Context, reg *Registry, rec threadRecord) threadRecord {
+	if len(rec.Options) == 0 || rec.SessionID == "" {
+		return rec
+	}
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return rec
+	}
+	keys := make([]string, 0, len(rec.Options))
+	for key := range rec.Options {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i] == "model" {
+			return true
+		}
+		if keys[j] == "model" {
+			return false
+		}
+		return keys[i] < keys[j]
+	})
+	failure := rec.Failure
+	for _, key := range keys {
+		value := rec.Options[key]
+		if _, err := reg.SetAgentOption(ctx, rec.SessionID, key, value); err != nil {
+			failure = fmt.Sprintf("%s is not available: %s", value, err.Error())
+			break
+		}
+	}
+	updated, uerr := svc.store.Update(rec.ID, func(r *threadRecord) bool {
+		changed := false
+		if len(r.Options) > 0 {
+			r.Options = nil
+			changed = true
+		}
+		if failure != "" && r.Failure != failure {
+			r.Failure = failure
+			changed = true
+		}
+		return changed
+	})
+	if uerr != nil {
+		return rec
+	}
+	if len(updated.Options) == 0 || failure != rec.Failure {
+		s.threadUpdated()
+	}
+	return updated
+}
+
+// threadEnsure makes the thread's session live: it starts the child and resumes
+// or opens the session. It runs no turn. The caller holds the thread's lock.
+func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry, threadRecord, error) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return nil, rec, err
+	}
+	if s.fleet == nil {
+		return nil, rec, ErrCoordinatorUnavailable
+	}
+	current, err := svc.store.Get(rec.ID)
+	if err != nil {
+		return nil, rec, err
+	}
+	if current.Closed {
+		return nil, current, errThreadClosed
+	}
+	workDir := svc.store.WorkDir(current.ID)
+	if reg, ok := s.threadServing(current, workDir); ok {
+		return reg, current, nil
+	}
+	recordFailure := func(cause error) threadRecord {
+		updated, uerr := svc.store.Update(current.ID, func(r *threadRecord) bool {
+			if r.Failure == cause.Error() {
+				return false
+			}
+			r.Failure = cause.Error()
+			return true
+		})
+		if uerr != nil {
+			return current
+		}
+		return updated
+	}
+	pc, err := s.fleet.projectChildFor(ctx, workDir)
+	if err != nil {
+		return nil, recordFailure(err), err
+	}
+	additional := s.projectRootsForSession(current.ProjectIDs)
+	if current.SessionID != "" {
+		err := pc.reg.ResumeWithAdditionalDirectories(ctx, AgentPath(workDir), current.SessionID, additional)
+		if err == nil {
+			updated := s.applyThreadOptions(ctx, pc.reg, current)
+			return pc.reg, updated, nil
+		}
+		if !isCoordinatorUnknownSession(err) {
+			return nil, recordFailure(err), err
+		}
+		replacement, nerr := pc.reg.NewWithAdditionalDirectories(ctx, AgentPath(workDir), "", additional)
+		if nerr != nil {
+			return nil, recordFailure(nerr), nerr
+		}
+		now := svc.now().UTC()
+		updated, uerr := svc.store.Update(current.ID, func(r *threadRecord) bool {
+			r.SessionID = replacement
+			r.RestartedAt = &now
+			return true
+		})
+		if uerr != nil {
+			return nil, current, uerr
+		}
+		slog.Default().Warn("webbridge: thread session was unknown, opened a replacement",
+			"thread", current.ID, "session", current.SessionID, "replacement", replacement)
+		updated = s.applyThreadOptions(ctx, pc.reg, updated)
+		return pc.reg, updated, nil
+	}
+	sessionID, err := pc.reg.NewWithAdditionalDirectories(ctx, AgentPath(workDir), "", additional)
+	if err != nil {
+		return nil, recordFailure(err), err
+	}
+	updated, uerr := svc.store.Update(current.ID, func(r *threadRecord) bool {
+		r.SessionID = sessionID
+		return true
+	})
+	if uerr != nil {
+		return nil, current, uerr
+	}
+	updated = s.applyThreadOptions(ctx, pc.reg, updated)
+	return pc.reg, updated, nil
+}
+
+// threadDeliver hands the thread's waiting message to its agent, starting the
+// agent first when needed. A thread with nothing waiting is not touched.
+func (s *Server) threadDeliver(ctx context.Context, id string) {
+	svc, err := s.threadAvailable()
+	if err != nil || s.fleet == nil {
+		return
+	}
+	release := svc.lockThread(id)
+	defer release()
+	now := svc.now()
+	if !svc.due(id, now) {
+		return
+	}
+	rec, err := svc.store.Get(id)
+	if err != nil || rec.Closed {
+		return
+	}
+	msg, ok, err := svc.store.Pending(id)
+	if err != nil || !ok {
+		return
+	}
+	reg, current, err := s.threadEnsure(ctx, rec)
+	if err != nil {
+		svc.failed(id, now)
+		s.threadUpdated()
+		return
+	}
+	body := msg
+	if current.RestartedAt != nil && current.ActiveAt.Before(*current.RestartedAt) {
+		recent, rerr := svc.store.Recent(id)
+		if rerr == nil {
+			var b strings.Builder
+			b.WriteString(threadRestartNotice)
+			for _, line := range recent {
+				b.WriteString("\n- ")
+				b.WriteString(line)
+			}
+			b.WriteString("\n\n")
+			b.WriteString(msg.Text)
+			body.Text = b.String()
+		}
+	}
+	admission, err := s.admitPrompt(reg, current.SessionID, body, current.StartedBy)
+	if err != nil {
+		if errors.Is(err, errTurnInFlight) || errors.Is(err, ErrIntakeDraining) {
+			// A turn in flight or a draining daemon leaves the message waiting;
+			// the turn's end or the daemon's next pass delivers it.
+			return
+		}
+		svc.failed(id, now)
+		s.threadUpdated()
+		return
+	}
+	if admission.dispatch != nil {
+		requestID := msg.RequestID
+		go func() {
+			admission.dispatch()
+			s.threadTurnEnded(id, current.SessionID, requestID)
+		}()
+	}
+	if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
+		if r.Closed {
+			return false
+		}
+		changed := false
+		if r.Failure != "" {
+			r.Failure = ""
+			changed = true
+		}
+		r.ActiveAt = svc.now().UTC()
+		changed = true
+		return changed
+	}); uerr != nil {
+		slog.Default().Warn("webbridge: thread activity could not be recorded", "thread", id, "err", uerr)
+	}
+	if err := svc.store.ClearPending(id, msg.RequestID); err != nil {
+		slog.Default().Warn("webbridge: thread message could not be cleared", "thread", id, "err", err)
+	}
+	svc.reset(id)
+	s.threadUpdated()
+}
+
+// threadTurnEnded records what the send's receipt says and the thread's new
+// activity, takes the generated session title when the person has not named the
+// thread, and wakes delivery for a message waiting behind the turn.
+func (s *Server) threadTurnEnded(id, sessionID, requestID string) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return
+	}
+	failure := ""
+	if receipt, ok := s.receipts.lookup(sessionID, contract.SendOperationPrompt, requestID); ok {
+		switch receipt.State {
+		case contract.SendRefused, contract.SendUnknown:
+			failure = receipt.Reason
+		}
+	}
+	title := ""
+	if rec, gerr := svc.store.Get(id); gerr == nil && !rec.TitleByUser {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		rows, lerr := s.fleet.listRoot(ctx, svc.store.WorkDir(id))
+		cancel()
+		if lerr == nil {
+			for _, row := range rows {
+				if row.SessionID == sessionID && strings.TrimSpace(row.Title) != "" {
+					title = strings.TrimSpace(row.Title)
+					break
+				}
+			}
+		}
+	}
+	now := svc.now().UTC()
+	updated, uerr := svc.store.Update(id, func(r *threadRecord) bool {
+		if r.Closed {
+			return false
+		}
+		changed := false
+		if failure != "" && r.Failure != failure {
+			r.Failure = failure
+			changed = true
+		}
+		if !r.ActiveAt.Equal(now) {
+			r.ActiveAt = now
+			changed = true
+		}
+		if title != "" && !r.TitleByUser && r.Title != title {
+			r.Title = title
+			changed = true
+		}
+		return changed
+	})
+	if uerr == nil && updated.Revision != 0 {
+		s.threadUpdated()
+	}
+	go s.threadDeliver(context.Background(), id)
+}
+
+// threadPass delivers every waiting message no turn is in the way of.
+func (s *Server) threadPass(ctx context.Context) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return
+	}
+	for _, rec := range svc.store.List() {
+		if ctx.Err() != nil {
+			return
+		}
+		if rec.Closed {
+			continue
+		}
+		if !svc.due(rec.ID, svc.now()) {
+			continue
+		}
+		if _, ok, err := svc.store.Pending(rec.ID); err != nil || !ok {
+			continue
+		}
+		s.threadDeliver(ctx, rec.ID)
+	}
+}
+
+// threadView is a record as the wire shows it, with its state worked out now.
+// It never starts a child.
+func (s *Server) threadView(rec threadRecord) contract.Thread {
+	view := contract.Thread{
+		ID:          rec.ID,
+		Title:       rec.Title,
+		ProjectIDs:  append([]string{}, rec.ProjectIDs...),
+		Runner:      rec.Runner,
+		SessionID:   rec.SessionID,
+		RestartedAt: rec.RestartedAt,
+		StartedBy:   rec.StartedBy,
+		Host:        s.coordinatorHost(),
+		Revision:    rec.Revision,
+		CreatedAt:   rec.CreatedAt,
+		ActiveAt:    rec.ActiveAt,
+	}
+	if view.ProjectIDs == nil {
+		view.ProjectIDs = []string{}
+	}
+	view.State, view.Line = s.threadState(rec)
+	return view
+}
+
+// threadState works out where a thread stands from its record and its live
+// session: closed, then a pending ask, then a failure, then a running turn or a
+// waiting message, else idle.
+func (s *Server) threadState(rec threadRecord) (contract.ThreadState, string) {
+	if rec.Closed {
+		return contract.ThreadClosed, "Closed"
+	}
+	if rec.SessionID != "" {
+		if reg, ok := s.threadRegistry(rec); ok {
+			if req, ok := reg.PendingRequest(rec.SessionID); ok {
+				if req.Kind == contract.PendingQuestion {
+					if line := threadQuestionLine(req.Params); line != "" {
+						return contract.ThreadAsking, line
+					}
+					return contract.ThreadAsking, "Waiting for your reply"
+				}
+				return contract.ThreadAsking, "Waiting for your approval"
+			}
+		}
+	}
+	if rec.Failure != "" {
+		return contract.ThreadFailed, rec.Failure
+	}
+	if svc, err := s.threadAvailable(); err == nil {
+		if _, ok, err := svc.store.Pending(rec.ID); err == nil && ok {
+			return contract.ThreadWorking, "Working"
+		}
+	}
+	if rec.SessionID != "" {
+		if reg, ok := s.threadRegistry(rec); ok {
+			if info, tracked := reg.lookup(rec.SessionID); tracked && info.Busy {
+				return contract.ThreadWorking, "Working"
+			}
+		}
+	}
+	return contract.ThreadIdle, "Waiting for your reply"
+}
+
+// threadQuestionLine is the first line of a question request, cut to 120 runes.
+func threadQuestionLine(params json.RawMessage) string {
+	if len(params) == 0 {
+		return ""
+	}
+	var payload struct {
+		Questions []struct {
+			Question string `json:"question"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal(params, &payload); err != nil {
+		return ""
+	}
+	for _, question := range payload.Questions {
+		text := strings.TrimSpace(question.Question)
+		if text == "" {
+			continue
+		}
+		if idx := strings.IndexByte(text, '\n'); idx >= 0 {
+			text = strings.TrimSpace(text[:idx])
+		}
+		return truncateThreadRunes(text, 120)
+	}
+	return ""
+}
+
+func truncateThreadRunes(s string, max int) string {
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
+}
+
+// threadRoutes registers the thread endpoints.
+func (s *Server) threadRoutes() {
+	s.mux.HandleFunc("GET /api/threads", s.threadList)
+	s.mux.HandleFunc("POST /api/threads", s.threadCreate)
+	s.mux.HandleFunc("GET /api/threads/{id}", s.threadGet)
+	s.mux.HandleFunc("PATCH /api/threads/{id}", s.threadRename)
+	s.mux.HandleFunc("POST /api/threads/{id}/messages", s.threadMessage)
+	s.mux.HandleFunc("POST /api/threads/{id}/open", s.threadOpen)
+	s.mux.HandleFunc("POST /api/threads/{id}/close", s.threadClose)
+	s.mux.HandleFunc("DELETE /api/threads/{id}", s.threadDelete)
+}
+
+// writeThreadError maps a thread error onto the statuses a client distinguishes.
+func writeThreadError(w http.ResponseWriter, err error) {
+	status, code := http.StatusBadRequest, "invalid_input"
+	switch {
+	case errors.Is(err, errThreadNotFound):
+		status, code = http.StatusNotFound, "not_found"
+	case errors.Is(err, errThreadConflict):
+		status, code = http.StatusConflict, "conflict"
+	case errors.Is(err, errThreadClosed):
+		status, code = http.StatusConflict, "closed"
+	case errors.Is(err, errThreadBusy):
+		status, code = http.StatusConflict, "busy"
+	case errors.Is(err, errThreadUnknownProject):
+		status, code = http.StatusBadRequest, "unknown_project"
+	case errors.Is(err, errThreadUnsupportedRunner):
+		status, code = http.StatusBadRequest, "unsupported_runner"
+	case errors.Is(err, ErrCoordinatorUnavailable):
+		status, code = http.StatusServiceUnavailable, "unavailable"
+	}
+	writeJSON(w, status, map[string]string{"error": code})
+}
+
+func (s *Server) threadList(w http.ResponseWriter, _ *http.Request) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	recs := svc.store.List()
+	out := contract.ThreadList{Threads: make([]contract.Thread, 0, len(recs)), Host: s.coordinatorHost()}
+	for _, rec := range recs {
+		out.Threads = append(out.Threads, s.threadView(rec))
+	}
+	sort.SliceStable(out.Threads, func(i, j int) bool {
+		if !out.Threads[i].ActiveAt.Equal(out.Threads[j].ActiveAt) {
+			return out.Threads[i].ActiveAt.After(out.Threads[j].ActiveAt)
+		}
+		return out.Threads[i].ID < out.Threads[j].ID
+	})
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) threadCreate(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	var body contract.ThreadCreateRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if strings.TrimSpace(body.Runner) != "" {
+		writeThreadError(w, errThreadUnsupportedRunner)
+		return
+	}
+	if projectID := strings.TrimSpace(body.ProjectID); projectID != "" {
+		if s.fleet == nil || s.fleet.ws == nil {
+			writeThreadError(w, errThreadUnknownProject)
+			return
+		}
+		if _, ok := s.fleet.ws.ProjectRootByID(projectID); !ok {
+			writeThreadError(w, errThreadUnknownProject)
+			return
+		}
+	}
+	rec, created, err := svc.store.Create(body, requestActor(r.Context()))
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	svc.reset(rec.ID)
+	s.threadUpdated()
+	s.threadWake()
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, s.threadView(rec))
+}
+
+func (s *Server) threadGet(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	rec, err := svc.store.Get(r.PathValue("id"))
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.threadView(rec))
+}
+
+func (s *Server) threadRename(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	var body contract.ThreadRenameRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	title := strings.TrimSpace(body.Title)
+	if title == "" || len([]rune(title)) > threadTitleLimit {
+		writeThreadError(w, fmt.Errorf("%w: title is required and at most %d characters", errThreadInput, threadTitleLimit))
+		return
+	}
+	rec, err := svc.store.Update(r.PathValue("id"), func(rec *threadRecord) bool {
+		if rec.Title == title && rec.TitleByUser {
+			return false
+		}
+		rec.Title = title
+		rec.TitleByUser = true
+		return true
+	})
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	s.threadUpdated()
+	writeJSON(w, http.StatusOK, s.threadView(rec))
+}
+
+func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	raw, readErr := readBoundedBodyLimit(r, maxPromptBodyBytes)
+	var msg contract.PromptRequest
+	if readErr != nil || decodeInto(raw, &msg) != nil {
+		writeThreadError(w, fmt.Errorf("%w: invalid JSON body", errThreadInput))
+		return
+	}
+	if !validCoordinatorRequestID(strings.TrimSpace(msg.RequestID)) {
+		writeThreadError(w, fmt.Errorf("%w: requestId is required", errThreadInput))
+		return
+	}
+	if strings.TrimSpace(msg.Text) == "" {
+		writeThreadError(w, fmt.Errorf("%w: text is required", errThreadInput))
+		return
+	}
+	id := r.PathValue("id")
+	rec, err := svc.store.Get(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	if rec.Closed {
+		writeThreadError(w, errThreadClosed)
+		return
+	}
+	if err := svc.store.PutPending(id, msg); err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	svc.reset(id)
+	s.threadUpdated()
+	s.threadWake()
+	if rec, err = svc.store.Get(id); err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, s.threadView(rec))
+}
+
+func (s *Server) threadOpen(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	id := r.PathValue("id")
+	release := svc.lockThread(id)
+	defer release()
+	rec, err := svc.store.Get(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	if !rec.Closed {
+		_, updated, _ := s.threadEnsure(r.Context(), rec)
+		rec = updated
+		s.threadUpdated()
+	}
+	writeJSON(w, http.StatusOK, s.threadView(rec))
+}
+
+func (s *Server) threadClose(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	id := r.PathValue("id")
+	release := svc.lockThread(id)
+	defer release()
+	rec, err := svc.store.Get(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	if !rec.Closed {
+		updated, uerr := svc.store.Update(id, func(rec *threadRecord) bool {
+			if rec.Closed {
+				return false
+			}
+			rec.Closed = true
+			rec.Failure = ""
+			return true
+		})
+		if uerr != nil {
+			writeThreadError(w, uerr)
+			return
+		}
+		rec = updated
+		s.threadUpdated()
+		s.threadCancelAndClose(rec)
+	}
+	writeJSON(w, http.StatusOK, s.threadView(rec))
+}
+
+// threadCancelAndClose cancels a running turn and closes the thread's session
+// when its child is live.
+func (s *Server) threadCancelAndClose(rec threadRecord) {
+	reg, ok := s.threadRegistry(rec)
+	if !ok || rec.SessionID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if info, tracked := reg.lookup(rec.SessionID); tracked && info.Busy {
+		if err := reg.Cancel(ctx, rec.SessionID); err != nil && !errors.Is(err, ErrUnknownSession) {
+			slog.Default().Warn("webbridge: cancel a closed thread's turn", "thread", rec.ID, "err", err)
+		}
+	}
+	if err := reg.Close(ctx, rec.SessionID); err != nil && !errors.Is(err, ErrUnknownSession) {
+		slog.Default().Warn("webbridge: close a closed thread's session", "thread", rec.ID, "err", err)
+	}
+}
+
+func (s *Server) threadDelete(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	id := r.PathValue("id")
+	release := svc.lockThread(id)
+	defer release()
+	rec, err := svc.store.Get(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	if !rec.Closed {
+		if updated, uerr := svc.store.Update(id, func(rec *threadRecord) bool {
+			if rec.Closed {
+				return false
+			}
+			rec.Closed = true
+			return true
+		}); uerr == nil {
+			rec = updated
+		}
+	}
+	if s.fleet != nil {
+		workDir := svc.store.WorkDir(id)
+		if pc := s.fleet.projectChild(workDir); pc != nil {
+			pc.mu.Lock()
+			ready, reg, child := pc.ready, pc.reg, pc.child
+			pc.mu.Unlock()
+			if ready && reg != nil && child != nil && !child.ended() && rec.SessionID != "" && reg.tracked(rec.SessionID) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if derr := reg.Delete(ctx, rec.SessionID); derr != nil && !errors.Is(derr, ErrUnknownSession) {
+					slog.Default().Warn("webbridge: delete a thread's session", "thread", id, "err", derr)
+				}
+				cancel()
+			}
+			pc.stop()
+			s.fleet.forgetProjectChild(pc)
+		}
+	}
+	if err := svc.store.Delete(id); err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	svc.reset(id)
+	s.threadUpdated()
+	w.WriteHeader(http.StatusNoContent)
+}

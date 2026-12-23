@@ -187,6 +187,10 @@ func (s *Server) coordinatorSuperviseOnce(ctx context.Context) {
 	// start-up barrier, and whenever a pass finds it not running (D1). A task
 	// no pass has made primary has no agent to start.
 	s.coordinatorAgentPass(ctx)
+	// Threads deliver their waiting messages on the same pass (T35): each
+	// open thread with a message waiting starts its agent when needed and
+	// hands the message over once.
+	s.threadPass(ctx)
 	// A decision whose facts have moved is settled here rather than left with
 	// buttons that no longer mean anything (D14): the pass re-reads the basis of
 	// every open one, which costs the factory a read and no model a turn.

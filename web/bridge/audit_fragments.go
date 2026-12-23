@@ -129,6 +129,13 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/daemon/update/withdraw": {Fragment: "withdrew a daemon update"},
 	"POST /api/daemon/update/yield":    {Fragment: "yielded a drain"},
 	"POST /api/prune":                  {Fragment: "pruned the disk"},
+	// Threads (threads.go, plan 1).
+	"POST /api/threads":               {Fragment: "started a thread"},
+	"POST /api/threads/{id}/messages": {Fragment: "sent a message to a thread"},
+	"PATCH /api/threads/{id}":         {Fragment: "renamed a thread"},
+	"POST /api/threads/{id}/open":     {Fragment: "opened a thread"},
+	"POST /api/threads/{id}/close":    {Fragment: "closed a thread"},
+	"DELETE /api/threads/{id}":        {Fragment: "deleted a thread"},
 	// The host forward route is one subtree pattern with no method: a
 	// forwarded request is recorded under the method it arrived with.
 	"POST /api/hosts/":   {Fragment: "forwarded a change to a host"},

@@ -302,6 +302,13 @@ func (s *Server) enrollMarshalSession(req MarshalEnrollmentRequest) (MarshalEnro
 		return MarshalEnrollmentResponse{State: marshalStateUnavailable}, nil
 	}
 
+	// A thread's working directory is not a project either, and a thread has
+	// no factory access yet: the planning role and its access come with the
+	// next plan, so enrollment answers unavailable and issues nothing.
+	if s.fleet.isThreadRoot(req.ProjectRoot) {
+		return MarshalEnrollmentResponse{State: marshalStateUnavailable}, nil
+	}
+
 	// A coordinator task's own working directory is never a project: the host's
 	// one Marshal conversation enrolls under its task while that session is
 	// being opened or when its stored session is the one enrolling, and any

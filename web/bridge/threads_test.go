@@ -1,0 +1,717 @@
+package bridge
+
+import (
+	"errors"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+// threadFixture is a daemon with two registered projects, a fake project child
+// per root and a fake control child, whose coordinator worker the test drives
+// pass by pass.
+type threadFixture struct {
+	t   *testing.T
+	f   *Fleet
+	ws  *Workspace
+	srv *Server
+	ctl *fakeAgent
+
+	rootA, rootB       string
+	projectA, projectB string
+	now                time.Time
+
+	mu       sync.Mutex
+	children map[string]*fakeProjectChild
+	failures map[string]error
+}
+
+func newThreadFixture(t *testing.T) *threadFixture {
+	t.Helper()
+	fx := &threadFixture{
+		t:        t,
+		now:      time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC),
+		children: map[string]*fakeProjectChild{},
+		failures: map[string]error{},
+	}
+	fx.f = testFleet(t)
+	fx.f.clock = func() time.Time { return fx.now }
+	fx.f.lingerDur = 50 * time.Millisecond
+	fx.ws = fx.f.ws
+	fx.rootA = t.TempDir()
+	fx.rootB = t.TempDir()
+	for _, root := range []string{fx.rootA, fx.rootB} {
+		if err := fx.ws.AddProject(root); err != nil {
+			t.Fatalf("register project %s: %v", root, err)
+		}
+	}
+	var ok bool
+	if fx.projectA, ok = fx.ws.ProjectID(fx.rootA); !ok {
+		t.Fatal("project A has no id")
+	}
+	if fx.projectB, ok = fx.ws.ProjectID(fx.rootB); !ok {
+		t.Fatal("project B has no id")
+	}
+	fx.ctl = newFakeAgent()
+	fx.ctl.results["session/list"] = listing()
+	fx.f.newControl = func() (*Child, error) { return &Child{Transport: fx.ctl}, nil }
+	fx.f.newProjectChild = func(root, socket string) (*Child, error) {
+		fx.mu.Lock()
+		if err := fx.failures[filepath.Clean(root)]; err != nil {
+			fx.mu.Unlock()
+			return nil, err
+		}
+		fake := newFakeProjectChild(socket)
+		fx.children[filepath.Clean(root)] = fake
+		fx.mu.Unlock()
+		return &Child{Transport: fake, Dir: root}, nil
+	}
+	fx.srv = NewServer(fx.f, noCoordinatorWorker{})
+	fx.srv.SetDaemonInfo(testMarshalInstance(testMarshalPID, testMarshalStarted))
+	return fx
+}
+
+func (fx *threadFixture) child(root string) *fakeProjectChild {
+	fx.t.Helper()
+	fx.mu.Lock()
+	defer fx.mu.Unlock()
+	fake := fx.children[filepath.Clean(root)]
+	if fake == nil {
+		fx.t.Fatalf("no fake child was built for %s", root)
+	}
+	return fake
+}
+
+func (fx *threadFixture) failRoot(root string, err error) {
+	fx.mu.Lock()
+	fx.failures[filepath.Clean(root)] = err
+	fx.mu.Unlock()
+}
+
+func (fx *threadFixture) store() *threadStore {
+	fx.t.Helper()
+	svc, err := fx.srv.threadAvailable()
+	if err != nil {
+		fx.t.Fatalf("threads unavailable: %v", err)
+	}
+	return svc.store
+}
+
+func (fx *threadFixture) createThread(projectID, text, requestID string) threadRecord {
+	fx.t.Helper()
+	rec, created, err := fx.store().Create(contract.ThreadCreateRequest{
+		ProjectID: projectID,
+		Message:   contract.PromptRequest{RequestID: requestID, Text: text},
+	}, nil)
+	if err != nil || !created {
+		fx.t.Fatalf("create thread = (%+v, %v, %v)", rec, created, err)
+	}
+	return rec
+}
+
+func (fx *threadFixture) workDir(id string) string {
+	fx.t.Helper()
+	return fx.store().WorkDir(id)
+}
+
+func promptText(t *testing.T, params string) string {
+	t.Helper()
+	body := paramsOf(t, params)
+	for _, key := range []string{"prompt", "blocks"} {
+		if blocks, ok := body[key].([]any); ok && len(blocks) > 0 {
+			if first, ok := blocks[0].(map[string]any); ok {
+				if text, _ := first["text"].(string); text != "" {
+					return text
+				}
+			}
+		}
+	}
+	if text, _ := body["text"].(string); text != "" {
+		return text
+	}
+	return ""
+}
+
+// TestRestartKeepsAdditionalDirectories pins that a child restart resumes every
+// tracked session with the additional directories it was opened with.
+func TestRestartKeepsAdditionalDirectories(t *testing.T) {
+	fake := newFakeAgent()
+	child := &Child{Transport: fake}
+	if err := child.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	t.Cleanup(child.Stop)
+	reg := NewRegistry(child)
+	ctx := ctlContext(t)
+	if _, err := reg.NewWithAdditionalDirectories(ctx, AgentPath("/work"), "", []string{"/a", "/b"}); err != nil {
+		t.Fatalf("NewWithAdditionalDirectories: %v", err)
+	}
+	child.OnRestart()
+	waitFor(t, 5*time.Second, "the restart's session/resume", func() bool {
+		return len(fake.calls("session/resume")) > 0
+	})
+	params := paramsOf(t, fake.calls("session/resume")[0])
+	raw, _ := params["additionalDirectories"].([]any)
+	got := make([]string, 0, len(raw))
+	for _, item := range raw {
+		s, _ := item.(string)
+		got = append(got, s)
+	}
+	sort.Strings(got)
+	if strings.Join(got, ",") != "/a,/b" {
+		t.Fatalf("session/resume additionalDirectories = %v, want [/a /b]", got)
+	}
+}
+
+// TestThreadChildIsNotAProject pins that with a thread's child running the
+// session index and the project list never name its folder.
+func TestThreadChildIsNotAProject(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "hello", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	fx.child(workDir)
+	waitFor(t, 5*time.Second, "the thread's child to open a session", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/new")) == 1
+	})
+	pc := fx.f.projectChild(workDir)
+	if pc == nil || !pc.thread || pc.coordinator {
+		t.Fatalf("project child for the thread = %+v, want a thread child", pc)
+	}
+	for _, child := range fx.f.projectChildren() {
+		if filepath.Clean(child.Root) == filepath.Clean(workDir) {
+			t.Fatalf("projectChildren() names the thread's folder: %+v", child)
+		}
+	}
+	index := fx.f.SessionIndex(ctx, "")
+	for _, group := range index.Projects {
+		if filepath.Clean(group.Root) == filepath.Clean(workDir) {
+			t.Fatalf("SessionIndex() names the thread's folder: %+v", group)
+		}
+	}
+	// The child carries --coordinator like a coordinator conversation's.
+	fx.f.newProjectChild = nil
+	built, err := fx.f.projectChildForRoot(workDir, "/state/v/t.sock")
+	if err != nil {
+		t.Fatalf("projectChildForRoot(thread): %v", err)
+	}
+	if !strings.Contains(strings.Join(built.Args, " "), "--coordinator") {
+		t.Errorf("thread child args = %v, want --coordinator", built.Args)
+	}
+}
+
+// TestThreadChildLingers pins that with its last session closed the thread's
+// child is stopped by its linger, and the primary conversation's child is not.
+func TestThreadChildLingers(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	svc, err := fx.srv.coordinatorAvailable()
+	if err != nil {
+		t.Fatalf("coordinator unavailable: %v", err)
+	}
+	primary, _, err := svc.store.EnsurePrimary()
+	if err != nil {
+		t.Fatalf("EnsurePrimary: %v", err)
+	}
+	if err := fx.srv.coordinatorAgentEnsure(ctx, primary); err != nil {
+		t.Fatalf("coordinatorAgentEnsure: %v", err)
+	}
+	primaryDir, err := svc.store.WorkDir(primary.ID)
+	if err != nil {
+		t.Fatalf("WorkDir(primary): %v", err)
+	}
+	primaryChild := fx.child(primaryDir)
+
+	rec := fx.createThread(fx.projectA, "hello", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the thread's session", func() bool {
+		current, err := fx.store().Get(rec.ID)
+		if err != nil || current.SessionID == "" {
+			return false
+		}
+		pc := fx.f.projectChild(workDir)
+		if pc == nil {
+			return false
+		}
+		pc.mu.Lock()
+		reg := pc.reg
+		pc.mu.Unlock()
+		return reg != nil && reg.tracked(current.SessionID)
+	})
+	threadChild := fx.child(workDir)
+	current, _ := fx.store().Get(rec.ID)
+	pc := fx.f.projectChild(workDir)
+	pc.mu.Lock()
+	reg := pc.reg
+	pc.mu.Unlock()
+	if err := reg.Close(ctx, current.SessionID); err != nil {
+		t.Fatalf("close the thread session: %v", err)
+	}
+	// The sweep's own re-arm is what a child left with no session gets.
+	fx.f.sweepIdleSessions(ctx, fx.now)
+	threadChild.waitStopped(t, 2*time.Second)
+	time.Sleep(150 * time.Millisecond)
+	if primaryChild.wasStopped() {
+		t.Fatal("the primary conversation's child was stopped with the thread's")
+	}
+}
+
+// TestThreadSessionClosesAfterTenMinutes pins that a thread's session is kept
+// at nine minutes and closed at eleven, whatever the project timeout is, while
+// a project's own session follows the project timeout.
+func TestThreadSessionClosesAfterTenMinutes(t *testing.T) {
+	for _, projectTimeout := range []time.Duration{0, 30 * time.Minute} {
+		t.Run(projectTimeout.String(), func(t *testing.T) {
+			fx := newThreadFixture(t)
+			fx.f.SetIdleSessionTimeout(projectTimeout)
+			ctx := ctlContext(t)
+			rec := fx.createThread(fx.projectA, "hello", "req-1")
+			fx.srv.threadDeliver(ctx, rec.ID)
+			workDir := fx.workDir(rec.ID)
+			waitFor(t, 5*time.Second, "the thread's session", func() bool {
+				current, err := fx.store().Get(rec.ID)
+				if err != nil || current.SessionID == "" {
+					return false
+				}
+				pc := fx.f.projectChild(workDir)
+				if pc == nil {
+					return false
+				}
+				pc.mu.Lock()
+				reg := pc.reg
+				pc.mu.Unlock()
+				return reg != nil && reg.tracked(current.SessionID)
+			})
+			current, _ := fx.store().Get(rec.ID)
+			threadChild := fx.child(workDir)
+			threadChild.results["session/status"] = map[string]any{}
+			pc := fx.f.projectChild(workDir)
+			pc.mu.Lock()
+			threadReg := pc.reg
+			pc.mu.Unlock()
+			waitFor(t, 5*time.Second, "the thread's turn to end", func() bool {
+				info, ok := threadReg.lookup(current.SessionID)
+				return ok && !info.Busy
+			})
+
+			// A project's own session, on a project child following idleTimeout.
+			projectPC, err := fx.f.projectChildFor(ctx, fx.rootA)
+			if err != nil {
+				t.Fatalf("projectChildFor(project): %v", err)
+			}
+			projectFake := fx.child(fx.rootA)
+			projectFake.results["session/status"] = map[string]any{}
+			projectPC.reg.track("proj-s", AgentPath(fx.rootA))
+
+			now := fx.now
+			setIdleLastActive(t, threadReg, current.SessionID, now.Add(-9*time.Minute))
+			setIdleLastActive(t, projectPC.reg, "proj-s", now.Add(-11*time.Minute))
+			fx.f.sweepIdleSessions(ctx, now)
+			if !threadReg.sessionTracked(current.SessionID) {
+				t.Fatal("the thread's session was closed at nine minutes")
+			}
+
+			setIdleLastActive(t, threadReg, current.SessionID, now.Add(-11*time.Minute))
+			closed := fx.f.sweepIdleSessions(ctx, now)
+			if threadReg.sessionTracked(current.SessionID) {
+				t.Fatalf("the thread's session was not closed at eleven minutes (closed %v)", closed)
+			}
+			if projectTimeout <= 0 {
+				if !projectPC.reg.sessionTracked("proj-s") {
+					t.Fatal("a zero project timeout closed the project's session")
+				}
+			} else if !projectPC.reg.sessionTracked("proj-s") {
+				t.Fatal("a 30-minute project timeout closed the session at eleven minutes")
+			}
+			if projectTimeout > 0 {
+				setIdleLastActive(t, projectPC.reg, "proj-s", now.Add(-31*time.Minute))
+				closed = fx.f.sweepIdleSessions(ctx, now)
+				if projectPC.reg.sessionTracked("proj-s") {
+					t.Fatalf("the project's session was not closed past its own timeout (closed %v)", closed)
+				}
+			}
+		})
+	}
+}
+
+// TestThreadHasNoFactoryAccessYet pins that enrolling with a thread's working
+// directory answers unavailable and issues no credential.
+func TestThreadHasNoFactoryAccessYet(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "hello", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the thread's session", func() bool {
+		current, err := fx.store().Get(rec.ID)
+		return err == nil && current.SessionID != ""
+	})
+	current, _ := fx.store().Get(rec.ID)
+	resp, err := fx.srv.enrollMarshalSession(MarshalEnrollmentRequest{
+		ProjectRoot: fx.workDir(rec.ID),
+		SessionID:   current.SessionID,
+	})
+	if err != nil {
+		t.Fatalf("enrollMarshalSession: %v", err)
+	}
+	if resp.State != marshalStateUnavailable {
+		t.Fatalf("enrollment state = %q, want unavailable", resp.State)
+	}
+	if resp.Token != "" {
+		t.Fatal("enrolling a thread issued a credential")
+	}
+}
+
+// TestThreadDeliversItsFirstMessage pins that one session/new opens with the
+// project's root as an additional directory, the options are set before the
+// prompt, and exactly one prompt is sent.
+func TestThreadDeliversItsFirstMessage(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec, created, err := fx.store().Create(contract.ThreadCreateRequest{
+		ProjectID: fx.projectA,
+		Options:   map[string]string{"effort": "high", "model": "model-a"},
+		Message:   contract.PromptRequest{RequestID: "req-1", Text: "hello"},
+	}, nil)
+	if err != nil || !created {
+		t.Fatalf("Create = (%+v, %v, %v)", rec, created, err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	child := fx.child(workDir)
+	news := child.calls("session/new")
+	if len(news) != 1 {
+		t.Fatalf("session/new sent %d times, want 1", len(news))
+	}
+	params := paramsOf(t, news[0])
+	if got, _ := params["cwd"].(string); filepath.Clean(got) != filepath.Clean(workDir) {
+		t.Errorf("session/new cwd = %v, want %s", params["cwd"], workDir)
+	}
+	raw, _ := params["additionalDirectories"].([]any)
+	var dirs []string
+	for _, item := range raw {
+		s, _ := item.(string)
+		dirs = append(dirs, s)
+	}
+	if len(dirs) != 1 || filepath.Clean(dirs[0]) != filepath.Clean(fx.rootA) {
+		t.Fatalf("additionalDirectories = %v, want [%s]", dirs, fx.rootA)
+	}
+	optionCalls := child.calls("session/set_agent_option")
+	if len(optionCalls) != 2 {
+		t.Fatalf("session/set_agent_option sent %d times, want 2", len(optionCalls))
+	}
+	first := paramsOf(t, optionCalls[0])
+	if first["id"] != "model" || first["value"] != "model-a" {
+		t.Fatalf("first agent option = %v, want model before effort", first)
+	}
+	second := paramsOf(t, optionCalls[1])
+	if second["id"] != "effort" || second["value"] != "high" {
+		t.Fatalf("second agent option = %v", second)
+	}
+	prompt := paramsOf(t, child.calls("session/prompt")[0])
+	if got := prompt["sessionId"]; got != "s-1" {
+		t.Fatalf("prompt sessionId = %v, want s-1", got)
+	}
+	if got := promptText(t, child.calls("session/prompt")[0]); got != "hello" {
+		t.Fatalf("prompt text = %q, want hello", got)
+	}
+	// The options are cleared after they were applied and the message cleared.
+	waitFor(t, 5*time.Second, "the message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	current, _ := fx.store().Get(rec.ID)
+	if len(current.Options) != 0 {
+		t.Fatalf("options still stored after delivery: %v", current.Options)
+	}
+	if current.SessionID != "s-1" {
+		t.Fatalf("stored session = %q, want s-1", current.SessionID)
+	}
+}
+
+// TestThreadResumesAfterTheDaemonRestarts pins that a new server over the same
+// state directory resumes the stored session for the next message and opens no
+// other.
+func TestThreadResumesAfterTheDaemonRestarts(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	// The child is gone with the daemon that ran it.
+	pc := fx.f.projectChild(workDir)
+	pc.stop()
+	fx.f.forgetProjectChild(pc)
+
+	restarted := NewServer(fx.f, noCoordinatorWorker{})
+	restarted.SetDaemonInfo(testMarshalInstance(testMarshalPID, testMarshalStarted))
+	svc, err := restarted.threadAvailable()
+	if err != nil {
+		t.Fatalf("threads unavailable: %v", err)
+	}
+	if err := svc.store.PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+		t.Fatalf("PutPending: %v", err)
+	}
+	restarted.threadPass(ctx)
+	waitFor(t, 5*time.Second, "the second prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	fresh := fx.child(workDir)
+	resumes := fresh.calls("session/resume")
+	if len(resumes) != 1 {
+		t.Fatalf("session/resume sent %d times after a restart, want 1", len(resumes))
+	}
+	if got := paramsOf(t, resumes[0])["sessionId"]; got != "s-1" {
+		t.Fatalf("session/resume sessionId = %v, want s-1", got)
+	}
+	if got := len(fresh.calls("session/new")); got != 0 {
+		t.Fatalf("a restart opened %d new sessions, want none", got)
+	}
+}
+
+// TestThreadMessageSurvivesACrashBeforeDispatch pins that a store left with a
+// waiting message and no receipt sends it once after a restart.
+func TestThreadMessageSurvivesACrashBeforeDispatch(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+
+	restarted := NewServer(fx.f, noCoordinatorWorker{})
+	restarted.SetDaemonInfo(testMarshalInstance(testMarshalPID, testMarshalStarted))
+	restarted.threadPass(ctx)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the waiting message", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	waitFor(t, 5*time.Second, "the message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	restarted.threadPass(ctx)
+	time.Sleep(100 * time.Millisecond)
+	if got := len(fx.child(workDir).calls("session/prompt")); got != 1 {
+		t.Fatalf("session/prompt sent %d times after a pass with no waiting message, want 1", got)
+	}
+}
+
+// TestThreadMessageIsNotSentTwice pins that a store left with a waiting message
+// and a receipt that says it was dispatched sends nothing, and clears it.
+func TestThreadMessageIsNotSentTwice(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	waitFor(t, 5*time.Second, "the message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	// Put the same message back as a crash left it, with its receipt present.
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-1", Text: "first"}); err != nil {
+		t.Fatalf("PutPending: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the repeated message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	if got := len(fx.child(workDir).calls("session/prompt")); got != 1 {
+		t.Fatalf("session/prompt sent %d times, want 1", got)
+	}
+}
+
+// TestThreadStartsAgainWhenTheSessionIsGone pins that a lost session starts a
+// new one, the first prompt carries the earlier messages and the second does
+// not.
+func TestThreadStartsAgainWhenTheSessionIsGone(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	waitFor(t, 5*time.Second, "the first message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	child := fx.child(workDir)
+	child.mu.Lock()
+	child.refusals = map[string]*childError{
+		"session/resume": {Code: rpcServerError, Message: "unknown session: s-1"},
+	}
+	child.mu.Unlock()
+	pc := fx.f.projectChild(workDir)
+	pc.mu.Lock()
+	reg := pc.reg
+	pc.mu.Unlock()
+	current, _ := fx.store().Get(rec.ID)
+	reg.forget(current.SessionID)
+
+	fx.now = fx.now.Add(time.Minute)
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+		t.Fatalf("PutPending second: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the second prompt", func() bool {
+		return len(child.calls("session/prompt")) == 2
+	})
+	current, _ = fx.store().Get(rec.ID)
+	if current.RestartedAt == nil {
+		t.Fatal("RestartedAt was not set when the session was replaced")
+	}
+	if current.SessionID == "s-1" || current.SessionID == "" {
+		t.Fatalf("stored session = %q, want the replacement", current.SessionID)
+	}
+	second := promptText(t, child.calls("session/prompt")[1])
+	if !strings.Contains(second, threadRestartNotice) {
+		t.Fatalf("the first prompt after a restart = %q, want the restart notice", second)
+	}
+	if !strings.Contains(second, "- first") {
+		t.Fatalf("the first prompt after a restart = %q, want the earlier messages", second)
+	}
+	if !strings.HasSuffix(second, "second") {
+		t.Fatalf("the first prompt after a restart = %q, want the new message", second)
+	}
+	waitFor(t, 5*time.Second, "the second message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	fx.now = fx.now.Add(time.Minute)
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-3", Text: "third"}); err != nil {
+		t.Fatalf("PutPending third: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the third prompt", func() bool {
+		return len(child.calls("session/prompt")) == 3
+	})
+	third := promptText(t, child.calls("session/prompt")[2])
+	if strings.Contains(third, threadRestartNotice) {
+		t.Fatalf("the second prompt after a restart = %q, want no restart notice", third)
+	}
+	if third != "third" {
+		t.Fatalf("third prompt = %q, want third", third)
+	}
+}
+
+// TestThreadKeepsAMessageItCouldNotDeliver pins that a child that fails to
+// start leaves the message waiting and the thread failed with the reason; when
+// it starts, the message goes.
+func TestThreadKeepsAMessageItCouldNotDeliver(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	workDir := fx.workDir(rec.ID)
+	failure := errors.New("the thread child could not start")
+	fx.failRoot(workDir, failure)
+	fx.srv.threadPass(ctx)
+	current, _ := fx.store().Get(rec.ID)
+	if current.Failure == "" || !strings.Contains(current.Failure, failure.Error()) {
+		t.Fatalf("failure = %q, want the start's reason", current.Failure)
+	}
+	if msg, ok, err := fx.store().Pending(rec.ID); err != nil || !ok || msg.RequestID != "req-1" {
+		t.Fatalf("pending after a failed start = (%+v, %v, %v), want it waiting", msg, ok, err)
+	}
+	view := fx.srv.threadView(current)
+	if view.State != contract.ThreadFailed || view.Line != current.Failure {
+		t.Fatalf("view state = %q line %q, want failed with the reason", view.State, view.Line)
+	}
+
+	fx.failRoot(workDir, nil)
+	fx.now = fx.now.Add(6 * time.Second)
+	fx.srv.threadPass(ctx)
+	waitFor(t, 5*time.Second, "the waiting message to go", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	waitFor(t, 5*time.Second, "the message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	current, _ = fx.store().Get(rec.ID)
+	if current.Failure != "" {
+		t.Fatalf("failure after delivery = %q, want empty", current.Failure)
+	}
+}
+
+// TestThreadTitleFollowsTheSession pins that the generated title replaces the
+// first line, and never a title the person gave.
+func TestThreadTitleFollowsTheSession(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first line of the message", "req-1")
+	fx.ctl.results["session/list"] = listing(map[string]any{
+		"sessionId": "s-1",
+		"title":     "Generated title",
+	})
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the generated title", func() bool {
+		current, err := fx.store().Get(rec.ID)
+		return err == nil && current.Title == "Generated title"
+	})
+
+	if _, err := fx.store().Update(rec.ID, func(r *threadRecord) bool {
+		r.Title = "The person's title"
+		r.TitleByUser = true
+		return true
+	}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	fx.ctl.results["session/list"] = listing(map[string]any{
+		"sessionId": "s-1",
+		"title":     "Another generated title",
+	})
+	fx.now = fx.now.Add(time.Minute)
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+		t.Fatalf("PutPending: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the second turn to end", func() bool {
+		current, err := fx.store().Get(rec.ID)
+		return err == nil && current.ActiveAt.Equal(fx.now.UTC())
+	})
+	time.Sleep(100 * time.Millisecond)
+	current, _ := fx.store().Get(rec.ID)
+	if current.Title != "The person's title" {
+		t.Fatalf("title after the session generated another = %q, want the person's title", current.Title)
+	}
+}

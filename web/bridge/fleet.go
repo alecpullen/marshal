@@ -289,6 +289,11 @@ type Fleet struct {
 	// task's own working directory before the child is built (D1). Atomic
 	// because a restarted daemon's new server replaces it.
 	coordinator atomic.Pointer[coordinatorService]
+	// threads is the server's thread service, set when its store opens. It
+	// lets a thread's working directory be recognised before its child is
+	// built, the same way coordinator does. Atomic because a restarted
+	// daemon's new server replaces it.
+	threads atomic.Pointer[threadService]
 	// workingDrafts is the durable store of incomplete manual factory
 	// handoffs. The factory routes open it beside stateDir and Close
 	// releases it; nil when this fleet has no factory API.

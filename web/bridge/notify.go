@@ -225,8 +225,9 @@ type notifier struct {
 	// occurrences is the occurrence ledger (occurrences.go), when this daemon
 	// keeps one. It is set by the server that opened it, and while it is set it
 	// owns the delivery of a pending decision: a delta-derived needs_you event
-	// would be a second notification for the same ask.
-	occurrences *occurrenceLedger
+	// would be a second notification for the same ask. Atomic because emit
+	// reads it from any goroutine while a server is being built.
+	occurrences atomic.Pointer[occurrenceLedger]
 }
 
 // notifyTestTarget is one target of a test run: the webhook or device it went
@@ -334,8 +335,9 @@ func (n *notifier) consider(d any) {
 	// delivers it once per destination, so a delta-derived needs_you event
 	// here would be a second notification for the same ask. The delta is a
 	// nudge to read the inbox now rather than at the next tick.
-	if n.occurrences != nil {
-		n.occurrences.nudge()
+	ledger := n.occurrences.Load()
+	if ledger != nil {
+		ledger.nudge()
 	}
 	cfg := n.f.ws.Notifications()
 	// A daemon with no webhooks can still have devices (webpush.go): the two
@@ -348,7 +350,7 @@ func (n *notifier) consider(d any) {
 	if !ok {
 		return
 	}
-	if msg.Event == NotifyNeedsYou && n.occurrences != nil {
+	if msg.Event == NotifyNeedsYou && ledger != nil {
 		return
 	}
 	for _, h := range cfg.Webhooks {

@@ -34183,6 +34183,7 @@ enum DeltaKind {
   deltaSchedules('schedules'),
   deltaSessions('sessions'),
   deltaFactoryItem('factory_item'),
+  deltaThreads('threads'),
   unknown('unknown');
 
   const DeltaKind(this.wire);
@@ -35118,6 +35119,272 @@ class TerminalResize {
     final json = <String, dynamic>{};
     json['cols'] = cols;
     json['rows'] = rows;
+    return json;
+  }
+}
+
+/// ThreadState is where a thread stands. The daemon works it out from records; no
+/// model writes it.
+enum ThreadState {
+  threadAsking('asking'),
+  threadWorking('working'),
+  threadIdle('idle'),
+  threadFailed('failed'),
+  threadClosed('closed'),
+  unknown('unknown');
+
+  const ThreadState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static ThreadState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// Thread is one talk with Marshal about one piece of work.
+class Thread {
+  const Thread({
+    required this.id,
+    required this.title,
+    required this.projectIDs,
+    this.runner,
+    this.sessionID,
+    required this.state,
+    required this.line,
+    this.restartedAt,
+    this.startedBy,
+    this.host,
+    required this.revision,
+    required this.createdAt,
+    required this.activeAt,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  final String title;
+  /// ProjectIDs are the projects the thread may read. Empty means every project
+  /// registered on this daemon.
+  final List<String> projectIDs;
+  /// Runner is the external agent that runs the thread; "" is Marshal's own.
+  final String? runner;
+  /// SessionID is the agent's session; "" until the agent first started.
+  final String? sessionID;
+  final ThreadState state;
+  /// Line says in one sentence where it stands.
+  final String line;
+  /// RestartedAt is when the agent's session was lost and a new one began, nil when
+  /// it never was. A screen says so in the thread.
+  final String? restartedAt;
+  final Actor? startedBy;
+  final String? host;
+  final int revision;
+  final String createdAt;
+  /// ActiveAt is when a message was last sent or a turn last ended. Lists sort by it.
+  final String activeAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory Thread.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = ThreadState.fromWire(stateWire);
+    if (state == ThreadState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return Thread(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      projectIDs: _list(
+        json['projectIds'],
+        (value) => value as String,
+      ),
+      runner: json['runner'] as String?,
+      sessionID: json['sessionId'] as String?,
+      state: state,
+      line: json['line'] as String,
+      restartedAt: json['restartedAt'] as String?,
+      startedBy: _objectOrNull(
+        json['startedBy'],
+        Actor.fromJson,
+      ),
+      host: json['host'] as String?,
+      revision: (json['revision'] as num).toInt(),
+      createdAt: json['createdAt'] as String,
+      activeAt: json['activeAt'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
+    json['projectIds'] = projectIDs;
+    if (runner != null) {
+      json['runner'] = runner;
+    }
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
+    json['state'] = rawEnums['state'] ?? state.wire;
+    json['line'] = line;
+    if (restartedAt != null) {
+      json['restartedAt'] = restartedAt;
+    }
+    if (startedBy != null) {
+      json['startedBy'] = startedBy!.toJson();
+    }
+    if (host != null) {
+      json['host'] = host;
+    }
+    json['revision'] = revision;
+    json['createdAt'] = createdAt;
+    json['activeAt'] = activeAt;
+    return json;
+  }
+}
+
+/// ThreadList is GET /api/threads, newest ActiveAt first.
+class ThreadList {
+  const ThreadList({
+    required this.threads,
+    this.host,
+  });
+
+  final List<Thread> threads;
+  final String? host;
+
+  factory ThreadList.fromJson(Map<String, dynamic> json) {
+    return ThreadList(
+      threads: _list(
+        json['threads'],
+        (value) => _object(value, Thread.fromJson),
+      ),
+      host: json['host'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['threads'] = [
+      for (final value in threads) value.toJson(),
+    ];
+    if (host != null) {
+      json['host'] = host;
+    }
+    return json;
+  }
+}
+
+/// ThreadCreateRequest is POST /api/threads: the thread's first message. Message.RequestID
+/// is required and is the create's idempotency key as well as the message's.
+class ThreadCreateRequest {
+  const ThreadCreateRequest({
+    this.projectID,
+    this.runner,
+    this.options,
+    required this.message,
+  });
+
+  /// "" is any project
+  final String? projectID;
+  final String? runner;
+  /// Options are the first choices of model and effort: agent option id to value.
+  final Map<String, String>? options;
+  final PromptRequest message;
+
+  factory ThreadCreateRequest.fromJson(Map<String, dynamic> json) {
+    return ThreadCreateRequest(
+      projectID: json['projectId'] as String?,
+      runner: json['runner'] as String?,
+      options: _mapOrNull(
+        json['options'],
+        (value) => value as String,
+      ),
+      message: _object(
+        json['message'],
+        PromptRequest.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (projectID != null) {
+      json['projectId'] = projectID;
+    }
+    if (runner != null) {
+      json['runner'] = runner;
+    }
+    if (options != null) {
+      json['options'] = options!;
+    }
+    json['message'] = message.toJson();
+    return json;
+  }
+}
+
+/// ThreadRenameRequest is PATCH /api/threads/{id}.
+class ThreadRenameRequest {
+  const ThreadRenameRequest({
+    required this.title,
+  });
+
+  final String title;
+
+  factory ThreadRenameRequest.fromJson(Map<String, dynamic> json) {
+    return ThreadRenameRequest(
+      title: json['title'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['title'] = title;
+    return json;
+  }
+}
+
+/// ThreadsDelta says the threads changed and should be read again.
+class ThreadsDelta {
+  const ThreadsDelta({
+    required this.kind,
+    this.rawEnums = const {},
+  });
+
+  final DeltaKind kind;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory ThreadsDelta.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = DeltaKind.fromWire(kindWire);
+    if (kind == DeltaKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return ThreadsDelta(
+      kind: kind,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
     return json;
   }
 }

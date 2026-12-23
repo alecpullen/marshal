@@ -218,7 +218,9 @@ remembered the thread after its program was restarted.
 
 - **T35. No agent is kept running between messages.** It starts for a message or a
   wake-up (T31), resumes its session, and closes ten minutes after its last turn.
-  Factory watch stays always on.
+  Opening a thread loads its session so its transcript can be read. That runs no
+  model, and the session closes after the same ten minutes. Factory watch stays
+  always on.
 - **T36. A restart loses nothing.** The thread, its documents and its session ID
   are on disk. If the agent no longer has the session, a new one starts with the
   documents, the decisions and the last messages, and a line in the thread says so.

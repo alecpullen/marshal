@@ -986,6 +986,23 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
       loadMore: 'after',
     ),
   );
+  await r.call(
+    'projectFriction',
+    () => c.projectFriction(project: '/home/u/alpha'),
+  );
+  await r.call(
+    'projectFrictionExample',
+    () => c.projectFrictionExample(
+      project: '/home/u/alpha',
+      ref: const FrictionRef(
+        sessionID: 'session-1',
+        revision: 'rev-1',
+        signal: 'tool_call_parse_failure',
+        index: 0,
+        scope: 'local\n/home/u/alpha',
+      ),
+    ),
+  );
   await r.call('commands', () => c.commands('session-1'));
   await r.call('runCommand', () => c.runCommand('session-1', 'plan', const []));
   await r.stream('sessionEvents', c.sessionEvents('session-1'));

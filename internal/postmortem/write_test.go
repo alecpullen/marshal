@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/internal/tools/registry"
 )
@@ -201,6 +202,64 @@ func TestWritePreservesNormalSessionID(t *testing.T) {
 	want := filepath.Join(base, "postmortems", "repo", "sess_123.json")
 	if path != want {
 		t.Fatalf("path = %q, want %q", path, want)
+	}
+}
+
+// A new report's optional owner round-trips; a legacy report without one
+// writes no project_root key at all.
+func TestWriteReportCarriesOptionalOwner(t *testing.T) {
+	setConfigDir(t)
+
+	owned := Report{
+		SchemaVersion: SchemaVersion,
+		Session: SessionInfo{
+			ID:          "sess_owned",
+			Project:     "repo",
+			ProjectRoot: "/stored/repo",
+			StartedAt:   time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+			EndedAt:     time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC),
+			ModelsUsed:  []string{},
+		},
+		Coverage: Coverage{ExtractionPass: true, AgentPassReason: "not_run"},
+	}
+	ownedPath, err := Write(owned, "", "repo", "sess_owned")
+	if err != nil {
+		t.Fatalf("Write owned: %v", err)
+	}
+	data, err := os.ReadFile(ownedPath)
+	if err != nil {
+		t.Fatalf("ReadFile owned: %v", err)
+	}
+	var decoded Report
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("Unmarshal owned: %v", err)
+	}
+	if decoded.Session.ProjectRoot != "/stored/repo" {
+		t.Errorf("round-tripped project_root = %q, want /stored/repo", decoded.Session.ProjectRoot)
+	}
+
+	legacy := owned
+	legacy.Session = owned.Session
+	legacy.Session.ID = "sess_legacy"
+	legacy.Session.ProjectRoot = ""
+	legacyPath, err := Write(legacy, "", "repo", "sess_legacy")
+	if err != nil {
+		t.Fatalf("Write legacy: %v", err)
+	}
+	raw, err := os.ReadFile(legacyPath)
+	if err != nil {
+		t.Fatalf("ReadFile legacy: %v", err)
+	}
+	var generic map[string]any
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		t.Fatalf("Unmarshal legacy: %v", err)
+	}
+	sessionObj, ok := generic["session"].(map[string]any)
+	if !ok {
+		t.Fatalf("legacy session object missing: %s", raw)
+	}
+	if _, present := sessionObj["project_root"]; present {
+		t.Errorf("legacy report carries project_root: %s", raw)
 	}
 }
 

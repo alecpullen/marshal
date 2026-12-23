@@ -1844,6 +1844,30 @@ class BridgeClient {
     },
   );
 
+  /// POST /api/projects/friction: runs an on-demand harness friction review
+  /// over this client's host and project. Throws on a refused scope, an
+  /// unsupported host or a failed read.
+  Future<FrictionReview> projectFriction({required String project}) =>
+      _objectOf(
+        '/api/projects/friction',
+        FrictionReview.fromJson,
+        method: 'POST',
+        body: {'project': project},
+      );
+
+  /// POST /api/projects/friction/example: opens one verified example from the
+  /// exact saved report revision [ref] names, or answers available=false when
+  /// the source is confirmed unavailable. Throws on transport failure.
+  Future<FrictionExcerpt> projectFrictionExample({
+    required String project,
+    required FrictionRef ref,
+  }) => _objectOf(
+    '/api/projects/friction/example',
+    FrictionExcerpt.fromJson,
+    method: 'POST',
+    body: {'project': project, 'ref': ref},
+  );
+
   /// GET /api/events?sessionId=: one session's stream, whose `session/update`
   /// notifications carry its stack patches. The caller starts it.
   EventStream sessionEvents(String sessionId) =>

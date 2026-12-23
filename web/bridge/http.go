@@ -749,6 +749,10 @@ func (s *Server) routes() {
 	// its own child without selecting or starting a conversation.
 	s.mux.HandleFunc("POST "+projectRecallPath, s.projectRecall)
 	s.mux.HandleFunc("POST "+projectRecallContextPath, s.projectRecallContext)
+	// Studio's project-level harness friction review (ML-09): an on-demand
+	// summary and an exact example read over the selected project's reports.
+	s.mux.HandleFunc("POST "+projectFrictionPath, s.projectFriction)
+	s.mux.HandleFunc("POST "+projectFrictionExamplePath, s.projectFrictionExample)
 	s.mux.HandleFunc("POST /api/projects", s.addProject)
 	s.mux.HandleFunc("DELETE /api/projects", s.removeProject)
 	// Making a project from the Studio: blank, cloned or a folder already on

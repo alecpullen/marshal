@@ -95,6 +95,7 @@ void main() {
       'marshalAccessFor',
       'backlogFor',
       'recallFor',
+      'frictionFor',
       'automationsFor',
       'libraryFor',
       'settingsFor',

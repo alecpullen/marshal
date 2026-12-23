@@ -340,6 +340,14 @@ const Map<String, String> clientCalls = {
       'requests only: a clone runs git against a remote the fixture does not '
       'serve',
   'projectDocument': 'live/hosts_projects_test.dart',
+  'projectFriction':
+      'requests only: project friction is exercised in '
+      'test/ui/project/project_friction_test.dart over a fake transport, not a '
+      'seeded bridge',
+  'projectFrictionExample':
+      'requests only: project friction is exercised in '
+      'test/ui/project/project_friction_test.dart over a fake transport, not a '
+      'seeded bridge',
   'projectHealth': 'live/hosts_projects_test.dart',
   'projectRecallContext':
       'requests only: project inspection is exercised in '

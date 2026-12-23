@@ -122,7 +122,7 @@ void main() {
     // chip offers the rest. The page hands the bar its title, which the bar
     // draws a frame later.
     await tester.pump();
-    expect(find.text('New conversation'), findsOneWidget);
+    expect(find.text('New agent'), findsOneWidget);
   });
 
   testWidgets('⌘1 opens Now', (tester) async {
@@ -244,7 +244,7 @@ void main() {
     await tester.pump();
     await sendMeta(tester, LogicalKeyboardKey.keyN);
 
-    expect(find.text('New conversation'), findsNothing);
+    expect(find.text('New agent'), findsNothing);
   });
 
   testWidgets('New in the bar opens with the composer focused', (tester) async {
@@ -313,11 +313,11 @@ void main() {
       find.descendant(of: find.byType(TopBar), matching: find.byTooltip('New')),
     );
     await tester.pump();
-    await tester.tap(find.text('New conversation'));
+    await tester.tap(find.text('New agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('New conversation'), findsOneWidget);
+    expect(find.text('New agent'), findsOneWidget);
   });
 
   testWidgets("a thread's New opens with the composer focused", (tester) async {
@@ -393,7 +393,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('New conversation'), findsOneWidget);
+    expect(find.text('New agent'), findsOneWidget);
   });
 
   testWidgets('⌘2 does nothing while a composer has focus', (tester) async {

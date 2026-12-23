@@ -526,13 +526,13 @@ void main() {
     // its breadcrumb offers Back to the parent.
     expect(written(navigation), '/thread/local/a-1?subagent=7');
     expect(
-      find.byTooltip('Back to the conversation that started this subagent'),
+      find.byTooltip('Back to the agent that started this subagent'),
       findsOneWidget,
     );
     expect(find.byType(ChildPanel), findsNothing);
 
     await tester.tap(
-      find.byTooltip('Back to the conversation that started this subagent'),
+      find.byTooltip('Back to the agent that started this subagent'),
     );
     await settleIo(tester);
 
@@ -577,7 +577,7 @@ void main() {
     expect(written(navigation), '/thread/local/a-1?subagent=7');
 
     await tester.tap(
-      find.byTooltip('Back to the conversation that started this subagent'),
+      find.byTooltip('Back to the agent that started this subagent'),
     );
     await settleIo(tester);
 

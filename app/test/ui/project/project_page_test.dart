@@ -1562,7 +1562,9 @@ void main() {
     await _pumpTall(tester, ProjectPage(model: _model(), now: _now));
 
     expect(
-      find.text('Sessions started with marshal in this project appear here.'),
+      find.text(
+        'Other agents started with marshal in this project appear here.',
+      ),
       findsOneWidget,
     );
   });
@@ -1751,7 +1753,7 @@ void main() {
   ) async {
     await _pumpTall(tester, ProjectPage(model: _model(), now: _now));
     await tester.pump();
-    expect(find.text('Search past conversations'), findsNothing);
+    expect(find.text('Search past work'), findsNothing);
   });
 
   testWidgets('project Recall scope follows the page host and project', (
@@ -1776,11 +1778,11 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.text('Search past conversations'));
+    await tester.tap(find.text('Search past work'));
     await tester.pumpAndSettle();
     expect(built, ['box:/home/u/alpha']);
     expect(find.textContaining('alpha · box'), findsWidgets);
-    expect(find.text('Search conversations'), findsOneWidget);
+    expect(find.text('Search history'), findsOneWidget);
     expect(
       tester.widget<EditableText>(find.byType(EditableText)).controller.text,
       '',
@@ -1801,11 +1803,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(() => models.first.addListener(() {}), throwsFlutterError);
-    expect(find.text('Search conversations'), findsNothing);
+    expect(find.text('Search history'), findsNothing);
     expect(find.textContaining('alpha · box'), findsNothing);
 
     // Reopening in the new scope builds its own model and starts empty.
-    await tester.tap(find.text('Search past conversations'));
+    await tester.tap(find.text('Search past work'));
     await tester.pumpAndSettle();
     expect(built, ['box:/home/u/alpha', 'studio:/home/u/beta']);
     expect(models, hasLength(2));
@@ -1820,7 +1822,7 @@ void main() {
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     expect(() => models.last.addListener(() {}), throwsFlutterError);
-    await tester.tap(find.text('Search past conversations'));
+    await tester.tap(find.text('Search past work'));
     await tester.pumpAndSettle();
     expect(models, hasLength(3));
     expect(

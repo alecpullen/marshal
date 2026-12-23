@@ -223,7 +223,7 @@ void main() {
     // Its transcript and the Session facts are still drawn.
     expect(find.text('The worker’s last words.'), findsOneWidget);
     expect(find.text('Subagents'), findsOneWidget);
-    expect(find.text('Session'), findsOneWidget);
+    expect(find.text('Details'), findsOneWidget);
     expect(find.text('Transcript'), findsOneWidget);
     expect(find.text('Parked'), findsOneWidget);
     store.dispose();

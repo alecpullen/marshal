@@ -185,7 +185,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(TabBarBottom),
-        matching: find.text('Chats'),
+        matching: find.text('Agents'),
       ),
     );
     await tester.pump();
@@ -578,7 +578,7 @@ void main() {
       await settleIo(tester);
 
       expect(find.text('New work item'), findsOneWidget);
-      expect(find.text('New conversation'), findsNothing);
+      expect(find.text('New agent'), findsNothing);
       expect(find.text('Work item brief'), findsOneWidget);
       expect(find.text('Review plan'), findsOneWidget);
       expect(find.text('Send'), findsNothing);

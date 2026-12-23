@@ -740,7 +740,7 @@ void main() {
 
       expect(find.textContaining('Plan'), findsWidgets);
       expect(find.text('Read the item.'), findsOneWidget);
-      expect(find.text('Agents'), findsOneWidget);
+      expect(find.text('Workers'), findsOneWidget);
       expect(find.byType(AskCard), findsNothing);
     });
 
@@ -793,7 +793,7 @@ void main() {
       );
     });
 
-    testWidgets('the Agents table shows the model and how long it worked', (
+    testWidgets('the Workers table shows the model and how long it worked', (
       tester,
     ) async {
       final subject = factoryItem(

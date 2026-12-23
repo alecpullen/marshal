@@ -128,8 +128,8 @@ void main() {
       hasTip(
         tester,
         find.text("Model: The agent's own"),
-        'Its models appear here after its first conversation or a test in '
-        'Settings › Agents',
+        'Its models appear here after it has run an agent once, or after a '
+        'test in Settings › External agents',
       ),
       isTrue,
     );

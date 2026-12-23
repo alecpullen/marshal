@@ -32,7 +32,7 @@ enum PlaceKind {
   library,
   settings,
 
-  /// The phone's *Chats* tab: the projects and their threads (Studio redesign
+  /// The phone's *Agents* tab: the projects and their threads (Studio redesign
   /// D15). A desktop reaches them in the sidebar.
   chats,
 
@@ -67,14 +67,27 @@ const marshalNewSegment = 'new';
 /// task id is ever this word.
 const marshalHomeSegment = 'home';
 
-/// The path segment that names a project's conversation rather than its
-/// board: `/conversation/<host>/<root>`, or `/conversation/<root>` for a
-/// conversation no host is named for.
+/// The path segment of the Agents place: `/agents` is the place itself,
+/// `/agents/<host>/<root>` (or `/agents/<root>`, for no named host) a project's
+/// new agent, and `/agents/new` that entry before a project is chosen.
 ///
 /// A project's board keeps `/project/<id>` (agent-first Studio, task 2): an
 /// explicit board link still opens the board, while the sidebar's project row
-/// and New open the project's conversation.
-const conversationSegment = 'conversation';
+/// and New open the project's agent.
+const agentsSegment = 'agents';
+
+/// The segment that follows [agentsSegment] for the entry with no project
+/// chosen. A project is named by its root, an absolute path, so none is this
+/// word.
+const agentsNewSegment = 'new';
+
+/// What a project's agent was written as before the place was called Agents.
+/// It is still read, and redirected to [agentsSegment].
+const legacyConversationSegment = 'conversation';
+
+/// What the Agents place itself was written as. It is still read, and
+/// redirected to [agentsSegment].
+const legacyChatsSegment = 'chats';
 
 /// The query key a link carries the inspector's width under.
 const linkWidthKey = 'w';
@@ -180,7 +193,7 @@ class Place {
   ///
   /// It is a project place with [conversation] set, not a place kind of its
   /// own: the project's board stays `/project/<id>`, and the conversation is
-  /// `/conversation/<root>` (or `/conversation/<host>/<root>`). An [id] names
+  /// `/agents/<root>` (or `/agents/<host>/<root>`). An [id] names
   /// the project to talk to; null is the entry with no project chosen yet,
   /// which offers the last project, a selector, or Add a project.
   const Place.conversation({String? host, String? id})
@@ -483,7 +496,7 @@ const _segments = {
   PlaceKind.automations: 'automations',
   PlaceKind.library: 'library',
   PlaceKind.settings: 'settings',
-  PlaceKind.chats: 'chats',
+  PlaceKind.chats: agentsSegment,
   PlaceKind.more: 'more',
 };
 
@@ -594,8 +607,14 @@ Place _placeOf(List<String> parts) {
       return parts.length == 3
           ? Place.now(host: parts[1], id: parts[2])
           : _unknown;
-    case 'chats':
+    case legacyChatsSegment:
       return parts.length == 1 ? const Place(PlaceKind.chats) : _unknown;
+    case agentsSegment:
+      if (parts.length == 1) return const Place(PlaceKind.chats);
+      if (parts.length == 2 && parts[1] == agentsNewSegment) {
+        return const Place.conversation();
+      }
+      return _conversation(parts);
     case 'more':
       return parts.length == 1 ? const Place(PlaceKind.more) : _unknown;
     case 'automations':
@@ -612,15 +631,9 @@ Place _placeOf(List<String> parts) {
       return parts.length == 3
           ? Place.project(host: parts[1], id: parts[2])
           : _unknown;
-    case conversationSegment:
-      // `/conversation` names no project yet: it offers the last one, a
-      // selector, or Add a project. `/conversation/<root>` names one, and
-      // `/conversation/<host>/<root>` names the host that answers for it.
+    case legacyConversationSegment:
       if (parts.length == 1) return const Place.conversation();
-      if (parts.length == 2) return Place.conversation(id: parts[1]);
-      return parts.length == 3
-          ? Place.conversation(host: parts[1], id: parts[2])
-          : _unknown;
+      return _conversation(parts);
     case runSegment:
       // `/run/<id>` names a plan run by the agent it is on, and
       // `/run/<host>/<id>` names the daemon as well (plan 3.1). The legacy
@@ -662,6 +675,14 @@ Place _placeOf(List<String> parts) {
       return _unknown;
   }
   return _unknown;
+}
+
+/// A project's agent: `<segment>/<root>` or `<segment>/<host>/<root>`.
+Place _conversation(List<String> parts) {
+  if (parts.length == 2) return Place.conversation(id: parts[1]);
+  return parts.length == 3
+      ? Place.conversation(host: parts[1], id: parts[2])
+      : _unknown;
 }
 
 /// The place [parts] name within a place that has sections: the place
@@ -751,15 +772,15 @@ String _targetPath(String segment, Place place) {
   return '/$segment/${Uri.encodeComponent(host)}/$encoded';
 }
 
-/// `/conversation`, `/conversation/<root>` or `/conversation/<host>/<root>`:
+/// `/agents/new`, `/agents/<root>` or `/agents/<host>/<root>`:
 /// the path [parsePlace] reads back as [Place.conversation].
 String _conversationPath(Place place) {
   final id = place.id;
   final host = place.host;
-  if (id == null) return '/$conversationSegment';
+  if (id == null) return '/$agentsSegment/$agentsNewSegment';
   final encoded = Uri.encodeComponent(id);
-  if (host == null) return '/$conversationSegment/$encoded';
-  return '/$conversationSegment/${Uri.encodeComponent(host)}/$encoded';
+  if (host == null) return '/$agentsSegment/$encoded';
+  return '/$agentsSegment/${Uri.encodeComponent(host)}/$encoded';
 }
 
 /// `/marshal`, `/marshal/<host>/home`, `/marshal/new/<draft>`, `/marshal/<host>/new/<draft>`,

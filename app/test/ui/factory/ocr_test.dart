@@ -823,7 +823,7 @@ void main() {
     await tester.pumpWidget(checks(item));
     expect(
       find.textContaining(
-        'Comparison with the previous session is unavailable (no_session).',
+        'Comparison with the previous review is unavailable (no_session).',
       ),
       findsOneWidget,
     );

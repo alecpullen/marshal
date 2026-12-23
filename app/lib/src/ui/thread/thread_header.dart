@@ -345,7 +345,7 @@ class ThreadHeader extends StatelessWidget {
           // kit's menu has no disabled state (§7).
           if (onDelete != null)
             MenuChoice(
-              'Delete conversation',
+              'Delete agent',
               deleteWhy ?? 'Remove its history for good',
               onSelect: deleteWhy == null ? onDelete! : () {},
             ),
@@ -374,7 +374,7 @@ class ThreadHeader extends StatelessWidget {
     model.ThreadKind.agent => thread.planning ? 'Plan' : 'Agent',
     model.ThreadKind.workItem => 'Work item',
     model.ThreadKind.planRun => 'Plan run',
-    model.ThreadKind.session => 'Session',
+    model.ThreadKind.session => 'Other agent',
   };
 
   /// design-system.md §6: a thread's status is one of the five, and its word

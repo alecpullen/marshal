@@ -145,10 +145,10 @@ void main() {
     await tester.tap(find.byTooltip('More actions'));
     await tester.pump();
     await tester.pump();
-    await tester.tap(find.text('Delete conversation'));
+    await tester.tap(find.text('Delete agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.widgetWithText(Btn, 'Delete conversation').last);
+    await tester.tap(find.widgetWithText(Btn, 'Delete agent').last);
     await tester.pump();
   }
 
@@ -176,6 +176,6 @@ void main() {
       formatPlace(const Place(PlaceKind.project, host: 'local', id: root)),
     );
     // And the shell says what happened.
-    expect(find.text('Conversation deleted'), findsOneWidget);
+    expect(find.text('Agent deleted'), findsOneWidget);
   });
 }

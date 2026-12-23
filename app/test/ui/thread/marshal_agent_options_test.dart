@@ -94,14 +94,8 @@ void main() {
 
     expect(find.text('m'), findsOneWidget);
     expect(find.text('High'), findsOneWidget);
-    expect(
-      hasTip(tester, find.text('m'), 'The model of this conversation'),
-      isTrue,
-    );
-    expect(
-      hasTip(tester, find.text('High'), 'The effort of this conversation'),
-      isTrue,
-    );
+    expect(hasTip(tester, find.text('m'), 'The model used here'), isTrue);
+    expect(hasTip(tester, find.text('High'), 'The effort used here'), isTrue);
   });
 
   testWidgets('the Marshal model menu lists the provider second', (
@@ -143,13 +137,9 @@ void main() {
 
     expect(find.text(composer.model!), findsOneWidget);
     expect(
-      hasTip(
-        tester,
-        find.text(composer.model!),
-        'The model of this conversation',
-      ),
+      hasTip(tester, find.text(composer.model!), 'The model used here'),
       isTrue,
     );
-    expect(find.byTooltip('The effort of this conversation'), findsNothing);
+    expect(find.byTooltip('The effort used here'), findsNothing);
   });
 }

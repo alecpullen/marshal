@@ -262,7 +262,7 @@ class _RecoveryCard extends StatelessWidget {
                     // The consequence, not the label: a resume restores what
                     // survived and does not repeat the request that was lost.
                     message:
-                        'Restores this record, its session and its checkout. '
+                        'Restores this record, its transcript and its checkout. '
                         'The prompt it was started with is not sent again.',
                     child: Btn(
                       busy && send?.pause == false ? 'Resuming…' : 'Resume',

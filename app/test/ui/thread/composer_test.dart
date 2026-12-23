@@ -144,7 +144,7 @@ void main() {
     expect(find.text('Stop'), findsOneWidget);
     expect(find.text('Send'), findsNothing);
     expect(
-      find.text('Cancellation requested; waiting for the session to stop.'),
+      find.text('Cancellation requested; waiting for it to stop.'),
       findsOneWidget,
     );
 
@@ -153,7 +153,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(composer.cancellationRequested, isFalse);
     expect(
-      find.text('Cancellation requested; waiting for the session to stop.'),
+      find.text('Cancellation requested; waiting for it to stop.'),
       findsNothing,
     );
     expect(find.text('Stop'), findsNothing);

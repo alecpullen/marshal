@@ -293,7 +293,7 @@ const workerStoppedLoss =
 /// factory will not do. A turn that is running is never ended by it.
 const stopWorkerLoss =
     'The worker’s process ends and the factory records it as stopped. Its '
-    'checkout, its saved session and the item’s record are kept, and the work '
+    'checkout, its saved transcript and the item’s record are kept, and the work '
     'resumes from them when you retry. If the worker is in the middle of a '
     'turn nothing is stopped.';
 

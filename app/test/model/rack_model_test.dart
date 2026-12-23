@@ -421,7 +421,7 @@ void main() {
 
       final reviewer = rack.firstWhere((s) => s.agentId == 'a-rev');
       expect(reviewer.parked, isTrue);
-      expect(reviewer.summary, 'Parked · session saved');
+      expect(reviewer.summary, 'Parked · transcript saved');
       expect(reviewer.activityAt, isNull);
     });
 

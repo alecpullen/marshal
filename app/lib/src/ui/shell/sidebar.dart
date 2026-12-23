@@ -67,10 +67,10 @@ class Sidebar extends StatefulWidget {
   final Set<String>? closed;
   final Set<String>? openEarlier;
 
-  /// What the fleet's state says, over *Chats*' projects (§7).
+  /// What the fleet's state says, over *Agents*' projects (§7).
   final Widget? stateMessage;
 
-  /// Starts new work, from the phone's *Chats* title row.
+  /// Starts new work, from the phone's *Agents* title row.
   final VoidCallback? onNew;
 
   /// The New menu's *New work item*, left out when null.
@@ -111,7 +111,7 @@ class Sidebar extends StatefulWidget {
   final bool docked;
 
   /// Draws the projects and their threads as a page of their own, with no
-  /// places and no hosts: the phone's *Chats* tab.
+  /// places and no hosts: the phone's *Agents* tab.
   final bool projectsOnly;
 
   @override
@@ -136,7 +136,7 @@ class _SidebarState extends State<Sidebar> {
 
     if (widget.projectsOnly) {
       return PageBody(
-        title: 'Chats',
+        title: 'Agents',
         large: MediaQuery.sizeOf(context).width < Layout.narrow,
         titleActions: [
           if (widget.onAddProject != null)
@@ -245,8 +245,8 @@ class _SidebarState extends State<Sidebar> {
             onSelect: () => openPage(project.board),
           ),
         MenuChoice(
-          'Conversation',
-          'Talk about this project',
+          'Agent',
+          'Open this project’s last agent, or start one',
           onSelect: () => _open(conversation),
         ),
       ],

@@ -93,7 +93,7 @@ void main() {
     );
     await _submit(tester, 'daemon reconnect');
     expect(find.textContaining('we daemon reconnect'), findsOneWidget);
-    expect(find.textContaining('session s-1'), findsOneWidget);
+    expect(find.textContaining('transcript s-1'), findsOneWidget);
     expect(find.textContaining('generation 2 · turn 3'), findsOneWidget);
     expect(find.textContaining('…'), findsWidgets);
   });

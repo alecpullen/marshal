@@ -1055,8 +1055,8 @@ Future<MarshalWork> buildMarshalWork({
       unverifiedReason: verified
           ? null
           : sessionId.trim().isNotEmpty
-          ? 'Its creation provenance does not name this session'
-          : 'Its creation provenance was not loaded for this session',
+          ? 'Its creation record does not lead back here'
+          : 'Its creation record was not loaded here',
       unresolvedNeeds: List.unmodifiable(unresolvedNeeds),
       cycles: List.unmodifiable(submissionCycles),
     );

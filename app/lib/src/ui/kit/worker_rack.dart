@@ -473,7 +473,7 @@ class WorkerRack extends StatelessWidget {
     final toggle = onToggleParked;
     final shown = toggle == null || parkedOpen;
     final count = parked.length;
-    final noun = count == 1 ? 'parked session' : 'parked sessions';
+    final noun = count == 1 ? 'parked agent' : 'parked agents';
     final header = ConstrainedBox(
       constraints: BoxConstraints(minHeight: compact ? Sizes.touch : Sizes.row),
       child: Row(

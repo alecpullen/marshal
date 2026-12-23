@@ -6,7 +6,7 @@ import '../client/transport.dart' show BridgeFailure;
 import 'fleet_store.dart' show describeFailure;
 import 'section_model.dart';
 
-/// Which run of Settings › Agents' rows a row belongs to
+/// Which run of Settings › External agents' rows a row belongs to
 /// (docs/external-agents/design.md, plan 2 Task 9).
 enum AgentRowKind {
   /// An agent Marshal holds, by the name its entry takes.
@@ -87,7 +87,7 @@ class AgentCommandError implements Exception {
   return (words.first, List.unmodifiable(words.skip(1)));
 }
 
-/// One row of Settings › Agents, immutable (plan 2 Task 9).
+/// One row of Settings › External agents, immutable (plan 2 Task 9).
 ///
 /// What it holds is what a save writes, in the model's own terms, so `ui/`
 /// never imports `client/`. Nothing here is ever a secret's value: a row

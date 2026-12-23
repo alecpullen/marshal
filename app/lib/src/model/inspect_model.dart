@@ -204,7 +204,7 @@ class InspectModel extends ChangeNotifier {
     if (subagentId != 0) {
       // The newest request belongs to the session: a child's Inspect has no
       // scope on it, so the session's request is not shown as its own.
-      modelRequest = 'The session’s request is not shown for a subagent.';
+      modelRequest = 'The parent agent’s request is not shown for a subagent.';
       _notify();
       return;
     }
@@ -214,7 +214,7 @@ class InspectModel extends ChangeNotifier {
       final request = await _reopening(() => client.lastRequest(sessionId));
       final model = request?.request;
       modelRequest = model == null
-          ? 'This session has made no request.'
+          ? 'This agent has made no request.'
           : _requestSummary(model);
       _notify();
     } catch (error) {

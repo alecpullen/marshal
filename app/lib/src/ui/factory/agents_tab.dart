@@ -31,7 +31,7 @@ class AgentsTab extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Label('Agents', count: item.workers.length),
+        Label('Workers', count: item.workers.length),
         const SizedBox(height: Space.s6),
         KitTable(
           columns: const [

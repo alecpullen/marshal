@@ -296,7 +296,7 @@ void main() {
       expect(written(navigation), '/thread/local/a-1?subagent=10');
       expect(find.byType(ChildPanel), findsNothing);
       expect(
-        find.byTooltip('Back to the conversation that started this subagent'),
+        find.byTooltip('Back to the agent that started this subagent'),
         findsOneWidget,
       );
       expect(
@@ -305,7 +305,7 @@ void main() {
       );
 
       await tester.tap(
-        find.byTooltip('Back to the conversation that started this subagent'),
+        find.byTooltip('Back to the agent that started this subagent'),
       );
       await settleIo(tester);
 
@@ -717,7 +717,7 @@ void main() {
 
     // No plan, roster, route, context or attached state is invented.
     expect(find.text('Work plan'), findsNothing);
-    expect(find.text('No subagents in this session.'), findsOneWidget);
+    expect(find.text('No subagents here.'), findsOneWidget);
     expect(find.text('Route'), findsNothing);
     expect(find.text('Context'), findsNothing);
     expect(find.text('Attached'), findsNothing);

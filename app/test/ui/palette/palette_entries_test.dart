@@ -152,7 +152,7 @@ void main() {
       'Now',
       'Work',
       'Pull requests',
-      'Conversations',
+      'Agents',
       'Marshal',
       'Automations',
       'Library',

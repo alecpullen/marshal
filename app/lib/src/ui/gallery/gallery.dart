@@ -564,8 +564,8 @@ class _GalleryState extends State<Gallery> {
     SizedBox(
       height: Space.s32 * 4,
       child: SplitFrame(
-        list: const ListHeader(title: 'Conversations'),
-        page: const Center(child: Text('Choose a conversation')),
+        list: const ListHeader(title: 'Agents'),
+        page: const Center(child: Text('Choose an agent')),
       ),
     ),
   ];
@@ -1416,7 +1416,7 @@ class _GalleryState extends State<Gallery> {
           BottomTab('Now', Glyphs.clock, badge: 3),
           BottomTab('Work', Glyphs.line_horizontal_3),
           BottomTab('PRs', Glyphs.arrow_branch),
-          BottomTab('Chats', Glyphs.text_bubble),
+          BottomTab('Agents', Glyphs.text_bubble),
           BottomTab('More', Glyphs.ellipsis),
         ],
         current: 0,
@@ -1833,7 +1833,7 @@ class _GalleryState extends State<Gallery> {
           ),
           ThreadRow(
             status: Status.idle,
-            title: 'Terminal session',
+            title: 'Other agent',
             kind: ThreadKind.session,
             onTap: () {},
           ),
@@ -2495,7 +2495,7 @@ class _GalleryState extends State<Gallery> {
             hint: 'Reply to the agent…',
             readOnly: true,
             readOnlyReason:
-                'This session is in ask mode with no editing granted.',
+                'This agent is in ask mode with no editing granted.',
           ),
         ],
       ),

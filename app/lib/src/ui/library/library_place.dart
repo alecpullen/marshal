@@ -51,7 +51,7 @@ class LibraryPlace extends StatefulWidget {
 }
 
 class _LibraryPlaceState extends State<LibraryPlace> {
-  static const _labels = ['Skills', 'Plugins', 'MCP', 'Memory', 'Sessions'];
+  static const _labels = ['Skills', 'Plugins', 'MCP', 'Memory', 'Agent access'];
 
   late int _tab = widget.tab < 0
       ? 0

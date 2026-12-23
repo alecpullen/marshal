@@ -9,6 +9,9 @@ import '../../model/place.dart';
 /// to `/work`, `/floor/<host>/<id>` to `/work/<host>/<id>`, and an old
 /// `/floor?item=<host>/<id>` to the same item's path, so a bookmark, a
 /// notification or a shared link keeps its host, its item and its view.
+///
+/// `/chats` and `/conversation/…`, the Agents place's old links, go to
+/// `/agents/…` with their host, project and query.
 String? legacyRedirect(Uri uri) {
   final path = uri.path;
   if (path.isEmpty || path == '/') return '/now';
@@ -22,6 +25,11 @@ String? legacyRedirect(Uri uri) {
     // into the path, and keeps `view` and every other key the link had.
     final place = parsePlace('/floor$rest$query');
     return formatPlace(place);
+  }
+  for (final old in const [legacyChatsSegment, legacyConversationSegment]) {
+    if (path != '/$old' && !path.startsWith('/$old/')) continue;
+    final query = uri.hasQuery ? '?${uri.query}' : '';
+    return formatPlace(parsePlace('$path$query'));
   }
   return null;
 }

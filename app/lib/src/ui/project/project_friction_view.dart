@@ -171,7 +171,7 @@ class _ProjectFrictionViewState extends State<ProjectFrictionView> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'Sampled ${review.sampled} recent sessions · reviewed '
+          'Sampled ${review.sampled} recent transcripts · reviewed '
           '${review.reviewedAt}',
           style: e.small.tint(e.muted),
         ),
@@ -186,7 +186,7 @@ class _ProjectFrictionViewState extends State<ProjectFrictionView> {
         ],
         if (review.sampled == 0)
           StateMessage.empty(
-            message: 'No accessible sessions in this project to review.',
+            message: 'No accessible transcripts in this project to review.',
             action: StateAction('Refresh', onTap: _refresh),
           )
         else if (review.buckets.isEmpty)
@@ -215,11 +215,11 @@ class _ProjectFrictionViewState extends State<ProjectFrictionView> {
       verdict = 'Insufficient evidence to assess recurrence.';
     } else if (recurring) {
       verdict =
-          'Recurring: ${bucket.affected} affected sessions, '
+          'Recurring: ${bucket.affected} affected transcripts, '
           '${bucket.occurrences} recorded occurrences.';
     } else if (bucket.affected == 1) {
       verdict =
-          'No recurrence in the reports reviewed. 1 affected session, '
+          'No recurrence in the reports reviewed. 1 affected transcript, '
           '${bucket.occurrences} recorded occurrences.';
     } else {
       verdict = 'No recurrence in the reports reviewed.';
@@ -231,7 +231,7 @@ class _ProjectFrictionViewState extends State<ProjectFrictionView> {
           Text(_signalLabel(bucket.signal), style: e.bodyStrong),
           const SizedBox(height: Space.s4),
           Text(
-            '${bucket.covered} of ${review.sampled} sampled sessions had '
+            '${bucket.covered} of ${review.sampled} sampled transcripts had '
             'usable evidence',
             style: e.small.tint(e.muted),
           ),
@@ -244,7 +244,7 @@ class _ProjectFrictionViewState extends State<ProjectFrictionView> {
                 children: [
                   Expanded(
                     child: Text(
-                      'Session ${example.sessionID}',
+                      'Transcript ${example.sessionID}',
                       style: e.small.tint(e.muted),
                     ),
                   ),
@@ -306,7 +306,7 @@ class _ProjectFrictionViewState extends State<ProjectFrictionView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('Session ${d.sessionID ?? ''}', style: e.bodyStrong),
+                Text('Transcript ${d.sessionID ?? ''}', style: e.bodyStrong),
                 const SizedBox(height: Space.s4),
                 Text(
                   'Reported ${d.reportedAt ?? ''}',
@@ -350,7 +350,7 @@ class _ProjectFrictionViewState extends State<ProjectFrictionView> {
     return switch (kind) {
       StateKind.loading => const StateMessage.loading(lines: 3),
       StateKind.empty => StateMessage.empty(
-        message: 'No accessible sessions in this project to review.',
+        message: 'No accessible transcripts in this project to review.',
         action: retry,
       ),
       StateKind.stale => const StateMessage.stale(age: '4m'),

@@ -2803,7 +2803,7 @@ class _FloorScreenState extends State<FloorScreen> {
     final parts = [
       '${slot.role} on ${slot.host} · ${slot.detail}',
       if (slot.parked)
-        'parked: its session is saved and its work item resumes it'
+        'parked: its transcript is saved and its work item resumes it'
       else if (slot.summary.isNotEmpty)
         slot.summary,
       if (slot.route.isNotEmpty) 'Model: ${slot.route}',

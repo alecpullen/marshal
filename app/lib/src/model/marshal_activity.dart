@@ -820,7 +820,7 @@ bool _auditInScope(MarshalWork work, String instance, AuditRecord record) {
     case AuditSubject.agent:
     case AuditSubject.host:
     case AuditSubject.none:
-      return (null, 'It has no destination open in this conversation');
+      return (null, 'It has nothing that can be opened from here');
   }
 }
 

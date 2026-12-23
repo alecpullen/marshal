@@ -707,11 +707,21 @@ check reports presence, never value.
 
 ## MCP clients
 
-An MCP client on the server runs `marshal mcp --credential-file PATH`, which
-relays the client's stdin and stdout JSON-RPC to `/mcp` over the daemon's
-socket. The file is the `0600` credential Settings › Access shows once. From
-another machine, make `ssh box marshal mcp --credential-file PATH` the client's
-command.
+On the server, inside the project, one command connects Claude Code or
+Antigravity: it creates a client and grants it the project, saves the
+credential, registers the server and installs the marshal-factory skill. It
+lists the changes and asks first; `--print` changes nothing:
+
+```bash
+marshal mcp setup claude-code
+marshal mcp setup antigravity
+```
+
+For another MCP client, or by hand, it runs `marshal mcp --credential-file
+PATH`, which relays the client's stdin and stdout JSON-RPC to `/mcp` over the
+daemon's socket. The file is the `0600` credential Settings › Access shows
+once. From another machine, make `ssh box marshal mcp --credential-file PATH`
+the client's command.
 
 ## The agent image
 

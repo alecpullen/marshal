@@ -548,10 +548,20 @@ Two things do not travel through the forward:
 
 ## Pointing an MCP client at the daemon
 
-An MCP client talks to the daemon as one more client with its own grant, not as
-the owner: create one in **Settings › Access** in the Studio, then save the
-credential it shows once to a file only you can read, because it is not
-displayed again.
+For Claude Code and Antigravity, one command inside the project does the whole
+setup — creates the client and its grant on this project, saves the credential,
+registers the server and installs the marshal-factory skill. It lists what it
+will change and asks once; `--print` changes nothing:
+
+```bash
+marshal mcp setup claude-code
+marshal mcp setup antigravity
+```
+
+For any other MCP client, or by hand: an MCP client talks to the daemon as one
+more client with its own grant, not as the owner: create one in
+**Settings › Access** in the Studio, then save the credential it shows once to
+a file only you can read, because it is not displayed again.
 
 ```bash
 install -m 0600 /dev/null ~/.config/marshal/mcp-client.cred

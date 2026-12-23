@@ -54,6 +54,11 @@ type mcpResponseErr struct {
 //
 // Usage: marshal mcp --credential-file PATH [--socket PATH]
 func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	// The setup verb comes before the flag parse: the relay refuses any
+	// positional argument, so `setup` would otherwise read as one.
+	if len(args) > 0 && args[0] == "setup" {
+		return runMCPSetup(ctx, args[1:], stdin, stdout, stderr)
+	}
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	credentialFile := fs.String("credential-file", "", "the 0600 file holding this MCP client's credential")

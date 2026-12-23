@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -80,6 +81,9 @@ func TestItemSignalFindingRepeat(t *testing.T) {
 	}
 	if repeat.Severity != "warn" {
 		t.Fatalf("finding_repeat severity = %q, want warn", repeat.Severity)
+	}
+	if repeat.Reviews != 2 {
+		t.Fatalf("finding_repeat reviews = %d, want 2", repeat.Reviews)
 	}
 	if want := `"Missing test" raised in 2 reviews`; repeat.Text != want {
 		t.Fatalf("finding_repeat text = %q, want %q", repeat.Text, want)
@@ -521,5 +525,119 @@ func TestHTTPReviewStats(t *testing.T) {
 	// An invalid days value is refused.
 	if rec := doReq(t, srv, http.MethodGet, "/api/factory/review-stats?days=abc", nil, nil); rec.Code != http.StatusBadRequest {
 		t.Fatalf("days=abc answered %d, want 400", rec.Code)
+	}
+}
+
+// signalEffect is a settled or dispatched effect of one kind that ran for d,
+// under the role and route the journal gives it. A worker effect that is not a
+// turn (spawn, park, publish) carries its worker's role too.
+func signalEffect(id, kind, role, report string, start time.Time, d time.Duration) (FactoryEffect, FactoryEvent) {
+	e := FactoryEffect{
+		ID: id, Kind: kind, Status: "completed", WorkerRole: role, Round: 1,
+		ApprovalRevision: 1, CreatedAt: start,
+		PoolRoute: &FactoryProviderPoolRoute{Model: "vendor/model-a"},
+	}
+	if report != "" {
+		e.Outcome = &FactoryOutcome{EffectID: id, Report: &FactoryReport{Outcome: report}}
+	}
+	return e, FactoryEvent{At: start.Add(d), Kind: "effect_completed", EffectID: id, Message: kind}
+}
+
+// The usual time is of the turns that did their work. The shapes are a live
+// journal's: as many spawns as reviews, at three seconds each, under the
+// reviewer's role; publishes under the implementer's; and short descriptions.
+func TestSignalUsualTimeCountsOnlyWorkedTurns(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	type effect struct {
+		kind, role, report string
+		ran                time.Duration
+	}
+	cases := []struct {
+		name    string
+		effects []effect
+		want    map[string]int
+	}{
+		{"spawns do not pull a review down", []effect{
+			{"spawn", "reviewer", "", 3 * time.Second},
+			{"review", "reviewer", "complete", 7 * time.Minute},
+			{"spawn", "reviewer", "", 2 * time.Second},
+			{"review", "reviewer", "complete", 9 * time.Minute},
+			{"spawn", "reviewer", "", 3 * time.Second},
+			{"park", "reviewer", "", 8 * time.Second},
+		}, map[string]int{"reviewer/vendor/model-a": 480}},
+		{"publish, restack, resume and describe are not implement turns", []effect{
+			{"spawn", "implementer", "", 2 * time.Second},
+			{"publish", "implementer", "", 4 * time.Second},
+			{"restack", "implementer", "complete", 6 * time.Second},
+			{"resume", "implementer", "", 4 * time.Second},
+			{"describe", "implementer", "complete", 50 * time.Second},
+			{"implement", "implementer", "complete", 15 * time.Minute},
+		}, map[string]int{"implementer/vendor/model-a": 900}},
+		{"a turn that did part of the work or asked counts", []effect{
+			{"implement", "implementer", "partial", 30 * time.Minute},
+			{"review", "reviewer", "needs_input", 11 * time.Minute},
+		}, map[string]int{"implementer/vendor/model-a": 1800, "reviewer/vendor/model-a": 660}},
+		{"a turn that reported nothing or failed does not count", []effect{
+			{"review", "reviewer", "", 2 * time.Second},
+			{"review", "reviewer", "failed", 3 * time.Second},
+			{"review", "reviewer", "complete", 6 * time.Minute},
+		}, map[string]int{"reviewer/vendor/model-a": 360}},
+		{"no worked turn, no usual time", []effect{
+			{"spawn", "reviewer", "", 3 * time.Second},
+		}, map[string]int{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			item := signalTestItem("signal-median", 5)
+			for n, x := range tc.effects {
+				e, done := signalEffect("e"+string(rune('a'+n)), x.kind, x.role, x.report, now.Add(-2*time.Hour), x.ran)
+				item.Effects = append(item.Effects, e)
+				item.History = append(item.History, done)
+			}
+			got := factorySignalBaseOf([]FactoryItem{item}, now).Median
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("median = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A long turn is past twice the usual and ten minutes or more.
+func TestItemSignalSlowTurnIsReallyLong(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name          string
+		kind, role    string
+		ran, usual    time.Duration
+		wantElapsed   int
+		wantUsualMins int
+	}{
+		{"two minutes, usually one", "review", "reviewer", 2 * time.Minute, 30 * time.Second, 0, 0},
+		{"just under ten minutes", "review", "reviewer", 10*time.Minute - time.Second, time.Minute, 0, 0},
+		{"ten minutes", "review", "reviewer", 10 * time.Minute, time.Minute, 10, 1},
+		{"sixteen, usually nine, is under twice", "review", "reviewer", 16 * time.Minute, 9 * time.Minute, 0, 0},
+		{"sixteen, usually five", "review", "reviewer", 16 * time.Minute, 5 * time.Minute, 16, 5},
+		{"a slow description", "describe", "implementer", 40 * time.Minute, 15 * time.Minute, 40, 15},
+		{"a slow spawn is not a turn", "spawn", "reviewer", 40 * time.Minute, 5 * time.Minute, 0, 0},
+		{"a slow publish is not a turn", "publish", "implementer", 40 * time.Minute, 5 * time.Minute, 0, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			item := signalTestItem("signal-long", 5)
+			e, _ := signalEffect("e1", tc.kind, tc.role, "", now.Add(-tc.ran), 0)
+			e.Status = "dispatched"
+			item.Effects = []FactoryEffect{e}
+			base := factorySignalBase{Median: map[string]int{tc.role + "/vendor/model-a": int(tc.usual / time.Second)}}
+			got, ok := factoryItemSlowTurnSignal(item, base, now)
+			if ok != (tc.wantElapsed != 0) {
+				t.Fatalf("slow = %v (%+v), want %v", ok, got, tc.wantElapsed != 0)
+			}
+			if !ok {
+				return
+			}
+			if got.Role != tc.role || got.ElapsedMinutes != tc.wantElapsed || got.UsualMinutes != tc.wantUsualMins {
+				t.Fatalf("signal = %+v, want role %s, %dm, usual %dm", got, tc.role, tc.wantElapsed, tc.wantUsualMins)
+			}
+		})
 	}
 }

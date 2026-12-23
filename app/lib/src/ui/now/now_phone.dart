@@ -1,3 +1,4 @@
+import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/age.dart';
 import '../../model/nav_model.dart' show projectName;
 import '../../model/now_model.dart';
@@ -5,6 +6,7 @@ import '../kit/kit.dart';
 import '../kit/press.dart';
 import '../shared/phone_filters_sheet.dart';
 import '../shared/phone_row.dart';
+import '../shared/work_row_parts.dart';
 import 'now_list.dart';
 
 /// Now on a phone (Studio redesign D15–D17): a large title, the summary, the
@@ -35,7 +37,11 @@ class NowPhoneList extends StatefulWidget {
     this.mode = 'list',
     this.onMode,
     this.triage,
+    this.moved,
   });
+
+  /// The *Moved* mark of a row's item.
+  final MovedMark? Function(NowEntry entry)? moved;
 
   /// The groups as filtered.
   final List<NowGroup> groups;
@@ -358,11 +364,14 @@ class _NowPhoneListState extends State<NowPhoneList> {
   }) {
     final project = many ? nowProjectOf(entry) : null;
     final since = entry.since;
+    final parts = nowRowParts(entry, nowSentenceOf(entry), widget.moved);
     return PhoneRow(
       key: ValueKey(('now-row', entry.host, entry.id)),
       status: nowStatusOf(entry.kind),
       title: entry.title,
-      sentence: nowSentenceOf(entry),
+      sentence: parts.sentence,
+      tail: parts.tail,
+      warning: parts.warning,
       where: project == null
           ? null
           : hosts

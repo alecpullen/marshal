@@ -270,20 +270,14 @@ Map<String, bool> floorFoldedOf(String? value) {
 /// This is why the defaults outlive a tap: folding one group changes that
 /// group's answer alone, and a grouping or a width that brings a new group
 /// into view still opens or folds it by its own rule (D10).
-///
-/// [extraKeys] names the groups a list draws that these [groups] do not hold —
-/// the narrow list's Workers group, whose key belongs to the list rather than
-/// to the model — so a tap on their headings is read back like any other.
-/// They fold by no default: a list that opens them opens them.
 Set<String> resolvedFloorFolded(
   List<FloorListGroup> groups, {
   required bool narrow,
   Map<String, bool> overrides = const {},
-  Iterable<String> extraKeys = const [],
 }) {
   final defaults = defaultFloorFolded(groups, narrow: narrow);
   return {
-    for (final key in [...groups.map((group) => group.key), ...extraKeys])
+    for (final key in groups.map((group) => group.key))
       if (overrides[key] ?? defaults.contains(key)) key,
   };
 }
@@ -453,7 +447,6 @@ List<FloorListRow> _rows(
         : group == FloorWaitGroup.paused
         ? (_sinceOf(status) ?? lastActiveOfItem(order.item))
         : _sinceOf(status);
-    final donor = (status?.inheritedFrom ?? '').trim();
     rows.add(
       FloorListRow(
         order: order,
@@ -467,18 +460,29 @@ List<FloorListRow> _rows(
           _ => null,
         },
         since: since,
-        priority: PriorityInfo.fromWire(
-          priority: status?.priority ?? order.item.priority,
-          effectivePriority: status?.effectivePriority,
-          inheritedFrom: status?.inheritedFrom,
-          inheritedFromTitle: donor.isEmpty ? null : (titles[donor] ?? donor),
-        ),
+        priority: rowPriorityOf(order, status, titles),
         blockedQueuedCount: status?.blockedQueuedCount ?? 0,
         stopped: isStoppedByCause(order.item, status),
       ),
     );
   }
   return rows;
+}
+
+/// The priority a row about [order] shows: the bridge's derived [status] when
+/// it has one, else the item's own tier. [titles] name the item that raised it.
+PriorityInfo rowPriorityOf(
+  FloorOrderSummary order,
+  FactoryItemStatus? status,
+  Map<String, String> titles,
+) {
+  final donor = (status?.inheritedFrom ?? '').trim();
+  return PriorityInfo.fromWire(
+    priority: status?.priority ?? order.item.priority,
+    effectivePriority: status?.effectivePriority,
+    inheritedFrom: status?.inheritedFrom,
+    inheritedFromTitle: donor.isEmpty ? null : (titles[donor] ?? donor),
+  );
 }
 
 String _titleOf(FloorOrderSummary order) {

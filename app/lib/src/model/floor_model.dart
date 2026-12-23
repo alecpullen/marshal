@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
+import '../client/factory_summary.dart' show FactorySignalInfo;
 import 'age.dart';
 import 'dag_model.dart';
 import 'factory_hold.dart';
@@ -49,7 +50,7 @@ class FloorOrderSummary {
 
   /// The item's early warnings from the bridge's summary: kind, text and
   /// whether it is a warning rather than info.
-  final List<({String kind, String text, bool warn})> signals;
+  final List<FactorySignalInfo> signals;
 
   final String host;
   final FactoryItem item;
@@ -1310,9 +1311,7 @@ FloorModel buildFloorModel({
   List<FactoryHostCapacity> hostCapacities = const [],
   Map<String, int> hostLanes = const {},
   Map<String, DateTime> hostUnreachable = const {},
-  Map<(String, String), List<({String kind, String text, bool warn})>>
-      itemSignals =
-      const {},
+  Map<(String, String), List<FactorySignalInfo>> itemSignals = const {},
   DateTime? now,
   bool paused = false,
   String pausedBy = '',
@@ -2102,7 +2101,7 @@ FloorOrderSummary _summarize(
   bool handover = false,
   QueueRow? wait,
   FactoryItemStatus? itemStatus,
-  List<({String kind, String text, bool warn})> signals = const [],
+  List<FactorySignalInfo> signals = const [],
   required String Function(String) title,
 }) {
   final stage = stageOf(item);

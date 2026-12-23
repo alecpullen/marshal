@@ -14,6 +14,7 @@ import 'press.dart';
 import 'surface.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
+import 'page_bar.dart';
 
 /// The plan usage the bar's indicator draws (the unified usage-tracking plan,
 /// design-system.md §10).
@@ -350,6 +351,7 @@ typedef TopBarBuilder = Widget Function({
   required String title,
   String? parentLabel,
   VoidCallback? onParent,
+  PageViews? views,
   String? subtitle,
   List<Widget> extras,
   List<Widget> facts,

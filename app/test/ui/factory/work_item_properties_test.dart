@@ -64,6 +64,32 @@ void main() {
     matching: find.text(text),
   );
 
+  testWidgets('every warning is said whole, wide and on a phone', (
+    tester,
+  ) async {
+    const warnings = [
+      'reviewer turn running 21m (usual 9m)',
+      '"Missing test" raised in 3 reviews',
+      'last repair round',
+    ];
+    for (final width in [1440.0, 390.0]) {
+      await pumpKit(
+        tester,
+        WorkItemScreen(
+          item: WorkItemView.of('strix', item()),
+          now: now,
+          warnings: warnings,
+        ),
+        width: width,
+        height: 2400,
+      );
+      expect(find.text('Warnings'), findsOneWidget, reason: '$width');
+      for (final warning in warnings) {
+        expect(find.text(warning), findsOneWidget, reason: '$width');
+      }
+    }
+  });
+
   testWidgets('properties list priority, rounds, branch, checks and started', (
     tester,
   ) async {

@@ -167,6 +167,10 @@ func (s *Server) projectRecall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
 		return
 	}
+	if strings.TrimSpace(body.Project) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "project is required"})
+		return
+	}
 	root, err := s.projectRecallScopeRoot(body.Project)
 	if err != nil {
 		writeProjectRecallError(w, err)
@@ -228,6 +232,10 @@ func (s *Server) projectRecallContext(w http.ResponseWriter, r *http.Request) {
 	var body projectRecallContextRequest
 	if err := decodeInto(raw, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	if strings.TrimSpace(body.Project) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "project is required"})
 		return
 	}
 	root, err := s.projectRecallScopeRoot(body.Project)

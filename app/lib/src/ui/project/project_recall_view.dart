@@ -64,7 +64,14 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final m = widget.model;
+    // Access denial and an unsupported host clear the phrase the model holds;
+    // the field follows so it never shows a phrase the search no longer has.
+    if ((m.accessDenied || m.featureUnavailable) && _query.text.isNotEmpty) {
+      _query.text = '';
+    }
+    setState(() {});
   }
 
   void _search() {

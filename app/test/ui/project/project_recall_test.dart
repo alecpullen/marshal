@@ -669,6 +669,103 @@ void main() {
     expect(find.text('Try again'), findsOneWidget);
   });
 
+  testWidgets('retryable detail failure keeps the hit and retries', (
+    tester,
+  ) async {
+    var failDetail = true;
+    final transport = _RecallTransport((request) async {
+      if (request.path == '/api/projects/recall') {
+        return _json({
+          'hits': [_hitJson(_ref(3), 'phrase')],
+          'total': 1,
+        });
+      }
+      if (failDetail) throw _failure(502, 'retryable', 'upstream failed');
+      return _json(
+        _contextJson(
+          _ref(3),
+          turns: [RecallTurn(ref: _ref(3), content: 'phrase', matched: true)],
+          moreBefore: true,
+        ),
+      );
+    });
+    final model = ProjectRecallModel(
+      client: BridgeClient(transport),
+      project: '/home/u/alpha',
+    );
+    await _pump(tester, model);
+    await _submit(tester, 'phrase');
+    await tester.tap(find.text('Open'));
+    await tester.pump();
+    await tester.pump();
+    expect(model.detailFailure, isNotNull);
+    expect(model.sourceUnavailable, isFalse);
+    expect(model.hits, hasLength(1));
+    expect(find.textContaining('upstream failed'), findsOneWidget);
+    failDetail = false;
+    await tester.tap(find.text('Try again'));
+    await tester.pump();
+    await tester.pump();
+    expect(model.detailFailure, isNull);
+    expect(model.detail, isNotNull);
+    expect(find.textContaining('phrase'), findsWidgets);
+  });
+
+  testWidgets('retryable expansion failure keeps the detail and retries', (
+    tester,
+  ) async {
+    var failEdge = true;
+    final transport = _RecallTransport((request) async {
+      if (request.path == '/api/projects/recall') {
+        return _json({
+          'hits': [_hitJson(_ref(3), 'phrase')],
+          'total': 1,
+        });
+      }
+      final body = request.body as Map<String, dynamic>;
+      if (body['loadMore'] == 'after') {
+        if (failEdge) throw _failure(502, 'retryable', 'edge failed');
+        return _json(
+          _contextJson(
+            _ref(3),
+            turns: [RecallTurn(ref: _ref(4), content: 'next after')],
+            moreBefore: true,
+          ),
+        );
+      }
+      return _json(
+        _contextJson(
+          _ref(3),
+          turns: [RecallTurn(ref: _ref(3), content: 'phrase', matched: true)],
+          moreAfter: true,
+        ),
+      );
+    });
+    final model = ProjectRecallModel(
+      client: BridgeClient(transport),
+      project: '/home/u/alpha',
+    );
+    await _pump(tester, model);
+    await _submit(tester, 'phrase');
+    await tester.tap(find.text('Open'));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Load later turns'));
+    await tester.pump();
+    await tester.pump();
+    expect(model.detailFailure, isNotNull);
+    expect(model.detail, isNotNull);
+    expect(model.hits, hasLength(1));
+    expect(find.textContaining('edge failed'), findsOneWidget);
+    failEdge = false;
+    await tester.tap(find.text('Try again'));
+    await tester.pump();
+    await tester.pump();
+    expect(model.detailFailure, isNull);
+    expect(model.detail!.turns, hasLength(2));
+    expect(model.detail!.turns!.last.content, 'next after');
+  });
+
   test('expand without detail makes no request', () async {
     final transport = _RecallTransport((request) async {
       return _json({

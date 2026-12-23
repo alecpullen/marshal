@@ -1787,7 +1787,9 @@ void main() {
     );
 
     // Switching the same page to another host and project disposes the open
-    // scope's model, discarding its query, results and pending reads.
+    // scope's model, discarding its query, results and pending reads, and
+    // closes the open sheet: it is a navigator route, so left up it would keep
+    // drawing the old scope on a disposed model.
     await _pumpTall(
       tester,
       ProjectPage(
@@ -1797,11 +1799,10 @@ void main() {
         recallFor: build,
       ),
     );
-    await tester.pump();
-    expect(() => models.first.addListener(() {}), throwsFlutterError);
-    await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     expect(() => models.first.addListener(() {}), throwsFlutterError);
+    expect(find.text('Search conversations'), findsNothing);
+    expect(find.textContaining('alpha · box'), findsNothing);
 
     // Reopening in the new scope builds its own model and starts empty.
     await tester.tap(find.text('Search past conversations'));

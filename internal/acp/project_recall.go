@@ -34,7 +34,14 @@ func (h *agentHost) openProjectReadDB() (*db.DB, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	project, err := database.GetProjectByRoot(h.projectRoot)
+	// The database anchors at the repo root the path resolved to, so the
+	// lookup resolves the same way; a row registered under the raw directory
+	// is still found.
+	root := db.Root(h.projectRoot)
+	project, err := database.GetProjectByRoot(root)
+	if err != nil && root != h.projectRoot && errors.Is(err, db.ErrProjectNotFound) {
+		project, err = database.GetProjectByRoot(h.projectRoot)
+	}
 	if err != nil {
 		_ = database.Close()
 		if errors.Is(err, db.ErrProjectNotFound) {

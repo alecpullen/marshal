@@ -160,6 +160,33 @@ void main() {
     expect(narrowSend.left, greaterThan(narrowMode.left));
   });
 
+  testWidgets('the effort chip sits beside the model chip', (tester) async {
+    final controller = TextEditingController();
+    addTearDown(controller.dispose);
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 500,
+        child: Composer(
+          controller: controller,
+          hint: 'Reply to the agent…',
+          mode: 'Act',
+          model: 'Opus 5.6',
+          modelTooltip: "Claude Agent's model",
+          effort: 'High',
+          effortTooltip: "Claude Agent's effort",
+          onSend: () {},
+        ),
+      ),
+    );
+    expect(find.text('High'), findsOneWidget);
+    expect(hasTip(tester, find.text('High'), "Claude Agent's effort"), isTrue);
+    expect(
+      hasTip(tester, find.text('Opus 5.6'), "Claude Agent's model"),
+      isTrue,
+    );
+  });
+
   testWidgets('a running turn steers and offers Stop', (tester) async {
     var stops = 0;
     final controller = TextEditingController();

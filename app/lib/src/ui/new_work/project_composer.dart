@@ -322,11 +322,14 @@ class _ProjectComposerState extends State<ProjectComposer> {
                       for (final option in chip.options)
                         MenuChoice(
                           option,
-                          option == chip.value
-                              ? 'The ${chip.name.toLowerCase()} this agent '
-                                    'starts with'
-                              : 'Change the '
-                                    '${chip.name.toLowerCase()} to $option',
+                          chip.details[option] ??
+                              (option == chip.value
+                                  ? 'The ${chip.name.toLowerCase()} this agent '
+                                        'starts with'
+                                  : 'Change the '
+                                        '${chip.name.toLowerCase()} to '
+                                        '$option'),
+                          selected: option == chip.value,
                           onSelect: () => model.setChoice(chip.name, option),
                         ),
                     ],

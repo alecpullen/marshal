@@ -50,6 +50,32 @@ ExternalAgent _agent(String title, {String? problem, String? label}) =>
       problem: problem,
     );
 
+/// One configured agent that last offered a model and an effort.
+ExternalAgent _agentWithOptions(String title) => ExternalAgent(
+  command: title.toLowerCase().replaceAll(' ', '-'),
+  title: title,
+  options: const [
+    AgentOption(
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      values: [
+        AgentOptionValue(value: 'sonnet', name: 'Sonnet 5'),
+        AgentOptionValue(value: 'opus', name: 'Opus 5.6'),
+      ],
+    ),
+    AgentOption(
+      id: 'effort',
+      category: 'thought_level',
+      name: 'Effort',
+      values: [
+        AgentOptionValue(value: 'low', name: 'Low'),
+        AgentOptionValue(value: 'high', name: 'High'),
+      ],
+    ),
+  ],
+);
+
 /// An answer from `GET /api/external-agents`, with the entries a test declared.
 ExternalAgents _answer(Map<String, ExternalAgent> agents, {bool? allowed}) =>
     ExternalAgents(
@@ -1490,6 +1516,121 @@ void main() {
       model.dispose();
     },
   );
+
+  test(
+    'an agent with options opens Model and Effort chips on its own',
+    () async {
+      final routes = _Routes()
+        ..isolated = false
+        ..agents = {'claude': _agentWithOptions('Claude Agent')}
+        ..defaultAgent = 'claude';
+      final model = routes.model();
+      await model.load();
+
+      final chips = {for (final chip in model.chips) chip.name: chip};
+      expect(chips['Model']!.value, "The agent's own");
+      expect(chips['Model']!.chooseable, isTrue);
+      expect(chips['Model']!.options, [
+        "The agent's own",
+        'Sonnet 5',
+        'Opus 5.6',
+      ]);
+      expect(chips['Effort']!.value, "The agent's own");
+      expect(chips['Effort']!.chooseable, isTrue);
+      expect(chips['Effort']!.options, ["The agent's own", 'Low', 'High']);
+      expect(model.agentOptions, hasLength(2));
+      expect(model.agentOptions.first.isModel, isTrue);
+      expect(model.agentOptions.last.isModel, isFalse);
+      model.dispose();
+    },
+  );
+
+  test('an agent with no options yet says where they appear', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {'claude': _agent('Claude Agent')}
+      ..defaultAgent = 'claude';
+    final model = routes.model();
+    await model.load();
+
+    final chips = {for (final chip in model.chips) chip.name: chip};
+    expect(chips['Model']!.value, "The agent's own");
+    expect(chips['Model']!.chooseable, isFalse);
+    expect(
+      chips['Model']!.note,
+      'Its models appear here after its first conversation or a test in '
+      'Settings › Agents',
+    );
+    expect(chips.containsKey('Effort'), isFalse);
+    model.dispose();
+  });
+
+  test('a start sends only the options a person chose', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {'claude': _agentWithOptions('Claude Agent')}
+      ..defaultAgent = 'claude';
+    final model = routes.model();
+    await model.load();
+
+    await model.start();
+    expect(routes.spawns.single.agentOptions, isNull);
+
+    model.setChoice('Model', 'Opus 5.6');
+    await model.start();
+    expect(routes.spawns.last.agentOptions, {'model': 'opus'});
+    expect(
+      routes.spawns.last.requestID,
+      isNot(routes.spawns.first.requestID),
+      reason: 'another model is different work',
+    );
+
+    model.setChoice('Effort', 'High');
+    await model.start();
+    expect(routes.spawns.last.agentOptions, {
+      'model': 'opus',
+      'effort': 'high',
+    });
+    expect(routes.spawns.last.requestID, isNot(routes.spawns[1].requestID));
+
+    model.setChoice('Model', "The agent's own");
+    await model.start();
+    expect(routes.spawns.last.agentOptions, {'effort': 'high'});
+    model.dispose();
+  });
+
+  test('choosing another agent or Marshal drops the options', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {
+        'claude': _agentWithOptions('Claude Agent'),
+        'gemini': _agent('Gemini CLI'),
+      }
+      ..defaultAgent = 'claude';
+    final model = routes.model();
+    await model.load();
+
+    model.chooseAgentOption('model', 'opus');
+    expect(model.agentOptions.first.currentName, 'Opus 5.6');
+
+    model.setChoice('Agent', 'Gemini CLI');
+    expect(model.agentOptions, isEmpty);
+    expect(model.chips.any((chip) => chip.name == 'Effort'), isFalse);
+    await model.start();
+    expect(routes.spawns.last.agent, 'gemini');
+    expect(routes.spawns.last.agentOptions, isNull);
+
+    model.setChoice('Agent', 'Claude Agent');
+    expect(model.agentOptions.first.currentName, isNull);
+    await model.start();
+    expect(routes.spawns.last.agentOptions, isNull);
+
+    model.chooseAgentOption('model', 'opus');
+    model.setChoice('Agent', NewWorkModel.marshalAgent);
+    await model.start();
+    expect(routes.spawns.last.agentOptions, isNull);
+    model.dispose();
+  });
 
   test('a host that cannot answer for agents draws no Agent chip', () {
     final model = _Routes().model();

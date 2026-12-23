@@ -1345,7 +1345,41 @@ func (w *factoryWorkers) reviewChangedPaths(ctx context.Context, item FactoryIte
 	if len(paths) == 0 {
 		return nil
 	}
-	return paths
+	// A merge of the target branch after the previous review puts the target's
+	// own work inside previous..head; a repair is held to the paths its own
+	// change touched, so the list is narrowed to the item's own change (D6).
+	base := effect.ExpectedBase
+	if base == "" {
+		base = item.BaseSHA
+	}
+	if base == "" {
+		return paths
+	}
+	own := w.factoryReviewOwnBase(ctx, a.Project, item, base, head)
+	if !w.factoryMergedSince(ctx, a.Project, own, previous) {
+		return paths
+	}
+	ownOut, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "-c", "core.quotePath=false", "diff", "--name-only", own+".."+head)
+	if err != nil {
+		slog.Default().Warn("webbridge: factory review own changed paths", "item", item.ID, "effect", effect.ID, "own", own, "head", head, "err", err)
+		return paths
+	}
+	inOwn := make(map[string]bool, 4)
+	for _, line := range strings.Split(string(ownOut), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			inOwn[line] = true
+		}
+	}
+	kept := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if inOwn[p] {
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
 }
 
 // reviewerCheckoutAfterReview reads what a review's own checks left changed in
@@ -1744,15 +1778,7 @@ func (w *factoryWorkers) factoryDescribeDiff(ctx context.Context, item FactoryIt
 	}
 	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
 	defer cancel()
-	// A branch that merged its target during the round stands behind the
-	// merge, so the round's base measures the target's own work too: the
-	// pull request's base moves the diff to their merge base when that is
-	// newer (design D1).
-	prBase := ""
-	if len(item.PRs) > 0 {
-		prBase = item.PRs[len(item.PRs)-1].BaseSHA
-	}
-	base = w.factoryDescribeBase(ctx, a.Project, base, prBase, head)
+	base = w.factoryReviewOwnBase(ctx, a.Project, item, base, head)
 	stat, serr := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "diff", "--stat=200", base+".."+head)
 	if serr != nil {
 		return "", fmt.Errorf("%w: describe diffstat: %v", ErrFactoryUncertain, serr)
@@ -1762,6 +1788,39 @@ func (w *factoryWorkers) factoryDescribeDiff(ctx context.Context, item FactoryIt
 		return "", fmt.Errorf("%w: describe diff: %v", ErrFactoryUncertain, err)
 	}
 	return factoryDescribeBoundedDiff(string(stat), raw, base, head), nil
+}
+
+// factoryReviewOwnBase is the commit the item's own change is read from in dir
+// (D1): base, moved past any target work the branch has merged. It answers base
+// when nothing was merged or git cannot say.
+func (w *factoryWorkers) factoryReviewOwnBase(ctx context.Context, dir string, item FactoryItem, base, head string) string {
+	// A branch that merged its target during the round stands behind the
+	// merge, so the round's base measures the target's own work too: the
+	// pull request's base moves the diff to their merge base when that is
+	// newer (design D1).
+	prBase := ""
+	if len(item.PRs) > 0 {
+		prBase = item.PRs[len(item.PRs)-1].BaseSHA
+	}
+	return w.factoryDescribeBase(ctx, dir, base, prBase, head)
+}
+
+// factoryMergedSince reports whether own, an own base, is newer than the
+// previously reviewed head: the target was merged after that review. It answers
+// false when own is previous or its ancestor, when either is empty, or when git
+// cannot say.
+func (w *factoryWorkers) factoryMergedSince(ctx context.Context, dir, own, previous string) bool {
+	if own == "" || previous == "" || w == nil || w.fleet == nil || w.fleet.git == nil {
+		return false
+	}
+	cctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	out, err := w.fleet.git.runCtx(cctx, dir, Credential{}, "merge-base", own, previous)
+	if err != nil {
+		return false
+	}
+	mb := strings.TrimSpace(string(out))
+	return mb != "" && mb != own
 }
 
 // factoryDescribeBase is the base the describe step's diff is measured from.

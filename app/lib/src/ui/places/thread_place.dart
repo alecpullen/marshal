@@ -617,12 +617,12 @@ class ThreadPlaceState extends State<ThreadPlace> {
     // The composer's "@" menu searches the same files this thread's inspector
     // draws, so a mention is a path the person can see and the agent can open.
     _composer?.setFiles(_inspector?.files);
-    // An external agent's model and effort: read once when the conversation
-    // opens, so the chips name the model it answers on from the first answer.
-    if ((widget.thread.agent ?? '').trim().isNotEmpty) {
-      _options = widget.agentOptionsFor?.call(widget.thread);
-      unawaited(_options?.refresh());
-    }
+    // Every conversation's model and effort, Marshal's own included: read once
+    // when the conversation opens, so the chips name the model it answers on
+    // from the first answer. A session that offers none — a factory work item's
+    // or an older daemon's — keeps the label it always had.
+    _options = widget.agentOptionsFor?.call(widget.thread);
+    unawaited(_options?.refresh());
     _share = widget.shareFor?.call(widget.thread.host, widget.thread.id);
     // The handoff this thread is the source of: read once here, and its answer
     // is what the transcript's band draws. A thread nothing was handed off from

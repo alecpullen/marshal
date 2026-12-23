@@ -41,6 +41,27 @@ const _recipes = '/api/recipes';
 const _issues = '/api/repos/owner%2Fname/issues';
 const _projects = '/api/projects';
 
+/// The host's models for a start on Marshal's own agent: two chat models,
+/// one with two effort levels and one with a single level.
+const _defaultModels = ModelsConfig(
+  providers: {},
+  models: ModelSlots(default_: 'local/qwen3'),
+  overrides: {},
+  discovered: {
+    'local': [
+      DiscoveredModel(id: 'qwen3', thinkingLevels: ['low', 'high']),
+      DiscoveredModel(id: 'other', thinkingLevels: ['low']),
+    ],
+  },
+  customAgents: [],
+  budgets: Budgets(
+    dailyUSD: 0,
+    perAgentUSD: 0,
+    onDailyCap: 'warn',
+    onAgentCap: 'warn',
+  ),
+);
+
 /// One configured agent, titled as the host names it.
 ExternalAgent _agent(String title, {String? problem, String? label}) =>
     ExternalAgent(
@@ -151,6 +172,18 @@ class _Routes {
   /// What a caller says each chip may be set to.
   Map<String, List<String>> options = const {};
 
+  /// The host's models for a start on Marshal's own agent, whether reading
+  /// them fails, and how many times they were read.
+  ModelsConfig models = _defaultModels;
+  bool modelsFail = false;
+  var modelReads = 0;
+
+  Future<ModelsConfig> modelsList() async {
+    modelReads++;
+    if (modelsFail) throw BridgeFailure(500, 'no models');
+    return models;
+  }
+
   Future<RecentPrompts> recentPrompts() async => RecentPrompts(prompts: recent);
 
   Future<List<RepoIssue>> issueList(String project) async => issues;
@@ -206,6 +239,7 @@ class _Routes {
       agents: agentList,
       allowAgents: allowAgents,
       projectAgent: projectAgent,
+      models: modelsList,
     );
     if (!isolated) model.setChoice('Workspace', 'Project');
     return model;
@@ -237,6 +271,9 @@ class _Host {
   Map<String, ExternalAgent> agents = const {};
   String? defaultAgent;
   var agentReads = 0;
+
+  /// The host's models for a start on Marshal's own agent.
+  ModelsConfig models = _defaultModels;
 
   /// Holds this host's agents answer open until a test lets it through, so a
   /// slower earlier read can be shown to lose to a faster later one.
@@ -283,6 +320,7 @@ class _Host {
     },
     allowAgents: (root) async {},
     projectAgent: (root) async => defaultAgent,
+    models: () async => models,
   );
 }
 
@@ -1648,5 +1686,132 @@ void main() {
     expect(bare.chips.any((chip) => chip.name == 'Agent'), isFalse);
     model.dispose();
     bare.dispose();
+  });
+
+  test("Marshal's own agent offers the host's models and effort", () async {
+    final routes = _Routes();
+    final model = routes.model();
+    await model.load();
+
+    final modelChip = model.chips.firstWhere((chip) => chip.name == 'Model');
+    expect(modelChip.options.first, 'The project default');
+    expect(modelChip.options, containsAll(['qwen3', 'other']));
+    expect(modelChip.details['qwen3'], 'local');
+    expect(modelChip.value, 'The project default');
+    expect(model.chips.any((chip) => chip.name == 'Effort'), isTrue);
+
+    model.setChoice('Model', 'qwen3');
+    expect(model.choices['Model'], 'qwen3');
+    final effort = model.chips.firstWhere((chip) => chip.name == 'Effort');
+    expect(effort.options, ['The model default', 'low', 'high']);
+    model.setChoice('Effort', 'high');
+    expect(model.chips.firstWhere((c) => c.name == 'Effort').value, 'high');
+    expect(model.chips.firstWhere((c) => c.name == 'Model').value, 'qwen3');
+
+    await model.start();
+    expect(routes.spawns.last.routing, {
+      'model': 'local/qwen3',
+      'thinking': 'high',
+    });
+    model.dispose();
+  });
+
+  test('a start sends the chosen model and effort as routing', () async {
+    final routes = _Routes();
+    final model = routes.model();
+    await model.load();
+
+    await model.start();
+    expect(routes.spawns.single.routing, isNull);
+    final plainId = routes.spawns.single.requestID;
+
+    model.setChoice('Model', 'qwen3');
+    await model.start();
+    expect(routes.spawns.last.routing, {'model': 'local/qwen3'});
+    expect(
+      routes.spawns.last.requestID,
+      isNot(plainId),
+      reason: 'the chosen model is part of the request identity',
+    );
+
+    model.setChoice('Effort', 'high');
+    await model.start();
+    expect(routes.spawns.last.routing, {
+      'model': 'local/qwen3',
+      'thinking': 'high',
+    });
+    model.dispose();
+
+    // Effort chosen without a model sends thinking alone.
+    final effortRoutes = _Routes();
+    final effortOnly = effortRoutes.model();
+    await effortOnly.load();
+    effortOnly.setChoice('Effort', 'low');
+    await effortOnly.start();
+    expect(effortRoutes.spawns.single.routing, {'thinking': 'low'});
+    effortOnly.dispose();
+  });
+
+  test('a model that lacks the chosen effort returns it to default', () async {
+    final routes = _Routes();
+    final model = routes.model();
+    await model.load();
+    model.setChoice('Model', 'qwen3');
+    model.setChoice('Effort', 'high');
+    expect(model.chips.firstWhere((c) => c.name == 'Effort').value, 'high');
+
+    // other advertises low only: high is dropped, not sent.
+    model.setChoice('Model', 'other');
+    expect(model.choices['Model'], 'other');
+    expect(
+      model.chips.firstWhere((c) => c.name == 'Effort').value,
+      'The model default',
+    );
+    await model.start();
+    expect(routes.spawns.last.routing, {'model': 'local/other'});
+    model.dispose();
+  });
+
+  test('changing the host or the agent drops the model choice', () async {
+    final hosts = _twoHosts();
+    final model = hosts.model;
+    await model.load();
+    model.setChoice('Model', 'qwen3');
+    model.setChoice('Effort', 'high');
+
+    model.setChoice('Host', 'studio');
+    expect(model.choices['Model'], 'The project default');
+    expect(
+      model.chips.firstWhere((c) => c.name == 'Effort').value,
+      'The model default',
+    );
+    await Future<void>.delayed(Duration.zero);
+    model.dispose();
+
+    final routes = _Routes();
+    routes.agents = {'claude': _agent('Claude Agent')};
+    final byAgent = routes.model();
+    await byAgent.load();
+    byAgent.setChoice('Model', 'qwen3');
+    byAgent.setChoice('Agent', 'Claude Agent');
+    byAgent.setChoice('Agent', NewWorkModel.marshalAgent);
+    expect(byAgent.choices['Model'], 'The project default');
+    await byAgent.start();
+    expect(routes.spawns.last.routing, isNull);
+    byAgent.dispose();
+  });
+
+  test('a failed models read leaves the Model chip as it was', () async {
+    final routes = _Routes()..modelsFail = true;
+    final model = routes.model();
+    await model.load();
+
+    final chip = model.chips.firstWhere((chip) => chip.name == 'Model');
+    expect(chip.options, ['The project default']);
+    expect(chip.chooseable, isFalse);
+    expect(model.chips.any((c) => c.name == 'Effort'), isFalse);
+    await model.start();
+    expect(routes.spawns.single.routing, isNull);
+    model.dispose();
   });
 }

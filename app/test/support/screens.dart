@@ -6080,6 +6080,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · marshal options',
+    ready: () => _marshalThreadScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _marshalThreadScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'thread with inspector',
     ready: () => _threadScreen(inspector: _inspectorState()),
     states: {
@@ -6755,6 +6763,98 @@ Widget _externalThreadScreen({
       agentTitle: 'Claude Agent',
     ),
     inspector: _inspectorState(tab: InspectorTab.overview),
+  );
+}
+
+/// A host's models for a start on Marshal's own agent: thirty, so a long
+/// menu has to scroll within the menu.
+ModelsConfig _marshalModelsConfig() => ModelsConfig(
+  providers: const {},
+  models: const ModelSlots(default_: 'local/qwen3'),
+  overrides: const {},
+  discovered: {
+    'local': [
+      for (var i = 0; i < 30; i++)
+        DiscoveredModel(id: 'model-$i', thinkingLevels: const ['low', 'high']),
+      const DiscoveredModel(id: 'qwen3', thinkingLevels: ['low', 'high']),
+    ],
+  },
+  customAgents: const [],
+  budgets: const Budgets(
+    dailyUSD: 0,
+    perAgentUSD: 0,
+    onDailyCap: 'warn',
+    onAgentCap: 'warn',
+  ),
+);
+
+/// Marshal's own session options, as the daemon reports them
+/// (docs/session-model-choice): thirty models, so the menu is long.
+contract.AgentOptions _marshalAgentOptions({
+  String current = 'local/model-0',
+}) => contract.AgentOptions(
+  options: [
+    contract.AgentOption(
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      current: current,
+      values: [
+        for (var i = 0; i < 30; i++)
+          contract.AgentOptionValue(
+            value: 'local/model-$i',
+            name: 'model-$i',
+            description: 'local',
+          ),
+      ],
+    ),
+    const contract.AgentOption(
+      id: 'effort',
+      category: 'thought_level',
+      name: 'Effort',
+      current: 'high',
+      values: [
+        contract.AgentOptionValue(value: '', name: 'Default'),
+        contract.AgentOptionValue(value: 'low', name: 'Low'),
+        contract.AgentOptionValue(value: 'high', name: 'High'),
+      ],
+    ),
+  ],
+);
+
+/// Marshal's own session options for a fixture, read once it is built.
+AgentOptionsModel _marshalOptions() {
+  final model = AgentOptionsModel(
+    read: () async => _marshalAgentOptions(),
+    set: (id, value) async => _marshalAgentOptions(current: 'local/model-1'),
+  );
+  unawaited(model.refresh());
+  return model;
+}
+
+/// A thread on Marshal's own agent with its model and effort chips.
+Widget _marshalThreadScreen({StateKind? state}) {
+  final view = ThreadViewState();
+  final composer = ComposerModel.fixture(view: view);
+  return _threadScreen(
+    thread: model.ThreadRef(
+      host: 'local',
+      id: 'a-1',
+      project: '/home/u/marshal',
+      title: 'Clean up the test fixtures',
+      kind: model.ThreadKind.agent,
+      status: model.ThreadStatus.idle,
+      headline: 'Removing the fixtures nobody reads',
+      model: 'model-0',
+      lastActive: DateTime.utc(2026, 11, 17, 4, 10),
+    ),
+    view: view,
+    state: state,
+    composer: ThreadComposer(
+      model: composer,
+      view: view,
+      agentOptions: _marshalOptions(),
+    ),
   );
 }
 
@@ -10020,6 +10120,7 @@ NewWorkModel _composerModel() => NewWorkModel(
   spawn: (request) async => const contract.SpawnResult(agentID: 'a-9'),
   options: const {},
   notes: const {},
+  models: () async => _marshalModelsConfig(),
 );
 
 /// One project's composer (agent-first Studio, task 2) with its unfinished

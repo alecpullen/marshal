@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/agent"
 	"marshal/internal/agent/swarm"
 	"marshal/internal/app/config"
@@ -33,6 +34,7 @@ import (
 	"marshal/internal/imagepayload"
 	"marshal/internal/interaction"
 	"marshal/internal/llm/provider"
+	"marshal/internal/llm/provider/modelcache"
 	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 	"marshal/internal/lsp"
@@ -1212,6 +1214,357 @@ func (rt *Runtime) SetSessionTurnRoute(model, thinking string) (func(), error) {
 	prev := rt.State.TurnRouteOverride()
 	rt.State.SetTurnRouteOverride(session.TurnRouteOverride{Model: model, Thinking: thinking})
 	return func() { rt.State.SetTurnRouteOverride(prev) }, nil
+}
+
+// SessionOptions is the model and effort this session can run on, as an
+// external agent reports its own: one "model" option, and one "effort" option
+// when the current model has an effort control.
+//
+// The models are the runtime's configured slots, its sparse override keys, the
+// models its configured providers were last seen to offer and the model in use,
+// sorted by canonical reference; a provider the privacy setting forbids is left
+// out. It opens no network connection.
+func (rt *Runtime) SessionOptions() []acpwire.AgentOption {
+	if rt.State == nil {
+		return []acpwire.AgentOption{}
+	}
+	cfg := rt.State.ConfigSnapshot()
+	active := rt.State.ActiveRoute()
+	choice := rt.State.RouteChoice()
+
+	refs := sessionModelRefs(cfg, rt.DataDir, active)
+	values := make([]acpwire.AgentOptionValue, 0, len(refs))
+	for _, ref := range refs {
+		providerName, modelID, ok := routing.ParseModelRef(ref)
+		if !ok {
+			continue
+		}
+		values = append(values, acpwire.AgentOptionValue{
+			Value:       ref,
+			Name:        modelID,
+			Description: providerName,
+		})
+	}
+	current := choice.Model
+	if current == "" && active.Provider != "" && active.Model != "" {
+		current = active.Provider + "/" + active.Model
+	}
+	options := []acpwire.AgentOption{{
+		ID:       "model",
+		Category: "model",
+		Name:     "Model",
+		Current:  current,
+		Values:   values,
+	}}
+	if current == "" {
+		return options
+	}
+	providerName, modelID, ok := routing.ParseModelRef(current)
+	if !ok {
+		return options
+	}
+	pc, known := cfg.Providers[providerName]
+	if !known {
+		return options
+	}
+	ov := cfg.Models.Overrides[current]
+	thinking := provider.ThinkingOptionsFor(rt.DataDir, providerName, pc, modelID, ov.ThinkingOptions)
+	if thinking == nil || len(thinking.Levels) == 0 {
+		return options
+	}
+	effortCurrent := active.Thinking
+	if choice.Model != "" || choice.Thinking != "" {
+		effortCurrent = choice.Thinking
+	}
+	effortValues := make([]acpwire.AgentOptionValue, 0, len(thinking.Levels)+1)
+	effortValues = append(effortValues, acpwire.AgentOptionValue{Value: "", Name: "Default"})
+	for _, level := range thinking.Levels {
+		effortValues = append(effortValues, acpwire.AgentOptionValue{
+			Value: level,
+			Name:  effortLevelName(level),
+		})
+	}
+	options = append(options, acpwire.AgentOption{
+		ID:       "effort",
+		Category: "thought_level",
+		Name:     "Effort",
+		Current:  effortCurrent,
+		Values:   effortValues,
+	})
+	return options
+}
+
+// SessionAgentOptions reports the options of whichever engine runs the
+// session: the external agent's, or Marshal's own.
+func (rt *Runtime) SessionAgentOptions() []acpwire.AgentOption {
+	if rt.ExternalAgent() != "" {
+		return rt.ExternalAgentOptions()
+	}
+	return rt.SessionOptions()
+}
+
+// SetSessionAgentOption chooses one of the running engine's options: the
+// external agent's, or Marshal's own session model and effort.
+func (rt *Runtime) SetSessionAgentOption(id, value string) ([]acpwire.AgentOption, error) {
+	if rt.ExternalAgent() != "" {
+		return rt.SetExternalAgentOption(id, value)
+	}
+	return rt.SetSessionOption(id, value)
+}
+
+// SetSessionOption chooses the session's model or effort. The choice is stored
+// with the session and applies to its own turns only. It refuses a model or an
+// effort SessionOptions does not offer.
+func (rt *Runtime) SetSessionOption(id, value string) ([]acpwire.AgentOption, error) {
+	if rt.State == nil {
+		return nil, errors.New("no session state available to change this option")
+	}
+	switch id {
+	case "model":
+		return rt.setSessionModel(value)
+	case "effort":
+		return rt.setSessionEffortOption(value)
+	default:
+		return nil, fmt.Errorf("option %q is not offered by this session", id)
+	}
+}
+
+// setSessionModel stores the chosen model, keeps a chosen effort the new model
+// offers and returns to the new model's own default otherwise.
+func (rt *Runtime) setSessionModel(value string) ([]acpwire.AgentOption, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, fmt.Errorf("%w: no model reference", ErrInvalidSessionRouting)
+	}
+	options := rt.SessionOptions()
+	var modelOption *acpwire.AgentOption
+	for i := range options {
+		if options[i].ID == "model" {
+			modelOption = &options[i]
+			break
+		}
+	}
+	offered := false
+	if modelOption != nil {
+		for _, v := range modelOption.Values {
+			if v.Value == value {
+				offered = true
+				break
+			}
+		}
+	}
+	cfg := rt.State.ConfigSnapshot()
+	if !offered {
+		if providerName, _, ok := routing.ParseModelRef(value); ok {
+			if pc, known := cfg.Providers[providerName]; known && !routing.IsLocalProvider(pc.BaseURL) && !cfg.Privacy.RemoteProvidersAllowed {
+				return nil, fmt.Errorf("%w: model %s", routing.ErrRemoteProviderBlocked, value)
+			}
+		}
+		return nil, fmt.Errorf("model %q is not offered by this session", value)
+	}
+
+	choice := rt.State.RouteChoice()
+	thinking := choice.Thinking
+	if thinking != "" && !provider.ValidEffortLevel(rt.thinkingOptionsForModel(cfg, value), thinking) {
+		thinking = ""
+	}
+	newChoice := session.RouteChoice{Model: value, Thinking: thinking}
+
+	// A model chosen between turns updates the active route at once; during a
+	// turn the running route stays as resolved and the choice applies from the
+	// next message.
+	var active *session.RouteInfo
+	if _, running := rt.State.TurnRoute(); !running {
+		resolver := newRoutedProviderResolver(cfg, rt.DataDir, rt.AuthResolver).withSessionID(rt.State.SessionID())
+		route, rp, err := resolver.ResolveTurnModel(value, thinking, routing.RoleImplementer)
+		if err != nil {
+			return nil, err
+		}
+		info := session.RouteInfo{
+			Role:             route.Role,
+			Preset:           route.Preset.Ref(),
+			Provider:         route.Preset.Provider,
+			Model:            route.Preset.Model,
+			LocalOnly:        route.Preset.LocalOnly,
+			Thinking:         route.Preset.Thinking,
+			ReasoningCapable: rp != nil && rp.Capabilities(context.Background()).Reasoning,
+			Active:           true,
+		}
+		active = &info
+	}
+
+	routingChoice := cfg.SessionRouting
+	routingChoice.Model = value
+	routingChoice.Thinking = thinking
+	if err := rt.saveSessionRouting(routingChoice); err != nil {
+		return nil, err
+	}
+	rt.State.SetRouteChoice(newChoice)
+	if active != nil {
+		rt.State.SetActiveRoute(*active)
+	}
+	return rt.SessionOptions(), nil
+}
+
+// setSessionEffortOption chooses the session's effort through SetSessionEffort,
+// so a running turn behaves as it does today, and stores the level with the
+// session's routing.
+func (rt *Runtime) setSessionEffortOption(value string) ([]acpwire.AgentOption, error) {
+	options := rt.SessionOptions()
+	offered := false
+	for _, option := range options {
+		if option.ID != "effort" {
+			continue
+		}
+		for _, v := range option.Values {
+			if v.Value == value {
+				offered = true
+				break
+			}
+		}
+		break
+	}
+	if !offered {
+		return nil, fmt.Errorf("effort %q is not offered by this session", value)
+	}
+	choice := rt.State.RouteChoice()
+	cfg := rt.State.ConfigSnapshot()
+	routingChoice := cfg.SessionRouting
+	if choice.Model != "" {
+		routingChoice.Model = choice.Model
+	}
+	routingChoice.Thinking = value
+
+	prevEffort := rt.State.EffortOverride()
+	if _, err := rt.SetSessionEffort(value); err != nil {
+		return nil, err
+	}
+	if err := rt.saveSessionRouting(routingChoice); err != nil {
+		rt.State.SetEffortOverride(prevEffort)
+		return nil, err
+	}
+	choice.Thinking = value
+	rt.State.SetRouteChoice(choice)
+	// Between turns the active route's effort follows at once, as a model
+	// change does, so status and lists show the level just chosen.
+	if _, running := rt.State.TurnRoute(); !running {
+		if active := rt.State.ActiveRoute(); active.Model != "" {
+			active.Thinking = value
+			rt.State.SetActiveRoute(active)
+		}
+	}
+	return rt.SessionOptions(), nil
+}
+
+// thinkingOptionsForModel resolves one canonical reference's effort controls
+// from the sparse [models.overrides] entry and the model cache.
+func (rt *Runtime) thinkingOptionsForModel(cfg config.Config, ref string) *schema.ThinkingOptions {
+	providerName, modelID, ok := routing.ParseModelRef(ref)
+	if !ok {
+		return nil
+	}
+	pc, known := cfg.Providers[providerName]
+	if !known {
+		return nil
+	}
+	return provider.ThinkingOptionsFor(rt.DataDir, providerName, pc, modelID, cfg.Models.Overrides[ref].ThinkingOptions)
+}
+
+// saveSessionRouting writes the session's routing when the runtime has the
+// database and session row to write it to. A runtime with neither (a fixture
+// assembled without a database) keeps the choice in memory only.
+func (rt *Runtime) saveSessionRouting(r config.SessionRouting) error {
+	database, ok := rt.DB.(*db.DB)
+	if !ok || database == nil || rt.SessionID == "" {
+		return nil
+	}
+	return database.SaveSessionRouting(rt.SessionID, storedSessionRouting(r))
+}
+
+// sessionModelRefs returns every canonical "<provider>/<model>" a session can
+// run: the configured chat slots, the sparse override keys, the models each
+// configured provider was last seen to offer and the model in use. Providers
+// the privacy setting forbids and known embedding models are left out. The
+// result is sorted by provider then model.
+func sessionModelRefs(cfg config.Config, dataDir string, active session.RouteInfo) []string {
+	seen := map[string]bool{}
+	refs := make([]string, 0, len(cfg.Models.Overrides)+8)
+	add := func(ref string) {
+		if ref == "" || ref == cfg.Indexing.EmbeddingModel || seen[ref] {
+			return
+		}
+		providerName, modelID, ok := routing.ParseModelRef(ref)
+		if !ok || providerName == "" || modelID == "" {
+			return
+		}
+		pc, known := cfg.Providers[providerName]
+		if !known {
+			return
+		}
+		if !routing.IsLocalProvider(pc.BaseURL) && !cfg.Privacy.RemoteProvidersAllowed {
+			return
+		}
+		if isEmbeddingModelID(modelID) {
+			return
+		}
+		seen[ref] = true
+		refs = append(refs, ref)
+	}
+	add(cfg.Models.Default)
+	add(cfg.Models.Fast)
+	add(cfg.Models.Reviewer)
+	add(cfg.Models.Marshal)
+	for ref := range cfg.Models.Overrides {
+		add(ref)
+	}
+	if active.Provider != "" && active.Model != "" {
+		add(active.Provider + "/" + active.Model)
+	}
+	cache := modelcache.Load(dataDir)
+	names := make([]string, 0, len(cache.Providers))
+	for name := range cache.Providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		pc, known := cfg.Providers[name]
+		if !known {
+			continue
+		}
+		entry := cache.Providers[name]
+		if len(entry.Models) == 0 || entry.ConfigHash != modelcache.HashProvider(pc) {
+			continue
+		}
+		for _, mi := range entry.Models {
+			if mi.ID == "" {
+				continue
+			}
+			add(name + "/" + mi.ID)
+		}
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		pi, mi, _ := routing.ParseModelRef(refs[i])
+		pj, mj, _ := routing.ParseModelRef(refs[j])
+		if pi != pj {
+			return pi < pj
+		}
+		return mi < mj
+	})
+	return refs
+}
+
+// isEmbeddingModelID reports whether a model id names an embedding model,
+// where it is known to be such by its name.
+func isEmbeddingModelID(id string) bool {
+	return strings.Contains(strings.ToLower(id), "embed")
+}
+
+// effortLevelName is the display name of one effort level's value.
+func effortLevelName(level string) string {
+	if level == "" {
+		return "Default"
+	}
+	return strings.ToUpper(level[:1]) + level[1:]
 }
 
 // modelThinkingOptions resolves the thinking controls advertised for the

@@ -266,6 +266,8 @@ until the work it names lands.
 | DELETE | `/api/sessions/X` | deleteSession | agent control, decision 5: the thread header deletes an idle conversation |
 | GET | `/api/sessions/X/access` | access |  |
 | PATCH | `/api/sessions/X/access` | — | dropped: the PATCH that changes access has no caller; a session’s access is answered through the asks |
+| GET | `/api/sessions/X/agent-options` | agentOptions | the session’s model and effort options; also serves Marshal’s own conversation |
+| POST | `/api/sessions/X/agent-options` | setAgentOption | chooses the session’s model or effort; also serves Marshal’s own conversation |
 | POST | `/api/sessions/X/cancel` | cancel |  |
 | GET | `/api/sessions/X/last-request` | lastRequest |  |
 | POST | `/api/sessions/X/load` | openSession |  |

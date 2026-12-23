@@ -261,6 +261,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
           final options = widget.agentOptions;
           final agentTitle = widget.agentTitle;
           final external = agentTitle != null;
+          final hasOptions = options?.options.isNotEmpty ?? false;
           final modelOption = options?.options
               .where((option) => option.isModel)
               .firstOrNull;
@@ -309,11 +310,21 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 readOnly: model.readOnly,
                 readOnlyReason: model.readOnlyReason,
                 mode: model.permissionMode,
-                model: external ? modelOption?.currentName : model.model,
-                modelTooltip: external ? "$agentTitle's model" : 'Model',
+                model: external
+                    ? modelOption?.currentName
+                    : (hasOptions
+                          ? (modelOption?.currentName ?? model.model)
+                          : model.model),
+                modelTooltip: external
+                    ? "$agentTitle's model"
+                    : 'The model of this conversation',
                 modelChoices: _choicesFor(options, modelOption),
-                effort: external ? effortOption?.currentName : null,
-                effortTooltip: external ? "$agentTitle's effort" : 'Effort',
+                effort: external
+                    ? effortOption?.currentName
+                    : (hasOptions ? effortOption?.currentName : null),
+                effortTooltip: external
+                    ? "$agentTitle's effort"
+                    : 'The effort of this conversation',
                 effortChoices: _choicesFor(options, effortOption),
                 menuFooter: model.running
                     ? 'Applies from your next message'

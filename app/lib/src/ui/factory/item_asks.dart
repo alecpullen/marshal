@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../client/contract.g.dart';
 import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart' as model;
@@ -282,7 +283,7 @@ class ItemAsks extends StatefulWidget {
 
 /// What the notice above a stop's raw reason leads with: the raw reason
 /// itself sits behind its *Details* disclosure (factory decision cards R3).
-const factorySaidLine = 'The factory said';
+const factorySaidLine = 'The factory’s own words';
 
 /// What the attesting confirmation says is lost: the worker that is still
 /// running, and the work it is doing.
@@ -527,7 +528,7 @@ class ItemAskController extends ChangeNotifier {
     if (_keepsChoices(ask)) return const [];
     final explain = stopExplainOf(_w.item, ask.id);
     if (explain != null) {
-      return stopExplainActions(explain).take(2).toList();
+      return _explainActions(ask, explain).take(2).toList();
     }
     return _actions(ask).take(2).toList();
   }
@@ -749,45 +750,14 @@ class ItemAskController extends ChangeNotifier {
     final body = ask.body.trim();
     final convergence = _convergenceOf(ask);
     final explain = stopExplainOf(_w.item, ask.id);
-    if (explain != null) {
-      // The stop is told plainly through the one card it always had (factory
-      // decision cards R3): what happened is the title, the wait or the
-      // tried list is the body, the cause is a pill beside the wait, the
-      // recommend is the one primary action, and the raw reason sits behind
-      // the notice's Details disclosure.
-      final raw = explain.detail.trim();
-      final detailParts = <Widget>[
-        if (convergence != null) ConvergenceFindings(view: convergence),
-        if (raw.isNotEmpty) Notice(text: '$factorySaidLine\n$raw'),
-      ];
-      final explained = stopExplainBody(explain);
-      return AskCard(
-        kind: _kind(ask.kind),
-        placement: AskPlacement.thread,
-        title: explain.what,
-        body: explained.isEmpty ? null : explained,
-        cause: explain.cause,
-        detail: detailParts.isEmpty
-            ? null
-            : _stacked(detailParts, Space.s12),
-        waiting: waiting,
-        actions: [
-          for (final action in stopExplainActions(
-            explain,
-          ).skip(lifted(ask).length))
-            _action(context, ask, action, enabled),
-        ],
-        // A held item is not waiting on the person.
-        quiet: _w.item.itemHold != null,
-      );
-    }
-    final order = _mergeOrderOf(ask);
+    final order = explain == null ? _mergeOrderOf(ask) : null;
     final orderDetail = order == null ? null : _mergeOrderDetail(order);
     // The answer field is the card's own, inside its border and ahead of the
     // action it enables (§5): a field drawn under the card asks for an answer
     // outside the room the question was given.
     final answerField =
-        ask.kind == model.AskKind.decision &&
+        explain == null &&
+            ask.kind == model.AskKind.decision &&
             _w.item.decisionKind != 'finding_dispute'
         ? Field(
             label: 'Your answer',
@@ -803,16 +773,28 @@ class ItemAskController extends ChangeNotifier {
     // accepting before they accept (design C5). The merges a finish waits for
     // sit there for the same reason: they are what the answer is read
     // against, and each one opens its own item (factory reliability 10).
+    //
+    // A stop the bridge explained keeps its raw reason behind the notice's
+    // Details disclosure (factory decision cards R3), so the reason is not
+    // read above the disclosure.
+    final raw = explain == null ? '' : explain.detail.trim();
     final detailParts = <Widget>[
       if (convergence != null) ConvergenceFindings(view: convergence),
-      ?orderDetail,
-      ?answerField,
+      if (explain != null) ...[
+        if (raw.isNotEmpty) Notice(text: '$factorySaidLine\n$raw'),
+      ] else ...[
+        ?orderDetail,
+        ?answerField,
+      ],
     ];
     final detail = detailParts.isEmpty
         ? null
         : _stacked(detailParts, Space.s12);
+    final offered = explain != null
+        ? _explainActions(ask, explain)
+        : _actions(ask);
     final actions = [
-      for (final action in _actions(ask).skip(lifted(ask).length))
+      for (final action in offered.skip(lifted(ask).length))
         _action(context, ask, action, enabled),
     ];
     final e = Ember.of(context);
@@ -820,7 +802,7 @@ class ItemAskController extends ChangeNotifier {
     // stopped item's blast radius (blast radius design D2), then the bridge's
     // refusals in its own words, each with the one thing that clears it —
     // deciding again (design C5, D7, §7) — and the confirmations.
-    final retryAsk = ask.actions
+    final retryAsk = offered
         .where((action) => action.label == retryLabel)
         .firstOrNull;
     final before = <({Widget widget, double gap})>[
@@ -949,7 +931,7 @@ class ItemAskController extends ChangeNotifier {
         : null;
     final reason = _w.reason;
     final lead = reason == null ? null : _leadOf(ask, reason);
-    if (reason != null && lead != null) {
+    if (explain == null && reason != null && lead != null) {
       // The item stopped for a cause and waits on a person: one box says the
       // reason and carries the decision, rather than two boxes saying it
       // twice. What the card carried that the reason does not stays in it.
@@ -974,6 +956,13 @@ class ItemAskController extends ChangeNotifier {
             : _stacked([for (final each in footer) each.widget], Space.s8),
       );
     }
+    // A stop the bridge explained is told plainly through the one card it
+    // always had (factory decision cards R3): what happened is the title, the
+    // wait or the tried list is the body, the cause is a pill beside the wait,
+    // the recommend is the one primary action, and the raw reason sits behind
+    // the notice's Details disclosure. Its form, confirmations, refusals and
+    // pending state are the card's own and stay below it.
+    final explained = explain == null ? '' : stopExplainBody(explain);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -982,10 +971,17 @@ class ItemAskController extends ChangeNotifier {
           placement: AskPlacement.thread,
           // A stop on known findings is titled with the reason the bridge
           // stopped the work, and the findings below it are read against that.
-          title: convergence == null
+          title: explain != null
+              ? explain.what
+              : convergence == null
               ? ask.title
               : convergenceHeadline(_w.item.decisionKind),
-          body: body.isEmpty ? null : body,
+          body: explain != null
+              ? (explained.isEmpty ? null : explained)
+              : body.isEmpty
+              ? null
+              : body,
+          cause: explain?.cause,
           detail: detail,
           waiting: waiting,
           actions: actions,
@@ -1391,6 +1387,40 @@ class ItemAskController extends ChangeNotifier {
                                   // next (factory-legibility D3).
                                   : problem ?? action.note))),
     );
+  }
+
+  /// The bridge's action kinds the recovery card can send: the kinds `_act`
+  /// answers. An admitted kind the Studio cannot dispatch is left out rather
+  /// than drawn as a control that does nothing (§7).
+  static const _explainKinds = {
+    'retry',
+    'stop',
+    'resume',
+    'close',
+    'reconcile',
+    'drop_need',
+    'adopt_head',
+    'recover',
+    'stop_worker',
+    'accept',
+  };
+
+  /// The actions a stop's explain card offers: the explain's command kinds the
+  /// Studio can actually send (factory decision cards R3). The host's own
+  /// filters and the form's own exclusions apply as they do to any ask, and a
+  /// kind this card has no branch for is not drawn (§7).
+  List<model.AskAction> _explainActions(model.Ask ask, FactoryExplain explain) {
+    final convergence = _convergenceOf(ask);
+    return [
+      for (final action in stopExplainActions(explain))
+        if (_explainKinds.contains(action.actionKind) &&
+            _hostCanTake(action.label) &&
+            _hostCanOpen(action) &&
+            (action.actionKind != 'accept' ||
+                (convergence != null && _w.onAccept != null)) &&
+            !(_closing == ask.id && action.label == closeLabel))
+          action,
+    ];
   }
 
   /// What a stop on known findings offers (design C5): accept and mark ready,

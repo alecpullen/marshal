@@ -65,6 +65,12 @@ func factoryExplain(i FactoryItem, actions []string, view factoryItemView) *cont
 		if admitted["answer"] {
 			recommend = factoryExplainAction("answer")
 		}
+	case "need_failed":
+		// A need this item builds on failed: the item goes on without it, or
+		// stops. It is the Studio's need card, whose primary is the drop.
+		if admitted["drop_need"] {
+			recommend = factoryExplainAction("drop_need")
+		}
 	case "conflict":
 		// The pull request's head is the item's own work, rebased outside
 		// the factory: adopting the head it stands on now keeps the work
@@ -83,6 +89,12 @@ func factoryExplain(i FactoryItem, actions []string, view factoryItemView) *cont
 		} else if admitted["drop_need"] {
 			recommend = factoryExplainAction("drop_need")
 		}
+	default:
+		// A kind outside the plan's own list still gets the most likely
+		// admitted command rather than no primary action at all (factory
+		// decision cards R1: every stop recommends the one command the person
+		// should most likely send).
+		recommend = factoryExplainDefaultRecommendation(i, admitted)
 	}
 	e.Recommend = recommend
 	for _, action := range actions {
@@ -92,6 +104,23 @@ func factoryExplain(i FactoryItem, actions []string, view factoryItemView) *cont
 		e.Alternatives = append(e.Alternatives, *factoryExplainAction(action))
 	}
 	return e
+}
+
+// factoryExplainDefaultRecommendation is the one command a stop kind the plan
+// did not name should most likely send, chosen from the actions the item
+// admits now. A retry carries the item's retry brief, as the named kinds do.
+func factoryExplainDefaultRecommendation(i FactoryItem, admitted map[string]bool) *contract.FactoryExplainAction {
+	for _, kind := range []string{"retry", "reconcile", "resume", "drop_need", "adopt_head", "accept", "soft_start"} {
+		if !admitted[kind] {
+			continue
+		}
+		action := factoryExplainAction(kind)
+		if kind == "retry" {
+			action.Reason = factoryRetryBrief(i)
+		}
+		return action
+	}
+	return nil
 }
 
 // factoryExplainAction words one admitted action for the card: its kind, the
@@ -186,6 +215,32 @@ func factoryExplainWhat(kind string) string {
 		return "The pull request changed outside the factory."
 	case "finding_dispute":
 		return "The implementer and reviewer disagree about a finding."
+	case "merge_cap":
+		return "The work used all the conflict merges it was allowed."
+	case "ci_unavailable":
+		return "The pull request's checks couldn't be confirmed."
+	case "restack_conflict":
+		return "The work no longer stacks on its needs' branches."
+	case "no_progress":
+		return "A repair attempt changed nothing."
+	case "verification_failed":
+		return "The verification check failed."
+	case "nothing_to_repair":
+		return "There was nothing left to repair."
+	case "need_failed":
+		return "A need this item builds on failed."
+	case "invalid_result":
+		return "The worker's report was rejected."
+	case "retarget_unavailable":
+		return "The pull request couldn't be retargeted."
+	case "readiness_revoked":
+		return "The pull request's readiness was revoked."
+	case "prepush_failed":
+		return "The pre-push check kept failing."
+	case "host_lost_pinned":
+		return "The host this item is pinned to is unreachable."
+	case "ready_refused":
+		return "The item couldn't be marked ready."
 	}
 	return "The item stopped."
 }
@@ -217,26 +272,37 @@ func factoryCauseOf(kind, reason string) string {
 
 // factoryCausePhrases is the phrase table factoryCauseOf reads, in the order
 // it is tried: a disk that is full is the environment before a quota it names,
-// and a forge that answered an error is the forge before the code it checked.
+// the code a review or check reported is code before a forge it ran through,
+// and a plan question is read from the bridge's own words rather than a bare
+// "plan" that could appear in any sentence.
 var factoryCausePhrases = []struct {
 	cause   string
 	phrases []string
 }{
 	{cause: "environment", phrases: []string{
-		"no space left", "enospc", "disk", "permission denied", "connection refused", "no such host",
+		"no space left", "enospc", "disk exhaustion", "disk full", "disk",
+		"permission denied", "connection refused", "no such host",
+		"is unreachable since",
 	}},
 	{cause: "model", phrases: []string{
-		"request ceiling", "no stream activity", "provider's response was interrupted",
+		"request ceiling", "no stream activity", "reconnect budget of",
+		"read stream: context deadline exceeded", "stream stalled",
+		"provider's response was interrupted", "the provider's response was interrupted",
 		"synthesizer reported an incomplete turn", "rate limit", "quota",
-	}},
-	{cause: "external", phrases: []string{
-		"forge api returned", "github", "503", "502",
+		"malformed report", "invalid worker report", "worker result invalid",
 	}},
 	{cause: "code", phrases: []string{
-		"review finding", "checks failed", "ci failed", "build failed",
+		"review finding", "per review", "should-fix and blocking",
+		"checks failed", "ci failed", "build failed", "checks unavailable",
+		"ci evidence unavailable", "ci evidence", "verification failed",
+		"pre-push check", "times in a row", "has been resumed",
+	}},
+	{cause: "external", phrases: []string{
+		"forge api returned", "github", "503", "502", "forge is unreachable",
 	}},
 	{cause: "plan", phrases: []string{
-		"question", "criteria", "plan",
+		"question", "criteria", "which plan", "plan change", "plan approval",
+		"plan meet", "plan should",
 	}},
 }
 

@@ -2263,7 +2263,7 @@ String stopExplainBody(FactoryExplain explain) {
 /// (design R4).
 List<AskAction> stopExplainActions(FactoryExplain explain) {
   if ((explain.waiting ?? '').trim().isNotEmpty) {
-    return const [AskAction(stopLabel)];
+    return const [AskAction(stopLabel, actionKind: 'stop')];
   }
   final actions = <AskAction>[];
   final recommend = explain.recommend;
@@ -2273,6 +2273,7 @@ List<AskAction> stopExplainActions(FactoryExplain explain) {
         recommend.label,
         primary: true,
         note: stopExplainConsequence(recommend.consequence, recommend.label),
+        actionKind: recommend.kind,
       ),
     );
   }
@@ -2281,7 +2282,11 @@ List<AskAction> stopExplainActions(FactoryExplain explain) {
     actions.add(
       AskAction(
         alternative.label,
-        note: stopExplainConsequence(alternative.consequence, alternative.label),
+        note: stopExplainConsequence(
+          alternative.consequence,
+          alternative.label,
+        ),
+        actionKind: alternative.kind,
       ),
     );
   }

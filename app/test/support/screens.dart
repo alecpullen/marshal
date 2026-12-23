@@ -5166,6 +5166,103 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A kind outside the plan's own eight still gets its own sentence and
+  // primary action from the admitted commands (factory decision cards R1).
+  ScreenCase(
+    name: 'work item · explain · merge cap',
+    ready: () => _stoppedScreen(
+      item: _mergeCapItem(),
+      status: _workItemStatus(
+        retryNeedsMerges: true,
+        explain: _workItemExplain(
+          what: 'The work used all the conflict merges it was allowed.',
+          cause: 'unknown',
+          recommendReason: '',
+          alternatives: const [
+            ('stop', 'Pause', 'ends the item; its branch stays'),
+            (
+              'set_route',
+              'Change the model',
+              'changes the model for the next step',
+            ),
+          ],
+          detail: 'main has moved 3 times; the conflict-merge cap is reached',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          item: _mergeCapItem(),
+          status: _workItemStatus(
+            retryNeedsMerges: true,
+            explain: _workItemExplain(
+              what: 'The work used all the conflict merges it was allowed.',
+              cause: 'unknown',
+              recommendReason: '',
+              alternatives: const [
+                ('stop', 'Pause', 'ends the item; its branch stays'),
+                (
+                  'set_route',
+                  'Change the model',
+                  'changes the model for the next step',
+                ),
+              ],
+              detail:
+                  'main has moved 3 times; the conflict-merge cap is reached',
+            ),
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · explain · no progress',
+    ready: () => _stoppedScreen(
+      status: _workItemStatus(
+        explain: _workItemExplain(
+          what: 'A repair attempt changed nothing.',
+          cause: 'unknown',
+          alternatives: const [
+            ('stop', 'Pause', 'ends the item; its branch stays'),
+          ],
+          detail: 'repair did not change the tracked tree',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(
+            explain: _workItemExplain(
+              what: 'A repair attempt changed nothing.',
+              cause: 'unknown',
+              alternatives: const [
+                ('stop', 'Pause', 'ends the item; its branch stays'),
+              ],
+              detail: 'repair did not change the tracked tree',
+            ),
+          ),
+        ),
+    },
+  ),
+  // A refused command keeps its words under the explained card (the card's
+  // own refusal feedback is not lost in the explain branch).
+  ScreenCase(
+    name: 'work item · explain · retry refused',
+    ready: () => _RefusedRetry(
+      item: _notConvergingItem(),
+      status: _workItemStatus(explain: _workItemExplain()),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(explain: _workItemExplain()),
+        ),
+    },
+  ),
   ScreenCase(
     name: 'work item · stop without an explain',
     ready: () =>

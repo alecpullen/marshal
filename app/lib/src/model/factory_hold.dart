@@ -53,6 +53,7 @@ bool ownerUnnamed(Actor owner) =>
 String holderWords(FactoryItemHold hold) {
   final owner = hold.owner;
   if (owner.kind == 'owner') return 'the owner';
+  if (owner.kind == 'factory') return 'the factory';
   if (ownerUnnamed(owner)) return 'someone unnamed';
   final name = owner.name!.trim();
   final behalf = (hold.for_ ?? '').trim();

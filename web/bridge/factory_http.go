@@ -176,6 +176,49 @@ func (a *factoryAPI) ItemForRequest(requestID string) (FactoryItem, bool) {
 	return withAssessmentFreshness(factorySizedItem(item, a.store.SubmissionSizes())), true
 }
 
+// factorySignalsReader is what the summary list needs of the factory service
+// for the items' early warnings. It is asked of the service rather than added
+// to FactoryAPI, so every narrow fake standing in for a transport keeps
+// implementing FactoryAPI unchanged and answers no signals.
+type factorySignalsReader interface {
+	ItemSignals() map[string][]FactorySignal
+}
+
+// factoryReviewStatsReader is what the review-stats route and the MCP tool
+// need of the factory service: per-model review statistics over a window of
+// days. Like factorySignalsReader it is asked of the concrete service so
+// narrow fakes are unchanged.
+type factoryReviewStatsReader interface {
+	ReviewStats(days int) []FactoryReviewStats
+}
+
+// ItemSignals answers the item signals from the controller's cache.
+func (a *factoryAPI) ItemSignals() map[string][]FactorySignal {
+	if a == nil || a.controller == nil {
+		return nil
+	}
+	return a.controller.factoryItemSignalsOf(a.controller.now())
+}
+
+// ReviewStats answers per-model review statistics over days, read-only from
+// the journal.
+func (a *factoryAPI) ReviewStats(days int) []FactoryReviewStats {
+	if a == nil || a.store == nil {
+		return []FactoryReviewStats{}
+	}
+	if days <= 0 {
+		days = 7
+	}
+	if days > 30 {
+		days = 30
+	}
+	now := time.Now().UTC()
+	if a.controller != nil {
+		now = a.controller.now()
+	}
+	return factoryReviewStatsOf(a.store.ListAll(), now.Add(-time.Duration(days)*24*time.Hour))
+}
+
 // factoryListAllReader is what the items route needs of the factory service when
 // a caller asks for the discarded items too. It is asked of the concrete API for
 // the same reason factoryStatusReader is asked of it: a transport that only
@@ -1301,7 +1344,11 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 				factoryWriteError(w, err, "", 0)
 				return
 			}
-			page, err := factorySummaryList(items, closedOnly, includeClosed, query.Get("before"), limit)
+			var signals map[string][]FactorySignal
+			if reader, ok := api.(factorySignalsReader); ok {
+				signals = reader.ItemSignals()
+			}
+			page, err := factorySummaryList(items, closedOnly, includeClosed, query.Get("before"), limit, signals)
 			if err != nil {
 				factoryWriteError(w, err, "", 0)
 				return
@@ -1701,6 +1748,38 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			return
 		}
 		writeJSON(w, 200, reader.Health())
+	})
+	// Per reviewer model review statistics over a window (factory floor
+	// signals R3): the same pure function the factory_review_stats tool
+	// serves, read-only from the journal. It answers {"stats": [...]}.
+	s.mux.HandleFunc("GET /api/factory/review-stats", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		days, err := factoryReviewStatsDays(q.Get("days"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		items := api.List()
+		if reader, ok := api.(factoryListAllReader); ok {
+			items = reader.ListAll()
+		}
+		project := strings.TrimSpace(q.Get("projectId"))
+		if project != "" {
+			clean := filepath.Clean(project)
+			kept := make([]FactoryItem, 0, len(items))
+			for _, item := range items {
+				if item.ID == project || (item.ProjectRoot != "" && filepath.Clean(item.ProjectRoot) == clean) {
+					kept = append(kept, item)
+				}
+			}
+			items = kept
+		}
+		now := time.Now().UTC()
+		if concrete, ok := api.(*factoryAPI); ok && concrete.controller != nil {
+			now = concrete.controller.now()
+		}
+		stats := factoryReviewStatsOf(items, now.Add(-time.Duration(days)*24*time.Hour))
+		writeJSON(w, http.StatusOK, map[string]any{"stats": stats})
 	})
 	s.mux.HandleFunc("POST /api/factory/items/{id}/commands", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")

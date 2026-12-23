@@ -2627,7 +2627,7 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 func (f *Fleet) confirmFactoryRuntimeIdle(ctx context.Context, rt *agentRuntime, worker FactoryWorker) error {
 	_, ok := rt.reg.lookup(worker.SessionID)
 	if !ok {
-		return fmt.Errorf("factory: turn is not confirmed idle")
+		return errFactoryWorkerBusy
 	}
 	// A pending question is a request waiting for an answer, and the refusal
 	// names it rather than calling the turn merely unconfirmed idleness
@@ -2639,7 +2639,7 @@ func (f *Fleet) confirmFactoryRuntimeIdle(ctx context.Context, rt *agentRuntime,
 		return fmt.Errorf("factory: turn is not confirmed idle")
 	}
 	if f.workerRunning(ctx, rt, worker.SessionID) {
-		return fmt.Errorf("factory: turn is not confirmed idle")
+		return errFactoryWorkerBusy
 	}
 	raw, err := rt.child.Request(ctx, "session/end_work", map[string]any{"sessionId": worker.SessionID})
 	if err != nil {

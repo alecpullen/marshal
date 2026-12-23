@@ -1,3 +1,4 @@
+import '../../model/factory_review_stats_model.dart';
 import '../../model/factory_settings_model.dart';
 import '../../model/host_grants_model.dart';
 import '../kit/kit.dart';
@@ -20,6 +21,7 @@ class FactorySection extends StatelessWidget {
     required this.model,
     this.state,
     this.grants,
+    this.reviewStats,
   });
 
   final FactorySettingsModel model;
@@ -30,6 +32,10 @@ class FactorySection extends StatelessWidget {
   /// The factory work this host's owner grants other homes, or null in a
   /// build that hands the section none.
   final HostGrantsModel? grants;
+
+  /// The per reviewer model review statistics, or null in a build that shows
+  /// no table.
+  final FactoryReviewStatsModel? reviewStats;
 
   @override
   Widget build(BuildContext context) {
@@ -42,6 +48,10 @@ class FactorySection extends StatelessWidget {
         actions: const [],
         children: [
           ..._content(context),
+          if (reviewStats case final reviewStats?) ...[
+            const SizedBox(height: Space.s24),
+            _reviewStats(context, reviewStats),
+          ],
           if (grants case final grants?) ...[
             const SizedBox(height: Space.s24),
             HostGrantsBlock(model: grants, state: state),
@@ -239,6 +249,128 @@ class FactorySection extends StatelessWidget {
       ],
     ];
   }
+
+  /// The Settings › Factory review-stats table: each reviewer model is one row
+  /// with reviews, sends back per review, clean %, fixed %, CI escapes, and
+  /// median and p90 as `Xm`. It renders loading, empty, stale, error and
+  /// unavailable with `StateMessage`.
+  Widget _reviewStats(
+    BuildContext context,
+    FactoryReviewStatsModel model,
+  ) => AnimatedBuilder(
+    animation: model,
+    builder: (context, _) {
+      final e = Ember.of(context);
+      final retry = StateAction(
+        'Read the review statistics again',
+        onTap: model.load,
+      );
+      final children = <Widget>[];
+      switch (model.state) {
+        case FactoryReviewStatsState.loading:
+          children.add(const StateMessage.loading(lines: 3));
+        case FactoryReviewStatsState.empty:
+          children.add(
+            StateMessage.empty(
+              message: 'No reviewer model has reviews in this window.',
+              action: retry,
+            ),
+          );
+        case FactoryReviewStatsState.error:
+          children.add(
+            StateMessage.error(
+              message:
+                  model.error ?? 'The review statistics could not be read.',
+              retry: retry,
+            ),
+          );
+        case FactoryReviewStatsState.unavailable:
+          children.add(
+            StateMessage.unavailable(
+              host: 'The daemon',
+              lastSeen: 'a minute',
+              action: retry,
+            ),
+          );
+        case FactoryReviewStatsState.unauthorized:
+          children.add(const StateMessage.unauthorized());
+        case FactoryReviewStatsState.stale:
+          children.add(const StateMessage.stale(age: 'a minute'));
+          children.add(const SizedBox(height: Space.s16));
+          children.addAll(_reviewStatsRows(context, model.stats));
+        case FactoryReviewStatsState.planned:
+          children.add(
+            const StateMessage.planned(
+              name: 'Review statistics',
+              note: 'Review statistics are not shown on this host yet.',
+            ),
+          );
+        case null:
+          children.addAll(_reviewStatsRows(context, model.stats));
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('Reviewer models', style: e.title),
+          const SizedBox(height: Space.s8),
+          Text(
+            'How each reviewer model\'s reviews perform over the last 7 days.',
+            style: e.body.tint(e.muted),
+          ),
+          const SizedBox(height: Space.s12),
+          ...children,
+        ],
+      );
+    },
+  );
+
+  List<Widget> _reviewStatsRows(
+    BuildContext context,
+    List<FactoryReviewStats> stats,
+  ) {
+    final e = Ember.of(context);
+    return [
+      for (final stat in stats) ...[
+        Box(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(stat.model, style: e.bodyStrong),
+              const SizedBox(height: Space.s8),
+              PropertyList(
+                properties: [
+                  Property('Reviews', '${stat.reviews}'),
+                  Property(
+                    'Sends back / review',
+                    stat.sendBackPerReview.toStringAsFixed(2),
+                    mono: true,
+                  ),
+                  Property('Clean', _percentWords(stat.cleanRate), mono: true),
+                  Property('Fixed', _percentWords(stat.fixedRate), mono: true),
+                  Property('CI escapes', '${stat.ciEscapes}', mono: true),
+                  Property(
+                    'Median',
+                    '${(stat.medianSeconds / 60).round()}m',
+                    mono: true,
+                  ),
+                  Property(
+                    'P90',
+                    '${(stat.p90Seconds / 60).round()}m',
+                    mono: true,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: Space.s12),
+      ],
+    ];
+  }
+
+  static String _percentWords(double value) => '${(value * 100).round()}%';
 
   /// The host's provider pools and per-profile caps (factory provider pools
   /// design): each pool's ordered routes, and each capped profile's turns,

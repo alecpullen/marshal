@@ -172,6 +172,11 @@ func (c *FactoryController) Health() FactoryHealth {
 	if pools := c.providerPoolStatus(); len(pools) > 0 {
 		out.ProviderPools = pools
 	}
+	if c.store != nil {
+		if _, host := c.factorySignalsAt(c.now()); len(host) > 0 {
+			out.Signals = host
+		}
+	}
 	return out
 }
 

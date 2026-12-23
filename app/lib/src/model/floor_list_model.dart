@@ -168,7 +168,12 @@ class FloorHealthLine {
     required this.lostRecent,
     this.lostRecentKnown = false,
     this.idleSlots = 0,
+    this.signals = const [],
   });
+
+  /// The host's early warnings from the bridge's health: kind, text and
+  /// whether it is a warning rather than info.
+  final List<({String kind, String text, bool warn})> signals;
 
   /// The scheduler's word: "running", "waiting", "stuck" or "stopped", or
   /// "unknown" when the bridge served no health at all. An absent answer is
@@ -375,6 +380,7 @@ FloorHealthLine floorHealthLine({
   int idleSlots = 0,
   Duration lostRecent = Duration.zero,
   bool lostRecentKnown = false,
+  List<({String kind, String text, bool warn})> signals = const [],
 }) {
   final word = (scheduler ?? '').trim();
   return FloorHealthLine(
@@ -387,6 +393,7 @@ FloorHealthLine floorHealthLine({
     idleSlots: idleSlots,
     lostRecent: lostRecent,
     lostRecentKnown: lostRecentKnown,
+    signals: signals,
   );
 }
 

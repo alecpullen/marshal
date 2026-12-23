@@ -122,6 +122,7 @@ until the work it names lands.
 | GET | `/api/factory/queue` | factoryQueue | the lanes, and why each order waits |
 | GET | `/api/factory/defaults` | factoryDefaults | what a draft inherits, including the host-advertised verification profiles |
 | GET | `/api/factory/settings-version` | factorySettingsVersion |  |
+| GET | `/api/factory/review-stats` | factoryReviewStats | per reviewer model review statistics over a window, read-only |
 | GET | `/api/factory/working-drafts` | workingDrafts |  |
 | POST | `/api/factory/working-drafts` | createWorkingDraft |  |
 | GET | `/api/factory/working-drafts/X` | workingDraft |  |

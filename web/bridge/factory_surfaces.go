@@ -169,6 +169,7 @@ var factoryReadSurfaces = map[string]factorySurface{
 	"GET /api/factory/items/{id}/timeline":     {Tool: factoryToolTimeline},
 	"GET /api/factory/statuses":                {Tool: factoryToolStatus},
 	"GET /api/factory/health":                  {Tool: factoryToolHealth},
+	"GET /api/factory/review-stats":            {Tool: factoryToolReviewStats},
 	"GET /api/factory/queue":                   {Tool: factoryToolQueue},
 	"GET /api/factory/defaults":                {Tool: factoryToolDefaults},
 	"GET /api/factory/backlog":                 {Tool: factoryToolBacklogList},
@@ -231,16 +232,17 @@ var factoryReadSurfaces = map[string]factorySurface{
 // that holds nothing still has to be able to read it.
 var factoryToolCapability = map[string]string{
 	// The reads.
-	factoryToolDefaults:   factoryCapabilityRead,
-	factoryToolList:       factoryCapabilityRead,
-	factoryToolGet:        factoryCapabilityRead,
-	factoryToolStatus:     factoryCapabilityRead,
-	factoryToolHealth:     factoryCapabilityRead,
-	factoryToolActivity:   factoryCapabilityRead,
-	factoryToolTranscript: factoryCapabilityRead,
-	factoryToolTimeline:   factoryCapabilityRead,
-	factoryToolChanges:    factoryCapabilityRead,
-	factoryToolQueue:      factoryCapabilityRead,
+	factoryToolDefaults:    factoryCapabilityRead,
+	factoryToolList:        factoryCapabilityRead,
+	factoryToolGet:         factoryCapabilityRead,
+	factoryToolStatus:      factoryCapabilityRead,
+	factoryToolHealth:      factoryCapabilityRead,
+	factoryToolReviewStats: factoryCapabilityRead,
+	factoryToolActivity:    factoryCapabilityRead,
+	factoryToolTranscript:  factoryCapabilityRead,
+	factoryToolTimeline:    factoryCapabilityRead,
+	factoryToolChanges:     factoryCapabilityRead,
+	factoryToolQueue:       factoryCapabilityRead,
 
 	// Authoring: creating and submitting a draft, then changing or ending one.
 	factoryToolCreateDraft: factoryCapabilityCreateDraft,

@@ -1,0 +1,525 @@
+package bridge
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+// signalTestItem is a live item with one approval and the routes a signal test
+// names.
+func signalTestItem(id string, maxRounds int) FactoryItem {
+	req := factoryReqNamed(id, "Item "+id)
+	req.Config.RepoID = "repo-1"
+	req.Config.ProjectRoot = "/repo"
+	req.Config.MaxRounds = maxRounds
+	req.Config.ImplementerRouting = factoryModelRouting("vendor/implementer", "")
+	req.Config.ReviewerRouting = factoryModelRouting("vendor/reviewer", "")
+	return FactoryItem{
+		ID: id, Title: req.Title, State: "implementing", Stage: "implement",
+		ProjectRoot: "/repo", RepoID: "repo-1",
+		Draft: req,
+		Approvals: []FactoryApproval{{
+			Revision: 1, Plan: req.Plan, Spec: req.Spec, Config: req.Config,
+			PlanHash: FactoryPlanHash(req.Plan, req.Spec), ApprovedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+		}},
+		Grants: []FactoryGrant{{ID: "initial", AdditionalRounds: maxRounds}},
+	}
+}
+
+func signalReviewRound(number int, findings []ReviewFinding) FactoryRound {
+	return FactoryRound{
+		Number:           number,
+		ApprovalRevision: 1,
+		HeadSHA:          "head-" + string(rune('0'+number)),
+		Review: &FactoryReport{
+			Outcome:          "complete",
+			InputsAccessible: true,
+			Findings:         findings,
+		},
+	}
+}
+
+func signalReviewEffect(id string, round int, model string, start, end time.Time) FactoryEffect {
+	return FactoryEffect{
+		ID:               id,
+		Kind:             "review",
+		Status:           "completed",
+		WorkerRole:       "reviewer",
+		Round:            round,
+		ApprovalRevision: 1,
+		CreatedAt:        start,
+		PoolRoute:        &FactoryProviderPoolRoute{Model: model},
+		Outcome: &FactoryOutcome{
+			EffectID:  id,
+			Confirmed: true,
+			Report:    &FactoryReport{Outcome: "complete"},
+		},
+	}
+}
+
+func TestItemSignalFindingRepeat(t *testing.T) {
+	item := signalTestItem("signal-repeat", 5)
+	finding := ReviewFinding{Severity: "should-fix", Title: " Missing test ", Path: "a.go"}
+	item.Rounds = []FactoryRound{
+		signalReviewRound(1, []ReviewFinding{finding}),
+		signalReviewRound(2, []ReviewFinding{finding}),
+	}
+	got := factoryItemSignals(item, factorySignalBase{}, time.Now().UTC())
+	var repeat *FactorySignal
+	for n := range got {
+		if got[n].Kind == "finding_repeat" {
+			repeat = &got[n]
+		}
+	}
+	if repeat == nil {
+		t.Fatalf("no finding_repeat signal in %+v", got)
+	}
+	if repeat.Severity != "warn" {
+		t.Fatalf("finding_repeat severity = %q, want warn", repeat.Severity)
+	}
+	if want := `"Missing test" raised in 2 reviews`; repeat.Text != want {
+		t.Fatalf("finding_repeat text = %q, want %q", repeat.Text, want)
+	}
+
+	// A finding raised once is not repeated.
+	item.Rounds = item.Rounds[:1]
+	if got := factoryItemSignals(item, factorySignalBase{}, time.Now().UTC()); hasSignal(got, "finding_repeat") {
+		t.Fatalf("one review raised finding_repeat: %+v", got)
+	}
+}
+
+func TestItemSignalSlowTurn(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	item := signalTestItem("signal-slow", 5)
+	item.Effects = []FactoryEffect{{
+		ID: "e1", Kind: "implement", Status: "dispatched", WorkerRole: "implementer",
+		Round: 1, ApprovalRevision: 1, CreatedAt: now.Add(-11 * time.Minute),
+		PoolRoute: &FactoryProviderPoolRoute{Model: "vendor/model-a"},
+	}}
+	base := factorySignalBase{Median: map[string]int{"implementer/vendor/model-a": 300}}
+	got := factoryItemSignals(item, base, now)
+	var slow *FactorySignal
+	for n := range got {
+		if got[n].Kind == "slow_turn" {
+			slow = &got[n]
+		}
+	}
+	if slow == nil {
+		t.Fatalf("no slow_turn signal in %+v", got)
+	}
+	if slow.Severity != "info" {
+		t.Fatalf("slow_turn severity = %q, want info", slow.Severity)
+	}
+	if want := "implementer turn running 11m (usual 5m)"; slow.Text != want {
+		t.Fatalf("slow_turn text = %q, want %q", slow.Text, want)
+	}
+
+	// Past 80% of a known request ceiling it warns.
+	base.Ceiling = 12 * time.Minute
+	item.Effects[0].CreatedAt = now.Add(-11 * time.Minute)
+	got = factoryItemSignals(item, base, now)
+	if !hasSignal(got, "slow_turn") {
+		t.Fatalf("no slow_turn past 80%% of the ceiling: %+v", got)
+	}
+	for _, s := range got {
+		if s.Kind == "slow_turn" && s.Severity != "warn" {
+			t.Fatalf("slow_turn past 80%% of the ceiling is %q, want warn", s.Severity)
+		}
+	}
+
+	// Without a median for the role and model it is skipped.
+	item.Effects[0].PoolRoute.Model = "vendor/other"
+	if got := factoryItemSignals(item, base, now); hasSignal(got, "slow_turn") {
+		t.Fatalf("a turn with no usual duration raised slow_turn: %+v", got)
+	}
+}
+
+func TestItemSignalRoundBudget(t *testing.T) {
+	item := signalTestItem("signal-budget", 2)
+	item.Rounds = []FactoryRound{{
+		Number: 1, ApprovalRevision: 1, Causes: []string{contract.FactoryRoundCauseFirst},
+	}}
+	got := factoryItemSignals(item, factorySignalBase{}, time.Now().UTC())
+	var budget *FactorySignal
+	for n := range got {
+		if got[n].Kind == "round_budget" {
+			budget = &got[n]
+		}
+	}
+	if budget == nil {
+		t.Fatalf("one round left raised no round_budget in %+v", got)
+	}
+	if budget.Severity != "info" {
+		t.Fatalf("round_budget severity = %q, want info", budget.Severity)
+	}
+
+	// Two rounds left is not a warning.
+	item.Grants[0].AdditionalRounds = 3
+	if got := factoryItemSignals(item, factorySignalBase{}, time.Now().UTC()); hasSignal(got, "round_budget") {
+		t.Fatalf("two rounds left raised round_budget: %+v", got)
+	}
+}
+
+func TestItemSignalsNoneForHealthyItem(t *testing.T) {
+	item := signalTestItem("signal-healthy", 5)
+	item.Rounds = []FactoryRound{signalReviewRound(1, nil)}
+	item.Effects = []FactoryEffect{{
+		ID: "e1", Kind: "implement", Status: "dispatched", WorkerRole: "implementer",
+		Round: 1, ApprovalRevision: 1, CreatedAt: time.Now().UTC(),
+		PoolRoute: &FactoryProviderPoolRoute{Model: "vendor/model-a"},
+	}}
+	if got := factoryItemSignals(item, factorySignalBase{Median: map[string]int{"implementer/vendor/model-a": 300}}, time.Now().UTC()); len(got) != 0 {
+		t.Fatalf("a healthy item carries signals %+v", got)
+	}
+	// A closed item carries none even when it would otherwise warn.
+	closed := item
+	closed.State = "closed"
+	closed.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 2}}
+	if got := factoryItemSignals(closed, factorySignalBase{}, time.Now().UTC()); len(got) != 0 {
+		t.Fatalf("a closed item carries signals %+v", got)
+	}
+}
+
+func hasSignal(signals []FactorySignal, kind string) bool {
+	for _, s := range signals {
+		if s.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func TestHostSignalTmpSpace(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	got := factoryHostSignals(nil, factoryDiskUse{UsedPercent: 91, OK: true}, now)
+	if !hasSignal(got, "tmp_space") {
+		t.Fatalf("91%% used raised no tmp_space: %+v", got)
+	}
+	for _, s := range got {
+		if s.Kind == "tmp_space" && s.Severity != "warn" {
+			t.Fatalf("tmp_space severity = %q, want warn", s.Severity)
+		}
+	}
+	if got := factoryHostSignals(nil, factoryDiskUse{UsedPercent: 85, OK: true}, now); hasSignal(got, "tmp_space") {
+		t.Fatalf("85%% used raised tmp_space: %+v", got)
+	}
+	if got := factoryHostSignals(nil, factoryDiskUse{UsedPercent: 95, OK: false}, now); hasSignal(got, "tmp_space") {
+		t.Fatalf("an unreadable filesystem raised tmp_space: %+v", got)
+	}
+}
+
+func TestHostSignalModelFailures(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	item := signalTestItem("signal-fail", 5)
+	for n := 0; n < 4; n++ {
+		item.Effects = append(item.Effects, FactoryEffect{
+			ID: "fail-" + string(rune('a'+n)), Kind: "implement", Status: "completed",
+			WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+			CreatedAt: now.Add(-time.Duration(n+1) * 5 * time.Minute),
+			PoolRoute: &FactoryProviderPoolRoute{Model: "vendor/flaky"},
+			Outcome: &FactoryOutcome{
+				EffectID: "fail", Confirmed: true,
+				Error: "request ceiling exceeded: no completion within 15m",
+			},
+		})
+	}
+	got := factoryHostSignals([]FactoryItem{item}, factoryDiskUse{}, now)
+	var failure *FactorySignal
+	for n := range got {
+		if got[n].Kind == "model_failures" {
+			failure = &got[n]
+		}
+	}
+	if failure == nil {
+		t.Fatalf("four failures in an hour raised no model_failures: %+v", got)
+	}
+	if failure.Severity != "warn" {
+		t.Fatalf("model_failures severity = %q, want warn", failure.Severity)
+	}
+
+	// Three in the last hour is not more than 3.
+	item.Effects = item.Effects[:3]
+	if got := factoryHostSignals([]FactoryItem{item}, factoryDiskUse{}, now); hasSignal(got, "model_failures") {
+		t.Fatalf("three failures raised model_failures: %+v", got)
+	}
+	// A failure an hour ago is outside the window.
+	item.Effects = append(item.Effects, FactoryEffect{
+		ID: "old", Kind: "implement", Status: "completed", WorkerRole: "implementer",
+		Round: 1, ApprovalRevision: 1, CreatedAt: now.Add(-2 * time.Hour),
+		PoolRoute: &FactoryProviderPoolRoute{Model: "vendor/flaky"},
+		Outcome:   &FactoryOutcome{EffectID: "old", Confirmed: true, Error: "factory: malformed report: bad json"},
+	})
+	if got := factoryHostSignals([]FactoryItem{item}, factoryDiskUse{}, now); hasSignal(got, "model_failures") {
+		t.Fatalf("an old failure raised model_failures: %+v", got)
+	}
+}
+
+// signalReviewFixture builds an item with n clean or sending-back review
+// effects for one model, the last escapes CI-checks as escapeCount counts.
+func signalReviewFixture(id, model string, reviewCount, escapeCount int, baseTime time.Time) FactoryItem {
+	item := signalTestItem(id, 10)
+	for n := 1; n <= reviewCount; n++ {
+		start := baseTime.Add(time.Duration(n*100) * time.Second)
+		end := start.Add(time.Duration(n*10) * time.Second)
+		round := signalReviewRound(n, nil)
+		round.HeadSHA = "head-" + string(rune('a'+n))
+		round.Review.Findings = []ReviewFinding{}
+		if n <= escapeCount {
+			round.CI = &FactoryCI{
+				HeadSHA:  round.HeadSHA,
+				Complete: true,
+				Checks: []FactoryCheck{{
+					Key: FactoryCheckKey{Kind: "check", Name: "test"}, SHA: round.HeadSHA,
+					Status: "completed", Conclusion: "failure",
+				}},
+			}
+		}
+		item.Rounds = append(item.Rounds, round)
+		item.Effects = append(item.Effects, signalReviewEffect(
+			"review-"+string(rune('a'+n)), n, model, start, end))
+		item.History = append(item.History, FactoryEvent{
+			At: end, Kind: "effect_completed", EffectID: "review-" + string(rune('a'+n)), Message: "review",
+		})
+	}
+	return item
+}
+
+func TestReviewStatsFixture(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	item := signalTestItem("stats-fixture", 10)
+	item.Draft.Config.ReviewerRouting = factoryModelRouting("vendor/a", "")
+	// Model vendor/a: four reviews over rounds 1..4, one sending back, one
+	// CI escape, a fixed finding answered in round 3.
+	item.Rounds = []FactoryRound{
+		signalReviewRound(1, []ReviewFinding{}),
+		signalReviewRound(2, []ReviewFinding{{Severity: "should-fix", Title: "Bad thing", Path: "a.go"}}),
+		signalReviewRound(3, []ReviewFinding{}),
+		signalReviewRound(4, []ReviewFinding{}),
+	}
+	item.Rounds[0].CI = &FactoryCI{HeadSHA: item.Rounds[0].HeadSHA, Complete: true, Checks: []FactoryCheck{{
+		Key: FactoryCheckKey{Kind: "check", Name: "test"}, SHA: item.Rounds[0].HeadSHA,
+		Status: "completed", Conclusion: "failure",
+	}}}
+	item.Rounds[2].Review.FindingAnswers = []FindingAnswer{{ID: "2/0", Fixed: true}}
+	for n := range item.Rounds {
+		idx := n + 1
+		start := now.Add(-time.Duration(idx) * time.Hour)
+		end := start.Add(time.Duration(idx*100) * time.Second)
+		item.Rounds[n].HeadSHA = "head-" + string(rune('0'+idx))
+		item.Rounds[n].Review.HeadSHA = item.Rounds[n].HeadSHA
+		if item.Rounds[n].CI != nil {
+			item.Rounds[n].CI.HeadSHA = item.Rounds[n].HeadSHA
+			item.Rounds[n].CI.Checks[0].SHA = item.Rounds[n].HeadSHA
+		}
+		effectID := "review-a-" + string(rune('0'+idx))
+		item.Effects = append(item.Effects, signalReviewEffect(effectID, idx, "vendor/a", start, end))
+		item.History = append(item.History, FactoryEvent{
+			At: end, Kind: "effect_completed", EffectID: effectID, Message: "review",
+		})
+	}
+	item.Rounds[2].Review.FindingAnswers = []FindingAnswer{{ID: "2/0", Fixed: true}}
+	// Model vendor/b: two clean reviews, grouped separately and sorted after
+	// vendor/a.
+	second := signalReviewFixture("stats-fixture-b", "vendor/b", 2, 0, now.Add(-30*time.Minute))
+	got := factoryReviewStatsOf([]FactoryItem{item, second}, now.Add(-7*24*time.Hour))
+	if len(got) != 2 {
+		t.Fatalf("stats = %+v, want two models", got)
+	}
+	if got[0].Model != "vendor/a" || got[1].Model != "vendor/b" {
+		t.Fatalf("models = %s, %s, want vendor/a, vendor/b", got[0].Model, got[1].Model)
+	}
+	if got[1].Reviews != 2 || got[1].CleanRate != 1 {
+		t.Fatalf("vendor/b = %+v, want 2 clean reviews", got[1])
+	}
+	s := got[0]
+	if s.Model != "vendor/a" || s.Reviews != 4 {
+		t.Fatalf("stats = %+v, want vendor/a with 4 reviews", s)
+	}
+	if s.SendBackPerReview != 0.25 {
+		t.Fatalf("sendBackPerReview = %v, want 0.25", s.SendBackPerReview)
+	}
+	if s.CleanRate != 0.75 {
+		t.Fatalf("cleanRate = %v, want 0.75", s.CleanRate)
+	}
+	if s.FixedRate != 1 {
+		t.Fatalf("fixedRate = %v, want 1", s.FixedRate)
+	}
+	if s.CIEscapes != 1 {
+		t.Fatalf("ciEscapes = %d, want 1", s.CIEscapes)
+	}
+	if s.MedianSeconds != 250 || s.P90Seconds != 400 {
+		t.Fatalf("median/p90 = %d/%d, want 250/400", s.MedianSeconds, s.P90Seconds)
+	}
+}
+
+func TestHostSignalReviewEscape(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	item := signalReviewFixture("signal-escape", "vendor/sloppy", 5, 2, now.Add(-24*time.Hour))
+	got := factoryHostSignals([]FactoryItem{item}, factoryDiskUse{}, now)
+	if !hasSignal(got, "review_escape") {
+		t.Fatalf("two of five clean reviews escaping raised no review_escape: %+v", got)
+	}
+	for _, s := range got {
+		if s.Kind == "review_escape" && s.Severity != "warn" {
+			t.Fatalf("review_escape severity = %q, want warn", s.Severity)
+		}
+	}
+	// One of five is 20%, below 35%.
+	item = signalReviewFixture("signal-escape-low", "vendor/sloppy", 5, 1, now.Add(-24*time.Hour))
+	if got := factoryHostSignals([]FactoryItem{item}, factoryDiskUse{}, now); hasSignal(got, "review_escape") {
+		t.Fatalf("one escape in five raised review_escape: %+v", got)
+	}
+	// Four reviews never warn, even with all four escaping.
+	item = signalReviewFixture("signal-escape-few", "vendor/sloppy", 4, 4, now.Add(-24*time.Hour))
+	if got := factoryHostSignals([]FactoryItem{item}, factoryDiskUse{}, now); hasSignal(got, "review_escape") {
+		t.Fatalf("four reviews raised review_escape: %+v", got)
+	}
+}
+
+func signalSeedItem(t *testing.T, store *FactoryStore, id string, mutate func(*FactoryItem)) FactoryItem {
+	t.Helper()
+	item, err := store.Create(factoryReqNamed(id, "Item "+id), time.Now().UTC())
+	if err != nil {
+		t.Fatalf("create %s: %v", id, err)
+	}
+	saved, err := store.Update(item.ID, "seed-"+id, item.Version, json.RawMessage(`{}`), func(dst *FactoryItem) error {
+		mutate(dst)
+		return nil
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("update %s: %v", id, err)
+	}
+	return saved
+}
+
+func TestSignalsCachedForTTL(t *testing.T) {
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	clock := newResilienceClock()
+	controller := NewFactoryController(store, nil, clock.now)
+	controller.SetTmpUse(func() factoryDiskUse { return factoryDiskUse{} })
+	item := signalSeedItem(t, store, "cached-item", func(dst *FactoryItem) {
+		dst.State = "implementing"
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: dst.Draft.Plan, Spec: dst.Draft.Spec, Config: dst.Draft.Config, PlanHash: FactoryPlanHash(dst.Draft.Plan, dst.Draft.Spec), ApprovedAt: clock.now()}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 2, At: clock.now()}}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, Causes: []string{contract.FactoryRoundCauseFirst}}}
+	})
+
+	first, _ := controller.factorySignalsAt(clock.now())
+	if len(first[item.ID]) == 0 {
+		t.Fatalf("the seeded item carries no signals: %+v", first)
+	}
+
+	// The item changes within the TTL: the cache keeps the signals it holds.
+	_, err = store.Update(item.ID, "change", item.Version, json.RawMessage(`{}`), func(dst *FactoryItem) error {
+		dst.Grants = append(dst.Grants, FactoryGrant{ID: "more", AdditionalRounds: 5, At: clock.now()})
+		return nil
+	}, clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(30 * time.Second)
+	cached, _ := controller.factorySignalsAt(clock.now())
+	if len(cached[item.ID]) == 0 {
+		t.Fatalf("the cache recomputed inside its TTL: %+v", cached)
+	}
+
+	// Past the TTL it recomputes from the journal.
+	clock.advance(31 * time.Second)
+	fresh, _ := controller.factorySignalsAt(clock.now())
+	if len(fresh[item.ID]) != 0 {
+		t.Fatalf("the cache did not recompute after its TTL: %+v", fresh)
+	}
+}
+
+func TestMCPReviewStatsTool(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	now := time.Now().UTC()
+	f.seedItem(t, "review-stats", func(dst *FactoryItem) error {
+		fixture := signalReviewFixture("review-stats", "vendor/a", 3, 1, now.Add(-time.Hour))
+		dst.State = "implementing"
+		dst.Rounds = fixture.Rounds
+		dst.Effects = fixture.Effects
+		dst.History = fixture.History
+		return nil
+	})
+	out := factoryToolOK(t, f.srv, f.token, factoryToolReviewStats, map[string]any{
+		"projectId": f.projectID, "days": 7,
+	})
+	raw, ok := out["stats"].([]any)
+	if !ok {
+		t.Fatalf("factory_review_stats answered no stats array: %v", out)
+	}
+	found := false
+	for _, entry := range raw {
+		stats, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if stats["model"] == "vendor/a" {
+			found = true
+			if reviews, _ := stats["reviews"].(float64); int(reviews) != 3 {
+				t.Fatalf("reviews = %v, want 3", stats["reviews"])
+			}
+			if escapes, _ := stats["ciEscapes"].(float64); int(escapes) != 1 {
+				t.Fatalf("ciEscapes = %v, want 1", stats["ciEscapes"])
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("factory_review_stats answered no vendor/a row: %v", out)
+	}
+}
+
+func TestHTTPReviewStats(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	controller := NewFactoryController(store, nil, func() time.Time { return now })
+	created, err := store.Create(factoryReqNamed("http-stats", "Stats"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := signalReviewFixture("http-stats", "vendor/a", 2, 1, now.Add(-time.Hour))
+	_, err = store.Update(created.ID, "seed", created.Version, json.RawMessage(`{}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Rounds = fixture.Rounds
+		dst.Effects = fixture.Effects
+		dst.History = fixture.History
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleet := NewFleet(NewWorkspace(t.TempDir()), "", nil, t.TempDir(), Limits{}, "")
+	t.Cleanup(fleet.Close)
+	srv := NewServer(fleet)
+	srv.factoryRoutes(NewFactoryAPI(store, controller, fleet))
+	rec := doReq(t, srv, http.MethodGet, "/api/factory/review-stats?days=7", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("review-stats answered %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Stats []FactoryReviewStats `json:"stats"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v\n%s", err, rec.Body.String())
+	}
+	if len(out.Stats) != 1 || out.Stats[0].Model != "vendor/a" || out.Stats[0].Reviews != 2 {
+		t.Fatalf("stats = %+v, want vendor/a with 2 reviews", out.Stats)
+	}
+	// An invalid days value is refused.
+	if rec := doReq(t, srv, http.MethodGet, "/api/factory/review-stats?days=abc", nil, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("days=abc answered %d, want 400", rec.Code)
+	}
+}

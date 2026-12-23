@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -1233,6 +1234,52 @@ func (g *factoryGit) BaseAdvanced(ctx context.Context, item FactoryItem, oldBase
 // and a caller reads no proof as "the person's" (design D2).
 func (g *factoryGit) HeadDescent(ctx context.Context, item FactoryItem, oldHead, newHead string) factoryBaseProof {
 	return g.BaseDescent(ctx, item, oldHead, newHead)
+}
+
+// holdCommits answers how many commits the branch added since oldHead and their
+// subject lines, at most 20, from the repository's mirror. A mirror or range
+// git cannot read answers none, so the release still applies with what the
+// branch's own head names.
+func (g *factoryGit) holdCommits(ctx context.Context, item FactoryItem, oldHead, newHead string) (int, []string) {
+	if g == nil || g.fleet == nil || g.fleet.git == nil || g.fleet.ws == nil || g.fleet.creds == nil {
+		return 0, nil
+	}
+	if !factoryCommitPattern.MatchString(oldHead) || !factoryCommitPattern.MatchString(newHead) {
+		return 0, nil
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return 0, nil
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return 0, nil
+	}
+	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		return 0, nil
+	}
+	count := 0
+	if out, err := g.git(ctx, mirror, "rev-list", "--count", oldHead+".."+newHead); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(out)); err == nil && n > 0 {
+			count = n
+		}
+	}
+	var subjects []string
+	if out, err := g.git(ctx, mirror, "log", "--format=%s", oldHead+".."+newHead); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			if s := strings.TrimSpace(line); s != "" {
+				subjects = append(subjects, s)
+				if len(subjects) == 20 {
+					break
+				}
+			}
+		}
+	}
+	if count == 0 {
+		count = len(subjects)
+	}
+	return count, subjects
 }
 
 // TreeOf answers the tree the commit sha names in the repository as the remote

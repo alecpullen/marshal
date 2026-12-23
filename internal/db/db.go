@@ -193,6 +193,8 @@ var migrationColumns = []columnAdd{
 	{"turn_metrics", "requests_known", "INTEGER NOT NULL DEFAULT 0"},
 	{"turn_metrics", "usage_gaps", "INTEGER NOT NULL DEFAULT 0"},
 	{"turn_metrics", "priced", "INTEGER NOT NULL DEFAULT 0"},
+	// Compaction-generated archive rows are marked so Recall skips them.
+	{"generation_turns", "compaction_scaffold", "INTEGER NOT NULL DEFAULT 0"},
 	// Which agent committed a write, so a stale-file error can name the writer.
 	{"file_writes", "written_by", "TEXT NOT NULL DEFAULT ''"},
 	{"file_reads", "revision", "INTEGER NOT NULL DEFAULT 0"},
@@ -319,6 +321,7 @@ var allowedTableInfo = map[string]bool{
 	"file_writes":         true,
 	"file_reads":          true,
 	"project_suggestions": true,
+	"generation_turns":    true,
 }
 
 // tableColumns returns the set of column names for the given table, read

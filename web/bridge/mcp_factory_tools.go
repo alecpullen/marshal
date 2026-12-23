@@ -3547,6 +3547,11 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	summaryArgs.Routes = factoryRouteWords(routes)
 	summary := factoryActSummary(action, items, summaryArgs)
 	apply := func(p factoryPrincipal) ([]FactoryItem, error) {
+		if p.ClientID != "" && strings.TrimSpace(c.Person) != "" {
+			// An MCP client registered with a person shows it as the hold's
+			// For when the call names none, so a team can tell whose hold it is.
+			p.ActorFor = strings.TrimSpace(c.Person)
+		}
 		return s.factoryToolActApply(r.Context(), action, a, items, commands, p)
 	}
 	// Taking over a person's hold always needs a user-direction receipt, even
@@ -3602,7 +3607,13 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 	}
 	result := factoryToolCommanded{ProjectID: a.ProjectID, Action: action, Items: make([]factoryToolCommandedItem, 0, len(saved))}
 	for _, item := range saved {
-		result.Items = append(result.Items, factoryToolCommandedItemOf(s.factoryToolLink(item.ID), item))
+		entry := factoryToolCommandedItemOf(s.factoryToolLink(item.ID), item)
+		if action == "hold" || action == "take_over" {
+			// A hold and a take over answer what the owner now needs to work
+			// on the branch, so the caller never has to read it from a status.
+			entry.Handover = factoryHoldHandover(item)
+		}
+		result.Items = append(result.Items, entry)
 	}
 	writeFactoryToolResult(w, id, result)
 }
@@ -4066,6 +4077,9 @@ type factoryToolCommandedItem struct {
 	State   string `json:"state"`
 	Version uint64 `json:"version"`
 	Link    string `json:"link,omitempty"`
+	// Handover is what a hold or a take over answers its owner: the branch,
+	// its head and base, the pull request and the checkout line (design D4).
+	Handover *contract.FactoryHoldHandover `json:"handover,omitempty"`
 }
 
 // factoryToolCommandedItemOf renders one item one call moved.
@@ -6788,7 +6802,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolAct,
-			"description": "Run one control on one or more factory items. A stop pauses an item — its checks and review wait while it is paused and resume continues it — and close is the one manual end, with an optional closePR that also closes the pull request. The controls are retry, stop, resume, close, reconcile, drop_need, adopt_head, delivery_choice, recover, stop_worker, discard or set_route. set_route moves the implementer, reviewer or follow-up reviewer route of approved items that are not waiting on a decision (queued, checking, reviewing, implementing, repairing, recovering, ready) without a retry or any rounds: pass the new route(s) once on the call and list every item to move. A worker that is running keeps its model; the next worker the factory starts for the role uses the new route. Items that are over, drafts and items with an authorized plan amendment waiting are refused, which refuses the whole call, so leave them out. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Two kinds are host-scoped instead and name no item: set_routes re-points the named model routes on every item in flight (or the items its itemIds and projectRoot narrow it to) and answers one result per item, and pause and a resume that names no item halt and release the host's factory. A resume that names items is the item control above: it continues the paused items and leaves the host's factory alone. Requires the operate capability. Approve, answer and accept have tools of their own.",
+			"description": "Run one control on one or more factory items. A stop pauses an item — its checks and review wait while it is paused and resume continues it — and close is the one manual end, with an optional closePR that also closes the pull request. The controls are retry, stop, resume, close, reconcile, drop_need, adopt_head, delivery_choice, recover, stop_worker, discard or set_route, and the holds are hold, extend_hold, release_hold and take_over. Hold an item before changing its branch outside the factory: while the hold stands the factory starts nothing on it, and only its owner may act on it. extend_hold moves the end time while the owner is still working, release_hold hands the work back to the factory with mode continue or finished, and take_over passes the hold to another person. A hold must never be left behind, so release it when the outside work is done. set_route moves the implementer, reviewer or follow-up reviewer route of approved items that are not waiting on a decision (queued, checking, reviewing, implementing, repairing, recovering, ready) without a retry or any rounds: pass the new route(s) once on the call and list every item to move. A worker that is running keeps its model; the next worker the factory starts for the role uses the new route. Items that are over, drafts and items with an authorized plan amendment waiting are refused, which refuses the whole call, so leave them out. The status's actions list is what the item admits now; an action it does not name is refused with the reason. Naming several items is one call and one confirmation: every item is checked before any is written, and a repeat of the same request id replays. Two kinds are host-scoped instead and name no item: set_routes re-points the named model routes on every item in flight (or the items its itemIds and projectRoot narrow it to) and answers one result per item, and pause and a resume that names no item halt and release the host's factory. A resume that names items is the item control above: it continues the paused items and leaves the host's factory alone. Requires the operate capability. Approve, answer and accept have tools of their own.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

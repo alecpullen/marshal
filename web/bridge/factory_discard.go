@@ -319,7 +319,7 @@ func (s *FactoryStore) Discard(req FactoryDiscardRequest, p *factoryPrincipal, n
 			// transport can say which one the caller must drop or include.
 			return nil, &factoryDiscardItemError{itemID: entry.ID, err: err}
 		}
-		if err := factoryHoldAdmits(next, FactoryCommand{Kind: "discard"}, p); err != nil {
+		if err := factoryHoldAdmits(next, FactoryCommand{Kind: "discard"}, p, now); err != nil {
 			// A held draft is changed by its owner alone (D6), and this route
 			// reaches the store without the controller's command path.
 			return nil, &factoryDiscardItemError{itemID: entry.ID, err: err}

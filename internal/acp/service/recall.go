@@ -284,10 +284,75 @@ func (s *Session) recallListing(database *db.DB, ref acpwire.RecallRef) ([]recal
 	return turns, index, nil
 }
 
+// The compaction rebuild's leading block: a copy of the goal, a progress
+// summary and a continuation instruction. New archives mark those rows; older
+// archives are recognised by this exact historical shape. The literals stay in
+// this service compatibility check so later producer wording changes do not
+// change how old rows are read.
+const (
+	compactionSummaryPrefix = "Progress summary (earlier transcript was compacted to fit the context budget):\n\n"
+	legacyContinuePlain     = "Continue the task from that summary. Do not repeat work the summary marks as completed."
+	legacyContinueRecall    = "Continue the task from that summary. Do not repeat work the summary marks as completed. The summary is lossy: if you need a specific detail from earlier — an exact command, an error message, a file path, a decision and its reasoning — call transcript_read with a \"query\" to search the archived transcript rather than guessing or redoing the work."
+)
+
+// legacyCompactionBlockStart returns the slice index of the copied goal at the
+// beginning of a later generation, or -1 when the generation does not start
+// with a complete unmarked compaction block. Only the leading position counts:
+// the same text repeated later in the generation is ordinary history.
+func legacyCompactionBlockStart(genSeq int, turns []db.ArchivedTurn) int {
+	if genSeq <= 0 || len(turns) < 3 {
+		return -1
+	}
+	idx := 0
+	if turns[0].Role == "system" {
+		idx++
+		// The optional context pack sits directly after the system prompt at
+		// slice index 1 / sequence 1.
+		if idx == 1 && idx < len(turns) && turns[idx].Role == "user" &&
+			turns[idx].TurnSeq == 1 &&
+			strings.HasPrefix(turns[idx].Content, "Project context pack:") {
+			idx++
+		}
+		// System skill bodies follow the prompt (or the pack).
+		for idx < len(turns) && turns[idx].Role == "system" {
+			idx++
+		}
+	}
+	if idx+2 >= len(turns) {
+		return -1
+	}
+	goal, summary, continuation := turns[idx], turns[idx+1], turns[idx+2]
+	if goal.CompactionScaffold || summary.CompactionScaffold || continuation.CompactionScaffold {
+		return -1
+	}
+	if goal.Role != "user" || strings.TrimSpace(goal.Content) == "" {
+		return -1
+	}
+	if summary.Role != "assistant" || !strings.HasPrefix(summary.Content, compactionSummaryPrefix) {
+		return -1
+	}
+	if strings.TrimSpace(strings.TrimPrefix(summary.Content, compactionSummaryPrefix)) == "" {
+		return -1
+	}
+	if continuation.Role != "user" {
+		return -1
+	}
+	if continuation.Content != legacyContinuePlain && continuation.Content != legacyContinueRecall {
+		return -1
+	}
+	if summary.TurnSeq != goal.TurnSeq+1 || continuation.TurnSeq != summary.TurnSeq+1 {
+		return -1
+	}
+	return idx
+}
+
 // recallEligibleArchived turns a generation's archived turns into candidates:
 // user turns, and the last assistant turn with an empty tool_calls before the
 // next user turn. Its neighbours are the same rule applied to the same turns.
+// Compaction-generated rows — marked, or a recognised legacy leading block —
+// are never candidates and never appear as neighbours.
 func recallEligibleArchived(sessionID string, genSeq int, turns []db.ArchivedTurn) []acpwire.RecallTurn {
+	legacyStart := legacyCompactionBlockStart(genSeq, turns)
 	var out []acpwire.RecallTurn
 	var segment []db.ArchivedTurn
 	flush := func() {
@@ -310,7 +375,13 @@ func recallEligibleArchived(sessionID string, genSeq int, turns []db.ArchivedTur
 		}
 		segment = nil
 	}
-	for _, t := range turns {
+	for i, t := range turns {
+		if t.CompactionScaffold {
+			continue
+		}
+		if legacyStart >= 0 && i >= legacyStart && i < legacyStart+3 {
+			continue
+		}
 		if t.Role == "user" {
 			flush()
 			if strings.TrimSpace(t.Content) != "" {

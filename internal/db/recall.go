@@ -106,6 +106,7 @@ func (db *DB) RecallArchivedPhrase(projectID int64, phrase string, limit int) ([
 		 JOIN agent_sessions s ON s.id = g.session_id
 		 WHERE generation_turns_fts MATCH ?
 		   AND s.project_id = ?
+		   AND t.compaction_scaffold = 0
 		 ORDER BY g.started_at DESC, t.turn_seq ASC
 		 LIMIT ?`,
 		ftsPhrase(phrase), projectID, limit,

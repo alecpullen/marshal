@@ -1396,6 +1396,7 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
 		b.WriteString(factoryImplementerStopsPrompt)
 		b.WriteString(factoryImplementerFactoryStepsPrompt)
+		b.WriteString(factoryHoldContinueSection(item))
 		b.WriteString(checkoutBehind)
 		if effect.Round > 1 {
 			b.WriteString("Write a clear plain-markdown engineering report for the pull request description. The report replaces the pull request's description: it must describe the whole change against its base as approved, keeps what is still true, and updates what this round changed. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
@@ -1487,6 +1488,42 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 	b.WriteString(factoryDeliveryBriefSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
+}
+
+// factoryHoldContinueSection tells the implementer about a hold the owner
+// released to carry on from, with who held the item, their reason and the
+// commits they pushed, as data in a fence.
+func factoryHoldContinueSection(item FactoryItem) string {
+	// The newest release in the history, not the newest event of any kind: a
+	// review, a check or an effect completion may sit between the release and
+	// the implement prompt that must still carry the owner's commits.
+	var ev FactoryEvent
+	found := false
+	for n := len(item.History) - 1; n >= 0; n-- {
+		if item.History[n].Kind == "hold_released" {
+			ev = item.History[n]
+			found = true
+			break
+		}
+	}
+	if !found {
+		return ""
+	}
+	prefix, commits, has := strings.Cut(ev.Message, "\n\ncommits added while held:\n```\n")
+	if !has {
+		return ""
+	}
+	commits = strings.TrimSuffix(commits, "\n```")
+	if commits == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("The item was held, and its owner has released it to carry on from the branch. ")
+	b.WriteString(prefix)
+	b.WriteString(". The commits added while held were:\n```\n")
+	b.WriteString(commits)
+	b.WriteString("\n```\n")
+	return b.String()
 }
 
 // factoryCheckoutBehindSection tells the implementer its checkout stands
@@ -2426,6 +2463,7 @@ func factoryCausesInOrder(causes []string) []string {
 		contract.FactoryRoundCauseConflict:     4,
 		contract.FactoryRoundCauseQuestion:     5,
 		contract.FactoryRoundCauseResume:       6,
+		contract.FactoryRoundCauseHeldWork:     7,
 	}
 	rank := func(name string) int {
 		if n, ok := order[name]; ok {

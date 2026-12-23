@@ -3040,7 +3040,7 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 			}
 			return fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, i.State)
 		}
-		if err := factoryHoldAdmits(*i, FactoryCommand{Kind: "edit_draft"}, &p); err != nil {
+		if err := factoryHoldAdmits(*i, FactoryCommand{Kind: "edit_draft"}, &p, now); err != nil {
 			// A held draft is edited by its owner alone (D6), and this route
 			// reaches the store without the controller's command path.
 			return err
@@ -3124,7 +3124,7 @@ func (s *FactoryStore) RefreshDraftSources(id, requestID string, expectedVersion
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be refreshed", ErrFactoryConflict, i.State)
 		}
-		if err := factoryHoldAdmits(*i, FactoryCommand{Kind: "sources_refresh"}, p); err != nil {
+		if err := factoryHoldAdmits(*i, FactoryCommand{Kind: "sources_refresh"}, p, now); err != nil {
 			// A held draft's sources are refreshed by its owner alone (D6),
 			// and this route reaches the store without the controller's
 			// command path.

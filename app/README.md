@@ -85,9 +85,17 @@ flutter run -d macos    # or: flutter run -d linux
 
 Linux desktop builds need GTK3 and AppIndicator development headers
 (`clang cmake ninja-build pkg-config libgtk-3-dev
-libayatana-appindicator3-dev` on Debian/Ubuntu). `tool/generate_tray_icon.py`
-regenerates `assets/tray.png`, a 22×22 black-on-transparent template image:
-macOS themes the menu bar itself, so the icon carries no colour of its own.
+libayatana-appindicator3-dev` on Debian/Ubuntu).
+
+## Icons
+
+[Marshal’s stepped M](brand/marshal.svg) is the master artwork. From `app/`,
+run `/usr/bin/python3 tool/generate_icons.py` on Linux with `python3-gi`,
+`gir1.2-gdkpixbuf-2.0` and `librsvg2-common` to regenerate the launchers,
+Android vectors, web PNGs and 22×22 black tray template. The smallest icons omit the bands.
+The tray and Studio use bands fitted to their pixel grids. Keep the paths in
+`BrandMark` and the web startup screen in sync
+when changing the silhouette.
 
 ## On macOS
 

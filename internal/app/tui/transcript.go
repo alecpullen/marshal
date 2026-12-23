@@ -1251,9 +1251,9 @@ func renderQuestionPanel(q acpwire.QuestionRequest, width int) string {
 // persistent title bar.
 func renderWelcomeBanner(width int) string {
 	_ = width
-	dot := lipgloss.NewStyle().Foreground(accentColor).Render(glyph.Brand)
+	mark := lipgloss.NewStyle().Foreground(accentColor).Render(glyph.WelcomeMark)
 	brand := lipgloss.NewStyle().Foreground(accentColor).Bold(true).Render("marshal")
 	tagline := mutedStyle().Render("local-friendly coding agent")
 	cta := mutedStyle().Render("Type a question, or " + lipgloss.NewStyle().Bold(true).Render("/") + " for commands.")
-	return "  " + dot + " " + brand + dimSeparator + tagline + "\n\n  " + cta + "\n\n"
+	return "  " + mark + " " + brand + dimSeparator + tagline + "\n\n  " + cta + "\n\n"
 }

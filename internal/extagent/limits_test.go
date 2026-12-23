@@ -318,7 +318,11 @@ func TestLimitedAnswersItsOwnPermissions(t *testing.T) {
 
 	t.Run("own tool", func(t *testing.T) {
 		f := newLimitedFixture(t, nil)
-		answers := make(chan permissionOutcome, 1)
+		type answer struct {
+			outcome permissionOutcome
+			err     error
+		}
+		answers := make(chan answer, 1)
 		f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
 			raw, err := turn.Ask("session/request_permission", permissionParams(map[string]any{
 				"toolCallId": "c1",
@@ -327,15 +331,19 @@ func TestLimitedAnswersItsOwnPermissions(t *testing.T) {
 				"_meta":      map[string]any{"claudeCode": map[string]any{"toolName": "Bash"}},
 			}))
 			if err != nil {
+				// The turn stops and the connection closes: the request may
+				// be withdrawn before its refusal is read.
+				answers <- answer{err: err}
 				return "", err
 			}
-			var answer struct {
+			var decoded struct {
 				Outcome permissionOutcome `json:"outcome"`
 			}
-			if err := json.Unmarshal(raw, &answer); err != nil {
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				answers <- answer{err: err}
 				return "", err
 			}
-			answers <- answer.Outcome
+			answers <- answer{outcome: decoded.Outcome}
 			select {
 			case <-turn.Cancelled():
 			case <-time.After(2 * time.Second):
@@ -349,9 +357,14 @@ func TestLimitedAnswersItsOwnPermissions(t *testing.T) {
 		if err := f.run("run it"); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-		got := <-answers
-		if got.Outcome != "selected" || got.OptionID != "reject-once" {
-			t.Fatalf("permission answer = %+v, want reject-once selected", got)
+		var got answer
+		select {
+		case got = <-answers:
+		case <-time.After(2 * time.Second):
+			t.Fatal("the scripted agent never answered its permission request")
+		}
+		if got.err == nil && (got.outcome.Outcome != "selected" || got.outcome.OptionID != "reject-once") {
+			t.Fatalf("permission answer = %+v, want reject-once selected", got.outcome)
 		}
 		want := "Claude Code tried to use Bash, which is not one of Marshal's tools. The turn was stopped."
 		if !hasSystem(f.state, want) {

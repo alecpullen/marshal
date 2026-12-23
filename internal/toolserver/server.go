@@ -40,8 +40,9 @@ type Server struct {
 	waitCh chan struct{} // closed by the next tools/list; nil once listed
 	conns  map[net.Conn]bool
 
-	wg    sync.WaitGroup
-	slots chan struct{}
+	wg       sync.WaitGroup // serveConn goroutines
+	acceptWG sync.WaitGroup // the accept loop
+	slots    chan struct{}
 }
 
 // Listen serves on path, whose folder must be private to the user. The socket is 0600. A
@@ -101,7 +102,7 @@ func Listen(path string, tools func() *registry.Registry, log *slog.Logger) (*Se
 		conns:  map[net.Conn]bool{},
 		slots:  make(chan struct{}, maxConcurrent),
 	}
-	s.wg.Add(1)
+	s.acceptWG.Add(1)
 	go s.serve()
 	return s, nil
 }
@@ -128,6 +129,8 @@ func (s *Server) Connected(ctx context.Context) error {
 	select {
 	case <-ch:
 		return nil
+	case <-s.ctx.Done():
+		return s.ctx.Err()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -136,12 +139,15 @@ func (s *Server) Connected(ctx context.Context) error {
 // Close ends the listener and every connection, and removes the socket.
 func (s *Server) Close() error {
 	s.cancel()
+	err := s.ln.Close()
+	// Wait for the accept loop before closing connections: a connection it
+	// accepted just before the listener closed is recorded in conns first.
+	s.acceptWG.Wait()
 	s.mu.Lock()
 	for conn := range s.conns {
 		_ = conn.Close()
 	}
 	s.mu.Unlock()
-	err := s.ln.Close()
 	s.wg.Wait()
 	if errors.Is(err, net.ErrClosed) {
 		return nil
@@ -151,7 +157,8 @@ func (s *Server) Close() error {
 
 // serve accepts connections until the server is closed.
 func (s *Server) serve() {
-	defer s.wg.Done()
+	defer s.acceptWG.Done()
+	var backoff time.Duration
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
@@ -160,9 +167,31 @@ func (s *Server) serve() {
 				return
 			default:
 			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Temporary() {
+				if backoff == 0 {
+					backoff = 5 * time.Millisecond
+				} else {
+					backoff *= 2
+				}
+				if backoff > time.Second {
+					backoff = time.Second
+				}
+				s.log.Debug("toolserver: accept failed, retrying", "error", err, "backoff", backoff)
+				select {
+				case <-time.After(backoff):
+					continue
+				case <-s.ctx.Done():
+					return
+				}
+			}
+			// A permanent accept failure ends the server: fail Connected at
+			// once rather than waiting out a fresh timeout on every turn.
 			s.log.Debug("toolserver: accept failed", "error", err)
+			s.cancel()
 			return
 		}
+		backoff = 0
 		s.mu.Lock()
 		s.conns[conn] = true
 		s.mu.Unlock()
@@ -283,7 +312,11 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		return s.listTools(), nil
+		listed, listErr := s.listTools()
+		if listErr != nil {
+			return nil, listErr
+		}
+		return listed, nil
 	case "tools/call":
 		return s.callTool(ctx, params), nil
 	}
@@ -314,10 +347,14 @@ func servedName(name string) string {
 }
 
 // listTools answers tools/list from the current registry.
-func (s *Server) listTools() any {
+func (s *Server) listTools() (any, *rpcError) {
 	_, tools, err := tableOf(s.tools())
 	if err != nil {
-		s.log.Warn("toolserver: tools/list skipped a collision", "error", err)
+		// A collision means the tool list cannot be trusted: answer with an
+		// error and leave the Connected wait unanswered, so the turn fails
+		// closed instead of proceeding with zero tools.
+		s.log.Warn("toolserver: tools/list refused a collision", "error", err)
+		return nil, &rpcError{code: -32603, message: err.Error()}
 	}
 	listed := make([]any, 0, len(tools))
 	for _, tool := range tools {
@@ -341,7 +378,7 @@ func (s *Server) listTools() any {
 		s.waitCh = nil
 	}
 	s.mu.Unlock()
-	return map[string]any{"tools": listed}
+	return map[string]any{"tools": listed}, nil
 }
 
 // callTool answers tools/call by dispatching through the current registry.

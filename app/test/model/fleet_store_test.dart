@@ -336,6 +336,7 @@ void main() {
         command: 'goose',
         title: 'Goose',
         problem: problem.isEmpty ? null : problem,
+        plans: false,
       ),
     },
     detected: const [],

@@ -429,7 +429,9 @@ func (t *transcript) toolUpdate(u toolCallUpdate) {
 	}
 	cs.call.ID = u.ToolCallID
 	if u.Meta != nil {
-		cs.call.Name = toolName(t.kind, u.Meta)
+		if named := toolName(t.kind, u.Meta); named != "" {
+			cs.call.Name = named
+		}
 	}
 	cs.merge(u)
 

@@ -848,11 +848,14 @@ func (s *Server) validateThreadRunner(ctx context.Context, runner string) error 
 		if errors.As(err, &unsupported) {
 			return threadRunnerRefusal{message: "This daemon's marshal cannot run external agents yet."}
 		}
-		return err
+		// The control agent is not answering, rather than refusing this
+		// runner: a client distinguishes it from a bad runner.
+		return fmt.Errorf("%w: %v", ErrCoordinatorUnavailable, err)
 	}
 	var answer contract.ExternalAgents
 	if err := json.Unmarshal(raw, &answer); err != nil {
-		return fmt.Errorf("bridge: decode the external agents answer: %w", err)
+		// Decoding the control agent's answer failed, not the runner choice.
+		return fmt.Errorf("%w: decode the external agents answer: %v", ErrCoordinatorUnavailable, err)
 	}
 	entry, ok := answer.Agents[runner]
 	if !ok {

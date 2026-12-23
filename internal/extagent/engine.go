@@ -145,7 +145,8 @@ type Engine struct {
 	agentMode string
 
 	// kind is the limits form the configured agent's catalog entry takes
-	// ("claude" for claude-agent-acp). The run goroutine alone touches it.
+	// ("claude" for claude-agent-acp). Guarded by mu: ensure writes it and
+	// the connection's permission handler reads it.
 	kind string
 
 	// stopCh carries the name of a tool a limited turn tried to use that is not
@@ -409,8 +410,10 @@ func (e *Engine) ensure(ctx context.Context) error {
 
 	e.cfg = cfg
 	e.title = title
-	e.kind = kind
 	e.binding = binding
+	e.mu.Lock()
+	e.kind = kind
+	e.mu.Unlock()
 	if live {
 		return nil
 	}
@@ -832,7 +835,9 @@ func (e *Engine) turn(ctx context.Context, text string) (turnOutcome, error) {
 	}
 	tr := newTranscript(e.deps.State, e.title, e.now)
 	tr.onOptions = e.observeOptions
+	e.mu.Lock()
 	tr.kind = e.kind
+	e.mu.Unlock()
 	tr.limited = e.deps.Limits != nil
 	if tr.limited {
 		tr.onViolation = e.stopForTool
@@ -1370,7 +1375,10 @@ func (e *Engine) limitedPermission(raw json.RawMessage) (any, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, fmt.Errorf("session/request_permission: %v", err)
 	}
-	name := toolName(e.kind, req.ToolCall.Meta)
+	e.mu.Lock()
+	kind := e.kind
+	e.mu.Unlock()
+	name := toolName(kind, req.ToolCall.Meta)
 	if name == "" {
 		if tr := e.transcript(); tr != nil {
 			if call, ok := tr.known(req.ToolCall.ToolCallID); ok {

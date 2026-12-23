@@ -175,11 +175,14 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 		// A thread's session always carries limits. A tool server that could not
 		// start leaves an engine that refuses its turns with the reason rather
 		// than one that runs without limits.
-		limits, srv := rt.threadLimits(planningProjects(rt.additionalDirs))
+		limits, srv, limitErr := rt.threadLimits(planningProjects(rt.additionalDirs))
 		deps.Limits = limits
-		if srv == nil {
+		switch {
+		case limitErr != nil:
+			deps.Dial = extagent.FailingDial(limitErr)
+		case srv == nil:
 			deps.Dial = extagent.FailingDial(errors.New(rt.threadServerFailure()))
-		} else {
+		default:
 			// Arm the wait before the process opens its session: the agent
 			// lists the tools while the session is being made.
 			deps.Dial = extagent.BeforeDial(deps.Dial, srv.Expect)
@@ -224,15 +227,17 @@ func (rt *Runtime) threadServerFailure() string {
 // threadLimits is what a thread's external agent session is held to: the
 // planning role's instructions, and the running marshal binary relaying stdio
 // to the thread's tool socket.
-func (rt *Runtime) threadLimits(projects []PlanningProject) (*extagent.Limits, *toolserver.Server) {
+func (rt *Runtime) threadLimits(projects []PlanningProject) (*extagent.Limits, *toolserver.Server, error) {
 	instructions := planningPrompt(projects)
 	executable, exeErr := os.Executable()
+	if exeErr != nil {
+		// The one MCP server the limited agent is given must be the running
+		// binary, never a PATH guess; fail closed instead.
+		return &extagent.Limits{Instructions: instructions}, nil, fmt.Errorf("Marshal's thread tools could not start: %v", exeErr)
+	}
 	args := []string{"mcp"}
 	if rt.toolServer != nil {
 		args = append(args, "--thread-socket", rt.toolServer.Path())
-	}
-	if exeErr != nil {
-		executable = "marshal"
 	}
 	limits := &extagent.Limits{
 		Instructions: instructions,
@@ -242,11 +247,11 @@ func (rt *Runtime) threadLimits(projects []PlanningProject) (*extagent.Limits, *
 	if rt.toolServer == nil {
 		reason := rt.threadServerFailure()
 		limits.Connected = func(context.Context) error { return errors.New(reason) }
-		return limits, nil
+		return limits, nil, nil
 	}
 	srv := rt.toolServer
 	limits.Connected = srv.Connected
-	return limits, srv
+	return limits, srv, nil
 }
 
 // threadProjectDenied is a thread's project that external agents may not run
@@ -272,6 +277,12 @@ func (rt *Runtime) threadAllowed(name string, roots []string) (bool, error) {
 	title := name
 	if agent, err := cfg.ExternalAgent(name); err == nil {
 		title = agent.Title(name)
+	}
+	if len(roots) == 0 {
+		// A thread with no registered project still runs in a folder: fail
+		// closed unless that folder is trusted or allowed, as an ordinary
+		// session does.
+		roots = []string{workingDir}
 	}
 	for _, root := range roots {
 		allowed, err := projects.Allowed(root)

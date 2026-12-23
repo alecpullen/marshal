@@ -13877,6 +13877,7 @@ class FactoryProvenance {
     this.role,
     this.authorityOrigin,
     this.actor,
+    this.threadID,
   });
 
   final String clientID;
@@ -13902,6 +13903,10 @@ class FactoryProvenance {
   /// and on one written by a path that records no actor, so those bytes are
   /// unchanged.
   final Actor? actor;
+  /// ThreadID is the Marshal thread whose session made the mutation, when one
+  /// did. It is appended last so an entry written before threads existed
+  /// marshals byte for byte as it always did.
+  final String? threadID;
 
   factory FactoryProvenance.fromJson(Map<String, dynamic> json) {
     return FactoryProvenance(
@@ -13920,6 +13925,7 @@ class FactoryProvenance {
         json['actor'],
         Actor.fromJson,
       ),
+      threadID: json['threadId'] as String?,
     );
   }
 
@@ -13952,6 +13958,9 @@ class FactoryProvenance {
     }
     if (actor != null) {
       json['actor'] = actor!.toJson();
+    }
+    if (threadID != null) {
+      json['threadId'] = threadID;
     }
     return json;
   }

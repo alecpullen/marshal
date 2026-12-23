@@ -175,6 +175,17 @@ func TestThreadDocumentRemoveKeepsVersions(t *testing.T) {
 	}
 }
 
+func TestThreadRestartNoticeMentionsDocuments(t *testing.T) {
+	with := composeThreadNotice([]string{"earlier"}, "next", true)
+	if !strings.Contains(with, "Its documents are saved. Read them with thread_documents and thread_read_document.") {
+		t.Fatalf("restart notice with documents = %q", with)
+	}
+	without := composeThreadNotice([]string{"earlier"}, "next", false)
+	if strings.Contains(without, "Its documents are saved") {
+		t.Fatalf("restart notice without documents = %q", without)
+	}
+}
+
 func TestThreadDocumentRoutes(t *testing.T) {
 	fx := newThreadFixture(t)
 	recA := fx.createThread(fx.projectA, "thread a", "req-doc-routes-a")

@@ -3,6 +3,8 @@ package bridge
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -352,9 +354,10 @@ func TestThreadSessionClosesAfterTenMinutes(t *testing.T) {
 	}
 }
 
-// TestThreadHasNoFactoryAccessYet pins that enrolling with a thread's working
-// directory answers unavailable and issues no credential.
-func TestThreadHasNoFactoryAccessYet(t *testing.T) {
+// TestThreadEnrollsAsItself pins that enrolling with a thread's working
+// directory binds to the thread while it is open, with its first project and
+// no coordinator task, and refuses another session's claim on that root.
+func TestThreadEnrollsAsItself(t *testing.T) {
 	fx := newThreadFixture(t)
 	ctx := ctlContext(t)
 	rec := fx.createThread(fx.projectA, "hello", "req-1")
@@ -371,11 +374,26 @@ func TestThreadHasNoFactoryAccessYet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enrollMarshalSession: %v", err)
 	}
-	if resp.State != marshalStateUnavailable {
-		t.Fatalf("enrollment state = %q, want unavailable", resp.State)
+	if resp.State != marshalStateConnected || resp.Token == "" {
+		t.Fatalf("enrollment = %+v, want connected with a credential", resp)
 	}
-	if resp.Token != "" {
-		t.Fatal("enrolling a thread issued a credential")
+	if resp.ProjectID != fx.projectA || resp.SessionID != current.SessionID {
+		t.Fatalf("enrollment = %+v, want project %s session %s", resp, fx.projectA, current.SessionID)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	req.Header.Set("Authorization", "Bearer "+resp.Token)
+	principal, ok := fx.srv.authenticateMCPPrincipal(req)
+	if !ok || !principal.Builtin {
+		t.Fatalf("thread credential did not authenticate as built-in: %+v", principal)
+	}
+	if principal.Binding.ThreadID != rec.ID || principal.Binding.CoordinatorTaskID != "" {
+		t.Fatalf("thread binding = %+v, want thread %s and no coordinator task", principal.Binding, rec.ID)
+	}
+	if _, err := fx.srv.enrollMarshalSession(MarshalEnrollmentRequest{
+		ProjectRoot: fx.workDir(rec.ID),
+		SessionID:   "another-session",
+	}); !errors.Is(err, errMarshalEnrollmentRefused) {
+		t.Fatalf("another session's enrollment = %v, want refusal", err)
 	}
 }
 

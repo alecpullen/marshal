@@ -140,6 +140,10 @@ type factoryMCPAuthorizer struct {
 	// server once the coordinator store is open, and it is nil on a bridge that
 	// keeps no coordinator, where no binding names a task at all.
 	primaryTask func(taskID string) bool
+	// threadOpen reports whether one Marshal thread exists and is open. It is
+	// installed by the server once the thread store is open, and it is nil on a
+	// bridge that keeps no threads, where no binding names one.
+	threadOpen func(threadID string) bool
 	// userDirection holds the receipts this bridge minted for built-in
 	// operations that act on a person's instruction and that no attempt has
 	// consumed yet, in mint order. now is the clock their expiry is read
@@ -734,6 +738,9 @@ func (a *factoryMCPAuthorizer) marshalStatusLocked(binding MarshalSessionBinding
 	if a.isPrimaryCoordinator(binding) {
 		base = marshalCoordinatorFactoryAccessDefault()
 	}
+	if strings.TrimSpace(binding.ThreadID) != "" {
+		base = marshalThreadFactoryAccess()
+	}
 	effective := resolveMarshalFactoryAccessFrom(base, project.Access)
 	source := map[string]string{"project": "default"}
 	if stored {
@@ -742,6 +749,11 @@ func (a *factoryMCPAuthorizer) marshalStatusLocked(binding MarshalSessionBinding
 	if override, ok := a.ws.marshalAccessOverride(binding.ProjectID, binding.SessionID, binding.WorkerID); ok && marshalOverrideApplies(override, binding) {
 		effective = resolveMarshalFactoryAccessFrom(base, project.Access, override.Access)
 		source["session"] = "override"
+	}
+	if strings.TrimSpace(binding.ThreadID) != "" {
+		// A thread's own settings can never widen it past the role's limits:
+		// the limit is applied last, after every project and session layer.
+		effective = limitThreadAccess(effective)
 	}
 	return MarshalConnectionStatus{
 		State:      marshalStateConnected,
@@ -771,6 +783,13 @@ func (a *factoryMCPAuthorizer) validMarshalBindingLocked(binding MarshalSessionB
 	// an ID this store did not mint names no project.
 	if _, ok := a.ws.ProjectRootByID(binding.ProjectID); !ok {
 		return errFactoryDenied
+	}
+	// A thread's credential dies with the thread: a closed or gone thread is
+	// refused on every call, whatever the enrollment still holds.
+	if threadID := strings.TrimSpace(binding.ThreadID); threadID != "" {
+		if a.threadOpen == nil || !a.threadOpen(threadID) {
+			return errFactoryDenied
+		}
 	}
 	return nil
 }

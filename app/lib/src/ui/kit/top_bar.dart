@@ -11,6 +11,7 @@ import 'icon_btn.dart';
 import 'menu.dart';
 import 'meter.dart';
 import 'press.dart';
+import 'split_btn.dart';
 import 'surface.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -253,7 +254,7 @@ class TopBar extends StatelessWidget {
   /// enlarged text that is too narrow in text units (`giveWay`) the second row
   /// keeps only the actions.
   Widget _compact(Ember e, TelemetryUsage? usage, {bool giveWay = false}) {
-    // Icons alone sit beside the title: a row of their own holding one `+`
+    // Icons alone, and New, sit beside the title: a row of their own holding one `+`
     // is a control wrapped for nothing.
     final inline =
         subtitle == null &&
@@ -261,7 +262,10 @@ class TopBar extends StatelessWidget {
         facts.isEmpty &&
         usage == null &&
         actions.every(
-          (action) => action is IconBtn || (action is Menu && action.icon),
+          (action) =>
+              action is IconBtn ||
+              action is SplitBtn ||
+              (action is Menu && action.icon),
         );
     final second = inline
         ? false

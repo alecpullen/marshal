@@ -33,6 +33,21 @@ class ComposerChip {
   final String? tooltip;
 }
 
+/// One chip of a composer that chooses something before a send: the project,
+/// who runs it. [label] is the value in use.
+@immutable
+class ComposerPick {
+  const ComposerPick({
+    required this.label,
+    required this.tooltip,
+    required this.choices,
+  });
+
+  final String label;
+  final String tooltip;
+  final List<MenuChoice> choices;
+}
+
 /// The one field a thread is driven from (design-system.md §5): the text, the
 /// permission mode and the model, and the button that sends or steers.
 ///
@@ -67,7 +82,29 @@ class Composer extends StatelessWidget {
     this.chips = const [],
     this.onAttach,
     this.focusNode,
+    this.talk = false,
+    this.picks = const [],
+    this.attachChoices = const [],
+    this.autofocus = false,
+    this.sendBlocked,
   });
+
+  /// Drawn as a talk's box: the paperclip first, then the chips, and an arrow
+  /// for Send.
+  final bool talk;
+
+  /// Chips drawn before the model, on a [talk] box.
+  final List<ComposerPick> picks;
+
+  /// More the paperclip offers beside a file: a recipe, an issue. Empty makes
+  /// the paperclip open the file dialog at once.
+  final List<MenuChoice> attachChoices;
+
+  /// Why Send is off, said by its tooltip on a [talk] box.
+  final String? sendBlocked;
+
+  /// Whether the field takes the keyboard when it is drawn.
+  final bool autofocus;
 
   final TextEditingController controller;
 
@@ -195,6 +232,26 @@ class Composer extends StatelessWidget {
     );
   }
 
+  Widget _paperclip() {
+    if (attachChoices.isEmpty) {
+      return IconBtn(
+        Glyphs.paperclip,
+        tooltip: 'Attach a text file',
+        onTap: onAttach,
+      );
+    }
+    return Menu(
+      icon: true,
+      choices: [
+        if (onAttach != null)
+          MenuChoice('A text file', 'From this computer', onSelect: onAttach),
+        ...attachChoices,
+      ],
+      anchor: (context, toggle) =>
+          IconBtn(Glyphs.paperclip, tooltip: 'Attach', onTap: toggle),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -306,7 +363,8 @@ class Composer extends StatelessWidget {
                 child: TextField(
                   controller: controller,
                   focusNode: focusNode,
-                  minLines: 1,
+                  autofocus: autofocus,
+                  minLines: talk && picks.isNotEmpty ? 3 : 1,
                   maxLines: 6,
                   style: e.body,
                   cursorColor: e.accent,
@@ -332,6 +390,23 @@ class Composer extends StatelessWidget {
                     runSpacing: Space.s6,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
+                      if (talk) _paperclip(),
+                      for (final pick in picks)
+                        _anchored(
+                          context,
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              maxWidth: Layout.sidebar,
+                            ),
+                            child: Pill.icon(
+                              pick.label,
+                              icon: Glyphs.chevron_down,
+                              tooltip: pick.tooltip,
+                            ),
+                          ),
+                          pick.choices,
+                          null,
+                        ),
                       if (mode != null)
                         _chip(
                           context,
@@ -380,11 +455,7 @@ class Composer extends StatelessWidget {
                           effortChoices,
                           onEffort,
                         ),
-                      IconBtn(
-                        Glyphs.paperclip,
-                        tooltip: 'Attach a text file',
-                        onTap: onAttach,
-                      ),
+                      if (!talk) _paperclip(),
                     ],
                   ),
                 ),
@@ -396,11 +467,19 @@ class Composer extends StatelessWidget {
                   children: [
                     if (running && onStop != null)
                       Btn('Stop', icon: Glyphs.stop, onTap: onStop),
-                    Btn.primary(
-                      running ? 'Steer' : 'Send',
-                      icon: Glyphs.arrow_up,
-                      onTap: onSend,
-                    ),
+                    if (talk)
+                      Btn.primary(
+                        '',
+                        icon: Glyphs.arrow_up,
+                        semanticLabel: sendBlocked ?? (running ? 'Steer' : 'Send'),
+                        onTap: onSend,
+                      )
+                    else
+                      Btn.primary(
+                        running ? 'Steer' : 'Send',
+                        icon: Glyphs.arrow_up,
+                        onTap: onSend,
+                      ),
                   ],
                 ),
               ],

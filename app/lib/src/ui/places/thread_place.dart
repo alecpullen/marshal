@@ -22,6 +22,7 @@ import '../new_work/project_composer.dart';
 import '../pulls/fix_control.dart' show pullCardActions;
 import '../pulls/merge_control.dart' show confirmMerge;
 import '../pulls/send_back_control.dart' show sendBackToAgent;
+import '../scope/services.dart' show Preferences;
 import '../scope/studio_scope.dart';
 import '../shell/placeholder.dart' show plannedPlace;
 import '../shell/shell.dart'
@@ -105,6 +106,30 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
   /// The composer's model: built once for this place, and disposed with it.
   late final NewWorkModel _model = widget.build(widget.host, widget.project);
 
+  /// What was typed for an agent not started, kept on this device so New
+  /// brings it back (marshal-threads T6).
+  static const _draftKey = 'agent-draft';
+  Preferences? _preferences;
+  String _savedDraft = '';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_preferences != null) return;
+    final preferences = StudioScope.maybeOf(context)?.preferences;
+    _preferences = preferences;
+    _savedDraft = preferences?.readPreference?.call(_draftKey) ?? '';
+    if (_model.prompt.isEmpty && _savedDraft.isNotEmpty) {
+      _model.prefill(_savedDraft);
+    }
+  }
+
+  void _saveDraft() {
+    if (_model.prompt == _savedDraft) return;
+    _savedDraft = _model.prompt;
+    _preferences?.writePreference?.call(_draftKey, _savedDraft);
+  }
+
   /// The project's working drafts, built once and reloaded when either chip
   /// moves: a draft never moves between projects, and a draft listed by one
   /// host is not on another.
@@ -116,12 +141,14 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
   void initState() {
     super.initState();
     _model.addListener(_projectChanged);
+    _model.addListener(_saveDraft);
     _buildDrafts();
   }
 
   @override
   void dispose() {
     _model.removeListener(_projectChanged);
+    _model.removeListener(_saveDraft);
     _drafts?.removeListener(_draftsChanged);
     _drafts?.dispose();
     _model.dispose();
@@ -233,8 +260,10 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
     onOpenDraft: _drafts == null
         ? null
         : (draft) => unawaited(_openDraft(draft)),
-    onStarted: (agentId) =>
-        widget.onStarted?.call(_model.host, _project, agentId),
+    onStarted: (agentId) {
+      _preferences?.writePreference?.call(_draftKey, '');
+      widget.onStarted?.call(_model.host, _project, agentId);
+    },
     onWorkItem: (prompt) => unawaited(_openWorkItem(prompt)),
     // The host the chips name now, which is the one Start would run on.
     onSetUpModel: widget.onSetUpModel == null

@@ -41,7 +41,7 @@ void main() {
 
   final search = find.byType(SearchButton);
   final fixed = find.byType(BarFixedGroup);
-  final newButton = find.widgetWithText(Btn, 'New');
+  final newButton = find.byType(SplitBtn);
 
   testWidgets('every place has the one bar, with search and the fixed group '
       'in the same rectangles', (tester) async {
@@ -96,7 +96,7 @@ void main() {
     await window(tester, 1440);
     await show(tester, 'now');
     final group = tester.element(fixed);
-    Focus.of(tester.element(inBar(find.text('New')))).requestFocus();
+    Focus.of(tester.element(inBar(find.text('New agent')))).requestFocus();
     await tester.pump();
     final focused = FocusManager.instance.primaryFocus;
     for (final name in ['pulls', 'library', 'automations', 'settings']) {
@@ -125,8 +125,8 @@ void main() {
     final inside = stops
         .takeWhile((each) => bar.contains(each.center))
         .toList();
-    // The mark, the search, the host, the usage, the tray and New.
-    expect(inside, hasLength(6));
+    // The mark, the search, the host, the usage, the tray and New's two parts.
+    expect(inside, hasLength(7));
     expect([
       for (final each in inside) each.left,
     ], orderedEquals([for (final each in inside) each.left]..sort()));
@@ -135,7 +135,7 @@ void main() {
       isTrue,
     );
     expect(
-      tester.getRect(find.byType(Sidebar)).contains(stops[6].center),
+      tester.getRect(find.byType(Sidebar)).contains(stops[7].center),
       isTrue,
       reason: 'the navigation comes after the bar',
     );
@@ -180,13 +180,12 @@ void main() {
     expect(inBar(find.byTooltip('Collapse the navigation')), findsOneWidget);
     expect(inBar(search), findsOneWidget);
     // Now's header row: its summary is the bar's facts, today's spend the
-    // fixed group's, and New work item is in New.
+    // fixed group's, and New offers an agent.
     expect(inBar(find.textContaining('need you')), findsOneWidget);
     expect(inBar(find.text(r'$4.20 today')), findsOneWidget);
-    await tester.tap(newButton);
+    await tester.tap(find.byTooltip('What to start'));
     await tester.pump();
-    expect(find.text('Hand a plan to the factory'), findsOneWidget);
-    expect(find.text('Start an agent and talk to it'), findsOneWidget);
+    expect(find.text('A coding agent working in a project'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
 

@@ -13,12 +13,13 @@ class BarFixedGroup extends StatelessWidget {
     required this.spendTooltip,
     required this.needsYou,
     required this.onNeedsYou,
-    required this.onNewConversation,
-    required this.onNewWorkItem,
+    required this.onNewThread,
+    required this.onNewAgent,
+    required this.agentFirst,
     required this.newLabel,
   });
 
-  /// Whether *New* is written beside its plus; false where room is short.
+  /// Whether the main part is written out; false where room is short.
   final bool newLabel;
 
   final ProviderUsageModel? usage;
@@ -28,8 +29,11 @@ class BarFixedGroup extends StatelessWidget {
   final String? spendTooltip;
   final int needsYou;
   final VoidCallback onNeedsYou;
-  final VoidCallback? onNewConversation;
-  final VoidCallback? onNewWorkItem;
+  final VoidCallback? onNewThread;
+  final VoidCallback? onNewAgent;
+
+  /// Whether the page on screen is one that starts agents.
+  final bool agentFirst;
 
   @override
   Widget build(BuildContext context) {
@@ -48,14 +52,13 @@ class BarFixedGroup extends StatelessWidget {
           count: needsYou,
           onTap: onNeedsYou,
         ),
-        if (onNewConversation case final conversation?) ...[
+        if (onNewThread != null || onNewAgent != null) ...[
           const SizedBox(width: Space.s12),
-          newMenu(
-            onConversation: conversation,
-            onWorkItem: onNewWorkItem,
-            anchor: (context, toggle) => newLabel
-                ? Btn('New', icon: Glyphs.plus, onTap: toggle)
-                : IconBtn(Glyphs.plus, tooltip: 'New', onTap: toggle),
+          newSplit(
+            agentFirst: agentFirst,
+            onThread: onNewThread,
+            onAgent: onNewAgent,
+            short: !newLabel,
           ),
         ],
       ],

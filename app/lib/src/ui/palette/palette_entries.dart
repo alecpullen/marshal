@@ -10,6 +10,7 @@ import '../kit/kit.dart';
 import '../now/now_asks.dart';
 import '../scope/studio_scope.dart';
 import '../settings/settings_place.dart';
+import '../shared/new_menu.dart';
 
 /// One item the palette lists, with the group it belongs to in words.
 @immutable
@@ -189,6 +190,7 @@ List<PaletteEntry> paletteEntries(
   void Function(Place place)? go,
   void Function(String host, String id)? openItem,
   VoidCallback? newWork,
+  VoidCallback? newThread,
   VoidCallback? newWorkItem,
   void Function(String query)? searchConversations,
   NowAskDesk? desk,
@@ -305,13 +307,25 @@ List<PaletteEntry> paletteEntries(
 
   // 4. The commands at the foot: starting an agent or a work item, each
   // omitted when the screen cannot do it, and searching agents.
+  final agentFirst = newStartsAgent(current.kind) || newThread == null;
+  if (newThread != null) {
+    entries.add(
+      PaletteEntry(
+        'New thread',
+        subtitle: 'Talk a feature through with Marshal',
+        group: 'Commands',
+        shortcut: agentFirst ? null : '⌘N',
+        onRun: newThread,
+      ),
+    );
+  }
   if (newWork != null) {
     entries.add(
       PaletteEntry(
         'New agent',
-        subtitle: 'Start an agent and talk to it',
+        subtitle: 'A coding agent working in a project',
         group: 'Commands',
-        shortcut: '⌘N',
+        shortcut: agentFirst ? '⌘N' : null,
         onRun: newWork,
       ),
     );
@@ -329,7 +343,7 @@ List<PaletteEntry> paletteEntries(
   entries.add(
     PaletteEntry(
       'Search agents for …',
-      subtitle: 'Find a thread, project, work item or worker',
+      subtitle: 'Find an agent, project, work item or worker',
       group: 'Commands',
       titleFor: (query) => query.trim().isEmpty
           ? 'Search agents for …'

@@ -1066,11 +1066,11 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(TabBarBottom),
-        matching: find.text('PRs'),
+        matching: find.text('Marshal'),
       ),
     );
     await tester.pump();
-    expect(opened, [const Place(PlaceKind.pulls)]);
+    expect(opened, [const Place.marshal()]);
   });
 
   testWidgets('planned places say so', (tester) async {
@@ -1439,7 +1439,7 @@ void main() {
     expect(find.byTooltip('Projects and threads'), findsNothing);
     expect(find.byTooltip('Search'), findsOneWidget);
     expect(find.byTooltip('Needs you'), findsNothing);
-    expect(find.byTooltip('New'), findsOneWidget);
+    expect(find.byType(SplitBtn), findsOneWidget);
     // Icons alone share the title's row: no second row for one `+`.
     expect(find.byType(Wrap), findsNothing);
   });
@@ -1473,14 +1473,17 @@ void main() {
           find.descendant(
             of: find.byType(Sidebar),
             matching: widget == IconBtn
-                ? find.byTooltip('New')
+                ? find.byType(SplitBtn)
                 : find.byType(widget),
           ),
           findsNothing,
         );
       }
       expect(
-        find.descendant(of: find.byType(StudioBar), matching: find.text('New')),
+        find.descendant(
+          of: find.byType(StudioBar),
+          matching: find.byType(SplitBtn),
+        ),
         findsOneWidget,
       );
     },
@@ -1905,13 +1908,11 @@ void main() {
     }
     await tester.pump();
 
-    await tester.tap(find.byTooltip('New'));
-    await tester.pump();
-    await tester.tap(find.text('New agent'));
+    await tester.tap(find.byTooltip('New agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('New agent'), findsOneWidget);
+    expect(find.text('Start a coding agent'), findsOneWidget);
   });
 
   testWidgets(
@@ -2001,7 +2002,7 @@ void main() {
         'Fix the login redirect',
       );
       await tester.pump();
-      await tester.tap(find.text('Send'));
+      await tester.tap(find.byTooltip('Send'));
       await settle(tester);
 
       List<String> writes(String host) => [
@@ -2714,8 +2715,8 @@ void main() {
     );
     expect(find.text('Work item brief'), findsOneWidget);
     expect(find.text('Review plan'), findsOneWidget);
-    expect(find.text('New agent'), findsNothing);
-    expect(find.text('Send'), findsNothing);
+    expect(find.text('Start a coding agent'), findsNothing);
+    expect(find.byTooltip('Send'), findsNothing);
   });
 
   group('Floor popup transcript modal', () {

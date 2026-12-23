@@ -83,6 +83,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Box', _boxes()),
         ..._section('Hairline', _hairlines()),
         ..._section('Btn', _buttons()),
+        ..._section('SplitBtn', _splitButtons()),
         ..._section('IconBtn', _iconButtons()),
         ..._section('Pill', _pills()),
         ..._section('Dot', _dots(e)),
@@ -128,6 +129,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('DetailPane', _detailPanes()),
         ..._section('PrCard', _pulls()),
         ..._section('ThreadRow', _threads()),
+        ..._section('TalkRow', _talkRows()),
         ..._section('TurnPrompt', _turnPrompts()),
         ..._section('StepHeader', _stepHeaders()),
         ..._section('TaskCard', _taskCards()),
@@ -1408,6 +1410,61 @@ class _GalleryState extends State<Gallery> {
     ),
   ];
 
+  List<Widget> _splitButtons() => [
+    SplitBtn(
+      label: 'New thread',
+      icon: Glyphs.plus,
+      onTap: _noop,
+      menuTooltip: 'What to start',
+      choices: [
+        MenuChoice(
+          'New thread',
+          'Talk a feature through with Marshal',
+          selected: true,
+          onSelect: _noop,
+        ),
+        MenuChoice(
+          'New agent',
+          'A coding agent working in a project',
+          onSelect: _noop,
+        ),
+      ],
+    ),
+  ];
+
+  List<Widget> _talkRows() => [
+    _narrow(
+      Layout.workList,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TalkRow(
+            title: 'Factory watch',
+            line: 'Watching 3 items',
+            icon: Glyphs.hexagon,
+            card: true,
+            onTap: _noop,
+          ),
+          TalkRow(
+            title: 'Export to CSV',
+            line: 'Which columns should it have?',
+            status: Status.needsYou,
+            age: '2m',
+            selected: true,
+            onTap: _noop,
+          ),
+          TalkRow(
+            title: 'Sign-in redirect',
+            line: 'Working',
+            status: Status.running,
+            age: '1h',
+            onTap: _noop,
+          ),
+        ],
+      ),
+    ),
+  ];
+
   List<Widget> _tabBarBottoms() => [
     _narrow(
       Layout.phone,
@@ -1415,7 +1472,7 @@ class _GalleryState extends State<Gallery> {
         tabs: const [
           BottomTab('Now', Glyphs.clock, badge: 3),
           BottomTab('Work', Glyphs.line_horizontal_3),
-          BottomTab('PRs', Glyphs.arrow_branch),
+          BottomTab('Marshal', Glyphs.hexagon),
           BottomTab('Agents', Glyphs.text_bubble),
           BottomTab('More', Glyphs.ellipsis),
         ],
@@ -2450,6 +2507,30 @@ class _GalleryState extends State<Gallery> {
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Composer(
+            controller: _composer,
+            hint: 'What do you want to build?',
+            talk: true,
+            mode: null,
+            picks: [
+              ComposerPick(
+                label: 'marshal',
+                tooltip: 'Project',
+                choices: [
+                  MenuChoice('marshal', 'This project', onSelect: _noop),
+                ],
+              ),
+              ComposerPick(
+                label: 'Marshal',
+                tooltip: 'Who runs it',
+                choices: [
+                  MenuChoice('Marshal', 'On this host', onSelect: _noop),
+                ],
+              ),
+            ],
+            onSend: _noop,
+          ),
+          const SizedBox(height: Space.s16),
           Composer(
             controller: _composer,
             hint: 'Reply to the agent…',

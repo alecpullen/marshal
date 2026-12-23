@@ -1,0 +1,354 @@
+import 'dart:async';
+
+import '../../model/age.dart';
+import '../../model/marshal_watch_model.dart' show MarshalWatchModel;
+import '../../model/place.dart';
+import '../../model/talk_desk.dart';
+import '../../model/threads_model.dart';
+import '../automations/confirm_action.dart';
+import '../kit/kit.dart';
+
+/// The dot a thread is listed with.
+Status talkStatus(ThreadState state) => switch (state) {
+  ThreadState.threadAsking => Status.needsYou,
+  ThreadState.threadWorking => Status.running,
+  ThreadState.threadFailed => Status.failed,
+  ThreadState.threadIdle ||
+  ThreadState.threadClosed ||
+  ThreadState.unknown => Status.idle,
+};
+
+/// What a thread's menu offers: rename, close while it is open, and delete.
+List<MenuChoice> talkChoices(
+  BuildContext context,
+  ThreadsModel threads,
+  TalkEntry entry, {
+  VoidCallback? onDeleted,
+}) {
+  final (host: host, thread: thread) = entry;
+  Future<void> act(Future<void> Function() call) async {
+    try {
+      await call();
+    } catch (error) {
+      if (!context.mounted) return;
+      await Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'Not done',
+          child: Text(talkFailureWords(error), style: Ember.of(context).body),
+        ),
+      );
+    }
+  }
+
+  return [
+    MenuChoice(
+      'Rename',
+      'Change its title',
+      onSelect: () => unawaited(
+        showRenameThread(context, thread.title, (title) async {
+          await act(() => threads.rename(host, thread.id, title));
+        }),
+      ),
+    ),
+    if (thread.state != ThreadState.threadClosed)
+      MenuChoice(
+        'Close thread',
+        'Stops it for good. It stays readable',
+        onSelect: () => unawaited(
+          _confirm(
+            context,
+            question: 'Close ${thread.title}?',
+            loss: 'Its agent stops, and no more can be sent to it.',
+            label: 'Close thread',
+            run: () => act(() => threads.close(host, thread.id)),
+          ),
+        ),
+      ),
+    MenuChoice(
+      'Delete',
+      'Removes it and its messages',
+      onSelect: () => unawaited(
+        _confirm(
+          context,
+          question: 'Delete ${thread.title}?',
+          loss: 'The thread and its messages are removed for everyone.',
+          label: 'Delete',
+          run: () => act(() async {
+            await threads.delete(host, thread.id);
+            onDeleted?.call();
+          }),
+        ),
+      ),
+    ),
+  ];
+}
+
+Future<void> _confirm(
+  BuildContext context, {
+  required String question,
+  required String loss,
+  required String label,
+  required Future<void> Function() run,
+}) async {
+  final sure = await Sheet.show<bool>(
+    context,
+    Sheet(
+      title: label,
+      child: Builder(
+        builder: (context) => ConfirmAction(
+          question: question,
+          loss: loss,
+          confirmLabel: label,
+          onConfirm: () => Navigator.of(context).pop(true),
+          onCancel: () => Navigator.of(context).pop(false),
+        ),
+      ),
+    ),
+  );
+  if (sure == true) await run();
+}
+
+/// Asks for a thread's new title.
+Future<void> showRenameThread(
+  BuildContext context,
+  String title,
+  Future<void> Function(String title) rename,
+) async {
+  final next = await Sheet.show<String>(
+    context,
+    Sheet(
+      title: 'Rename thread',
+      child: _Rename(title: title),
+    ),
+  );
+  if (next == null || next.trim().isEmpty || next.trim() == title) return;
+  await rename(next.trim());
+}
+
+class _Rename extends StatefulWidget {
+  const _Rename({required this.title});
+
+  final String title;
+
+  @override
+  State<_Rename> createState() => _RenameState();
+}
+
+class _RenameState extends State<_Rename> {
+  late final _title = TextEditingController(text: widget.title);
+
+  @override
+  void dispose() {
+    _title.dispose();
+    super.dispose();
+  }
+
+  void _done() => Navigator.of(context).pop(_title.text);
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Field(
+        label: 'Title',
+        controller: _title,
+        autofocus: true,
+        onSubmitted: (_) => _done(),
+      ),
+      const SizedBox(height: Space.s12),
+      Btn.primary('Rename', onTap: _done),
+    ],
+  );
+}
+
+/// The Marshal page's list: Factory watch pinned, the threads newest first,
+/// and *Earlier* (marshal-threads T11).
+class TalkList extends StatefulWidget {
+  const TalkList({
+    super.key,
+    required this.desk,
+    required this.place,
+    required this.now,
+    required this.onOpen,
+    required this.watchHost,
+    this.watchedItems,
+  });
+
+  final TalkDesk desk;
+
+  /// The place open beside the list, which says which row is selected.
+  final Place place;
+  final DateTime now;
+  final void Function(Place place) onOpen;
+
+  /// The host whose Factory watch is pinned.
+  final String watchHost;
+
+  /// How many work items it watches, when they have been read.
+  final int? watchedItems;
+
+  @override
+  State<TalkList> createState() => _TalkListState();
+}
+
+class _TalkListState extends State<TalkList> {
+  bool _earlier = false;
+
+  String get _watchLine {
+    final watch = widget.desk.watch(widget.watchHost);
+    if (watch == null) return 'What the factory is doing';
+    final open = watch.decisions
+        .where((d) => d.status == MarshalDecisionStatus.marshalDecisionOpen)
+        .length;
+    if (open > 0) {
+      return open == 1 ? '1 decision waiting' : '$open decisions waiting';
+    }
+    if (watch.watching.paused) return 'Watching paused';
+    final items = widget.watchedItems;
+    final what = items == null
+        ? 'Watching'
+        : 'Watching $items ${items == 1 ? 'item' : 'items'}';
+    final at = DateTime.tryParse(watch.watching.lastCheckAt);
+    return at == null || at.year < 2000
+        ? '$what · not checked yet'
+        : '$what · checked ${MarshalWatchModel.ago(at, widget.now)}';
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([widget.desk, widget.desk.threads]),
+    builder: (context, _) => _list(context),
+  );
+
+  Widget _list(BuildContext context) {
+    final desk = widget.desk;
+    final threads = desk.threads;
+    final place = widget.place;
+    final entries = threads.entries;
+    final several = desk.store.hosts.length > 1;
+    final blank = place.talk == '';
+    final recent = [
+      for (final each in entries)
+        if (!talkIsEarlier(each.thread, widget.now)) each,
+    ];
+    final old = [
+      for (final each in entries)
+        if (talkIsEarlier(each.thread, widget.now)) each,
+    ];
+    final tasks = desk.earlier(widget.watchHost);
+    final watching =
+        place.kind == PlaceKind.marshal &&
+        place.talk == null &&
+        place.id == null &&
+        (place.host != null || place.draft != null);
+
+    Widget row(TalkEntry entry) {
+      final thread = entry.thread;
+      final at = DateTime.tryParse(thread.activeAt);
+      return TalkRow(
+        key: ValueKey('${entry.host}/${thread.id}'),
+        title: thread.title,
+        line: several ? '${entry.host} · ${thread.line}' : thread.line,
+        status: talkStatus(thread.state),
+        age: at == null ? null : relativeAge(at, widget.now),
+        selected: place.talk == thread.id,
+        onTap: () => widget.onOpen(Place.talk(host: entry.host, id: thread.id)),
+        choices: talkChoices(
+          context,
+          threads,
+          entry,
+          onDeleted: () {
+            if (place.talk == thread.id) widget.onOpen(const Place.talk());
+          },
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.all(Space.s8),
+      children: [
+        TalkRow(
+          card: true,
+          icon: Glyphs.hexagon,
+          title: 'Factory watch',
+          line: _watchLine,
+          selected: watching,
+          onTap: () => widget.onOpen(Place.marshal(host: widget.watchHost)),
+        ),
+        const SizedBox(height: Space.s16),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: Space.s12),
+          child: Label('Threads'),
+        ),
+        const SizedBox(height: Space.s4),
+        if (blank || desk.draft.draft.trim().isNotEmpty)
+          TalkRow(
+            title: 'New thread',
+            line: 'Not started',
+            selected: blank,
+            onTap: () => widget.onOpen(const Place.talk()),
+          ),
+        for (final MapEntry(key: host, value: why)
+            in threads.failures.entries)
+          Padding(
+            padding: const EdgeInsets.all(Space.s12),
+            child: StateMessage.error(
+              message: several ? '$host: $why' : why,
+              retry: StateAction(
+                'Try again',
+                onTap: () => unawaited(threads.refresh(host)),
+              ),
+            ),
+          ),
+        if (threads.loading)
+          const Padding(
+            padding: EdgeInsets.all(Space.s12),
+            child: StateMessage.loading(),
+          )
+        else if (entries.isEmpty && threads.failures.isEmpty && !blank)
+          Padding(
+            padding: const EdgeInsets.all(Space.s12),
+            child: StateMessage.empty(
+              message: 'No threads yet.',
+              action: StateAction(
+                'New thread',
+                onTap: () => widget.onOpen(const Place.talk()),
+              ),
+            ),
+          ),
+        for (final each in recent) row(each),
+        if (old.isNotEmpty || tasks.isNotEmpty) ...[
+          const SizedBox(height: Space.s12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Btn(
+              'Earlier',
+              icon: _earlier ? Glyphs.chevron_down : Glyphs.chevron_right,
+              onTap: () => setState(() => _earlier = !_earlier),
+            ),
+          ),
+          if (_earlier) ...[
+            for (final each in old) row(each),
+            for (final task in tasks)
+              TalkRow(
+                title: (task.title ?? '').trim().isEmpty
+                    ? 'Earlier talk'
+                    : task.title!.trim(),
+                line: 'Read only',
+                age: switch (DateTime.tryParse(task.updatedAt)) {
+                  final at? => relativeAge(at, widget.now),
+                  null => null,
+                },
+                selected: place.id == task.id,
+                onTap: () => widget.onOpen(
+                  Place.marshal(host: widget.watchHost, id: task.id),
+                ),
+              ),
+          ],
+        ],
+      ],
+    );
+  }
+}

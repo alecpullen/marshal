@@ -14,6 +14,7 @@ import '../client/contract.g.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'place.dart';
 import 'thread_view_state.dart';
+import 'threads_model.dart' show TalkRefusal;
 
 /// Where an independent send stands once the daemon has answered it, when the
 /// answer was not a plain acceptance (durable restart, plan 6 task 3).
@@ -1571,5 +1572,6 @@ class ComposerModel extends ChangeNotifier {
     super.dispose();
   }
 
-  static String _words(Object error) => describeFailure(error);
+  static String _words(Object error) =>
+      error is TalkRefusal ? error.words : describeFailure(error);
 }

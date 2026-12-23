@@ -176,6 +176,13 @@ until the work it names lands.
 | GET | `/api/marshal/watch` | marshalWatch | what Marshal is watching, asking and has done (marshal-always-on MA-2) |
 | POST | `/api/marshal/decisions/X/answer` | answerMarshalDecision | the person presses one option on a decision card (marshal-always-on MA-2) |
 | POST | `/api/marshal/watching` | setMarshalWatching | the person pauses or resumes Marshal's watch (marshal-always-on MA-3) |
+| GET | `/api/threads` | threads | the threads with Marshal (marshal-threads T11) |
+| POST | `/api/threads` | createThread | a thread starts with its first message (T6) |
+| PATCH | `/api/threads/X` | renameThread | rename a thread (T12) |
+| DELETE | `/api/threads/X` | deleteThread | delete a thread (T12) |
+| POST | `/api/threads/X/messages` | sendThreadMessage | say something in a thread (T7) |
+| POST | `/api/threads/X/open` | openThread | open a thread's session before reading its transcript (T11) |
+| POST | `/api/threads/X/close` | closeThread | close a thread (T12) |
 | POST | `/api/marshal/commitments/X/drop` | dropMarshalCommitment | the person stops Marshal watching one commitment (marshal-always-on MA-2) |
 | GET | `/api/marshal/access?host=…` | marshalAccess | the project page's section and a task's access row |
 | PUT | `/api/marshal/access/default` | putMarshalAccessDefault | the project page sets what Marshal may do |

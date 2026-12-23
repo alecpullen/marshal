@@ -9,6 +9,7 @@ import 'attention.dart';
 import 'fleet_store.dart';
 import 'nav_model.dart' show projectName;
 import 'thread_ref.dart';
+import 'threads_model.dart';
 import 'factory_store.dart';
 import 'work_item_model.dart' show asksOf, isConvergenceStop, isListedReady;
 
@@ -576,12 +577,14 @@ class InboxModel extends ChangeNotifier {
     this._store, {
     required this.client,
     this.factory,
+    this.threads,
     this.onAnswered,
     this.dismissForOperator,
     this.localHost = 'local',
   }) {
     _store.addListener(_rebuild);
     factory?.addListener(_rebuild);
+    threads?.addListener(_rebuild);
     _rebuild();
   }
 
@@ -595,6 +598,9 @@ class InboxModel extends ChangeNotifier {
   /// draft or a decision is never waiting with nothing showing it (F6
   /// decision 5). Null leaves the inbox to the fleet alone.
   final FactoryStore? factory;
+
+  /// The talks with Marshal, whose requests no fleet list carries.
+  final ThreadsModel? threads;
 
   /// Called with the ask's host after a network or draft answer posts
   /// successfully, so that host's signals are read again (spec D4). A failed
@@ -1230,6 +1236,20 @@ class InboxModel extends ChangeNotifier {
         );
         if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
       }
+      // A thread waiting on a person is an ask like any other (marshal-threads
+      // T15), and the same one its transcript pins.
+      for (final talk in threads?.entries ?? const <TalkEntry>[]) {
+        final pending = talk.thread.pending;
+        if (talk.host != host.name || pending == null) continue;
+        final thread = talkRef(host.name, talk.thread);
+        final ask = _askForPendingOn(
+          host.name,
+          thread,
+          pending,
+          thread.lastActive,
+        );
+        if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
+      }
       for (final draft in _drafts[host.name] ?? const <ReviewDraft>[]) {
         final ask = _askForDraft(host.name, draft);
         if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
@@ -1427,6 +1447,7 @@ class InboxModel extends ChangeNotifier {
     _choiceWaiters.clear();
     _store.removeListener(_rebuild);
     factory?.removeListener(_rebuild);
+    threads?.removeListener(_rebuild);
     super.dispose();
   }
 

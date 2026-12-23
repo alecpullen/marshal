@@ -240,6 +240,13 @@
     "body": []
   },
   {
+    "method": "closeThread",
+    "http": "POST",
+    "path": "/api/threads/thread-1/close",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "commands",
     "http": "GET",
     "path": "/api/sessions/session-1/commands",
@@ -442,6 +449,15 @@
     ]
   },
   {
+    "method": "createThread",
+    "http": "POST",
+    "path": "/api/threads",
+    "query": [],
+    "body": [
+      "message"
+    ]
+  },
+  {
     "method": "createWatch",
     "http": "POST",
     "path": "/api/watches",
@@ -560,6 +576,13 @@
     "method": "deleteSession",
     "http": "DELETE",
     "path": "/api/sessions/session-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "deleteThread",
+    "http": "DELETE",
+    "path": "/api/threads/thread-1",
     "query": [],
     "body": []
   },
@@ -1323,6 +1346,13 @@
     ]
   },
   {
+    "method": "openThread",
+    "http": "POST",
+    "path": "/api/threads/thread-1/open",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "operatorState",
     "http": "GET",
     "path": "/api/operator/state",
@@ -1833,6 +1863,15 @@
     "body": []
   },
   {
+    "method": "renameThread",
+    "http": "PATCH",
+    "path": "/api/threads/thread-1",
+    "query": [],
+    "body": [
+      "title"
+    ]
+  },
+  {
     "method": "repos",
     "http": "GET",
     "path": "/api/repos",
@@ -2137,6 +2176,16 @@
       "requestId"
     ],
     "body": []
+  },
+  {
+    "method": "sendThreadMessage",
+    "http": "POST",
+    "path": "/api/threads/thread-1/messages",
+    "query": [],
+    "body": [
+      "requestId",
+      "text"
+    ]
   },
   {
     "method": "sessionEvents",
@@ -2480,6 +2529,13 @@
     "method": "testPushDevice",
     "http": "POST",
     "path": "/api/push/subscriptions/device-1/test",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "threads",
+    "http": "GET",
+    "path": "/api/threads",
     "query": [],
     "body": []
   },

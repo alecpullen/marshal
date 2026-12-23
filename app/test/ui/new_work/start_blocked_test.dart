@@ -65,7 +65,7 @@ void main() {
     expect(find.text('Connect a model provider.'), findsOneWidget);
 
     // The press does nothing: the model refuses it before any request.
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Connect a model provider.'));
     await tester.pumpAndSettle();
     expect(model.started, isNull);
     expect(model.promptError, isNull);
@@ -93,7 +93,7 @@ void main() {
     await _pump(tester, model);
 
     model.prefill('Fix the failing test');
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Connect a model provider.'));
     await tester.pumpAndSettle();
 
     expect(model.started, isNull);
@@ -133,7 +133,7 @@ void main() {
     expect(find.text('Connect a model provider.'), findsNothing);
     expect(find.text('Set up a model'), findsNothing);
 
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(model.started, isNotNull);
   });
@@ -167,7 +167,7 @@ void main() {
     expect(model.startBlocked, isFalse);
     expect(find.text('Connect a model provider.'), findsNothing);
 
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(model.started, isNotNull);
   });

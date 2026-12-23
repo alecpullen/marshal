@@ -176,6 +176,9 @@ func TestThreadStates(t *testing.T) {
 		if view.State != contract.ThreadAsking || view.Line != "Waiting for your approval" {
 			t.Fatalf("approval view = %q %q, want asking/'Waiting for your approval'", view.State, view.Line)
 		}
+		if p := view.Pending; p == nil || p.Kind != contract.PendingApproval || p.ID != "tc-1" || p.SessionID != sessionID {
+			t.Fatalf("approval pending = %+v, want the parked approval", p)
+		}
 	})
 
 	t.Run("asking question", func(t *testing.T) {
@@ -197,6 +200,9 @@ func TestThreadStates(t *testing.T) {
 		decodeBody(t, resp, &view)
 		if view.State != contract.ThreadAsking || view.Line != "Which branch?" {
 			t.Fatalf("question view = %q %q, want asking/'Which branch?'", view.State, view.Line)
+		}
+		if p := view.Pending; p == nil || p.Kind != contract.PendingQuestion || len(p.Params) == 0 {
+			t.Fatalf("question pending = %+v, want the question with its payload", p)
 		}
 	})
 

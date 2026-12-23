@@ -249,8 +249,8 @@ void main() {
       findsOneWidget,
       reason: 'the studio project has no remembered thread, so it drafts',
     );
-    expect(find.text(studioRoot), findsOneWidget);
-    expect(find.text(localRoot), findsNothing);
+    expect(find.byTooltip(studioRoot), findsOneWidget);
+    expect(find.byTooltip(localRoot), findsNothing);
     expect(find.text('Step in the local project'), findsNothing);
     expect(store.memory.lastProject, (
       host: 'studio',
@@ -317,7 +317,7 @@ void main() {
     await settleIo(tester);
 
     expect(find.byType(ProjectComposer), findsOneWidget);
-    expect(find.text(root), findsOneWidget);
+    expect(find.byTooltip(root), findsOneWidget);
     expect(find.byType(ThreadScreen), findsNothing);
     expect(
       store.memory.threadFor('local', root),
@@ -353,16 +353,9 @@ void main() {
 
     expect(find.byType(ProjectComposer), findsOneWidget);
     expect(
-      find.text(root),
+      find.byTooltip(root),
       findsOneWidget,
       reason: 'the project the draft belongs to is above the input',
-    );
-    expect(
-      tester.getTopLeft(find.text(root)).dy,
-      lessThan(
-        tester.getTopLeft(find.text('What should it do? (optional)')).dy,
-      ),
-      reason: 'the identity sits above the input, not beside it',
     );
     expect(store.memory.lastProject, (
       host: 'local',
@@ -498,15 +491,13 @@ void main() {
     );
     await tester.pump();
 
-    // The Project override under Options moves the conversation to the other
-    // project, and the draft stays as it was typed.
-    await tester.tap(find.text(ProjectComposer.optionsLabel));
-    await tester.pump(const Duration(milliseconds: 400));
+    // The Project chip moves the agent to the other project, and the draft
+    // stays as it was typed.
     // The dialog reads this host's agents and the project's default beside
     // its lists (external agents, EA-2 task 11), so the chip is a menu only
     // once those have answered.
     await settleIo(tester);
-    await tester.tap(find.textContaining('Project:'));
+    await tester.tap(find.byTooltip(alpha));
     await tester.pump(const Duration(milliseconds: 400));
     // The menu lists both roots; the one this conversation is not in is the
     // choice.
@@ -523,7 +514,7 @@ void main() {
 
     // Send starts the agent in the project the chip names now, not the one
     // the conversation opened on.
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await settleIo(tester);
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -578,10 +569,10 @@ void main() {
       await settleIo(tester);
 
       expect(find.text('New work item'), findsOneWidget);
-      expect(find.text('New agent'), findsNothing);
+      expect(find.text('Start a coding agent'), findsNothing);
       expect(find.text('Work item brief'), findsOneWidget);
       expect(find.text('Review plan'), findsOneWidget);
-      expect(find.text('Send'), findsNothing);
+      expect(find.byTooltip('Send'), findsNothing);
 
       await tester.enterText(
         find.descendant(

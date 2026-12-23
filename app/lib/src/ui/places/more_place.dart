@@ -56,10 +56,14 @@ class MorePlace extends StatelessWidget {
           if (onSearch case final search?)
             RowItem(
               name: 'Search',
-              description: 'Places, threads and work items',
+              description: 'Places, agents and work items',
               onTap: search,
             ),
-          _place('Marshal', 'Direct work across projects', PlaceKind.marshal),
+          _place(
+            'Pull requests',
+            'Checks, reviews and merges',
+            PlaceKind.pulls,
+          ),
           _place('Library', 'Skills, plugins and memory', PlaceKind.library),
           _place(
             'Automations',

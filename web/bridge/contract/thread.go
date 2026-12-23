@@ -28,6 +28,9 @@ type Thread struct {
 	State     ThreadState `json:"state"`
 	// Line says in one sentence where it stands.
 	Line string `json:"line"`
+	// Pending is the request the thread's agent is waiting on while State is asking,
+	// so a list outside the thread can show the same ask and answer it.
+	Pending *PendingRequest `json:"pending,omitempty"`
 	// RestartedAt is when the agent's session was lost and a new one began, nil when
 	// it never was. A screen says so in the thread.
 	RestartedAt *time.Time `json:"restartedAt,omitempty"`

@@ -89,7 +89,7 @@ void main() {
     addTearDown(model.dispose);
     await _pump(tester, model);
 
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
 
     expect(find.text('Allow external agents in marshal?'), findsOneWidget);
@@ -114,7 +114,7 @@ void main() {
     addTearDown(model.dispose);
     await _pump(tester, model);
 
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Allow and start'));
     await tester.pumpAndSettle();
@@ -132,7 +132,7 @@ void main() {
     await tester.enterText(find.byType(EditableText), 'Fix the login redirect');
     await tester.pump();
 
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Not now'));
     await tester.pumpAndSettle();
@@ -153,7 +153,7 @@ void main() {
     await tester.tap(find.text(ProjectComposer.optionsLabel));
     await tester.pumpAndSettle();
 
-    expect(find.text('Agent: Claude Agent'), findsOneWidget);
+    expect(find.text('Claude Agent'), findsOneWidget);
   });
 
   testWidgets('the chip is absent on a host with no route', (tester) async {

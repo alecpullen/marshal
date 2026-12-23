@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'press.dart';
+import 'tip.dart';
 
 /// A text button (design-system.md §5): plain, or primary in `accent`.
 ///
@@ -24,6 +25,7 @@ class Btn extends StatelessWidget {
     this.pill = false,
     this.tall = false,
     this.height,
+    this.semanticLabel,
   }) : primary = false;
 
   /// The one primary action in its group: filled with `accent`.
@@ -36,10 +38,14 @@ class Btn extends StatelessWidget {
     this.pill = false,
     this.tall = false,
     this.height,
+    this.semanticLabel,
   }) : primary = true,
        selected = false;
 
   final String label;
+
+  /// The control's name where [label] is empty and only the icon is drawn.
+  final String? semanticLabel;
   final VoidCallback? onTap;
 
   /// An optional icon before the label.
@@ -72,8 +78,9 @@ class Btn extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    return Press(
+    final control = Press(
       onTap: onTap,
+      semanticLabel: semanticLabel,
       builder: (context, state) {
         final filled = primary && state.enabled;
         final chosen = selected && !primary;
@@ -120,7 +127,7 @@ class Btn extends StatelessWidget {
             children: [
               if (icon != null) ...[
                 Icon(icon, size: Sizes.iconRow, color: ink),
-                const SizedBox(width: Space.s6),
+                if (label.isNotEmpty) const SizedBox(width: Space.s6),
               ],
               Flexible(
                 child: Text(
@@ -150,5 +157,10 @@ class Btn extends StatelessWidget {
         return body;
       },
     );
+    // Over the control, not inside it, so the tooltip is the control's own.
+    if (semanticLabel case final name? when label.isEmpty) {
+      return Tip(message: name, child: control);
+    }
+    return control;
   }
 }

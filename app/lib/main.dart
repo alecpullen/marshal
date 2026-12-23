@@ -81,6 +81,7 @@ import 'src/model/share_model.dart';
 import 'src/model/signals_store.dart';
 import 'src/model/stack_store.dart';
 import 'src/model/thread_inspector_models.dart';
+import 'src/model/talk_desk.dart';
 import 'src/model/thread_ref.dart' as threads;
 import 'src/model/usage_model.dart';
 import 'src/model/watches_model.dart';
@@ -221,9 +222,18 @@ Future<void> main([List<String> args = const []]) async {
   // it answered on, and its reads are what the Overview's card and the inbox's
   // network and draft asks come from.
   late final SignalsStore signals;
+  // The threads with Marshal on every host, and the boxes they are written in.
+  final talks = TalkDesk(
+    store: store,
+    clientFor: (name) => _clientFor(hosts, name),
+    pick: pickTextFile,
+    readPreference: preferenceStore?.read,
+    writePreference: preferenceStore?.write,
+  );
   final inbox = InboxModel(
     store,
     client: (name) => _clientFor(hosts, name),
+    threads: talks.threads,
     factory: factory,
     onAnswered: (host) => signals.refresh(host),
   );
@@ -359,6 +369,7 @@ Future<void> main([List<String> args = const []]) async {
   );
   final page = kIsWeb ? startPlaceFromPage(Uri.base) : null;
   final services = StudioServices(
+    talks: talks,
     fleet: FleetServices(
       store: store,
       // A thread place opens its own session's transcript on the client

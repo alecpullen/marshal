@@ -40,7 +40,12 @@ class ThreadRef {
     this.closed = false,
     this.messageCount,
     this.subagents,
+    this.talkId,
   });
+
+  /// The Marshal thread this session is, or null for any other session. An ask
+  /// on it opens that thread rather than a session's transcript.
+  final String? talkId;
 
   /// The host whose fleet reported it.
   final String host;

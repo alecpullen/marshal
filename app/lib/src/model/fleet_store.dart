@@ -329,6 +329,10 @@ class FleetStore extends ChangeNotifier {
   /// reads the watch again when this moves.
   int marshalWatchVersion(String host) => _state(host).marshalWatchSeq;
 
+  /// Bumped by each `threads` delta [host] sent. The delta carries no rows,
+  /// so whoever lists threads reads them again when this moves.
+  int threadsVersion(String host) => _state(host).threadsSeq;
+
   /// The listeners told which host sent a schedules delta, so a section that
   /// has shown its schedules reads them again instead of watching every
   /// fleet change for one.
@@ -754,10 +758,9 @@ class FleetStore extends ChangeNotifier {
           // with it: the Marshal page reads the watch again.
           state.marshalWatchSeq += 1;
         case 'threads':
-          // A thread changed. No Studio surface reads threads yet, and the
-          // frame names no agent row: accepted and set aside rather than
-          // parsed as a FleetDelta.
-          return;
+          // A thread changed. No rows travel with it: the threads are read
+          // again.
+          state.threadsSeq += 1;
         default:
           _applyFleetDelta(host, state, FleetDelta.fromJson(decoded));
       }
@@ -1222,6 +1225,9 @@ class _HostState {
   /// Bumped by each `marshal_watch` delta, so the Marshal page can tell a
   /// newer one from the same one seen again.
   int marshalWatchSeq = 0;
+
+  /// Bumped by each `threads` delta.
+  int threadsSeq = 0;
 
   /// Bumped by each read, so a slow answer cannot overwrite a newer one.
   int generation = 0;

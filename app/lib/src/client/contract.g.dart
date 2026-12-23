@@ -35189,6 +35189,7 @@ class Thread {
     this.sessionID,
     required this.state,
     required this.line,
+    this.pending,
     this.restartedAt,
     this.startedBy,
     this.host,
@@ -35210,6 +35211,9 @@ class Thread {
   final ThreadState state;
   /// Line says in one sentence where it stands.
   final String line;
+  /// Pending is the request the thread's agent is waiting on while State is asking,
+  /// so a list outside the thread can show the same ask and answer it.
+  final PendingRequest? pending;
   /// RestartedAt is when the agent's session was lost and a new one began, nil when
   /// it never was. A screen says so in the thread.
   final String? restartedAt;
@@ -35242,6 +35246,10 @@ class Thread {
       sessionID: json['sessionId'] as String?,
       state: state,
       line: json['line'] as String,
+      pending: _objectOrNull(
+        json['pending'],
+        PendingRequest.fromJson,
+      ),
       restartedAt: json['restartedAt'] as String?,
       startedBy: _objectOrNull(
         json['startedBy'],
@@ -35268,6 +35276,9 @@ class Thread {
     }
     json['state'] = rawEnums['state'] ?? state.wire;
     json['line'] = line;
+    if (pending != null) {
+      json['pending'] = pending!.toJson();
+    }
     if (restartedAt != null) {
       json['restartedAt'] = restartedAt;
     }

@@ -137,9 +137,9 @@ type SessionInfo struct {
 	// ownership cannot be read, so an old or unowned report never claims one.
 	ProjectRoot string    `json:"project_root,omitempty"`
 	StartedAt   time.Time `json:"started_at"`
-	EndedAt    time.Time `json:"ended_at"`
-	Turns      int       `json:"turns"`
-	ModelsUsed []string  `json:"models_used"`
+	EndedAt     time.Time `json:"ended_at"`
+	Turns       int       `json:"turns"`
+	ModelsUsed  []string  `json:"models_used"`
 }
 
 // ToolFailure is one deduplicated failed tool call, grouped by tool and

@@ -678,3 +678,23 @@ func TestExternalThreadKeepsItsOwnTools(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalFallbackSocketIsPrivateAndUnique(t *testing.T) {
+	// A server that did not start names a socket in the private folder it made,
+	// not a shared fixed path.
+	dir := t.TempDir()
+	failed := &externalTools{dir: dir}
+	if got, want := failed.socketPath(), filepath.Join(dir, "tools.sock"); got != want {
+		t.Fatalf("socketPath = %q, want %q", got, want)
+	}
+	// When even that folder could not be made, the path is unique per call and
+	// never the fixed shared one another local user could pre-create.
+	first := (&externalTools{}).socketPath()
+	second := (&externalTools{}).socketPath()
+	if first == second {
+		t.Fatalf("fallback socket path repeated: %q", first)
+	}
+	if first == filepath.Join(os.TempDir(), "marshal-tools", "tools.sock") {
+		t.Fatalf("fallback socket path is the fixed shared one: %q", first)
+	}
+}

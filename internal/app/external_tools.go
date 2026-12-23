@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"marshal/internal/acp/service"
 	"marshal/internal/acpwire"
@@ -76,29 +79,46 @@ func (rt *Runtime) newExternalTools(cred *marshalStudioCredential) *externalTool
 	t.registerProjectTools()
 	executable, exeErr := os.Executable()
 	if exeErr != nil {
+		t.dir = fallbackToolsDir()
 		t.startErr = fmt.Sprintf("Marshal's tools could not start: %v", exeErr)
 		return t
 	}
 	t.command = executable
 	dir, err := os.MkdirTemp("", "marshal-tools-")
 	if err != nil {
+		t.dir = fallbackToolsDir()
 		t.startErr = fmt.Sprintf("Marshal's tools could not start: %v", err)
 		return t
 	}
+	t.dir = dir
 	path := filepath.Join(dir, "tools.sock")
 	srv, err := toolserver.Listen(path, func() *registry.Registry { return t.registry() }, rt.Logger)
 	if err != nil {
-		_ = os.RemoveAll(dir)
+		// Keep the private folder: server() names its socket so the "marshal"
+		// server still takes the place of the person's own, and nothing listens
+		// there. Close removes the folder with the runtime.
 		t.startErr = fmt.Sprintf("Marshal's tools could not start: %v", err)
 		return t
 	}
 	t.srv = srv
-	t.dir = dir
 	srv.SetInstructions(externalToolsInstructions)
 	return t
 }
 
-// socketPath is where the tool server listens, or where it would have.
+// fallbackToolsDir is a per-run path under the system's temporary folder for a
+// server whose own folder could not be made. It is never a fixed name, so
+// another local user cannot pre-create the socket the agent would connect to.
+func fallbackToolsDir() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return filepath.Join(os.TempDir(), "marshal-tools-"+hex.EncodeToString(b[:]))
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("marshal-tools-%d-%d", os.Getpid(), time.Now().UnixNano()))
+}
+
+// socketPath is where the tool server listens, or where it would have. A
+// server that did not start names a path where nothing listens, in its own
+// unique folder, so the agent's relay cannot reach another user's server.
 func (t *externalTools) socketPath() string {
 	if t.srv != nil {
 		return t.srv.Path()
@@ -106,7 +126,7 @@ func (t *externalTools) socketPath() string {
 	if t.dir != "" {
 		return filepath.Join(t.dir, "tools.sock")
 	}
-	return filepath.Join(os.TempDir(), "marshal-tools", "tools.sock")
+	return filepath.Join(fallbackToolsDir(), "tools.sock")
 }
 
 // server is what the engine is given. It is never nil: a tool server that

@@ -3378,7 +3378,7 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	if err == nil {
 		newReg, err = composeConversation(rt.conversation, planningProjects(rt.additionalDirs), effectiveCfg, newRunner, newReg)
 		if err != nil {
-			closeCandidateRunner(newRunner, newMCP, newWatchMgr, newDesktopCloser)
+			err = errors.Join(err, closeCandidateRunner(newRunner, rt.Runner, newMCP, newWatchMgr, newDesktopCloser))
 		}
 	}
 	if err != nil {

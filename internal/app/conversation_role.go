@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"marshal/internal/agent"
@@ -62,20 +63,28 @@ func composeConversation(role conversationRole, projects []PlanningProject, cfg 
 
 // closeCandidateRunner releases the private resources of a rebuild whose
 // composeConversation failed, so the previous configuration can stay with
-// nothing leaked.
-func closeCandidateRunner(runner *agent.Runner, mcp MCPCloser, watchMgr *watch.Manager, desktop func()) {
+// nothing leaked. live is the runner currently installed: a candidate that
+// resumed a generation live is still archiving into shares that row, and
+// ending it here would close a generation the conversation still uses, so the
+// controller is closed the same way the failed-build path does
+// (GenerationIsInUse). The close error is returned for the caller to report.
+func closeCandidateRunner(runner, live *agent.Runner, mcp MCPCloser, watchMgr *watch.Manager, desktop func()) error {
+	var errs []error
 	if mcp != nil {
-		_ = mcp.Close()
+		errs = append(errs, mcp.Close())
 	}
 	if watchMgr != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = watchMgr.Close(ctx)
+		errs = append(errs, watchMgr.Close(ctx))
 		cancel()
 	}
 	if runner != nil && runner.Rollover != nil && runner.Rollover.Controller != nil {
-		_ = runner.Rollover.Close(context.Background())
+		if genID, _, _ := runner.Rollover.Controller.Current(); live == nil || !live.GenerationIsInUse(genID) {
+			errs = append(errs, runner.Rollover.Close(context.Background()))
+		}
 	}
 	if desktop != nil {
 		desktop()
 	}
+	return errors.Join(errs...)
 }

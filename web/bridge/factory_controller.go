@@ -1064,10 +1064,14 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 		last.Kind == "implement" && last.Status == "completed" && last.WorkerRole == "implementer" &&
 		last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "complete" &&
 		factoryRoundUnpublished(i) {
-		// Only a genuinely finished round resumes into publish. A turn that
-		// ended with needs_input asked the person a question and is not finished:
-		// its next step is the round's next implement, never a publish of a head
-		// the question may still change.
+		// Only a genuinely finished round resumes into publish (or the restack
+		// its unpublished base is owed). A turn that ended with needs_input
+		// asked the person a question and is not finished: its next step is the
+		// round's next implement, never a publish of a head the question may
+		// still change.
+		if step := factoryUnpublishedRoundStep(i); step != "" {
+			return step
+		}
 		return "publish"
 	}
 	_, e, err := AdvanceFactory(cleared, FactoryObservation{}, now)
@@ -1102,6 +1106,42 @@ func factoryRoundUnpublished(i FactoryItem) bool {
 		}
 	}
 	return true
+}
+
+// factoryUnpublishedRoundStep answers the step an unpublished round is owed
+// instead of a spawn (spec D4): a restack when the round's base is not the
+// item's stacked base, and a publish when it is. It stays empty when the item
+// has no implementer that is not retired to run either, so a lost implementer
+// still spawns.
+func factoryUnpublishedRoundStep(i FactoryItem) string {
+	if len(i.Rounds) == 0 || !factoryRoundUnpublished(i) {
+		return ""
+	}
+	if factoryWorker(i, "implementer") == nil {
+		return ""
+	}
+	// An item with no stack of its own has no stacked base to restack onto:
+	// the effects layer refuses a restack without a stack. Whatever moved the
+	// round's base (a conflict repair leaves an unstacked item's own base
+	// alone), its unpublished round owes a publish.
+	if i.Stack == nil {
+		return "publish"
+	}
+	if r := i.Rounds[len(i.Rounds)-1]; r.BaseSHA != i.BaseSHA {
+		return "restack"
+	}
+	return "publish"
+}
+
+// factoryRestackOldBase is the base a restack replays the item's own commits
+// from: the base the newest round stood on, else the base the last completed
+// stack or restack recorded on the item, never a base a plan the retry makes
+// has yet to stand on.
+func factoryRestackOldBase(i FactoryItem) string {
+	if n := len(i.Rounds); n > 0 && i.Rounds[n-1].BaseSHA != "" {
+		return i.Rounds[n-1].BaseSHA
+	}
+	return i.BaseSHA
 }
 
 // factoryParkedWaiting reports whether effect e is a park journalled by
@@ -1150,7 +1190,17 @@ func factoryParkedResumeTo(i FactoryItem) string {
 		if prev.ResumeTo == "" && factoryRoundUnpublished(i) {
 			// The park recorded no step because the round's head had never
 			// reached the remote: the resumed worker publishes it.
+			if step := factoryUnpublishedRoundStep(i); step != "" {
+				return step
+			}
 			return "publish"
+		}
+		if prev.ResumeTo == "spawn" {
+			// A spawn over an unpublished round is answered by the step the
+			// round is owed (spec D4).
+			if step := factoryUnpublishedRoundStep(i); step != "" {
+				return step
+			}
 		}
 		return prev.ResumeTo
 	}
@@ -1381,6 +1431,11 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 	}
 	if base != "" {
 		e.ExpectedBase = base
+	}
+	if kind == "restack" {
+		// The restack's own-commit range starts at the base the item stood on
+		// before the retry planned its new one (spec D1).
+		e.ExpectedBase = factoryRestackOldBase(*i)
 	}
 	if e.ExpectedBase == "" {
 		e.ExpectedBase = i.BaseSHA
@@ -2220,6 +2275,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 			kind = "spawn"
 			role = "implementer"
+			if step := factoryUnpublishedRoundStep(i); step != "" {
+				// An unpublished round with a live implementer is carried by a
+				// restack or a publish, never a spawn (spec D4).
+				kind = step
+			}
 		case "spawn":
 			if last.Outcome != nil && last.Outcome.Error != "" {
 				// A failed spawn made no worker, so the retry spawns again:
@@ -2227,6 +2287,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// there.
 				kind = "spawn"
 				role = last.WorkerRole
+				if role == "implementer" {
+					if step := factoryUnpublishedRoundStep(i); step != "" {
+						// The item has an unpublished round and its implementer
+						// still has its checkout: the retry carries the round
+						// instead of spawning over it (spec D3, D4).
+						kind = step
+					}
+				}
 			} else if last.WorkerRole == "implementer" && !factoryPROnBranch(i) {
 				// The new branch has no pull request of the item's own yet
 				// (factoryPROnBranch), so it is seeded as a first run's is.
@@ -2500,6 +2568,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// is cleared. A park or a resume of its own worker is the
 				// parked state itself, which the rules below already continue.
 				kind = last.ResumeTo
+				if kind == "spawn" {
+					// A spawn over an unpublished round is answered by the step
+					// the round is owed (spec D3, D4).
+					if step := factoryUnpublishedRoundStep(i); step != "" {
+						kind = step
+					}
+				}
 				if kind == "restack" && restackDeferred {
 					// The round the answer unblocks comes before the restack
 					// the park recorded.
@@ -7617,6 +7692,17 @@ func (c *FactoryController) retryNeedConflictStack(ctx context.Context, i Factor
 	next := factoryCopy(i)
 	next.Stack = &stack
 	next.History = append(next.History, FactoryEvent{At: now, Kind: "need_conflict_retry", Message: "a need moved or merged; stacking is tried again", Auto: true})
+	if factoryStackMade(i) {
+		// The item already stood on a base of its own: the retry continues with
+		// a restack, which the derivation plans from the stack left restacking
+		// (spec D1).
+		stack.State = factoryStackRestacking
+		next.Stack = &stack
+		next.State = "checking"
+	} else {
+		// An item that never had a base is stacked as a first run is.
+		next.State = "queued"
+	}
 	retried, err := c.internalUpdate(i, "need_conflict_retry", func(dst *FactoryItem) error {
 		*dst = next
 		dst.Version = i.Version
@@ -7624,6 +7710,9 @@ func (c *FactoryController) retryNeedConflictStack(ctx context.Context, i Factor
 	})
 	if err != nil {
 		return err
+	}
+	if factoryStackMade(i) {
+		return nil
 	}
 	return c.stackQueued(ctx, retried, view)
 }

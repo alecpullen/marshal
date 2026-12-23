@@ -717,9 +717,36 @@ func factoryRestackRePlanOwed(i FactoryItem) bool {
 		// uncommitted work is why the restack refused.
 		return false
 	}
+	if factoryNeedConflictRetryOwed(i) {
+		// A need conflict ended for an item that already had a base: the retry
+		// left its stack waiting and returned it to checking, and the new plan
+		// is the restack's (spec D1).
+		return true
+	}
 	last := factoryLastEffect(i)
 	return last != nil && last.Kind == "restack" && last.Status == "completed" && last.Outcome != nil &&
 		last.Outcome.Error != "" && last.Outcome.BaseSHA == ""
+}
+
+// factoryNeedConflictRetryOwed reports whether an item that already made a base
+// waited on a need conflict, the wait's need moved, and the retry left the item
+// in checking with its stack restacking to be planned again (spec D1). The
+// newest need-conflict event is the retry and the stack still says a restack is
+// owed; once the restack completes the stack is stacked again and the plan is no
+// longer owed.
+func factoryNeedConflictRetryOwed(i FactoryItem) bool {
+	if i.Stack == nil || i.Stack.State != factoryStackRestacking || !factoryStackMade(i) {
+		return false
+	}
+	for n := len(i.History) - 1; n >= 0; n-- {
+		switch i.History[n].Kind {
+		case "need_conflict_retry":
+			return true
+		case "need_conflict_waiting", "need_conflict_resolved", "need_conflict_answered":
+			return false
+		}
+	}
+	return false
 }
 
 // factoryRestackRepairBefore returns the restack whose conflict the effects
@@ -978,6 +1005,18 @@ func factoryStackNeverMade(i FactoryItem) bool {
 		}
 	}
 	return true
+}
+
+// factoryStackMade reports whether the item ever stood on a base of its own: a
+// stack of it completed without an error. Such an item is restacked when its
+// needs move, never stacked as a first run is.
+func factoryStackMade(i FactoryItem) bool {
+	for _, e := range i.Effects {
+		if e.Kind == "stack" && e.Status == "completed" && (e.Outcome == nil || e.Outcome.Error == "") {
+			return true
+		}
+	}
+	return false
 }
 
 // stackQueued journals and dispatches the `stack` effect that fixes a queued

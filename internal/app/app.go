@@ -159,6 +159,10 @@ type options struct {
 	// only by WithCoordinatorRole, so the TUI and every project session are
 	// unaffected.
 	coordinatorRole bool
+	// threadRole composes this runtime as a Marshal thread: the planning
+	// role's tools and prompt replace the standard ones (planning.go). It is
+	// set only by WithThreadRole.
+	threadRole bool
 	// externalAgent is the external agent the new session's turns run on
 	// (WithExternalAgent); "" is Marshal's own. It binds a new session only:
 	// a resumed session keeps the agent its binding names.

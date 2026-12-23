@@ -6,6 +6,7 @@ import (
 
 	"marshal/internal/agent"
 	"marshal/internal/app/config"
+	"marshal/internal/interaction"
 	"marshal/internal/tools/registry"
 	"marshal/internal/watch"
 )
@@ -32,6 +33,28 @@ func composeConversation(role conversationRole, projects []PlanningProject, cfg 
 			runner.Registry = reg
 			runner.Role = CoordinatorRole
 			runner.SystemPromptAddendum = withCoordinationAddendum(runner.SystemPromptAddendum)
+		}
+	case conversationThread:
+		planningReg, err := PlanningRegistry(reg, projects, cfg)
+		if err != nil {
+			empty := registry.New()
+			if runner != nil {
+				runner.Registry = empty
+			}
+			return empty, err
+		}
+		reg = planningReg
+		if runner != nil {
+			runner.Registry = reg
+			runner.Role = agent.RoleThread
+			runner.SystemPromptAddendum = planningPrompt(projects)
+			if runner.State != nil {
+				auto := false
+				system := false
+				if _, err := runner.State.ApplyInteraction(interaction.Patch{Auto: &auto, System: &system}); err != nil {
+					return reg, err
+				}
+			}
 		}
 	}
 	return reg, nil

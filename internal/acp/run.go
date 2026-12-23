@@ -131,12 +131,16 @@ func runWithConfig(ctx context.Context, stdin io.Reader, stdout io.Writer, cfg r
 }
 
 // RunOptions is what a stdio agent is told beyond its connection: whether
-// it composes its sessions as Marshal's coordinator conversation (D1).
+// it composes its sessions as Marshal's coordinator conversation (D1) or as a
+// Marshal thread.
 type RunOptions struct {
 	// Coordinator composes every runtime this host starts as Marshal's
 	// coordinator conversation: the coordination tool set and prompt replace
 	// the standard ones.
 	Coordinator bool
+	// Thread composes every runtime this host starts as a Marshal thread: the
+	// planning role's tools and prompt replace the standard ones.
+	Thread bool
 }
 
 // Run is the production entrypoint. It constructs the ACP server with
@@ -161,7 +165,7 @@ func RunWithOptions(ctx context.Context, stdin io.Reader, stdout, stderr io.Writ
 	err = runWithConfig(ctx, stdin, stdout, runConfig{
 		startRuntime: func(ctx context.Context, opts ...app.Option) (*app.Runtime, error) {
 			opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
-			opts = appendCoordinatorOptions(opts, runOpts.Coordinator)
+			opts = appendRoleOptions(opts, runOpts.Coordinator, runOpts.Thread)
 			return app.StartRuntime(ctx, opts...)
 		},
 		lister:   newPerCwdLister(),
@@ -175,6 +179,17 @@ func RunWithOptions(ctx context.Context, stdin io.Reader, stdout, stderr io.Writ
 // Marshal's coordinator conversation when the run asked for it. Every ACP runner
 // uses this one plain append rather than each deciding for itself.
 func appendCoordinatorOptions(opts []app.Option, coordinator bool) []app.Option {
+	return appendRoleOptions(opts, coordinator, false)
+}
+
+// appendRoleOptions appends the option that composes the runtime as Marshal's
+// coordinator conversation or as a Marshal thread. The two are exclusive; a
+// caller that names both gets the thread, and the command-line parser refuses
+// that pair before a runtime is started.
+func appendRoleOptions(opts []app.Option, coordinator, thread bool) []app.Option {
+	if thread {
+		return append(opts, app.WithThreadRole())
+	}
 	if coordinator {
 		return append(opts, app.WithCoordinatorRole())
 	}

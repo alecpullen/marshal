@@ -2602,7 +2602,10 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// the runner is handed is the role's view and the standard tools never
 	// enter it.
 	role := conversationProject
-	if runOpts.coordinatorRole {
+	switch {
+	case runOpts.threadRole:
+		role = conversationThread
+	case runOpts.coordinatorRole:
 		role = conversationCoordinator
 	}
 	if err == nil {

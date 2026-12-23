@@ -40,6 +40,9 @@ type ListenOptions struct {
 	// coordinator conversation: the coordination tool set and prompt replace
 	// the standard ones (D1).
 	Coordinator bool
+	// Thread composes every runtime this host starts as a Marshal thread: the
+	// planning role's tools and prompt replace the standard ones.
+	Thread bool
 }
 
 // ListenAndServe binds addr and serves the ACP protocol over successive
@@ -82,7 +85,7 @@ func ListenAndServeWithOptions(ctx context.Context, network, addr string, opts L
 	err = listenAndServeWithConfig(ctx, ln, runConfig{
 		startRuntime: func(_ context.Context, runtimeOpts ...app.Option) (*app.Runtime, error) {
 			runtimeOpts = append(runtimeOpts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
-			runtimeOpts = appendCoordinatorOptions(runtimeOpts, opts.Coordinator)
+			runtimeOpts = appendRoleOptions(runtimeOpts, opts.Coordinator, opts.Thread)
 			// The runtime is rooted in the host, not in the connection that
 			// asked for the session: this listener serves successive
 			// connections, and a session's turn must keep running when the one

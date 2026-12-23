@@ -14,6 +14,12 @@ import (
 // default model, enough for a runtime to build a runner.
 func writeRoleConfig(t *testing.T, home string) {
 	t.Helper()
+	writeRoleConfigExtra(t, home, "")
+}
+
+// writeRoleConfigExtra writes writeRoleConfig plus an extra TOML section.
+func writeRoleConfigExtra(t *testing.T, home, extra string) {
+	t.Helper()
 	path := config.UserConfigPath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		t.Fatalf("mkdir config dir: %v", err)
@@ -29,7 +35,7 @@ default = "mock/mock-model"
 
 [models.overrides."mock/mock-model"]
 tool_calling = "native"
-`
+` + extra
 	if err := os.WriteFile(path, []byte(body), 0644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
@@ -37,9 +43,14 @@ tool_calling = "native"
 
 func startRoleRuntime(t *testing.T, opts ...Option) *Runtime {
 	t.Helper()
+	return startRoleRuntimeExtra(t, "", opts...)
+}
+
+func startRoleRuntimeExtra(t *testing.T, extra string, opts ...Option) *Runtime {
+	t.Helper()
 	dir := t.TempDir()
 	home := t.TempDir()
-	writeRoleConfig(t, home)
+	writeRoleConfigExtra(t, home, extra)
 	base := []Option{
 		WithWorkingDir(dir),
 		WithHomeDir(home),

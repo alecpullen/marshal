@@ -477,7 +477,9 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 	// the states are only recorded (D5).
 	notables := marshalNotableChanges(prev, items, store.openCommitmentItemsLocked(), health)
 	// A change the person made is held and told with the next update, and
-	// does not start one, unless it finishes an open commitment (M15).
+	// does not start one, unless it finishes an open commitment (M15). The
+	// same read decides whether an existing hold's item was moved by the
+	// person, so a hold that only turns quiet still says the latest change.
 	itemByID := make(map[string]FactoryItem, len(items))
 	for _, item := range items {
 		if item.ID != "" {
@@ -485,16 +487,18 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 		}
 	}
 	openCommitments := store.openCommitmentItemListsLocked()
+	quietItems := make(map[string]bool, len(items))
+	for id, item := range itemByID {
+		if marshalPersonChange(item) && !marshalFinishesCommitment(id, openCommitments, nextStates) {
+			quietItems[id] = true
+		}
+	}
 	for i := range notables {
 		id := strings.TrimSpace(notables[i].ItemID)
 		if id == "" {
 			continue
 		}
-		item, ok := itemByID[id]
-		if !ok {
-			continue
-		}
-		if marshalPersonChange(item) && !marshalFinishesCommitment(id, openCommitments, nextStates) {
+		if quietItems[id] {
 			notables[i].Quiet = true
 		}
 	}
@@ -526,7 +530,8 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 	state.SchedulerSaid = said
 
 	heldBefore := len(state.Held)
-	heldNext := mergeMarshalNotables(state.Held, notables, current)
+	loudBefore := marshalLoud(state.Held)
+	heldNext := mergeMarshalNotables(state.Held, notables, current, quietItems)
 
 	// The cursor is encoded from the sequence and journal time the read
 	// answered, whatever else the pass decided.
@@ -578,7 +583,7 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 		visible.QuietChecks, visible.QuietSince = 0, nil
 		visibleChanged = true
 	}
-	if len(heldNext) != heldBefore {
+	if len(heldNext) != heldBefore || loud != loudBefore {
 		// The count a client draws is the durable half's, so any change in it
 		// is one for the page.
 		visibleChanged = true
@@ -625,7 +630,7 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 // that came back inside the window is not a story (D5). An item the read saw
 // somewhere else than its hold says updates the hold's words to stand now:
 // an update that says an item stopped, said of it moved on, would not be true.
-func mergeMarshalNotables(held []marshalNotable, notables []marshalNotable, current map[string]string) []marshalNotable {
+func mergeMarshalNotables(held []marshalNotable, notables []marshalNotable, current map[string]string, quietItems map[string]bool) []marshalNotable {
 	out := make([]marshalNotable, 0, len(held)+len(notables))
 	for _, h := range held {
 		if readState, inRead := current[h.ItemID]; inRead && readState == h.From {
@@ -657,7 +662,9 @@ func mergeMarshalNotables(held []marshalNotable, notables []marshalNotable, curr
 			// The item the hold names has moved again, to a state this read
 			// did not find notable: the hold's words follow it, so the
 			// eventual update says where it stands now, not where it was.
-			out[i].To, out[i].Detail = readState, marshalChangeWords(readState, h.To)
+			// Whether that latest change was the person's is the read's to
+			// say, so a loud hold the person answered stops waking Marshal.
+			out[i].To, out[i].Detail, out[i].Quiet = readState, marshalChangeWords(readState, h.To), quietItems[h.ItemID]
 		}
 	}
 	return out

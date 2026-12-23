@@ -708,6 +708,71 @@ func TestQuietChangeRidesWithTheNext(t *testing.T) {
 	}
 }
 
+// TestAnsweredQuestionTurnsTheHoldQuiet pins the two halves of "the latest
+// change decides": a loud hold whose item the person then moves (a needs_input
+// item answered, so it repairs) turns quiet in the merge, and the page hears
+// the change in the count it draws even though the hold count itself is
+// unchanged.
+func TestAnsweredQuestionTurnsTheHoldQuiet(t *testing.T) {
+	fx := newWatcherFixture(t)
+	session := fx.watchConversation()
+	item := fx.item("answer-quiet", "Ship the parser fix", "checking")
+	fx.pass()
+
+	fx.move(item.ID, func(dst *FactoryItem) error { dst.State = "needs_input"; return nil })
+	fx.pass()
+	state, watching := fx.state()
+	if len(state.Held) != 1 || state.Held[0].Quiet || watching.Held != 1 {
+		t.Fatalf("after the question held %+v visible %d, want one loud hold", state.Held, watching.Held)
+	}
+
+	svc, err := fx.srv.coordinatorAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	announcements := 0
+	store := svc.watch
+	store.mu.Lock()
+	previous := store.onChange
+	store.onChange = func() {
+		announcements++
+		if previous != nil {
+			previous()
+		}
+	}
+	store.mu.Unlock()
+
+	// The person answers, and the factory goes on repairing: no new notable is
+	// made, but the hold's latest change is the person's own.
+	fx.move(item.ID, func(dst *FactoryItem) error {
+		dst.State = "repairing"
+		dst.History = append(dst.History, FactoryEvent{Kind: "answer", At: fx.now})
+		return nil
+	})
+	fx.pass()
+	state, watching = fx.state()
+	if len(state.Held) != 1 || !state.Held[0].Quiet || watching.Held != 0 {
+		t.Fatalf("after the answer held %+v visible %d, want one quiet hold", state.Held, watching.Held)
+	}
+	if !state.FirstHeldAt.IsZero() {
+		t.Fatalf("firstHeldAt = %v, want zero while nothing loud is held", state.FirstHeldAt)
+	}
+	if announcements == 0 {
+		t.Fatal("the quiet count changed without announcing a delta to the page")
+	}
+
+	// Nothing wakes Marshal for the person's own answer.
+	fx.now = fx.now.Add(2 * marshalGather)
+	fx.pass()
+	fx.settleTurn()
+	if _, watching := fx.state(); len(watching.Updates) != 0 {
+		t.Fatalf("updates = %+v, want none for the person's answer", watching.Updates)
+	}
+	if receipts := fx.watchReceipts(session); len(receipts) != 0 {
+		t.Fatalf("the answer sent %d prompts, want none", len(receipts))
+	}
+}
+
 // TestFinishedCommitmentWakesMarshal pins the exception to M15: when the last
 // item of an open commitment closes, Marshal hears of it at once.
 func TestFinishedCommitmentWakesMarshal(t *testing.T) {

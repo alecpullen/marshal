@@ -357,6 +357,11 @@ func (s *Server) marshalStories(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		sort.SliceStable(lines, func(a, b int) bool { return lines[a].At.Before(lines[b].At) })
+		if len(lines) > marshalStoryLineLimit {
+			// Marshal's own actions are added after the journal's lines, so
+			// the cap is applied again to the story as served.
+			lines = lines[len(lines)-marshalStoryLineLimit:]
+		}
 		stories[i].Lines = lines
 		stories[i].OpenedAt = lines[0].At
 		stories[i].UpdatedAt = lines[len(lines)-1].At

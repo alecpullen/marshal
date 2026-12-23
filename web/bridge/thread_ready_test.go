@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/web/bridge/contract"
 )
@@ -63,30 +64,63 @@ func readyPlan(doc, key string, extra map[string]any) map[string]any {
 }
 
 // clearPending drops a thread's waiting first message so its state is the card's.
+// It repeats until the thread settles: a background delivery may already have
+// started the child and dispatched the turn, whose end records "bridge: child
+// stopped" after the failure was cleared.
 func (fx *threadAccessFixture) clearPending(t *testing.T, rec threadRecord) {
 	t.Helper()
-	if pc := fx.fleet.projectChild(fx.threads().store.WorkDir(rec.ID)); pc != nil {
-		pc.stop()
-		fx.fleet.forgetProjectChild(pc)
-	}
-	if _, err := fx.threads().store.Update(rec.ID, func(r *threadRecord) bool {
-		if r.Failure == "" {
-			return false
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if time.Now().After(deadline) {
+			t.Fatalf("thread %s did not settle after stopping its child", rec.ID)
 		}
-		r.Failure = ""
-		return true
-	}); err != nil {
-		t.Fatalf("clear failure: %v", err)
-	}
-	msg, ok, err := fx.threads().store.Pending(rec.ID)
-	if err != nil || !ok {
-		return
-	}
-	if err := fx.threads().store.DropPending(rec.ID, msg.RequestID); err != nil {
-		t.Fatalf("drop pending: %v", err)
-	}
-	if _, still, err := fx.threads().store.Pending(rec.ID); err != nil || still {
-		t.Fatalf("pending after drop = %v, %v", still, err)
+		// Hold the thread's lock while stopping the child, clearing the failure
+		// and dropping the waiting message: an in-flight delivery would
+		// otherwise record "bridge: child stopped" after the failure was
+		// cleared.
+		release := fx.threads().lockThread(rec.ID)
+		if pc := fx.fleet.projectChild(fx.threads().store.WorkDir(rec.ID)); pc != nil {
+			pc.stop()
+			fx.fleet.forgetProjectChild(pc)
+		}
+		if _, err := fx.threads().store.Update(rec.ID, func(r *threadRecord) bool {
+			if r.Failure == "" {
+				return false
+			}
+			r.Failure = ""
+			return true
+		}); err != nil {
+			release()
+			t.Fatalf("clear failure: %v", err)
+		}
+		msg, ok, err := fx.threads().store.Pending(rec.ID)
+		if err != nil {
+			release()
+			t.Fatalf("pending: %v", err)
+		}
+		if ok {
+			if err := fx.threads().store.DropPending(rec.ID, msg.RequestID); err != nil {
+				release()
+				t.Fatalf("drop pending: %v", err)
+			}
+		}
+		release()
+		settled, err := fx.threads().store.Get(rec.ID)
+		if err != nil {
+			t.Fatalf("thread record: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+		after, err := fx.threads().store.Get(rec.ID)
+		if err != nil {
+			t.Fatalf("thread record: %v", err)
+		}
+		_, pending, perr := fx.threads().store.Pending(rec.ID)
+		if perr != nil {
+			t.Fatalf("pending: %v", perr)
+		}
+		if after.Failure == "" && after.Revision == settled.Revision && !pending {
+			return
+		}
 	}
 }
 

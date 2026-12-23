@@ -322,7 +322,9 @@ func (s *Server) threadReadyCardView(rec threadRecord, stored threadReadyRecord)
 		return card
 	}
 	// Pressed: done when every plan has an item and, for start, is started or
-	// changed on the Work page since; else partial.
+	// changed on the Work page since; else partial. Changed still names what
+	// moved since the card was made, so a refused repeat explains itself.
+	card.Changed = s.threadReadyChanged(rec, stored)
 	done := true
 	for i := range card.Plans {
 		plan := &card.Plans[i]
@@ -391,6 +393,29 @@ func (s *Server) threadReadyChanged(rec threadRecord, stored threadReadyRecord) 
 		add("settings")
 	}
 	return changed
+}
+
+// threadReadyRepeatNeedsApproval reports whether a repeat press still has an
+// approval to attempt: a start press with a plan not yet started that either
+// has no item yet or has one still a draft on the Work page.
+func (s *Server) threadReadyRepeatNeedsApproval(stored threadReadyRecord) bool {
+	if stored.Card.Press != contract.ThreadPressStart {
+		return false
+	}
+	for _, plan := range stored.Card.Plans {
+		if plan.Started || plan.Problem == threadReadyEditedDraft {
+			continue
+		}
+		if plan.ItemID == "" {
+			return true
+		}
+		if s.factory != nil {
+			if item, gerr := s.factory.Get(plan.ItemID); gerr == nil && item.State == "draft" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // threadReadySettingsMoved reports whether any project's settings version moved
@@ -836,8 +861,9 @@ func (s *Server) threadReadyPress(ctx context.Context, rec threadRecord, card st
 		}
 		// Settings moved since the card was made: approving at the stored
 		// version would be refused for good, so the repeat says the card is
-		// changed instead and leaves everything as it is.
-		if s.threadReadySettingsMoved(stored) {
+		// changed instead and leaves everything as it is. A drafts press and a
+		// finished card attempt no approval, so they repeat as they are.
+		if s.threadReadyRepeatNeedsApproval(stored) && s.threadReadySettingsMoved(stored) {
 			return contract.ThreadReady{}, errThreadReadyChanged
 		}
 	}

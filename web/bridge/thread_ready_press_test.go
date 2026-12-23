@@ -519,6 +519,84 @@ func TestThreadPressRepeatSeesMovedSettings(t *testing.T) {
 	if body.Thread.ID != rec.ID || body.Thread.Ready == nil || body.Thread.Ready.State != contract.ThreadReadyPartial {
 		t.Fatalf("409 changed thread = %+v", body.Thread)
 	}
+	namedSettings := false
+	for _, name := range body.Thread.Ready.Changed {
+		if name == "settings" {
+			namedSettings = true
+		}
+	}
+	if !namedSettings {
+		t.Fatalf("409 changed names = %v, want settings", body.Thread.Ready.Changed)
+	}
+}
+
+// TestThreadPressRepeatAfterSettingsMovedStillFinishes checks that a repeat
+// press that attempts no approval repeats idempotently after the settings
+// moved: a drafts press still creates what is missing, and a done card answers
+// the done card.
+func TestThreadPressRepeatAfterSettingsMovedStillFinishes(t *testing.T) {
+	t.Run("drafts", func(t *testing.T) {
+		fx := newThreadReadyFixture(t)
+		rootB := t.TempDir()
+		if err := fx.fleet.ws.AddProject(rootB); err != nil {
+			t.Fatal(err)
+		}
+		projectB, _ := fx.fleet.ws.ProjectID(rootB)
+		rec := fx.newThread(fx.projectID, projectB)
+		token := fx.enroll(t, rec)
+		planA := fx.saveReadyDoc(t, token, "plan", "Plan A", "project a plan", 1)
+		planB := fx.saveReadyDoc(t, token, "plan", "Plan B", "project b plan", 2)
+		result := fx.makeReadyCard(t, token, "Two projects",
+			readyPlan(planA, "a", map[string]any{"projectId": fx.projectID}),
+			readyPlan(planB, "b", map[string]any{"projectId": projectB}),
+		)
+		card, _ := result["card"].(map[string]any)
+		cardID, _ := card["id"].(string)
+		flaky := &flakyFactory{FactoryAPI: fx.srv.factory, failSubmitAt: 2}
+		fx.srv.factory = flaky
+		resp, _ := fx.pressCard(t, rec, cardID, contract.ThreadPressDrafts)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("first press = %d %s", resp.Code, resp.Body.String())
+		}
+		flaky.mu.Lock()
+		flaky.failSubmitAt = 0
+		flaky.mu.Unlock()
+		// The settings move while the card waits for its repeat.
+		fx.putSettings(t, fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{TargetBranch: "main"}})
+		resp, body := fx.pressCard(t, rec, cardID, contract.ThreadPressDrafts)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("repeat press = %d %s", resp.Code, resp.Body.String())
+		}
+		ready, _ := body["ready"].(map[string]any)
+		if ready == nil || ready["state"] != "done" {
+			t.Fatalf("card after repeat = %v, want done", ready)
+		}
+		if items := fx.store.List(); len(items) != 2 {
+			t.Fatalf("items = %d, want 2", len(items))
+		}
+	})
+	t.Run("done", func(t *testing.T) {
+		fx := newThreadReadyFixture(t)
+		rec := fx.newThread(fx.projectID)
+		token := fx.enroll(t, rec)
+		cardID, _, _, _ := fx.makeTwoPlanCard(t, rec, token)
+		resp, _ := fx.pressCard(t, rec, cardID, contract.ThreadPressDrafts)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("press = %d %s", resp.Code, resp.Body.String())
+		}
+		fx.putSettings(t, fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{TargetBranch: "main"}})
+		resp, body := fx.pressCard(t, rec, cardID, contract.ThreadPressDrafts)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("repeat press = %d %s", resp.Code, resp.Body.String())
+		}
+		ready, _ := body["ready"].(map[string]any)
+		if ready == nil || ready["state"] != "done" {
+			t.Fatalf("card after repeat = %v, want done", ready)
+		}
+		if items := fx.store.List(); len(items) != 2 {
+			t.Fatalf("items = %d, want 2", len(items))
+		}
+	})
 }
 
 func TestThreadPressLeavesAnEditedDraft(t *testing.T) {

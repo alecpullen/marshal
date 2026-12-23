@@ -456,6 +456,7 @@ class FloorList extends StatelessWidget {
         // rest is a swipe away.
         pills:
             (row.group == FloorWaitGroup.you && !row.stopped) ||
+            row.group == FloorWaitGroup.ready ||
             row.group == FloorWaitGroup.paused,
         actions: actions.length > 2 ? actions.take(2).toList() : actions,
         allActions: allActionsFor == null

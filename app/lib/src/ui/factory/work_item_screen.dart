@@ -798,10 +798,20 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   ) {
     final e = Ember.of(context);
     final discarded = item.state == 'discarded';
-    final status = _headerStatus(item);
+    final status = _rowStatus(item);
     final actions = _headerActions(context, item);
     final back = PhoneBack.maybeOf(context);
-    final since = item.asks.isEmpty ? item.lastActive : item.asks.first.since;
+    // A stopped or ready item says what its row in the lists says, with the
+    // row's age.
+    final row = item.stoppedByCause || item.listedReady;
+    final since = row || item.asks.isEmpty
+        ? item.lastActive
+        : item.asks.first.since;
+    final word = item.stoppedByCause
+        ? 'Stopped'
+        : item.listedReady
+        ? 'Ready'
+        : _chip(item, status, discarded: discarded);
     final where = [
       projectName(item.projectRoot),
       if (item.host.isNotEmpty) item.host,
@@ -851,7 +861,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                         children: [
                           Pill(
                             [
-                              _chip(item, status, discarded: discarded),
+                              word,
                               if (!discarded) relativeAge(since, _now),
                             ].join(' '),
                             status: status,
@@ -1004,8 +1014,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               ),
           ],
         ),
-        // A read that is not a figure says so where the figure would be.
-        if (usage != null && !hasUsage) ...[
+        // A host that reports no usage is shown none; a read that failed says
+        // so, with its retry.
+        if (usage != null && usage.kind == FactoryUsageKind.error) ...[
           const SizedBox(height: Space.s12),
           _usageSection(context, usage),
         ],
@@ -1331,7 +1342,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     // needs a person takes `attention`, and a failed one takes `failing`, so
     // the block matches the chip above it.
     return AskReason(
-      status: _headerStatus(item),
+      status: _phone ? _rowStatus(item) : _headerStatus(item),
       heading: 'Why it stopped',
       sentence: sentence,
       generic: stopCopyOf('', '').title,
@@ -1572,6 +1583,14 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       item.planChange?.awaitingPerson == true && _status(item) == Status.running
       ? Status.needsYou
       : _status(item);
+
+  /// The item's state as its row in Now and Work draws it: stopped, ready, or
+  /// else what the page's header says.
+  Status _rowStatus(WorkItemView item) => item.stoppedByCause
+      ? Status.failed
+      : item.listedReady
+      ? Status.ready
+      : _headerStatus(item);
 
   /// The item's status in the kit's vocabulary.
   static Status _status(WorkItemView item) => switch (item.status) {

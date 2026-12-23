@@ -2038,11 +2038,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         builder: (context, _) {
           final store = widget.services.fleet.store;
           final place = _place;
+          // One number for the sidebar's badge and the phone's tab.
+          final needsYou = _needsYou();
           final nav = buildNavModel(
             place,
             store,
             pullsReady: widget.services.attention.pulls?.readyCount ?? 0,
             factory: widget.services.factory.factory,
+            needsYou: needsYou,
           );
           final activeNotice = _tuiNotice ?? _notice;
           final itemPage = _isItemPage(place);
@@ -2050,7 +2053,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           final shell = Shell(
             tabs: _phoneTabs,
             itemPage: itemPage,
-            needsYou: _phone ? _needsYou() : null,
+            needsYou: needsYou,
             missingItem: switch (place.floorItem) {
               final item? => _threadOn(item.host, item.id) == null,
               null => false,

@@ -10,6 +10,7 @@ import 'floor_list_model.dart'
 import 'floor_model.dart' show FloorOrderSummary;
 import 'inbox_model.dart' show Ask;
 import 'nav_model.dart' show projectName;
+import 'thread_ref.dart' show ThreadKind;
 import 'work_item_model.dart' show Stage, lastActiveOfItem, roundLineOf;
 
 // `nowGroups` names the bridge's status in its signature: the screen reads it
@@ -235,13 +236,16 @@ List<NowGroup> nowGroups({
 
   for (final ask in askList) {
     if (consumedAsks.contains(ask.key)) continue;
+    final item = _itemNameOf(ask, orders);
     needsYou.add(
       NowEntry(
         host: ask.host,
         id: ask.id,
         kind: NowGroupKind.needsYou,
-        title: ask.title,
-        sentence: _firstSentence(ask.body),
+        // A row about a work item is named by the item, and says what is
+        // asked under it; any other ask is its own title.
+        title: item ?? ask.title,
+        sentence: item != null ? ask.title : _firstSentence(ask.body),
         where: _askWhere(ask),
         since: ask.since,
         ask: ask,
@@ -307,6 +311,17 @@ int _compareNewestActivity(NowEntry a, NowEntry b) {
   if (at == null && bt != null) return 1;
   if (at != null && bt == null) return -1;
   return a.title.compareTo(b.title);
+}
+
+/// The name of the work item [ask] is about, or null when it is about none.
+String? _itemNameOf(Ask ask, List<FloorOrderSummary> orders) {
+  for (final order in orders) {
+    if (askIsSubject(ask, order)) return _titleOf(order);
+  }
+  final thread = ask.thread;
+  if (thread?.kind != ThreadKind.workItem) return null;
+  final title = thread!.title.trim();
+  return title.isEmpty ? null : title;
 }
 
 /// Whether [ask]'s subject is [order]'s item: a work item's own ask, or a

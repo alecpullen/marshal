@@ -294,7 +294,9 @@ class _NowPhoneListState extends State<NowPhoneList> {
           : project,
       age: since == null ? '' : relativeAge(since, widget.now),
       // An ask's choices are drawn under it; everything else is a swipe away.
-      pills: entry.kind == NowGroupKind.needsYou,
+      pills:
+          entry.kind == NowGroupKind.needsYou ||
+          entry.kind == NowGroupKind.ready,
       actions: widget.actionsFor(context, entry),
       allActions: (context) => widget.allActionsFor(context, entry),
       onOpen: () => widget.onSelect?.call(entry),

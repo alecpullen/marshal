@@ -91,6 +91,7 @@ class _ActivityRow extends StatelessWidget {
       age: at == null ? 'Unknown' : relativeAge(at, now),
       ageTip: at == null ? null : exactTimeLabel(at),
       detail: entry.detail,
+      auto: entry.auto,
     );
   }
 }

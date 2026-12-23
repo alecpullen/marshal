@@ -18,6 +18,7 @@ class ActivityRow extends StatelessWidget {
     this.age,
     this.ageTip,
     this.detail,
+    this.auto = false,
   });
 
   /// The person or role in words: "You", "The implementer".
@@ -35,6 +36,10 @@ class ActivityRow extends StatelessWidget {
 
   /// The event's own kind, when it is worth naming beside the sentence.
   final String? detail;
+
+  /// Whether the factory took this action itself, in place of a person: the
+  /// row says "automatically" after the time (factory auto-settle R3).
+  final bool auto;
 
   @override
   Widget build(BuildContext context) {
@@ -57,6 +62,10 @@ class ActivityRow extends StatelessWidget {
                         message: tip,
                         child: Text(at, style: e.monoSmall.tint(e.muted)),
                       ),
+              if (auto) ...[
+                const SizedBox(width: Space.s6),
+                Text('automatically', style: e.small.tint(e.muted)),
+              ],
             ],
           ),
           const SizedBox(height: Space.s2),

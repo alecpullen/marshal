@@ -5445,6 +5445,20 @@ func (c *FactoryController) answersRecommendation(projectRoot string) bool {
 	return factoryAnswersRecommendation(ps.FactoryDefaults)
 }
 
+// autoSettles reports whether the item's project lets the factory run one
+// automatic "Check again" before a recovery decision waits on a person. Without a
+// lookup seam there is no override to consult, so the default holds, which is on
+// (spec R4).
+func (c *FactoryController) autoSettles(projectRoot string) bool {
+	var ps ProjectSettings
+	if c.projectSettings != nil {
+		if got, ok := c.projectSettings(projectRoot); ok {
+			ps = got
+		}
+	}
+	return factoryAutoSettle(ps.FactoryDefaults)
+}
+
 // factoryRecommendedChoice is the way forward the worker marked as its own
 // pick: the choice the factory takes when it answers the question itself. A
 // list with nothing marked, or a mark on a label that says nothing, answers
@@ -6364,6 +6378,13 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// reliability finding 9). It runs before the journal is listed below, so
 	// the rest of this pass reads the answered item.
 	if err := c.passStep("answerRecommendedQuestions", func() error { return c.answerRecommendedQuestions(ctx) }); err != nil {
+		return err
+	}
+	// A recovery decision the factory can settle itself is checked again here,
+	// once per effect and after the delay a finishing worker needs, so the item
+	// carries on instead of stopping for a person who would only have sent the
+	// same Check again (spec R1, R2).
+	if err := c.passStep("autoSettleRecoveries", func() error { return c.autoSettleRecoveries(ctx) }); err != nil {
 		return err
 	}
 	// A worker's mid-turn question is answered with its own recommendation
@@ -7413,12 +7434,14 @@ func factoryStartedDependent(i FactoryItem) bool {
 // factory pause and close D5). It is the one write both a resolved conflict
 // and a paused need take, so neither can drift from the other: the history
 // entry names what cleared it, and a decision that moved meanwhile conflicts.
+// Every caller clears on the factory's own initiative, so the entry is marked
+// automatic like the factory's other settlements (factory auto-settle R3).
 func (c *FactoryController) clearNeedDecision(i FactoryItem, tag, message string) error {
 	if _, err := c.internalUpdate(i, tag, func(dst *FactoryItem) error {
 		if dst.Decision == nil || dst.Decision.ID != i.Decision.ID || dst.State != i.State {
 			return ErrFactoryConflict
 		}
-		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: tag, Message: message})
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: tag, Message: message, Auto: true})
 		dst.Decision = nil
 		dst.State = "queued"
 		return nil
@@ -7546,7 +7569,7 @@ func (c *FactoryController) retryNeedConflictStack(ctx context.Context, i Factor
 	stack.State = factoryStackWaiting
 	next := factoryCopy(i)
 	next.Stack = &stack
-	next.History = append(next.History, FactoryEvent{At: now, Kind: "need_conflict_retry", Message: "a need moved or merged; stacking is tried again"})
+	next.History = append(next.History, FactoryEvent{At: now, Kind: "need_conflict_retry", Message: "a need moved or merged; stacking is tried again", Auto: true})
 	retried, err := c.internalUpdate(i, "need_conflict_retry", func(dst *FactoryItem) error {
 		*dst = next
 		dst.Version = i.Version
@@ -7647,7 +7670,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			if dst.Decision != nil || dst.State != i.State {
 				return ErrFactoryConflict
 			}
-			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "need_conflict_answered", Message: "the need conflict was answered; the item is queued to be stacked again"})
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "need_conflict_answered", Message: "the need conflict was answered; the item is queued to be stacked again", Auto: true})
 			dst.State = "queued"
 			return nil
 		}); err != nil && !errors.Is(err, ErrFactoryConflict) {
@@ -9363,7 +9386,7 @@ func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffec
 			} else {
 				last.Status = "prepared"
 			}
-			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stall_retry", EffectID: e.ID, Message: cause})
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stall_retry", EffectID: e.ID, Message: cause, Auto: true})
 			return nil
 		}
 		// Past the budget the turn is confirmed a worker failure through the

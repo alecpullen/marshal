@@ -1,0 +1,122 @@
+package bridge
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+)
+
+// factoryAutoSettleDelay is how long a recovery decision waits before the
+// controller runs its own "Check again": a worker that is still finishing can
+// settle the effect first (spec R1).
+const factoryAutoSettleDelay = 30 * time.Second
+
+// factoryAutoReconcileKind is the journal entry the controller writes before
+// its automatic reconcile, so a crash or a restart never repeats it (spec R2).
+const factoryAutoReconcileKind = "auto_reconcile"
+
+// factoryAutoSettleDue reports whether item's recovery decision is due its one
+// automatic check at now: the item is parked on a recovery decision that is not
+// the shutdown path, the delay has passed, and no automatic reconcile was
+// journalled for the effect the decision is about.
+func factoryAutoSettleDue(i FactoryItem, now time.Time) bool {
+	if i.State != "needs_input" || i.Decision == nil || i.Decision.Kind != "recovery" {
+		return false
+	}
+	if strings.Contains(i.Decision.Reason, factoryShutdownUnconfirmed) {
+		return false
+	}
+	if now.Sub(i.Decision.CreatedAt) < factoryAutoSettleDelay {
+		return false
+	}
+	last := factoryLastEffect(i)
+	if last == nil {
+		return false
+	}
+	for _, h := range i.History {
+		if h.Kind == factoryAutoReconcileKind && h.EffectID == last.ID {
+			return false
+		}
+	}
+	return true
+}
+
+// autoSettleRecoveries runs one automatic reconcile for every recovery
+// decision that is due, following answerRecommendedQuestions: one item's conflict
+// is not the pass's failure, and any other error is logged so it does not stop
+// the items behind it.
+//
+// The attempt is journalled before reconcile runs, so a crash or a restart
+// between the two never repeats it. The journal entry carries Auto, so the Studio
+// can mark the factory's own check (spec R2, R3).
+func (c *FactoryController) autoSettleRecoveries(ctx context.Context) error {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	for _, item := range c.store.List() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if item.Decision == nil || !factoryOwnsState(item.State) {
+			continue
+		}
+		if !factoryAutoSettleDue(item, c.now()) {
+			continue
+		}
+		if !c.autoSettles(item.ProjectRoot) {
+			continue
+		}
+		last := factoryLastEffect(item)
+		if last == nil {
+			continue
+		}
+		updated, err := c.internalUpdate(item, factoryAutoReconcileKind, func(dst *FactoryItem) error {
+			if dst.Decision == nil || dst.Decision.ID != item.Decision.ID || dst.State != item.State {
+				return ErrFactoryConflict
+			}
+			dst.History = append(dst.History, FactoryEvent{
+				At:       c.now(),
+				Kind:     factoryAutoReconcileKind,
+				EffectID: last.ID,
+				Message:  "checked again automatically",
+				Auto:     true,
+			})
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, ErrFactoryConflict) {
+				continue
+			}
+			c.logItemError(item.ID, err)
+			continue
+		}
+		next, err := c.reconcile(ctx, updated, false, "checked again automatically")
+		if err != nil {
+			if errors.Is(err, ErrFactoryConflict) {
+				continue
+			}
+			c.logItemError(item.ID, err)
+			continue
+		}
+		if next.Decision == nil || next.Decision.Kind != "recovery" {
+			continue
+		}
+		// The effect could not be proved, so the decision stays and says the
+		// factory checked it again itself (spec R1).
+		prefix := "Checked again automatically at " + c.now().Format(time.RFC3339) + ": "
+		if strings.HasPrefix(next.Decision.Reason, prefix) {
+			continue
+		}
+		if _, err := c.internalUpdate(next, factoryAutoReconcileKind+"_note", func(dst *FactoryItem) error {
+			if dst.Decision == nil || dst.Decision.Kind != "recovery" || dst.Decision.ID != next.Decision.ID {
+				return ErrFactoryConflict
+			}
+			dst.Decision.Reason = prefix + dst.Decision.Reason
+			return nil
+		}); err != nil && !errors.Is(err, ErrFactoryConflict) {
+			c.logItemError(item.ID, err)
+		}
+	}
+	return nil
+}

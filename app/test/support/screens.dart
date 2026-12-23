@@ -4485,6 +4485,19 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind, named: true),
     },
   ),
+  // The item's whole history as the sheet the page opens behind "All
+  // activity", over the legible-history item: the one surface a shot sees that
+  // draws the timeline rows, the automatic mark included (factory auto-settle
+  // R3). Its state cases are the page it is opened from, as the discard
+  // confirmation's are.
+  ScreenCase(
+    name: 'work item · the activity sheet',
+    ready: _activitySheet,
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, legible: true),
+    },
+  ),
   // The confirmation that action opens, with the drafts that go with it: a
   // dependent that cannot travel is named with what to do about it. Its state
   // cases are the page it is opened from, which is where a state is shown — a
@@ -8048,6 +8061,14 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
     'message': _legibilityReason(decisionKind),
     'effectId': 'effect-implementer',
   },
+  {
+    'sequence': 8,
+    'at': '2026-11-17T04:10:00Z',
+    'kind': 'auto_reconcile',
+    'message': 'checked again automatically',
+    'effectId': 'effect-implementer',
+    'auto': true,
+  },
 ];
 
 /// Where the sourced-spec fixture's text was read from (factory-authoring 4
@@ -8069,6 +8090,14 @@ Widget _discardSheet() => discardSheetFor(
     (id: 'item-9', title: 'Plan nine', isDraft: true),
     (id: 'item-10', title: 'Plan ten', isDraft: true),
   ],
+);
+
+/// The item's whole history in the sheet the page opens behind "All
+/// activity": the legible-history item's timeline rows, the automatic mark
+/// included, in the one surface every entry is drawn in.
+Widget _activitySheet() => activitySheetFor(
+  entries: wmodel.activityOf(_workItem(legible: true)),
+  now: shellNow,
 );
 
 /// The work item's Checks tab with an Open Code Review shadow run (factory OCR

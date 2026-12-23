@@ -522,6 +522,14 @@ func factoryAnswersRecommendation(d *FactoryDefaults) bool {
 	return d == nil || d.AutoAnswerRecommendation == nil || *d.AutoAnswerRecommendation
 }
 
+// factoryAutoSettle reports whether a project lets the factory run one automatic
+// "Check again" before a recovery decision waits on a person. Nil is on: a
+// project that says nothing gets the behaviour, and an explicit false turns it
+// off.
+func factoryAutoSettle(d *FactoryDefaults) bool {
+	return d == nil || d.AutoSettle == nil || *d.AutoSettle
+}
+
 // factoryValidateDefaults checks a project's factory defaults on their own.
 // It covers the parts of factoryNormalize that do not depend on a handoff:
 // the limits, the local-host rule, and every expected check's identity.

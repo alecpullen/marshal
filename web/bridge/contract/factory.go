@@ -1468,9 +1468,10 @@ type FactoryEvent struct {
 	// what was unpublished (multi-host factory design H7, decision 3). It is
 	// omitted on every other event, so an earlier record keeps its bytes.
 	HostLoss *FactoryHostLoss `json:"hostLoss,omitempty"`
-	// Auto marks an entry the factory wrote on its own, without a person: an
-	// escalation grant or fallback (factory auto-settle). It is appended last
-	// and omitted when false, so every earlier record keeps its bytes.
+	// Auto marks an event the factory journalled on a person's behalf — a
+	// check, retry or settlement — or an entry the factory wrote on its own,
+	// without a person: an escalation grant or fallback (factory auto-settle).
+	// Omitted when false, so every earlier record keeps its bytes.
 	Auto bool `json:"auto,omitempty"`
 }
 

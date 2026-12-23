@@ -13820,9 +13820,10 @@ class FactoryEvent {
   /// what was unpublished (multi-host factory design H7, decision 3). It is
   /// omitted on every other event, so an earlier record keeps its bytes.
   final FactoryHostLoss? hostLoss;
-  /// Auto marks an entry the factory wrote on its own, without a person: an
-  /// escalation grant or fallback (factory auto-settle). It is appended last
-  /// and omitted when false, so every earlier record keeps its bytes.
+  /// Auto marks an event the factory journalled on a person's behalf — a
+  /// check, retry or settlement — or an entry the factory wrote on its own,
+  /// without a person: an escalation grant or fallback (factory auto-settle).
+  /// Omitted when false, so every earlier record keeps its bytes.
   final bool? auto;
 
   factory FactoryEvent.fromJson(Map<String, dynamic> json) {
@@ -27913,6 +27914,7 @@ class FactoryDefaults {
     this.prePublishProfile,
     this.ocr,
     this.scheduleConcurrency,
+    this.autoSettle,
     this.escalation,
   });
 
@@ -27951,6 +27953,9 @@ class FactoryDefaults {
   /// scheduler always ran; zero is the documented default of six. A value
   /// outside 1..32 is refused by validation rather than clamped.
   final int? scheduleConcurrency;
+  /// AutoSettle turns off the automatic "Check again" before a recovery waits
+  /// on a person when it is false. nil means on.
+  final bool? autoSettle;
   /// Escalation is the budget the factory spends before a convergence or
   /// allowance stop reaches a person. It is optional and omitted when unset,
   /// so an existing settings record keeps its bytes.
@@ -27988,6 +27993,7 @@ class FactoryDefaults {
         FactoryOCRConfig.fromJson,
       ),
       scheduleConcurrency: (json['scheduleConcurrency'] as num?)?.toInt(),
+      autoSettle: json['autoSettle'] as bool?,
       escalation: _objectOrNull(
         json['escalation'],
         FactoryEscalation.fromJson,
@@ -28052,6 +28058,9 @@ class FactoryDefaults {
     }
     if (scheduleConcurrency != null) {
       json['scheduleConcurrency'] = scheduleConcurrency;
+    }
+    if (autoSettle != null) {
+      json['autoSettle'] = autoSettle;
     }
     if (escalation != null) {
       json['escalation'] = escalation!.toJson();

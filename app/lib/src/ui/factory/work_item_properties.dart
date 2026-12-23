@@ -81,70 +81,13 @@ class WorkItemProperties extends StatelessWidget {
           const SizedBox(height: Space.s16),
           const Label('Activity'),
           const SizedBox(height: Space.s6),
-          for (final entry in activity.take(5))
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: Space.s2),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: Space.s32,
-                    child: _age(context, entry.at, at),
-                  ),
-                  const SizedBox(width: Space.s8),
-                  Expanded(
-                    child: Text(
-                      entry.text,
-                      style: Ember.of(context).small.tint(Ember.of(context).fg),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          if (onAllActivity != null) ...[
-            const SizedBox(height: Space.s8),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Press(
-                onTap: onAllActivity,
-                builder: (context, state) {
-                  final e = Ember.of(context);
-                  final ink = state.hovered ? e.fg : e.accent;
-                  return Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'All activity',
-                        style: e.small
-                            .tint(ink)
-                            .copyWith(decoration: TextDecoration.underline),
-                      ),
-                      const SizedBox(width: Space.s4),
-                      Icon(
-                        Glyphs.arrow_right,
-                        size: Sizes.iconInline,
-                        color: ink,
-                      ),
-                    ],
-                  );
-                },
-              ),
-            ),
-          ],
+          ActivityLines(
+            entries: activity.take(5).toList(),
+            now: at,
+            onAllActivity: onAllActivity,
+          ),
         ],
       ],
-    );
-  }
-
-  /// One activity entry's age: its relative age in mono, with the exact time
-  /// behind it, and "Unknown" when the time could not be read.
-  Widget _age(BuildContext context, DateTime? when, DateTime at) {
-    final e = Ember.of(context);
-    final style = e.monoSmall.tint(e.muted);
-    if (when == null) return Text('Unknown', style: style);
-    return Tip(
-      message: exactTimeLabel(when),
-      child: Text(relativeAge(when, at), style: style),
     );
   }
 
@@ -167,4 +110,90 @@ class WorkItemProperties extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Activity as short lines, the age beside each sentence and no event codes,
+/// with the way to the whole history under them.
+class ActivityLines extends StatelessWidget {
+  const ActivityLines({
+    super.key,
+    required this.entries,
+    required this.now,
+    this.onAllActivity,
+  });
+
+  /// The entries drawn, newest first.
+  final List<ActivityEntry> entries;
+
+  /// What relative ages are measured against.
+  final DateTime now;
+  final VoidCallback? onAllActivity;
+
+  /// One activity entry's age: its relative age in mono, with the exact time
+  /// behind it, and "Unknown" when the time could not be read.
+  Widget _age(BuildContext context, DateTime? when, DateTime at) {
+    final e = Ember.of(context);
+    final style = e.monoSmall.tint(e.muted);
+    if (when == null) return Text('Unknown', style: style);
+    return Tip(
+      message: exactTimeLabel(when),
+      child: Text(relativeAge(when, at), style: style),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (final entry in entries)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.s2),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                // A phone's larger mono needs twice the room for "5h 10m".
+                width: Ember.of(context).compact
+                    ? Space.s32 + Space.s32
+                    : Space.s32,
+                child: _age(context, entry.at, now),
+              ),
+              const SizedBox(width: Space.s8),
+              Expanded(
+                child: Text(
+                  entry.text,
+                  style: Ember.of(context).small.tint(Ember.of(context).fg),
+                ),
+              ),
+            ],
+          ),
+        ),
+      if (onAllActivity != null) ...[
+        const SizedBox(height: Space.s8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Press(
+            onTap: onAllActivity,
+            builder: (context, state) {
+              final e = Ember.of(context);
+              final ink = state.hovered ? e.fg : e.accent;
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'All activity',
+                    style: e.small
+                        .tint(ink)
+                        .copyWith(decoration: TextDecoration.underline),
+                  ),
+                  const SizedBox(width: Space.s4),
+                  Icon(Glyphs.arrow_right, size: Sizes.iconInline, color: ink),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    ],
+  );
 }

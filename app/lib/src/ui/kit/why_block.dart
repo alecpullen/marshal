@@ -94,15 +94,7 @@ class WhyBlock extends StatelessWidget {
             Text.rich(TextSpan(children: emphasis(sentence, e.reading))),
             if (excerpt != null) ...[
               const SizedBox(height: Space.s12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(Space.s12),
-                decoration: BoxDecoration(
-                  color: e.codeBg,
-                  borderRadius: BorderRadius.circular(Radii.control),
-                ),
-                child: Text(excerpt, style: e.mono),
-              ),
+              _Excerpt(excerpt),
             ],
             if (detail case final detail?) ...[
               const SizedBox(height: Space.s12),
@@ -132,5 +124,65 @@ class WhyBlock extends StatelessWidget {
         : Btn(action.label, onTap: action.onTap);
     final note = action.note;
     return note == null ? button : Tip(message: note, child: button);
+  }
+}
+
+/// The evidence, in mono. A phone cuts it at six lines, with *Show all*.
+class _Excerpt extends StatefulWidget {
+  const _Excerpt(this.text);
+
+  final String text;
+
+  @override
+  State<_Excerpt> createState() => _ExcerptState();
+}
+
+class _ExcerptState extends State<_Excerpt> {
+  static const _lines = 6;
+  bool _all = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(Space.s12),
+      decoration: BoxDecoration(
+        color: e.codeBg,
+        borderRadius: BorderRadius.circular(Radii.control),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (!e.compact) return Text(widget.text, style: e.mono);
+          final painter = TextPainter(
+            text: TextSpan(text: widget.text, style: e.mono),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+            maxLines: _lines,
+          )..layout(maxWidth: constraints.maxWidth);
+          final cut = painter.didExceedMaxLines;
+          painter.dispose();
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                widget.text,
+                style: e.mono,
+                maxLines: cut && !_all ? _lines : null,
+                overflow: cut && !_all ? TextOverflow.ellipsis : null,
+              ),
+              if (cut) ...[
+                const SizedBox(height: Space.s8),
+                Btn(
+                  _all ? 'Show less' : 'Show all',
+                  onTap: () => setState(() => _all = !_all),
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
   }
 }

@@ -215,8 +215,9 @@ void main() {
   testWidgets("the phone's search opens the palette full screen", (
     tester,
   ) async {
-    await pumpStudio(tester, width: 390);
-    await tester.tap(find.byTooltip('Search'));
+    await pumpStudio(tester, width: 390, place: const Place(PlaceKind.more));
+    // The phone's tabs have no search button: More's Search row is the way in.
+    await tester.tap(find.text('Search'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
 

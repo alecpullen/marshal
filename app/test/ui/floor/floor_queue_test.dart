@@ -951,6 +951,7 @@ void main() {
       400,
       scrollable: find.byType(Scrollable).first,
     );
+    await tester.pump();
     await tester.tap(find.text('Order 20').first);
     await tester.pump();
     expect(opened, isEmpty);

@@ -29,8 +29,21 @@ typedef NowItemAsks = ItemAsks Function(
   String? error,
 });
 
+/// An item's own page while it is mounted: the place its controller draws a
+/// confirmation, a form or a refusal when the page is what the person sees.
+class ItemPageHold {
+  const ItemPageHold({required this.onScreen, required this.show});
+
+  /// Whether the page is on screen, not kept offstage behind another.
+  final bool Function() onScreen;
+
+  /// Scrolls to the page's card.
+  final VoidCallback show;
+}
+
 /// The ask rules behind a row's actions and a detail pane's card, shared by
-/// Now and Work so that neither draws a second implementation of them.
+/// Now, Work, the palette and an item's page, so that none draws a second
+/// implementation of them.
 ///
 /// It holds one [ItemAskController] per work item whose asks it answers, so a
 /// typed answer, a form, a confirmation, a command in flight or a refusal
@@ -48,7 +61,11 @@ class NowAskDesk {
   /// Tells the owner to draw again: a controller changed, or a command ended.
   final VoidCallback onChanged;
 
+  /// One controller per work item, by host and item.
   final _controllers = <String, ItemAskController>{};
+
+  /// The pages showing each item.
+  final _pages = <String, Set<ItemPageHold>>{};
 
   /// The bridge's refusal of the last command, per item.
   final _errors = <String, String>{};
@@ -58,9 +75,71 @@ class NowAskDesk {
   Map<(String, String), FactoryItemStatus> _statuses = const {};
   DateTime _now = DateTime.fromMillisecondsSinceEpoch(0);
   NowAnswer? _onAnswer;
+  BuildContext? _phone;
+  bool _pageOpen = false;
+
+  /// Redraws an open card sheet, which is outside the list's tree.
+  final _ticks = ValueNotifier(0);
+  bool _cardOpen = false;
+  bool _disposed = false;
+  WorkItemAskDraft Function(String host, String itemID)? _draftFor;
+
+  /// Each item's entry as last built, for what a failed command shows.
+  final _entries = <String, NowEntry>{};
   ValueChanged<NowEntry>? _onSelect;
   ValueChanged<NowEntry>? _onOpenFullPage;
   void Function(String host, String itemID)? _onOpenItem;
+
+  /// The controller of [itemID] for its own page, which binds it while it is
+  /// on screen: what a row or the palette starts, the page shows. The page
+  /// calls [detach] when it goes, and never disposes the controller.
+  ItemAskController attach(
+    String host,
+    String itemID,
+    ItemPageHold page, {
+    WorkItemAskDraft? draft,
+  }) {
+    final key = _key(host, itemID);
+    (_pages[key] ??= {}).add(page);
+    return _controllerOf(host, itemID, draft: draft);
+  }
+
+  void detach(String host, String itemID, ItemPageHold page) =>
+      _pages[_key(host, itemID)]?.remove(page);
+
+  ItemPageHold? _shownPage(String key) =>
+      _pages[key]?.where((page) => page.onScreen()).firstOrNull;
+
+  ItemAskController _controllerOf(
+    String host,
+    String itemID, {
+    WorkItemAskDraft? draft,
+  }) {
+    final key = _key(host, itemID);
+    return _controllers.putIfAbsent(key, () {
+      final made = ItemAskController(
+        draft: draft ?? _draftFor?.call(host, itemID),
+      );
+      made.addListener(onChanged);
+      made.onNeedsCard = () => _needsCard(key);
+      return made;
+    });
+  }
+
+  /// The page on screen draws what an action left to read. Without one, the
+  /// pane does, so the row is selected, or on a phone the card opens over the
+  /// list.
+  void _needsCard(String key) {
+    final page = _shownPage(key);
+    if (page != null) return page.show();
+    final entry = _entries[key];
+    if (entry == null) return;
+    if (_phone == null) {
+      _onSelect?.call(entry);
+    } else {
+      unawaited(_showCard(entry));
+    }
+  }
 
   /// Gives the desk what the screen has now. [onSelect] is what *Answer* does
   /// on a row whose pane collects the answer: it selects the row.
@@ -73,7 +152,19 @@ class NowAskDesk {
     ValueChanged<NowEntry>? onSelect,
     ValueChanged<NowEntry>? onOpenFullPage,
     void Function(String host, String itemID)? onOpenItem,
+    BuildContext? phone,
+    bool pageOpen = false,
+    WorkItemAskDraft Function(String host, String itemID)? draftFor,
   }) {
+    _phone = phone;
+    _pageOpen = pageOpen;
+    // After the frame: an open sheet reads what this build bound.
+    if (_cardOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_disposed) _ticks.value++;
+      });
+    }
+    _draftFor = draftFor;
     _itemAsksFor = itemAsksFor;
     _orders = orders;
     _statuses = statuses;
@@ -85,13 +176,35 @@ class NowAskDesk {
   }
 
   void dispose() {
+    _disposed = true;
+    _ticks.dispose();
     for (final controller in _controllers.values) {
       controller.dispose();
     }
     _controllers.clear();
   }
 
-  static String _key(NowEntry entry) => '${entry.host}/${entry.id}';
+  /// A phone's place for what a row's action left to read: the item's own card,
+  /// with its confirmation, form or refusal, over the list.
+  Future<void> _showCard(NowEntry entry) async {
+    final context = _phone;
+    // The selected entry's page draws its card already, and an action that
+    // opened a sheet of its own keeps it.
+    if (context == null || _cardOpen || _pageOpen || !context.mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    final controller = controllerFor(entry);
+    if (controller == null) return _onSelect?.call(entry);
+    _cardOpen = true;
+    await Sheet.showLive<void>(
+      context,
+      listenable: Listenable.merge([controller, _ticks]),
+      build: (context) =>
+          Sheet(title: entry.title, child: controller.view(context)),
+    );
+    _cardOpen = false;
+  }
+
+  static String _key(String host, String itemID) => '$host/$itemID';
 
   /// The item's data, as `WorkItemView.of` builds it for the work-item
   /// screen: from the stopped or running order, or the order an ask's thread
@@ -127,15 +240,14 @@ class NowAskDesk {
     final build = _itemAsksFor;
     final view = viewFor(entry);
     if (build == null || view == null || view.asks.isEmpty) return null;
-    final key = _key(entry);
-    final controller = _controllers.putIfAbsent(key, () {
-      final made = ItemAskController();
-      made.addListener(onChanged);
-      return made;
-    });
-    // The pane is where a confirmation, a form or a refusal is drawn: an
-    // action pressed on a row selects it.
-    controller.onNeedsCard = () => _onSelect?.call(entry);
+    final key = _key(entry.host, view.id);
+    _entries[key] = entry;
+    final controller = _controllerOf(entry.host, view.id);
+    // The page on screen has bound it to what it holds: a second binding
+    // would take its callbacks away.
+    if (controller.isBound && _shownPage(key) != null) {
+      return controller.item.asks.isEmpty ? null : controller;
+    }
     final config = build(
       view,
       command: (action) => _command(key, action),
@@ -191,6 +303,9 @@ class NowAskDesk {
       _errors.remove(key);
     } catch (error) {
       _errors[key] = describeFailure(error);
+      // A phone's list has nowhere to say it: the card does.
+      final entry = _entries[key];
+      if (entry != null) unawaited(_showCard(entry));
     }
     onChanged();
   }
@@ -205,7 +320,10 @@ class NowAskDesk {
     final controller = controllerFor(entry);
     if (controller != null) {
       final first = controller.item.asks.first;
-      final built = controller.rowActions(context, first);
+      var built = controller.rowActions(context, first);
+      if (built.isEmpty && _phone != null) {
+        built = controller.choiceActions(context, first);
+      }
       return built.isEmpty ? [answerAction(entry)] : built;
     }
     final ask = entry.ask;
@@ -215,7 +333,6 @@ class NowAskDesk {
     if (entry.kind == NowGroupKind.stopped) return [answerAction(entry)];
     if (entry.kind != NowGroupKind.needsYou) return const [];
     final actions = ask.actions;
-    final sending = ask.state == inbox.AskState.sending;
     final failed = ask.state == inbox.AskState.failed;
     final inline =
         !ask.answeredInThread &&
@@ -237,22 +354,33 @@ class NowAskDesk {
           actions.every((action) => action.kind == inbox.AskActionKind.open);
       return [answerAction(entry, label: onlyOpen ? 'Open' : 'Answer')];
     }
-    final post = _onAnswer;
-    return [
-      for (final action in actions)
-        AskAction(
-          action.label,
-          primary: action.primary,
-          note: action.note,
-          onTap: post == null || sending
-              ? null
-              : () => unawaited(post(ask, action)),
-        ),
-    ];
+    return [for (final action in actions) _posted(ask, action)];
   }
 
-  /// Every action [entry] admits right now, for the palette (R7): the item's
-  /// own asks through its [ItemAskController] (every action, not only the two
+  /// Only answering a question, asking again or opening can be swiped
+  /// through: allowing, declining or spending needs a tap (D17).
+  static bool _needsTap(inbox.Ask ask, inbox.AskAction action) =>
+      !(action.kind == inbox.AskActionKind.retry ||
+          action.kind == inbox.AskActionKind.open ||
+          (ask.kind == inbox.AskKind.question &&
+              action.kind == inbox.AskActionKind.option));
+
+  /// An inbox ask's action, posted as its card posts it.
+  AskAction _posted(inbox.Ask ask, inbox.AskAction action) {
+    final post = _onAnswer;
+    return AskAction(
+      action.label,
+      primary: action.primary,
+      note: action.note,
+      needsTap: _needsTap(ask, action),
+      onTap: post == null || ask.state == inbox.AskState.sending
+          ? null
+          : () => unawaited(post(ask, action)),
+    );
+  }
+
+  /// Every action [entry] admits right now, for the palette (R7) and a phone
+  /// row's long press: the item's own asks through its [ItemAskController] (every action, not only the two
   /// a row draws), or the inbox ask's own actions as its card offers them —
   /// all of them, not only the one or two a row has room for.
   ///
@@ -284,6 +412,7 @@ class NowAskDesk {
           action.label,
           primary: action.primary,
           note: action.note,
+          needsTap: _needsTap(ask, action),
           onTap: sending ? null : _allActionTap(entry, ask, action),
         ),
     ];

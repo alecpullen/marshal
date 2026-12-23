@@ -7,6 +7,7 @@ import '../tokens.dart';
 import 'btn.dart';
 import 'dot.dart';
 import 'hairline.dart';
+import 'icon_btn.dart';
 import 'meter.dart';
 import 'press.dart';
 import 'surface.dart';
@@ -250,7 +251,17 @@ class TopBar extends StatelessWidget {
   /// enlarged text that is too narrow in text units (`giveWay`) the second row
   /// keeps only the actions.
   Widget _compact(Ember e, TelemetryUsage? usage, {bool giveWay = false}) {
-    final second = giveWay
+    // Icons alone sit beside the title: a row of their own holding one `+`
+    // is a control wrapped for nothing.
+    final inline =
+        subtitle == null &&
+        extras.isEmpty &&
+        facts.isEmpty &&
+        usage == null &&
+        actions.every((action) => action is IconBtn);
+    final second = inline
+        ? false
+        : giveWay
         ? actions.isNotEmpty
         : subtitle != null ||
               extras.isNotEmpty ||
@@ -290,6 +301,7 @@ class TopBar extends StatelessWidget {
                     const SizedBox(width: Space.s6),
                     status!,
                   ],
+                  if (inline) ...actions,
                 ],
               ),
             ),

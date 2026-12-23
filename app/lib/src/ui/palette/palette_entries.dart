@@ -19,6 +19,20 @@ class _PaletteItem {
   final String group;
 }
 
+/// The work item [entry] is about, or null when it is about none. An entry made
+/// from an ask carries no order and is keyed by the ask, where Work selects by
+/// item.
+String? _itemOf(NowEntry entry, List<FloorOrderSummary> orders) {
+  final order = entry.order;
+  if (order != null) return order.item.id;
+  final ask = entry.ask;
+  if (ask == null) return null;
+  for (final each in orders) {
+    if (askIsSubject(ask, each)) return each.item.id;
+  }
+  return null;
+}
+
 /// What the palette lists from at this moment: the same store data Now and
 /// Work draw, gathered once.
 class _Snapshot {
@@ -73,7 +87,7 @@ _Snapshot _snapshot(StudioServices services) {
   )) {
     for (final entry in group.entries) {
       items.add(_PaletteItem(entry, _groupLabel(group.kind)));
-      seen.add((entry.host, entry.id));
+      seen.add((entry.host, _itemOf(entry, listed) ?? entry.id));
     }
   }
   // Work's queued and paused items are not in Now's groups (D9): they belong
@@ -143,8 +157,16 @@ NowEntry? paletteSelectedEntry(StudioServices services, Place current) {
     return null;
   }
   if (host == null || id == null) return null;
-  for (final entry in paletteItemsOf(services)) {
-    if (entry.host == host && entry.id == id) return entry;
+  final snap = _snapshot(services);
+  for (final item in snap.items) {
+    final entry = item.entry;
+    if (entry.host != host) continue;
+    // Work names the item, where Now names its entry.
+    if (entry.id == id ||
+        (current.kind == PlaceKind.floor &&
+            _itemOf(entry, snap.orders) == id)) {
+      return entry;
+    }
   }
   return null;
 }
@@ -174,13 +196,23 @@ List<PaletteEntry> paletteEntries(
   void openEntry(NowEntry entry) {
     final openItemHere = openItem;
     if (openItemHere != null) {
-      openItemHere(entry.host, entry.id);
+      // Now selects its entry; everywhere else opens the item on Work, where
+      // an ask with no item has no row, so Now shows it.
+      final item = _itemOf(entry, snap.orders);
+      if (current.kind != PlaceKind.now && item == null) {
+        open(Place.now(host: entry.host, id: entry.id));
+        return;
+      }
+      openItemHere(
+        entry.host,
+        current.kind == PlaceKind.now ? entry.id : item!,
+      );
       return;
     }
     open(
       current.kind == PlaceKind.now
           ? Place.now(host: entry.host, id: entry.id)
-          : Place.work(host: entry.host, id: entry.id),
+          : Place.work(host: entry.host, id: _itemOf(entry, snap.orders)),
     );
   }
 

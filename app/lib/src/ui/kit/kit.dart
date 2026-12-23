@@ -52,6 +52,7 @@ export 'hairline.dart';
 export 'icon_btn.dart';
 export 'kit_table.dart';
 export 'label.dart';
+export 'large_title.dart';
 export 'lanes.dart';
 export 'live_row.dart';
 export 'menu.dart';

@@ -105,6 +105,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Rows', _rows()),
         ..._section('PropertyList', _propertyLists()),
         ..._section('WorkRow', _workRows()),
+        ..._section('LargeTitleScaffold', _largeTitles()),
         ..._section('PlanChecklist', _planChecklists()),
         ..._section('KitTable', _kitTables()),
         ..._section('SwipeRow', _swipeRows()),
@@ -830,6 +831,45 @@ class _GalleryState extends State<Gallery> {
 
   /// One row drawing an item, an ask or a stopped item, in the wide form on
   /// desktop and the narrow form on a phone (D6).
+  List<Widget> _largeTitles() => [
+    Align(
+      alignment: Alignment.centerLeft,
+      child: BackLink('Now', onTap: () {}),
+    ),
+    SizedBox(
+      height: 200,
+      child: LargeTitleScaffold(
+        title: 'Now',
+        actions: [
+          TitleButton(Glyphs.ellipsis, tooltip: 'More', onTap: () {}),
+          TitleButton(
+            Glyphs.plus,
+            tooltip: 'New work item',
+            primary: true,
+            onTap: () {},
+          ),
+        ],
+        slivers: [
+          SliverToBoxAdapter(
+            child: WorkRow(
+              status: Status.needsYou,
+              title: 'Restack the capture branch',
+              sentence: 'Should the capture branch keep the old shim?',
+              where: 'marshal',
+              age: '6h',
+              flush: true,
+              form: WorkRowForm.narrow,
+              actions: [
+                AskAction('Drop it', primary: true, onTap: () {}),
+                AskAction('Keep shim', onTap: () {}),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  ];
+
   List<Widget> _workRows() => [
     LayoutBuilder(
       builder: (context, box) {

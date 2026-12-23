@@ -24,6 +24,7 @@ import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
+import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../factory/revision_sheet.dart';
 import '../factory/stop_confirm.dart';
 import '../floor/floor_item_view.dart';
@@ -188,8 +189,16 @@ class WorkPlace extends StatelessWidget {
     required this.onSelectHost,
     required this.onPinned,
     this.itemAsksFor,
+    this.itemPageFor,
+    this.draftFor,
     this.desk,
   });
+
+  /// A work item's own page, which a phone shows for a selected row (D18).
+  final Widget? Function(String host, String itemID)? itemPageFor;
+
+  /// What a person has typed on an item's asks, kept by the Studio.
+  final WorkItemAskDraft Function(String host, String itemID)? draftFor;
 
   /// A work item's asks, wired to the factory store as the item's page wires
   /// them: what Work's row actions and its detail pane answer through. Null
@@ -453,6 +462,8 @@ class WorkPlace extends StatelessWidget {
         asks: inboxModel.asks,
         now: store.now,
         itemAsksFor: itemAsksFor,
+        draftFor: draftFor,
+        selected: floorItem != null,
         desk: desk,
         onAnswer: (ask, action, {reply, answers}) =>
             inboxModel.answer(ask, action, reply: reply, answers: answers),
@@ -480,6 +491,8 @@ class WorkPlace extends StatelessWidget {
         },
         builder: (deskContext, tools) => FloorScreen(
           rowActions: tools.rowActions,
+          allActions: tools.allActions,
+          itemPageFor: itemPageFor,
           detailBuilder: tools.detail,
           model: floorModel,
           now: store.now,

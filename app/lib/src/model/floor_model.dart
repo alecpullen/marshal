@@ -1241,6 +1241,15 @@ String attentionLine(List<FloorOrderSummary> orders) {
   var queued = 0;
   for (final order in orders) {
     final checking = order.item.state == 'checking';
+    // A paused item waits for nobody, and one ready to merge is counted where
+    // it is listed, not as needing the person.
+    if (order.item.state == 'stopped' ||
+        (order.item.state == 'ready' &&
+            order.item.decision == null &&
+            order.workerAsk == null &&
+            order.planChange == null)) {
+      continue;
+    }
     if (order.status == ThreadStatus.needsYou) {
       needsYou++;
     } else if (checking) {

@@ -355,6 +355,9 @@ class ItemAskController extends ChangeNotifier {
   /// The person's unsaved work.
   WorkItemAskDraft get draft => _draft;
 
+  /// Whether a screen has bound it yet.
+  bool get isBound => _bound;
+
   /// The item the controller is bound to.
   WorkItemView get item => _w.item;
 
@@ -531,8 +534,27 @@ class ItemAskController extends ChangeNotifier {
   /// asks the screen to show where they are drawn.
   List<AskAction> rowActions(BuildContext context, model.Ask ask) {
     if (_keepsChoices(ask)) return const [];
+    return _listed(context, ask, _actions(ask).take(2));
+  }
+
+  /// The choices of a question a phone row has room for under its sentence
+  /// (D16): one or two, or none when there are more.
+  List<AskAction> choiceActions(BuildContext context, model.Ask ask) {
+    if (!_keepsChoices(ask)) return const [];
+    final choices = [
+      for (final action in _actions(ask))
+        if (action.kind == model.AskActionKind.option) action,
+    ];
+    return choices.length > 2 ? const [] : _listed(context, ask, choices);
+  }
+
+  List<AskAction> _listed(
+    BuildContext context,
+    model.Ask ask,
+    Iterable<model.AskAction> actions,
+  ) {
     final rows = <AskAction>[];
-    for (final (index, action) in _actions(ask).take(2).indexed) {
+    for (final (index, action) in actions.indexed) {
       final card = built(context, ask, action);
       final tap = card.onTap;
       rows.add(
@@ -541,6 +563,7 @@ class ItemAskController extends ChangeNotifier {
           primary: index == 0 && card.primary,
           destructive: card.destructive,
           note: card.note,
+          needsTap: _needsTap(action, card.label),
           onTap: tap == null
               ? null
               : () {
@@ -553,9 +576,30 @@ class ItemAskController extends ChangeNotifier {
     return rows;
   }
 
+  /// What a full swipe may run: what can be undone, or only opens a form or a
+  /// confirmation. Anything else needs its button tapped (D17).
+  static bool _needsTap(model.AskAction action, String label) =>
+      // A question's answer goes back to the worker and ends nothing.
+      action.kind != model.AskActionKind.option && !_reversible.contains(label);
+
+  static const _reversible = {
+    retryLabel,
+    checkAgainLabel,
+    resumeLabel,
+    stopLabel,
+    closeLabel,
+    changeRetryLabel,
+    changeMergeRetryLabel,
+    workerStoppedLabel,
+    stopWorkerLabel,
+    keepWaitingLabel,
+    acceptLabel,
+    adoptHeadLabel,
+  };
+
   /// Every action the item's asks admit right now, in the asks' order and
-  /// each ask's own order (R7): the palette lists these and the list's `a`
-  /// key presses the selected row's primary. Each is built exactly as the
+  /// each ask's own order, a question's choices among them: the palette lists
+  /// these (R7), and a phone's long press shows them. Each is built exactly as the
   /// card builds it — through [_action], so its confirmation, form, pending
   /// state and refusal are the controller's — and [onNeedsCard] still asks
   /// the screen to show where the confirmation or the form is drawn.
@@ -575,6 +619,7 @@ class ItemAskController extends ChangeNotifier {
             primary: card.primary,
             destructive: card.destructive,
             note: card.note,
+            needsTap: _needsTap(action, card.label),
             onTap: tap == null
                 ? null
                 : () {

@@ -86,6 +86,10 @@ String placeTitle(Place place, NavModel nav) => _about(place, nav).$1;
         name,
         'A project’s own page arrives in F3; its threads are in the sidebar',
       );
+    case PlaceKind.chats:
+      return ('Chats', 'Chats opens in the main shell');
+    case PlaceKind.more:
+      return ('More', 'More opens in the main shell');
     case PlaceKind.run:
       return (
         place.id ?? 'Plan run',

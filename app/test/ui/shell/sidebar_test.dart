@@ -167,12 +167,14 @@ void main() {
     expect(tester.getSize(find.byType(NavPanel)).width, Layout.rail);
   });
 
-  testWidgets('a narrow window boots with the drawer closed', (tester) async {
+  testWidgets('a narrow window boots on the tab bar, with no panel', (
+    tester,
+  ) async {
     await windowAt(tester, 500);
     await tester.pumpWidget(bootShell());
 
     expect(find.byType(NavPanel), findsNothing);
-    expect(find.byTooltip('Projects and threads'), findsOneWidget);
+    expect(find.byType(TabBarBottom), findsOneWidget);
   });
 
   testWidgets('the Studio itself boots with the labelled sidebar', (

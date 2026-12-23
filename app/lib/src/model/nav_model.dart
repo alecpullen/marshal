@@ -283,6 +283,9 @@ bool isEarlier(ThreadRef thread, DateTime now) =>
 /// is not drawn rather than invented (recorded in
 /// docs/studio-flutter/design-system.md, "Sidebar places").
 ///
+/// [needsYou] is how many entries Now's *Needs you* holds, which its row
+/// counts.
+///
 /// [pullsReady] is how many pull requests wait for review: the Pull requests
 /// row carries it (F5 decision 14), and the row is no longer planned — the
 /// place exists.
@@ -304,9 +307,12 @@ NavModel buildNavModel(
   int pullsReady = 0,
   FactoryStore? factory,
   bool groupProjects = false,
+  int? needsYou,
 }) {
   final now = store.now;
-  final inboxCount = store.inbox().length;
+  // Now's own count of what needs the person, when the caller has it: the
+  // fleet's queue alone knows nothing of work items.
+  final inboxCount = needsYou ?? store.inbox().length;
   final fixed = [
     NavPlace(
       kind: PlaceKind.now,
@@ -433,6 +439,8 @@ String _label(PlaceKind kind) => switch (kind) {
   PlaceKind.automations => 'Automations',
   PlaceKind.library => 'Library',
   PlaceKind.settings => 'Settings',
+  PlaceKind.chats => 'Chats',
+  PlaceKind.more => 'More',
 };
 
 /// Gathers one project's threads from every host it lives on before it is

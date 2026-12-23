@@ -30,7 +30,15 @@ enum PlaceKind {
   thread,
   automations,
   library,
-  settings;
+  settings,
+
+  /// The phone's *Chats* tab: the projects and their threads (Studio redesign
+  /// D15). A desktop reaches them in the sidebar.
+  chats,
+
+  /// The phone's *More* tab: Marshal, Library, Automations, Settings and the
+  /// hosts (D15).
+  more;
 
   /// Work: the Factory Floor's new name. A link that says `/floor` parses to
   /// it, and `/work` is what it is written as.
@@ -472,6 +480,8 @@ const _segments = {
   PlaceKind.automations: 'automations',
   PlaceKind.library: 'library',
   PlaceKind.settings: 'settings',
+  PlaceKind.chats: 'chats',
+  PlaceKind.more: 'more',
 };
 
 /// The place [path] names. Anything this build does not know — a place a
@@ -581,6 +591,10 @@ Place _placeOf(List<String> parts) {
       return parts.length == 3
           ? Place.now(host: parts[1], id: parts[2])
           : _unknown;
+    case 'chats':
+      return parts.length == 1 ? const Place(PlaceKind.chats) : _unknown;
+    case 'more':
+      return parts.length == 1 ? const Place(PlaceKind.more) : _unknown;
     case 'automations':
       return _sectioned(PlaceKind.automations, parts);
     case 'library':

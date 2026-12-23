@@ -3,6 +3,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/work_item_model.dart' show asksOf;
 import 'package:marshal_app/src/model/thread_ref.dart' show ThreadKind;
 import 'package:marshal_app/src/model/work_item_model.dart'
     show notConvergingHeadline;
@@ -1556,7 +1557,7 @@ void main() {
     expect(ask.provenance.split(' · ').where((part) => part.isEmpty), isEmpty);
   });
 
-  test('a draft blocks work and a completion does not', () async {
+  test('a draft blocks work, and a ready item is not listed at all', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(
         name: 'local',
@@ -1571,11 +1572,14 @@ void main() {
     final draft = inbox.asks.singleWhere(
       (ask) => ask.kind == AskKind.approvalDraft,
     );
-    final completion = inbox.asks.singleWhere(
-      (ask) => ask.kind == AskKind.completion,
-    );
-
     expect(draft.blocking, isTrue);
+    // Its finish is under Ready to merge, not among what needs the person.
+    expect(inbox.asks.where((ask) => ask.kind == AskKind.completion), isEmpty);
+    // The item's own page still builds the ask, which blocks nothing.
+    final completion = asksOf(
+      'local',
+      factoryItem(id: 'item-ready', state: 'ready'),
+    ).single;
     expect(completion.blocking, isFalse);
   });
 
@@ -1614,7 +1618,6 @@ void main() {
       AskKind.approvalDraft,
       AskKind.decision,
       AskKind.recovery,
-      AskKind.completion,
     ]) {
       final ask = inbox.asks.singleWhere((ask) => ask.kind == kind);
       expect(ask.answeredInThread, isTrue, reason: kind.name);

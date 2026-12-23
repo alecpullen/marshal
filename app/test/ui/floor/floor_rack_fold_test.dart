@@ -43,7 +43,27 @@ void main() {
   final rack = find.byType(WorkerRack);
   const summary = '8 of 8 lanes busy · 5 running · 31 parked';
 
-  for (final width in [1440.0, 390.0]) {
+  // A phone has no folding rack: it is one line that opens a sheet (D14).
+  testWidgets('at 390 the rack is one line that opens in a sheet', (
+    tester,
+  ) async {
+    await pumpFloor(tester, width: 390);
+    expect(rack, findsNothing);
+    expect(find.text(summary), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Workers'));
+    await tester.pump();
+    await tester.tap(find.text('Workers'));
+    await tester.pump();
+
+    expect(find.byType(Sheet), findsOneWidget);
+    expect(
+      find.descendant(of: rack, matching: find.text('31 parked')),
+      findsOneWidget,
+    );
+  });
+
+  for (final width in [1440.0]) {
     group('at $width', () {
       testWidgets('the rack is one summary line once it is folded', (
         tester,

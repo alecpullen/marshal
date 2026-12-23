@@ -1136,6 +1136,13 @@ func (s *Server) factoryToolProjectsBuiltin(w http.ResponseWriter, principal mcp
 			}
 		}
 		entry := map[string]any{"projectId": status.ProjectID, "capabilities": capabilities}
+		if root, ok := s.fleet.ws.ProjectRootByID(status.ProjectID); ok {
+			identity := s.factoryProjectIdentityOf(context.Background(), root)
+			entry["name"] = identity.Name
+			if identity.Repository != "" {
+				entry["repository"] = identity.Repository
+			}
+		}
 		if marshalAccessAllows(status.Access, factoryCapabilityApproveAndQueue) && status.Access.ApprovalAuthority != nil {
 			// The authority an approval acts under, so a caller can see it
 			// without guessing. It is the stored policy, never the request's.

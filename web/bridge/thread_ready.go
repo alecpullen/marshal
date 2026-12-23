@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -124,16 +123,6 @@ func (s *threadStore) PutReady(threadID string, rec threadReadyRecord) error {
 		return fmt.Errorf("%w: encode thread card: %v", ErrCoordinatorUnavailable, err)
 	}
 	return coordinatorWriteAtomic(s.readyPath(threadID), data)
-}
-
-// RemoveReady drops a thread's card record.
-func (s *threadStore) RemoveReady(threadID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := os.Remove(s.readyPath(threadID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w: remove thread card: %v", ErrCoordinatorUnavailable, err)
-	}
-	return nil
 }
 
 // SetDocumentItem records the item a document was made into.
@@ -398,12 +387,16 @@ func (s *Server) threadReadyChanged(rec threadRecord, stored threadReadyRecord) 
 			add(plan.DocumentID)
 		}
 	}
-	projectIDs := make([]string, 0, len(stored.Settings))
-	for projectID := range stored.Settings {
-		projectIDs = append(projectIDs, projectID)
+	if s.threadReadySettingsMoved(stored) {
+		add("settings")
 	}
-	sort.Strings(projectIDs)
-	for _, projectID := range projectIDs {
+	return changed
+}
+
+// threadReadySettingsMoved reports whether any project's settings version moved
+// since the card was made.
+func (s *Server) threadReadySettingsMoved(stored threadReadyRecord) bool {
+	for projectID, want := range stored.Settings {
 		root := ""
 		if s.fleet != nil && s.fleet.ws != nil {
 			if r, ok := s.fleet.ws.ProjectRootByID(projectID); ok {
@@ -411,12 +404,11 @@ func (s *Server) threadReadyChanged(rec threadRecord, stored threadReadyRecord) 
 			}
 		}
 		version, verr := s.threadSettingsVersion(root)
-		if verr != nil || version != stored.Settings[projectID] {
-			add("settings")
-			break
+		if verr != nil || version != want {
+			return true
 		}
 	}
-	return changed
+	return false
 }
 
 // threadReadyView is the stored card with its state worked out now, nil when
@@ -686,14 +678,16 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		needsByKey[p.key] = p.args.Needs
 	}
 	for at, p := range checked {
-		concrete, ok := s.factory.(*factoryAPI)
-		if !ok || concrete == nil {
+		checker, ok := s.factory.(interface {
+			PlanCheck(context.Context, FactoryItem) (contract.FactoryPlanCheck, error)
+		})
+		if !ok || checker == nil {
 			uncheckedByPlan[at] = true
 			continue
 		}
 		item := FactoryItem{Draft: resolved[at]}
 		checkCtx, cancel := context.WithTimeout(ctx, threadReadyCheckWindow)
-		check, cerr := concrete.PlanCheck(checkCtx, item)
+		check, cerr := checker.PlanCheck(checkCtx, item)
 		cancel()
 		if cerr != nil {
 			uncheckedByPlan[at] = true
@@ -736,6 +730,7 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	}
 	card := contract.ThreadReady{
 		ID:        id,
+		State:     contract.ThreadReadyOpen,
 		Title:     title,
 		Spec:      specDoc,
 		Plans:     make([]contract.ThreadReadyPlan, 0, len(checked)),
@@ -823,18 +818,6 @@ func (s *Server) threadReadyPress(ctx context.Context, rec threadRecord, card st
 		if changed := s.threadReadyChanged(rec, stored); len(changed) > 0 {
 			return contract.ThreadReady{}, errThreadReadyChanged
 		}
-		if len(stored.Settings) > 0 {
-			for projectID, want := range stored.Settings {
-				root := ""
-				if s.fleet != nil && s.fleet.ws != nil {
-					root, _ = s.fleet.ws.ProjectRootByID(projectID)
-				}
-				version, verr := s.threadSettingsVersion(root)
-				if verr != nil || version != want {
-					return contract.ThreadReady{}, errThreadReadyChanged
-				}
-			}
-		}
 		now := svc.now().UTC()
 		stored.Card.Press = req.Press
 		actor := contract.Actor{}
@@ -850,6 +833,12 @@ func (s *Server) threadReadyPress(ctx context.Context, rec threadRecord, card st
 	} else {
 		if stored.Card.Press != req.Press || req.Fingerprint != stored.Card.Fingerprint {
 			return contract.ThreadReady{}, errThreadReadyPressed
+		}
+		// Settings moved since the card was made: approving at the stored
+		// version would be refused for good, so the repeat says the card is
+		// changed instead and leaves everything as it is.
+		if s.threadReadySettingsMoved(stored) {
+			return contract.ThreadReady{}, errThreadReadyChanged
 		}
 	}
 
@@ -934,10 +923,6 @@ func (s *Server) threadReadyPress(ctx context.Context, rec threadRecord, card st
 		// Approve each plan in card order, and the plans that wait for one that
 		// was not started.
 		blockedBy := map[string]string{} // key -> title of the plan it waits for
-		keyByIndex := map[int]string{}
-		for at, plan := range stored.Card.Plans {
-			keyByIndex[at] = plan.Key
-		}
 		for at := range stored.Card.Plans {
 			p := &stored.Card.Plans[at]
 			// A plan waiting for one that did not start is not tried.
@@ -1103,6 +1088,7 @@ func (s *Server) threadReadyPressRoute(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	noteRequestDetail(r, string(body.Press), "")
 	id := r.PathValue("id")
 	release := svc.lockThread(id)
 	defer release()
@@ -1113,6 +1099,20 @@ func (s *Server) threadReadyPressRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	by := requestActor(r.Context())
 	if _, err := s.threadReadyPress(r.Context(), rec, r.PathValue("card"), body, by); err != nil {
+		if errors.Is(err, errThreadReadyChanged) {
+			// 409 changed carries the thread as it is now, so the client shows
+			// the card's Changed names without a second request.
+			fresh, gerr := svc.store.Get(id)
+			if gerr != nil {
+				writeThreadError(w, gerr)
+				return
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":  "changed",
+				"thread": s.threadView(fresh),
+			})
+			return
+		}
 		writeThreadError(w, err)
 		return
 	}

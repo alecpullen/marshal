@@ -142,27 +142,28 @@ func TestThreadPressNeedsWhatWasShown(t *testing.T) {
 	}
 
 	cases := []struct {
-		name   string
-		change func(t *testing.T, fx *threadAccessFixture, rec threadRecord, token, cardID, specID string, planIDs []string) contract.ThreadPressRequest
+		name        string
+		wantChanged []string
+		change      func(t *testing.T, fx *threadAccessFixture, rec threadRecord, token, cardID, specID string, planIDs []string) contract.ThreadPressRequest
 	}{
-		{"changed plan", func(t *testing.T, fx *threadAccessFixture, rec threadRecord, token, cardID, specID string, planIDs []string) contract.ThreadPressRequest {
+		{"changed plan", []string{"plan"}, func(t *testing.T, fx *threadAccessFixture, rec threadRecord, token, cardID, specID string, planIDs []string) contract.ThreadPressRequest {
 			if _, err := fx.threads().store.SaveDocument(rec.ID, planIDs[0], contract.ThreadPlan, "Plan 1", "a new text", 1, 1); err != nil {
 				t.Fatalf("save plan v2: %v", err)
 			}
 			stored, _, _ := fx.threads().store.Ready(rec.ID)
 			return contract.ThreadPressRequest{Press: contract.ThreadPressDrafts, Fingerprint: stored.Card.Fingerprint}
 		}},
-		{"changed spec", func(t *testing.T, fx *threadAccessFixture, rec threadRecord, token, cardID, specID string, planIDs []string) contract.ThreadPressRequest {
+		{"changed spec", []string{"spec"}, func(t *testing.T, fx *threadAccessFixture, rec threadRecord, token, cardID, specID string, planIDs []string) contract.ThreadPressRequest {
 			if _, err := fx.threads().store.SaveDocument(rec.ID, specID, contract.ThreadSpec, "Spec", "a new spec", 0, 1); err != nil {
 				t.Fatalf("save spec v2: %v", err)
 			}
 			stored, _, _ := fx.threads().store.Ready(rec.ID)
 			return contract.ThreadPressRequest{Press: contract.ThreadPressDrafts, Fingerprint: stored.Card.Fingerprint}
 		}},
-		{"another fingerprint", func(t *testing.T, fx *threadAccessFixture, rec threadRecord, token, cardID, specID string, planIDs []string) contract.ThreadPressRequest {
+		{"another fingerprint", nil, func(t *testing.T, fx *threadAccessFixture, rec threadRecord, token, cardID, specID string, planIDs []string) contract.ThreadPressRequest {
 			return contract.ThreadPressRequest{Press: contract.ThreadPressDrafts, Fingerprint: "not-the-fingerprint"}
 		}},
-		{"changed settings", func(t *testing.T, fx *threadAccessFixture, rec threadRecord, token, cardID, specID string, planIDs []string) contract.ThreadPressRequest {
+		{"changed settings", []string{"settings"}, func(t *testing.T, fx *threadAccessFixture, rec threadRecord, token, cardID, specID string, planIDs []string) contract.ThreadPressRequest {
 			fx.putSettings(t, fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{TargetBranch: "main"}})
 			stored, _, _ := fx.threads().store.Ready(rec.ID)
 			return contract.ThreadPressRequest{Press: contract.ThreadPressDrafts, Fingerprint: stored.Card.Fingerprint}
@@ -177,10 +178,30 @@ func TestThreadPressNeedsWhatWasShown(t *testing.T) {
 			if resp.Code != http.StatusConflict {
 				t.Fatalf("press = %d %s, want 409", resp.Code, resp.Body.String())
 			}
-			var errBody map[string]string
+			var errBody struct {
+				Error  string          `json:"error"`
+				Thread contract.Thread `json:"thread"`
+			}
 			decodeBody(t, resp, &errBody)
-			if errBody["error"] != "changed" {
-				t.Fatalf("error = %q, want changed", errBody["error"])
+			if errBody.Error != "changed" {
+				t.Fatalf("error = %q, want changed", errBody.Error)
+			}
+			// The 409 carries the thread as it is now, changed names included.
+			if errBody.Thread.ID != rec.ID || errBody.Thread.Ready == nil {
+				t.Fatalf("409 changed thread = %+v", errBody.Thread)
+			}
+			want := append([]string(nil), tc.wantChanged...)
+			if tc.name == "changed plan" {
+				want[0] = parts[0]
+			}
+			if tc.name == "changed spec" {
+				want[0] = specID
+			}
+			if len(want) > 0 && strings.Join(errBody.Thread.Ready.Changed, ",") != strings.Join(want, ",") {
+				t.Fatalf("changed = %v, want %v", errBody.Thread.Ready.Changed, want)
+			}
+			if len(want) == 0 && len(errBody.Thread.Ready.Changed) != 0 {
+				t.Fatalf("changed = %v, want none for another fingerprint", errBody.Thread.Ready.Changed)
 			}
 			if len(fx.store.List()) != 0 {
 				t.Fatalf("a changed card wrote %d items", len(fx.store.List()))
@@ -453,6 +474,50 @@ func TestThreadPressApprovalRefused(t *testing.T) {
 	}
 	if items := fx.store.List(); len(items) != 3 {
 		t.Fatalf("items = %d, want 3", len(items))
+	}
+}
+
+// TestThreadPressRepeatSeesMovedSettings checks that a repeat press refused
+// because the settings moved answers 409 changed with the thread, rather than
+// leaving a permanent conflict Problem on the card.
+func TestThreadPressRepeatSeesMovedSettings(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "first plan", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "second plan", 2)
+	result := fx.makeReadyCard(t, token, "Two", readyPlan(plan1, "one", nil), readyPlan(plan2, "two", nil))
+	card, _ := result["card"].(map[string]any)
+	cardID, _ := card["id"].(string)
+
+	// Refuse the first approval so the card is partial.
+	flaky := &flakyFactory{FactoryAPI: fx.srv.factory, failApproveAt: 1}
+	fx.srv.factory = flaky
+	stored, _, _ := fx.threads().store.Ready(rec.ID)
+	req := contract.ThreadPressRequest{Press: contract.ThreadPressStart, Fingerprint: stored.Card.Fingerprint}
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/press", req, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("press = %d %s", resp.Code, resp.Body.String())
+	}
+	if view := fx.srv.threadReadyView(rec); view == nil || view.State != contract.ThreadReadyPartial {
+		t.Fatalf("card after refused approval = %+v, want partial", view)
+	}
+	// The project's settings move while the card waits for its repeat.
+	fx.putSettings(t, fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{TargetBranch: "main"}})
+	resp = doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/press", req, nil)
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("repeat press after settings moved = %d %s, want 409", resp.Code, resp.Body.String())
+	}
+	var body struct {
+		Error  string          `json:"error"`
+		Thread contract.Thread `json:"thread"`
+	}
+	decodeBody(t, resp, &body)
+	if body.Error != "changed" {
+		t.Fatalf("error = %q, want changed", body.Error)
+	}
+	if body.Thread.ID != rec.ID || body.Thread.Ready == nil || body.Thread.Ready.State != contract.ThreadReadyPartial {
+		t.Fatalf("409 changed thread = %+v", body.Thread)
 	}
 }
 

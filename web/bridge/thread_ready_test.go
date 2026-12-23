@@ -353,6 +353,59 @@ func TestCreateDraftMarksItsDocument(t *testing.T) {
 	}
 }
 
+// TestCreateDraftClearsAPendingPlanDocument checks that a dry run, a refused
+// create and a plain create leave no plan document behind for the next draft.
+func TestCreateDraftClearsAPendingPlanDocument(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+
+	// A dry run names the plan document but writes nothing.
+	fx.ok(t, token, factoryToolCreateDraft, threadTestProposal(fx.projectID, "dry-1", map[string]any{
+		"planDocument": plan1, "spec": "the spec", "dryRun": true,
+	}))
+	// A refused create names a plan document and fails.
+	if code := factoryToolErrorCode(t, fx.srv, token, factoryToolCreateDraft, threadTestProposal(fx.projectID, "bad-1", map[string]any{
+		"planDocument": plan1, "spec": "the spec",
+		"config": map[string]any{
+			"repoId": "missing-repo", "targetBranch": "main", "native": true,
+			"implementerRouting":       json.RawMessage(`{"model":"test/model"}`),
+			"reviewerRouting":          json.RawMessage(`{"model":"test/model"}`),
+			"noRequiredCIAcknowledged": true,
+		},
+	})); code == "" {
+		t.Fatal("the bad create succeeded")
+	}
+	// A plain create with inline plan text must not record itself on plan 1.
+	created := fx.ok(t, token, factoryToolCreateDraft, threadTestProposal(fx.projectID, "plain-1", map[string]any{
+		"plan": "an inline plan", "spec": "the spec",
+	}))
+	if itemID, _ := created["itemId"].(string); itemID == "" {
+		t.Fatal("the plain create made no item")
+	}
+	docs := fx.ok(t, token, threadToolDocuments, map[string]any{})
+	raw, _ := json.Marshal(docs)
+	var list contract.ThreadDocuments
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatalf("documents = %v", docs)
+	}
+	if len(list.Documents) != 2 {
+		t.Fatalf("documents = %d, want 2", len(list.Documents))
+	}
+	for _, doc := range list.Documents {
+		if doc.ItemID != "" {
+			t.Fatalf("document %s was linked to item %q by a draft it made no plan document for", doc.ID, doc.ItemID)
+		}
+	}
+	// The dry run's and the refused create's plan documents are still free for
+	// a card: neither was recorded on plan 2 either.
+	if _, _, err := fx.threads().store.Document(rec.ID, plan2, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestThreadReadyMissingNames checks the plan check's missing names and the
 // plans they are dropped for.
 func TestThreadReadyMissingNames(t *testing.T) {

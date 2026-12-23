@@ -114,6 +114,14 @@ func (svc *threadService) takePendingDoc(threadID string) (string, bool) {
 	return docID, ok
 }
 
+// clearPendingDoc drops the plan document a create call was made from, so a
+// failed call or a dry run leaves nothing behind for the next create.
+func (svc *threadService) clearPendingDoc(threadID string) {
+	svc.pendingDocMu.Lock()
+	delete(svc.pendingDoc, threadID)
+	svc.pendingDocMu.Unlock()
+}
+
 func newThreadService(fleet *Fleet, stateDir string, now func() time.Time) *threadService {
 	if now == nil {
 		now = time.Now

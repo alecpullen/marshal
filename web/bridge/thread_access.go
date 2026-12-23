@@ -191,6 +191,13 @@ func (s *Server) threadToolArgs(rec threadRecord, name string, args json.RawMess
 // into plan and spec text, refuses both forms for one field, and refuses an
 // update of a draft this thread did not make.
 func (s *Server) threadDraftArgs(rec threadRecord, name string, args json.RawMessage) (json.RawMessage, error) {
+	if name == factoryToolCreateDraft {
+		// A create names the plan document (if any) for this call alone: a
+		// plain plan must not inherit an earlier call's document.
+		if svc, serr := s.threadAvailable(); serr == nil && svc != nil {
+			svc.clearPendingDoc(rec.ID)
+		}
+	}
 	fields := map[string]json.RawMessage{}
 	trimmed := bytes.TrimSpace(args)
 	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
@@ -237,9 +244,7 @@ func (s *Server) threadDraftArgs(rec threadRecord, name string, args json.RawMes
 		if kind == contract.ThreadPlan && name == factoryToolCreateDraft {
 			// Remember which plan document the draft is being made from so the
 			// item it becomes is recorded on that document (T26).
-			if svc, serr := s.threadAvailable(); serr == nil && svc != nil {
-				svc.setPendingDoc(rec.ID, docID)
-			}
+			svc.setPendingDoc(rec.ID, docID)
 		}
 		return nil
 	}

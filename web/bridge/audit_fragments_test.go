@@ -390,6 +390,18 @@ func TestAFactoryCommandSummaryNamesItsKind(t *testing.T) {
 	}
 }
 
+// TestAThreadPressSummaryNamesItsChoice pins the card press route's two words:
+// a drafts press is not recorded as having started anything.
+func TestAThreadPressSummaryNamesItsChoice(t *testing.T) {
+	const route = "POST /api/threads/{id}/ready/{card}/press"
+	if got := auditFragmentFor(route, "start", ""); got != "started a thread's plans" {
+		t.Fatalf("a start press reads %q", got)
+	}
+	if got := auditFragmentFor(route, "drafts", ""); got != "submitted a thread's plans as drafts" {
+		t.Fatalf("a drafts press reads %q", got)
+	}
+}
+
 // TestEverySocketRouteHasAFragment is D7's rule for the routes the local
 // socket serves before the shared mux (P4 D3, P6 B5, D9, plans 5 and 7). The
 // table is the one SocketHandler dispatches from and routeFor resolves a

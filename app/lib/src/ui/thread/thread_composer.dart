@@ -311,17 +311,17 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 readOnlyReason: model.readOnlyReason,
                 mode: model.permissionMode,
                 model: external
-                    ? modelOption?.currentName
+                    ? modelOption?.chipLabel
                     : (hasOptions
-                          ? (modelOption?.currentName ?? model.model)
+                          ? (modelOption?.chipLabel ?? model.model)
                           : model.model),
                 modelTooltip: external
                     ? "$agentTitle's model"
                     : 'The model of this conversation',
                 modelChoices: _choicesFor(options, modelOption),
                 effort: external
-                    ? effortOption?.currentName
-                    : (hasOptions ? effortOption?.currentName : null),
+                    ? effortOption?.chipLabel
+                    : (hasOptions ? effortOption?.chipLabel : null),
                 effortTooltip: external
                     ? "$agentTitle's effort"
                     : 'The effort of this conversation',

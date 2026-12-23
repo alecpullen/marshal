@@ -72,8 +72,12 @@ class _PropertyRow extends StatelessWidget {
         ? base
         : base.copyWith(decoration: TextDecoration.underline);
     final value = Text(property.value, style: style);
+    final linked = property.onTap != null;
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: linked && narrow
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
       children: [
         SizedBox(
           width: labelWidth,
@@ -81,11 +85,15 @@ class _PropertyRow extends StatelessWidget {
         ),
         const SizedBox(width: Space.s12),
         Expanded(
-          child: property.onTap == null
+          child: !linked
               ? value
-              : Press(
-                  onTap: property.onTap,
-                  builder: (context, state) => value,
+              : Align(
+                  alignment: Alignment.centerLeft,
+                  heightFactor: 1,
+                  child: Press(
+                    onTap: property.onTap,
+                    builder: (context, state) => value,
+                  ),
                 ),
         ),
       ],

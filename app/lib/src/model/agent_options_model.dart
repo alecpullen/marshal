@@ -32,6 +32,10 @@ class AgentOptionView {
   /// The values, in the agent's order: each value, its name and its description.
   final List<({String value, String name, String? description})> values;
 
+  /// What the option's chip says: the value in use, or the option's own name
+  /// when the value is not known. It never guesses a value.
+  String get chipLabel => currentName ?? name;
+
   /// The view of one wire option: the current value's name is looked up in
   /// the values the agent offered, and is null when it is not one of them.
   factory AgentOptionView.fromWire(AgentOption option) {

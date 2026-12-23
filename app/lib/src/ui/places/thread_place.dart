@@ -1298,38 +1298,50 @@ class ComposerPlaceHost extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final services = StudioScope.of(context);
-    return _ComposerPlace(
-      key: ValueKey('conversation/$host/$project'),
-      host: host,
-      project: project,
-      build: buildNewWork,
-      draftsFor: services.factory.draftsFor,
-      now: services.fleet.store.now,
-      onStarted: (host, root, agentId) {
-        memory
-          ..rememberProject(host, root)
-          ..rememberThread(host, root, agentId);
-        // The daemon keeps the same place, so a device that has never opened
-        // this project is offered the thread the person just started (plan 3,
-        // task 2). A thread the fleet does not list yet cannot be remembered
-        // by navigation, so it is recorded here, where it is known.
-        rememberForOperator(host: host, project: root, thread: agentId);
-        navigation.go(Place(PlaceKind.thread, host: host, id: agentId));
+    final store = services.fleet.store;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        if (store.awaitsRead(host)) {
+          return const Padding(
+            padding: EdgeInsets.all(Layout.pageSide),
+            child: StateMessage.loading(),
+          );
+        }
+        return _ComposerPlace(
+          key: ValueKey('conversation/$host/$project'),
+          host: host,
+          project: project,
+          build: buildNewWork,
+          draftsFor: services.factory.draftsFor,
+          now: store.now,
+          onStarted: (host, root, agentId) {
+            memory
+              ..rememberProject(host, root)
+              ..rememberThread(host, root, agentId);
+            // The daemon keeps the same place, so a device that has never opened
+            // this project is offered the thread the person just started (plan 3,
+            // task 2). A thread the fleet does not list yet cannot be remembered
+            // by navigation, so it is recorded here, where it is known.
+            rememberForOperator(host: host, project: root, thread: agentId);
+            navigation.go(Place(PlaceKind.thread, host: host, id: agentId));
+          },
+          onWorkItem: (host, root, prompt) =>
+              openNewWorkItem(navigation, host, root, prompt),
+          onSetUpModel: (host) => navigation.go(
+            Place(PlaceKind.settings, section: 'connections', host: host),
+          ),
+          onOpenDraft: (host, root, draft) => openNewWorkItem(
+            navigation,
+            host,
+            root,
+            draft.content.plan,
+            draft: draft,
+          ),
+          onOpenProject: (host, root) =>
+              navigation.go(Place.conversation(host: host, id: root)),
+        );
       },
-      onWorkItem: (host, root, prompt) =>
-          openNewWorkItem(navigation, host, root, prompt),
-      onSetUpModel: (host) => navigation.go(
-        Place(PlaceKind.settings, section: 'connections', host: host),
-      ),
-      onOpenDraft: (host, root, draft) => openNewWorkItem(
-        navigation,
-        host,
-        root,
-        draft.content.plan,
-        draft: draft,
-      ),
-      onOpenProject: (host, root) =>
-          navigation.go(Place.conversation(host: host, id: root)),
     );
   }
 }

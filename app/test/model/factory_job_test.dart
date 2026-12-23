@@ -19,8 +19,14 @@ void main() {
   test('the heading is made from the severities', () {
     const nit = JobFinding(severity: 'nit', title: 'n');
     const blocking = JobFinding(severity: 'blocking', title: 'b');
+    const should = JobFinding(severity: 'should-fix', title: 's');
     expect(findingsHeading(const [nit, nit]), 'Nothing must be fixed · 2 nits');
-    expect(findingsHeading(const [blocking, nit]), '1 must be fixed · 1 nit');
+    expect(findingsHeading(const [blocking, nit]), '1 blocking · 1 nit');
+    expect(
+      findingsHeading(const [blocking, should, should, nit]),
+      '1 blocking · 2 should be fixed · 1 nit',
+    );
+    expect(findingsHeading(const [should]), '1 should be fixed');
     expect(findingsHeading(const []), 'Nothing must be fixed');
   });
 }

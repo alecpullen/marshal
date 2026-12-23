@@ -187,35 +187,47 @@ class HostRegistry extends ChangeNotifier {
   final HostDiscovery discovery;
   final FleetFor _fleetFor;
   final _hosts = <Host>[];
+  bool _discovered = false;
 
   /// Every host found so far, in discovery order.
   List<Host> get hosts => List.unmodifiable(_hosts);
+
+  /// Whether a discovery pass has come back: before it has, an empty [hosts]
+  /// means nothing is known yet rather than that no host is listed.
+  bool get discovered => _discovered;
 
   /// Finds the hosts again, and starts the ones that are new. A host already
   /// known is left alone: its stream is the fresher truth, and a host being
   /// down is not a reason to forget it.
   Future<void> discover() async {
-    final specs = await discovery();
     var added = false;
-    for (final spec in specs) {
-      final known = _hosts.any(
-        (host) => host.name == spec.name && host.kind == spec.kind,
-      );
-      if (known) continue;
-      final host = Host(
-        name: spec.name,
-        kind: spec.kind,
-        client: spec.client,
-        fleet: _fleetFor(spec.client),
-        via: spec.via,
-        destination: spec.destination,
-        url: spec.url,
-      );
-      host.start();
-      _hosts.add(host);
-      added = true;
+    try {
+      final specs = await discovery();
+      for (final spec in specs) {
+        final known = _hosts.any(
+          (host) => host.name == spec.name && host.kind == spec.kind,
+        );
+        if (known) continue;
+        final host = Host(
+          name: spec.name,
+          kind: spec.kind,
+          client: spec.client,
+          fleet: _fleetFor(spec.client),
+          via: spec.via,
+          destination: spec.destination,
+          url: spec.url,
+        );
+        host.start();
+        _hosts.add(host);
+        added = true;
+      }
+    } finally {
+      // The pass is over either way: a discovery that failed has still
+      // answered, so a page waiting on it must not keep waiting.
+      final first = !_discovered;
+      _discovered = true;
+      if (added || first) notifyListeners();
     }
-    if (added) notifyListeners();
   }
 
   /// Stops, disposes and drops [name], and notifies (spec D9).

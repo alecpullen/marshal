@@ -323,7 +323,7 @@ void main() {
     await pumpCard(tester, model);
     final withNote = actionsOf(tester).fixChoices[1].onSelect;
 
-    withNote();
+    withNote!();
     await tester.pumpAndSettle();
 
     expect(find.text('Fix with a note'), findsWidgets);
@@ -365,7 +365,7 @@ void main() {
     final autoFix = actionsOf(tester).fixChoices.last.onSelect;
 
     await settle(tester, () async {
-      autoFix();
+      autoFix!();
       await eventually(
         () => fixture.requests('local').any((r) => r.method == 'PUT'),
         reason: 'the setting is written',

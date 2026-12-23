@@ -5,6 +5,8 @@ import 'ask_card.dart';
 import 'btn.dart';
 import 'dot.dart';
 import 'hairline.dart';
+import 'icon_btn.dart';
+import 'menu.dart';
 import 'press.dart';
 import 'stage_marker.dart';
 import 'vocabulary.dart';
@@ -46,6 +48,7 @@ class WorkRow extends StatelessWidget {
     this.statusTip,
     this.flush = false,
     this.marks = const [],
+    this.menu,
   }) : assert(actions.length <= 2, 'A WorkRow shows at most two actions.');
 
   final Status status;
@@ -88,6 +91,19 @@ class WorkRow extends StatelessWidget {
 
   /// Chips under a flush row's sentence: a priority, a *Moved* mark.
   final List<Widget> marks;
+
+  /// The row's menu, behind `⋯` at its end. An empty list keeps the column
+  /// empty, so rows with and without choices line up; null draws none. A flush
+  /// row draws none: a phone reaches the same choices by holding the row.
+  final List<MenuChoice>? menu;
+
+  /// Whether a row [width] wide has room for its menu's column. A wide row
+  /// with enlarged text has none until the window is generous; the item's page
+  /// offers the same choices.
+  static bool fitsMenu(BuildContext context, double width, WorkRowForm form) =>
+      form == WorkRowForm.narrow ||
+      width >= Layout.medium ||
+      MediaQuery.textScalerOf(context).scale(1) <= 1;
 
   @override
   Widget build(BuildContext context) {
@@ -182,6 +198,20 @@ class WorkRow extends StatelessWidget {
         if (!narrow && actions.isNotEmpty) ...[
           const SizedBox(width: Space.s12),
           _actionRow(),
+        ],
+        if (!flush && menu != null) ...[
+          const SizedBox(width: Space.s8),
+          if (menu!.isEmpty)
+            const SizedBox(width: Sizes.control)
+          else
+            Menu(
+              choices: menu!,
+              anchor: (context, toggle) => IconBtn(
+                Glyphs.ellipsis,
+                tooltip: 'More actions for $title',
+                onTap: toggle,
+              ),
+            ),
         ],
       ],
     );

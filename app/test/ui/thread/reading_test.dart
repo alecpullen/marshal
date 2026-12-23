@@ -1,10 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/factory_job.dart';
+import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 
+import '../../model/support.dart';
 import '../../support/reading_fixtures.dart';
 
 Future<void> _pump(
@@ -26,6 +28,17 @@ Future<void> _pump(
       home: Transcript(store: store, view: view, running: running, job: job),
     ),
   );
+  await tester.pumpAndSettle();
+}
+
+/// Lets the fixture's loopback reads land between frames.
+Future<void> _settleIo(WidgetTester tester) async {
+  for (var i = 0; i < 10; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
+  }
   await tester.pumpAndSettle();
 }
 
@@ -131,6 +144,47 @@ void main() {
     expect(find.text('Finished step 7'), findsNothing);
     store.dispose();
     done.dispose();
+    view.dispose();
+  });
+
+  testWidgets('reads a worker’s job from its work item, and lets it go', (
+    tester,
+  ) async {
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(name: 'local', factoryItems: [reviewedItem()]),
+      ]),
+    ))!;
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await tester.runAsync(() => factory.refresh('local'));
+    final store = readingStore(reviewSnapshot());
+    final view = ThreadViewState();
+    String? opened;
+
+    await tester.pumpWidget(
+      EmberApp(
+        home: Transcript(
+          store: store,
+          view: view,
+          running: false,
+          factory: factory,
+          onOpenChanges: (_, id) => opened = id,
+        ),
+      ),
+    );
+    await _settleIo(tester);
+
+    expect(find.text('Review R6, round 1'), findsOneWidget);
+    expect(find.text('Nothing must be fixed · 1 nit'), findsOneWidget);
+    await tester.tap(find.text('Changes to review'));
+    expect(opened, reviewedItem().id);
+    await tester.tap(find.text('Plan'));
+    await _settleIo(tester);
+    expect(find.byType(Sheet), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
     view.dispose();
   });
 }

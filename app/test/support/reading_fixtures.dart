@@ -2,6 +2,8 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/factory_job.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 
+import 'screens.dart';
+
 /// The transcripts the Reading view's tests and screen states share: a
 /// reviewer's session as the factory runs it (studio-transcripts §10).
 
@@ -264,3 +266,53 @@ FactoryJob reviewJob({bool findings = true}) => FactoryJob(
             ),
         ],
 );
+
+/// The work item fixture with its reviewer added: a review turn and the report
+/// its round recorded.
+FactoryItem reviewedItem() {
+  final json = reviewingBesideChecksItem().toJson();
+  json['title'] = 'R6: Triage and notifications';
+  (json['workers'] as List).add({
+    'agentId': 'agent-rev',
+    'sessionId': 'sess-review',
+    'role': 'reviewer',
+    'spawnEffectId': 'effect-reviewer',
+    'parked': true,
+    'subagents': {'enabled': false, 'concurrency': 0},
+  });
+  json['effects'] = [
+    {
+      'id': 'effect-reviewer',
+      'kind': 'review',
+      'status': 'done',
+      'workerRole': 'reviewer',
+      'round': 1,
+      'approvalRevision': 1,
+      'expectedHead': '',
+      'expectedBase': '',
+      'createdAt': '2026-11-17T04:00:00Z',
+    },
+  ];
+  ((json['rounds'] as List).first as Map)['review'] = {
+    'operationId': 'effect-reviewer',
+    'outcome': 'complete',
+    'summary': 'Six nits.',
+    'question': '',
+    'reason': '',
+    'baseSHA': 'base-1',
+    'headSHA': 'head-1',
+    'baseSha': 'base-1',
+    'headSha': 'head-1',
+    'inputsAccessible': true,
+    'findings': [
+      {
+        'severity': 'nit',
+        'path': 'lib/a.dart',
+        'line': 3,
+        'title': 'A nit',
+        'body': 'One sentence.\nAnd more.',
+      },
+    ],
+  };
+  return FactoryItem.fromJson(json);
+}

@@ -66,8 +66,13 @@ class EarlierConversation extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TopBarScope.maybeOf(context)
-                ?.bar(title: title, subtitle: 'Read only', actions: actions) ??
+        TopBarScope.maybeOf(context)?.bar(
+              title: title,
+              parentLabel: 'Marshal',
+              onParent: onBack,
+              subtitle: 'Read only',
+              actions: actions,
+            ) ??
             TopBar(
               title: title,
               subtitle: 'Read only',

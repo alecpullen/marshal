@@ -71,9 +71,16 @@ void main() {
     await tester.pump();
   }
 
-  /// The `New` of one holder: a desktop page has the sidebar's beside its own.
-  Finder newIn(Type holder) =>
-      find.descendant(of: find.byType(holder), matching: find.byTooltip('New'));
+  /// The one `New` of a desktop window, in the bar: written where there is
+  /// room, a plus where there is not.
+  Finder barNew() => find.descendant(
+    of: find.byType(StudioBar),
+    matching: find.byWidgetPredicate(
+      (widget) =>
+          (widget is Btn && widget.label == 'New') ||
+          (widget is IconBtn && widget.tooltip == 'New'),
+    ),
+  );
 
   Future<void> tap(WidgetTester tester, Finder finder) async {
     await tester.tap(finder);
@@ -88,11 +95,12 @@ void main() {
     expect(find.text('New conversation'), findsNothing);
   }
 
-  testWidgets("Now's New work item opens the sheet on a desktop", (
+  testWidgets("the bar's New opens the sheet from Now on a desktop", (
     tester,
   ) async {
     await open(tester);
-    await tap(tester, find.text('New work item'));
+    await tap(tester, barNew());
+    await tap(tester, find.text('Hand a plan to the factory'));
     expectWorkItemSheet();
   });
 
@@ -104,7 +112,7 @@ void main() {
 
   testWidgets("the New menu's New work item opens the sheet", (tester) async {
     await open(tester, place: const Place(PlaceKind.chats));
-    await tap(tester, newIn(ListHeader));
+    await tap(tester, barNew());
     expect(find.text('Start an agent and talk to it'), findsOneWidget);
     expect(find.text('Hand a plan to the factory'), findsOneWidget);
     await tap(tester, find.text('Hand a plan to the factory'));
@@ -115,48 +123,31 @@ void main() {
     tester,
   ) async {
     await open(tester, place: const Place(PlaceKind.chats));
-    await tap(tester, newIn(ListHeader));
+    await tap(tester, barNew());
     await tap(tester, find.text('New conversation'));
     expect(find.byType(Sheet), findsNothing);
     expect(find.text('New conversation'), findsOneWidget);
     expect(find.text('Review plan'), findsNothing);
   });
 
-  testWidgets("the bar's plus offers the same menu", (tester) async {
-    await open(tester, place: const Place(PlaceKind.pulls));
-    await tap(tester, newIn(TopBar));
-    expect(find.text('Hand a plan to the factory'), findsOneWidget);
-  });
-
-  testWidgets('the sidebar has a New at its title row and in the rail', (
-    tester,
-  ) async {
-    await open(tester, size: const Size(1440, 900));
-    final plus = newIn(NavPanel);
-    expect(plus, findsOneWidget);
-    expect(
-      tester.getCenter(plus).dy,
-      moreOrLessEquals(
-        tester.getCenter(find.text('Marshal').first).dy,
-        epsilon: 2,
-      ),
+  testWidgets('there is one New, folded or not', (tester) async {
+    await open(
+      tester,
+      place: const Place(PlaceKind.pulls),
+      size: const Size(1440, 900),
     );
-    await tap(tester, plus);
+    expect(barNew(), findsOneWidget);
+    expect(find.byTooltip('New'), findsNothing);
+    final at = tester.getRect(barNew());
+    await tap(tester, barNew());
     expect(find.text('Start an agent and talk to it'), findsOneWidget);
     expect(find.text('Hand a plan to the factory'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
 
     await tap(tester, find.byTooltip('Collapse the navigation'));
-    expect(plus, findsOneWidget);
-    final mark = tester.getRect(find.byTooltip('Expand the navigation'));
-    expect(tester.getRect(plus).top, greaterThanOrEqualTo(mark.bottom));
-    expect(
-      tester.getCenter(plus).dx,
-      moreOrLessEquals(mark.center.dx, epsilon: 1),
-    );
-    await tap(tester, plus);
-    expect(find.text('Hand a plan to the factory'), findsOneWidget);
+    expect(barNew(), findsOneWidget);
+    expect(tester.getRect(barNew()), at);
   });
 
   testWidgets('the phone Chats New opens the menu', (tester) async {
@@ -176,6 +167,8 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
     await tester.pump(const Duration(milliseconds: 400));
+    // The page hands the bar its title, which the bar draws a frame later.
+    await tester.pump();
     expect(find.text('Hand a plan to the factory'), findsNothing);
     expect(find.byType(Sheet), findsNothing);
     expect(find.text('New conversation'), findsOneWidget);

@@ -6,7 +6,6 @@ import 'hairline.dart';
 import 'label.dart';
 import 'nav_row.dart';
 import 'press.dart';
-import 'search_button.dart';
 import 'surface.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -64,8 +63,8 @@ class NavPanelItem {
 /// style. [back] is the row that leaves Settings; [heading] names a group of
 /// items when expanded and is a hairline when collapsed.
 ///
-/// With no [onToggle] the panel has no toggle and is always expanded: the
-/// narrow layout's panel, which the app bar opens and closes. [docked] false
+/// With no [onToggle] the panel has no toggle of its own: the shell's bar
+/// holds it. [docked] false
 /// lets it fill its parent rather than take its own width.
 class NavPanel extends StatelessWidget {
   const NavPanel({
@@ -81,28 +80,7 @@ class NavPanel extends StatelessWidget {
     this.body = const [],
     this.footer = const [],
     this.docked = true,
-    this.brand,
-    this.brandAction,
-    this.onSearch,
-    this.searchLabel = 'Search or run a command',
-    this.searchShortcut = '',
   });
-
-  /// The workspace's name beside the mark, when expanded. With a [brand] the
-  /// mark is the toggle.
-  final String? brand;
-
-  /// A small control that belongs to the [brand]: at the right of its row
-  /// when expanded, directly under the mark when slim. An icon button, or the
-  /// menu one opens.
-  final Widget? brandAction;
-
-  /// Opens the command palette: a search field under the name when expanded,
-  /// a search icon when slim. Null draws neither.
-  final VoidCallback? onSearch;
-
-  final String searchLabel;
-  final String searchShortcut;
 
   /// The destinations, in order.
   final List<NavPanelItem> items;
@@ -150,7 +128,7 @@ class NavPanel extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (onToggle != null || brand != null)
+          if (onToggle != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(
                 Space.s8,
@@ -158,33 +136,19 @@ class NavPanel extends StatelessWidget {
                 Space.s8,
                 Space.s2,
               ),
-              child: _head(context),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: _IconItem(
+                  icon: Glyphs.sidebar_left,
+                  tooltip: expanded
+                      ? 'Collapse the navigation'
+                      : 'Expand the navigation',
+                  onTap: onToggle!,
+                ),
+              ),
             )
           else
             const SizedBox(height: Space.s8),
-          if (onSearch != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                Space.s8,
-                Space.s4,
-                Space.s8,
-                Space.s4,
-              ),
-              child: expanded
-                  ? SearchButton(
-                      label: searchLabel,
-                      shortcut: searchShortcut,
-                      onTap: onSearch!,
-                    )
-                  : Align(
-                      alignment: Alignment.centerLeft,
-                      child: _IconItem(
-                        icon: Glyphs.search,
-                        tooltip: searchLabel,
-                        onTap: onSearch!,
-                      ),
-                    ),
-            ),
           Expanded(child: _scroll(context)),
         ],
       ),
@@ -199,55 +163,6 @@ class NavPanel extends StatelessWidget {
           const Hairline.vertical(),
         ],
       ),
-    );
-  }
-
-  /// The head: the mark, which collapses and expands the panel, and the
-  /// workspace's name when there is room for it.
-  Widget _head(BuildContext context) {
-    final toggle = onToggle;
-    final mark = _IconItem(
-      icon: Glyphs.sidebar_left,
-      tooltip: toggle == null
-          ? brand!
-          : (expanded ? 'Collapse the navigation' : 'Expand the navigation'),
-      onTap: toggle ?? () {},
-      mark: brand != null,
-    );
-    // Alone, the mark is held to the slim panel's width, touch target and all.
-    final action = brandAction;
-    if (!expanded && action != null) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          mark,
-          const SizedBox(height: Space.s2),
-          SizedBox(
-            width: Layout.rail - 2 * Space.s8 - Sizes.border,
-            child: Center(child: action),
-          ),
-        ],
-      );
-    }
-    if (!expanded || brand == null) {
-      return Align(alignment: Alignment.centerLeft, child: mark);
-    }
-    return Row(
-      children: [
-        mark,
-        ...[
-          const SizedBox(width: Space.s4),
-          Expanded(
-            child: Text(
-              brand!,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Ember.of(context).bodyStrong,
-            ),
-          ),
-        ],
-        ?action,
-      ],
     );
   }
 
@@ -349,6 +264,31 @@ class NavPanel extends StatelessWidget {
             count: item.count,
             countTone: item.countTone,
           ),
+  );
+}
+
+/// The mark at the head of the navigation: it folds and unfolds the panel, and
+/// shows that it does under the pointer. With no [onToggle] it is the mark.
+class BrandToggle extends StatelessWidget {
+  const BrandToggle({
+    super.key,
+    required this.brand,
+    required this.expanded,
+    required this.onToggle,
+  });
+
+  final String brand;
+  final bool expanded;
+  final VoidCallback? onToggle;
+
+  @override
+  Widget build(BuildContext context) => _IconItem(
+    icon: Glyphs.sidebar_left,
+    tooltip: onToggle == null
+        ? brand
+        : (expanded ? 'Collapse the navigation' : 'Expand the navigation'),
+    onTap: onToggle ?? () {},
+    mark: true,
   );
 }
 

@@ -62,6 +62,9 @@ func TestUpdatePromptShape(t *testing.T) {
 	if !strings.Contains(prompt, "act within your limits") {
 		t.Errorf("the prompt carries no instruction:\n%s", prompt)
 	}
+	if !strings.Contains(prompt, "at most two sentences") {
+		t.Errorf("the prompt does not ask for at most two sentences:\n%s", prompt)
+	}
 	if fence := strings.LastIndex(prompt, "```"); !strings.Contains(prompt[fence:], "act within your limits") {
 		t.Errorf("the instruction is inside the data fence:\n%s", prompt[fence:])
 	}
@@ -605,5 +608,163 @@ func TestBudgetHoldsUpdateInTheDetail(t *testing.T) {
 	}
 	if _, detail = fx.srv.coordinatorAgentState(task.ID); detail != "" {
 		t.Fatalf("agent detail = %q after the send, want the agent's own", detail)
+	}
+}
+
+// TestMergeAloneSendsNoUpdate pins that a merge the person made writes its
+// line and wakes no model by itself (M15).
+func TestMergeAloneSendsNoUpdate(t *testing.T) {
+	fx := newWatcherFixture(t)
+	session := fx.watchConversation()
+	item := fx.item("merge-a", "Merge the parser fix", "checking")
+	fx.pass()
+
+	fx.move(item.ID, func(dst *FactoryItem) error {
+		dst.State = "closed"
+		dst.History = append(dst.History, FactoryEvent{
+			Kind: "pr_closed", Message: "external PR merged #7", At: fx.now,
+		})
+		return nil
+	})
+	fx.pass()
+	state, watching := fx.state()
+	if len(state.Held) != 1 || !state.Held[0].Quiet {
+		t.Fatalf("held %+v, want the merge held quietly", state.Held)
+	}
+	if watching.Held != 0 {
+		t.Fatalf("visible held = %d, want 0 for a quiet hold", watching.Held)
+	}
+	if !state.FirstHeldAt.IsZero() {
+		t.Fatalf("firstHeldAt = %v, want zero while nothing loud is held", state.FirstHeldAt)
+	}
+
+	// An hour of passes: no prompt, and the hour counts as quiet checks.
+	for n := 0; n < 12; n++ {
+		fx.now = fx.now.Add(marshalCheckInterval)
+		fx.pass()
+	}
+	state, watching = fx.state()
+	if len(state.Held) != 1 || !state.Held[0].Quiet {
+		t.Fatalf("after an hour held %+v, want the quiet merge still held", state.Held)
+	}
+	if len(watching.Updates) != 0 {
+		t.Fatalf("updates = %+v, want none", watching.Updates)
+	}
+	if receipts := fx.watchReceipts(session); len(receipts) != 0 {
+		t.Fatalf("a merge alone sent %d prompts", len(receipts))
+	}
+	if watching.Held != 0 {
+		t.Fatalf("visible held = %d, want 0", watching.Held)
+	}
+	if watching.QuietChecks < 2 {
+		t.Fatalf("the quiet hour counted %d checks, want the streak counted", watching.QuietChecks)
+	}
+}
+
+// TestQuietChangeRidesWithTheNext pins that a held quiet change is told with
+// the next update that is due for another reason (M15).
+func TestQuietChangeRidesWithTheNext(t *testing.T) {
+	fx := newWatcherFixture(t)
+	session := fx.watchConversation()
+	merged := fx.item("ride-merge", "Merge the parser fix", "checking")
+	other := fx.item("ride-need", "Harden the CLI", "checking")
+	fx.pass()
+
+	fx.move(merged.ID, func(dst *FactoryItem) error {
+		dst.State = "closed"
+		dst.History = append(dst.History, FactoryEvent{
+			Kind: "pr_closed", Message: "external PR merged #8", At: fx.now,
+		})
+		return nil
+	})
+	fx.pass()
+	if state, watching := fx.state(); len(state.Held) != 1 || !state.Held[0].Quiet || watching.Held != 0 {
+		t.Fatalf("after the merge held %+v visible %d, want one quiet hold", state.Held, watching.Held)
+	}
+
+	fx.move(other.ID, func(dst *FactoryItem) error { dst.State = "needs_input"; return nil })
+	fx.pass()
+	state, watching := fx.state()
+	if len(state.Held) != 2 || watching.Held != 1 {
+		t.Fatalf("held %+v visible %d, want the quiet merge and the loud change", state.Held, watching.Held)
+	}
+
+	fx.now = fx.now.Add(2 * marshalGather)
+	fx.pass()
+	fx.settleTurn()
+	_, watching = fx.state()
+	if len(watching.Updates) != 1 {
+		t.Fatalf("updates = %+v, want one", watching.Updates)
+	}
+	items := map[string]bool{}
+	for _, id := range watching.Updates[0].Items {
+		items[id] = true
+	}
+	if !items[merged.ID] || !items[other.ID] {
+		t.Fatalf("update items = %v, want both the merge and the need", watching.Updates[0].Items)
+	}
+	if receipts := fx.watchReceipts(session); len(receipts) != 1 {
+		t.Fatalf("receipts = %+v, want the one prompt", receipts)
+	}
+}
+
+// TestFinishedCommitmentWakesMarshal pins the exception to M15: when the last
+// item of an open commitment closes, Marshal hears of it at once.
+func TestFinishedCommitmentWakesMarshal(t *testing.T) {
+	fx := newWatcherFixture(t)
+	session := fx.watchConversation()
+	first := fx.item("commit-a", "First item", "checking")
+	second := fx.item("commit-b", "Second item", "checking")
+	fx.pass()
+
+	store, err := fx.srv.marshalWatchAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutCommitment(contract.MarshalCommitment{
+		Title: "Watch both", ItemIDs: []string{first.ID, second.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The first closing is still quiet: the commitment is not finished.
+	fx.move(first.ID, func(dst *FactoryItem) error {
+		dst.State = "closed"
+		dst.History = append(dst.History, FactoryEvent{
+			Kind: "pr_closed", Message: "external PR merged #1", At: fx.now,
+		})
+		return nil
+	})
+	fx.pass()
+	if state, watching := fx.state(); len(state.Held) != 1 || !state.Held[0].Quiet || watching.Held != 0 {
+		t.Fatalf("after the first closing held %+v visible %d, want one quiet hold", state.Held, watching.Held)
+	}
+	fx.now = fx.now.Add(2 * marshalGather)
+	fx.pass()
+	if _, watching := fx.state(); len(watching.Updates) != 0 {
+		t.Fatalf("the first closing sent an update: %+v", watching.Updates)
+	}
+	if receipts := fx.watchReceipts(session); len(receipts) != 0 {
+		t.Fatalf("the first closing sent %d prompts, want none", len(receipts))
+	}
+
+	// The last one closes: Marshal hears of it.
+	fx.move(second.ID, func(dst *FactoryItem) error {
+		dst.State = "closed"
+		dst.History = append(dst.History, FactoryEvent{
+			Kind: "pr_closed", Message: "external PR merged #2", At: fx.now,
+		})
+		return nil
+	})
+	fx.pass()
+	fx.now = fx.now.Add(2 * marshalGather)
+	fx.pass()
+	fx.settleTurn()
+	_, watching := fx.state()
+	if len(watching.Updates) != 1 {
+		t.Fatalf("updates = %+v, want the commitment finished told once", watching.Updates)
+	}
+	if receipts := fx.watchReceipts(session); len(receipts) != 1 {
+		t.Fatalf("receipts = %+v, want one prompt", receipts)
 	}
 }

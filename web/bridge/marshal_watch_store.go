@@ -335,7 +335,7 @@ func (s *marshalWatchStore) Snapshot() contract.MarshalWatch {
 	out.Watching = s.watching
 	// The held count is the durable half's: the visible state never carries a
 	// number of its own for the reader to disagree with.
-	out.Watching.Held = len(s.watcher.Held)
+	out.Watching.Held = marshalLoud(s.watcher.Held)
 	if len(out.Watching.Updates) > marshalWatchSnapshotUpdateLimit {
 		out.Watching.Updates = append([]contract.MarshalUpdate(nil), out.Watching.Updates[:marshalWatchSnapshotUpdateLimit]...)
 	}
@@ -1095,7 +1095,7 @@ func (s *marshalWatchStore) WatcherRead() (marshalWatcherState, contract.Marshal
 	}
 	state := copyWatcherState(s.watcher)
 	visible := s.watching
-	visible.Held = len(state.Held)
+	visible.Held = marshalLoud(state.Held)
 	return state, visible
 }
 
@@ -1176,6 +1176,27 @@ func (s *marshalWatchStore) openCommitmentItemsLocked() map[string]bool {
 				out[id] = true
 			}
 		}
+	}
+	return out
+}
+
+// openCommitmentItemListsLocked is each open commitment's items. The caller holds mu.
+func (s *marshalWatchStore) openCommitmentItemListsLocked() [][]string {
+	if s == nil || s.closed {
+		return nil
+	}
+	out := make([][]string, 0, len(s.commitments))
+	for _, commitment := range s.commitments {
+		if commitment.Status != contract.MarshalCommitmentWatching {
+			continue
+		}
+		items := make([]string, 0, len(commitment.ItemIDs))
+		for _, id := range commitment.ItemIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				items = append(items, id)
+			}
+		}
+		out = append(out, items)
 	}
 	return out
 }

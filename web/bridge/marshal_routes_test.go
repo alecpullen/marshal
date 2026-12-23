@@ -17,4 +17,7 @@ func TestMarshalRoutesCheckTheirShape(t *testing.T) {
 			t.Errorf("POST %s with %v = %d, want 400", path, body, rec.Code)
 		}
 	}
+	if rec := doReq(t, fx.srv, http.MethodGet, "/api/marshal/stories?since=not-a-time", nil, nil); rec.Code != http.StatusBadRequest {
+		t.Errorf("GET /api/marshal/stories with a bad since = %d, want 400", rec.Code)
+	}
 }

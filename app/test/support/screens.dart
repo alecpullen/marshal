@@ -117,6 +117,7 @@ import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/preview_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/project_friction_model.dart';
 import 'package:marshal_app/src/model/project_recall_model.dart';
 import 'package:marshal_app/src/model/recall_model.dart';
 import 'package:marshal_app/src/model/terminal_session.dart';
@@ -198,6 +199,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
+import 'package:marshal_app/src/ui/project/project_friction_view.dart';
 import 'package:marshal_app/src/ui/project/project_recall_view.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/recall/recall_panel.dart';
@@ -3971,6 +3973,76 @@ final screens = <ScreenCase>[
       searched: true,
     ),
     states: _projectRecallStates(),
+  ),
+  // Project harness friction review (ML-09): the project page's read-only
+  // review and its example detail, each state seeded through the model
+  // fixture, including a wide and a phone layout.
+  ScreenCase(
+    name: 'project friction',
+    ready: () => _projectFriction(review: _projectFrictionReview()),
+    states: _projectFrictionStates(),
+  ),
+  ScreenCase(
+    name: 'project friction · partial',
+    ready: () => _projectFriction(
+      review: _projectFrictionReview(
+        sampled: 12,
+        parseCovered: 6,
+        limitCovered: 4,
+      ),
+    ),
+    states: _projectFrictionStates(),
+  ),
+  ScreenCase(
+    name: 'project friction · detail',
+    ready: () => _projectFriction(
+      review: _projectFrictionReview(),
+      detail: _projectFrictionExcerpt(),
+      detailRef: _projectFrictionRef(session: 's-1'),
+    ),
+    states: _projectFrictionStates(),
+  ),
+  ScreenCase(
+    name: 'project friction · source unavailable',
+    ready: () => _projectFriction(
+      review: _projectFrictionReview(),
+      sourceUnavailable: true,
+    ),
+    states: _projectFrictionStates(),
+  ),
+  ScreenCase(
+    name: 'project friction · wide',
+    ready: () => SizedBox(
+      width: Layout.reading,
+      child: _projectFriction(review: _projectFrictionReview()),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => SizedBox(
+          width: Layout.reading,
+          child: _projectFriction(
+            review: _projectFrictionReview(),
+            state: kind,
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'project friction · phone',
+    ready: () => SizedBox(
+      width: Layout.inspector,
+      child: _projectFriction(review: _projectFrictionReview()),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => SizedBox(
+          width: Layout.inspector,
+          child: _projectFriction(
+            review: _projectFrictionReview(),
+            state: kind,
+          ),
+        ),
+    },
   ),
   ScreenCase(
     name: 'gallery',
@@ -13711,6 +13783,98 @@ Widget _projectRecall({
 
 Map<StateKind, Widget Function()> _projectRecallStates() => {
   for (final kind in requiredStates) kind: () => _projectRecall(state: kind),
+};
+
+/// One inspectable friction example selector.
+FrictionRef _projectFrictionRef({String session = 's-1'}) => FrictionRef(
+  sessionID: session,
+  revision: 'rev-1',
+  signal: 'tool_call_parse_failure',
+  index: 0,
+  scope: 'local\n/home/u/alpha',
+);
+
+FrictionReview _projectFrictionReview({
+  int sampled = 12,
+  int parseCovered = 12,
+  int parseAffected = 2,
+  int parseOccurrences = 5,
+  int limitCovered = 12,
+  int limitAffected = 0,
+}) => FrictionReview(
+  reviewedAt: '2026-12-23T10:00:00Z',
+  sampled: sampled,
+  buckets: [
+    FrictionBucket(
+      signal: 'tool_call_parse_failure',
+      covered: parseCovered,
+      affected: parseAffected,
+      occurrences: parseOccurrences,
+      examples: parseAffected >= 2
+          ? [
+              _projectFrictionRef(session: 's-1'),
+              if (parseAffected >= 3) _projectFrictionRef(session: 's-2'),
+            ]
+          : const [],
+    ),
+    FrictionBucket(
+      signal: 'tool_call_output_limit',
+      covered: limitCovered,
+      affected: limitAffected,
+      occurrences: limitAffected > 0 ? 3 : 0,
+      examples: const [],
+    ),
+  ],
+);
+
+FrictionExcerpt _projectFrictionExcerpt() => const FrictionExcerpt(
+  available: true,
+  sessionID: 's-1',
+  reportedAt: '2026-12-23T09:30:00Z',
+  signal: 'tool_call_parse_failure',
+  count: 3,
+  detail: 'tool-call parse failure',
+);
+
+Widget _projectFriction({
+  StateKind? state,
+  FrictionReview? review,
+  bool started = true,
+  bool loadingReview = false,
+  String? reviewFailure,
+  bool accessDenied = false,
+  bool featureUnavailable = false,
+  bool disconnected = false,
+  FrictionExcerpt? detail,
+  FrictionRef? detailRef,
+  bool loadingDetail = false,
+  String? detailFailure,
+  bool sourceUnavailable = false,
+}) => ProjectFrictionView(
+  model: ProjectFrictionModel.fixture(
+    project: '/home/u/alpha',
+    seed: ProjectFrictionSeed(
+      review: review,
+      started: started,
+      loadingReview: loadingReview,
+      reviewFailure: reviewFailure,
+      accessDenied: accessDenied,
+      featureUnavailable: featureUnavailable,
+      disconnected: disconnected,
+      detail: detail,
+      detailRef: detailRef,
+      loadingDetail: loadingDetail,
+      detailFailure: detailFailure,
+      sourceUnavailable: sourceUnavailable,
+    ),
+  ),
+  hostLabel: 'local',
+  projectLabel: 'alpha',
+  state: state,
+);
+
+Map<StateKind, Widget Function()> _projectFrictionStates() => {
+  for (final kind in requiredStates) kind: () => _projectFriction(state: kind),
 };
 
 /// The change-models sheet as a person opens it (factory-model-routes): the

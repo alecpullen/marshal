@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import '../thread/link_scope.dart';
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
+import '../../model/project_friction_model.dart';
 import '../../model/project_recall_model.dart';
 import '../../model/child_thread_model.dart';
 import '../../model/drafts_model.dart';
@@ -3152,6 +3153,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         marshalAccess: widget.services.marshal.marshalAccessFor,
         backlog: widget.services.factory.backlogFor,
         recallFor: widget.services.factory.recallFor,
+        frictionFor: widget.services.factory.frictionFor,
         factory: widget.services.factory.factory,
         store: widget.services.fleet.store,
         guard: navigation.unsaved,
@@ -4129,6 +4131,7 @@ class _ProjectPlace extends StatefulWidget {
     this.marshalAccess,
     this.backlog,
     this.recallFor,
+    this.frictionFor,
     this.factory,
     this.guard,
     this.now,
@@ -4156,6 +4159,10 @@ class _ProjectPlace extends StatefulWidget {
   /// Builds the project's read-only Recall model (ML-08). Null leaves
   /// "Search past conversations" off the page.
   final ProjectRecallModel Function(String host, String root)? recallFor;
+
+  /// Builds the project's harness friction review model (ML-09). Null leaves
+  /// "Review harness friction" off the page.
+  final ProjectFrictionModel Function(String host, String root)? frictionFor;
 
   final FleetStore store;
   final FactoryStore? factory;
@@ -4283,6 +4290,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
       model: _model,
       hostLabel: widget.host,
       recallFor: widget.recallFor,
+      frictionFor: widget.frictionFor,
       items: items,
       agents: agents,
       sessions: _sessions(),

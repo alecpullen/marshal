@@ -150,13 +150,19 @@ func (td *testDaemon) serveGrant(w http.ResponseWriter, r *http.Request) {
 			writeTestJSON(w, http.StatusBadRequest, map[string]string{"error": "bad body"})
 			return
 		}
+		if req.Grant.ProjectID != projectID {
+			writeTestJSON(w, http.StatusBadRequest, map[string]string{"error": "projectId must match the path"})
+			return
+		}
+		// The real daemon refuses an empty expected version before its
+		// conflict logic, so the fake does too.
+		if strings.TrimSpace(req.Version) == "" {
+			writeTestJSON(w, http.StatusBadRequest, map[string]string{"error": "version is required"})
+			return
+		}
 		current := state()
 		if req.Version != current.Version {
 			writeTestJSON(w, http.StatusConflict, current)
-			return
-		}
-		if req.Grant.ProjectID != projectID {
-			writeTestJSON(w, http.StatusBadRequest, map[string]string{"error": "projectId must match the path"})
 			return
 		}
 		td.versionN++

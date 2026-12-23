@@ -5,9 +5,13 @@ package agentsetup
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os/exec"
 	"strings"
+
+	"marshal/internal/daemon"
 )
 
 // Agent is one agent this package can connect.
@@ -90,7 +94,16 @@ func Plan(ctx context.Context, d Daemon, o Options) (steps []Step, notes []strin
 	} else if hasRecord {
 		grantSteps, grantNotes, err := planGrant(ctx, d, record.ClientID, project.factoryID())
 		if err != nil {
-			return nil, nil, err
+			var refusal *daemon.OwnerError
+			if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound {
+				// The client was removed in the Studio; the saved files now
+				// point at nothing, so say how to start over.
+				notes = append(notes, fmt.Sprintf(
+					"The client recorded in %s no longer exists on the daemon; remove %s and %s, then run the command again to create a new client.",
+					recordPath, recordPath, credPath))
+			} else {
+				return nil, nil, err
+			}
 		}
 		steps = append(steps, grantSteps...)
 		notes = append(notes, grantNotes...)

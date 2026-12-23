@@ -149,9 +149,15 @@ func readAntigravityConfig(path string) (top map[string]json.RawMessage, servers
 	if err := json.Unmarshal(raw, &top); err != nil {
 		return nil, nil, 0, true, fmt.Errorf("%s is not a JSON object: %w", path, err)
 	}
+	if top == nil { // a bare JSON null decodes into a nil map
+		top = map[string]json.RawMessage{}
+	}
 	if rawServers, ok := top["mcpServers"]; ok && len(bytes.TrimSpace(rawServers)) > 0 {
 		if err := json.Unmarshal(rawServers, &servers); err != nil {
 			return nil, nil, 0, true, fmt.Errorf("%s has an mcpServers value that is not an object: %w", path, err)
+		}
+		if servers == nil { // "mcpServers": null decodes into a nil map
+			servers = map[string]json.RawMessage{}
 		}
 	}
 	return top, servers, mode, true, nil

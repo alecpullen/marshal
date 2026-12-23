@@ -141,6 +141,73 @@ func TestAntigravityMissingFile(t *testing.T) {
 	}
 }
 
+func TestAntigravityNullServersIsEmpty(t *testing.T) {
+	o := clientTestOptions(t, "/project")
+	o.Agent = Antigravity
+	credPath := filepath.Join(o.ConfigDir, "mcp", "antigravity.credential")
+	path := antigravityConfigPath(o)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for _, original := range []string{`{"mcpServers": null}`, `null`} {
+		if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		steps, _, err := planAntigravityServer(o, credPath)
+		if err != nil {
+			t.Fatalf("planAntigravityServer(%s): %v", original, err)
+		}
+		if len(steps) != 1 {
+			t.Fatalf("plan(%s) answered %d steps, want 1", original, len(steps))
+		}
+		if err := steps[0].Apply(context.Background()); err != nil {
+			t.Fatalf("apply(%s): %v", original, err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read config: %v", err)
+		}
+		var doc struct {
+			MCPServers map[string]json.RawMessage `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("decode config: %v", err)
+		}
+		if _, ok := doc.MCPServers["marshal"]; !ok {
+			t.Errorf("config %s has no marshal server after apply: %s", original, raw)
+		}
+	}
+}
+
+func TestRevokedClientGetsANote(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "project")
+	td, client := newTestDaemon(t, projectEntry{ID: "p1", Root: root})
+	o := clientTestOptions(t, root)
+	steps, _, err := Plan(context.Background(), client, o)
+	if err != nil {
+		t.Fatalf("first Plan: %v", err)
+	}
+	applySteps(t, steps)
+
+	td.mu.Lock()
+	delete(td.clients, "client-1")
+	td.mu.Unlock()
+
+	_, notes, err := Plan(context.Background(), client, o)
+	if err != nil {
+		t.Fatalf("Plan with a revoked client: %v", err)
+	}
+	found := false
+	for _, note := range notes {
+		if strings.Contains(note, "no longer exists") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("notes = %v, want one saying the recorded client no longer exists", notes)
+	}
+}
+
 func TestClaudeRegistersOnce(t *testing.T) {
 	o := clientTestOptions(t, "/project")
 	o.Agent = ClaudeCode

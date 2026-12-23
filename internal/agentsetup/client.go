@@ -130,9 +130,23 @@ func createClientStep(d Daemon, o Options, project projectEntry, credPath, recor
 				_ = d.OwnerJSON(ctx, http.MethodDelete, "/api/clients/"+url.PathEscape(created.ID), nil, nil)
 				return err
 			}
-			return putDesiredGrant(ctx, d, created.ID, projectID, "")
+			return grantNewClient(ctx, d, created.ID, projectID)
 		},
 	}
+}
+
+// grantNewClient reads the freshly created pair's grant state and writes the
+// setup's grant at the version the daemon answered. A PUT needs a non-empty
+// expected version, and a pair with nothing stored still has a stable one.
+func grantNewClient(ctx context.Context, d Daemon, clientID, projectID string) error {
+	var state contract.FactoryGrantState
+	if err := d.OwnerJSON(ctx, http.MethodGet, grantPath(clientID, projectID), nil, &state); err != nil {
+		return fmt.Errorf("read the new client's grant on this project: %w", err)
+	}
+	if grantHasAnyCapability(state.Grant) {
+		return nil
+	}
+	return putDesiredGrant(ctx, d, clientID, projectID, state.Version)
 }
 
 // clientName is the client's display name: the agent and this host.

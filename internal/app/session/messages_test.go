@@ -10,6 +10,37 @@ import (
 	"marshal/internal/db"
 )
 
+func TestIsHarnessNotice(t *testing.T) {
+	if IsHarnessNotice(nil) {
+		t.Fatal("nil is not a harness notice")
+	}
+	if !IsHarnessNotice(&Message{Role: RoleSystem, ContentType: ContentTypeHarnessNotice, Content: "anything"}) {
+		t.Fatal("ContentTypeHarnessNotice must be a harness notice")
+	}
+	openings := []string{
+		"Pre-write snapshot unavailable in /ws",
+		"Pre-write snapshot not recorded for /ws",
+		"Turn-start snapshot unavailable in /ws",
+		"Turn-start snapshot not recorded for /ws",
+		"Snapshot maintenance unavailable in /ws",
+		"Restarting on a new build",
+		"A new marshal build could not start (err)",
+	}
+	for _, text := range openings {
+		for _, ct := range []ContentType{ContentTypePlain, ""} {
+			if !IsHarnessNotice(&Message{Role: RoleSystem, ContentType: ct, Content: text}) {
+				t.Errorf("stored notice %q (type %q) was not recognised", text, ct)
+			}
+		}
+	}
+	if IsHarnessNotice(&Message{Role: RoleUser, ContentType: ContentTypePlain, Content: "Pre-write snapshot unavailable in /ws"}) {
+		t.Error("a user message with a notice's text is not a harness notice")
+	}
+	if IsHarnessNotice(&Message{Role: RoleSystem, ContentType: ContentTypePlain, Content: "rolled back"}) {
+		t.Error("a plain system message is not a harness notice")
+	}
+}
+
 func TestLatestNarrationLine(t *testing.T) {
 	s := newTestState()
 

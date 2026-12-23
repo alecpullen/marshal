@@ -25,6 +25,7 @@ const (
 	ContentTypeWatchReport    = "watch_report"
 	ContentTypeSteering       = "steering"
 	ContentTypeSkillAuto      = "skill_auto"
+	ContentTypeHarnessNotice  = "harness_notice"
 )
 
 // Note is a message a client appends to the transcript without starting a

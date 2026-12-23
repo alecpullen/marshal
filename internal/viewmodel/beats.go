@@ -1,12 +1,18 @@
 package viewmodel
 
-import "time"
+import (
+	"time"
+
+	"marshal/internal/app/session"
+)
 
 // mergeBeats folds each narrationless step into the beat directly before it,
 // when the same actor produced both and it did not move to a different todo.
 // Any other block between them (a message, a run event, a turn-level card)
 // ends the beat, so the transcript stays chronological; a todo change ends it
-// too, so the new todo gets its divider and its own work time.
+// too, so the new todo gets its divider and its own work time. A harness
+// notice neither starts nor ends one: it is held like a completion, and comes
+// before the beat it landed in.
 //
 // A completion event follows the beat whose row launched its work. Any other
 // event that ends while a beat is still open comes before that beat, because
@@ -19,7 +25,7 @@ import "time"
 func mergeBeats(nodes []*Node, open bool) []*Node {
 	out := make([]*Node, 0, len(nodes))
 	var beat *Node
-	var held []*Node // completions that landed while the beat was pending
+	var held []*Node // completions and harness notices that landed while the beat was pending
 
 	settle := func(atEnd bool) {
 		if beat == nil {
@@ -33,7 +39,7 @@ func mergeBeats(nodes []*Node, open bool) []*Node {
 	}
 
 	for _, n := range nodes {
-		if n.Kind == KindCompletion {
+		if n.Kind == KindCompletion || isHarnessNoticeNode(n) {
 			if beat != nil {
 				held = append(held, n)
 			} else {
@@ -57,8 +63,16 @@ func mergeBeats(nodes []*Node, open bool) []*Node {
 	return out
 }
 
-// splitHeld divides the completions held while a beat was pending into those
-// that follow the beat and those that come before it.
+// isHarnessNoticeNode reports whether n is a message about the harness itself,
+// which does not end the beat it lands in.
+func isHarnessNoticeNode(n *Node) bool {
+	return n.Kind == KindMessage && n.Item != nil && session.IsHarnessNotice(n.Item.Message)
+}
+
+// splitHeld divides the completions and harness notices held while a beat was
+// pending into those that follow the beat and those that come before it. A
+// harness notice has no Completion, so it always comes before the beat: it is
+// on screen while the step is still running.
 func splitHeld(beat *Node, held []*Node, atEnd, open bool) (before, after []*Node) {
 	launched := make(map[NodeID]bool, len(beat.Children))
 	for _, c := range beat.Children {

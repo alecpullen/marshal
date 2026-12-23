@@ -100,6 +100,80 @@ func TestBeatEndsAtInterveningMessage(t *testing.T) {
 	}
 }
 
+// A harness notice does not end the beat: the narrationless response after it
+// stays in the step it belongs to.
+func TestBeatContinuesPastAHarnessNotice(t *testing.T) {
+	notice := session.TranscriptItem{Timestamp: at(3), Kind: session.KindMessage,
+		Message: &session.Message{ID: 7, Role: session.RoleSystem, ContentType: session.ContentTypeHarnessNotice,
+			Content: "Pre-write snapshot unavailable in /ws", CreatedAt: at(3)}}
+	nodes := Build(Snapshot{
+		Items: []session.TranscriptItem{
+			userMsg(1, 0),
+			narration(2, 1, 1, "Trying the fix."),
+			audit("shell.run", 1, "a", 2),
+			notice,
+			audit("shell.run", 2, "b", 4),
+		},
+		Steps: []session.Step{stepOf(1, 1, 1, 3), stepOf(2, 1, 4, 5)},
+	})
+	want := "turn:1\n  msg:1\n  msg:7\n  step:1\n    tool:1:a\n    tool:2:b\n"
+	if got := shape(nodes); got != want {
+		t.Fatalf("a harness notice must not end the beat:\n%s\nwant:\n%s", got, want)
+	}
+	if head, _ := StepHeadline(nodes[0].Children[2].Step); head != "Trying the fix." {
+		t.Fatalf("head = %q, want the narration's first sentence", head)
+	}
+}
+
+// A stored snapshot warning (plain system message with the notice's opening
+// words) is recognised too, so old sessions replay the same way.
+func TestBeatContinuesPastAStoredWarning(t *testing.T) {
+	notice := session.TranscriptItem{Timestamp: at(3), Kind: session.KindMessage,
+		Message: &session.Message{ID: 7, Role: session.RoleSystem, ContentType: session.ContentTypePlain,
+			Content: "Pre-write snapshot unavailable in /ws (budget_exhausted): over budget.", CreatedAt: at(3)}}
+	nodes := Build(Snapshot{
+		Items: []session.TranscriptItem{
+			userMsg(1, 0),
+			narration(2, 1, 1, "Trying the fix."),
+			audit("shell.run", 1, "a", 2),
+			notice,
+			audit("shell.run", 2, "b", 4),
+		},
+		Steps: []session.Step{stepOf(1, 1, 1, 3), stepOf(2, 1, 4, 5)},
+	})
+	want := "turn:1\n  msg:1\n  msg:7\n  step:1\n    tool:1:a\n    tool:2:b\n"
+	if got := shape(nodes); got != want {
+		t.Fatalf("a stored warning must not end the beat:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Between two narrated beats the notice neither merges them nor splits them,
+// and it is drawn once.
+func TestHarnessNoticeBetweenNarratedBeats(t *testing.T) {
+	notice := session.TranscriptItem{Timestamp: at(3), Kind: session.KindMessage,
+		Message: &session.Message{ID: 7, Role: session.RoleSystem, ContentType: session.ContentTypeHarnessNotice,
+			Content: "Pre-write snapshot unavailable in /ws", CreatedAt: at(3)}}
+	nodes := Build(Snapshot{
+		Items: []session.TranscriptItem{
+			userMsg(1, 0),
+			narration(2, 1, 1, "Reading the config."),
+			audit("file.read", 1, "a", 2),
+			notice,
+			narration(3, 2, 4, "Editing the config."),
+			audit("file.write", 2, "b", 5),
+		},
+		Steps: []session.Step{stepOf(1, 1, 1, 3), stepOf(2, 1, 4, 6)},
+	})
+	want := "turn:1\n  msg:1\n  msg:7\n  step:1\n    tool:1:a\n  step:2\n    tool:2:b\n"
+	got := shape(nodes)
+	if got != want {
+		t.Fatalf("two narrated beats stay two, in order, notice once:\n%s\nwant:\n%s", got, want)
+	}
+	if strings.Count(got, "msg:7") != 1 {
+		t.Fatalf("the notice must be drawn once:\n%s", got)
+	}
+}
+
 // Review focus 1: a model that never narrates gets headless beats and no
 // invented text.
 func TestBeatNeverNarratingModel(t *testing.T) {

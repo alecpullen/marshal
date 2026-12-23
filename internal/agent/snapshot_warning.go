@@ -560,9 +560,10 @@ func (w *SnapshotWarningState) report(st *session.State, p snapshotProblem) {
 		return
 	}
 	// The transcript is the same projection the TUI and ACP render, so no
-	// transport-specific plumbing is needed: session.RoleSystem plus
-	// ContentTypePlain is what the interrupted-turn note already uses.
-	st.AddMessage(session.RoleSystem, snapshotWarningMessage(p), session.ContentTypePlain)
+	// transport-specific plumbing is needed. The harness-notice type says the
+	// message is about the harness, not part of what the agent did, so it does
+	// not end the agent's step.
+	st.AddMessage(session.RoleSystem, snapshotWarningMessage(p), session.ContentTypeHarnessNotice)
 }
 
 // SetSnapshotWarningState installs the runner's suppression state. It exists

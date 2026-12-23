@@ -114,7 +114,46 @@ const (
 	// Distinct from ContentTypeSkill, which is the tag an explicit
 	// skill.load tool call still posts.
 	ContentTypeSkillAuto ContentType = "skill_auto"
+	// ContentTypeHarnessNotice marks a system message about the harness itself:
+	// a snapshot that could not be taken, a restart. It is drawn as any system
+	// notice is. It is not part of what the agent did, so it does not end the
+	// agent's step.
+	ContentTypeHarnessNotice ContentType = "harness_notice"
 )
+
+// harnessNoticeOpenings are the fixed first words of the stored notices about
+// the harness. A message persisted before ContentTypeHarnessNotice existed is
+// plain, so its text is what identifies it.
+var harnessNoticeOpenings = []string{
+	"Pre-write snapshot unavailable in ",
+	"Pre-write snapshot not recorded for ",
+	"Turn-start snapshot unavailable in ",
+	"Turn-start snapshot not recorded for ",
+	"Snapshot maintenance unavailable in ",
+	"Restarting on ",
+	"A new marshal build could not start (",
+}
+
+// IsHarnessNotice reports whether m is a notice about the harness. It is true
+// for ContentTypeHarnessNotice, and for a plain system message stored before
+// that type existed whose text opens as such a notice does. Nil answers false.
+func IsHarnessNotice(m *Message) bool {
+	if m == nil || m.Role != RoleSystem {
+		return false
+	}
+	if m.ContentType == ContentTypeHarnessNotice {
+		return true
+	}
+	if m.ContentType != "" && m.ContentType != ContentTypePlain {
+		return false
+	}
+	for _, opening := range harnessNoticeOpenings {
+		if strings.HasPrefix(m.Content, opening) {
+			return true
+		}
+	}
+	return false
+}
 
 // Message is a single turn in the session transcript. Messages form an
 // append-only tree: each message has a ParentID (0 for the root), and the

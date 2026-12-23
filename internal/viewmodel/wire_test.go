@@ -527,6 +527,47 @@ func TestWireStepCarriesItsNarration(t *testing.T) {
 	}
 }
 
+func TestWireStepCarriesItsLabel(t *testing.T) {
+	read := registry.AuditEvent{Timestamp: at(2), ToolName: "file.read", StepID: 1, ToolCallID: "c1",
+		Args: json.RawMessage(`{"path":"a.go"}`), ResultSummary: "ok"}
+	headless := Build(Snapshot{
+		Items: []session.TranscriptItem{
+			userMsg(1, 0),
+			{Timestamp: at(2), Kind: session.KindAudit, Audit: &read},
+		},
+		Steps: []session.Step{stepOf(1, 1, 1, 3)},
+	})
+	ws := wireByID(t, Project(headless, ""))["step:1"].Step
+	if ws == nil {
+		t.Fatal("no step:1 node")
+	}
+	if ws.Headline != "" {
+		t.Fatalf("headline = %q, want empty for a narrationless step", ws.Headline)
+	}
+	if ws.Label != "Read 1 file" {
+		t.Fatalf("label = %q, want %q", ws.Label, "Read 1 file")
+	}
+
+	narrated := Build(Snapshot{
+		Items: []session.TranscriptItem{
+			userMsg(1, 0),
+			narration(2, 1, 1, "Reading the config."),
+			{Timestamp: at(2), Kind: session.KindAudit, Audit: &read},
+		},
+		Steps: []session.Step{stepOf(1, 1, 1, 3)},
+	})
+	ws = wireByID(t, Project(narrated, ""))["step:1"].Step
+	if ws == nil {
+		t.Fatal("no step:1 node")
+	}
+	if ws.Headline != "Reading the config." {
+		t.Fatalf("headline = %q, want the narration", ws.Headline)
+	}
+	if ws.Label != "Read 1 file" {
+		t.Fatalf("label = %q, want %q", ws.Label, "Read 1 file")
+	}
+}
+
 func TestLiveReasoningCarriesItsStart(t *testing.T) {
 	tree := Project(Build(Snapshot{
 		Items:      []session.TranscriptItem{userMsg(1, 0)},

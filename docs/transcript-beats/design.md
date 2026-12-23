@@ -61,7 +61,10 @@ response by the same actor.
 - A new beat starts on: new narration, a user prompt or steering message, an
   actor change, or a response bound to a different todo (so the new todo gets
   its transition marker and its own work time). Thinking, tool results, awaits and subagent completions do
-  **not** start a beat.
+  **not** start a beat. A harness notice (a snapshot warning or a restart
+  note, `harness_notice`) neither starts nor ends one: it is held and placed
+  before the beat it landed in, so calls after it stay in the step they belong
+  to.
 - The beat headline is always the first narration line, the agent's own
   words. Inferred headlines are deleted: `viewmodel.StepHeadline`'s tool-row
   inference, the `inferred` tag, and the TUI copy in
@@ -235,6 +238,12 @@ so the TUI, the web and the transcript agree.
   keeping the key preserved expand state and the render cache for free. A beat
   adds `stepIds: []` (the merged responses, first first), `todo?: {id, index,
   total, content}` (transition beats only) and `folded: bool`.
+- **Step `label`:** a step without a heading gets a `label` worked out from its
+  calls (`internal/viewmodel.WorkLabel`), never from a headline — a label
+  never starts or ends a beat. It is empty while no call has finished. "Passed"
+  needs an exit status that belongs to the test command itself
+  (`internal/viewmodel.testResult`): a pipeline such as `go test ./... | tail`
+  reports `tail`'s status, so it reads "Ran tests" with no result.
 - **New:** a `marker` node `{refs: [cardKey], labels: [], failed?, at?,
   durationMs?}` recording the moment a card finished. Markers with nothing
   between them merge, and a marker that lands inside an open beat is held until

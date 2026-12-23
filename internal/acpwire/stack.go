@@ -134,6 +134,10 @@ type WireStep struct {
 	// Narration is the beat's narration texts in order, each trimmed and an
 	// empty one kept, so the count is the beat's narration count.
 	Narration []string `json:"narration,omitempty"`
+
+	// Label says what the step's calls did, worked out from the calls. It is not
+	// the agent's words, and is empty while no call has finished.
+	Label string `json:"label,omitempty"`
 }
 
 // WireTodoLabel marks the beat where work moves to a different todo.

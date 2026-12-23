@@ -508,8 +508,9 @@ func (h *agentHost) projectState(ctx context.Context, params json.RawMessage) (a
 	return acpwire.ProjectState{Stale: stale, Busy: busy, Version: AgentVersion}, nil
 }
 
-// projectNote serves project/note: its text becomes a plain note in every live
-// session (decision 7), and the answer is how many sessions it reached.
+// projectNote serves project/note: its text becomes a harness notice in every
+// live session (decision 7), and the answer is how many sessions it reached.
+// Every caller is the daemon telling sessions about a restart.
 func (h *agentHost) projectNote(ctx context.Context, params json.RawMessage) (any, error) {
 	var p acpwire.ProjectNoteParams
 	if err := decodeParams(params, &p, acpwire.MethodProjectNote); err != nil {
@@ -521,7 +522,7 @@ func (h *agentHost) projectNote(ctx context.Context, params json.RawMessage) (an
 		if !ok || sess == nil {
 			continue
 		}
-		if err := sess.AddNote(ctx, acpwire.Note{Text: p.Text}); err != nil {
+		if err := sess.AddNote(ctx, acpwire.Note{Text: p.Text, ContentType: acpwire.ContentTypeHarnessNotice}); err != nil {
 			continue
 		}
 		n++

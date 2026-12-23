@@ -32125,6 +32125,7 @@ class WireStep {
     this.endedAt,
     this.thoughts,
     this.narration,
+    this.label,
   });
 
   final String headline;
@@ -32143,6 +32144,9 @@ class WireStep {
   /// Narration is the beat's narration texts in order, each trimmed and an
   /// empty one kept, so the count is the beat's narration count.
   final List<String>? narration;
+  /// Label says what the step's calls did, worked out from the calls. It is not
+  /// the agent's words, and is empty while no call has finished.
+  final String? label;
 
   factory WireStep.fromJson(Map<String, dynamic> json) {
     return WireStep(
@@ -32172,6 +32176,7 @@ class WireStep {
         json['narration'],
         (value) => value as String,
       ),
+      label: json['label'] as String?,
     );
   }
 
@@ -32218,6 +32223,9 @@ class WireStep {
     }
     if (narration != null) {
       json['narration'] = narration!;
+    }
+    if (label != null) {
+      json['label'] = label;
     }
     return json;
   }

@@ -877,3 +877,27 @@ func TestSnapshotWarningViaRunTaskAlsoRunsTool(t *testing.T) {
 			got, snapshotWarningTranscript(state))
 	}
 }
+
+// TestSnapshotWarningIsAHarnessNotice pins the content type a snapshot warning
+// is written with: it is about the harness, not what the agent did, so it does
+// not end a step.
+func TestSnapshotWarningIsAHarnessNotice(t *testing.T) {
+	state := newTestState(t)
+	snap := &fakeWriteSnapshotter{err: errors.New("budget_exhausted: over budget")}
+	rec := &fakeSnapshotRecorder{}
+	runner, _ := writeToolRunner(t, state, snap, rec)
+
+	runner.snapshotCapture(context.Background(), SnapshotPhaseTurnStart, nil)
+	found := false
+	for _, m := range state.Messages() {
+		if m.Role == session.RoleSystem && strings.Contains(m.Content, "snapshot") {
+			found = true
+			if m.ContentType != session.ContentTypeHarnessNotice {
+				t.Fatalf("snapshot warning contentType = %q, want %q", m.ContentType, session.ContentTypeHarnessNotice)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no snapshot warning in the transcript")
+	}
+}

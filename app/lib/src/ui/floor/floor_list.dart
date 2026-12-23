@@ -14,10 +14,6 @@ import '../shared/work_row_parts.dart';
 import '../shell/keys.dart';
 import 'floor_wait.dart';
 
-/// The key the narrow list gives the group that holds the worker rack, so a
-/// folded Workers group stays folded like any other.
-const floorWorkersGroupKey = 'workers';
-
 /// The health line's early warning chips for [signals]: warnings first, up to two, and when
 /// there are more the last chip reads "+N" with a tooltip listing the rest.
 List<Widget> floorSignalPills(
@@ -114,7 +110,6 @@ class FloorList extends StatefulWidget {
     required this.onToggleGroup,
     this.showHosts = false,
     this.rowKey,
-    this.workers,
     this.moved,
     this.selected,
     this.actionsFor,
@@ -178,10 +173,6 @@ class FloorList extends StatefulWidget {
   final ValueChanged<FloorGrouping> onGrouping;
 
   final ValueChanged<String> onToggleGroup;
-
-  /// The worker rack. At and above `Layout.narrow` the Floor keeps it under
-  /// the list; below, it folds into a "Workers" group at the end.
-  final Widget? workers;
 
   /// The `Moved` mark a row draws, when its item changed while the person
   /// was not looking (spec B.2).
@@ -404,7 +395,6 @@ class _FloorListState extends State<FloorList> {
               row.order.host,
               row.order.item.id,
             ), GlobalKey.new),
-            workers: widget.workers,
             moved: widget.moved,
             selected: widget.selected,
             actionsFor: widget.actionsFor,
@@ -431,7 +421,6 @@ class _FloorListView extends StatelessWidget {
     this.showHosts = false,
     this.rowKey,
     this.scrollKey,
-    this.workers,
     this.moved,
     this.selected,
     this.actionsFor,
@@ -502,10 +491,6 @@ class _FloorListView extends StatelessWidget {
 
   final ValueChanged<String> onToggleGroup;
 
-  /// The worker rack. At and above `Layout.narrow` the Floor keeps it under
-  /// the list; below, it folds into a "Workers" group at the end.
-  final Widget? workers;
-
   /// The `Moved` mark a row draws, when its item changed while the person
   /// was not looking (spec B.2).
   final MovedMark? Function(FloorListRow row)? moved;
@@ -522,8 +507,6 @@ class _FloorListView extends StatelessWidget {
             if (!phone && !column) _header(context),
             for (final group in _drawnFloorOrder(groups))
               _group(context, group, narrow: narrow),
-            if (narrow && !phone && !column && workers != null)
-              _workers(context),
           ],
         );
       },
@@ -598,51 +581,6 @@ class _FloorListView extends StatelessWidget {
               ],
             ),
         ],
-      ),
-    );
-  }
-
-  /// The worker rack as the narrow list's last group (D3's rack, D10's fold).
-  Widget _workers(BuildContext context) {
-    final isFolded = folded.contains(floorWorkersGroupKey);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _workersHeading(context, folded: isFolded),
-        if (!isFolded) workers!,
-      ],
-    );
-  }
-
-  Widget _workersHeading(BuildContext context, {required bool folded}) {
-    final e = Ember.of(context);
-    return Surface.flush(
-      level: SurfaceLevel.bg,
-      bordered: false,
-      radius: Radii.bar,
-      onTap: () => onToggleGroup(floorWorkersGroupKey),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: Sizes.touch),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Icon(
-              folded ? Glyphs.chevron_right : Glyphs.chevron_down,
-              size: Sizes.iconRow,
-              color: e.muted,
-            ),
-            const SizedBox(width: Space.s8),
-            Expanded(
-              child: Text(
-                'Workers',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: e.bodyStrong.tint(e.muted),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

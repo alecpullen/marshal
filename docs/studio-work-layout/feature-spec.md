@@ -42,9 +42,9 @@ The sidebar also kept parts of the old one that D5 replaced.
   today, with a way back to the list. The factory's state (Running, Paused by, and so
   on) and its controls are in the header too: nothing that can be done on Work today is
   lost.
-- **W8.** The worker rack is a *Workers* group at the foot of the list, folded by
-  default, with the count of running workers on its label. Opening a worker shows its
-  transcript as today.
+- **W8.** The worker rack is a *Workers* section fixed to the foot of the list column,
+  under the list and not in it, folded by default, with the count of running workers on
+  its line (studio-work-rows, W-b). Opening a worker shows its transcript as today.
 - **W9.** On Work the sidebar is the icon rail unless the person expands it there. The
   choice on Work is remembered apart from the choice elsewhere.
 - **W10.** Between `Layout.narrow` and `Layout.medium`, Work is the list alone, and an

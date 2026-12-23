@@ -5,7 +5,6 @@ import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
-import 'package:marshal_app/src/ui/tokens.dart';
 
 import '../../model/support.dart';
 import '../../support/kit.dart';

@@ -612,64 +612,25 @@ void main() {
     expect(find.text('Merged overnight'), findsNothing);
   });
 
-  testWidgets('the narrow Workers group folds on its heading, and stays '
-      'folded', (tester) async {
-    // The rack is the narrow list's last group (D10), and its key belongs to
-    // the list rather than to the model's groups. Resolving only the model's
-    // groups stored the tap and never read it back, so the heading was a
-    // 44-tall target that did nothing.
+  testWidgets('a narrow box has one Workers heading, under the list', (
+    tester,
+  ) async {
     final model = floor([answeredQuestion()], lanes: 2, held: 1);
-    final reported = <Map<String, bool>>[];
-    final store = _MemoryPreferences();
-
     await pumpKit(
       tester,
-      SizedBox(
-        width: 700,
-        child: screen(
-          model,
-          statuses: decemberStatuses(),
-          onFolded: (overrides) {
-            reported.add(overrides);
-            // What the shell does with it, under the same key.
-            store.write(floorFoldedPreference, floorFoldedValue(overrides));
-          },
-        ),
-      ),
+      SizedBox(width: 700, child: screen(model, statuses: decemberStatuses())),
       width: 1440,
       height: 900,
     );
 
-    // In a column below `Layout.narrow` the rack is a group of the list, and it starts
-    // open: it folds by no default.
     expect(find.byType(WorkerRack), findsOneWidget);
-
-    // The group's heading and the rack's own line both say Workers; the
-    // heading is the first.
-    await tester.ensureVisible(find.text('Workers').first);
-    await tester.pump();
-    await tester.tap(find.text('Workers').first);
-    await tester.pump();
-
-    expect(find.byType(WorkerRack), findsNothing);
-    expect(reported.last, {'workers': true});
-
-    // The choice reads back, so a reload keeps the rack folded.
-    final overrides = floorFoldedOf(store.read(floorFoldedPreference));
-    expect(overrides, {'workers': true});
+    expect(find.text('Workers'), findsOneWidget);
     expect(
-      resolvedFloorFolded(
-        floorListGroups(
-          model.allOrders,
-          decemberStatuses(),
-          FloorGrouping.waitingOn,
-          now,
-        ),
-        narrow: true,
-        overrides: overrides,
-        extraKeys: const {floorWorkersGroupKey},
+      find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Workers'),
       ),
-      contains(floorWorkersGroupKey),
+      findsNothing,
     );
   });
 

@@ -58,3 +58,11 @@ version called "B. Labelled" from a picture of three.
   the open item open and highlighted. With a tab focused, left and right move between
   them; `j` and `k` stay with the list. Between `Layout.narrow` and `Layout.medium` the
   list alone has the same tabs. The phone keeps its button.
+- **W-b. Workers at the foot.** The *Workers* section is fixed to the bottom of the list
+  column, the column's full width, on `surface` with a hairline above it. It is in the same
+  place whether the list is short, long, empty, loading or in error, on all three tabs; the
+  list scrolls above it. Folded it is one line. Opened it grows upwards to at most half the
+  column and scrolls inside itself, under a heading line that stays put. Its fold is
+  remembered. Opening or closing it moves neither the list nor the open item (a list
+  scrolled to its very end follows the room it gains). While the factory has not been read
+  it says so rather than counting none.

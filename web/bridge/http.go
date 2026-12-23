@@ -744,6 +744,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST "+trustOwnerPath, s.gatedTrustOwner)
 	// A project's image upload: the ref it answers is what a prompt attaches.
 	s.mux.HandleFunc("POST /api/projects/images", s.uploadImage)
+	// Studio's project-scoped Recall (ML-08): a literal search and an exact
+	// turn inspection over the selected project's stored history, served by
+	// its own child without selecting or starting a conversation.
+	s.mux.HandleFunc("POST "+projectRecallPath, s.projectRecall)
+	s.mux.HandleFunc("POST "+projectRecallContextPath, s.projectRecallContext)
 	s.mux.HandleFunc("POST /api/projects", s.addProject)
 	s.mux.HandleFunc("DELETE /api/projects", s.removeProject)
 	// Making a project from the Studio: blank, cloned or a folder already on

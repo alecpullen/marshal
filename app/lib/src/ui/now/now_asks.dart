@@ -5,6 +5,7 @@ import '../../model/floor_model.dart' show FloorOrderSummary;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
 import '../../model/work_item_model.dart' show WorkItemView;
+import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
@@ -71,6 +72,7 @@ class NowAskDesk {
   final _errors = <String, String>{};
 
   NowItemAsks? _itemAsksFor;
+  HoldCommands? Function(String host, String itemID)? _holdFor;
   List<FloorOrderSummary> _orders = const [];
   Map<(String, String), FactoryItemStatus> _statuses = const {};
   DateTime _now = DateTime.fromMillisecondsSinceEpoch(0);
@@ -155,7 +157,9 @@ class NowAskDesk {
     BuildContext? phone,
     bool pageOpen = false,
     WorkItemAskDraft Function(String host, String itemID)? draftFor,
+    HoldCommands? Function(String host, String itemID)? holdFor,
   }) {
+    _holdFor = holdFor;
     _phone = phone;
     _pageOpen = pageOpen;
     // After the frame: an open sheet reads what this build bound.
@@ -317,6 +321,9 @@ class NowAskDesk {
   /// *Answer*, which selects the row, where the pane collects it. A tap never
   /// does less than its label says.
   List<AskAction> rowActions(BuildContext context, NowEntry entry) {
+    // A held item is its holder's: a row offers nothing on it (factory hold
+    // D8), and its page says who has it.
+    if (entry.kind == NowGroupKind.held) return const [];
     final controller = controllerFor(entry);
     if (controller != null) {
       final first = controller.item.asks.first;
@@ -389,6 +396,34 @@ class NowAskDesk {
   /// posting an empty answer. Everything else presses the same answer path the
   /// card does.
   List<AskAction> allActions(BuildContext context, NowEntry entry) {
+    if (entry.kind == NowGroupKind.held) return const [];
+    final hold = _holdTap(context, entry);
+    return [
+      ..._askActions(context, entry),
+      if (hold != null) AskAction(holdLabel, onTap: hold),
+    ];
+  }
+
+  /// A row's menu: what may be done to the item whatever it is waiting on.
+  List<MenuChoice> menu(BuildContext context, NowEntry entry) {
+    final hold = _holdTap(context, entry);
+    return [if (hold != null) MenuChoice(holdLabel, holdTip, onSelect: hold)];
+  }
+
+  /// Opens the *Hold…* sheet for [entry]'s item, or null when its status does
+  /// not list a hold.
+  VoidCallback? _holdTap(BuildContext context, NowEntry entry) {
+    final view = viewFor(entry);
+    if (view == null || !view.canHold) return null;
+    final commands = _holdFor?.call(entry.host, view.id);
+    if (commands == null) return null;
+    final at = _now;
+    return () => unawaited(
+      showHoldSheet(context, HoldAsk.take, commands, now: () => at),
+    );
+  }
+
+  List<AskAction> _askActions(BuildContext context, NowEntry entry) {
     final controller = controllerFor(entry);
     if (controller != null) {
       final all = controller.allActions(context);
@@ -467,6 +502,9 @@ class NowAskDesk {
     NowEntry entry, {
     Future<void> Function(Future<void> sent)? afterAnswer,
   }) {
+    if (entry.kind == NowGroupKind.held) {
+      return (card: null, hasReason: false);
+    }
     final controller = controllerFor(entry);
     if (controller != null) {
       final reasoned = entry.kind == NowGroupKind.stopped;

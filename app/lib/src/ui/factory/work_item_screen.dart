@@ -21,6 +21,8 @@ import 'agents_tab.dart';
 import '../now/now_asks.dart' show ItemPageHold, NowAskDesk;
 import 'item_asks.dart';
 import 'checks_tab.dart';
+import 'hold_block.dart';
+import 'hold_sheets.dart';
 import 'plan_change_card.dart';
 import 'plan_tab.dart';
 import 'priority_control.dart';
@@ -201,7 +203,16 @@ class WorkItemScreen extends StatefulWidget {
     this.parkedTranscriptFor,
     this.density = Density.comfortable,
     this.askDraft,
+    this.holds,
+    this.onRetryCaller,
   });
+
+  /// Sends the item's hold commands (factory hold D18). Null draws who has a
+  /// held item with no way to act on it, and offers no *Hold…*.
+  final HoldCommands? holds;
+
+  /// Asks again who is reading, when a held item could not tell.
+  final VoidCallback? onRetryCaller;
 
   /// The Studio's ask rules, which hold this item's one controller. Null keeps
   /// one of the page's own.
@@ -519,6 +530,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
 
   DateTime get _now => widget.now ?? DateTime.now();
 
+  /// Whether a hold refuses this caller every change to the item (D6).
+  bool get _refused => widget.item.itemHold?.refusal != null;
+
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
@@ -620,7 +634,26 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     // A discarded item is over: nothing waits on anyone, so its page keeps the
     // plan and the agents it had and draws no decision.
     final live = item.state != 'discarded';
+    final held = item.itemHold;
     final column = <Widget>[
+      // Who has it comes first: nothing else on a held item is worth reading
+      // before that (factory hold D18).
+      if (live && held != null) ...[
+        HoldBlock(
+          hold: held,
+          now: _now,
+          commands: widget.holds,
+          onRetryCaller: widget.onRetryCaller,
+        ),
+        const SizedBox(height: Space.s16),
+      ],
+      if (live && item.waitingOnHeld.isNotEmpty) ...[
+        Text(
+          item.waitingOnHeld,
+          style: Ember.of(context).small.tint(Ember.of(context).muted),
+        ),
+        const SizedBox(height: Space.s8),
+      ],
       // The Why region leads when the item waits on a person, has stopped
       // or has failed (D12).
       if (!live || _asks.absorbsReason() ? null : _why(context, item)
@@ -668,10 +701,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             change: change,
             now: _now,
             itemStopped: item.asks.isNotEmpty || item.decisionKind.isNotEmpty,
-            onAuthorize: widget.onAuthorizePlanChange,
-            onReject: widget.onRejectPlanChange,
-            onWithdraw: widget.onWithdrawPlanChange,
-            onRepropose: widget.onReproposePlanChange,
+            onAuthorize: _refused ? null : widget.onAuthorizePlanChange,
+            onReject: _refused ? null : widget.onRejectPlanChange,
+            onWithdraw: _refused ? null : widget.onWithdrawPlanChange,
+            onRepropose: _refused ? null : widget.onReproposePlanChange,
             // The change applies at the item's next step, and a decision the
             // item is stopped on is what stops one from being taken: Retry
             // beside the sentence is the one action that moves it on.
@@ -745,7 +778,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   ItemAsks _asksCard(WorkItemView item) {
     final card = ItemAsks(
       controller: _asks,
-      liftHeader: true,
+      // A held item's decisions stay on their card, disabled in words.
+      liftHeader: item.itemHold == null,
       reason: _reasonOf(item),
       item: item,
       now: _now,
@@ -860,9 +894,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     // A stopped or ready item says what its row in the lists says, with the
     // row's age.
     final row = item.stoppedByCause || item.listedReady;
-    final since = row || item.asks.isEmpty
-        ? item.lastActive
-        : item.asks.first.since;
+    // A held item's chip says how long it has been held (D8).
+    final since =
+        item.itemHold?.since ??
+        (row || item.asks.isEmpty ? item.lastActive : item.asks.first.since);
     final word = item.stoppedByCause
         ? 'Stopped'
         : item.listedReady
@@ -1254,7 +1289,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   ({AskAction? primary, AskAction? secondary, List<MenuChoice> more})
   _headerActions(BuildContext context, WorkItemView item) {
     final asks = item.asks;
-    final first = asks.isEmpty ? null : asks.first;
+    final first = asks.isEmpty || item.itemHold != null ? null : asks.first;
     // The header takes the first ask's first two decisions from the one
     // builder the card draws from, so a press does what the card's would.
     final lifted = first == null
@@ -1271,18 +1306,35 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       );
     }
 
-    final more = <MenuChoice>[
-      if (widget.onSoftStart != null && item.canSoftStart)
+    final refused = item.itemHold?.refusal;
+    // A menu entry a hold refuses stays in the menu and says why (D18).
+    MenuChoice choice(String name, String explanation, VoidCallback onSelect) =>
         MenuChoice(
+          name,
+          refused ?? explanation,
+          onSelect: refused == null ? onSelect : null,
+        );
+    final holds = widget.holds;
+    final more = <MenuChoice>[
+      if (holds != null && item.canHold)
+        MenuChoice(
+          holdLabel,
+          holdTip,
+          onSelect: () => unawaited(
+            showHoldSheet(context, HoldAsk.take, holds, now: () => _now),
+          ),
+        ),
+      if (widget.onSoftStart != null && item.canSoftStart)
+        choice(
           softStartLabel,
           softStartNote,
-          onSelect: () => unawaited(widget.onSoftStart!()),
+          () => unawaited(widget.onSoftStart!()),
         ),
       if (widget.onSetEdges != null)
-        MenuChoice(
+        choice(
           'Set needs',
           'What this order needs, and what it may not run alongside',
-          onSelect: widget.onSetEdges!,
+          widget.onSetEdges!,
         ),
       if (widget.onOpenAudit != null)
         MenuChoice(
@@ -1291,16 +1343,16 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           onSelect: widget.onOpenAudit!,
         ),
       if (widget.onStop != null)
-        MenuChoice(
+        choice(
           'Stop the work',
           'It keeps what it produced',
-          onSelect: () => _confirmStop(context),
+          () => _confirmStop(context),
         ),
       if (widget.onDiscard != null && item.state == 'draft')
-        MenuChoice(
+        choice(
           discardDraftLabel,
           discardDraftTip,
-          onSelect: () => _confirmDiscard(context),
+          () => _confirmDiscard(context),
         ),
     ];
     return (primary: headerAction(0), secondary: headerAction(1), more: more);
@@ -1555,9 +1607,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     3 => ChecksTab(item: widget.item, onAddToBacklog: widget.onAddToBacklog),
     _ => PlanTab(
       item: widget.item,
-      onProposeChange: widget.onProposeChange,
+      onProposeChange: _refused ? null : widget.onProposeChange,
       onOpenItem: widget.onOpenItem,
-      onRefreshSources: widget.onRefreshSources,
+      onRefreshSources: _refused ? null : widget.onRefreshSources,
     ),
   };
 
@@ -1594,6 +1646,17 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     );
   }
 
+  /// The pull request cards' buttons, less the ones a hold refuses.
+  PrActions Function(BuildContext, PullView)? get _pullActions {
+    final build = widget.pullActionsFor;
+    final refused = widget.item.itemHold?.refusal;
+    if (build == null || refused == null) return build;
+    return (context, pull) => PrActions(
+      mergeNote: refused,
+      openOnForge: build(context, pull).openOnForge,
+    );
+  }
+
   /// Today's Changes tab, then the pull request cards under a label (D11).
   Widget _changes(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1614,7 +1677,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         pulls: widget.pulls,
         now: _now,
         item: widget.item,
-        actionsFor: widget.pullActionsFor,
+        actionsFor: _pullActions,
         onOpenItem: widget.onOpenItem,
       ),
     ],

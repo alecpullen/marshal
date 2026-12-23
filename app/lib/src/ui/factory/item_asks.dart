@@ -6,6 +6,7 @@ import '../../model/inbox_model.dart' as model;
 import '../../model/merge_order.dart';
 import '../../model/merge_target.dart';
 import '../../model/model_choices.dart';
+import '../../model/factory_hold.dart';
 import '../../model/work_item_model.dart';
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
@@ -940,6 +941,8 @@ class ItemAskController extends ChangeNotifier {
           detail: detail,
           waiting: waiting,
           actions: actions,
+          // A held item is not waiting on the person.
+          quiet: _w.item.itemHold != null,
         ),
         for (final each in before) ...[SizedBox(height: each.gap), each.widget],
         if (form != null) ...[const SizedBox(height: Space.s12), form],
@@ -1245,12 +1248,33 @@ class ItemAskController extends ChangeNotifier {
       label == adoptHeadLabel ||
       label == 'Merge and complete';
 
+  /// Why a hold on the item refuses [action], or null when it does not
+  /// (factory hold D6, D7): anyone but the holder is refused every change, and
+  /// the holder whatever would start the factory. An action that only opens
+  /// something changes nothing.
+  String? _heldNote(model.AskAction action) {
+    final hold = _w.item.itemHold;
+    if (hold == null || action.kind == model.AskActionKind.open) return null;
+    if (!hold.mine) return hold.refusal;
+    final starts = switch (action.label) {
+      retryLabel ||
+      keepWaitingLabel ||
+      changeRetryLabel ||
+      changeMergeRetryLabel ||
+      workerStoppedLabel ||
+      acceptLabel => true,
+      final label => label.toLowerCase().startsWith('approve'),
+    };
+    return starts ? releaseFirstNote : null;
+  }
+
   AskAction _action(
     BuildContext context,
     model.Ask ask,
     model.AskAction action,
     bool enabled,
   ) {
+    final heldNote = _heldNote(action);
     final merging =
         ask.kind == model.AskKind.completion && _w.item.activeMerge != null;
     final blocked =
@@ -1284,7 +1308,11 @@ class ItemAskController extends ChangeNotifier {
         ? _convergenceOf(ask)?.acceptBlocker
         : null;
     final blocked0 =
-        merging || blocked || orderNote != null || unaccepted != null;
+        heldNote != null ||
+        merging ||
+        blocked ||
+        orderNote != null ||
+        unaccepted != null;
     return AskAction(
       action.label,
       primary: action.primary,
@@ -1292,21 +1320,23 @@ class ItemAskController extends ChangeNotifier {
       onTap: enabled && !blocked0 && !noNeed && !unanswered && problem == null
           ? () => _act(context, ask, action)
           : null,
-      note: merging
-          ? mergeActiveNote
-          : !enabled
-          ? 'Sending…'
-          : orderNote ??
-                (blocked
-                    ? noMergeTargetNote
-                    : unaccepted ??
-                          (noNeed
-                              ? 'This decision names no need to drop'
-                              : unanswered
-                              ? _emptyAnswerNote
-                              // The model's own note says what the action does
-                              // next (factory-legibility D3).
-                              : problem ?? action.note)),
+      note:
+          heldNote ??
+          (merging
+              ? mergeActiveNote
+              : !enabled
+              ? 'Sending…'
+              : orderNote ??
+                    (blocked
+                        ? noMergeTargetNote
+                        : unaccepted ??
+                              (noNeed
+                                  ? 'This decision names no need to drop'
+                                  : unanswered
+                                  ? _emptyAnswerNote
+                                  // The model's own note says what the action does
+                                  // next (factory-legibility D3).
+                                  : problem ?? action.note))),
     );
   }
 

@@ -38,10 +38,46 @@ type ExternalAgent struct {
 	SignIn string `json:"signIn,omitempty"`
 	// Problem is why a turn would be refused now, in the agent's terms.
 	Problem string `json:"problem,omitempty"`
+	// Options is what the entry last offered (O6): its model and effort
+	// choices, without current values.
+	Options []AgentOption `json:"options,omitempty"`
 	// Version is an installed agent's version; Changed says its program is
 	// no longer the one Marshal put there.
 	Version string `json:"version,omitempty"`
 	Changed bool   `json:"changed,omitempty"`
+}
+
+// AgentOption is one choice an external agent offers for a session: its model,
+// or its effort. The names and descriptions are the agent's own words.
+type AgentOption struct {
+	ID string `json:"id"`
+	// Category is "model" or "thought_level"; no other category is reported.
+	Category string `json:"category"`
+	Name     string `json:"name"`
+	// Current is the value in use, or the person's choice when it has not been
+	// applied yet; "" when neither is known.
+	Current string             `json:"current,omitempty"`
+	Values  []AgentOptionValue `json:"values"`
+}
+
+// AgentOptionValue is one value of an option.
+type AgentOptionValue struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// AgentOptions is GET /api/sessions/{id}/agent-options' answer. Options is
+// never null; it is empty when the session's agent has not said what it offers.
+type AgentOptions struct {
+	Options []AgentOption `json:"options"`
+}
+
+// AgentOptionRequest is POST /api/sessions/{id}/agent-options' body. It answers
+// AgentOptions, with the choice made.
+type AgentOptionRequest struct {
+	ID    string `json:"id"`
+	Value string `json:"value"`
 }
 
 // DetectedAgent is a known agent as this machine has it: what it would be

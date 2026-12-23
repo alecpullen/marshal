@@ -13,6 +13,7 @@ import (
 type BandEvidence struct {
 	Children        *[]acpwire.WireChildSummary
 	Model, Provider string
+	Effort          string
 	EstimatedTokens *int
 	MaxTokens       *int
 }
@@ -39,12 +40,11 @@ func BandEvidenceOf(src *session.State) BandEvidence {
 		})
 	}
 	ev := BandEvidence{Children: &children}
-	route, ok := src.TurnRoute()
-	if !ok {
-		route = src.ActiveRoute()
-	}
-	if route.Model != "" {
+	if route, ok := src.DisplayRoute(); ok {
 		ev.Model, ev.Provider = route.Model, route.Provider
+		if src.IsExternalRoute() {
+			ev.Effort = route.Thinking
+		}
 	}
 	usage := src.ContextPack().TokenUsage
 	if usage.EstimatedTokens > 0 {
@@ -70,6 +70,7 @@ func ApplyBandEvidence(tree *acpwire.WireTree, ev BandEvidence) {
 		n.Band.Children = ev.Children
 		n.Band.Model = ev.Model
 		n.Band.Provider = ev.Provider
+		n.Band.Effort = ev.Effort
 		n.Band.EstimatedTokens = ev.EstimatedTokens
 		n.Band.MaxTokens = ev.MaxTokens
 		return

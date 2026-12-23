@@ -274,6 +274,38 @@ the next **Show the registry** writes a fresh one. The entry itself is in
 `~/.config/marshal/config.toml`, or `MARSHAL_CONFIG_DIR`/`XDG_CONFIG_HOME` when
 they relocate it.
 
+## Choosing its model and effort
+
+The adapter offers config options; Marshal reads the two whose category is
+`model` or `thought_level` and calls them agent options. The permission mode is
+not one of them: the agent option never changes the mode, and the mode stays
+Marshal's own setting.
+
+A choice belongs to one session and is stored with it, under its own key in
+`session_state`, so a running turn never overwrites it. It is applied to the
+agent before the next prompt, in the order the agent lists its options, and what
+the agent answers after each change is what the next one is checked against — a
+model can change which effort levels exist. A choice made while a turn runs
+applies from the next one, and a session with no choice runs on the agent's own
+settings. A choice the agent stops offering does not stop the turn: the turn
+runs on what the agent has and a system message says so by name.
+
+Marshal remembers the options each configured entry last offered in
+`<data dir>/agent-options.json` (no secret and no account detail), so a
+conversation can be started with a choice before the agent has run. The record
+comes from the entry's last session or last test, and is forgotten when the
+entry's command or arguments change or the entry is removed.
+
+A session on an external agent names the agent's model, and its effort when it
+has one, wherever Marshal shows the route it answers on; Marshal's own route is
+never shown for it, and nothing is named before the agent has said. The ACP
+methods are `session/agent_options` and `session/set_agent_option`; the Studio
+reaches them through `GET` and `POST /api/sessions/{id}/agent-options`, and a
+start's first choices travel as `agentOptions` on `POST /api/agents`. A session
+on Marshal's own agent answers an empty list and refuses a change, an option or
+value the agent does not offer is refused naming it, and a daemon too old to
+know the call answers unsupported.
+
 ## The table
 
 | key | meaning |

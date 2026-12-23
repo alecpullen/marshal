@@ -301,10 +301,14 @@ has one, wherever Marshal shows the route it answers on; Marshal's own route is
 never shown for it, and nothing is named before the agent has said. The ACP
 methods are `session/agent_options` and `session/set_agent_option`; the Studio
 reaches them through `GET` and `POST /api/sessions/{id}/agent-options`, and a
-start's first choices travel as `agentOptions` on `POST /api/agents`. A session
-on Marshal's own agent answers an empty list and refuses a change, an option or
-value the agent does not offer is refused naming it, and a daemon too old to
-know the call answers unsupported.
+start's first choices travel as `agentOptions` on `POST /api/agents`. The two
+methods also serve a session on Marshal's own agent
+(`docs/session-model-choice/`): one `model` option and, when the current model
+has an effort control, one `effort` option whose `""` value is Default. A
+factory work item's session answers an empty list and refuses the POST with 409
+because its item decides its model; an option or value the session does not
+offer is refused naming it, and a daemon too old to know the call answers
+unsupported.
 
 ## The table
 

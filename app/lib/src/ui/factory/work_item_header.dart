@@ -95,8 +95,12 @@ class WorkItemHeader extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _breadcrumb(context),
-        const SizedBox(height: Space.s8),
+        // Under the shell's bar the path is the bar's; the project and the
+        // id the breadcrumb held join the facts below the title.
+        if (!_underBar(context)) ...[
+          _breadcrumb(context),
+          const SizedBox(height: Space.s8),
+        ],
         LayoutBuilder(
           builder: (context, box) {
             if (box.maxWidth < Layout.narrow) {
@@ -135,6 +139,22 @@ class WorkItemHeader extends StatelessWidget {
     );
   }
 
+  bool _underBar(BuildContext context) =>
+      TopBarScope.maybeOf(context) != null &&
+      MediaQuery.sizeOf(context).width >= Layout.narrow;
+
+  Widget _id(BuildContext context) {
+    final e = Ember.of(context);
+    return Tip(
+      message: 'Copy id',
+      child: Press(
+        onTap: () => Clipboard.setData(ClipboardData(text: id)),
+        builder: (context, state) =>
+            Text(id, style: e.mono.tint(state.hovered ? e.fg : e.muted)),
+      ),
+    );
+  }
+
   Widget _breadcrumb(BuildContext context) {
     final e = Ember.of(context);
     final small = e.small.tint(e.muted);
@@ -157,14 +177,7 @@ class WorkItemHeader extends StatelessWidget {
         else
           Text('Work', style: small),
         slash(),
-        Tip(
-          message: 'Copy id',
-          child: Press(
-            onTap: () => Clipboard.setData(ClipboardData(text: id)),
-            builder: (context, state) =>
-                Text(id, style: e.mono.tint(state.hovered ? e.fg : e.muted)),
-          ),
-        ),
+        _id(context),
       ],
     );
   }
@@ -172,6 +185,7 @@ class WorkItemHeader extends StatelessWidget {
   Widget _meta(BuildContext context) {
     final e = Ember.of(context);
     final muted = e.small.tint(e.muted);
+    if (_underBar(context)) return _barMeta(context);
     final parts = <Widget>[
       Flexible(
         child: Text(
@@ -227,6 +241,45 @@ class WorkItemHeader extends StatelessWidget {
         meta.stage,
         const SizedBox(width: Space.s8),
         ...parts,
+      ],
+    );
+  }
+
+  /// The facts under the shell's bar. They wrap rather than cut, the project
+  /// and the id the breadcrumb held last, so the stage is always read whole.
+  Widget _barMeta(BuildContext context) {
+    final e = Ember.of(context);
+    final muted = e.small.tint(e.muted);
+    Widget fact(Widget child) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('· ', style: muted),
+        Flexible(child: child),
+      ],
+    );
+    return Wrap(
+      spacing: Space.s4,
+      runSpacing: Space.s4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            meta.stage,
+            const SizedBox(width: Space.s8),
+            Flexible(child: Text(meta.stageWords, style: muted)),
+          ],
+        ),
+        if (meta.host case final host? when host.isNotEmpty)
+          fact(Text(host, style: muted)),
+        if (meta.model case final model? when model.isNotEmpty)
+          fact(Text(model, style: e.mono.tint(e.muted))),
+        if (meta.pr case final pr? when pr.isNotEmpty)
+          fact(_link(pr, style: e.small.tint(e.accent), onTap: meta.onOpenPr)),
+        if (meta.spend case final spend? when spend.isNotEmpty)
+          fact(Text(spend, style: e.mono.tint(e.muted))),
+        fact(Text(project, style: muted)),
+        fact(_id(context)),
       ],
     );
   }

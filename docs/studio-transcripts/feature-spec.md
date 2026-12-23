@@ -112,7 +112,9 @@ Measured on 2026-12-23, on the live daemon.
   they do in Marshal's conversation.
 - **T16. A factory review leads with its result.** When the item's round holds
   this worker's review, the answer opens with a heading made from its findings
-  ("Nothing must be fixed · 6 nits") and one row for each finding with its file.
+  ("2 blocking · 1 should be fixed · 6 nits", leaving out a count of zero, and
+  "Nothing must be fixed · 6 nits" when no blocking or should-fix finding is
+  recorded) and one row for each finding with its file.
   The written review is under it, folded. Findings come from the recorded round,
   never from the prose. Without a record, T15 applies.
 

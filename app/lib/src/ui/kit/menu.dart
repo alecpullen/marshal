@@ -94,6 +94,12 @@ class _MenuState extends State<Menu> {
         // upward: a popover drawn below a composer at the foot of the screen
         // would fall past the bottom edge, where no choice can be reached.
         final above = below.dy > info.overlaySize.height / 2;
+        final room = above
+            ? info.anchorRect.top - Space.s4
+            : info.overlaySize.height - below.dy;
+        // A long list scrolls within the menu rather than running off the
+        // screen: the choices take what room the anchor leaves it.
+        final maxHeight = room.clamp(0.0, info.overlaySize.height);
         return Positioned(
           left: left,
           top: above ? null : below.dy,
@@ -102,62 +108,81 @@ class _MenuState extends State<Menu> {
                     .clamp(0.0, info.overlaySize.height)
               : null,
           width: Menu.width,
-          child: TapRegion(
-            groupId: info.tapRegionGroupId,
-            // The anchor's own region closes only submenus on an outside
-            // tap; the popover closes itself.
-            onTapOutside: (_) => _controller.close(),
-            child: Shortcuts(
-              shortcuts: const {
-                SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
-              },
-              child: Actions(
-                actions: {
-                  DismissIntent: CallbackAction<DismissIntent>(
-                    onInvoke: (_) {
-                      _controller.close();
-                      return null;
-                    },
-                  ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: TapRegion(
+              groupId: info.tapRegionGroupId,
+              // The anchor's own region closes only submenus on an outside
+              // tap; the popover closes itself.
+              onTapOutside: (_) => _controller.close(),
+              child: Shortcuts(
+                shortcuts: const {
+                  SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
                 },
-                child: FocusScope(
-                  node: _panel,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: e.bg,
-                      border: Border.all(color: e.border, width: Sizes.border),
-                      borderRadius: BorderRadius.circular(Radii.panel),
+                child: Actions(
+                  actions: {
+                    DismissIntent: CallbackAction<DismissIntent>(
+                      onInvoke: (_) {
+                        _controller.close();
+                        return null;
+                      },
                     ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(Space.s4),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (final choice in widget.choices)
-                            _Item(
-                              choice,
-                              onSelect: choice.onSelect == null
-                                  ? null
-                                  : () {
-                                      _controller.close();
-                                      choice.onSelect!();
-                                    },
-                            ),
-                          if ((widget.footer ?? '').trim().isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                Space.s8,
-                                Space.s6,
-                                Space.s8,
-                                Space.s4,
+                  },
+                  child: FocusScope(
+                    node: _panel,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: e.bg,
+                        border: Border.all(
+                          color: e.border,
+                          width: Sizes.border,
+                        ),
+                        borderRadius: BorderRadius.circular(Radii.panel),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(Space.s4),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Flexible(
+                              child: RawScrollbar(
+                                child: SingleChildScrollView(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      for (final choice in widget.choices)
+                                        _Item(
+                                          choice,
+                                          onSelect: choice.onSelect == null
+                                              ? null
+                                              : () {
+                                                  _controller.close();
+                                                  choice.onSelect!();
+                                                },
+                                        ),
+                                    ],
+                                  ),
+                                ),
                               ),
-                              child: Text(
-                                widget.footer!,
-                                style: e.small.tint(e.muted),
-                              ),
                             ),
-                        ],
+                            if ((widget.footer ?? '').trim().isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  Space.s8,
+                                  Space.s6,
+                                  Space.s8,
+                                  Space.s4,
+                                ),
+                                child: Text(
+                                  widget.footer!,
+                                  style: e.small.tint(e.muted),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),

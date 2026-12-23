@@ -22,6 +22,10 @@ type RecallRef struct {
 	Role          string `json:"role"`
 	CreatedAt     string `json:"createdAt"`
 	Live          bool   `json:"live,omitempty"`
+	// Scope names the receiving host and canonical project of a project Recall
+	// HTTP answer (ML-08). It is not a permission grant: the serving child
+	// still checks membership, and the old session endpoints ignore it.
+	Scope string `json:"scope,omitempty"`
 }
 
 // RecallSnippet is the bounded snippet around a match: OmittedBefore and

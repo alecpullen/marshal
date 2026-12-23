@@ -578,6 +578,8 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
     await tester.pump(const Duration(milliseconds: 400));
+    // The page hands the bar its title, which the bar draws a frame later.
+    await tester.pump();
     expect(find.text('New conversation'), findsOneWidget);
 
     // The bar's search sits above the page and inside the composer's subtree,

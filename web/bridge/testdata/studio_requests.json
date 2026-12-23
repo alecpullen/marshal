@@ -1457,6 +1457,25 @@
     "body": []
   },
   {
+    "method": "projectFriction",
+    "http": "POST",
+    "path": "/api/projects/friction",
+    "query": [],
+    "body": [
+      "project"
+    ]
+  },
+  {
+    "method": "projectFrictionExample",
+    "http": "POST",
+    "path": "/api/projects/friction/example",
+    "query": [],
+    "body": [
+      "project",
+      "ref"
+    ]
+  },
+  {
     "method": "projectHealth",
     "http": "GET",
     "path": "/api/projects/health",
@@ -1464,6 +1483,28 @@
       "root"
     ],
     "body": []
+  },
+  {
+    "method": "projectRecallContext",
+    "http": "POST",
+    "path": "/api/projects/recall/context",
+    "query": [],
+    "body": [
+      "edge",
+      "loadMore",
+      "project",
+      "ref"
+    ]
+  },
+  {
+    "method": "projectRecallContext",
+    "http": "POST",
+    "path": "/api/projects/recall/context",
+    "query": [],
+    "body": [
+      "project",
+      "ref"
+    ]
   },
   {
     "method": "projectSettings",
@@ -2042,6 +2083,27 @@
     "path": "/api/schedules",
     "query": [],
     "body": []
+  },
+  {
+    "method": "searchProjectRecall",
+    "http": "POST",
+    "path": "/api/projects/recall",
+    "query": [],
+    "body": [
+      "cursor",
+      "project",
+      "query"
+    ]
+  },
+  {
+    "method": "searchProjectRecall",
+    "http": "POST",
+    "path": "/api/projects/recall",
+    "query": [],
+    "body": [
+      "project",
+      "query"
+    ]
   },
   {
     "method": "secrets",

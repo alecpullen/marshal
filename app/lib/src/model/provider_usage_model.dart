@@ -63,6 +63,7 @@ class ProviderUsageModel extends ChangeNotifier {
   ProviderUsageModel({
     required this.clientFor,
     required this.allHosts,
+    this.hostsChanged,
     String hostScope = '',
     this.every = planUsageRefreshEvery,
     DateTime Function()? now,
@@ -73,6 +74,7 @@ class ProviderUsageModel extends ChangeNotifier {
        _now = now ?? DateTime.now,
        _timer = timer ?? _periodic {
     _arm();
+    hostsChanged?.addListener(_readNewHosts);
     unawaited(read());
   }
 
@@ -83,6 +85,7 @@ class ProviderUsageModel extends ChangeNotifier {
     DateTime Function()? now,
   }) : clientFor = null,
        allHosts = null,
+       hostsChanged = null,
        every = planUsageRefreshEvery,
        _fixtureHosts = [for (final host in hosts) host.host],
        _hostScope = '',
@@ -101,6 +104,11 @@ class ProviderUsageModel extends ChangeNotifier {
 
   final BridgeClient? Function(String host)? clientFor;
   final List<String> Function()? allHosts;
+
+  /// Notifies when [allHosts] may have changed. The host list arrives after
+  /// this model is made, so a host is read as soon as it is listed rather than
+  /// at the next [every].
+  final Listenable? hostsChanged;
   final List<String> _fixtureHosts;
   final DateTime Function() _now;
   final Duration every;
@@ -117,6 +125,9 @@ class ProviderUsageModel extends ChangeNotifier {
 
   /// The failure sentence of each host's last read, if it failed.
   final _errors = <String, String>{};
+
+  /// Every host a read has asked, whatever it answered.
+  final _asked = <String>{};
 
   /// The hosts in the current scope, in host order.
   List<String> get _scopeHosts => _hostScope.isNotEmpty
@@ -190,6 +201,7 @@ class ProviderUsageModel extends ChangeNotifier {
   Future<void> read() async {
     if (_disposed) return;
     final hosts = _scopeHosts;
+    _asked.addAll(hosts);
     final answers = await Future.wait([for (final host in hosts) _read(host)]);
     if (_disposed) return;
     var answered = false;
@@ -211,6 +223,13 @@ class ProviderUsageModel extends ChangeNotifier {
       _error = failed;
     }
     notifyListeners();
+  }
+
+  /// Reads when the scope holds a host no read has asked. The host list also
+  /// notifies for changes that add none, and those read nothing.
+  void _readNewHosts() {
+    if (_scopeHosts.every(_asked.contains)) return;
+    unawaited(read());
   }
 
   /// One host's answer, or why it gave none.
@@ -280,6 +299,7 @@ class ProviderUsageModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    hostsChanged?.removeListener(_readNewHosts);
     _timerHandle?.cancel();
     _timerHandle = null;
     super.dispose();

@@ -15,21 +15,27 @@ import (
 // Recall searches the active project's live transcripts and archived generations
 // for one literal phrase. It never calls a model or embedding.
 func (s *Session) Recall(ctx context.Context, query, cursor string) (acpwire.RecallResult, error) {
+	return SearchProjectRecall(ctx, s.state.DB(), s.projectID, query, cursor)
+}
+
+// SearchProjectRecall searches the readable project corpora and reports partial
+// coverage or an error when neither answers. It never calls a model or
+// embedding.
+func SearchProjectRecall(ctx context.Context, database *db.DB, projectID int64, query, cursor string) (acpwire.RecallResult, error) {
 	phrase := strings.TrimSpace(query)
 	if phrase == "" {
 		return acpwire.RecallResult{}, recall.ErrEmptyQuery
 	}
 	var result acpwire.RecallResult
-	database := s.state.DB()
-	if database == nil || s.projectID == 0 {
+	if database == nil || projectID == 0 {
 		return acpwire.RecallResult{}, fmt.Errorf("recall unavailable: live, archived")
 	}
 
-	liveTurns, liveErr := recallLiveTurns(database, s.projectID, phrase)
+	liveTurns, liveErr := recallLiveTurns(database, projectID, phrase)
 	if liveErr != nil {
 		result.Unavailable = append(result.Unavailable, "live")
 	}
-	archivedTurns, archivedErr := recallArchivedTurns(database, s.projectID, phrase)
+	archivedTurns, archivedErr := recallArchivedTurns(database, projectID, phrase)
 	if archivedErr != nil {
 		result.Unavailable = append(result.Unavailable, "archived")
 	}
@@ -134,11 +140,22 @@ func recallArchivedTurns(database *db.DB, projectID int64, phrase string) ([]rec
 // loadMore ("before" or "after"). A source that no longer resolves is refused
 // with recall.ErrSourceUnavailable.
 func (s *Session) RecallContext(ctx context.Context, ref acpwire.RecallRef, loadMore string) (acpwire.RecallContext, error) {
-	database := s.state.DB()
-	if database == nil || s.projectID == 0 {
+	resp, err := ReadProjectRecallContext(ctx, s.state.DB(), s.projectID, ref, loadMore)
+	if err != nil {
+		// The session-scoped flow keeps its prior caller-facing behavior: a
+		// source that cannot be resolved reads as unavailable.
 		return acpwire.RecallContext{}, recall.ErrSourceUnavailable
 	}
-	turns, index, err := s.recallListing(database, ref)
+	return resp, nil
+}
+
+// ReadProjectRecallContext opens one exact eligible source and bounded neighbors;
+// a missing identity is unavailable, and storage failures are errors.
+func ReadProjectRecallContext(ctx context.Context, database *db.DB, projectID int64, ref acpwire.RecallRef, loadMore string) (acpwire.RecallContext, error) {
+	if database == nil || projectID == 0 {
+		return acpwire.RecallContext{}, recall.ErrSourceUnavailable
+	}
+	turns, index, err := recallListing(database, projectID, ref)
 	if err != nil {
 		return acpwire.RecallContext{}, err
 	}
@@ -188,9 +205,9 @@ func (s *Session) RecallQuote(ctx context.Context, refs []acpwire.RecallRef, exi
 	}
 	selected := make([]recall.Turn, 0, len(refs))
 	for _, ref := range refs {
-		turns, index, err := s.recallListing(database, ref)
+		turns, index, err := recallListing(database, s.projectID, ref)
 		if err != nil {
-			return acpwire.RecallQuoteResult{}, err
+			return acpwire.RecallQuoteResult{}, recall.ErrSourceUnavailable
 		}
 		selected = append(selected, turns[index])
 	}
@@ -201,22 +218,25 @@ func (s *Session) RecallQuote(ctx context.Context, refs []acpwire.RecallRef, exi
 	return acpwire.RecallQuoteResult{Text: text, Truncated: truncated, Omitted: omitted}, nil
 }
 
-// recallListing returns the eligible turns of ref's corpus (the live transcript
-// of ref's session, or ref's archived generation) in order, and the index of ref
-// within it. Every lookup is scoped to the active project's sessions, so another
-// project's or a deleted source resolves to recall.ErrSourceUnavailable.
-func (s *Session) recallListing(database *db.DB, ref acpwire.RecallRef) ([]recall.Turn, int, error) {
-	sessions, err := database.RecallProjectSessionIDs(s.projectID)
+// recallListing resolves an exact identity inside the project or returns a
+// source-unavailable sentinel. Storage errors travel separately.
+//
+// It returns the eligible turns of ref's corpus (the live transcript of ref's
+// session, or ref's archived generation) in order, and the index of ref within
+// it. Every lookup is scoped to the project's sessions, so another project's or
+// a deleted source resolves to recall.ErrSourceUnavailable.
+func recallListing(database *db.DB, projectID int64, ref acpwire.RecallRef) ([]recall.Turn, int, error) {
+	sessions, err := database.RecallProjectSessionIDs(projectID)
 	if err != nil {
-		return nil, 0, recall.ErrSourceUnavailable
+		return nil, 0, err
 	}
 	if !slices.Contains(sessions, ref.SessionID) {
 		return nil, 0, recall.ErrSourceUnavailable
 	}
 	if ref.Live {
-		hits, err := database.RecallLiveTurns(s.projectID)
+		hits, err := database.RecallLiveTurns(projectID)
 		if err != nil {
-			return nil, 0, recall.ErrSourceUnavailable
+			return nil, 0, err
 		}
 		var turns []recall.Turn
 		index := -1
@@ -244,7 +264,7 @@ func (s *Session) recallListing(database *db.DB, ref acpwire.RecallRef) ([]recal
 
 	gens, err := database.GenerationsForSession(ref.SessionID)
 	if err != nil {
-		return nil, 0, recall.ErrSourceUnavailable
+		return nil, 0, err
 	}
 	foundGen := false
 	for _, g := range gens {
@@ -258,7 +278,7 @@ func (s *Session) recallListing(database *db.DB, ref acpwire.RecallRef) ([]recal
 	}
 	archived, err := database.RecallGenerationTurns(ref.GenerationID)
 	if err != nil {
-		return nil, 0, recall.ErrSourceUnavailable
+		return nil, 0, err
 	}
 	var turns []recall.Turn
 	index := -1

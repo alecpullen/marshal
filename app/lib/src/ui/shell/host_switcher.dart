@@ -9,7 +9,7 @@ import '../kit/kit.dart';
 /// person chose. Choosing a host narrows the sidebar's tree; the Overview and
 /// the Inbox stay fleet-wide, because they are projections of the whole store
 /// (F2 decision 8).
-class HostSwitcher extends StatelessWidget {
+class HostSwitcher extends StatelessWidget implements BarMenuSource {
   const HostSwitcher({
     super.key,
     required this.hosts,
@@ -29,23 +29,25 @@ class HostSwitcher extends StatelessWidget {
   final DateTime now;
 
   @override
+  List<MenuChoice> get menuChoices => [
+    MenuChoice(
+      'All hosts',
+      '${_online()} of ${hosts.length} online',
+      onSelect: () => onSelect(null),
+    ),
+    for (final host in hosts)
+      MenuChoice(
+        host.name,
+        host.reachWords(now),
+        onSelect: () => onSelect(host.name),
+      ),
+  ];
+
+  @override
   Widget build(BuildContext context) {
-    final selected = this.selected;
     final label = selected ?? 'All hosts';
     return Menu(
-      choices: [
-        MenuChoice(
-          'All hosts',
-          '${_online()} of ${hosts.length} online',
-          onSelect: () => onSelect(null),
-        ),
-        for (final host in hosts)
-          MenuChoice(
-            host.name,
-            host.reachWords(now),
-            onSelect: () => onSelect(host.name),
-          ),
-      ],
+      choices: menuChoices,
       anchor: (context, toggle) =>
           Btn(label, icon: Glyphs.chevron_up_chevron_down, onTap: toggle),
     );

@@ -18,7 +18,9 @@ import '../../model/parked_transcript_store.dart';
 import '../../model/place.dart';
 import '../../model/place_host.dart' show OwnerRead;
 import '../../model/provider_usage_model.dart';
+import '../../model/project_friction_model.dart';
 import '../../model/project_model.dart';
+import '../../model/project_recall_model.dart';
 import '../../model/pulls_model.dart';
 import '../../model/queue_model.dart';
 import '../../model/run_model.dart' show Roster, RunModel;
@@ -81,6 +83,8 @@ class FactoryServices {
     this.planHandoffFor,
     this.sourceHandoffFor,
     this.backlogFor,
+    this.recallFor,
+    this.frictionFor,
   });
 
   final FactoryStore? factory;
@@ -95,6 +99,14 @@ class FactoryServices {
   final SourceHandoffModel? Function(String host, model.ThreadRef thread)?
   sourceHandoffFor;
   final BacklogModel Function(String host, String root)? backlogFor;
+
+  /// Builds one project's read-only Recall model (ML-08). Null leaves the
+  /// project page without "Search past conversations".
+  final ProjectRecallModel Function(String host, String root)? recallFor;
+
+  /// Builds one project's harness friction review model (ML-09). Null leaves
+  /// the project page without "Review harness friction".
+  final ProjectFrictionModel Function(String host, String root)? frictionFor;
 }
 
 /// The things that need a person: the inbox, the pull requests, the tripped

@@ -64,7 +64,9 @@ import 'src/model/per_host.dart';
 import 'src/model/place.dart';
 import 'src/model/place_host.dart' show placeHost, readOwner;
 import 'src/model/plan_handoff_model.dart';
+import 'src/model/project_friction_model.dart';
 import 'src/model/project_model.dart';
+import 'src/model/project_recall_model.dart';
 import 'src/model/provider_usage_model.dart';
 import 'src/model/pulls_model.dart';
 import 'src/model/pulls_store.dart';
@@ -286,13 +288,14 @@ Future<void> main([List<String> args = const []]) async {
   //
   // The plan-usage readings the Studio's floor indicator, Settings › Usage and
   // Connections read (usage UI design §2.6). One model for the window: it reads
-  // every host in the shell's scope on construction and each minute, and a host
-  // that is not listed yet answers with the same failing client every other
-  // read uses, which the model keeps as that host's failure rather than taking
-  // the window down.
+  // every host in the shell's scope on construction, when a host is first
+  // listed, and each minute, and a host that is not listed yet answers with the
+  // same failing client every other read uses, which the model keeps as that
+  // host's failure rather than taking the window down.
   final planUsage = ProviderUsageModel(
     clientFor: (name) => _maybeClientFor(hosts, name),
     allHosts: () => [for (final host in hosts.hosts) host.name],
+    hostsChanged: hosts,
   );
   // The phone's push adapter, made once: a UnifiedPush distributor reaches
   // the daemon the way a browser's worker does (native apps D4, plan 4 task
@@ -634,6 +637,14 @@ Future<void> main([List<String> args = const []]) async {
       // plan yet, read and written through the same host's client.
       backlogFor: (host, root) =>
           BacklogModel(_clientFor(hosts, host), projectRoot: root),
+      // A project's read-only past-conversation search (ML-08), read through
+      // the same host's client without opening a session.
+      recallFor: (host, root) =>
+          ProjectRecallModel(client: _clientFor(hosts, host), project: root),
+      // A project's harness friction review (ML-09): the saved postmortems of
+      // the recent session sample, read through the same host's client.
+      frictionFor: (host, root) =>
+          ProjectFrictionModel(client: _clientFor(hosts, host), project: root),
     ),
     attention: AttentionServices(
       inbox: inbox,
@@ -690,6 +701,7 @@ Future<void> main([List<String> args = const []]) async {
             _clientFor(hosts, host),
             host: host,
             setup: store.setup(host),
+            setupOf: store.setup,
           );
         }
         // The thread's host opens it, then the first live host — which is
@@ -708,6 +720,7 @@ Future<void> main([List<String> args = const []]) async {
           routes: routes,
           project: _newWorkProject(store, open, project),
           setups: setups,
+          setupOf: store.setup,
         );
       },
       // Makes a project from the sidebar's plus (new-project.md): it

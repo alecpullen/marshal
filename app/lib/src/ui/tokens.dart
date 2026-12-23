@@ -426,10 +426,14 @@ extension TintText on TextStyle {
 }
 
 /// A sentence's inline spans: `**bold**` or `__bold__` is drawn in [base] at
-/// weight 600, and every other run in [base]. The markers are not drawn.
-List<InlineSpan> emphasis(String sentence, TextStyle base) {
+/// weight 600. With [code], a run between backticks is drawn in it and nothing
+/// inside the run is read as a marker; without it, backticks are drawn as they
+/// are. The markers are not drawn. An unclosed marker is text.
+List<InlineSpan> emphasis(String sentence, TextStyle base, {TextStyle? code}) {
   final strong = base.copyWith(fontWeight: FontWeight.w600);
-  final marker = RegExp(r'\*\*(.+?)\*\*|__(.+?)__');
+  final marker = code == null
+      ? RegExp(r'\*\*(.+?)\*\*|__(.+?)__')
+      : RegExp(r'`([^`]+)`|\*\*(.+?)\*\*|__(.+?)__');
   final spans = <InlineSpan>[];
   var at = 0;
   for (final match in marker.allMatches(sentence)) {
@@ -438,7 +442,14 @@ List<InlineSpan> emphasis(String sentence, TextStyle base) {
         TextSpan(text: sentence.substring(at, match.start), style: base),
       );
     }
-    spans.add(TextSpan(text: match.group(1) ?? match.group(2)!, style: strong));
+    if (code != null && match.group(1) != null) {
+      spans.add(TextSpan(text: match.group(1), style: code));
+    } else {
+      final bold = code == null
+          ? (match.group(1) ?? match.group(2))
+          : (match.group(2) ?? match.group(3));
+      spans.add(TextSpan(text: bold!, style: strong));
+    }
     at = match.end;
   }
   if (at < sentence.length) {
@@ -582,6 +593,15 @@ abstract final class Layout {
 
   /// The Studio's top bar height: above every page.
   static const double topBar = 48;
+
+  /// The bar's search field, centred in the window: its width, its width below
+  /// [page], and the window below which it is an icon.
+  static const double barSearch = 280;
+  static const double barSearchNarrow = 256;
+  static const double barSearchIcon = 900;
+
+  /// The window below which the bar's *New* is its plus alone.
+  static const double barNewLabel = 960;
 
   /// Fixed width and height of one DAG node card: the height carries its
   /// status word as well as its title (design-system.md §4, §10).

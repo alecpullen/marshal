@@ -217,10 +217,14 @@ until the work it names lands.
 | DELETE | `/api/projects` | — | dropped: the Studio adds projects and never removes one |
 | GET | `/api/projects` | projects |  |
 | POST | `/api/projects` | — | dropped: the Studio adds a project through `POST /api/projects/new` ([new-project](new-project.md)) |
+| POST | `/api/projects/friction` | projectFriction | ML-09: the selected project’s recent saved postmortems reviewed for two fixed tool-call friction signals without opening a session |
+| POST | `/api/projects/friction/example` | projectFrictionExample | ML-09: one exact saved friction example reopened and verified without returning report text |
 | GET | `/api/projects/health` | projectHealth |  |
 | GET | `/api/projects/new` | newProjectOptions |  |
 | POST | `/api/projects/new` | createProject |  |
 | GET | `/api/projects/new/X` | projectCreation |  |
+| POST | `/api/projects/recall` | searchProjectRecall | ML-08: the selected project’s stored history searched for one literal phrase without opening a session |
+| POST | `/api/projects/recall/context` | projectRecallContext | ML-08: one exact stored turn and its bounded neighbours from the selected project |
 | GET | `/api/projects/settings` | projectSettings |  |
 | PUT | `/api/projects/settings` | putProjectSettings |  |
 | GET | `/api/prompts/recent` | recentPrompts |  |
@@ -269,6 +273,8 @@ until the work it names lands.
 | POST | `/api/sessions/X/agent-options` | setAgentOption | chooses one of the agent's options for a session |
 | GET | `/api/sessions/X/access` | access |  |
 | PATCH | `/api/sessions/X/access` | — | dropped: the PATCH that changes access has no caller; a session’s access is answered through the asks |
+| GET | `/api/sessions/X/agent-options` | agentOptions | the session’s model and effort options; also serves Marshal’s own conversation |
+| POST | `/api/sessions/X/agent-options` | setAgentOption | chooses the session’s model or effort; also serves Marshal’s own conversation |
 | POST | `/api/sessions/X/cancel` | cancel |  |
 | GET | `/api/sessions/X/last-request` | lastRequest |  |
 | POST | `/api/sessions/X/load` | openSession |  |

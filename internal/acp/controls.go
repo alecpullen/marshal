@@ -632,8 +632,9 @@ func (m *ControlManager) service(sessionID string) (*service.Session, error) {
 }
 
 // AgentOptions handles session/agent_options: the options the session's
-// external agent offers. A session on Marshal's own agent answers an empty
-// list.
+// engine offers — the external agent's model and effort, or Marshal's own
+// session model and effort. (The bridge answers an empty list for a factory
+// work item's session, which decides its own model.)
 func (m *ControlManager) AgentOptions(ctx context.Context, params json.RawMessage) (any, error) {
 	var p sessionIDParams
 	if err := decodeParams(params, &p, acpwire.MethodAgentOptions); err != nil {
@@ -647,8 +648,9 @@ func (m *ControlManager) AgentOptions(ctx context.Context, params json.RawMessag
 }
 
 // SetAgentOption handles session/set_agent_option: a choice of one of the
-// session's external agent's options. A value or option the agent does not
-// offer is invalid params naming it.
+// session's options. A value or option the agent does not offer is invalid
+// params naming it. The effort's "Default" value is the empty string, so only a
+// non-effort option needs a non-empty value.
 func (m *ControlManager) SetAgentOption(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
 		SessionID string `json:"sessionId"`
@@ -658,7 +660,7 @@ func (m *ControlManager) SetAgentOption(ctx context.Context, params json.RawMess
 	if err := decodeParams(params, &p, acpwire.MethodSetAgentOption); err != nil {
 		return nil, invalidParamsError("%v", err)
 	}
-	if p.ID == "" || p.Value == "" {
+	if p.ID == "" || (p.Value == "" && p.ID != "effort") {
 		return nil, invalidParamsError("session/set_agent_option requires id and value")
 	}
 	sess, err := m.service(p.SessionID)

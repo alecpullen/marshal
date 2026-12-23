@@ -744,6 +744,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST "+trustOwnerPath, s.gatedTrustOwner)
 	// A project's image upload: the ref it answers is what a prompt attaches.
 	s.mux.HandleFunc("POST /api/projects/images", s.uploadImage)
+	// Studio's project-scoped Recall (ML-08): a literal search and an exact
+	// turn inspection over the selected project's stored history, served by
+	// its own child without selecting or starting a conversation.
+	s.mux.HandleFunc("POST "+projectRecallPath, s.projectRecall)
+	s.mux.HandleFunc("POST "+projectRecallContextPath, s.projectRecallContext)
+	// Studio's project-level harness friction review (ML-09): an on-demand
+	// summary and an exact example read over the selected project's reports.
+	s.mux.HandleFunc("POST "+projectFrictionPath, s.projectFriction)
+	s.mux.HandleFunc("POST "+projectFrictionExamplePath, s.projectFrictionExample)
 	s.mux.HandleFunc("POST /api/projects", s.addProject)
 	s.mux.HandleFunc("DELETE /api/projects", s.removeProject)
 	// Making a project from the Studio: blank, cloned or a folder already on
@@ -2330,10 +2339,21 @@ func (s *Server) setMode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
-// agentOptions reports the options the session's external agent offers
-// (session/agent_options). A session on Marshal's own agent answers an empty
-// list.
+// factoryWorkItemSession reports whether id names a session a factory work
+// item decides the model of: a worker's own session, by session or agent id.
+func (s *Server) factoryWorkItemSession(id string) bool {
+	return s.fleet != nil && s.fleet.FactoryWorkItemSession(id)
+}
+
+// agentOptions reports the options the session's engine offers
+// (session/agent_options): the external agent's model and effort, or Marshal's
+// own session model and effort. A factory work item's session answers an empty
+// list, since its item decides its model.
 func (s *Server) agentOptions(w http.ResponseWriter, r *http.Request) {
+	if s.factoryWorkItemSession(r.PathValue("id")) {
+		writeJSON(w, http.StatusOK, contract.AgentOptions{Options: []contract.AgentOption{}})
+		return
+	}
 	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
@@ -2347,14 +2367,23 @@ func (s *Server) agentOptions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// setAgentOption chooses one of the session's external agent options
-// (session/set_agent_option) and answers the options with the choice made.
+// setAgentOption chooses one of the session's options
+// (session/set_agent_option) and answers the options with the choice made. A
+// factory work item's session refuses the change: its item decides the model.
+// The effort's "Default" value is the empty string, so only a non-effort option
+// needs a non-empty value.
 func (s *Server) setAgentOption(w http.ResponseWriter, r *http.Request) {
+	if s.factoryWorkItemSession(r.PathValue("id")) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "This session belongs to a work item, which decides its model.",
+		})
+		return
+	}
 	var body contract.AgentOptionRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if body.ID == "" || body.Value == "" {
+	if body.ID == "" || (body.Value == "" && body.ID != "effort") {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id and value are required"})
 		return
 	}

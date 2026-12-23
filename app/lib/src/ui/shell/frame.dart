@@ -4,41 +4,54 @@ import '../../model/place.dart';
 import '../kit/kit.dart';
 import 'sidebar.dart';
 
-/// The wide layout: the one navigation panel, slim or expanded, beside the
-/// page. The toggle changes the panel in place; there is no second column.
+/// The wide layout: the one bar across the whole window (design-system.md
+/// §10), and under it the one navigation panel, slim or expanded, beside the
+/// page. The panel changes in place; there is no second column.
 class ShellDesktop extends StatelessWidget {
   const ShellDesktop({
     super.key,
     required this.panel,
+    required this.bar,
     required this.sidebar,
     required this.content,
   });
 
   final bool panel;
+  final Widget bar;
   final Widget sidebar;
   final Widget content;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    // The keyboard goes through the bar, then the navigation, then the page.
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        sidebar,
+        FocusTraversalGroup(child: bar),
         Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final media = MediaQuery.of(context);
-              // Docking the expanded panel can make the page narrow enough to
-              // need compact controls and a sheet inspector.
-              return MediaQuery(
-                data: panel
-                    ? media.copyWith(
-                        size: Size(constraints.maxWidth, media.size.height),
-                      )
-                    : media,
-                child: content,
-              );
-            },
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              FocusTraversalGroup(child: sidebar),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final media = MediaQuery.of(context);
+                    // Docking the expanded panel can make the page narrow
+                    // enough to need compact controls and a sheet inspector.
+                    return MediaQuery(
+                      data: media.copyWith(
+                        size: Size(
+                          panel ? constraints.maxWidth : media.size.width,
+                          constraints.maxHeight,
+                        ),
+                      ),
+                      child: FocusTraversalGroup(child: content),
+                    );
+                  },
+                ),
+              ),
+            ],
           ),
         ),
       ],
@@ -55,24 +68,18 @@ class ShellSidebar extends StatelessWidget {
     required this.place,
     required this.onSelect,
     required this.expanded,
-    required this.docked,
     required this.onHost,
     required this.onOpenFleetInTui,
     this.host,
     this.onAddProject,
-    this.onNew,
-    this.onNewWorkItem,
     this.onLeaveSettings,
     this.now,
-    this.onToggle,
-    this.onSearch,
     this.projectFilter,
     this.onProjectFilter,
     this.onOpenProjectPage,
     this.lanes = const {},
   });
 
-  final VoidCallback? onSearch;
   final String? projectFilter;
   final void Function(String project)? onProjectFilter;
   final void Function(Place place)? onOpenProjectPage;
@@ -83,16 +90,12 @@ class ShellSidebar extends StatelessWidget {
   final Place place;
   final void Function(Place place) onSelect;
   final bool expanded;
-  final bool docked;
   final void Function(String? host) onHost;
   final VoidCallback onOpenFleetInTui;
   final String? host;
   final VoidCallback? onAddProject;
-  final VoidCallback? onNew;
-  final VoidCallback? onNewWorkItem;
   final VoidCallback? onLeaveSettings;
   final DateTime? now;
-  final VoidCallback? onToggle;
 
   @override
   Widget build(BuildContext context) => Sidebar(
@@ -103,17 +106,12 @@ class ShellSidebar extends StatelessWidget {
     onHost: onHost,
     onSelect: onSelect,
     onAddProject: onAddProject,
-    onNew: onNew,
-    onNewWorkItem: onNewWorkItem,
     onOpenFleetInTui: onOpenFleetInTui,
     // Settings' Back row is a way out of a place like any other, so it asks
     // the one guard through [_leave] as the rows do (design-system.md §9).
     onLeaveSettings: onLeaveSettings,
     now: now,
     expanded: expanded,
-    docked: docked,
-    onToggle: onToggle,
-    onSearch: onSearch,
     projectFilter: projectFilter,
     onProjectFilter: onProjectFilter,
     onOpenProjectPage: onOpenProjectPage,

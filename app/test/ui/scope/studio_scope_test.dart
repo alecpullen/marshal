@@ -94,6 +94,8 @@ void main() {
       'projectFor',
       'marshalAccessFor',
       'backlogFor',
+      'recallFor',
+      'frictionFor',
       'automationsFor',
       'libraryFor',
       'settingsFor',

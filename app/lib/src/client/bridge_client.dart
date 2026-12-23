@@ -1806,6 +1806,68 @@ class BridgeClient {
     body: RecallQuoteRequest(refs: refs, existingDraft: existingDraft),
   );
 
+  /// POST /api/projects/recall: searches this client's host and project for
+  /// one literal phrase over its stored history, open or closed. Throws on a
+  /// refused scope or a host without the capability.
+  Future<RecallResponse> searchProjectRecall({
+    required String project,
+    required String query,
+    String? cursor,
+  }) => _objectOf(
+    '/api/projects/recall',
+    RecallResponse.fromJson,
+    method: 'POST',
+    body: {
+      'project': project,
+      'query': query,
+      'cursor': ?(cursor == null || cursor.isEmpty ? null : cursor),
+    },
+  );
+
+  /// POST /api/projects/recall/context: opens one exact project turn by its
+  /// canonical ref, or expands the shown range with [edge] and [loadMore]
+  /// ("before" or "after"). Throws on a failed or unavailable read.
+  Future<RecallContextResponse> projectRecallContext({
+    required String project,
+    required RecallRef ref,
+    RecallRef? edge,
+    String? loadMore,
+  }) => _objectOf(
+    '/api/projects/recall/context',
+    RecallContextResponse.fromJson,
+    method: 'POST',
+    body: {
+      'project': project,
+      'ref': ref,
+      'edge': ?edge,
+      'loadMore': ?(loadMore == null || loadMore.isEmpty ? null : loadMore),
+    },
+  );
+
+  /// POST /api/projects/friction: runs an on-demand harness friction review
+  /// over this client's host and project. Throws on a refused scope, an
+  /// unsupported host or a failed read.
+  Future<FrictionReview> projectFriction({required String project}) =>
+      _objectOf(
+        '/api/projects/friction',
+        FrictionReview.fromJson,
+        method: 'POST',
+        body: {'project': project},
+      );
+
+  /// POST /api/projects/friction/example: opens one verified example from the
+  /// exact saved report revision [ref] names, or answers available=false when
+  /// the source is confirmed unavailable. Throws on transport failure.
+  Future<FrictionExcerpt> projectFrictionExample({
+    required String project,
+    required FrictionRef ref,
+  }) => _objectOf(
+    '/api/projects/friction/example',
+    FrictionExcerpt.fromJson,
+    method: 'POST',
+    body: {'project': project, 'ref': ref},
+  );
+
   /// GET /api/events?sessionId=: one session's stream, whose `session/update`
   /// notifications carry its stack patches. The caller starts it.
   EventStream sessionEvents(String sessionId) =>

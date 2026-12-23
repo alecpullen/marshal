@@ -353,6 +353,10 @@ type State struct {
 	offPathSamples []OffPathTiming
 	offPathAgg     map[string]*OffPathAggregate
 	activeRoute    RouteInfo
+	// routeChoice is the model and effort a person chose for this session. It
+	// outranks the session's own route and loses only to a turn's own
+	// TurnRouteOverride.
+	routeChoice RouteChoice
 	// externalRoute is the route an external agent's session answers on, set
 	// by SetExternalRoute; externalRouteSet tells "not an external session"
 	// from "an external session whose model is not known yet".

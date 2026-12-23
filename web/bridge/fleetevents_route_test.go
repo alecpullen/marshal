@@ -107,3 +107,23 @@ func TestTheEffortTravelsWithTheRouteAndClears(t *testing.T) {
 		t.Fatalf("snapshot = %+v, want Sonnet with no effort, provider or preset", st)
 	}
 }
+
+// TestMarshalSessionRouteUpdateMovesTheFleetRow: a model change on Marshal's
+// own session sends the same route update, carrying the chosen model and its
+// effort, and the fleet row follows it.
+func TestMarshalSessionRouteUpdateMovesTheFleetRow(t *testing.T) {
+	f := testFleet(t)
+	id, err := f.Spawn(t.Context(), "/home/u/a", SpawnOptions{Name: "agent one", Mode: "edit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, ok := classifyNotification("session/update", json.RawMessage(
+		`{"sessionId":"`+id+`","update":{"kind":"route","model":"m2","effort":"high"}}`))
+	if !ok {
+		t.Fatal("the Marshal session's route update was dropped")
+	}
+	f.live.apply(d)
+	if st := f.Snapshot()[0]; st.Model != "m2" || st.Effort != "high" {
+		t.Fatalf("fleet row = %+v, want m2 at high", st)
+	}
+}

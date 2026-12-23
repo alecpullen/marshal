@@ -6,6 +6,7 @@ import 'package:marshal_app/src/client/host.dart' show HostRegistry;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/backlog_model.dart';
 import 'package:marshal_app/src/model/agent_options_model.dart';
+import 'package:marshal_app/src/model/project_recall_model.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
@@ -106,6 +107,7 @@ StudioServices fakeServices({
   ProjectModel Function(String host, String root)? projectFor,
   MarshalAccessModel Function(String host, String root)? marshalAccessFor,
   BacklogModel Function(String host, String root)? backlogFor,
+  ProjectRecallModel Function(String host, String root)? recallFor,
   HostPlaceBuilder? automationsFor,
   HostPlaceBuilder? libraryFor,
   HostPlaceBuilder? settingsFor,
@@ -145,6 +147,7 @@ StudioServices fakeServices({
       planHandoffFor: planHandoffFor,
       sourceHandoffFor: sourceHandoffFor,
       backlogFor: backlogFor,
+      recallFor: recallFor,
     ),
     attention: AttentionServices(
       inbox: inboxModel,

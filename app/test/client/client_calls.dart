@@ -340,7 +340,19 @@ const Map<String, String> clientCalls = {
       'requests only: a clone runs git against a remote the fixture does not '
       'serve',
   'projectDocument': 'live/hosts_projects_test.dart',
+  'projectFriction':
+      'requests only: project friction is exercised in '
+      'test/ui/project/project_friction_test.dart over a fake transport, not a '
+      'seeded bridge',
+  'projectFrictionExample':
+      'requests only: project friction is exercised in '
+      'test/ui/project/project_friction_test.dart over a fake transport, not a '
+      'seeded bridge',
   'projectHealth': 'live/hosts_projects_test.dart',
+  'projectRecallContext':
+      'requests only: project inspection is exercised in '
+      'test/ui/project/project_recall_test.dart over a fake transport, not a '
+      'seeded bridge',
   'projects': 'live/hosts_projects_test.dart',
   'projectSettings': 'live/hosts_projects_test.dart',
   'promoteMemory': 'live/library_test.dart',
@@ -452,6 +464,10 @@ const Map<String, String> clientCalls = {
   'schedules': 'live/automations_test.dart',
   'secrets': 'live/settings_test.dart',
   'secretsStatus': 'live/settings_test.dart',
+  'searchProjectRecall':
+      'requests only: project search is exercised in '
+      'test/ui/project/project_recall_test.dart over a fake transport, not a '
+      'seeded bridge',
   'sendDraftToAuthor':
       'requests only: sending to the author needs a forge pull request the '
       'fixture does not serve',

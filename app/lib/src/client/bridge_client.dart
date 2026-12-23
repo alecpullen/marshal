@@ -1229,6 +1229,24 @@ class BridgeClient {
     query: {'project': project},
   );
 
+  /// GET /api/library/suggestions/{id}/evidence?project=…
+  /// &sourceIndex=…&citationIndex=…: reads one resolved citation for this
+  /// client and project; throws on a failed read.
+  Future<SuggestionEvidence> suggestionEvidence({
+    required String project,
+    required int id,
+    required int sourceIndex,
+    required int citationIndex,
+  }) => _objectOf(
+    '/api/library/suggestions/$id/evidence',
+    SuggestionEvidence.fromJson,
+    query: {
+      'project': project,
+      'sourceIndex': '$sourceIndex',
+      'citationIndex': '$citationIndex',
+    },
+  );
+
   // MCP clients and their factory grants (F7).
 
   /// GET /api/clients: every registered MCP client.

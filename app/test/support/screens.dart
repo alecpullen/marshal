@@ -1544,7 +1544,44 @@ const _approvedSuggestion = suggestions.SuggestionEntry(
   lesson: 'use the shared cache',
   revision: 2,
   memoryID: 9,
+  memoryStatus: 'as_approved',
+  sources: [
+    suggestions.SuggestionSource(
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      rationale: 'user asked and the test passed',
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 1', accessible: true),
+      ],
+      evidenceVerified: true,
+    ),
+  ],
   sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+  resolvedAt: '2026-11-17T03:06:00Z',
+);
+
+/// One resolved suggestion whose only cited turn is unavailable, with a
+/// legacy rationale the model must not show.
+const _unavailableResolvedSuggestion = suggestions.SuggestionEntry(
+  id: 7,
+  kind: 'fact',
+  state: 'dismissed',
+  originalLesson: 'remove the stale cache',
+  lesson: 'remove the stale cache',
+  revision: 2,
+  sources: [
+    suggestions.SuggestionSource(
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      rationale: 'legacy rationale that must stay hidden',
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 2', accessible: false),
+      ],
+    ),
+  ],
+  sourceAvailable: false,
   createdAt: '2026-11-17T03:00:00Z',
   updatedAt: '2026-11-17T03:05:00Z',
   resolvedAt: '2026-11-17T03:06:00Z',
@@ -1596,12 +1633,14 @@ Widget _suggestions({
   List<suggestions.SuggestionEntry> pending = const [_pendingSuggestion],
   List<suggestions.SuggestionEntry> resolved = const [_approvedSuggestion],
   String? error,
+  bool fresh = true,
 }) {
   final model = suggestions.SuggestionsModel.fixture(
     pending,
     resolved,
     project: '/home/u/marshal',
     error: error,
+    fresh: fresh,
   );
   return EmberApp(
     brightness: Brightness.light,
@@ -1618,9 +1657,15 @@ ScreenCase _suggestionsCase(
   List<suggestions.SuggestionEntry> pending = const [_pendingSuggestion],
   List<suggestions.SuggestionEntry> resolved = const [_approvedSuggestion],
   String? error,
+  bool fresh = true,
 }) => ScreenCase(
   name: name,
-  ready: () => _suggestions(pending: pending, resolved: resolved, error: error),
+  ready: () => _suggestions(
+    pending: pending,
+    resolved: resolved,
+    error: error,
+    fresh: fresh,
+  ),
   states: {
     for (final kind in requiredStates)
       kind: () => _suggestions(
@@ -1628,6 +1673,7 @@ ScreenCase _suggestionsCase(
         pending: pending,
         resolved: resolved,
         error: error,
+        fresh: fresh,
       ),
   },
 );
@@ -5502,6 +5548,17 @@ final screens = <ScreenCase>[
     'library · suggestions · unavailable source',
     pending: const [_unavailableSourceSuggestion],
     resolved: const [],
+  ),
+  _suggestionsCase(
+    'library · suggestions · resolved source unavailable',
+    pending: const [],
+    resolved: const [_unavailableResolvedSuggestion],
+  ),
+  _suggestionsCase(
+    'library · suggestions · stale claims',
+    pending: const [],
+    resolved: const [_approvedSuggestion],
+    fresh: false,
   ),
   _suggestionsCase(
     'library · suggestions · stale revision',

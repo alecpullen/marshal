@@ -6,11 +6,39 @@ import '../kit/kit.dart';
 /// The kinds a reviewer may choose, in the order they cycle (ML-02).
 const _kinds = ['fact', 'architecture', 'decision'];
 
-/// The Suggestions section of the Library Memory tab (ML-02): pending
+/// The recorded disposition of a resolved suggestion, in plain words.
+String _disposition(String state) => switch (state) {
+  'approved' => 'Approved',
+  'covered' => 'Covered',
+  'dismissed' => 'Dismissed',
+  'undone' => 'Undone',
+  _ => state,
+};
+
+/// The linked-memory status of an approved suggestion, in plain words.
+String _memoryStatus(String? status) => switch (status) {
+  'as_approved' => 'In memory as approved',
+  'changed' => 'Changed since approval',
+  'missing' => 'No longer in project memory',
+  _ => "Couldn't verify",
+};
+
+/// A recorded resolution time, or "Unavailable" when none was recorded.
+String _resolvedAt(String? iso) {
+  final at = iso == null ? null : DateTime.tryParse(iso);
+  if (at == null) return 'Unavailable';
+  final utc = at.toUtc();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${utc.year}-${two(utc.month)}-${two(utc.day)} '
+      '${two(utc.hour)}:${two(utc.minute)} UTC';
+}
+
+/// The Suggestions section of the Library Memory tab (ML-02, ML-07): pending
 /// suggestions to review, separate from resolved history. A pending
-/// suggestion can be edited, approved or dismissed; an approved one can be
-/// undone while its linked memory is unchanged. A resolved row is readable
-/// and carries no automatic action.
+/// suggestion can be edited, approved or dismissed; a resolved one opens its
+/// detail with its decision, the current state of its linked project memory,
+/// and its recorded sources. Undo is offered only for a freshly verified,
+/// unchanged approval.
 ///
 /// Built from the kit and tokens only (docs/studio-flutter/design-system.md).
 class SuggestionsSection extends StatefulWidget {
@@ -30,7 +58,29 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
   void initState() {
     super.initState();
     final model = widget.model;
-    if (!model.loaded && !model.loading) unawaited(model.load());
+    if (!model.loading) unawaited(model.load());
+  }
+
+  @override
+  void didUpdateWidget(SuggestionsSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final model = widget.model;
+    if (model != oldWidget.model) {
+      // A new project/model is another scope: the previous scope's visible
+      // content and decisions must not survive the switch.
+      oldWidget.model.invalidate(clearDecisions: true);
+      if (!model.loading) unawaited(model.load());
+      return;
+    }
+    if (widget.state == StateKind.unauthorized &&
+        oldWidget.state != StateKind.unauthorized) {
+      model.invalidate(clearDecisions: true);
+      return;
+    }
+    // Returning to the live state (a reconnect) refreshes the read.
+    if (oldWidget.state != null && widget.state == null) {
+      if (!model.loading) unawaited(model.load());
+    }
   }
 
   Future<void> _edit(SuggestionEntry entry) async {
@@ -43,6 +93,36 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
     );
     if (answer == null || !mounted) return;
     await widget.model.edit(entry, lesson: answer.$1, kind: answer.$2);
+  }
+
+  Future<void> _openResolved(SuggestionEntry entry) async {
+    final model = widget.model;
+    await Sheet.showLive<void>(
+      context,
+      listenable: model,
+      build: (context) {
+        final current = _current(model, entry);
+        return Sheet(
+          title: 'Suggestion',
+          child: _ResolvedDetail(model: model, entry: current ?? entry),
+        );
+      },
+    );
+    if (!mounted) return;
+    // Closing the detail removes visible source content.
+    model.closeCitation();
+  }
+
+  /// The current version of a resolved row in the model, when it is still
+  /// there.
+  static SuggestionEntry? _current(
+    SuggestionsModel model,
+    SuggestionEntry entry,
+  ) {
+    for (final candidate in model.resolved) {
+      if (candidate.id == entry.id) return candidate;
+    }
+    return null;
   }
 
   @override
@@ -90,7 +170,7 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
           note: 'Not built yet',
         );
       case StateKind.stale:
-        body = StateMessage.stale(age: 'a minute');
+        body = StateMessage.stale(age: 'now');
       case null:
         if (pending.isEmpty && resolved.isEmpty) {
           if (model.loading && !model.loaded) {
@@ -114,6 +194,10 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Label('Suggestions', count: pending.length + resolved.length),
+        if (widget.state == null && !model.fresh && !model.loading) ...[
+          const SizedBox(height: Space.s8),
+          StateMessage.stale(age: 'now'),
+        ],
         const SizedBox(height: Space.s8),
         body,
         if (widget.state == null &&
@@ -205,6 +289,11 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
       'undone' => Status.idle,
       _ => Status.idle,
     };
+    final canUndo =
+        entry.state == 'approved' &&
+        model.fresh &&
+        entry.memoryStatus == 'as_approved' &&
+        !model.busy;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -212,30 +301,44 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
           status: status,
           title: entry.lesson,
           kind: ThreadKind.workItem,
+          onTap: () => _openResolved(entry),
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: Space.s8),
-          child: Text(
-            '${entry.state} · ${entry.kind}',
-            style: e.small.tint(e.muted),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${entry.state} · ${entry.kind}',
+                style: e.small.tint(e.muted),
+              ),
+              if (entry.state == 'approved')
+                Text(
+                  model.fresh
+                      ? _memoryStatus(entry.memoryStatus)
+                      : 'Memory status not verified',
+                  style: e.small.tint(
+                    model.fresh && entry.memoryStatus == 'as_approved'
+                        ? e.muted
+                        : e.warn,
+                  ),
+                ),
+              if (canUndo) ...[
+                const SizedBox(height: Space.s8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Btn('Undo', onTap: () => model.undo(entry)),
+                ),
+              ],
+            ],
           ),
         ),
-        if (entry.state == 'approved') ...[
-          const SizedBox(height: Space.s8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Btn(
-              'Undo',
-              onTap: model.busy ? null : () => model.undo(entry),
-            ),
-          ),
-        ],
       ],
     );
   }
 
-  /// The cited turns and rationale of a suggestion, read-only: the original
-  /// lesson, rationale and citations are immutable.
+  /// The cited turns and rationale of a pending suggestion, read-only: the
+  /// original lesson, rationale and citations are immutable.
   Widget _sources(BuildContext context, SuggestionEntry entry) {
     final e = Ember.of(context);
     final sources = entry.sources ?? const <SuggestionSource>[];
@@ -275,6 +378,137 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
     if (diff.inMinutes < 60) return '${diff.inMinutes}m';
     if (diff.inHours < 24) return '${diff.inHours}h';
     return '${diff.inDays}d';
+  }
+}
+
+/// A resolved suggestion's detail: what was decided, the current state of
+/// its linked project memory, and the recorded sources, each fetched on
+/// demand and never cached.
+class _ResolvedDetail extends StatelessWidget {
+  const _ResolvedDetail({required this.model, required this.entry});
+
+  final SuggestionsModel model;
+  final SuggestionEntry entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final sources = entry.sources ?? const <SuggestionSource>[];
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _Fact(label: 'Original lesson', value: entry.originalLesson),
+        _Fact(label: 'Reviewed lesson', value: entry.lesson),
+        _Fact(label: 'Kind', value: entry.kind),
+        _Fact(label: 'Resolution', value: _disposition(entry.state)),
+        _Fact(label: 'Resolved', value: _resolvedAt(entry.resolvedAt)),
+        if (entry.state == 'approved')
+          _Fact(
+            label: 'Project memory',
+            value: model.fresh
+                ? _memoryStatus(entry.memoryStatus)
+                : 'Not verified — refresh to check',
+          ),
+        for (var s = 0; s < sources.length; s++)
+          _resolvedSource(context, sources[s], s),
+        if (model.evidenceLoading) ...[
+          const SizedBox(height: Space.s12),
+          const StateMessage.loading(lines: 1),
+        ] else if (model.evidenceError != null) ...[
+          const SizedBox(height: Space.s12),
+          Text(model.evidenceError!, style: e.small.tint(e.err)),
+        ] else if (model.evidence != null) ...[
+          const SizedBox(height: Space.s12),
+          _evidence(context, model.evidence!),
+        ],
+        const SizedBox(height: Space.s8),
+        Text(
+          'The rationale is a source summary, not proof.',
+          style: e.small.tint(e.muted),
+        ),
+      ],
+    );
+  }
+
+  Widget _resolvedSource(
+    BuildContext context,
+    SuggestionSource source,
+    int sourceIndex,
+  ) {
+    final e = Ember.of(context);
+    final citations = source.citations ?? const <SuggestionCitation>[];
+    final verified = source.evidenceVerified ?? false;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: Space.s12),
+        if ((source.sessionID ?? '').isNotEmpty ||
+            (source.generation ?? '').isNotEmpty)
+          Text(
+            [
+              source.sessionID ?? '',
+              source.generation ?? '',
+            ].where((part) => part.isNotEmpty).join(' · '),
+            style: e.small.tint(e.muted),
+          ),
+        if (verified && (source.rationale ?? '').isNotEmpty)
+          _Fact(label: 'Rationale', value: source.rationale!),
+        if (!verified && (source.rationale ?? '').isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: Space.s8),
+            child: Text(
+              'Rationale unavailable until every cited turn is verified.',
+              style: e.small.tint(e.muted),
+            ),
+          ),
+        for (var c = 0; c < citations.length; c++)
+          _citation(context, citations[c], sourceIndex, c),
+      ],
+    );
+  }
+
+  Widget _citation(
+    BuildContext context,
+    SuggestionCitation citation,
+    int sourceIndex,
+    int citationIndex,
+  ) {
+    final e = Ember.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.s4),
+      child: Wrap(
+        spacing: Space.s8,
+        runSpacing: Space.s4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(citation.turn, style: e.small.tint(e.muted)),
+          Btn(
+            'Open ${citation.turn}',
+            onTap: () =>
+                model.openCitation(entry.id, sourceIndex, citationIndex),
+          ),
+          if (!citation.accessible)
+            Text('Source unavailable', style: e.small.tint(e.err)),
+        ],
+      ),
+    );
+  }
+
+  Widget _evidence(BuildContext context, SuggestionEvidence evidence) {
+    final e = Ember.of(context);
+    if (!evidence.available || (evidence.text ?? '').isEmpty) {
+      return Text('Source unavailable', style: e.small.tint(e.err));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if ((evidence.role ?? '').isNotEmpty)
+          Text(evidence.role!, style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s4),
+        Text(evidence.text!, style: e.body),
+      ],
+    );
   }
 }
 

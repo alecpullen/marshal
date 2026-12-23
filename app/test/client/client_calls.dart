@@ -510,6 +510,9 @@ const Map<String, String> clientCalls = {
   'stopWatch': 'live/automations_test.dart',
   'subscribePush':
       'requests only: Web Push needs a VAPID key the fixture does not install',
+  'suggestionEvidence':
+      'requests only: a resolved citation needs a saved reflection the '
+      'fixture does not seed',
   'suggestions':
       'requests only: a project suggestion is queued by a reflection the '
       'fixture does not run',

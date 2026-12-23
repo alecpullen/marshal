@@ -32,6 +32,9 @@ class NowPhoneList extends StatefulWidget {
     this.onNewWork,
     this.onTriage,
     this.triageCount = 0,
+    this.mode = 'list',
+    this.onMode,
+    this.triage,
   });
 
   /// The groups as filtered.
@@ -69,6 +72,13 @@ class NowPhoneList extends StatefulWidget {
   /// more than one.
   final VoidCallback? onTriage;
   final int triageCount;
+
+  /// The device's choice of Now's view on a phone: 'list' or 'triage' (T3).
+  final String mode;
+  final ValueChanged<String>? onMode;
+
+  /// Now's Triage view, when [mode] is 'triage'.
+  final Widget? triage;
 
   @override
   State<NowPhoneList> createState() => _NowPhoneListState();
@@ -148,34 +158,41 @@ class _NowPhoneListState extends State<NowPhoneList> {
                 ? [_inset(state)]
                 : [
                     _summary(context),
-                    _filterLine(context),
-                    if (widget.staleAge case final age?)
-                      _inset(
-                        StateMessage.stale(
-                          age: age,
-                          detail:
-                              'The fleet has not answered; this is what it '
-                              'last said.',
+                    if (widget.onMode != null) _modeTabs(context),
+                    if (widget.mode == 'triage')
+                      widget.triage ?? const SizedBox.shrink()
+                    else ...[
+                      _filterLine(context),
+                      if (widget.staleAge case final age?)
+                        _inset(
+                          StateMessage.stale(
+                            age: age,
+                            detail:
+                                'The fleet has not answered; this is what it '
+                                'last said.',
+                          ),
                         ),
-                      ),
-                    if (widget.empty ||
-                        !widget.groups.any(
-                          (group) =>
-                              group.kind == NowGroupKind.needsYou ||
-                              group.kind == NowGroupKind.stopped,
-                        ))
-                      _inset(
-                        const StateMessage.empty(message: 'Nothing needs you'),
-                      ),
-                    for (final group in widget.groups)
-                      _group(
-                        context,
-                        group,
-                        many: many,
-                        hosts: manyHosts,
-                        goThrough: group.kind == goThrough,
-                      ),
-                    const SizedBox(height: Space.s32),
+                      if (widget.empty ||
+                          !widget.groups.any(
+                            (group) =>
+                                group.kind == NowGroupKind.needsYou ||
+                                group.kind == NowGroupKind.stopped,
+                          ))
+                        _inset(
+                          const StateMessage.empty(
+                            message: 'Nothing needs you',
+                          ),
+                        ),
+                      for (final group in widget.groups)
+                        _group(
+                          context,
+                          group,
+                          many: many,
+                          hosts: manyHosts,
+                          goThrough: group.kind == goThrough,
+                        ),
+                      const SizedBox(height: Space.s32),
+                    ],
                   ],
           ),
         ),
@@ -189,6 +206,15 @@ class _NowPhoneListState extends State<NowPhoneList> {
       vertical: Space.s8,
     ),
     child: child,
+  );
+
+  Widget _modeTabs(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
+    child: Tabs(
+      tabs: const [TabItem('List'), TabItem('Triage')],
+      index: widget.mode == 'triage' ? 1 : 0,
+      onChanged: (index) => widget.onMode?.call(index == 1 ? 'triage' : 'list'),
+    ),
   );
 
   /// "3 need you · 1 stopped · 4 running · build-arm down", each part in its

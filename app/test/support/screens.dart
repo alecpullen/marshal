@@ -788,6 +788,7 @@ Widget _now({
   String? id,
   bool triage = false,
   bool allClear = false,
+  String mode = 'list',
 }) {
   final (:asks, :floor, :statuses) = _nowFixture();
   return NowPlace(
@@ -807,6 +808,8 @@ Widget _now({
     id: id,
     triage: triage,
     onTriage: () {},
+    mode: mode,
+    onMode: (_) {},
     spendToday: '\$4.20 today',
     state: state,
     onSelect: (_) {},
@@ -3749,6 +3752,14 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _now(state: kind, triage: true, allClear: true),
+    },
+  ),
+  ScreenCase(
+    name: 'now · triage view',
+    ready: () => _now(mode: 'triage'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _now(state: kind, mode: 'triage'),
     },
   ),
   // The detail pane (D10): a question, an approval and a stopped item

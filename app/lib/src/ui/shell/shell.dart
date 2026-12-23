@@ -23,7 +23,7 @@ import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/new_work_model.dart';
 import '../../model/now_model.dart'
-    show FactoryItemStatus, NowGroupKind, nowGroups;
+    show FactoryItemStatus, NowGroupKind, nowGroups, nowModePreference;
 import '../../model/fleet_store.dart';
 import '../../model/inspector_state.dart';
 import '../../model/nav_model.dart';
@@ -1366,6 +1366,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   late FloorGrouping _floorGrouping = floorGroupingOf(
     widget.services.preferences.readPreference?.call(floorGroupingPreference),
   );
+
+  /// The device's choice of Now's view on a phone: 'list' or 'triage' (R6 T3),
+  /// kept in the preference store like the Floor's grouping.
+  late String _nowMode =
+      widget.services.preferences.readPreference?.call(nowModePreference) ==
+          'triage'
+      ? 'triage'
+      : 'list';
 
   /// The folding choices this device kept, by group key. Empty when it kept
   /// none, which leaves every group to the default its width and grouping give
@@ -2916,6 +2924,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         showNeeds: nowPlace.showNeeds,
         triage: nowPlace.showTriage,
         onTriage: () => navigation.go(const Place.now(show: 'triage')),
+        mode: _nowMode,
+        onMode: (mode) {
+          setState(() => _nowMode = mode);
+          widget.services.preferences.writePreference?.call(
+            nowModePreference,
+            mode,
+          );
+        },
         spendToday: spend == null
             ? null
             : '\$${spend.spentUSD.toStringAsFixed(2)} today',

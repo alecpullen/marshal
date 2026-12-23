@@ -36,6 +36,8 @@ class NowPlace extends StatefulWidget {
     this.showNeeds = false,
     this.triage = false,
     this.onTriage,
+    this.mode = 'list',
+    this.onMode,
     this.spendToday,
     this.state,
     this.staleAge,
@@ -81,6 +83,12 @@ class NowPlace extends StatefulWidget {
 
   /// Opens Now's deck, from the list's *Go through N* (T3).
   final VoidCallback? onTriage;
+
+  /// The device's choice of Now's view on a phone: 'list' or 'triage' (T3).
+  final String mode;
+
+  /// Writes that choice.
+  final ValueChanged<String>? onMode;
 
   /// Today's spend, formatted ("$4.20 today"), or null when no host reported
   /// one.
@@ -452,6 +460,20 @@ class _NowPlaceState extends State<NowPlace> {
               _triage.restart();
               widget.onTriage!();
             },
+      mode: widget.mode,
+      onMode: widget.onMode,
+      triage: ListenableBuilder(
+        listenable: _triage,
+        builder: (context, _) => NowTriageView(
+          model: _triage,
+          desk: _desk,
+          groups: all,
+          now: widget.now,
+          downHosts: widget.downHosts,
+          onOpen: (entry) => _triage.openAt(entry.host, entry.id),
+          onList: () => widget.onMode?.call('list'),
+        ),
+      ),
     );
     final Widget? page;
     if (widget.triage) {

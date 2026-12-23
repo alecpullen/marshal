@@ -1,11 +1,14 @@
 import 'dart:math' as math;
 
+import 'package:flutter/widgets.dart';
+
 import '../../model/age.dart';
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
 import '../../model/triage_model.dart';
 import '../inbox/answerable_ask.dart' show askKindOf;
 import '../kit/kit.dart';
+import '../kit/press.dart';
 import 'now_asks.dart';
 import 'now_list.dart' show nowSentenceOf;
 
@@ -251,5 +254,181 @@ class TriagePage extends StatelessWidget {
       maxLines: 1,
     )..layout();
     return painter.height + Space.s12;
+  }
+}
+
+/// Now's Triage view, under its title (T3).
+class NowTriageView extends StatelessWidget {
+  const NowTriageView({
+    super.key,
+    required this.model,
+    required this.desk,
+    required this.groups,
+    required this.now,
+    required this.downHosts,
+    required this.onOpen,
+    required this.onList,
+  });
+
+  final TriageModel model;
+  final NowAskDesk desk;
+  final List<NowGroup> groups;
+  final DateTime now;
+  final List<String> downHosts;
+
+  /// Opens the deck at an entry.
+  final ValueChanged<NowEntry> onOpen;
+
+  /// Goes back to the list.
+  final VoidCallback onList;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final entry = model.current;
+    final upcoming = model.upNext;
+    final said = nowSummary([
+      for (final group in groups)
+        if (group.kind == NowGroupKind.running ||
+            group.kind == NowGroupKind.ready)
+          group,
+    ]);
+    final parts = <String>[
+      if (said.isNotEmpty) ...said.split(' \u00B7 '),
+      for (final host in downHosts) '$host down',
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+          child: entry == null
+              ? const StateMessage.empty(message: 'Nothing needs you')
+              : TriageDeck(
+                  position: model.index + 1,
+                  total: model.deck.length,
+                  card: triageCardOf(
+                    context,
+                    entry,
+                    now: now,
+                    desk: desk,
+                    model: model,
+                  ),
+                  onNext: model.next,
+                  onPrevious: model.previous,
+                ),
+        ),
+        if (entry != null && upcoming.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Up next', style: e.label.tint(e.muted)),
+                const SizedBox(height: Space.s8),
+                Surface(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      for (final (index, item) in upcoming.indexed) ...[
+                        if (index > 0) const Hairline(),
+                        _upNextRow(context, item),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (parts.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+            child: Surface.flush(
+              onTap: onList,
+              child: Padding(
+                padding: const EdgeInsets.all(Space.s12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            for (final (index, part) in parts.indexed) ...[
+                              if (index > 0)
+                                TextSpan(
+                                  text: ' \u00B7 ',
+                                  style: e.small.tint(e.muted),
+                                ),
+                              TextSpan(
+                                text: part,
+                                style: e.small.tint(
+                                  part.endsWith('down') ? e.err : e.muted,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      Glyphs.chevron_right,
+                      size: Sizes.iconRow,
+                      color: e.muted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: Space.s16),
+      ],
+    );
+  }
+
+  Widget _upNextRow(BuildContext context, NowEntry entry) {
+    final e = Ember.of(context);
+    final stopped = entry.kind == NowGroupKind.stopped;
+    final ask = entry.ask;
+    final word = stopped
+        ? 'Stopped'
+        : ask != null
+        ? askKindOf(ask.kind).word
+        : 'Needs you';
+    return Press(
+      onTap: () => onOpen(entry),
+      builder: (context, state) => Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.s12,
+          vertical: Space.s12,
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: Dot.size,
+              height: Dot.size,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: stopped ? e.err : e.warn,
+              ),
+            ),
+            const SizedBox(width: Space.s8),
+            Expanded(
+              child: Text(
+                entry.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.body,
+              ),
+            ),
+            const SizedBox(width: Space.s8),
+            Text(word, style: e.caption.tint(stopped ? e.err : e.warn)),
+          ],
+        ),
+      ),
+    );
   }
 }

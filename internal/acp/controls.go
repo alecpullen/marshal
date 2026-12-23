@@ -629,6 +629,58 @@ func (m *ControlManager) service(sessionID string) (*service.Session, error) {
 	return sess, nil
 }
 
+// AgentOptions handles session/agent_options: the options the session's
+// external agent offers. A session on Marshal's own agent answers an empty
+// list.
+func (m *ControlManager) AgentOptions(ctx context.Context, params json.RawMessage) (any, error) {
+	var p sessionIDParams
+	if err := decodeParams(params, &p, acpwire.MethodAgentOptions); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return sess.AgentOptions(), nil
+}
+
+// SetAgentOption handles session/set_agent_option: a choice of one of the
+// session's external agent's options. A value or option the agent does not
+// offer is invalid params naming it.
+func (m *ControlManager) SetAgentOption(ctx context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+		ID        string `json:"id"`
+		Value     string `json:"value"`
+	}
+	if err := decodeParams(params, &p, acpwire.MethodSetAgentOption); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	if p.ID == "" || p.Value == "" {
+		return nil, invalidParamsError("session/set_agent_option requires id and value")
+	}
+	sess, err := m.service(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	options, err := sess.SetAgentOption(p.ID, p.Value)
+	if err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	// A change is followed by the route update, so fleet rows change without
+	// a read.
+	if route, ok := sess.State().DisplayRoute(); ok {
+		update := map[string]any{"kind": "route", "model": route.Model}
+		if route.Thinking != "" {
+			update["effort"] = route.Thinking
+		}
+		if m.notify != nil {
+			_ = m.notify("session/update", SessionUpdateParams{SessionID: p.SessionID, Update: update})
+		}
+	}
+	return options, nil
+}
+
 // lookupService resolves a session's service without reporting why it failed.
 func (m *ControlManager) lookupService(sessionID string) (*service.Session, bool) {
 	if m.lookup == nil {
@@ -665,6 +717,8 @@ func registerControls(srv *Server, controls *ControlManager, others map[string]H
 	srv.Handle(acpwire.MethodSDDAuthor, controls.SDDAuthor)
 	srv.Handle(acpwire.MethodImagesPut, controls.ImagesPut)
 	srv.Handle(acpwire.MethodVisionForce, controls.ForceVision)
+	srv.Handle(acpwire.MethodAgentOptions, controls.AgentOptions)
+	srv.Handle(acpwire.MethodSetAgentOption, controls.SetAgentOption)
 	srv.Handle(acpwire.MethodPrompt, marshalOr(srv.marshalClient, controls.Prompt, others[acpwire.MethodPrompt]))
 	srv.Handle(acpwire.MethodSteer, marshalOr(srv.marshalClient, controls.Steer, others[acpwire.MethodSteer]))
 	srv.Handle(acpwire.MethodSetMode, marshalOr(srv.marshalClient, controls.SetMode, others[acpwire.MethodSetMode]))

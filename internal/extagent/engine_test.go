@@ -22,14 +22,49 @@ import (
 
 // ── The store ──────────────────────────────────────────────────────────
 
-// fakeStore is the session's binding, in memory.
+// fakeStore is the session's binding and chosen agent options, in memory.
 type fakeStore struct {
-	mu      sync.Mutex
-	binding db.ExternalAgentSession
-	has     bool
-	saves   []db.ExternalAgentSession
-	loadErr error
-	saveErr error
+	mu          sync.Mutex
+	binding     db.ExternalAgentSession
+	has         bool
+	saves       []db.ExternalAgentSession
+	options     map[string]string
+	optionSaves int
+	loadErr     error
+	saveErr     error
+}
+
+// LoadOptions reads the choices.
+func (s *fakeStore) LoadOptions() (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	if s.options == nil {
+		return map[string]string{}, nil
+	}
+	copied := make(map[string]string, len(s.options))
+	for k, v := range s.options {
+		copied[k] = v
+	}
+	return copied, nil
+}
+
+// SaveOptions writes them.
+func (s *fakeStore) SaveOptions(options map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.saveErr != nil {
+		return s.saveErr
+	}
+	copied := make(map[string]string, len(options))
+	for k, v := range options {
+		copied[k] = v
+	}
+	s.options = copied
+	s.optionSaves++
+	return nil
 }
 
 func (s *fakeStore) Load() (db.ExternalAgentSession, bool, error) {
@@ -1234,5 +1269,45 @@ func TestEngineCloseCancelsInFlightDial(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the dial was not cancelled by Close")
+	}
+}
+
+// TestALoadedSessionKeepsItsAskMode: session/load's answer carries the modes,
+// so after a reconnect an Ask turn sets the ask mode instead of leaving the
+// agent in the mode it was left in.
+func TestALoadedSessionKeepsItsAskMode(t *testing.T) {
+	f := newFixture(t)
+	f.agent.LoadSession = true
+	f.agent.Modes = []string{"act", "ask"}
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { cfg.ActMode = "act"; cfg.AskMode = "ask" })
+
+	if err := f.run("first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+
+	// A new root starts a new process that loads the agent's session.
+	f.state.SetWorkspace(session.Workspace{ActiveRoot: t.TempDir()})
+	f.ask(t)
+	if err := f.run("second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+
+	if got := len(calls(f.agent, "session/load")); got != 1 {
+		t.Fatalf("%d sessions were loaded, want 1", got)
+	}
+	var found bool
+	for _, call := range calls(f.agent, "session/set_mode") {
+		var p struct {
+			ModeID string `json:"modeId"`
+		}
+		if err := json.Unmarshal(call.Params, &p); err != nil {
+			t.Fatalf("set_mode params: %v", err)
+		}
+		if p.ModeID == "ask" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no session/set_mode ask was sent after the load; calls: %v", callMethods(f.agent))
 	}
 }

@@ -75,3 +75,35 @@ func TestSnapshotReportsTheRoute(t *testing.T) {
 		t.Fatalf("snapshot route = %q %q %q", st.Model, st.Provider, st.Preset)
 	}
 }
+
+// TestTheEffortTravelsWithTheRouteAndClears: an external agent's effort reaches
+// the fleet row through the route update, and an update without it clears it
+// with the provider and the preset.
+func TestTheEffortTravelsWithTheRouteAndClears(t *testing.T) {
+	f := testFleet(t)
+	id, err := f.Spawn(t.Context(), "/home/u/a", SpawnOptions{Name: "agent one", Mode: "edit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, ok := classifyNotification("session/update", json.RawMessage(
+		`{"sessionId":"`+id+`","update":{"kind":"route","model":"Opus","effort":"High"}}`))
+	if !ok {
+		t.Fatal("the route update with an effort was dropped")
+	}
+	f.live.apply(d)
+	if st := f.Snapshot()[0]; st.Model != "Opus" || st.Effort != "High" {
+		t.Fatalf("snapshot = %+v, want Opus at High", st)
+	}
+
+	// An update without an effort replaces the route: the effort, provider
+	// and preset do not linger.
+	next, ok := classifyNotification("session/update", json.RawMessage(
+		`{"sessionId":"`+id+`","update":{"kind":"route","model":"Sonnet"}}`))
+	if !ok {
+		t.Fatal("the route update without an effort was dropped")
+	}
+	f.live.apply(next)
+	if st := f.Snapshot()[0]; st.Model != "Sonnet" || st.Effort != "" || st.Provider != "" || st.Preset != "" {
+		t.Fatalf("snapshot = %+v, want Sonnet with no effort, provider or preset", st)
+	}
+}

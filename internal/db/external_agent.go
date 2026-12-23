@@ -36,6 +36,52 @@ func (db *DB) SaveExternalAgentSession(sessionID string, e ExternalAgentSession)
 	return nil
 }
 
+// SaveExternalAgentOptions writes the person's chosen agent options for a
+// session: option id to value, under a key of their own so a running turn's
+// binding write cannot lose them.
+func (db *DB) SaveExternalAgentOptions(sessionID string, options map[string]string) error {
+	if options == nil {
+		options = map[string]string{}
+	}
+	data, err := json.Marshal(options)
+	if err != nil {
+		return fmt.Errorf("marshal external agent options: %w", err)
+	}
+	_, err = db.sqlDB.Exec(
+		`INSERT INTO session_state (session_id, key, value) VALUES (?, 'external_agent_options', ?)
+		 ON CONFLICT(session_id, key) DO UPDATE SET value=excluded.value`,
+		sessionID, string(data),
+	)
+	if err != nil {
+		return fmt.Errorf("save external agent options: %w", err)
+	}
+	return nil
+}
+
+// LoadExternalAgentOptions reads the session's chosen agent options. A session
+// with none answers an empty map.
+func (db *DB) LoadExternalAgentOptions(sessionID string) (map[string]string, error) {
+	row := db.sqlDB.QueryRow(
+		`SELECT value FROM session_state WHERE session_id=? AND key='external_agent_options'`,
+		sessionID,
+	)
+	var raw string
+	if err := row.Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return map[string]string{}, nil
+		}
+		return nil, fmt.Errorf("load external agent options: %w", err)
+	}
+	var stored map[string]string
+	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+		return nil, fmt.Errorf("unmarshal external agent options: %w", err)
+	}
+	if stored == nil {
+		stored = map[string]string{}
+	}
+	return stored, nil
+}
+
 // LoadExternalAgentSession reads it; ok is false when the session has none. A
 // value that cannot be read back is an error, not a missing binding: a session
 // that loses its agent must not quietly run on Marshal's own.

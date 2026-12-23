@@ -201,6 +201,10 @@ type sessionParams struct {
 	// session/new only: a session keeps the agent it was created with, so
 	// session/load and session/resume ignore it.
 	ExternalAgent string `json:"externalAgent,omitempty"`
+	// ExternalAgentOptions is the first choice of the agent's model and
+	// effort, option id to value. Honored only when ExternalAgent names one:
+	// a session on Marshal's own agent has no agent options.
+	ExternalAgentOptions map[string]string `json:"externalAgentOptions,omitempty"`
 	// Policy, when present, sets the new session's approval mode and
 	// pre-approved commands. Honored by session/new only.
 	Policy *PolicyParams `json:"policy,omitempty"`
@@ -543,10 +547,16 @@ func (m *SessionManager) Create(ctx context.Context, params json.RawMessage) (an
 		}
 		extra = append(extra, app.WithSubagentSettings(settings))
 	}
+	if p.ExternalAgentOptions != nil && p.ExternalAgent == "" {
+		return nil, invalidParamsError("externalAgentOptions is only for a session on an external agent")
+	}
 	if p.ExternalAgent != "" {
 		// The runtime checks the name against the config before any session
 		// row exists, so a refused start leaves nothing behind.
 		extra = append(extra, app.WithExternalAgent(p.ExternalAgent))
+		if len(p.ExternalAgentOptions) > 0 {
+			extra = append(extra, app.WithExternalAgentOptions(p.ExternalAgentOptions))
+		}
 	}
 	rt, err := m.startRuntime(ctx, p, extra...)
 	if err != nil {

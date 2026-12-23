@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/agent"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
@@ -32,6 +33,19 @@ func WithExternalAgent(name string) Option {
 	}
 }
 
+// WithExternalAgentOptions stores the first choices of a new session's agent
+// options: option id to value, kept with the session's binding. It applies
+// only when the session starts on an external agent.
+func WithExternalAgentOptions(chosen map[string]string) Option {
+	copied := make(map[string]string, len(chosen))
+	for k, v := range chosen {
+		copied[k] = v
+	}
+	return func(opts *options) {
+		opts.externalAgentOptions = copied
+	}
+}
+
 // WithExternalAgentDial replaces the process an external agent is started
 // with. It is the seam for a scripted agent, like WithProgramRunner: a test
 // hands over an agent that answers over a pipe rather than one started as a
@@ -40,6 +54,35 @@ func WithExternalAgentDial(dial extagent.Dial) Option {
 	return func(opts *options) {
 		opts.externalDial = dial
 	}
+}
+
+// ExternalAgentOptions reports the options the session's external agent
+// offers, each with the person's choice as its current value. A session on
+// Marshal's own agent, or one without an engine yet, answers an empty list.
+func (rt *Runtime) ExternalAgentOptions() []acpwire.AgentOption {
+	rt.mu.Lock()
+	engine := rt.External
+	rt.mu.Unlock()
+	if engine == nil {
+		return []acpwire.AgentOption{}
+	}
+	options := engine.Options()
+	if options == nil {
+		options = []acpwire.AgentOption{}
+	}
+	return options
+}
+
+// SetExternalAgentOption records a choice of one of the session's external
+// agent's options, which the next prompt applies.
+func (rt *Runtime) SetExternalAgentOption(id, value string) ([]acpwire.AgentOption, error) {
+	rt.mu.Lock()
+	engine := rt.External
+	rt.mu.Unlock()
+	if engine == nil {
+		return nil, fmt.Errorf("This session does not run on an external agent.")
+	}
+	return engine.SetOption(id, value)
 }
 
 // ExternalAgent names the agent the runtime's current session runs on; "" is
@@ -108,6 +151,7 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 			return trust.NewAgentProjects(rt.DataDir).Allowed(rt.WorkingDir)
 		},
 		Snapshot: snapshot,
+		Seen:     extagent.NewSeenOptions(filepath.Join(rt.DataDir, "agent-options.json")),
 	})
 }
 
@@ -151,6 +195,23 @@ func (s externalStore) Save(binding db.ExternalAgentSession) error {
 		return fmt.Errorf("external agent: no database")
 	}
 	return s.database.SaveExternalAgentSession(s.sessionID, binding)
+}
+
+// LoadOptions reads the session's chosen agent options; a session with none
+// answers an empty map.
+func (s externalStore) LoadOptions() (map[string]string, error) {
+	if s.database == nil {
+		return map[string]string{}, nil
+	}
+	return s.database.LoadExternalAgentOptions(s.sessionID)
+}
+
+// SaveOptions writes them.
+func (s externalStore) SaveOptions(options map[string]string) error {
+	if s.database == nil {
+		return fmt.Errorf("external agent: no database")
+	}
+	return s.database.SaveExternalAgentOptions(s.sessionID, options)
 }
 
 // newExternalBinding is the binding a fresh session starts with: the agent it

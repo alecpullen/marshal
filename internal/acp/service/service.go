@@ -9,6 +9,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -162,6 +163,12 @@ type Deps struct {
 	// ExternalAgent names the external agent the runtime's current session
 	// runs on; "" is Marshal's own agent, and nil means it cannot say.
 	ExternalAgent func() string
+	// AgentOptions reports the agent options of a session on an external
+	// agent, each with the person's choice as its current value. Nil, or a
+	// Marshal session, reports an empty list.
+	AgentOptions func() []acpwire.AgentOption
+	// SetAgentOption records a choice of one of those options. Nil refuses.
+	SetAgentOption func(id, value string) ([]acpwire.AgentOption, error)
 	// SkillIndex reads the runtime's skill index, the one LoadSkill checks
 	// against. Nil, or a nil index, means the session has none.
 	SkillIndex func() *skills.Index
@@ -288,6 +295,10 @@ type Session struct {
 	// externalAgent names the external agent the runtime's current session runs
 	// on; "" is Marshal's own, and nil means it cannot say.
 	externalAgent func() string
+	// agentOptions and setAgentOption are the runtime's external agent's
+	// options and the way to choose one. Both nil on Marshal's own.
+	agentOptions   func() []acpwire.AgentOption
+	setAgentOption func(id, value string) ([]acpwire.AgentOption, error)
 
 	// skillIndex is Deps.SkillIndex. skillListing is the last Skills listing,
 	// by source and source name; pluginScans holds the staged plugin scans by
@@ -469,6 +480,8 @@ func withRecord(sess *Session, d Deps) *Session {
 // construction path keeps it.
 func withExternalAgent(sess *Session, d Deps) *Session {
 	sess.externalAgent = d.ExternalAgent
+	sess.agentOptions = d.AgentOptions
+	sess.setAgentOption = d.SetAgentOption
 	return sess
 }
 
@@ -582,13 +595,33 @@ func (s *Session) Status() acpwire.SessionStatus {
 	}
 	s.mu.Unlock()
 
+	extAgent := s.externalAgentName()
+	activeRoute := routeOf(st.ActiveRoute())
+	var turnRoute *acpwire.Route
+	if r, ok := st.TurnRoute(); ok {
+		route := routeOf(r)
+		turnRoute = &route
+	}
+	if extAgent != "" {
+		// An external agent's session names the agent's model and effort,
+		// and never Marshal's own route.
+		if r, ok := st.DisplayRoute(); ok {
+			route := routeOf(r)
+			activeRoute = route
+			turnRoute = &route
+		} else {
+			activeRoute = acpwire.Route{}
+			turnRoute = nil
+		}
+	}
+
 	status := acpwire.SessionStatus{
 		WorkingDir:    st.WorkingDir,
 		Title:         st.Title(),
 		GenerationSeq: st.Generation().Seq,
 		LeafID:        st.LeafID(),
 		Branches:      st.Branches(),
-		ActiveRoute:   routeOf(st.ActiveRoute()),
+		ActiveRoute:   activeRoute,
 		TurnUsed:      used,
 		TurnWindow:    window,
 		Quota:         quotaOf(st.TurnQuota()),
@@ -606,7 +639,7 @@ func (s *Session) Status() acpwire.SessionStatus {
 		Run:             run,
 		LastRun:         lastRun,
 		AgentReady:      s.currentRunner() != nil,
-		ExternalAgent:   s.externalAgentName(),
+		ExternalAgent:   extAgent,
 		Workspace: acpwire.Workspace{
 			ProjectRoot:  ws.ProjectRoot,
 			ActiveRoot:   ws.ActiveRoot,
@@ -660,10 +693,7 @@ func (s *Session) Status() acpwire.SessionStatus {
 		// as absent under omitempty.
 		SkillGate: skillGateOf(st),
 	}
-	if r, ok := st.TurnRoute(); ok {
-		route := routeOf(r)
-		status.TurnRoute = &route
-	}
+	status.TurnRoute = turnRoute
 	if rec, ok := s.latestReceipt(snap.TurnID); ok {
 		receipt := viewmodel.SteeringReceiptOf(rec)
 		status.Steering.Receipt = &receipt
@@ -728,6 +758,37 @@ func (s *Session) externalAgentName() string {
 		return ""
 	}
 	return s.externalAgent()
+}
+
+// AgentOptions answers the session's external agent's options; Options is
+// never nil. A session on Marshal's own agent answers an empty list.
+func (s *Session) AgentOptions() acpwire.AgentOptions {
+	if s.externalAgent == nil || s.externalAgent() == "" || s.agentOptions == nil {
+		return acpwire.AgentOptions{Options: []acpwire.AgentOption{}}
+	}
+	options := s.agentOptions()
+	if options == nil {
+		options = []acpwire.AgentOption{}
+	}
+	return acpwire.AgentOptions{Options: options}
+}
+
+// SetAgentOption chooses one of the session's external agent's options.
+func (s *Session) SetAgentOption(id, value string) (acpwire.AgentOptions, error) {
+	if s.externalAgent == nil || s.externalAgent() == "" {
+		return acpwire.AgentOptions{}, fmt.Errorf("This session does not run on an external agent.")
+	}
+	if s.setAgentOption == nil {
+		return acpwire.AgentOptions{}, fmt.Errorf("This session does not run on an external agent.")
+	}
+	options, err := s.setAgentOption(id, value)
+	if err != nil {
+		return acpwire.AgentOptions{}, err
+	}
+	if options == nil {
+		options = []acpwire.AgentOption{}
+	}
+	return acpwire.AgentOptions{Options: options}, nil
 }
 
 // interactionOf copies an interaction state onto the wire. Status uses it

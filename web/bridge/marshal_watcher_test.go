@@ -243,3 +243,44 @@ func TestUrgentSkipsWaitNotBusy(t *testing.T) {
 		t.Fatal("an urgent change started while a turn was running")
 	}
 }
+
+// TestPersonChangeIsQuiet pins which latest journal entries are the person's
+// own act (M15): those changes are held and told with the next update, not a
+// reason for one.
+func TestPersonChangeIsQuiet(t *testing.T) {
+	cases := []struct {
+		name  string
+		item  FactoryItem
+		quiet bool
+	}{
+		{"approve", personChangeItem("checking", "approve", false, nil), true},
+		{"answer", personChangeItem("checking", "answer", false, nil), true},
+		{"accept", personChangeItem("checking", "accept", false, nil), true},
+		{"retry", personChangeItem("checking", "retry", false, nil), true},
+		{"closed_by_person", personChangeItem("checking", "closed_by_person", false, nil), true},
+		{"stop_requested", personChangeItem("checking", "stop_requested", false, nil), true},
+		{"stop_requested auto", personChangeItem("checking", "stop_requested", true, nil), false},
+		{"stopped", personChangeItem("checking", "stopped", false, nil), true},
+		{"stopped auto", personChangeItem("checking", "stopped", true, nil), false},
+		{"closed state", personChangeItem("closed", "pr_closed", false, nil), true},
+		{"another kind", personChangeItem("checking", "recovery", false, nil), false},
+		{"Marshal's own retry", personChangeItem("checking", "retry", false,
+			&FactoryProvenance{ClientID: "c", AuthorityOrigin: factoryAuthorityOriginMarshalLimits}), false},
+		{"no history", FactoryItem{ID: "item-none", State: "closed"}, false},
+	}
+	for _, row := range cases {
+		if got := marshalPersonChange(row.item); got != row.quiet {
+			t.Errorf("%s: person change = %v, want %v", row.name, got, row.quiet)
+		}
+	}
+}
+
+func personChangeItem(state, kind string, auto bool, p *FactoryProvenance) FactoryItem {
+	return FactoryItem{
+		ID:    "item-person",
+		State: state,
+		History: []FactoryEvent{{
+			Kind: kind, Auto: auto, Provenance: p,
+		}},
+	}
+}

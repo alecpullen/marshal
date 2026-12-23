@@ -81,7 +81,7 @@ func marshalUpdatePrompt(id string, held []marshalNotable, watch contract.Marsha
 	b.WriteString("\n")
 	b.WriteString("Investigate what is unclear with your factory tools, and act within your limits: ")
 	b.WriteString("update the commitments this touches, raise a decision only if one is needed, ")
-	b.WriteString("and write one short update that leads with what matters most.\n")
+	b.WriteString("and then write at most two sentences. The person already sees every change above in a list, so say only what the list cannot: a cause, a risk, what you did, or what you ask. Do not restate what is unchanged, and use titles and pull request numbers, never ids.\n")
 	return b.String()
 }
 

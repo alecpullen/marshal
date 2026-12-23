@@ -193,15 +193,14 @@ func TestCoordinationPromptStatesTheBoundary(t *testing.T) {
 }
 
 // TestCoordinationPromptStatesLimits pins the sentences that state the split
-// Marshal may act under (marshal-always-on D10): what it is, that it reports
-// what changed and never that nothing did, the two tools it records and asks
-// with, what it may do alone, what it must ask about, what is only ever the
-// person's, and that it says what it could not read. The bridge enforces all of
-// it; the prompt only explains it, so a model that is refused knows why.
+// Marshal may act under (marshal-always-on D10): what it is, the two tools it
+// records and asks with, what it may do alone, what it must ask about, what is
+// only ever the person's, and that it says what it could not read. The bridge
+// enforces all of it; the prompt only explains it, so a model that is refused
+// knows why.
 func TestCoordinationPromptStatesLimits(t *testing.T) {
 	for _, want := range []string{
 		"supervises this host's factory",
-		"Never spend a turn saying that nothing did",
 		"marshal_commit",
 		"marshal_decide",
 		"one question at a time",
@@ -222,6 +221,16 @@ func TestCoordinationPromptStatesLimits(t *testing.T) {
 		"Say what you could not read",
 		"You cannot run commands or edit files",
 	} {
+		if !containsFold(coordinationPromptAddendum, want) {
+			t.Errorf("the coordination directive does not say %q:\n%s", want, coordinationPromptAddendum)
+		}
+	}
+}
+
+// TestCoordinationPromptLeavesTheListAlone pins that the addendum leaves the
+// change list to the page's stories and still names the decision tool.
+func TestCoordinationPromptLeavesTheListAlone(t *testing.T) {
+	for _, want := range []string{"Do not repeat it", "marshal_decide", "The person sees every change"} {
 		if !containsFold(coordinationPromptAddendum, want) {
 			t.Errorf("the coordination directive does not say %q:\n%s", want, coordinationPromptAddendum)
 		}

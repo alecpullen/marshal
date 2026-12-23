@@ -297,7 +297,9 @@ func TestThreadSessionClosesAfterTenMinutes(t *testing.T) {
 			})
 			current, _ := fx.store().Get(rec.ID)
 			threadChild := fx.child(workDir)
+			threadChild.fakeAgent.mu.Lock()
 			threadChild.results["session/status"] = map[string]any{}
+			threadChild.fakeAgent.mu.Unlock()
 			pc := fx.f.projectChild(workDir)
 			pc.mu.Lock()
 			threadReg := pc.reg
@@ -313,7 +315,9 @@ func TestThreadSessionClosesAfterTenMinutes(t *testing.T) {
 				t.Fatalf("projectChildFor(project): %v", err)
 			}
 			projectFake := fx.child(fx.rootA)
+			projectFake.fakeAgent.mu.Lock()
 			projectFake.results["session/status"] = map[string]any{}
+			projectFake.fakeAgent.mu.Unlock()
 			projectPC.reg.track("proj-s", AgentPath(fx.rootA))
 
 			now := fx.now
@@ -721,6 +725,68 @@ func TestThreadRefusesAReusedRequestID(t *testing.T) {
 	}
 	if got := len(fx.child(workDir).calls("session/prompt")); got != 1 {
 		t.Fatalf("session/prompt sent %d times, want 1", got)
+	}
+}
+
+// TestThreadRetriedNoticedMessageStaysHealthy pins that a repeated send of the
+// message that carried the restart notice is proven delivered by the receipt
+// and clears quietly, without failing the thread.
+func TestThreadRetriedNoticedMessageStaysHealthy(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	waitFor(t, 5*time.Second, "the first message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	child := fx.child(workDir)
+	child.mu.Lock()
+	child.refusals = map[string]*childError{
+		"session/resume": {Code: rpcServerError, Message: "unknown session: s-1"},
+	}
+	child.mu.Unlock()
+	pc := fx.f.projectChild(workDir)
+	pc.mu.Lock()
+	reg := pc.reg
+	pc.mu.Unlock()
+	current, _ := fx.store().Get(rec.ID)
+	reg.forget(current.SessionID)
+
+	fx.now = fx.now.Add(time.Minute)
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+		t.Fatalf("PutPending second: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the second message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok && len(child.calls("session/prompt")) == 2
+	})
+	// The person's client retries the same message under the same request ID.
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+		t.Fatalf("PutPending retry: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the retried message to drop", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	current, _ = fx.store().Get(rec.ID)
+	if current.Failure != "" {
+		t.Fatalf("failure after the retry = %q, want empty", current.Failure)
+	}
+	if view := fx.srv.threadView(current); view.State == contract.ThreadFailed {
+		t.Fatalf("view state = %q, want not failed", view.State)
+	}
+	if got := len(child.calls("session/prompt")); got != 2 {
+		t.Fatalf("session/prompt sent %d times, want 2", got)
 	}
 }
 

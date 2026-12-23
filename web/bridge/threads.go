@@ -40,6 +40,20 @@ const (
 // lost session, so the agent knows its earlier turns are gone.
 const threadRestartNotice = "This conversation was started again and its earlier turns are gone. The person's last messages were:"
 
+// composeThreadNotice builds the body of the first message after a session
+// restart: the notice, the person's recent messages and the message itself.
+func composeThreadNotice(recent []string, text string) string {
+	var b strings.Builder
+	b.WriteString(threadRestartNotice)
+	for _, line := range recent {
+		b.WriteString("\n- ")
+		b.WriteString(line)
+	}
+	b.WriteString("\n\n")
+	b.WriteString(text)
+	return b.String()
+}
+
 // threadRetry is one thread's delivery backoff after a failed attempt.
 type threadRetry struct {
 	failures int
@@ -425,26 +439,60 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 		if rerr != nil {
 			// The restart notice must reach the agent, and the body cannot be
 			// rebuilt identically without the recent messages. Leave the
-			// message waiting for the next pass.
+			// message waiting for the next pass, with the reason visible.
+			reason := rerr.Error()
+			if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
+				if r.Closed || r.Failure == reason {
+					return false
+				}
+				r.Failure = reason
+				return true
+			}); uerr != nil {
+				slog.Default().Warn("webbridge: thread failure could not be recorded", "thread", id, "err", uerr)
+			}
 			svc.failed(id, now)
 			s.threadUpdated()
 			return
 		}
-		var b strings.Builder
-		b.WriteString(threadRestartNotice)
-		for _, line := range recent {
-			b.WriteString("\n- ")
-			b.WriteString(line)
-		}
-		b.WriteString("\n\n")
-		b.WriteString(msg.Text)
-		body.Text = b.String()
+		body.Text = composeThreadNotice(recent, msg.Text)
 		noticeApplied = true
 	}
 	admission, err := s.admitPrompt(reg, current.SessionID, body, current.StartedBy)
 	if err != nil {
 		switch {
 		case errors.Is(err, errSendRequestConflict):
+			// A duplicate of a message that was delivered with the restart
+			// notice: the receipt holds the notice-composed body, so recompose
+			// it and compare before calling this a real conflict.
+			if current.RestartedAt != nil && admission.receipt.Fingerprint != "" {
+				if recent, rerr := svc.store.Recent(id); rerr == nil {
+					// The message itself may already be at the tail of the
+					// recent list, from the clear that recorded its delivery;
+					// the notice body was composed before that.
+					if n := len(recent); n > 0 && recent[n-1] == truncateThreadText(msg.Text, threadRecentLimit) {
+						recent = recent[:n-1]
+					}
+					noticed := msg
+					noticed.Text = composeThreadNotice(recent, msg.Text)
+					if sendFingerprint(contract.SendOperationPrompt, noticed) == admission.receipt.Fingerprint {
+						if derr := svc.store.DropPending(id, msg.RequestID); derr != nil {
+							slog.Default().Warn("webbridge: thread message could not be dropped", "thread", id, "err", derr)
+						}
+						if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
+							if r.NoticeRequestID != msg.RequestID {
+								return false
+							}
+							r.NoticeRequestID = ""
+							return true
+						}); uerr != nil {
+							slog.Default().Warn("webbridge: thread notice marker could not be cleared", "thread", id, "err", uerr)
+						}
+						svc.reset(id)
+						s.threadUpdated()
+						return
+					}
+				}
+			}
 			// A receipt already holds this request ID for different content, so
 			// nothing proves this message was sent. Record why, then drop the
 			// pending message without adding its text to the recent list.
@@ -454,7 +502,6 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 					return false
 				}
 				r.Failure = reason
-				r.ActiveAt = svc.now().UTC()
 				return true
 			}); uerr != nil {
 				slog.Default().Warn("webbridge: thread failure could not be recorded", "thread", id, "err", uerr)

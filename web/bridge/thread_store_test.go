@@ -143,6 +143,38 @@ func TestThreadStoreRejectsAChangedWaitingMessage(t *testing.T) {
 	}
 }
 
+func TestThreadStoreDropsOnlyItsOwnMessage(t *testing.T) {
+	store, _, _ := newThreadStoreFixture(t)
+	rec, _, err := store.Create(contract.ThreadCreateRequest{
+		Message: contract.PromptRequest{RequestID: "req-1", Text: "the first message"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := store.DropPending(rec.ID, "someone-else"); err != nil {
+		t.Fatalf("DropPending with another id: %v", err)
+	}
+	if msg, ok, err := store.Pending(rec.ID); err != nil || !ok || msg.RequestID != "req-1" {
+		t.Fatalf("pending after foreign drop = (%+v, %v, %v), want it still waiting", msg, ok, err)
+	}
+	if err := store.DropPending(rec.ID, "req-1"); err != nil {
+		t.Fatalf("DropPending: %v", err)
+	}
+	if _, ok, err := store.Pending(rec.ID); err != nil || ok {
+		t.Fatalf("pending after its own drop = (%v, %v), want none", ok, err)
+	}
+	recent, err := store.Recent(rec.ID)
+	if err != nil {
+		t.Fatalf("Recent: %v", err)
+	}
+	if len(recent) != 0 {
+		t.Fatalf("recent after drop = %+v, want none", recent)
+	}
+	if err := store.DropPending(rec.ID, "req-1"); err != nil {
+		t.Fatalf("DropPending with no waiting message: %v", err)
+	}
+}
+
 func TestThreadStoreClearsOnlyItsOwnMessage(t *testing.T) {
 	store, _, _ := newThreadStoreFixture(t)
 	rec, _, err := store.Create(contract.ThreadCreateRequest{

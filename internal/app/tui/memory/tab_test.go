@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"marshal/internal/acpwire"
 )
@@ -103,7 +104,7 @@ func TestPreferencesEditTypesTheNewWording(t *testing.T) {
 	p.Update(keyTab())
 	p.Update(keyRune('e'))
 	v := p.View(80, 20)
-	if !strings.Contains(v, "/ > Prefer terse answers") {
+	if !strings.Contains(ansi.Strip(v), "/ > Prefer terse answers") {
 		t.Fatalf("composer view = %q, want the prefilled wording", v)
 	}
 	for _, r := range " now" {

@@ -107,10 +107,12 @@ func TestProjectFrictionDriverNoSession(t *testing.T) {
 	// sample.
 	var raw map[string]any
 	if err := conn.Call(ctx, acpwire.MethodProjectFrictionExample, map[string]any{
-		"sessionId": ref.SessionID,
-		"revision":  ref.Revision,
-		"signal":    string(ref.Signal),
-		"index":     ref.Index,
+		"ref": map[string]any{
+			"sessionId": ref.SessionID,
+			"revision":  ref.Revision,
+			"signal":    string(ref.Signal),
+			"index":     ref.Index,
+		},
 	}, &raw); err != nil {
 		t.Fatalf("project/friction_example: %v", err)
 	}
@@ -211,10 +213,12 @@ func TestProjectFrictionDriverRejectsViewerAndForeignSession(t *testing.T) {
 	// The example selector from A returns no text for B.
 	var foreign postmortem.FrictionExcerpt
 	if err := driverB.Call(ctx, acpwire.MethodProjectFrictionExample, map[string]any{
-		"sessionId": "shared-id",
-		"revision":  revision,
-		"signal":    string(postmortem.FrictionParseFailure),
-		"index":     0,
+		"ref": map[string]any{
+			"sessionId": "shared-id",
+			"revision":  revision,
+			"signal":    string(postmortem.FrictionParseFailure),
+			"index":     0,
+		},
 	}, &foreign); err != nil {
 		t.Fatalf("driver B example: %v", err)
 	}
@@ -230,10 +234,12 @@ func TestProjectFrictionDriverRejectsViewerAndForeignSession(t *testing.T) {
 	}
 	var viewerExcerpt postmortem.FrictionExcerpt
 	if err := viewerConn.Call(ctx, acpwire.MethodProjectFrictionExample, map[string]any{
-		"sessionId": "shared-id",
-		"revision":  revision,
-		"signal":    string(postmortem.FrictionParseFailure),
-		"index":     0,
+		"ref": map[string]any{
+			"sessionId": "shared-id",
+			"revision":  revision,
+			"signal":    string(postmortem.FrictionParseFailure),
+			"index":     0,
+		},
 	}, &viewerExcerpt); err == nil || !strings.Contains(err.Error(), "a viewer connection cannot start or load a session") {
 		t.Fatalf("viewer project/friction_example = %v, want the viewer's lifecycle refusal", err)
 	}
@@ -243,11 +249,12 @@ func TestProjectFrictionDriverRejectsViewerAndForeignSession(t *testing.T) {
 
 	// Malformed selectors are rejected before any report read.
 	malformed := []map[string]any{
-		{"sessionId": "shared-id", "revision": revision, "signal": string(postmortem.FrictionParseFailure)},              // missing index
-		{"sessionId": "", "revision": revision, "signal": string(postmortem.FrictionParseFailure), "index": 0},           // empty id
-		{"sessionId": "shared-id", "revision": "", "signal": string(postmortem.FrictionParseFailure), "index": 0},        // empty revision
-		{"sessionId": "shared-id", "revision": revision, "signal": "unknown_signal", "index": 0},                         // unsupported signal
-		{"sessionId": "shared-id", "revision": revision, "signal": string(postmortem.FrictionParseFailure), "index": -1}, // negative index
+		{"ref": map[string]any{"sessionId": "shared-id", "revision": revision, "signal": string(postmortem.FrictionParseFailure)}},              // missing index
+		{"ref": map[string]any{"sessionId": "", "revision": revision, "signal": string(postmortem.FrictionParseFailure), "index": 0}},           // empty id
+		{"ref": map[string]any{"sessionId": "shared-id", "revision": "", "signal": string(postmortem.FrictionParseFailure), "index": 0}},        // empty revision
+		{"ref": map[string]any{"sessionId": "shared-id", "revision": revision, "signal": "unknown_signal", "index": 0}},                         // unsupported signal
+		{"ref": map[string]any{"sessionId": "shared-id", "revision": revision, "signal": string(postmortem.FrictionParseFailure), "index": -1}}, // negative index
+		{"sessionId": "shared-id", "revision": revision, "signal": string(postmortem.FrictionParseFailure), "index": 0},                         // flat shape is not the wire contract
 	}
 	for _, params := range malformed {
 		var got postmortem.FrictionExcerpt

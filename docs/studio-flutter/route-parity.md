@@ -217,6 +217,8 @@ until the work it names lands.
 | DELETE | `/api/projects` | — | dropped: the Studio adds projects and never removes one |
 | GET | `/api/projects` | projects |  |
 | POST | `/api/projects` | — | dropped: the Studio adds a project through `POST /api/projects/new` ([new-project](new-project.md)) |
+| POST | `/api/projects/friction` | projectFriction | ML-09: the selected project’s recent saved postmortems reviewed for two fixed tool-call friction signals without opening a session |
+| POST | `/api/projects/friction/example` | projectFrictionExample | ML-09: one exact saved friction example reopened and verified without returning report text |
 | GET | `/api/projects/health` | projectHealth |  |
 | GET | `/api/projects/new` | newProjectOptions |  |
 | POST | `/api/projects/new` | createProject |  |

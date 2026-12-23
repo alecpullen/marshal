@@ -155,11 +155,21 @@ func ReviewFriction(ctx context.Context, database *db.DB, home, root string, now
 		}
 		stored, err := database.GetSession(entry.SessionID)
 		if err != nil {
-			// A row whose stored owner cannot be read contributes no evidence.
-			continue
+			// A confirmed missing row contributes no evidence; a storage read
+			// failure is not a plausible zero sample, so it fails the review.
+			if sessionLookupMiss(err) {
+				continue
+			}
+			return FrictionReview{}, err
 		}
 		projectRoot, err := database.ProjectRoot(stored.ProjectID)
-		if err != nil || !sameRoot(projectRoot, root) {
+		if err != nil {
+			if errors.Is(err, db.ErrProjectNotFound) {
+				continue
+			}
+			return FrictionReview{}, err
+		}
+		if !sameRoot(projectRoot, root) {
 			continue
 		}
 		report, err := loadVerifiedReport(home, root, stored, entry.SessionID)

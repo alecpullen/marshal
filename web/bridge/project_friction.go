@@ -34,11 +34,22 @@ type projectFrictionRequest struct {
 	Project string `json:"project"`
 }
 
+// projectFrictionRefRequest is the HTTP selector on its way in: every field is
+// required, so the index is a pointer to reject an omitted one rather than
+// silently serving entry 0.
+type projectFrictionRefRequest struct {
+	SessionID string `json:"sessionId"`
+	Revision  string `json:"revision"`
+	Signal    string `json:"signal"`
+	Index     *int   `json:"index"`
+	Scope     string `json:"scope"`
+}
+
 // projectFrictionExampleRequest is the POST /api/projects/friction/example
 // body: the selected project and the exact saved report entry selector.
 type projectFrictionExampleRequest struct {
-	Project string               `json:"project"`
-	Ref     contract.FrictionRef `json:"ref"`
+	Project string                    `json:"project"`
+	Ref     projectFrictionRefRequest `json:"ref"`
 }
 
 // projectFriction proxies an on-demand review of the selected project.
@@ -121,18 +132,23 @@ func (s *Server) projectFrictionExample(w http.ResponseWriter, r *http.Request) 
 		writeProjectFrictionError(w, errProjectRecallAccessDenied)
 		return
 	}
-	ref := body.Ref
-	if ref.SessionID == "" || ref.Revision == "" || ref.Index < 0 {
+	in := body.Ref
+	if in.SessionID == "" || in.Revision == "" || in.Index == nil || *in.Index < 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ref requires sessionId, revision and a non-negative index"})
 		return
 	}
-	if ref.Signal != contract.FrictionSignalParseFailure && ref.Signal != contract.FrictionSignalOutputLimit {
+	if in.Signal != contract.FrictionSignalParseFailure && in.Signal != contract.FrictionSignalOutputLimit {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported friction signal"})
 		return
 	}
 	// The scope belongs to the bridge's HTTP surface and is never sent to the
 	// child.
-	ref.Scope = ""
+	ref := contract.FrictionRef{
+		SessionID: in.SessionID,
+		Revision:  in.Revision,
+		Signal:    in.Signal,
+		Index:     *in.Index,
+	}
 	result, err := s.fleet.projectRead(r.Context(), root, frictionMethodExample, map[string]any{"ref": ref})
 	if err != nil {
 		writeProjectFrictionError(w, err)
@@ -193,7 +209,10 @@ func writeProjectFrictionError(w http.ResponseWriter, err error) {
 	}
 	var rpc *rpcError
 	if errors.As(err, &rpc) && rpc.Code == rpcInvalidParams {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid friction request"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "invalid friction request",
+			"code":  "invalid_request",
+		})
 		return
 	}
 	writeJSON(w, http.StatusBadGateway, map[string]string{

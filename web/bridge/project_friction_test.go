@@ -142,6 +142,7 @@ func TestProjectFrictionHTTPChecksScopeAndRedactsResponse(t *testing.T) {
 	}
 	// Malformed refs are rejected before dispatch.
 	for _, bad := range []map[string]any{
+		{"sessionId": "closed", "revision": "abc123", "signal": contract.FrictionSignalParseFailure, "scope": ref.Scope},
 		{"sessionId": "", "revision": "abc123", "signal": contract.FrictionSignalParseFailure, "index": 0, "scope": ref.Scope},
 		{"sessionId": "closed", "revision": "", "signal": contract.FrictionSignalParseFailure, "index": 0, "scope": ref.Scope},
 		{"sessionId": "closed", "revision": "abc123", "signal": "unknown_signal", "index": 0, "scope": ref.Scope},
@@ -191,7 +192,7 @@ func TestProjectFrictionHTTPChecksScopeAndRedactsResponse(t *testing.T) {
 	if !excerpt.Available || excerpt.SessionID != "closed" || excerpt.Count != 3 || excerpt.Detail != "tool-call parse failure" {
 		t.Fatalf("excerpt = %+v", excerpt)
 	}
-	if got := agents[rootA].calls("project/friction_example"); len(got) != 1 || strings.Contains(got[0], `"scope"`) || !strings.Contains(got[0], `"sessionId":"closed"`) {
+	if got := agents[rootA].calls("project/friction_example"); len(got) != 1 || strings.Contains(got[0], `"scope"`) || !strings.Contains(got[0], `"ref":{`) || !strings.Contains(got[0], `"sessionId":"closed"`) || !strings.Contains(got[0], `"revision":"abc123"`) || !strings.Contains(got[0], `"index":0`) {
 		t.Fatalf("example params = %v", got)
 	}
 

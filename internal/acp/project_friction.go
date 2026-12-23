@@ -31,13 +31,20 @@ func (h *agentHost) projectFriction(ctx context.Context, params json.RawMessage)
 	return postmortem.ReviewFriction(ctx, database, home, root, time.Now())
 }
 
-// frictionExampleParams decodes project/friction_example's FrictionRef with a
-// pointer index so a missing index is distinguishable from index 0.
-type frictionExampleParams struct {
+// frictionExampleRef decodes the FrictionRef nested under the params' "ref"
+// key, matching the wire shape the bridge forwards. The pointer index keeps a
+// missing index distinguishable from index 0.
+type frictionExampleRef struct {
 	SessionID string `json:"sessionId"`
 	Revision  string `json:"revision"`
 	Signal    string `json:"signal"`
 	Index     *int   `json:"index"`
+}
+
+// frictionExampleParams is project/friction_example's params: the selector
+// under "ref", as the bridge's HTTP request carries it.
+type frictionExampleParams struct {
+	Ref frictionExampleRef `json:"ref"`
 }
 
 // projectFrictionExample reads one verified example; it sends no text if unavailable.
@@ -46,11 +53,12 @@ func (h *agentHost) projectFrictionExample(ctx context.Context, params json.RawM
 	if err := decodeParams(params, &p, acpwire.MethodProjectFrictionExample); err != nil {
 		return nil, invalidParamsError("%v", err)
 	}
-	signal := postmortem.FrictionSignal(p.Signal)
-	if p.SessionID == "" || p.Revision == "" {
+	ref := p.Ref
+	signal := postmortem.FrictionSignal(ref.Signal)
+	if ref.SessionID == "" || ref.Revision == "" {
 		return nil, invalidParamsError("sessionId and revision are required")
 	}
-	if p.Index == nil || *p.Index < 0 {
+	if ref.Index == nil || *ref.Index < 0 {
 		return nil, invalidParamsError("index is required and must not be negative")
 	}
 	if signal != postmortem.FrictionParseFailure && signal != postmortem.FrictionOutputLimit {
@@ -73,9 +81,9 @@ func (h *agentHost) projectFrictionExample(ctx context.Context, params json.RawM
 		return nil, err
 	}
 	return postmortem.ReadFrictionExcerpt(ctx, database, home, root, postmortem.FrictionRef{
-		SessionID: p.SessionID,
-		Revision:  p.Revision,
+		SessionID: ref.SessionID,
+		Revision:  ref.Revision,
 		Signal:    signal,
-		Index:     *p.Index,
+		Index:     *ref.Index,
 	})
 }

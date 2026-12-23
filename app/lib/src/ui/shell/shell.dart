@@ -52,10 +52,11 @@ import '../floor/floor_screen.dart';
 import '../factory/approve_together_sheet.dart';
 import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
-import '../factory/item_asks.dart' show ItemAsks;
-import '../factory/stop_confirm.dart' show confirmStopWork;
+import '../factory/item_asks.dart' show ItemAsks, nowItemAsks;
 import '../kit/kit.dart';
+import '../now/now_asks.dart' show NowAskDesk;
 import '../now/now_place.dart';
+import '../palette/palette_entries.dart';
 import '../project/project_page.dart';
 import '../pulls/fix_control.dart';
 import '../pulls/pulls_place.dart';
@@ -214,6 +215,7 @@ class Shell extends StatefulWidget {
     this.workItems = const [],
     this.workers = const [],
     this.onOpenWorkItem,
+    this.paletteDesk,
   });
 
   final NavModel nav;
@@ -350,6 +352,12 @@ class Shell extends StatefulWidget {
   /// Opens a work item a search result names: the Floor's own card opener.
   final void Function(String host, String itemID)? onOpenWorkItem;
 
+  /// The screen's one `NowAskDesk`, which the palette (R7) reads the selected
+  /// item's actions from so a press is its own controller's — confirmation,
+  /// form and refusal included. Null leaves the palette a desk of its own over
+  /// the same ask rules.
+  final NowAskDesk? paletteDesk;
+
   @override
   State<Shell> createState() => _ShellState();
 }
@@ -374,12 +382,138 @@ class _ShellState extends State<Shell> {
   String _searchQuery = '';
   bool _searchOpen = false;
 
+  /// Whether the command palette (R7) is open over the place, and the node
+  /// that held the keyboard before it opened, so closing it returns focus.
+  bool _paletteOpen = false;
+  FocusNode? _paletteReturn;
+
+  /// Bumped whenever something other than closing the palette takes the
+  /// keyboard (searching conversations, for one), so the pending focus
+  /// restore from [_closePalette] does nothing.
+  int _paletteRestoreToken = 0;
+
   DateTime get _now => widget.now ?? DateTime.now();
 
   @override
   void dispose() {
     _search.dispose();
     super.dispose();
+  }
+
+  /// Opens the command palette over whatever place is showing (R7), as a
+  /// modal route so it takes the keyboard from any field — the composer
+  /// included — and the route it covers gets focus back when it closes. The
+  /// entries are taken at this moment, so they list the place and item on
+  /// screen.
+  void _openPalette() {
+    if (_paletteOpen) return;
+    _paletteOpen = true;
+    _paletteReturn = FocusManager.instance.primaryFocus;
+    final entries = _paletteEntries(context);
+    final navigator = Navigator.of(context);
+    unawaited(
+      navigator
+          .push<void>(
+            PageRouteBuilder<void>(
+              opaque: false,
+              barrierColor: null,
+              transitionDuration: Duration.zero,
+              reverseTransitionDuration: Duration.zero,
+              pageBuilder: (routeContext, _, _) => CommandPalette(
+                entries: entries,
+                onClose: () => _closePalette(routeContext),
+                hint: 'Search places, items and actions',
+              ),
+            ),
+          )
+          .whenComplete(() {
+            _paletteOpen = false;
+          }),
+    );
+  }
+
+  /// Closes the palette and gives the keyboard back to where it was.
+  ///
+  /// The palette closes before an entry runs, so the route popped here is
+  /// always the palette itself even when its entry opens a sheet or dialog
+  /// (R7: a destructive action still confirms). The focus restore waits a
+  /// frame and does nothing when another surface now owns the keyboard: a
+  /// sheet or dialog the entry pushed, or the bar's search field.
+  void _closePalette([BuildContext? routeContext]) {
+    if (!_paletteOpen) return;
+    _paletteOpen = false;
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) navigator.pop();
+    final back = _paletteReturn;
+    _paletteReturn = null;
+    final token = ++_paletteRestoreToken;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || token != _paletteRestoreToken) return;
+      // A dialog or sheet pushed by the entry makes the shell's route stop
+      // being current: it keeps its own focus.
+      if (ModalRoute.of(context)?.isCurrent != true) return;
+      if (back != null && back.context != null && !back.hasFocus) {
+        back.requestFocus();
+      }
+    });
+  }
+
+  /// "Search conversations for …" (R7): puts the query into the bar's existing
+  /// search and gives it the keyboard, opening the narrow sheet where the bar
+  /// has only a search icon.
+  void _searchConversations(String query) {
+    _search.text = query;
+    _search.selection = TextSelection.collapsed(offset: query.length);
+    setState(() => _searchQuery = query);
+    // The search field owns the keyboard now; the palette's restore must not
+    // take it back (R7: the entry hands the query to the search to type on).
+    _paletteRestoreToken++;
+    if (MediaQuery.sizeOf(context).width < Layout.narrow) {
+      unawaited(_openSearchSheet(context));
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        widget.searchFocus?.requestFocus();
+      });
+    }
+  }
+
+  /// The palette's entries over the place now showing (R7): places, items and
+  /// the selected item's actions, with the shell's own navigation.
+  List<PaletteEntry> _paletteEntries(BuildContext context) {
+    final services = StudioScope.of(context);
+    return paletteEntries(
+      context,
+      services: services,
+      current: widget.place,
+      selected: paletteSelectedEntry(services, widget.place),
+      go: (place) => unawaited(_leave(() => widget.onSelect(place))),
+      openItem: (host, id) {
+        if (widget.place.kind == PlaceKind.now) {
+          unawaited(
+            _leave(() => widget.onSelect(Place.now(host: host, id: id))),
+          );
+          return;
+        }
+        // On Work the screen's own selection keeps the view the person is on;
+        // from any other place the item opens as a Work item, so choosing one
+        // in the palette from Settings, a thread or a project still lands on
+        // it (R7).
+        if (widget.place.kind == PlaceKind.floor) {
+          final open = widget.onOpenWorkItem;
+          if (open != null) {
+            open(host, id);
+            return;
+          }
+        }
+        unawaited(
+          _leave(() => widget.onSelect(Place.work(host: host, id: id))),
+        );
+      },
+      newWork: widget.onNew,
+      searchConversations: _searchConversations,
+      desk: widget.paletteDesk,
+    );
   }
 
   /// Empties the search and closes the narrow search sheet, if it is open.
@@ -496,6 +630,12 @@ class _ShellState extends State<Shell> {
         FocusSearchIntent: CallbackAction<FocusSearchIntent>(
           onInvoke: (_) {
             widget.searchFocus?.requestFocus();
+            return null;
+          },
+        ),
+        OpenPaletteIntent: CallbackAction<OpenPaletteIntent>(
+          onInvoke: (_) {
+            _openPalette();
             return null;
           },
         ),
@@ -710,7 +850,10 @@ class _ShellState extends State<Shell> {
           ? IconBtn(
               Glyphs.search,
               tooltip: 'Search',
-              onTap: () => _openSearchSheet(context),
+              // The phone's search opens the palette full screen (R7); its
+              // "Search conversations for …" entry opens the narrow search
+              // sheet in turn.
+              onTap: _openPalette,
             )
           : _searchPopover(),
       status: Row(
@@ -1066,6 +1209,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// conversation. It is kept here because the address carries an id and not
   /// prose; the conversation takes it once, and nothing here is sent.
   final _marshalAsks = MarshalAsks();
+
+  /// The one `NowAskDesk` the Studio hands to Now, Work and the command palette
+  /// (R7), so an action pressed from any of them is the same controller's —
+  /// its confirmation, form and refusal included. It outlives a place change
+  /// and is rebuilt with the screen, so a command in flight is never lost.
+  late final _paletteDesk = NowAskDesk(
+    onChanged: () {
+      if (mounted) setState(() {});
+    },
+  );
 
   /// What each thread's screen keeps between visits: the density, the browse
   /// cursor, the folds and the draft a person chose, by host, thread and child
@@ -1638,6 +1791,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     _threadViews.clear();
     _marshalAsks.dispose();
+    _paletteDesk.dispose();
     super.dispose();
   }
 
@@ -1907,6 +2061,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             workItems: _searchOrders(),
             workers: _searchWorkers(),
             onOpenWorkItem: _showFloorItem,
+            paletteDesk: _paletteDesk,
             onLeaveSettings: _leaveSettings,
             searchFocus: _searchFocus,
             // A narrowed scope re-reads the fleet's figures for the hosts it now
@@ -2392,67 +2547,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     WorkItemView view, {
     required Future<void> Function(Future<Object?> Function() action) command,
     String? error,
-  }) {
-    final host = view.host;
-    final id = view.id;
-    return ItemAsks(
-      item: view,
-      now: widget.services.fleet.store.now,
-      conflict: error ?? store.conflictOf(host, id),
-      outcome: store.outcomeOf(host, id),
-      onApprove: () => command(() => store.approve(host, id)),
-      onAnswer: (answer) => command(
-        () => store.answerDecision(
-          host,
-          id,
-          decisionID: view.decisionID,
-          answer: answer,
-        ),
-      ),
-      onRetryWork: (choice) => command(
-        () => store.retry(
-          host,
-          id,
-          reason: choice.note,
-          rounds: choice.rounds,
-          merges: choice.merges,
-          implementerRoute: choice.route.isEmpty ? null : choice.route,
-        ),
-      ),
-      onReconcile: ({bool stopped = false}) => command(
-        () => store.reconcile(
-          host,
-          id,
-          stoppedWorker: stopped ? view.workerID : null,
-        ),
-      ),
-      onComplete: () => command(() => store.complete(host, id)),
-      onMergeAndComplete: (runChoice) =>
-          command(() => store.mergeAndComplete(host, id, runChoice: runChoice)),
-      onReopen: () => command(() => store.reopen(host, id)),
-      onDropNeed: (needID) => command(() => store.dropNeed(host, id, needID)),
-      // Stopping from an ask takes the same confirmation the item's page does:
-      // it is destructive either way (§9).
-      onStop: () async {
-        if (!await confirmStopWork(context)) return;
-        await command(() => store.stopItem(host, id));
-      },
-      // Resume and Close are the item page's own: a paused item's row and pane
-      // on Work and Now do what its page does (factory pause and close D1, D3).
-      onResume: () => command(() => store.resumeItem(host, id)),
-      onClose: (reason, closePR) => command(
-        () => store.closeItem(host, id, reason: reason, closePR: closePR),
-      ),
-      // A refusal of these is the card's to say, in the bridge's words and
-      // with the reason the person typed kept, so it is thrown to the card.
-      onAccept: (reason) => store.accept(host, id, view.decisionID, reason),
-      onAdoptHead: (reason) =>
-          store.adoptHead(host, id, view.decisionID, reason),
-      onStopWorker: () => store.stopWorker(host, id, view.decisionID),
-      onDeliveryChoice: (choice, brief) =>
-          store.deliveryChoice(host, id, view.decisionID, choice, brief: brief),
-    );
-  }
+  }) => nowItemAsks(
+    store,
+    view,
+    context: context,
+    now: widget.services.fleet.store.now,
+    command: command,
+    error: error,
+  );
 
   StateKind? _state(FleetStore store) {
     final hosts = store.hosts;
@@ -2511,6 +2613,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 command: command,
                 error: error,
               ),
+        desk: _paletteDesk,
         queueFor: _queueFor,
         drainOf: _drainOf,
         threadOn: _threadOn,
@@ -2640,6 +2743,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (view, {required command, error}) =>
                   _nowItemAsks(factory, view, command: command, error: error),
+        desk: _paletteDesk,
         onOpenItem: (host, itemID) =>
             navigation.go(Place(PlaceKind.thread, host: host, id: itemID)),
         onClose: () => navigation.go(const Place.now()),

@@ -63,7 +63,18 @@ class ShellSidebar extends StatelessWidget {
     this.onLeaveSettings,
     this.now,
     this.onToggle,
+    this.onSearch,
+    this.projectFilter,
+    this.onProjectFilter,
+    this.onOpenProjectPage,
+    this.lanes = const {},
   });
+
+  final VoidCallback? onSearch;
+  final String? projectFilter;
+  final void Function(String project)? onProjectFilter;
+  final void Function(Place place)? onOpenProjectPage;
+  final Map<String, String> lanes;
 
   final NavModel nav;
   final List<HostView> hosts;
@@ -96,6 +107,11 @@ class ShellSidebar extends StatelessWidget {
     expanded: expanded,
     docked: docked,
     onToggle: onToggle,
+    onSearch: onSearch,
+    projectFilter: projectFilter,
+    onProjectFilter: onProjectFilter,
+    onOpenProjectPage: onOpenProjectPage,
+    lanes: lanes,
   );
 }
 

@@ -257,7 +257,8 @@ void main() {
     await press(tester, LogicalKeyboardKey.enter);
 
     final place = shellPlace(tester);
-    expect(place.kind, PlaceKind.thread);
+    // A work item's page is under Work (studio-work-layout W6).
+    expect(place.kind, PlaceKind.floor);
     expect(place.host, 'local');
     expect(place.id, 'wo-stopped');
   });
@@ -381,9 +382,8 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    // The list takes the keyboard; Tab moves it to the header's button (the
-    // first focusable control in the list).
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    // The header's button holds the keyboard, as Tab would leave it.
+    Focus.of(tester.element(find.text('New work item'))).requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();

@@ -265,7 +265,15 @@ void main() {
     // The refusal is visible in the pane, with Try again, and on the row.
     expect(inDetail(find.text('The host refused the answer.')), findsOneWidget);
     expect(inDetail(find.text('Try again')), findsOneWidget);
-    expect(inList(find.text('The host refused the answer.')), findsOneWidget);
+    // The pane is inside the list's frame on a wide window, so the row is
+    // asked for by itself.
+    expect(
+      find.descendant(
+        of: find.byType(WorkRow),
+        matching: find.text('The host refused the answer.'),
+      ),
+      findsOneWidget,
+    );
   });
 
   group('an open-kind ask', () {

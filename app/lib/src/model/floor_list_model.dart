@@ -327,6 +327,7 @@ const floorQueuedGroupKey = 'queued';
 const floorMergedGroupKey = 'merged';
 const floorPausedGroupKey = 'paused';
 const floorHeldGroupKey = 'held';
+const floorStoppedGroupKey = 'stopped';
 const programmeKeyPrefix = 'programme:';
 const otherWorkGroupKey = 'other';
 const stageKeyPrefix = 'stage:';
@@ -962,6 +963,96 @@ List<FloorListGroup> _byWaitingOn(
       ),
   ];
 }
+
+/// The Waiting on groups as the list column draws them (studio-work-layout
+/// W3): Needs you, Stopped, Running, Ready to merge and Queued, then the
+/// folded ones. It takes [floorListGroups]' groups and only re-cuts them, so
+/// each row keeps the order it was given.
+List<FloorListGroup> floorColumnGroups(List<FloorListGroup> groups) {
+  final rows = [for (final group in groups) ...group.rows];
+  final unreadable = [for (final group in groups) ...group.unreadable];
+  List<FloorListGroup> cut(
+    String key,
+    String title,
+    bool Function(FloorListRow row) holds, {
+    List<FloorUnreadableRow> unreadable = const [],
+  }) {
+    final held = [
+      for (final row in rows)
+        if (holds(row)) row,
+    ];
+    if (held.isEmpty && unreadable.isEmpty) return const [];
+    return [
+      FloorListGroup(
+        key: key,
+        title: title,
+        rows: held,
+        unreadable: unreadable,
+      ),
+    ];
+  }
+
+  return [
+    ...cut(
+      floorYouGroupKey,
+      'Needs you',
+      (row) => row.group == FloorWaitGroup.you && !row.stopped,
+      unreadable: unreadable,
+    ),
+    ...cut(
+      floorStoppedGroupKey,
+      'Stopped',
+      (row) => row.group == FloorWaitGroup.you && row.stopped,
+    ),
+    ...cut(
+      floorWorkingGroupKey,
+      'Running',
+      (row) =>
+          row.group == FloorWaitGroup.working ||
+          row.group == FloorWaitGroup.checks,
+    ),
+    ...cut(
+      floorReadyGroupKey,
+      'Ready to merge',
+      (row) => row.group == FloorWaitGroup.ready,
+    ),
+    ...cut(
+      floorQueuedGroupKey,
+      'Queued',
+      (row) => row.group == FloorWaitGroup.queued,
+    ),
+    ...cut(
+      floorHeldGroupKey,
+      heldGroupTitle,
+      (row) => row.group == FloorWaitGroup.held,
+    ),
+    ...cut(
+      floorPausedGroupKey,
+      'Paused',
+      (row) => row.group == FloorWaitGroup.paused,
+    ),
+    ...cut(
+      floorMergedGroupKey,
+      'Merged today',
+      (row) => row.group == FloorWaitGroup.merged,
+    ),
+  ];
+}
+
+/// Which of the list column's groups are folded: Paused and Merged today
+/// until a person says otherwise (W3: Queued starts open), and whatever they
+/// folded.
+Set<String> floorColumnFolded(
+  List<FloorListGroup> groups,
+  Map<String, bool> overrides,
+) => {
+  for (final group in groups)
+    if (overrides[group.key] ??
+        (group.key == floorPausedGroupKey ||
+            group.key == floorMergedGroupKey ||
+            group.key == floorStageMergedGroupKey))
+      group.key,
+};
 
 /// One Waiting on group, or nothing when no row belongs to it.
 List<FloorListGroup> _groupOf(

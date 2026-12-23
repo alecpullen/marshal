@@ -198,6 +198,8 @@ import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
+import 'package:marshal_app/src/ui/shell/conversations.dart';
+import 'package:marshal_app/src/ui/shell/sidebar.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/child_panel.dart';
 import 'package:marshal_app/src/ui/thread/command_result.dart';
@@ -423,10 +425,17 @@ NavModel shellNavFor(Place place) => NavModel(
     NavPlace(
       kind: PlaceKind.floor,
       label: 'Work',
+      count: 4,
       active: place.kind == PlaceKind.floor,
     ),
     NavPlace(
+      kind: PlaceKind.chats,
+      label: 'Conversations',
+      active: place.kind == PlaceKind.chats || place.kind == PlaceKind.thread,
+    ),
+    NavPlace(
       kind: PlaceKind.pulls,
+      note: '1 ready',
       label: 'Pull requests',
       // F5: the place exists, so its row opens it and carries the ready count.
       count: 1,
@@ -438,8 +447,8 @@ NavModel shellNavFor(Place place) => NavModel(
       active: place.kind == PlaceKind.marshal,
     ),
     for (final kind in const [
-      PlaceKind.automations,
       PlaceKind.library,
+      PlaceKind.automations,
       PlaceKind.settings,
     ])
       NavPlace(
@@ -480,6 +489,14 @@ NavModel shellNavFor(Place place) => NavModel(
         ),
       ],
       active: place.kind == PlaceKind.project && place.id == '/home/u/marshal',
+      openItems: 4,
+      running: true,
+    ),
+    const NavProject(
+      id: '/home/u/widgets',
+      name: 'acme/widgets',
+      current: [],
+      openItems: 1,
     ),
   ],
 );
@@ -529,6 +546,7 @@ Widget _shellNow({StateKind? state, String? host, String? id}) {
     onLeaveSettings: () {},
     onAddProject: () {},
     onNew: () {},
+    hostLanes: const {'local': '1/3'},
     content: (_) => _now(state: state, host: host, id: id),
   );
 }
@@ -924,6 +942,9 @@ Widget _work({
   String? id,
   FloorGrouping grouping = FloorGrouping.waitingOn,
   bool paused = false,
+  // The whole page: each item's own page beside the list, as the Studio
+  // builds it.
+  bool pages = false,
 }) {
   final (:asks, :floor, :statuses) = _nowFixture(
     withQueued: true,
@@ -958,6 +979,8 @@ Widget _work({
       grouping: grouping,
       // The paused group is shown open, so a render reads its rows.
       foldOverrides: const {'paused': false},
+      itemPageFor: pages ? (_, id) => _workPage(listed, statuses, id) : null,
+      rowMenu: tools.menu,
       health: const FloorHealthLine(
         scheduler: 'running',
         lostNow: 0,
@@ -967,7 +990,6 @@ Widget _work({
       ),
       linkedItem: host == null || id == null ? null : (host: host, id: id),
       rowActions: tools.rowActions,
-      detailBuilder: tools.detail,
       onRetry: () {},
       onNewWorkOrder: () {},
       onSelectOrder: (_, _) {},
@@ -977,6 +999,39 @@ Widget _work({
       onCloseOrder: () {},
     ),
   );
+}
+
+/// One item's page as Work draws it beside the list: the stopped item with
+/// its run's facts, any other with its own title.
+Widget? _workPage(
+  List<FloorOrderSummary> listed,
+  Map<(String, String), FactoryItemStatus> statuses,
+  String id,
+) {
+  for (final order in listed) {
+    if (order.item.id != id) continue;
+    // A paused item's page offers Resume and Close.
+    if (id == 'wo-paused') {
+      return WorkItemScreen(
+        item: WorkItemView.of(
+          order.host,
+          order.item,
+          status: statuses[(order.host, id)],
+        ),
+        now: shellNow,
+        onResume: () async {},
+        onClose: (_, _) async {},
+      );
+    }
+    return _workItemScreen(
+      id: id,
+      title: order.item.title,
+      decisionKind: 'restack_conflict',
+      decisionText: 'main moved 3 commits since the plan was approved',
+      progressed: true,
+    );
+  }
+  return null;
 }
 
 /// The whole shell around Work, as the Studio boots it, with [host] and [id]
@@ -1000,7 +1055,40 @@ Widget _shellWork({
     onLeaveSettings: () {},
     onAddProject: () {},
     onNew: () {},
-    content: (_) => _work(state: state, host: host, id: id, paused: paused),
+    hostLanes: const {'local': '1/3'},
+    content: (_) =>
+        _work(state: state, host: host, id: id, paused: paused, pages: true),
+  );
+}
+
+/// The whole shell around Conversations: the list of every project's threads,
+/// with the empty page or an open thread's beside it.
+Widget _shellConversations({StateKind? state}) {
+  const place = Place(PlaceKind.chats);
+  final nav = shellNavFor(place);
+  return Shell(
+    nav: nav,
+    hosts: shellHosts,
+    place: place,
+    state: state,
+    now: shellNow,
+    onRetry: () {},
+    onSelect: (_) {},
+    onLeaveSettings: () {},
+    onAddProject: () {},
+    onNew: () {},
+    hostLanes: const {'local': '1/3'},
+    content: (_) => ConversationsFrame(
+      list: Sidebar(
+        nav: nav,
+        hosts: shellHosts,
+        place: place,
+        column: true,
+        onSelect: (_) {},
+        onAddProject: () {},
+        onNew: () {},
+      ),
+    ),
   );
 }
 
@@ -3801,6 +3889,36 @@ final screens = <ScreenCase>[
   // Work (D14): the whole shell with an item selected, and the plain list in
   // its three groupings. Timeline and the queue keep the Floor's own cases
   // ('floor · timeline', 'factory floor queue').
+  ScreenCase(
+    name: 'work · shell, nothing selected',
+    ready: () => _shellWork(),
+    states: {
+      for (final kind in const [
+        StateKind.loading,
+        StateKind.empty,
+        StateKind.stale,
+        StateKind.error,
+        StateKind.unavailable,
+        StateKind.unauthorized,
+      ])
+        kind: () => _shellWork(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'conversations · shell',
+    ready: () => _shellConversations(),
+    states: {
+      for (final kind in const [
+        StateKind.loading,
+        StateKind.empty,
+        StateKind.stale,
+        StateKind.error,
+        StateKind.unavailable,
+        StateKind.unauthorized,
+      ])
+        kind: () => _shellConversations(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'work · shell',
     ready: () => _shellWork(host: 'local', id: 'wo-rebase'),

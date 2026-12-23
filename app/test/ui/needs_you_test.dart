@@ -279,11 +279,16 @@ void main() {
         tester,
       ) async {
         await pump(tester, width: width, place: Place.work());
-        // The question and the stop, which Work lists together.
-        expect(find.textContaining('2 need you'), findsOneWidget);
-        expect(find.text('Waiting on you'), findsOneWidget);
-        // The group's heading, and its one row's sentence.
-        expect(find.text('Ready to merge'), findsNWidgets(2));
+        // The question and the stop: the desktop list keeps them as two
+        // groups, and the phone page as one.
+        if (width < Layout.narrow) {
+          expect(find.textContaining('2 need you'), findsOneWidget);
+          expect(find.text('Waiting on you'), findsOneWidget);
+        } else {
+          expect(find.text('Needs you'), findsWidgets);
+          expect(find.text('Stopped'), findsWidgets);
+        }
+        expect(find.text('Ready to merge'), findsWidgets);
         expect(find.text('Paused'), findsOneWidget);
       });
 

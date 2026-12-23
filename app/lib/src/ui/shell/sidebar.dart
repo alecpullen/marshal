@@ -1,3 +1,6 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
+
 import '../../model/fleet_store.dart' show HostView;
 import '../../model/nav_model.dart';
 import '../../model/place.dart';
@@ -34,7 +37,41 @@ class Sidebar extends StatefulWidget {
     this.projectsOnly = false,
     this.onNew,
     this.stateMessage,
+    this.onSearch,
+    this.projectFilter,
+    this.onProjectFilter,
+    this.onOpenProjectPage,
+    this.lanes = const {},
+    this.column = false,
+    this.closed,
+    this.openEarlier,
   });
+
+  /// Opens the command palette, from the search field at the head.
+  final VoidCallback? onSearch;
+
+  /// The project Now and Work show alone, by name, or null for every one.
+  final String? projectFilter;
+
+  /// What pressing a project's row does: filters Now and Work to it, and a
+  /// second press clears it (studio-work-layout S3).
+  final void Function(String project)? onProjectFilter;
+
+  /// Opens a project's own page from its row's menu.
+  final void Function(Place place)? onOpenProjectPage;
+
+  /// Each host's lanes in use, "3/4". A host with none here says how
+  /// reachable it is instead.
+  final Map<String, String> lanes;
+
+  /// Draws the Conversations list: every project's threads, as a column
+  /// beside the open one (S5).
+  final bool column;
+
+  /// Which projects are folded, and which show their earlier threads, when
+  /// the caller keeps them across the pages the column is drawn beside.
+  final Set<String>? closed;
+  final Set<String>? openEarlier;
 
   /// What the fleet's state says, over *Chats*' projects (§7).
   final Widget? stateMessage;
@@ -90,18 +127,19 @@ class Sidebar extends StatefulWidget {
 
 class _SidebarState extends State<Sidebar> {
   /// The projects whose threads are hidden. A project starts open: its work
-  /// is what the sidebar is for.
-  final _closed = <String>{};
+  /// is what the list is for.
+  late final _closed = widget.closed ?? <String>{};
 
   /// The projects whose earlier threads are shown. A project's earlier work
   /// starts closed: it is there to be found, not to be read.
-  final _openEarlier = <String>{};
+  late final _openEarlier = widget.openEarlier ?? <String>{};
 
   @override
   Widget build(BuildContext context) {
     if (widget.place.kind == PlaceKind.settings) return _settings();
     final fixed = widget.nav.fixed;
     final tree = _tree();
+    if (widget.column) return _column(tree);
 
     if (widget.projectsOnly) {
       return PageBody(
@@ -145,7 +183,11 @@ class _SidebarState extends State<Sidebar> {
       expanded: widget.expanded,
       onToggle: widget.onToggle,
       docked: widget.docked,
-      lead: widget.expanded ? _lead() : null,
+      brand: 'Marshal',
+      onSearch: widget.onSearch,
+      searchShortcut: defaultTargetPlatform == TargetPlatform.macOS
+          ? '\u2318K'
+          : '⌃K',
       items: [
         for (final place
             in widget.expanded ? fixed.take(navAboveProjects) : fixed)
@@ -155,8 +197,7 @@ class _SidebarState extends State<Sidebar> {
           ? const []
           : [
               Padding(
-                // The label is inset as a row's content is; the plus ends at
-                // the edge the search's plus does.
+                // The label is inset as a row's content is.
                 padding: const EdgeInsets.fromLTRB(
                   Space.s4,
                   Space.s6,
@@ -175,7 +216,7 @@ class _SidebarState extends State<Sidebar> {
                   ],
                 ),
               ),
-              for (final project in tree) ..._project(project),
+              for (final project in tree) _projectRow(project),
             ],
       foot: widget.expanded ? _foot(fixed) : null,
       footer: [
@@ -189,91 +230,103 @@ class _SidebarState extends State<Sidebar> {
     );
   }
 
-  /// The workspace name at the top of the labelled sidebar (Studio redesign
-  /// D5). The search field below it comes with R7, which wires `⌘K`; the top
-  /// bar carries the search until then.
-  Widget _lead() {
-    final e = Ember.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(Space.s8, 0, Space.s8, Space.s8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s4,
-              Space.s2,
-              Space.s4,
-              Space.s8,
-            ),
-            child: Text('Marshal', style: e.bodyStrong),
+  /// One project (S3): its mark, its name and how many items it holds open.
+  /// The row filters; the project's page and conversation are in its menu.
+  Widget _projectRow(NavProject project) {
+    final selected = widget.projectFilter == project.name || project.active;
+    final conversation = Place(PlaceKind.project, id: project.id);
+    final filter = widget.onProjectFilter;
+    final openPage = widget.onOpenProjectPage;
+    return NavRow(
+      label: project.name,
+      mark: project.running ? Status.running : Status.idle,
+      count: project.openItems == 0 ? null : project.openItems,
+      selected: selected,
+      onTap: filter == null
+          ? () => _open(conversation)
+          : () => filter(project.name),
+      menuTooltip: 'More actions for ${project.name}',
+      menu: [
+        if (openPage != null)
+          MenuChoice(
+            'Project page',
+            'Its board and settings',
+            onSelect: () => openPage(project.board),
           ),
-        ],
-      ),
+        MenuChoice(
+          'Conversation',
+          'Talk about this project',
+          onSelect: () => _open(conversation),
+        ),
+      ],
     );
   }
 
-  /// The foot of the labelled sidebar (Studio redesign D5): Settings,
-  /// Automations and Library in `small` `muted`, above the *Hosts* label and
-  /// one row per host with its reachability.
+  /// The Conversations column (S5): every project with its threads.
+  Widget _column(List<NavProject> tree) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      ListHeader(
+        title: 'Conversations',
+        actions: [
+          if (widget.onAddProject != null)
+            IconBtn(
+              Glyphs.folder,
+              tooltip: 'Add a project',
+              onTap: widget.onAddProject,
+            ),
+          if (widget.onNew != null)
+            IconBtn(Glyphs.plus, tooltip: 'New', onTap: widget.onNew),
+        ],
+      ),
+      Expanded(
+        child: ListView(
+          key: const PageStorageKey<String>('conversations'),
+          padding: const EdgeInsets.fromLTRB(Space.s8, 0, Space.s8, Space.s16),
+          children: [
+            ?widget.stateMessage,
+            if (tree.isEmpty && widget.stateMessage == null)
+              StateMessage.empty(
+                message:
+                    'No projects yet: a project appears here once a daemon '
+                    'reports one.',
+                action: widget.onAddProject == null
+                    ? null
+                    : StateAction('Add a project', onTap: widget.onAddProject!),
+              ),
+            for (final project in tree) ..._project(project),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  /// The foot of the labelled sidebar: one row per host (S4), then
+  /// Automations and Settings.
   Widget _foot(List<NavPlace> fixed) {
     final now = widget.now ?? DateTime.now();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final place in fixed.skip(navAboveProjects)) _footPlace(place),
-        const SizedBox(height: Space.s8),
         const Padding(
-          padding: EdgeInsets.fromLTRB(
-            Space.s12,
-            Space.s4,
-            Space.s12,
-            Space.s4,
-          ),
+          padding: EdgeInsets.fromLTRB(Space.s4, Space.s4, Space.s4, Space.s4),
           child: Label('Hosts'),
         ),
         for (final host in widget.hosts) _hostRow(host, now),
+        const SizedBox(height: Space.s8),
+        for (final place in fixed.skip(navAboveProjects))
+          NavRow(
+            label: place.label,
+            icon: _icon(place.kind),
+            selected: place.active,
+            onTap: () => _open(Place(place.kind)),
+          ),
       ],
     );
   }
 
-  /// One of the foot's places: a small muted row, still opening the place it
-  /// names.
-  Widget _footPlace(NavPlace place) {
-    final e = Ember.of(context);
-    return Press(
-      onTap: () => _open(Place(place.kind)),
-      selected: place.active,
-      builder: (context, state) => SizedBox(
-        height: Sizes.row,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: Space.s4),
-          child: Row(
-            children: [
-              Icon(
-                _icon(place.kind),
-                size: Sizes.iconInline,
-                color: place.active ? e.accent : e.muted,
-              ),
-              const SizedBox(width: Space.s8),
-              Expanded(
-                child: Text(
-                  place.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.small.tint(place.active ? e.fg : e.muted),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// One host at the foot (Studio redesign D5): its reachability dot, its
-  /// name, and the reachability in words — muted when it is answering and
-  /// `err` when it is not.
+  /// One host at the foot (S4): its dot, its name, and its lanes in use —
+  /// or, when that is not known, its reachability in words.
   Widget _hostRow(HostView host, DateTime now) {
     final e = Ember.of(context);
     final status = switch (host.reach.name) {
@@ -281,35 +334,49 @@ class _SidebarState extends State<Sidebar> {
       'unreachable' || 'unauthorized' => Status.failed,
       _ => Status.idle,
     };
+    final down = status == Status.failed;
     final onHost = widget.onHost;
     final words = host.reachWords(now);
+    final lanes = host.live ? widget.lanes[host.name] : null;
+    final selected = widget.host == host.name;
     return Press(
-      onTap: onHost == null
-          ? null
-          : () => onHost(host.name == widget.host ? null : host.name),
+      onTap: onHost == null ? null : () => onHost(selected ? null : host.name),
+      selected: selected,
       builder: (context, state) => SizedBox(
         height: Sizes.row,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: Space.s4),
           child: Row(
             children: [
-              Dot(status, tooltip: words),
-              const SizedBox(width: Space.s8),
+              SizedBox(
+                width: Sizes.control,
+                child: Center(child: Dot(status, tooltip: words)),
+              ),
+              const SizedBox(width: Space.s4),
               Expanded(
                 child: Text(
                   host.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: e.body.tint(host.live ? e.fg : e.muted),
+                  style: (selected ? e.bodyStrong : e.body).tint(
+                    down ? e.err : (host.live ? e.fg : e.muted),
+                  ),
                 ),
               ),
               const SizedBox(width: Space.s8),
-              Flexible(
+              // The name gives way first: a count or a duration cut short
+              // says nothing.
+              ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: Layout.sidebarLabelled / 2,
+                ),
                 child: Text(
-                  words,
+                  lanes ?? words,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: e.caption.tint(host.live ? e.muted : e.err),
+                  style: lanes != null
+                      ? e.monoSmall.tint(e.muted)
+                      : e.caption.tint(down ? e.err : e.muted),
                 ),
               ),
             ],
@@ -372,6 +439,8 @@ class _SidebarState extends State<Sidebar> {
                 if (thread.host == host) thread,
             ],
             active: project.active,
+            openItems: project.openItems,
+            running: project.running,
           ),
     ];
   }
@@ -446,7 +515,13 @@ class _SidebarState extends State<Sidebar> {
     icon: _icon(row.kind),
     label: row.label,
     count: row.count,
-    countTone: row.kind == PlaceKind.pulls ? Status.ready : Status.needsYou,
+    note: row.note,
+    countTone: switch (row.kind) {
+      PlaceKind.pulls => Status.ready,
+      // Work's count is how many it holds, not something that waits.
+      PlaceKind.floor => null,
+      _ => Status.needsYou,
+    },
     active: row.active,
     onTap: () => _open(Place(row.kind)),
   );
@@ -457,9 +532,9 @@ class _SidebarState extends State<Sidebar> {
   /// The mark each fixed place carries (§6: a kind is an icon and a tooltip,
   /// and a place is its icon here).
   static IconData _icon(PlaceKind kind) => switch (kind) {
-    PlaceKind.floor => Glyphs.square_grid_2x2,
+    PlaceKind.floor => Glyphs.text_justifyleft,
     PlaceKind.now => Glyphs.clock,
-    PlaceKind.marshal => Glyphs.chat_bubble_2,
+    PlaceKind.marshal => Glyphs.hexagon,
     PlaceKind.overview => Glyphs.gauge,
     PlaceKind.inbox => Glyphs.tray,
     PlaceKind.pulls => Glyphs.arrow_merge,

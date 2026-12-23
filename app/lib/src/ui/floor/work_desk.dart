@@ -6,8 +6,6 @@ import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../kit/kit.dart';
 import '../now/now_asks.dart';
-import '../now/now_detail.dart';
-import 'floor_wait.dart';
 
 /// What Work's screen draws its rows' actions and its detail pane from.
 class WorkDeskTools {
@@ -15,7 +13,6 @@ class WorkDeskTools {
     required this.rowActions,
     required this.allActions,
     required this.menu,
-    required this.detail,
   });
 
   /// Every action a row admits, for a phone's long press.
@@ -26,15 +23,6 @@ class WorkDeskTools {
   /// A row's inline actions, from the ask rules Now and the item's page use.
   final List<AskAction> Function(BuildContext context, FloorListRow row)
   rowActions;
-
-  /// The detail pane for [row]'s item: `NowDetail`, the pane Now draws.
-  final Widget Function(
-    BuildContext context,
-    FloorListRow row, {
-    required double width,
-    required VoidCallback onClose,
-  })
-  detail;
 }
 
 /// Work's ask rules (Studio redesign D14): the same [NowAskDesk] Now draws its
@@ -188,43 +176,6 @@ class _WorkDeskState extends State<WorkDesk> {
     return [AskAction('Open', primary: true, onTap: () => _select(entry))];
   }
 
-  Widget _detail(
-    BuildContext context,
-    FloorListRow row, {
-    required double width,
-    required VoidCallback onClose,
-  }) {
-    _configure();
-    final entry = _entryOf(row);
-    final asked = _desk.card(context, entry);
-    final open = widget.onOpenFullPage;
-    // The header's word says who has the item's move; a question or an
-    // approval keeps its own.
-    final named = entry.ask != null && entry.kind == NowGroupKind.needsYou;
-    return NowDetail(
-      key: ValueKey('${entry.host}/${entry.id}'),
-      entry: entry,
-      now: widget.now,
-      view: _desk.viewFor(entry),
-      model: widget.modelFor?.call(entry),
-      spend: widget.spendFor?.call(entry),
-      card: asked.card,
-      cardHasReason: asked.hasReason,
-      width: width,
-      onClose: onClose,
-      onOpenFullPage: open == null
-          ? null
-          : () => open(entry.host, row.order.item.id),
-      onOpenActivity: open == null
-          ? null
-          : () => open(entry.host, row.order.item.id),
-      label: named ? null : (row.stopped ? 'Stopped' : waitWord(row.group)),
-      tone: named
-          ? null
-          : (row.stopped ? Status.failed : waitStatus(row.group)),
-    );
-  }
-
   List<AskAction> _allActions(BuildContext context, FloorListRow row) {
     if (row.group == FloorWaitGroup.merged) return const [];
     _configure();
@@ -263,7 +214,6 @@ class _WorkDeskState extends State<WorkDesk> {
         rowActions: _rowActions,
         allActions: _allActions,
         menu: _menu,
-        detail: _detail,
       ),
     );
   }

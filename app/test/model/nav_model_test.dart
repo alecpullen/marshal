@@ -57,10 +57,11 @@ void main() {
       [
         'Now',
         'Work',
+        'Conversations',
         'Pull requests',
         'Marshal',
-        'Automations',
         'Library',
+        'Automations',
         'Settings',
       ],
     );
@@ -69,10 +70,11 @@ void main() {
       [
         PlaceKind.now,
         PlaceKind.floor,
+        PlaceKind.chats,
         PlaceKind.pulls,
         PlaceKind.marshal,
-        PlaceKind.automations,
         PlaceKind.library,
+        PlaceKind.automations,
         PlaceKind.settings,
       ],
     );
@@ -82,7 +84,7 @@ void main() {
     // and the Inbox are retired (Studio redesign D4, task 6). The model
     // carries no "planned" flag — a place that cannot be drawn says so on the
     // screen, not in the sidebar.
-    expect(navAboveProjects, 4);
+    expect(navAboveProjects, 6);
   });
 
   test('the current place is the active row', () async {
@@ -99,11 +101,10 @@ void main() {
     expect(active(const Place.now()), [PlaceKind.now]);
     expect(active(const Place(PlaceKind.pulls)), [PlaceKind.pulls]);
     expect(active(const Place(PlaceKind.settings)), [PlaceKind.settings]);
-    // A placed thread lights none of the fixed rows.
-    expect(
-      active(const Place(PlaceKind.thread, host: 'local', id: 'a-1')),
-      isEmpty,
-    );
+    // A thread is a conversation.
+    expect(active(const Place(PlaceKind.thread, host: 'local', id: 'a-1')), [
+      PlaceKind.chats,
+    ]);
   });
 
   test('projects sort by name then id', () async {
@@ -339,22 +340,21 @@ void main() {
     expect(active.single.label, 'Now');
   });
 
-  test('Now, Work, Marshal and Pull requests are primary navigation', () async {
+  test('the design\'s places sit above the projects', () async {
     final fixture = await ModelFixture.start([
       const FixtureHost(name: 'local', projects: []),
     ], now: now);
     final fixed = buildNavModel(const Place.now(), fixture.store).fixed;
 
-    // Now, Factory floor, Pull requests and Marshal sit above the project
-    // tree, and the management places stay reachable at its foot rather than
-    // competing with them.
+    // Automations and Settings stay reachable at the foot rather than
+    // competing with the places above the projects.
     expect(
       [for (final row in fixed.take(navAboveProjects)) row.label],
-      ['Now', 'Work', 'Pull requests', 'Marshal'],
+      ['Now', 'Work', 'Conversations', 'Pull requests', 'Marshal', 'Library'],
     );
     expect(
       [for (final row in fixed.skip(navAboveProjects)) row.kind],
-      [PlaceKind.automations, PlaceKind.library, PlaceKind.settings],
+      [PlaceKind.automations, PlaceKind.settings],
     );
   });
 

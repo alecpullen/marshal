@@ -236,7 +236,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(NavPanel),
-        matching: find.text('Pull requests'),
+        matching: find.byTooltip('Pull requests'),
       ),
     );
     await tester.pump();

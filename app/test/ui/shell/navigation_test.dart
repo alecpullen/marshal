@@ -37,7 +37,7 @@ void main() {
 
   /// The places the slim rail offered, with the words each is called.
   final destinations = {
-    Glyphs.square_grid_2x2: 'Work',
+    Glyphs.text_justifyleft: 'Work',
     Glyphs.arrow_merge: 'Pull requests',
     Glyphs.bolt: 'Automations',
     Glyphs.book: 'Library',
@@ -109,7 +109,7 @@ void main() {
     // The workspace name, search and tree come in the labelled sidebar: the
     // name and search above the places, Projects below them.
     expect(find.text('Marshal'), findsNWidgets(2));
-    expect(find.byType(Field), findsOneWidget);
+    expect(find.byType(SearchButton), findsOneWidget);
     expect(find.text('Projects'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('Projects')).dy,
@@ -133,7 +133,7 @@ void main() {
     );
     // The panel's own Work icon: the bar carries none of its own.
     expect(
-      tester.widget<Icon>(inPanel(find.byIcon(Glyphs.square_grid_2x2))).color,
+      tester.widget<Icon>(inPanel(find.byIcon(Glyphs.text_justifyleft))).color,
       e.muted,
     );
 
@@ -280,5 +280,26 @@ void main() {
       tester.getSize(find.byType(StateMessage).first).width,
       lessThanOrEqualTo(390),
     );
+  });
+
+  testWidgets('a list place opens as the rail, and remembers its own choice', (
+    tester,
+  ) async {
+    await window(tester, 1440);
+    double panel() => tester.getSize(find.byType(NavPanel)).width;
+
+    await tester.pumpWidget(shellAt(const Place.floor()));
+    expect(panel(), Layout.rail);
+    await tester.tap(find.byTooltip('Expand the navigation'));
+    await tester.pump();
+    expect(panel(), Layout.sidebarLabelled);
+
+    // Now has its own choice, which expanding Work did not change.
+    await tester.pumpWidget(shellAt(const Place.now()));
+    expect(panel(), Layout.rail);
+
+    // Work kept the expansion chosen there.
+    await tester.pumpWidget(shellAt(const Place.floor()));
+    expect(panel(), Layout.sidebarLabelled);
   });
 }

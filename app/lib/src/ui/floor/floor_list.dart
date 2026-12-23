@@ -86,11 +86,16 @@ class FloorList extends StatefulWidget {
     this.selected,
     this.actionsFor,
     this.phone = false,
+    this.column = false,
     this.allActionsFor,
     this.menuFor,
     this.onOpenFullPage,
     this.onCloseDetail,
   });
+
+  /// The list column beside an open page (studio-work-layout W2): narrow rows
+  /// with no buttons, and no header of its own.
+  final bool column;
 
   /// A phone's list (Studio redesign D16): rows from edge to edge with swipe
   /// and long press, and no header: the page's large title says Work.
@@ -229,17 +234,31 @@ class _FloorListState extends State<FloorList> {
     final target = rows[next];
     setState(() => _notice = null);
     widget.onOpen(target);
+    _reveal((target.order.host, target.order.item.id));
+  }
+
+  /// Scrolls the row of [id] into view, and only when it is off screen (W4).
+  void _reveal((String, String) id) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final context =
-          _rowKeys[(target.order.host, target.order.item.id)]?.currentContext;
+      final context = _rowKeys[id]?.currentContext;
       if (context == null) return;
-      Scrollable.ensureVisible(
-        context,
-        duration: Motion.of(context, Motion.fast),
-        curve: Motion.curve,
-      );
+      for (final policy in const [
+        ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      ]) {
+        unawaited(Scrollable.ensureVisible(context, alignmentPolicy: policy));
+      }
     });
+  }
+
+  @override
+  void didUpdateWidget(FloorList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final selected = widget.selected;
+    if (widget.column && selected != null && selected != oldWidget.selected) {
+      _reveal((selected.host, selected.id));
+    }
   }
 
   void _openRow() {
@@ -272,12 +291,20 @@ class _FloorListState extends State<FloorList> {
     final destructive =
         actions.length > 1 || actions.any((action) => action.destructive);
     if (destructive) {
-      setState(() => _notice = 'Choose in the detail pane');
+      setState(
+        () => _notice = widget.column
+            ? 'Choose on the item\u2019s page'
+            : 'Choose in the detail pane',
+      );
       return;
     }
     final tap = actions.first.onTap;
     if (tap == null) {
-      setState(() => _notice = 'Choose in the detail pane');
+      setState(
+        () => _notice = widget.column
+            ? 'Choose on the item\u2019s page'
+            : 'Choose in the detail pane',
+      );
       return;
     }
     setState(() => _notice = null);
@@ -349,6 +376,7 @@ class _FloorListState extends State<FloorList> {
             selected: widget.selected,
             actionsFor: widget.actionsFor,
             phone: widget.phone,
+            column: widget.column,
             allActionsFor: widget.allActionsFor,
             menuFor: widget.menuFor,
           ),
@@ -376,10 +404,12 @@ class _FloorListView extends StatelessWidget {
     this.actionsFor,
     this.menuFor,
     this.phone = false,
+    this.column = false,
     this.allActionsFor,
   });
 
   final bool phone;
+  final bool column;
 
   final List<AskAction> Function(BuildContext context, FloorListRow row)?
   allActionsFor;
@@ -451,15 +481,16 @@ class _FloorListView extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final narrow = phone || constraints.maxWidth < Layout.narrow;
+        final narrow = phone || column || constraints.maxWidth < Layout.narrow;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (!phone) _header(context),
+            if (!phone && !column) _header(context),
             for (final group in _drawnFloorOrder(groups))
               _group(context, group, narrow: narrow),
-            if (narrow && !phone && workers != null) _workers(context),
+            if (narrow && !phone && !column && workers != null)
+              _workers(context),
           ],
         );
       },
@@ -604,12 +635,14 @@ class _FloorListView extends StatelessWidget {
     return Press(
       onTap: () => onToggleGroup(group.key),
       builder: (context, state) => ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: Sizes.touch),
+        constraints: BoxConstraints(
+          minHeight: column ? Sizes.control : Sizes.touch,
+        ),
         child: Padding(
           padding: EdgeInsets.fromLTRB(
-            phone ? Space.s16 : Space.s12,
+            phone ? Space.s16 : (column ? Space.s8 : Space.s12),
             Space.s8,
-            phone ? Space.s16 : Space.s12,
+            phone ? Space.s16 : (column ? Space.s8 : Space.s12),
             Space.s4,
           ),
           child: Row(
@@ -789,7 +822,9 @@ class _FloorListView extends StatelessWidget {
         marks: pills,
       );
     }
-    final form = narrow ? WorkRowForm.narrow : WorkRowForm.wide;
+    final form = column
+        ? WorkRowForm.list
+        : (narrow ? WorkRowForm.narrow : WorkRowForm.wide);
     final workRow = LayoutBuilder(
       builder: (context, constraints) => WorkRow(
         status: status,
@@ -803,7 +838,9 @@ class _FloorListView extends StatelessWidget {
         ),
         where: showHosts ? order.host : null,
         age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
-        actions: actions.length > 2 ? actions.take(2).toList() : actions,
+        actions: column
+            ? const []
+            : (actions.length > 2 ? actions.take(2).toList() : actions),
         menu: WorkRow.fitsMenu(context, constraints.maxWidth, form)
             ? menuFor?.call(context, row)
             : null,

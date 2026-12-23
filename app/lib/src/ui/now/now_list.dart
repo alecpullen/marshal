@@ -32,7 +32,19 @@ class NowList extends StatefulWidget {
     this.onNewWork,
     this.onOpenFullPage,
     this.onCloseDetail,
+    this.beside,
+    this.projectFilter,
+    this.onClearProject,
   });
+
+  /// The pane beside the list on a wide window, under the header that spans
+  /// both (studio-work-layout N1). Null draws the list alone.
+  final Widget? beside;
+
+  /// The project the list is narrowed to, shown in the header with the way
+  /// out of it (S3).
+  final String? projectFilter;
+  final VoidCallback? onClearProject;
 
   final List<NowGroup> groups;
 
@@ -294,6 +306,24 @@ class _NowListState extends State<NowList> {
   }
 
   Widget _list(BuildContext context, List<NowGroup> groups, bool showEmpty) =>
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _header(context),
+          const Hairline(),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: _scroll(context, groups, showEmpty)),
+                ?widget.beside,
+              ],
+            ),
+          ),
+        ],
+      );
+
+  Widget _scroll(BuildContext context, List<NowGroup> groups, bool showEmpty) =>
       Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
@@ -303,7 +333,7 @@ class _NowListState extends State<NowList> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _header(context),
+                const SizedBox(height: Space.s12),
                 if (_notice case final notice?)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(
@@ -389,12 +419,24 @@ class _NowListState extends State<NowList> {
     final summary = _summary(context);
     final spend = widget.spendToday;
     final action = Btn.primary('New work item', onTap: widget.onNewWork);
+    final project = widget.projectFilter;
+    final filter = project == null
+        ? null
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(child: Pill('Project: $project')),
+              IconBtn(
+                Glyphs.xmark,
+                tooltip: 'Show every project',
+                onTap: widget.onClearProject,
+              ),
+            ],
+          );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Space.s20,
-        Space.s16,
-        Space.s20,
-        Space.s12,
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.s20,
+        vertical: Space.s12,
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -413,30 +455,27 @@ class _NowListState extends State<NowList> {
                 ),
                 const SizedBox(height: Space.s4),
                 summary,
+                ?filter,
                 const SizedBox(height: Space.s12),
                 Align(alignment: Alignment.centerLeft, child: action),
               ],
             );
           }
           return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              title,
+              const SizedBox(width: Space.s20),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    title,
-                    const SizedBox(height: Space.s4),
-                    summary,
-                  ],
+                child: Wrap(
+                  spacing: Space.s12,
+                  runSpacing: Space.s4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [summary, ?filter],
                 ),
               ),
               if (spend != null) ...[
                 const SizedBox(width: Space.s16),
-                Padding(
-                  padding: const EdgeInsets.only(top: Space.s4),
-                  child: Text(spend, style: e.mono.tint(e.muted)),
-                ),
+                Text(spend, style: e.mono.tint(e.muted)),
               ],
               const SizedBox(width: Space.s12),
               action,
@@ -477,7 +516,9 @@ class _NowListState extends State<NowList> {
             onTap: () => _scrollTo(kind),
             builder: (context, state) => Text(
               part,
-              style: e.bodyStrong.tint(state.hovered ? e.accent : e.fg),
+              style: e.bodyStrong.tint(
+                state.hovered ? e.accent : nowGroupColour(e, kind),
+              ),
             ),
           ),
         );

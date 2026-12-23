@@ -15,7 +15,7 @@ import 'package:marshal_app/src/model/pulls_store.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/route_translation.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
-import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
+import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/marshal/reference_picker.dart';
 
 import '../../model/support.dart';
@@ -197,9 +197,6 @@ void main() {
               'rack': false,
               'rack:parked': false,
             }),
-            // Pinned, so the item is the panel this test reads
-            // (floor-attention D6).
-            floorPinnedPreference => 'true',
             _ => null,
           },
           threadStore: (thread) => StackStore.seeded(
@@ -231,18 +228,18 @@ void main() {
     return addresses;
   }
 
+  /// The action, in the item page's menu.
+  Future<void> tapAskMarshal(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('More actions').last);
+    await settle(tester);
+    await tester.tap(find.text('Ask Marshal'));
+  }
+
   testWidgets('ask marshal opens Marshal on the item\'s host', (tester) async {
     final addresses = await pumpStudio(tester);
 
-    final panel = find.byType(FloorItemView);
-    expect(panel, findsOneWidget);
-    final action = find.descendant(
-      of: panel,
-      matching: find.text(askMarshalLabel),
-    );
-    expect(action, findsOneWidget, reason: 'the action was not offered at all');
-
-    await tester.tap(action);
+    expect(find.byType(WorkItemScreen), findsOneWidget);
+    await tapAskMarshal(tester);
     await settle(tester);
 
     expect(addresses, isNotEmpty);
@@ -266,12 +263,7 @@ void main() {
   ) async {
     final models = <MarshalModel>[];
     final addresses = await pumpStudio(tester, models: models);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(FloorItemView),
-        matching: find.text(askMarshalLabel),
-      ),
-    );
+    await tapAskMarshal(tester);
     await settle(tester);
 
     expect(models, isNotEmpty, reason: 'addresses: $addresses');
@@ -306,12 +298,7 @@ void main() {
       models: models,
       mcpProjectID: null,
     );
-    await tester.tap(
-      find.descendant(
-        of: find.byType(FloorItemView),
-        matching: find.text(askMarshalLabel),
-      ),
-    );
+    await tapAskMarshal(tester);
     await settle(tester);
 
     expect(models, isNotEmpty, reason: 'addresses: $addresses');
@@ -336,12 +323,7 @@ void main() {
           model.viewFor(MarshalModel.viewKeyForTask('primary')).draft =
               'Before the release, ',
     );
-    await tester.tap(
-      find.descendant(
-        of: find.byType(FloorItemView),
-        matching: find.text(askMarshalLabel),
-      ),
-    );
+    await tapAskMarshal(tester);
     await settle(tester);
 
     final model = models.last;
@@ -384,12 +366,7 @@ void main() {
           ).record,
         ],
       );
-      await tester.tap(
-        find.descendant(
-          of: find.byType(FloorItemView),
-          matching: find.text(askMarshalLabel),
-        ),
-      );
+      await tapAskMarshal(tester);
       await settle(tester);
 
       expect(models, isNotEmpty, reason: 'addresses: $addresses');
@@ -470,12 +447,7 @@ void main() {
           ).record,
         ],
       );
-      await tester.tap(
-        find.descendant(
-          of: find.byType(FloorItemView),
-          matching: find.text(askMarshalLabel),
-        ),
-      );
+      await tapAskMarshal(tester);
       await settle(tester);
 
       expect(models, isNotEmpty, reason: 'addresses: $addresses');

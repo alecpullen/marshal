@@ -185,6 +185,10 @@ class WorkItemScreen extends StatefulWidget {
     this.onRefreshSources,
     this.onSetEdges,
     this.onOpenAudit,
+    this.onAskMarshal,
+    this.onOpenWork,
+    this.moveTargets = const [],
+    this.onMove,
     this.onAddToBacklog,
     this.pullActionsFor,
     this.onAccept,
@@ -348,6 +352,18 @@ class WorkItemScreen extends StatefulWidget {
   /// it, read from the log rather than guessed (who-did-what D5). Null leaves
   /// the action off, which is what a build with no log gets.
   final VoidCallback? onOpenAudit;
+
+  /// Opens Marshal's conversation on this item, sending nothing. Null leaves
+  /// the action off: no conversation could answer.
+  final VoidCallback? onAskMarshal;
+
+  /// The hosts the item may move to now (multi-host factory design H5, H9),
+  /// and the move: the home operator's decision, between rounds.
+  final List<String> moveTargets;
+  final ValueChanged<String>? onMove;
+
+  /// The breadcrumb's *Work*: the way back to the list.
+  final VoidCallback? onOpenWork;
 
   /// Sends one review finding to the project's backlog (queue spec §6.4), and
   /// answers where it went in words. Null leaves the findings as facts.
@@ -1155,7 +1171,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: main,
       );
-      if (box.maxWidth < Layout.medium) {
+      // Beside a list column (studio-work-layout W1) a 1440 window leaves
+      // the page a little under `Layout.medium`, and the column still fits.
+      if (box.maxWidth < Layout.narrow) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1336,6 +1354,19 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           'What this order needs, and what it may not run alongside',
           widget.onSetEdges!,
         ),
+      if (widget.onAskMarshal != null)
+        MenuChoice(
+          'Ask Marshal',
+          'Talk about this item; nothing is sent until you do',
+          onSelect: widget.onAskMarshal!,
+        ),
+      if (widget.onMove case final move?)
+        for (final target in widget.moveTargets)
+          MenuChoice(
+            'Move to $target',
+            'Moves the item to $target between rounds',
+            onSelect: () => move(target),
+          ),
       if (widget.onOpenAudit != null)
         MenuChoice(
           'Changes to this item',
@@ -1390,6 +1421,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     return WorkItemHeader(
       project: projectName(item.projectRoot),
       id: item.id,
+      onOpenWork: widget.onOpenWork,
       title: item.title,
       status: status,
       chip: _chip(item, status, discarded: discarded),

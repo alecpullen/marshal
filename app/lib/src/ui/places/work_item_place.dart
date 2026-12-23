@@ -7,6 +7,7 @@ import '../../model/factory_hold.dart';
 import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/factory_usage_model.dart';
+import '../../model/floor_model.dart';
 import '../../model/inbox_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/parked_transcript_store.dart';
@@ -45,6 +46,8 @@ class WorkItemPlace extends StatefulWidget {
     this.readModels,
     this.onSetEdges,
     this.onOpenAudit,
+    this.onAskMarshal,
+    this.onOpenWork,
     this.backlog,
     this.onDiscarded,
     this.inbox,
@@ -76,6 +79,12 @@ class WorkItemPlace extends StatefulWidget {
   /// it, read from the log rather than guessed (who-did-what D5, plan 3 task
   /// 3). Null leaves the action off a build that wires no log.
   final VoidCallback? onOpenAudit;
+
+  /// *Ask Marshal* about this item (factory-manager D10).
+  final VoidCallback? onAskMarshal;
+
+  /// The breadcrumb's way back to Work.
+  final VoidCallback? onOpenWork;
 
   /// Opens another work item's thread, on this host: what a need and a merge
   /// that waits for one do (factory-queue decision 6).
@@ -366,6 +375,21 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       onOpenWorker: (opened) => setState(() => _worker = opened),
       onSetEdges: widget.onSetEdges,
       onOpenAudit: widget.onOpenAudit,
+      onAskMarshal: widget.onAskMarshal,
+      onOpenWork: widget.onOpenWork,
+      // Offered only when the item can move and another host admits it: the
+      // bridge refuses a target that is unreachable, stale or below a floor.
+      moveTargets: factoryItemCanMove(item)
+          ? factoryMoveTargets(
+              item: item,
+              hostCapacities: store.hostCapacities,
+              hostUnreachable: store.hostUnreachable,
+              now: widget.now ?? DateTime.now(),
+              memoryFloor:
+                  store.hostSettingsOf(host)?.settings.memoryFloor ?? 0,
+            )
+          : const [],
+      onMove: (target) => _command(() => store.move(host, item.id, target)),
       onProposeChange: build == null
           ? null
           : () => unawaited(_propose(context, host, view)),

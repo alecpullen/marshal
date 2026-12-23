@@ -361,6 +361,7 @@ class _WorkerDetailState extends State<WorkerDetail> {
         view: _view!,
         now: widget.now,
         running: true,
+        home: (host: worker.host, project: worker.projectRoot),
       );
     }
     final parked = _parked;
@@ -372,6 +373,8 @@ class _WorkerDetailState extends State<WorkerDetail> {
         now: widget.now ?? DateTime.now(),
         host: worker.host,
         what: 'The worker’s transcript',
+        home: (host: worker.host, project: worker.projectRoot),
+        factory: widget.factory,
         unreachableHost: worker.unreachableHost.isEmpty
             ? null
             : worker.unreachableHost,
@@ -418,6 +421,7 @@ class _WorkerDetailState extends State<WorkerDetail> {
         view: view,
         now: widget.now,
         running: true,
+        home: (host: widget.worker.host, project: widget.worker.projectRoot),
       );
     }
     return Center(

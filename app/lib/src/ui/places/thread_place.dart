@@ -34,6 +34,7 @@ import '../shell/shell.dart'
         ThreadInspector,
         draftsScopeMoved,
         reviewForPlan;
+import '../thread/link_scope.dart';
 import '../thread/child_panel.dart';
 import '../thread/plan_handoff_sheet.dart';
 import '../thread/share_sheet.dart';
@@ -793,9 +794,13 @@ class ThreadPlaceState extends State<ThreadPlace> {
             width: Layout.inspector,
             height: Layout.inspector,
             child: Builder(
-              builder: (sheetContext) => _sidePanel(
-                side,
-                onExpand: () => _expandSide(side, sheetContext),
+              builder: (sheetContext) => LinkScope.carry(
+                context,
+                sheetContext,
+                child: _sidePanel(
+                  side,
+                  onExpand: () => _expandSide(side, sheetContext),
+                ),
               ),
             ),
           ),

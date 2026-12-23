@@ -974,6 +974,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
         store: _store,
         view: _view,
         onOpen: widget.navigation.go,
+        host: widget.host,
         onBack: () => widget.navigation.go(Place.marshal(host: widget.host)),
       );
     }

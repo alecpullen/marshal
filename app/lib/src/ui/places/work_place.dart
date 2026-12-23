@@ -38,6 +38,7 @@ import '../floor/transcript_modal.dart';
 import '../kit/kit.dart';
 import '../scope/studio_scope.dart';
 import '../shell/shell.dart' show PlaceNavigation;
+import '../thread/link_scope.dart';
 import '../thread/thread_composer.dart';
 import '../thread/transcript.dart' show Transcript;
 
@@ -1168,30 +1169,34 @@ class WorkPlace extends StatelessWidget {
                   navigation.go(Place(PlaceKind.thread, host: host, id: id));
                 },
           onClose: () => Navigator.of(context).maybePop(),
-          transcript: !stored
-              ? liveBody(thread)
-              : parkedFor == null
-              ? Center(
-                  child: StateMessage.unreadable(
-                    what: 'The saved transcript',
-                    reason: 'This Studio cannot read a parked worker.',
+          transcript: LinkScope.carry(
+            context,
+            sheetContext,
+            child: !stored
+                ? liveBody(thread)
+                : parkedFor == null
+                ? Center(
+                    child: StateMessage.unreadable(
+                      what: 'The saved transcript',
+                      reason: 'This Studio cannot read a parked worker.',
+                    ),
+                  )
+                : ParkedModalTranscript(
+                    build: () => parkedFor(host, worker?.agentID ?? id),
+                    density: StudioScope.of(context).preferences.density,
+                    now: StudioScope.of(context).fleet.store.now,
+                    host: host,
+                    unreachableHost: unreachableHost,
+                    factory: factory,
+                    onOpenChanges: (host, itemID) {
+                      Navigator.of(sheetContext).maybePop();
+                      navigation.go(
+                        Place(PlaceKind.thread, host: host, id: itemID),
+                      );
+                    },
+                    live: () => liveBody(resolve()),
                   ),
-                )
-              : ParkedModalTranscript(
-                  build: () => parkedFor(host, worker?.agentID ?? id),
-                  density: StudioScope.of(context).preferences.density,
-                  now: StudioScope.of(context).fleet.store.now,
-                  host: host,
-                  unreachableHost: unreachableHost,
-                  factory: factory,
-                  onOpenChanges: (host, itemID) {
-                    Navigator.of(sheetContext).maybePop();
-                    navigation.go(
-                      Place(PlaceKind.thread, host: host, id: itemID),
-                    );
-                  },
-                  live: () => liveBody(resolve()),
-                ),
+          ),
         );
       },
     );
@@ -2043,6 +2048,7 @@ class _TranscriptModalBodyState extends State<TranscriptModalBody> {
           now: widget.now,
           running: _turnRunning,
           factory: widget.factory,
+          home: (host: widget.thread.host, project: widget.thread.project),
         ),
         composer: composer == null
             ? null

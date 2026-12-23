@@ -1,4 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/parked_transcript_store.dart';
+import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
+import 'package:marshal_app/src/ui/thread/link_scope.dart';
 import 'package:marshal_app/src/model/factory_job.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
@@ -40,6 +45,22 @@ Future<void> _settleIo(WidgetTester tester) async {
     await tester.pump();
   }
   await tester.pumpAndSettle();
+}
+
+/// A factory store that has listed [item] from a fixture daemon.
+Future<(FactoryStore, ModelFixture)> _factory(
+  WidgetTester tester,
+  FactoryItem item,
+) async {
+  final fixture = (await tester.runAsync(
+    () => ModelFixture.start([
+      FixtureHost(name: 'local', factoryItems: [item]),
+    ]),
+  ))!;
+  final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+  addTearDown(factory.dispose);
+  await tester.runAsync(() => factory.refresh('local'));
+  return (factory, fixture);
 }
 
 void main() {
@@ -186,5 +207,76 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     store.dispose();
     view.dispose();
+  });
+
+  testWidgets('a pull request named in a thread’s answer opens its item', (
+    tester,
+  ) async {
+    final item = reviewedItem(reviewed: false, pull: 412);
+    final (factory, _) = await _factory(tester, item);
+    final store = readingStore(
+      reviewSnapshot(answer: 'Fixed in #412, not in #999.'),
+    );
+    final view = ThreadViewState();
+    final opened = <Place>[];
+    await tester.pumpWidget(
+      EmberApp(
+        home: LinkScope(
+          open: opened.add,
+          factory: factory,
+          child: Transcript(
+            store: store,
+            view: view,
+            running: false,
+            home: (host: 'local', project: item.projectRoot),
+          ),
+        ),
+      ),
+    );
+    await _settleIo(tester);
+
+    await tester.tapOnText(find.textRange.ofSubstring('#412'));
+    expect(opened, [Place.floorWithItem('local', item.id)]);
+    await tester.tapOnText(find.textRange.ofSubstring('#999'));
+    expect(opened, hasLength(1));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a pull request named by a parked worker opens its item', (
+    tester,
+  ) async {
+    final item = reviewedItem(reviewed: false, pull: 412);
+    final (factory, _) = await _factory(tester, item);
+    final parked = ParkedTranscriptStore.preset(
+      status: ParkedTranscriptStatus.ready,
+      snapshot: reviewSnapshot(answer: 'Opened #412.'),
+      readAt: DateTime.utc(2026, 12, 10, 9, 26),
+    );
+    final opened = <Place>[];
+    await tester.pumpWidget(
+      EmberApp(
+        home: LinkScope(
+          open: opened.add,
+          factory: factory,
+          child: ParkedTranscriptBody(
+            store: parked,
+            density: Density.reading,
+            now: DateTime.utc(2026, 12, 10, 9, 30),
+            host: 'local',
+            live: () => const SizedBox.shrink(),
+          ),
+        ),
+      ),
+    );
+    await _settleIo(tester);
+
+    await tester.tapOnText(find.textRange.ofSubstring('#412'));
+    expect(opened, [Place.floorWithItem('local', item.id)]);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    parked.dispose();
   });
 }

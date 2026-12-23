@@ -3,8 +3,9 @@ import 'dart:async';
 import '../../model/age.dart';
 import '../../model/factory_job.dart';
 import '../../model/factory_store.dart';
-import '../../model/inbox_model.dart' as model;
 import '../../model/place.dart';
+import '../../model/reference_links.dart';
+import '../../model/inbox_model.dart' as model;
 import '../../model/selection.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_view_state.dart';
@@ -13,6 +14,7 @@ import '../../model/transcript_reading.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../scope/studio_scope.dart';
+import 'link_scope.dart';
 import 'selection_layer.dart';
 
 /// One row of the flattened transcript: a node, and how deep it sits.
@@ -287,7 +289,13 @@ class Transcript extends StatefulWidget {
     this.factory,
     this.job,
     this.onOpenChanges,
+    this.home,
   });
+
+  /// The host and project this conversation's references are read in; a null
+  /// project is the whole host, as Marshal's own conversation is. Null draws
+  /// links as words, unless the work item of a factory worker says where it is.
+  final ({String host, String? project})? home;
 
   /// Whether the session is working: false says every turn has finished, true
   /// that the last one is running until its answer lands, and null that only
@@ -370,8 +378,8 @@ class Transcript extends StatefulWidget {
   /// What is drawn after the last turn, or alone when there is none.
   final Widget? tail;
 
-  /// How links in the agent's prose are found and followed. Null draws them as
-  /// words, as every thread does.
+  /// How links in the agent's prose are found and followed, when the caller
+  /// has its own rule. Null follows [home]'s references.
   final TranscriptLinks? links;
 
   /// Whether a turn's rows sit at the column's edge rather than indented under
@@ -423,6 +431,38 @@ class _TranscriptState extends State<Transcript> {
   FactoryStore? _factory;
   ({String host, String id})? _item;
   FactoryJob? _job;
+
+  /// How a reference is followed, from the [LinkScope] above.
+  void Function(Place place)? _open;
+
+  /// The caller's links, or those [Transcript.home] and the factory make:
+  /// pull request numbers and the Studio's own addresses (T15).
+  TranscriptLinks? get _links {
+    final given = widget.links;
+    if (given != null) return given;
+    final open = _open;
+    if (open == null) return null;
+    var home = widget.home;
+    final item = _item;
+    if (home == null && item != null) {
+      final root = _factory?.byId(item.host, item.id)?.projectRoot ?? '';
+      if (root.isNotEmpty) home = (host: item.host, project: root);
+    }
+    if (home == null || home.host.isEmpty || home.project == '') return null;
+    final (:host, :project) = home;
+    final factory = _factory;
+    String? itemOf(int number) => factory == null
+        ? null
+        : itemOfPull(factory, host, number, project: project);
+    return TranscriptLinks(
+      mark: (text) => markPullNumbers(text, (n) => itemOf(n) != null),
+      open: (href) {
+        final place = placeOfReference(href, host: host, itemOf: itemOf);
+        return place == null ? null : () => open(place);
+      },
+    );
+  }
+
   final _depthOf = <String, int>{};
   final _rowContexts = <String, BuildContext>{};
   Density _lastDensity = Density.reading;
@@ -555,8 +595,8 @@ class _TranscriptState extends State<Transcript> {
   void _onFactory() {
     final before = _job;
     _readJob();
-    final after = _job;
-    if (before == null && after == null) return;
+    // A read can also name a pull request the answer mentions.
+    if (before == null && _job == null && _open == null) return;
     if (mounted) setState(() {});
   }
 
@@ -573,8 +613,11 @@ class _TranscriptState extends State<Transcript> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final scope = LinkScope.maybeOf(context);
+    _open = scope?.open;
     final factory =
         widget.factory ??
+        scope?.factory ??
         context
             .dependOnInheritedWidgetOfExactType<StudioScope>()
             ?.services
@@ -1317,7 +1360,7 @@ class _TranscriptState extends State<Transcript> {
       nodeId: item.id,
       depth: widget.flush ? 0 : depth ?? item.depth,
       turnHeader: widget.turnHeader,
-      links: widget.links,
+      links: _links,
       store: widget.store,
       view: widget.view,
       density: widget.view.density,
@@ -1364,7 +1407,7 @@ class _TranscriptState extends State<Transcript> {
             written: _Row(
               nodeId: item.id,
               depth: 0,
-              links: widget.links,
+              links: _links,
               store: widget.store,
               view: view,
             ),

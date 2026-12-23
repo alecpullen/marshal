@@ -94,6 +94,7 @@ StackSnapshot reviewSnapshot({
   bool destructive = false,
   bool edited = false,
   String? prompt,
+  String answer = reviewAnswerText,
 }) {
   final nodes = <WireNode>[
     WireNode(
@@ -143,11 +144,11 @@ StackSnapshot reviewSnapshot({
         message: WireMessage(role: 'system', content: endNote),
       ),
     if (answered)
-      const WireNode(
+      WireNode(
         id: 'final:1',
         kind: 'final',
         parent: 'turn:1',
-        message: WireMessage(role: 'assistant', content: reviewAnswerText),
+        message: WireMessage(role: 'assistant', content: answer),
       ),
     WireNode(
       id: 'receipt:1',
@@ -269,8 +270,23 @@ FactoryJob reviewJob({bool findings = true}) => FactoryJob(
 
 /// The work item fixture with its reviewer added: a review turn and the report
 /// its round recorded.
-FactoryItem reviewedItem() {
+FactoryItem reviewedItem({bool reviewed = true, int? pull}) {
   final json = reviewingBesideChecksItem().toJson();
+  if (pull != null) {
+    json['prs'] = [
+      {
+        'number': pull,
+        'url': 'https://forge.test/o/r/pull/$pull',
+        'nodeId': 'node-$pull',
+        'headRef': 'factory/item-8',
+        'baseRef': 'main',
+        'headSha': 'head-$pull',
+        'baseSha': 'base-1',
+        'state': 'open',
+        'draft': false,
+      },
+    ];
+  }
   json['title'] = 'R6: Triage and notifications';
   (json['workers'] as List).add({
     'agentId': 'agent-rev',
@@ -293,26 +309,28 @@ FactoryItem reviewedItem() {
       'createdAt': '2026-11-17T04:00:00Z',
     },
   ];
-  ((json['rounds'] as List).first as Map)['review'] = {
-    'operationId': 'effect-reviewer',
-    'outcome': 'complete',
-    'summary': 'Six nits.',
-    'question': '',
-    'reason': '',
-    'baseSHA': 'base-1',
-    'headSHA': 'head-1',
-    'baseSha': 'base-1',
-    'headSha': 'head-1',
-    'inputsAccessible': true,
-    'findings': [
-      {
-        'severity': 'nit',
-        'path': 'lib/a.dart',
-        'line': 3,
-        'title': 'A nit',
-        'body': 'One sentence.\nAnd more.',
-      },
-    ],
-  };
+  ((json['rounds'] as List).first as Map)['review'] = !reviewed
+      ? null
+      : {
+          'operationId': 'effect-reviewer',
+          'outcome': 'complete',
+          'summary': 'Six nits.',
+          'question': '',
+          'reason': '',
+          'baseSHA': 'base-1',
+          'headSHA': 'head-1',
+          'baseSha': 'base-1',
+          'headSha': 'head-1',
+          'inputsAccessible': true,
+          'findings': [
+            {
+              'severity': 'nit',
+              'path': 'lib/a.dart',
+              'line': 3,
+              'title': 'A nit',
+              'body': 'One sentence.\nAnd more.',
+            },
+          ],
+        };
   return FactoryItem.fromJson(json);
 }

@@ -33,7 +33,11 @@ class ParkedTranscriptBody extends StatefulWidget {
     this.unreachableHost,
     this.factory,
     this.onOpenChanges,
+    this.home,
   });
+
+  /// Where the worker's references are read, as [Transcript.home].
+  final ({String host, String? project})? home;
 
   /// Where the worker's work item is read from, when the Studio's own is not
   /// above this widget.
@@ -216,6 +220,7 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
                   running: false,
                   factory: widget.factory,
                   onOpenChanges: widget.onOpenChanges,
+                  home: widget.home,
                 );
               }
               return TranscriptBody(
@@ -230,6 +235,7 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
                   running: false,
                   factory: widget.factory,
                   onOpenChanges: widget.onOpenChanges,
+                  home: widget.home,
                 ),
               );
             },

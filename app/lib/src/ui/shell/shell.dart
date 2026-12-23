@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb, setEquals;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import '../thread/link_scope.dart';
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/child_thread_model.dart';
@@ -785,13 +786,15 @@ class _ShellState extends State<Shell> {
   /// The place's content, handed the shell's one way of leaving: the sidebar,
   /// the app bar and whatever the place itself draws all come through
   /// [_leave], so no path can leave a dirty place without asking.
-  Widget _place() => widget.content(
-    PlaceNavigation(
-      go: (place) => _leave(() => widget.onSelect(place)),
-      unsaved: widget.unsaved,
-      host: _host,
-    ),
-  );
+  Widget _place() {
+    void go(Place place) => _leave(() => widget.onSelect(place));
+    return LinkScope(
+      open: go,
+      child: widget.content(
+        PlaceNavigation(go: go, unsaved: widget.unsaved, host: _host),
+      ),
+    );
+  }
 
   /// Opens what a sidebar row names.
   ///

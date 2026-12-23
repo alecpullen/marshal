@@ -953,8 +953,11 @@ class _ShellState extends State<Shell> {
     // A page that already supplies a primary "New" action of its own — the
     // Overview's New, the Project page's New, a PageBody page passing
     // `Btn.primary('New', …)` — keeps its own actions; the shell adds the
-    // place-level New only where the bar has none. The Floor's "New work item"
-    // is a different action, so the place-level New stays beside it.
+    // place-level New only where the bar has none. A window that shows the
+    // sidebar or the rail has its plus there (Work layout S6), so the top bar
+    // adds none; a phone keeps the bar's, and Settings, whose sidebar has no
+    // New, keeps the bar's too. The Floor's "New work item" is a different
+    // action, so the place-level New stays beside it.
     bool hasOwnNew(List<Widget> supplied) => supplied.any(
       (action) =>
           (action is Btn && action.primary && action.label == 'New') ||
@@ -991,7 +994,9 @@ class _ShellState extends State<Shell> {
       usage: usage,
       actions: [
         ...actions,
-        if (widget.onNew != null && !hasOwnNew(actions))
+        if (widget.onNew != null &&
+            !hasOwnNew(actions) &&
+            (narrow || widget.place.kind == PlaceKind.settings))
           newMenu(
             onConversation: () => _leave(widget.onNew!),
             onWorkItem: _newWorkItem,

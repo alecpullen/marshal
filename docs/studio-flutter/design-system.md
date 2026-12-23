@@ -1000,9 +1000,11 @@ is not in this repository (its only copy is the factory's plan-inputs
 snapshot): Task 1's amendment to that file is therefore skipped, and the
 `usage` parameter above is how the usage-tracking plan's indicator is
 recorded here. The shell's bar appends the place-level `New` only when the
-page supplies no primary `Btn` labelled `New` of its own, so the Overview's,
-the Project page's and a `PageBody` page's `New` are not doubled; the Floor's
-distinct `New work item` stays beside the place-level `New`.
+window is narrow (a phone keeps the bar's) or on Settings, whose sidebar has no
+New, and only when the page supplies no primary `Btn` labelled `New` of its
+own, so the Overview's, the Project page's and a `PageBody` page's `New` are
+not doubled; a wide window has its plus in the sidebar or the rail (Work layout
+S6). The Floor's distinct `New work item` stays beside the place-level `New`.
 
 Every `New` control (the bar's plus, the Conversations column's and the phone's
 Chats title button) opens one `Menu`: **New conversation** ("Start an agent and

@@ -122,10 +122,49 @@ void main() {
     expect(find.text('Review plan'), findsNothing);
   });
 
-  testWidgets("the bar's plus offers the same menu", (tester) async {
+  testWidgets("the sidebar's plus offers the same menu", (tester) async {
     await open(tester, place: const Place(PlaceKind.pulls));
-    await tap(tester, newIn(TopBar));
+    await tap(tester, newIn(NavPanel));
     expect(find.text('Hand a plan to the factory'), findsOneWidget);
+  });
+
+  testWidgets('a wide page has one New, in the sidebar', (tester) async {
+    await open(
+      tester,
+      place: const Place(PlaceKind.pulls),
+      size: const Size(1440, 900),
+    );
+    expect(find.byTooltip('New'), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(TopBar), matching: find.byTooltip('New')),
+      findsNothing,
+      reason: 'a wide window keeps its New in the sidebar',
+    );
+  });
+
+  testWidgets('a phone page keeps the bar\'s New', (tester) async {
+    await open(
+      tester,
+      place: const Place(PlaceKind.pulls),
+      size: const Size(390, 844),
+    );
+    expect(
+      find.descendant(of: find.byType(TopBar), matching: find.byTooltip('New')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('Settings keeps the bar\'s New', (tester) async {
+    await open(
+      tester,
+      place: const Place(PlaceKind.settings),
+      size: const Size(1440, 900),
+    );
+    expect(
+      find.descendant(of: find.byType(TopBar), matching: find.byTooltip('New')),
+      findsOneWidget,
+      reason: "Settings' sidebar has no New of its own",
+    );
   });
 
   testWidgets('the sidebar has a New at its title row and in the rail', (

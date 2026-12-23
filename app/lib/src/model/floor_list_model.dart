@@ -24,6 +24,7 @@ import 'work_item_model.dart'
         completeLabel,
         completionReceiptOf,
         isNeedDecision,
+        isStoppedByCause,
         lastActiveOfItem,
         waitsForChecksItself;
 
@@ -473,9 +474,7 @@ List<FloorListRow> _rows(
           inheritedFromTitle: donor.isEmpty ? null : (titles[donor] ?? donor),
         ),
         blockedQueuedCount: status?.blockedQueuedCount ?? 0,
-        stopped:
-            group != FloorWaitGroup.held &&
-            (status?.cause ?? '').trim().isNotEmpty,
+        stopped: isStoppedByCause(order.item, status),
       ),
     );
   }

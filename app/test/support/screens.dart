@@ -1035,6 +1035,7 @@ Widget? _workPage(
       decisionKind: 'restack_conflict',
       decisionText: 'main moved 3 commits since the plan was approved',
       progressed: true,
+      cause: statuses[(order.host, id)]?.cause,
     );
   }
   return null;
@@ -8764,6 +8765,8 @@ Widget _workItemScreen({
   bool progressed = false,
   bool failedStop = false,
   String? decisionText,
+  // The bridge's cause for a stop, on the facts [progressed] serves.
+  String? cause,
   // A hold on the item, as the wire carries it, and who is reading.
   Map<String, Object?>? hold,
   List<Map<String, Object?>> history = const [],
@@ -8825,6 +8828,7 @@ Widget _workItemScreen({
             : progressed
             ? contract.FactoryItemStatus(
                 itemID: id,
+                cause: cause,
                 retryNeedsRounds: false,
                 unpushed: 0,
                 unpushedKnown: false,

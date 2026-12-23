@@ -1393,6 +1393,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   String _chip(WorkItemView item, Status status, {required bool discarded}) =>
       discarded
       ? 'Discarded'
+      : item.stoppedByCause
+      ? 'Stopped'
       : item.endWord ??
             switch (status) {
               Status.failed => 'Stopped',
@@ -1718,18 +1720,17 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// The status the header's chip and strip say: the item's own, except that
   /// a plan change waiting for the person is the item needing them whatever
   /// its worker is doing.
-  Status _headerStatus(WorkItemView item) =>
-      item.planChange?.awaitingPerson == true && _status(item) == Status.running
+  Status _headerStatus(WorkItemView item) => item.stoppedByCause
+      ? Status.failed
+      : item.planChange?.awaitingPerson == true &&
+            _status(item) == Status.running
       ? Status.needsYou
       : _status(item);
 
   /// The item's state as its row in Now and Work draws it: stopped, ready, or
   /// else what the page's header says.
-  Status _rowStatus(WorkItemView item) => item.stoppedByCause
-      ? Status.failed
-      : item.listedReady
-      ? Status.ready
-      : _headerStatus(item);
+  Status _rowStatus(WorkItemView item) =>
+      item.listedReady ? Status.ready : _headerStatus(item);
 
   /// The item's status in the kit's vocabulary.
   static Status _status(WorkItemView item) => switch (item.status) {

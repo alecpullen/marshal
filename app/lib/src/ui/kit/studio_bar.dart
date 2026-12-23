@@ -121,6 +121,10 @@ class StudioBar extends StatelessWidget {
   static bool showsSpend(BuildContext context) =>
       _room(context) >= Layout.medium;
 
+  /// Whether there is room to write *New* beside its plus.
+  static bool showsNewLabel(BuildContext context) =>
+      _room(context) >= Layout.barNewLabel;
+
   @override
   Widget build(BuildContext context) {
     final room = _room(context);
@@ -188,7 +192,7 @@ class StudioBar extends StatelessWidget {
                               maxShown: room < Layout.medium ? 2 : null,
                             ),
                           ),
-                          const SizedBox(width: Space.s8),
+                          const SizedBox(width: Space.s24),
                           fixed,
                         ],
                       ),

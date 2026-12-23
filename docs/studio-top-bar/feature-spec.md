@@ -24,7 +24,8 @@ the page title, the search bar, the usage tracker and the rest on every page.
   3. the search field, "Search or run a command" with its key, centred in the window;
   4. the page's own actions;
   5. the fixed group: the usage tracker, today's spend, the needs-you tray with its count,
-     and *New*.
+     and *New*, a secondary button with a plus and the word. The tray's count is what Now's
+     "need you" counts, the same number the navigation badges; stopped items are not in it.
   The search field and the fixed group are at the same x on every page at a given width.
 - **B3. The title says where you are.** A place's name ("Now", "Work", "Pull requests",
   "Library"). With something open it is a path whose first part goes back: "Conversations /
@@ -32,10 +33,11 @@ the page title, the search bar, the usage tracker and the rest on every page.
   way first when there is no room, and has its full text as a tooltip.
 - **B4. Facts** sit beside the title in `small` `muted`: Now's "2 need you · 1 stopped",
   Pull requests' "5 in progress", a conversation's agent, host and state dot. Colours keep
-  their meaning. They go before anything else when there is no room.
+  their meaning. They go before anything else when there is no room. A place's facts show
+  only while nothing is open; with something open, only that thing's facts show.
 - **B5. The usage tracker is on every page.** It is the present indicator and popover
-  (`TelemetryUsage`, `UsageMenu`): the fullest window across the hosts in scope, red when
-  limited or at 90%. A host that reports no usage draws none, and the group closes up.
+  (`UsageMenu`) on one line (the icon, a short meter, the percentage): the fullest window
+  across the hosts in scope, red when limited or at 90%. A host that reports no usage draws none, and the group closes up.
   Spend is today's, from the same source as Now's header.
 - **B6. Nothing is drawn twice.** The search leaves the sidebar and the rail, and their
   *New* plus goes, because the bar has both. Now's own header row, Work's title in its
@@ -50,8 +52,8 @@ the page title, the search bar, the usage tracker and the rest on every page.
   everywhere: *New conversation* and *New work item*.
 - **B9. Settings has the same bar.** Its sidebar keeps Back and its sections.
 - **B10. Room.** Between `Layout.narrow` and `Layout.medium` the parts give way in this
-  order: the facts, the name beside the mark, the spend, the search field (to its icon),
-  the title's last part (shortened). The page's actions past the first two move into its
+  order: the facts, the name beside the mark, the spend, the word *New* (to its plus), the
+  search field (to its icon), the title's last part (shortened). The page's actions past the first two move into its
   `⋯` menu. Nothing overflows at 130% text.
 - **B11. The phone does not change.**
 - **B12. Keys and assistive technology.** The present shortcuts keep working. Focus goes

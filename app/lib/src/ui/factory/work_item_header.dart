@@ -185,19 +185,8 @@ class WorkItemHeader extends StatelessWidget {
   Widget _meta(BuildContext context) {
     final e = Ember.of(context);
     final muted = e.small.tint(e.muted);
-    final underBar = _underBar(context);
+    if (_underBar(context)) return _barMeta(context);
     final parts = <Widget>[
-      if (underBar) ...[
-        Flexible(
-          child: Text(
-            project,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: muted,
-          ),
-        ),
-        Text(' · ', style: muted),
-      ],
       Flexible(
         child: Text(
           meta.stageWords,
@@ -245,10 +234,6 @@ class WorkItemHeader extends StatelessWidget {
           ),
         ),
       ],
-      if (underBar) ...[
-        Text(' · ', style: muted),
-        Flexible(child: _id(context)),
-      ],
     ];
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -256,6 +241,45 @@ class WorkItemHeader extends StatelessWidget {
         meta.stage,
         const SizedBox(width: Space.s8),
         ...parts,
+      ],
+    );
+  }
+
+  /// The facts under the shell's bar. They wrap rather than cut, the project
+  /// and the id the breadcrumb held last, so the stage is always read whole.
+  Widget _barMeta(BuildContext context) {
+    final e = Ember.of(context);
+    final muted = e.small.tint(e.muted);
+    Widget fact(Widget child) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('· ', style: muted),
+        Flexible(child: child),
+      ],
+    );
+    return Wrap(
+      spacing: Space.s4,
+      runSpacing: Space.s4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            meta.stage,
+            const SizedBox(width: Space.s8),
+            Flexible(child: Text(meta.stageWords, style: muted)),
+          ],
+        ),
+        if (meta.host case final host? when host.isNotEmpty)
+          fact(Text(host, style: muted)),
+        if (meta.model case final model? when model.isNotEmpty)
+          fact(Text(model, style: e.mono.tint(e.muted))),
+        if (meta.pr case final pr? when pr.isNotEmpty)
+          fact(_link(pr, style: e.small.tint(e.accent), onTap: meta.onOpenPr)),
+        if (meta.spend case final spend? when spend.isNotEmpty)
+          fact(Text(spend, style: e.mono.tint(e.muted))),
+        fact(Text(project, style: muted)),
+        fact(_id(context)),
       ],
     );
   }

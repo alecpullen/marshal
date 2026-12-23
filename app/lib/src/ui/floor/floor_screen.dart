@@ -1199,8 +1199,10 @@ class _FloorScreenState extends State<FloorScreen> {
         setState(() => _detailTarget = null);
         widget.onCloseOrder?.call();
       },
+      // A place's facts say something of the place: with an item open the
+      // path names the item, and the count would read as the item's.
       facts: [
-        if (state == null)
+        if (state == null && shown == null)
           Text(
             '$open open',
             style: Ember.of(context).small.tint(Ember.of(context).muted),

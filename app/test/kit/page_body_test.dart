@@ -98,6 +98,8 @@ void main() {
           bar:
               ({
                 required title,
+                parentLabel,
+                onParent,
                 subtitle,
                 extras = const [],
                 facts = const [],

@@ -84,16 +84,20 @@ class _PlanUsageIndicatorState extends State<PlanUsageIndicator> {
     builder: (context, _) {
       final figure = widget.model.fullest;
       if (figure == null) return const SizedBox.shrink();
+      final share = figure.fraction.clamp(0.0, 1.0);
+      final value = '${(share * 100).round()}%';
       return Padding(
-        padding: const EdgeInsets.only(right: Space.s8),
-        child: UsageIndicator(
-          TelemetryUsage(
-            fraction: figure.fraction,
+        padding: const EdgeInsets.only(right: Space.s12),
+        child: _anchor(
+          LineMeter(
+            icon: '⚡',
+            value: value,
+            fraction: share,
             fault: figure.fault,
+            tooltip:
+                'Plan usage: $value${figure.fault ? ', near the limit' : ''}',
             onTap: _toggle,
-            anchor: _anchor,
           ),
-          width: Space.s32 * 3,
         ),
       );
     },

@@ -232,7 +232,7 @@ class TopBar extends StatelessWidget {
     final factStart = children.length;
     children.addAll(facts);
     final usageIndex = usage == null ? -1 : children.length;
-    if (usage != null) children.add(UsageIndicator(usage));
+    if (usage != null) children.add(_UsageIndicator(usage));
     final actionStart = children.length;
     children.addAll(actions);
     return _WideRow(
@@ -331,7 +331,7 @@ class TopBar extends StatelessWidget {
                     ),
                   if (!giveWay) ...extras,
                   if (!giveWay) ...facts,
-                  if (usage != null && !giveWay) UsageIndicator(usage),
+                  if (usage != null && !giveWay) _UsageIndicator(usage),
                   ...actions,
                 ],
               ),
@@ -410,13 +410,10 @@ class SpendMeter extends StatelessWidget {
 /// The plan usage indicator: one `Meter` inside the bar, as the spend meter
 /// is. Its label is `⚡`, its value the percentage, and a fault is drawn in
 /// `err`. Tapping it opens the usage popover.
-class UsageIndicator extends StatelessWidget {
-  const UsageIndicator(this.usage, {super.key, this.width = Space.s32 * 4});
+class _UsageIndicator extends StatelessWidget {
+  const _UsageIndicator(this.usage);
 
   final TelemetryUsage usage;
-
-  /// The meter's width at the text's ordinary size.
-  final double width;
 
   @override
   Widget build(BuildContext context) {
@@ -433,7 +430,7 @@ class UsageIndicator extends StatelessWidget {
           )
         : Meter(label: '⚡', value: value, fraction: share, tooltip: tooltip);
     final indicator = SizedBox(
-      width: MediaQuery.textScalerOf(context).scale(width),
+      width: MediaQuery.textScalerOf(context).scale(Space.s32 * 4),
       child: Press(
         onTap: usage.onTap,
         semanticLabel: tooltip,

@@ -1015,8 +1015,9 @@ class _ShellState extends State<Shell> {
     );
   }
 
+  /// The number the navigation's *Now* row badges, which is how many Now's
+  /// *Needs you* holds: the bar's tray says the same one.
   int get _needs =>
-      widget.needsYou ??
       widget.nav.fixed
           .where((place) => place.kind == PlaceKind.now)
           .firstOrNull
@@ -1035,6 +1036,7 @@ class _ShellState extends State<Shell> {
 
   Widget _fixedGroup(BuildContext context) {
     final spend = StudioBar.showsSpend(context) ? widget.spendToday : null;
+    final newLabel = StudioBar.showsNewLabel(context);
     final key = (
       widget.planUsage,
       spend,
@@ -1042,6 +1044,7 @@ class _ShellState extends State<Shell> {
       _needs,
       widget.onNew != null,
       widget.onNewWorkItem != null,
+      newLabel,
     );
     if (key != _fixedKey) {
       _fixedKey = key;
@@ -1053,6 +1056,7 @@ class _ShellState extends State<Shell> {
         onNeedsYou: _openNeeds,
         onNewConversation: widget.onNew == null ? null : _barNewConversation,
         onNewWorkItem: widget.onNewWorkItem == null ? null : _barNewWorkItem,
+        newLabel: newLabel,
       );
     }
     return _fixed!;

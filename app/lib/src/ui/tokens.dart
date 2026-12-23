@@ -589,6 +589,9 @@ abstract final class Layout {
   static const double barSearchNarrow = 200;
   static const double barSearchIcon = 900;
 
+  /// The window below which the bar's *New* is its plus alone.
+  static const double barNewLabel = 960;
+
   /// Fixed width and height of one DAG node card: the height carries its
   /// status word as well as its title (design-system.md §4, §10).
   static const double dagNodeWidth = 200;

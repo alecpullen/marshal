@@ -15,7 +15,11 @@ class BarFixedGroup extends StatelessWidget {
     required this.onNeedsYou,
     required this.onNewConversation,
     required this.onNewWorkItem,
+    required this.newLabel,
   });
+
+  /// Whether *New* is written beside its plus; false where room is short.
+  final bool newLabel;
 
   final ProviderUsageModel? usage;
 
@@ -36,7 +40,7 @@ class BarFixedGroup extends StatelessWidget {
         if (usage case final usage?) PlanUsageIndicator(usage),
         if (spend != null) ...[
           SpendMeter(label: spend, tooltip: spendTooltip),
-          const SizedBox(width: Space.s8),
+          const SizedBox(width: Space.s12),
         ],
         IconBtn(
           Glyphs.tray,
@@ -45,12 +49,13 @@ class BarFixedGroup extends StatelessWidget {
           onTap: onNeedsYou,
         ),
         if (onNewConversation case final conversation?) ...[
-          const SizedBox(width: Space.s8),
+          const SizedBox(width: Space.s12),
           newMenu(
             onConversation: conversation,
             onWorkItem: onNewWorkItem,
-            anchor: (context, toggle) =>
-                IconBtn(Glyphs.plus, tooltip: 'New', onTap: toggle),
+            anchor: (context, toggle) => newLabel
+                ? Btn('New', icon: Glyphs.plus, onTap: toggle)
+                : IconBtn(Glyphs.plus, tooltip: 'New', onTap: toggle),
           ),
         ],
       ],

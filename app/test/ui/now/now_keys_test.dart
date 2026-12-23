@@ -354,7 +354,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
-    var newWork = 0;
+    var cleared = 0;
     String? opened;
     final entry = NowEntry(
       host: 'local',
@@ -374,7 +374,8 @@ void main() {
           now: now,
           selectedHost: 'local',
           selectedId: 'wo-1',
-          onNewWork: () => newWork++,
+          projectFilter: 'marshal',
+          onClearProject: () => cleared++,
           onOpenFullPage: (each) => opened = each.id,
         ),
       ),
@@ -382,13 +383,13 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    // The header's button holds the keyboard, as Tab would leave it.
-    Focus.of(tester.element(find.text('New work item'))).requestFocus();
+    // The filter's button holds the keyboard, as Tab would leave it.
+    Focus.of(tester.element(find.byIcon(Glyphs.xmark))).requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
 
-    expect(newWork, 1, reason: 'Enter activates the focused control');
+    expect(cleared, 1, reason: 'Enter activates the focused control');
     expect(
       opened,
       isNull,

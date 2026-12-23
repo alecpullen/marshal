@@ -121,6 +121,7 @@ import 'package:marshal_app/src/model/recall_model.dart';
 import 'package:marshal_app/src/model/terminal_session.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/now_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
@@ -418,12 +419,12 @@ model.ThreadRef _shellThread(
 );
 
 /// The sidebar the shell's fixture draws, at [place].
-NavModel shellNavFor(Place place) => NavModel(
+NavModel shellNavFor(Place place, {int needsYou = 3}) => NavModel(
   fixed: [
     NavPlace(
       kind: PlaceKind.now,
       label: 'Now',
-      count: 3,
+      count: needsYou,
       active: place.kind == PlaceKind.now,
     ),
     NavPlace(
@@ -1072,6 +1073,19 @@ Widget _shellWork({
   );
 }
 
+/// How many entries the Now fixture's *Needs you* holds.
+int _nowNeedsYou() {
+  final (:asks, :floor, :statuses) = _nowFixture();
+  return nowGroups(
+        asks: asks,
+        orders: floor.allOrders,
+        statuses: statuses,
+        now: shellNow,
+      )
+      .where((group) => group.kind == NowGroupKind.needsYou)
+      .fold(0, (total, group) => total + group.entries.length);
+}
+
 /// Every desktop place the one bar is drawn on, in the order the navigation
 /// lists them.
 const barPlaceNames = [
@@ -1104,7 +1118,8 @@ Widget barPlace(String name, {bool usage = true}) {
     'project' => const Place.project(id: '/home/u/marshal'),
     _ => const Place(PlaceKind.settings, section: 'general'),
   };
-  final nav = shellNavFor(place);
+  // The navigation's Now row badges what Now's own fixture says needs you.
+  final nav = shellNavFor(place, needsYou: _nowNeedsYou());
   Widget content() => switch (name) {
     'now' => _now(),
     'work' => _work(host: 'local', id: 'wo-rebase', pages: true),
@@ -1137,7 +1152,6 @@ Widget barPlace(String name, {bool usage = true}) {
     planUsage: usage ? _plans() : null,
     spendToday: r'$4.20 today',
     spendTooltip: r'Daily spend: $4.20 of $20.00',
-    needsYou: 2,
     onRetry: () {},
     onSelect: (_) {},
     onLeaveSettings: () {},

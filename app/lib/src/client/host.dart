@@ -187,15 +187,21 @@ class HostRegistry extends ChangeNotifier {
   final HostDiscovery discovery;
   final FleetFor _fleetFor;
   final _hosts = <Host>[];
+  bool _discovered = false;
 
   /// Every host found so far, in discovery order.
   List<Host> get hosts => List.unmodifiable(_hosts);
+
+  /// Whether a discovery pass has come back: before it has, an empty [hosts]
+  /// means nothing is known yet rather than that no host is listed.
+  bool get discovered => _discovered;
 
   /// Finds the hosts again, and starts the ones that are new. A host already
   /// known is left alone: its stream is the fresher truth, and a host being
   /// down is not a reason to forget it.
   Future<void> discover() async {
     final specs = await discovery();
+    _discovered = true;
     var added = false;
     for (final spec in specs) {
       final known = _hosts.any(

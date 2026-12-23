@@ -58,6 +58,7 @@ class FleetStore extends ChangeNotifier {
   static String setupDoneKey(String host) => 'setup.done.$host';
   final _states = <String, _HostState>{};
   final _wiring = <String, _HostWiring>{};
+  final _read = <String>{};
   bool _disposed = false;
 
   /// The clock a relative age is read against. Injected so a test (and
@@ -300,9 +301,17 @@ class FleetStore extends ChangeNotifier {
   String? failure(String host) => _state(host).failure;
 
   /// Whether a snapshot read of [host] has come back since this store started,
-  /// answered or failed. It never goes back to false. False means nothing is
-  /// known of the host yet, which is loading and not a host that is silent.
-  bool hasRead(String host) => _state(host).read;
+  /// answered or failed. It never goes back to false, even for a host the
+  /// fleet later forgets or discovers again. False means nothing is known of
+  /// the host yet, which is loading and not a host that is silent.
+  bool hasRead(String host) => _read.contains(host);
+
+  /// Whether [host]'s first snapshot is still worth waiting for: none has come
+  /// back yet, and the fleet either names [host] or has not finished
+  /// discovering its hosts. A host the fleet has listed and does not name is
+  /// never read, so a page waiting on it would wait forever.
+  bool awaitsRead(String host) =>
+      !hasRead(host) && (!_registry.discovered || _ownerOf(host) != null);
 
   /// The newest coordinator delta [host] sent, or null when it has sent none:
   /// one coordinated task's assignments and the result it reported back
@@ -402,7 +411,7 @@ class FleetStore extends ChangeNotifier {
       if (sessionsRead == state.sessionsReads) {
         state.sessions = _sessionsFrom(sessions, state, null);
       }
-      state.read = true;
+      _read.add(host);
       notifyListeners();
     } catch (error) {
       if (_disposed || generation != state.generation) return;
@@ -423,7 +432,7 @@ class FleetStore extends ChangeNotifier {
         cause = (errors.$1 ?? errors.$2 ?? errors.$3)?.error ?? error;
       }
       state.failure = describeFailure(cause);
-      state.read = true;
+      _read.add(host);
       notifyListeners();
     }
   }
@@ -1178,10 +1187,6 @@ class _HostState {
   bool externalAgent = false;
 
   String? failure;
-
-  /// Whether a snapshot read of this host has come back since the store
-  /// started, answered or failed. It never goes back to false.
-  bool read = false;
 
   /// Who holds each agent, by agent id: what the host's last hold delta said
   /// (agent control, decision 6).

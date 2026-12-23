@@ -47,7 +47,12 @@ void main() {
     ),
   ], now: now);
 
-  Future<void> pumpStartPage(WidgetTester tester, ModelFixture fixture) async {
+  Future<void> pumpStartPage(
+    WidgetTester tester,
+    ModelFixture fixture, {
+    String host = 'local',
+    String? clientHost,
+  }) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -59,13 +64,13 @@ void main() {
           store: fixture.store,
           newWorkFor: (host, projectRoot) => NewWorkModel.forProject(
             project(projectRoot),
-            fixture.clientFor(host),
+            fixture.clientFor(clientHost ?? host),
             host: host,
             setup: fixture.store.setup(host),
             setupOf: fixture.store.setup,
           ),
         ),
-        initialPlace: const Place.conversation(host: 'local', id: root),
+        initialPlace: Place.conversation(host: host, id: root),
       ),
     );
     await tester.pump();
@@ -100,6 +105,47 @@ void main() {
     final send = tester.widget<Btn>(find.widgetWithText(Btn, 'Send'));
     expect(send.onTap, isNotNull);
   });
+
+  testWidgets('a host the fleet does not list is not trapped loading', (
+    tester,
+  ) async {
+    final fixture = (await tester.runAsync(startFixture))!;
+    await tester.runAsync(() => fixture.store.refresh('peer'));
+
+    await pumpStartPage(tester, fixture, host: 'ghost', clientHost: 'local');
+
+    expect(
+      find.byType(ProjectComposer),
+      findsOneWidget,
+      reason: 'nothing will ever read a host the fleet does not list',
+    );
+    expect(find.text('ghost did not answer.'), findsOneWidget);
+  });
+
+  testWidgets(
+    'a host forgotten while its page is open is not trapped loading',
+    (tester) async {
+      final fixture = (await tester.runAsync(startFixture))!;
+      await tester.runAsync(() async {
+        await fixture.store.refresh('local');
+        await fixture.store.refresh('peer');
+      });
+
+      await pumpStartPage(tester, fixture);
+      expect(find.byType(ProjectComposer), findsOneWidget);
+
+      await tester.runAsync(() async => fixture.registry.forget('local'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.byType(ProjectComposer),
+        findsOneWidget,
+        reason: 'the composer draws and says the host did not answer',
+      );
+      expect(find.text('local did not answer.'), findsOneWidget);
+    },
+  );
 
   testWidgets('a host that failed says so and recovers', (tester) async {
     final fixture = (await tester.runAsync(startFixture))!;

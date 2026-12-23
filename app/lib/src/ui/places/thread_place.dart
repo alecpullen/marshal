@@ -1302,7 +1302,7 @@ class ComposerPlaceHost extends StatelessWidget {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
-        if (!store.hasRead(host)) {
+        if (store.awaitsRead(host)) {
           return const Padding(
             padding: EdgeInsets.all(Layout.pageSide),
             child: StateMessage.loading(),

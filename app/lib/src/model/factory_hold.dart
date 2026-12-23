@@ -199,10 +199,6 @@ class HoldView {
   /// release or extend the hold after confirming (D1, D4).
   bool get unnamedPair => unnamed && callerUnnamed;
 
-  /// Whether everyone is asked to confirm, because the owner cannot be told
-  /// from anyone else (D16).
-  bool get confirmEveryone => unnamedPair;
-
   String get heading {
     final who = mine ? 'you' : holder;
     return taking ? 'Held by $who, taking effect' : 'Held by $who';
@@ -263,7 +259,7 @@ class HoldView {
       return 'The end time has passed. Extend the hold, release it, or let it '
           'go: a day after asking, anyone may release it.';
     }
-    if (confirmEveryone) {
+    if (unnamedPair) {
       return 'The end time has passed. Extend the hold, release it, or let it '
           'go.';
     }

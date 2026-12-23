@@ -185,6 +185,28 @@ void main() {
     expect(_button(tester, 'Extend').onTap, isNotNull);
   });
 
+  testWidgets('with names off an unnamed caller confirms before releasing', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      HoldAsk.release,
+      _Commands(hold: _hold(kind: 'unidentified', name: null)),
+    );
+    expect(
+      find.textContaining(
+        'Names are off: anyone here may have taken this hold',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(namesOffWords), findsNothing);
+    expect(_button(tester, 'Release').onTap, isNull, reason: 'no mode yet');
+
+    await tester.tap(find.widgetWithText(Btn, handBackLabel));
+    await tester.pump();
+    expect(_button(tester, 'Release').onTap, isNotNull);
+  });
+
   testWidgets(
     'with names off a named caller is refused and told how to fix it',
     (tester) async {

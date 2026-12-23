@@ -143,7 +143,7 @@ void main() {
     );
     expect(view.mine, isFalse);
     expect(view.unnamed, isTrue);
-    expect(view.confirmEveryone, isTrue);
+    expect(view.unnamedPair, isTrue);
     expect(view.admits('release_hold'), isTrue);
     expect(view.admits('extend_hold'), isTrue);
     expect(view.holdNote('release_hold'), isNull);
@@ -158,7 +158,7 @@ void main() {
       caller: const Actor(kind: 'unidentified'),
     );
     expect(view.unnamed, isTrue);
-    expect(view.confirmEveryone, isTrue);
+    expect(view.unnamedPair, isTrue);
     expect(view.admits('release_hold'), isTrue);
     expect(view.admits('extend_hold'), isTrue);
   });
@@ -166,7 +166,7 @@ void main() {
   test('with names off a named caller is refused release and extend', () {
     final view = _view(_hold(kind: 'unidentified', name: null), caller: _alex);
     expect(view.unnamed, isTrue);
-    expect(view.confirmEveryone, isFalse);
+    expect(view.unnamedPair, isFalse);
     expect(view.admits('release_hold'), isFalse);
     expect(view.admits('extend_hold'), isFalse);
     expect(view.holdNote('release_hold'), contains('only an unnamed caller'));

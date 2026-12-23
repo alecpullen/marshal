@@ -705,6 +705,7 @@ class AgentStatus {
     this.model,
     this.provider,
     this.preset,
+    this.effort,
     this.interrupted,
     this.versionWarning,
     this.held,
@@ -782,6 +783,9 @@ class AgentStatus {
   final String? model;
   final String? provider;
   final String? preset;
+  /// Effort is the effort an external agent answers with, by its own name;
+  /// empty for Marshal's own.
+  final String? effort;
   final bool? interrupted;
   /// VersionWarning, when non-empty, says the agent runs a marshal other
   /// than the daemon's, in the daemon's own words: "agent runs marshal
@@ -865,6 +869,7 @@ class AgentStatus {
       model: json['model'] as String?,
       provider: json['provider'] as String?,
       preset: json['preset'] as String?,
+      effort: json['effort'] as String?,
       interrupted: json['interrupted'] as bool?,
       versionWarning: json['versionWarning'] as String?,
       held: json['held'] as bool?,
@@ -958,6 +963,9 @@ class AgentStatus {
     }
     if (preset != null) {
       json['preset'] = preset;
+    }
+    if (effort != null) {
+      json['effort'] = effort;
     }
     if (interrupted != null) {
       json['interrupted'] = interrupted;
@@ -9024,6 +9032,7 @@ class ExternalAgent {
     required this.title,
     this.signIn,
     this.problem,
+    this.options,
     this.version,
     this.changed,
   });
@@ -9053,6 +9062,9 @@ class ExternalAgent {
   final String? signIn;
   /// Problem is why a turn would be refused now, in the agent's terms.
   final String? problem;
+  /// Options is what the entry last offered (O6): its model and effort
+  /// choices, without current values.
+  final List<AgentOption>? options;
   /// Version is an installed agent's version; Changed says its program is
   /// no longer the one Marshal put there.
   final String? version;
@@ -9090,6 +9102,10 @@ class ExternalAgent {
       title: json['title'] as String,
       signIn: json['signIn'] as String?,
       problem: json['problem'] as String?,
+      options: _listOrNull(
+        json['options'],
+        (value) => _object(value, AgentOption.fromJson),
+      ),
       version: json['version'] as String?,
       changed: json['changed'] as bool?,
     );
@@ -9138,12 +9154,149 @@ class ExternalAgent {
     if (problem != null) {
       json['problem'] = problem;
     }
+    if (options != null) {
+      json['options'] = [
+        for (final value in options!) value.toJson(),
+      ];
+    }
     if (version != null) {
       json['version'] = version;
     }
     if (changed != null) {
       json['changed'] = changed;
     }
+    return json;
+  }
+}
+
+/// AgentOption is one choice an external agent offers for a session: its model,
+/// or its effort. The names and descriptions are the agent's own words.
+class AgentOption {
+  const AgentOption({
+    required this.id,
+    required this.category,
+    required this.name,
+    this.current,
+    required this.values,
+  });
+
+  final String id;
+  /// Category is "model" or "thought_level"; no other category is reported.
+  final String category;
+  final String name;
+  /// Current is the value in use, or the person's choice when it has not been
+  /// applied yet; "" when neither is known.
+  final String? current;
+  final List<AgentOptionValue> values;
+
+  factory AgentOption.fromJson(Map<String, dynamic> json) {
+    return AgentOption(
+      id: json['id'] as String,
+      category: json['category'] as String,
+      name: json['name'] as String,
+      current: json['current'] as String?,
+      values: _list(
+        json['values'],
+        (value) => _object(value, AgentOptionValue.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['category'] = category;
+    json['name'] = name;
+    if (current != null) {
+      json['current'] = current;
+    }
+    json['values'] = [
+      for (final value in values) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// AgentOptionValue is one value of an option.
+class AgentOptionValue {
+  const AgentOptionValue({
+    required this.value,
+    required this.name,
+    this.description,
+  });
+
+  final String value;
+  final String name;
+  final String? description;
+
+  factory AgentOptionValue.fromJson(Map<String, dynamic> json) {
+    return AgentOptionValue(
+      value: json['value'] as String,
+      name: json['name'] as String,
+      description: json['description'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['value'] = value;
+    json['name'] = name;
+    if (description != null) {
+      json['description'] = description;
+    }
+    return json;
+  }
+}
+
+/// AgentOptions is GET /api/sessions/{id}/agent-options' answer. Options is
+/// never null; it is empty when the session's agent has not said what it offers.
+class AgentOptions {
+  const AgentOptions({
+    required this.options,
+  });
+
+  final List<AgentOption> options;
+
+  factory AgentOptions.fromJson(Map<String, dynamic> json) {
+    return AgentOptions(
+      options: _list(
+        json['options'],
+        (value) => _object(value, AgentOption.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['options'] = [
+      for (final value in options) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// AgentOptionRequest is POST /api/sessions/{id}/agent-options' body. It answers
+/// AgentOptions, with the choice made.
+class AgentOptionRequest {
+  const AgentOptionRequest({
+    required this.id,
+    required this.value,
+  });
+
+  final String id;
+  final String value;
+
+  factory AgentOptionRequest.fromJson(Map<String, dynamic> json) {
+    return AgentOptionRequest(
+      id: json['id'] as String,
+      value: json['value'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['value'] = value;
     return json;
   }
 }
@@ -31974,6 +32127,7 @@ class SpawnRequest {
     this.routing,
     this.workspace,
     this.agent,
+    this.agentOptions,
   });
 
   final String project;
@@ -32010,6 +32164,10 @@ class SpawnRequest {
   /// project's default, and MarshalAgent is Marshal's own whatever that
   /// default is.
   final String? agent;
+  /// AgentOptions is the first choice of the external agent's options
+  /// (option id to value); read only when the start runs on an external
+  /// agent.
+  final Map<String, String>? agentOptions;
 
   factory SpawnRequest.fromJson(Map<String, dynamic> json) {
     return SpawnRequest(
@@ -32027,6 +32185,10 @@ class SpawnRequest {
       routing: json['routing'],
       workspace: json['workspace'] as String?,
       agent: json['agent'] as String?,
+      agentOptions: _mapOrNull(
+        json['agentOptions'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -32071,6 +32233,9 @@ class SpawnRequest {
     }
     if (agent != null) {
       json['agent'] = agent;
+    }
+    if (agentOptions != null) {
+      json['agentOptions'] = agentOptions!;
     }
     return json;
   }
@@ -33185,6 +33350,7 @@ class WireBand {
     this.children,
     this.model,
     this.provider,
+    this.effort,
     this.estimatedTokens,
     this.maxTokens,
   });
@@ -33212,6 +33378,9 @@ class WireBand {
   /// when the route is unknown.
   final String? model;
   final String? provider;
+  /// Effort is the effort an external agent's session answers at, by the
+  /// agent's own name; omitted when it has none or the session is Marshal's.
+  final String? effort;
   /// EstimatedTokens and MaxTokens are the source's context-pack token
   /// usage; nil when the capacity is unknown.
   final int? estimatedTokens;
@@ -33244,6 +33413,7 @@ class WireBand {
       ),
       model: json['model'] as String?,
       provider: json['provider'] as String?,
+      effort: json['effort'] as String?,
       estimatedTokens: (json['estimatedTokens'] as num?)?.toInt(),
       maxTokens: (json['maxTokens'] as num?)?.toInt(),
     );
@@ -33291,6 +33461,9 @@ class WireBand {
     }
     if (provider != null) {
       json['provider'] = provider;
+    }
+    if (effort != null) {
+      json['effort'] = effort;
     }
     if (estimatedTokens != null) {
       json['estimatedTokens'] = estimatedTokens;
@@ -33723,6 +33896,7 @@ class FleetDelta {
     this.model,
     this.provider,
     this.preset,
+    this.effort,
     this.subagents,
     this.pendingKind,
     this.gate,
@@ -33755,6 +33929,8 @@ class FleetDelta {
   final String? model;
   final String? provider;
   final String? preset;
+  /// Effort is the effort an external agent answers with, by its own name.
+  final String? effort;
   /// Subagents is the session's child list, whole. A delta that carries it
   /// replaces the agent's list; a delta that does not says nothing about it.
   /// An empty list is the agent's report that it has no children, which is
@@ -33804,6 +33980,7 @@ class FleetDelta {
       model: json['model'] as String?,
       provider: json['provider'] as String?,
       preset: json['preset'] as String?,
+      effort: json['effort'] as String?,
       subagents: _listOrNull(
         json['subagents'],
         (value) => _object(value, WorkerSubagent.fromJson),
@@ -33861,6 +34038,9 @@ class FleetDelta {
     }
     if (preset != null) {
       json['preset'] = preset;
+    }
+    if (effort != null) {
+      json['effort'] = effort;
     }
     if (subagents != null) {
       json['subagents'] = [

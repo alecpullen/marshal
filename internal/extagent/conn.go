@@ -137,10 +137,10 @@ func (c *conn) newSession(ctx context.Context, cwd string) (sessionResult, error
 // loadSession reopens a session the agent already holds, in cwd. The updates
 // it sends while it loads are the session's own history replayed, so they are
 // discarded.
-func (c *conn) loadSession(ctx context.Context, id, cwd string) error {
+func (c *conn) loadSession(ctx context.Context, id, cwd string) (sessionResult, error) {
 	dir, err := filepath.Abs(cwd)
 	if err != nil {
-		return err
+		return sessionResult{}, err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, callBound)
@@ -150,11 +150,15 @@ func (c *conn) loadSession(ctx context.Context, id, cwd string) error {
 
 	c.setLoading(true)
 	defer c.setLoading(false)
-	if err := c.api.Call(ctx, methodLoadSession, params, nil); err != nil {
-		return c.signIn(err)
+	var result sessionResult
+	if err := c.api.Call(ctx, methodLoadSession, params, &result); err != nil {
+		return sessionResult{}, c.signIn(err)
+	}
+	if result.SessionID == "" {
+		result.SessionID = id
 	}
 	c.setSession(id)
-	return nil
+	return result, nil
 }
 
 // deleteSession ends a session the agent holds, and what it remembers of it.
@@ -210,6 +214,22 @@ func (c *conn) setMode(ctx context.Context, id string, set modeSet, mode string)
 		break
 	}
 	return fmt.Errorf("%s did not change to mode %q", c.title, mode)
+}
+
+// setConfigOption sets one config option of a session and answers the options
+// the agent offers afterwards, which is what checks the next change against.
+func (c *conn) setConfigOption(ctx context.Context, id, configID, value string) ([]configOption, error) {
+	ctx, cancel := context.WithTimeout(ctx, callBound)
+	defer cancel()
+
+	params := map[string]any{"sessionId": id, "configId": configID, "value": value}
+	var result struct {
+		ConfigOptions []configOption `json:"configOptions"`
+	}
+	if err := c.api.Call(ctx, methodSetConfigOption, params, &result); err != nil {
+		return nil, c.signIn(err)
+	}
+	return result.ConfigOptions, nil
 }
 
 // prompt sends one text block to a session and answers the turn's stop reason.

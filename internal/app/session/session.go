@@ -353,13 +353,18 @@ type State struct {
 	offPathSamples []OffPathTiming
 	offPathAgg     map[string]*OffPathAggregate
 	activeRoute    RouteInfo
-	turnToolCache  map[string]registry.ToolResult
-	toolCacheOrder []string
-	toolCacheBytes int
-	activity       Activity
-	plan           []string
-	todos          []db.TodoItem
-	activeSkills   map[string]bool
+	// externalRoute is the route an external agent's session answers on, set
+	// by SetExternalRoute; externalRouteSet tells "not an external session"
+	// from "an external session whose model is not known yet".
+	externalRoute    RouteInfo
+	externalRouteSet bool
+	turnToolCache    map[string]registry.ToolResult
+	toolCacheOrder   []string
+	toolCacheBytes   int
+	activity         Activity
+	plan             []string
+	todos            []db.TodoItem
+	activeSkills     map[string]bool
 	// skillOrder records activation sequence per skill so eviction can pick
 	// the least-recently-activated. Kept separate from activeSkills because
 	// ActiveSkills() must stay alphabetically sorted for prefix caching —
@@ -4156,6 +4161,46 @@ func (s *State) ActiveRoute() RouteInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.activeRoute
+}
+
+// SetExternalRoute marks the session as one an external agent answers, with the
+// model and effort it answers on, by the agent's names. Both may be empty.
+func (s *State) SetExternalRoute(model, effort string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.externalRoute = RouteInfo{Model: model, Thinking: effort}
+	s.externalRouteSet = true
+}
+
+// IsExternalRoute reports whether the session is marked as one an external
+// agent answers.
+func (s *State) IsExternalRoute() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.externalRouteSet
+}
+
+// DisplayRoute is the route a person is told the session answers on: the
+// external agent's when there is one, else the running turn's, else the active
+// one. ok is false when no model is known. Marshal's own calls use ActiveRoute.
+func (s *State) DisplayRoute() (RouteInfo, bool) {
+	s.mu.Lock()
+	external, extSet := s.externalRoute, s.externalRouteSet
+	s.mu.Unlock()
+	if extSet {
+		if external.Model == "" {
+			return RouteInfo{}, false
+		}
+		return external, true
+	}
+	info, ok := s.TurnRoute()
+	if !ok {
+		info = s.ActiveRoute()
+	}
+	if info.Model == "" {
+		return RouteInfo{}, false
+	}
+	return info, true
 }
 
 func (s *State) SetActivity(a Activity) {

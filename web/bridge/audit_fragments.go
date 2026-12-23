@@ -148,6 +148,7 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/sessions/{id}/cancel":                            {Fragment: "cancelled a session"},
 	"POST /api/sessions/{id}/steer":                             {Fragment: "steered a session"},
 	"POST /api/sessions/{id}/mode":                              {Fragment: "changed the mode of a session"},
+	"POST /api/sessions/{id}/agent-options":                     {Fragment: "changed an agent option of a session"},
 	"DELETE /api/sessions/{id}":                                 {Fragment: "deleted a session"},
 	"POST /api/sessions/{id}/load":                              {Fragment: "loaded a session"},
 	"POST /api/sessions/{id}/commands/{name}":                   {Fragment: "ran a command in a session"},

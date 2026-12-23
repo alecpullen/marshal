@@ -907,6 +907,11 @@ func wireError(err error) string {
 			// only report as the feature being absent. F-SEC-37.
 			return rpcErr.Message
 		case invalidParams:
+			if rpcErr.safeMessage {
+				// A server-authored refusal sentence (an agent option the
+				// session will not set), safe to send as it stands (F-SEC-37).
+				return rpcErr.Message
+			}
 			return "invalid params"
 		case internalError:
 			return "internal error"
@@ -1171,5 +1176,15 @@ func (s *Server) failure(herr error) error {
 		}
 		return &jsonRPCError{Code: serverError, Message: wired.Message, Data: data}
 	}
-	return &jsonRPCError{Code: codeFor(herr), Message: herr.Error()}
+	out := &jsonRPCError{Code: codeFor(herr), Message: herr.Error()}
+	var coded *jsonRPCError
+	if errors.As(herr, &coded) {
+		out.safeMessage = coded.safeMessage
+		if coded.safeMessage {
+			// The mark is tied to the sentence it was declared safe for: a
+			// wrapper's own text is never sent verbatim under F-SEC-37.
+			out.Message = coded.Message
+		}
+	}
+	return out
 }

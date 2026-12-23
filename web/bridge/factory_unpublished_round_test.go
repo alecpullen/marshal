@@ -364,6 +364,121 @@ func TestPublishedRoundStillWaitsOnChecks(t *testing.T) {
 	}
 }
 
+// TestRetryOfStoppedItemResumesThenRestacks: the journal of the fault — an
+// implement turn complete, a restack that could not make its base, a stack
+// that made the new base, a spawn refused and a park resuming into spawn — is
+// carried by a restack once the person's retry clears the decision (spec D3,
+// D4): the worker resumes, and the restack follows from the unpublished head,
+// never another spawn.
+func TestRetryOfStoppedItemResumesThenRestacks(t *testing.T) {
+	now := time.Date(2026, 12, 23, 11, 15, 0, 0, time.UTC)
+	i := unpublishedRoundItem()
+	// The retry set the item repairing and cleared the worker_failed decision.
+	i.State = "repairing"
+	i.BaseSHA = "new-base"
+	i.PRs[0].Draft = true
+	i.Stack = &FactoryStack{BaseBranch: "main", Kind: factoryStackTarget, State: factoryStackStacked}
+	i.Workers[0].Parked = true
+	w := &i.Workers[0]
+	i.Effects = []FactoryEffect{
+		{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Worker: w, Outcome: &FactoryOutcome{
+			EffectID: "implement-1", Confirmed: true,
+			Report: &FactoryReport{OperationID: "implement-1", Outcome: "complete", BaseSHA: "base", HeadSHA: i.Rounds[0].HeadSHA, InputsAccessible: true},
+		}},
+		{ID: "restack-1", Kind: "restack", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: w, Outcome: &FactoryOutcome{EffectID: "restack-1", Confirmed: true, Error: "conflict", BaseSHA: ""}},
+		{ID: "stack-1", Kind: "stack", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "stack-1", Confirmed: true, BaseSHA: "new-base"}},
+		{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "spawn-1", Confirmed: true, Error: "spawn did not run: no agent carries its ownership tag"}},
+		{ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: w, ResumeTo: "spawn", Outcome: &FactoryOutcome{EffectID: "park-1", Confirmed: true}},
+	}
+
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "resume" || e.WorkerRole != "implementer" {
+		t.Fatalf("derived %+v, want the parked worker resumed", e)
+	}
+	resumed, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{EffectID: e.ID, Confirmed: true}, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, e, err = AdvanceFactory(resumed, FactoryObservation{}, now.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "restack" || e.WorkerRole != "implementer" {
+		t.Fatalf("derived %+v after the resume, want a restack", e)
+	}
+	if e.ExpectedHead != i.Rounds[0].HeadSHA || e.ExpectedBase != "base" {
+		t.Fatalf("the restack expects %s..%s, want base..%s", e.ExpectedBase, e.ExpectedHead, i.Rounds[0].HeadSHA)
+	}
+	for _, effect := range got.Effects {
+		if effect.Kind == "spawn" && effect.ID != "spawn-1" {
+			t.Fatalf("the retry spawned over the unpublished round: %+v", got.Effects)
+		}
+	}
+}
+
+// TestUnpublishedRoundAfterStackPublishesOnSameBase: an unpublished round whose
+// base is the item's stacked base owes a publish, never a spawn.
+func TestUnpublishedRoundAfterStackPublishesOnSameBase(t *testing.T) {
+	now := time.Date(2026, 12, 23, 11, 15, 0, 0, time.UTC)
+	i := unpublishedRoundItem()
+	i.State = "implementing"
+	i.Workers[0].Parked = false
+	w := &i.Workers[0]
+	i.Effects = []FactoryEffect{
+		{ID: "stack-1", Kind: "stack", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "stack-1", Confirmed: true, BaseSHA: "base"}},
+		{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: w, Outcome: &FactoryOutcome{EffectID: "spawn-1", Confirmed: true, Error: "spawn did not run"}},
+	}
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "publish" || e.ExpectedHead != i.Rounds[0].HeadSHA {
+		t.Fatalf("derived %+v (decision %+v), want the unpublished head published", e, got.Decision)
+	}
+}
+
+// TestFailedSpawnOnFirstRunRetriesAsSpawn: a first run has no unpublished round
+// to carry, so its failed spawn is retried as a spawn.
+func TestFailedSpawnOnFirstRunRetriesAsSpawn(t *testing.T) {
+	now := time.Date(2026, 12, 23, 11, 15, 0, 0, time.UTC)
+	i := loopItem()
+	i.State = "implementing"
+	i.Effects = []FactoryEffect{
+		{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "spawn-1", Confirmed: true, Error: "spawn did not run"}},
+	}
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "implementer" {
+		t.Fatalf("derived %+v (decision %+v), want a spawn retried", e, got.Decision)
+	}
+}
+
+// TestLostImplementerWithUnpublishedRoundStillSpawns: with no implementer that
+// holds a checkout there is nothing to resume, so the step after the stack is a
+// spawn.
+func TestLostImplementerWithUnpublishedRoundStillSpawns(t *testing.T) {
+	now := time.Date(2026, 12, 23, 11, 15, 0, 0, time.UTC)
+	i := unpublishedRoundItem()
+	i.State = "checking"
+	i.BaseSHA = "new-base"
+	i.Workers = nil
+	i.Effects = []FactoryEffect{
+		{ID: "stack-1", Kind: "stack", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "stack-1", Confirmed: true, BaseSHA: "new-base"}},
+	}
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "implementer" {
+		t.Fatalf("derived %+v (decision %+v), want a spawn", e, got.Decision)
+	}
+}
+
 // TestAdoptedHeadRoundNotUnpublished: an adoption naming the round's head means
 // the PR is not on another head, so the round is not unpublished.
 func TestAdoptedHeadRoundNotUnpublished(t *testing.T) {

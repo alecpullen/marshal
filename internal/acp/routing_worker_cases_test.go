@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"marshal/internal/interaction"
 )
 
 // turnPresets is the preset a turn of each task class runs on, through the
@@ -146,6 +148,32 @@ func TestSessionWithoutRoutingIsStillUnrouted(t *testing.T) {
 	reloadSession(t, m, work, id)
 	t.Cleanup(func() { _ = m.Close(context.Background(), id) })
 	requireEveryClassOn(t, turnPresets(t, m, id), "cloud/default-model")
+}
+
+// TestSessionLoadKeepsAskAndVerify: a session started in Ask with the verify
+// grant is restored that way after its runtime is closed and loaded again.
+func TestSessionLoadKeepsAskAndVerify(t *testing.T) {
+	m, work := newWorkerRoutingManager(t)
+	params := `{"cwd":` + jsonString(work) + `,"mcpServers":[],"policy":{"mode":"ask","verify":true}}`
+	v, err := m.Create(context.Background(), json.RawMessage(params))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.(SessionResponse).SessionID
+	if err := m.Close(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	reloadSession(t, m, work, id)
+	t.Cleanup(func() { _ = m.Close(context.Background(), id) })
+
+	rt, ok := m.Get(id)
+	if !ok {
+		t.Fatalf("session %s has no runtime after load", id)
+	}
+	st := rt.State.InteractionState()
+	if st.Mode != interaction.ModeAsk || !st.Verify || st.Auto || st.System {
+		t.Fatalf("loaded interaction state = %+v, want ask with Verify on and no other modifiers", st)
+	}
 }
 
 // TestWorkerRouteRoleMustBeAKnownRole: a role the engine has no binding for is

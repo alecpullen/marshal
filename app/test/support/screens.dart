@@ -5955,6 +5955,22 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'composer · marshal options',
+    ready: () => _marshalComposer(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _marshalComposer(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · marshal model menu',
+    ready: () => const _ComposerWithModelMenu(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _ComposerWithModelMenu(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'plan run',
     ready: () => _runScreen(),
     states: {
@@ -6807,6 +6823,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · marshal options',
+    ready: () => _marshalThreadScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _marshalThreadScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'thread with inspector',
     ready: () => _threadScreen(inspector: _inspectorState()),
     states: {
@@ -7482,6 +7506,98 @@ Widget _externalThreadScreen({
       agentTitle: 'Claude Agent',
     ),
     inspector: _inspectorState(tab: InspectorTab.overview),
+  );
+}
+
+/// A host's models for a start on Marshal's own agent: thirty, so a long
+/// menu has to scroll within the menu.
+ModelsConfig _marshalModelsConfig() => ModelsConfig(
+  providers: const {},
+  models: const ModelSlots(default_: 'local/qwen3'),
+  overrides: const {},
+  discovered: {
+    'local': [
+      for (var i = 0; i < 30; i++)
+        DiscoveredModel(id: 'model-$i', thinkingLevels: const ['low', 'high']),
+      const DiscoveredModel(id: 'qwen3', thinkingLevels: ['low', 'high']),
+    ],
+  },
+  customAgents: const [],
+  budgets: const Budgets(
+    dailyUSD: 0,
+    perAgentUSD: 0,
+    onDailyCap: 'warn',
+    onAgentCap: 'warn',
+  ),
+);
+
+/// Marshal's own session options, as the daemon reports them
+/// (docs/session-model-choice): thirty models, so the menu is long.
+contract.AgentOptions _marshalAgentOptions({
+  String current = 'local/model-0',
+}) => contract.AgentOptions(
+  options: [
+    contract.AgentOption(
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      current: current,
+      values: [
+        for (var i = 0; i < 30; i++)
+          contract.AgentOptionValue(
+            value: 'local/model-$i',
+            name: 'model-$i',
+            description: 'local',
+          ),
+      ],
+    ),
+    const contract.AgentOption(
+      id: 'effort',
+      category: 'thought_level',
+      name: 'Effort',
+      current: 'high',
+      values: [
+        contract.AgentOptionValue(value: '', name: 'Default'),
+        contract.AgentOptionValue(value: 'low', name: 'Low'),
+        contract.AgentOptionValue(value: 'high', name: 'High'),
+      ],
+    ),
+  ],
+);
+
+/// Marshal's own session options for a fixture, read once it is built.
+AgentOptionsModel _marshalOptions() {
+  final model = AgentOptionsModel(
+    read: () async => _marshalAgentOptions(),
+    set: (id, value) async => _marshalAgentOptions(current: 'local/model-1'),
+  );
+  unawaited(model.refresh());
+  return model;
+}
+
+/// A thread on Marshal's own agent with its model and effort chips.
+Widget _marshalThreadScreen({StateKind? state}) {
+  final view = ThreadViewState();
+  final composer = ComposerModel.fixture(view: view);
+  return _threadScreen(
+    thread: model.ThreadRef(
+      host: 'local',
+      id: 'a-1',
+      project: '/home/u/marshal',
+      title: 'Clean up the test fixtures',
+      kind: model.ThreadKind.agent,
+      status: model.ThreadStatus.idle,
+      headline: 'Removing the fixtures nobody reads',
+      model: 'model-0',
+      lastActive: DateTime.utc(2026, 11, 17, 4, 10),
+    ),
+    view: view,
+    state: state,
+    composer: ThreadComposer(
+      model: composer,
+      view: view,
+      agentOptions: _marshalOptions(),
+    ),
   );
 }
 
@@ -10798,6 +10914,7 @@ NewWorkModel _composerModel() => NewWorkModel(
   spawn: (request) async => const contract.SpawnResult(agentID: 'a-9'),
   options: const {},
   notes: const {},
+  models: () async => _marshalModelsConfig(),
 );
 
 /// A start composer whose Agent chip holds an external agent: with the model
@@ -10846,6 +10963,75 @@ Widget _externalComposer({required bool withOptions, StateKind? state}) =>
       state: state,
       initialOptionsOpen: true,
     );
+
+/// The start composer with Marshal's own agent chosen and its overrides open,
+/// so the Model and Effort chips the host's models fill are what the shot
+/// shows.
+Widget _marshalComposer({StateKind? state}) => ProjectComposer(
+  model: _composerModel(),
+  project: '/home/u/marshal',
+  host: 'local',
+  now: shellNow,
+  state: state,
+  drafts: const [],
+  initialOptionsOpen: true,
+);
+
+/// The start composer with Marshal's Model menu open, so the long list of
+/// thirty models — scrolling within the menu — is what the shot shows. The
+/// menu is opened as a person does, through the composer's own chip control,
+/// found in the tree the composer built.
+class _ComposerWithModelMenu extends StatefulWidget {
+  const _ComposerWithModelMenu({this.state});
+
+  final StateKind? state;
+
+  @override
+  State<_ComposerWithModelMenu> createState() => _ComposerWithModelMenuState();
+}
+
+class _ComposerWithModelMenuState extends State<_ComposerWithModelMenu> {
+  bool _opened = false;
+  int _frames = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+  }
+
+  void _open() {
+    if (_opened || !mounted) return;
+    VoidCallback? toggle;
+    void visit(Element element) {
+      if (toggle != null) return;
+      final widget = element.widget;
+      if (widget is Btn &&
+          widget.label.startsWith('Model:') &&
+          widget.onTap != null) {
+        toggle = widget.onTap;
+        return;
+      }
+      element.visitChildren(visit);
+    }
+
+    (context as Element).visitChildren(visit);
+    if (toggle == null) {
+      // The composer reads its host's models over a frame or two: ask for
+      // another frame and look again.
+      if (_frames++ < 4) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+        WidgetsBinding.instance.scheduleFrame();
+      }
+      return;
+    }
+    _opened = true;
+    toggle!();
+  }
+
+  @override
+  Widget build(BuildContext context) => _marshalComposer(state: widget.state);
+}
 
 /// One project's composer (agent-first Studio, task 2) with its unfinished
 /// [drafts] in the Options menu, or with none.

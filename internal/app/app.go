@@ -3617,7 +3617,25 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	// runtime's own resolver (whose engine and store caches survive the
 	// reload) is deliberately untouched here — rebuilds never clear it.
 	resolver := newRoutedProviderResolver(cfg, rt.DataDir, rt.AuthResolver).withSessionID(rt.State.SessionID())
-	if route, rp, rErr := resolver.Resolve("edit"); rErr == nil {
+	// A chosen model or effort outranks the session's own route, so an
+	// unrelated settings change does not show the default again.
+	choice := rt.State.RouteChoice()
+	var route routing.Route
+	var rp provider.Provider
+	var rErr error
+	switch {
+	case choice.Model != "":
+		route, rp, rErr = resolver.ResolveTurnModel(choice.Model, choice.Thinking, routing.RoleImplementer)
+	case choice.Thinking != "":
+		var base routing.Route
+		base, rp, rErr = resolver.Resolve("edit")
+		if rErr == nil {
+			route, rp, rErr = resolver.ResolveTurnModel(base.Preset.Ref(), choice.Thinking, routing.RoleImplementer)
+		}
+	default:
+		route, rp, rErr = resolver.Resolve("edit")
+	}
+	if rErr == nil {
 		rt.State.SetActiveRoute(session.RouteInfo{
 			Role:             route.Role,
 			Preset:           route.Preset.Ref(),

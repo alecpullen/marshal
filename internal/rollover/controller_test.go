@@ -184,6 +184,7 @@ func TestController_Archive_MapsMessagesToTurns(t *testing.T) {
 	msgs := []schema.ChatMessage{
 		{Role: schema.RoleUser, Content: "hello"},
 		{Role: schema.RoleAssistant, Content: "world"},
+		{Role: schema.RoleUser, Content: "continue", CompactionScaffold: true},
 	}
 	if err := c.Archive(context.Background(), msgs); err != nil {
 		t.Fatalf("Archive: %v", err)
@@ -197,8 +198,8 @@ func TestController_Archive_MapsMessagesToTurns(t *testing.T) {
 	call := store.archived[0]
 	store.mu.Unlock()
 
-	if len(call.turns) != 2 {
-		t.Fatalf("expected 2 turns, got %d", len(call.turns))
+	if len(call.turns) != 3 {
+		t.Fatalf("expected 3 turns, got %d", len(call.turns))
 	}
 	if call.turns[0].TurnSeq != 0 {
 		t.Errorf("turn[0].TurnSeq = %d, want 0", call.turns[0].TurnSeq)
@@ -209,6 +210,9 @@ func TestController_Archive_MapsMessagesToTurns(t *testing.T) {
 	if call.turns[0].Content != "hello" {
 		t.Errorf("turn[0].Content = %q, want %q", call.turns[0].Content, "hello")
 	}
+	if call.turns[0].CompactionScaffold {
+		t.Errorf("turn[0].CompactionScaffold = true, want false")
+	}
 	if call.turns[1].TurnSeq != 1 {
 		t.Errorf("turn[1].TurnSeq = %d, want 1", call.turns[1].TurnSeq)
 	}
@@ -217,6 +221,21 @@ func TestController_Archive_MapsMessagesToTurns(t *testing.T) {
 	}
 	if call.turns[1].Content != "world" {
 		t.Errorf("turn[1].Content = %q, want %q", call.turns[1].Content, "world")
+	}
+	if call.turns[1].CompactionScaffold {
+		t.Errorf("turn[1].CompactionScaffold = true, want false")
+	}
+	if call.turns[2].TurnSeq != 2 {
+		t.Errorf("turn[2].TurnSeq = %d, want 2", call.turns[2].TurnSeq)
+	}
+	if call.turns[2].Role != "user" {
+		t.Errorf("turn[2].Role = %q, want %q", call.turns[2].Role, "user")
+	}
+	if call.turns[2].Content != "continue" {
+		t.Errorf("turn[2].Content = %q, want %q", call.turns[2].Content, "continue")
+	}
+	if !call.turns[2].CompactionScaffold {
+		t.Errorf("turn[2].CompactionScaffold = false, want true")
 	}
 }
 

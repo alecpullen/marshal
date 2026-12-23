@@ -766,11 +766,110 @@ func TestSummarizeAndContinueResetsArchiveCursor(t *testing.T) {
 	runner.SetRollover(&Rollover{Controller: nil, State: state, Cursor: 9})
 
 	wire := []schema.ChatMessage{{Role: schema.RoleUser, Content: "goal"}}
-	if _, err := runner.summarizeAndContinue(context.Background(), p, "test-model", wire, "goal", nil); err != nil {
+	fresh, err := runner.summarizeAndContinue(context.Background(), p, "test-model", wire, "goal", nil)
+	if err != nil {
 		t.Fatalf("summarizeAndContinue: %v", err)
 	}
 	if runner.Rollover.Cursor != 0 {
 		t.Fatalf("cursor after the summary rebuild = %d, want 0", runner.Rollover.Cursor)
+	}
+	if len(fresh) < 3 {
+		t.Fatalf("rebuilt wire has %d messages, want at least 3", len(fresh))
+	}
+	tail := fresh[len(fresh)-3:]
+	wantRoles := []schema.Role{schema.RoleUser, schema.RoleAssistant, schema.RoleUser}
+	for i, msg := range tail {
+		if msg.Role != wantRoles[i] {
+			t.Errorf("tail[%d].Role = %q, want %q", i, msg.Role, wantRoles[i])
+		}
+		if !msg.CompactionScaffold {
+			t.Errorf("tail[%d] is not marked as compaction scaffold", i)
+		}
+	}
+}
+
+// TestRolloverAndContinueMarksArchivedScaffold pins the archive marker across
+// two successive in-turn rebuilds: the original goal stays eligible, each
+// rebuilt generation's copied goal, summary and continuation are marked, and
+// a real answer generated afterwards stays unmarked.
+func TestRolloverAndContinueMarksArchivedScaffold(t *testing.T) {
+	store := newRecordingRolloverStore()
+	ctrl := newRecordingController(store, rollover.Policy{})
+	if err := ctrl.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	state := newRolloverTestState(t)
+	runner := &Runner{
+		Registry:             registry.New(),
+		Policy:               policy.NewEngine(&config.Config{}, nil),
+		State:                state,
+		Model:                "test-model",
+		MaxTurnContextTokens: 1000,
+	}
+	runner.SetRollover(&Rollover{Controller: ctrl, State: state})
+
+	goal := "quartz release decision"
+	wire := []schema.ChatMessage{{Role: schema.RoleUser, Content: goal}}
+
+	fresh, err := rolloverAndContinue(context.Background(), runner, runner.Provider, runner.Model, wire, goal, runner.MaxTurnContextTokens, runner.ResponseFormat)
+	if err != nil {
+		t.Fatalf("first rolloverAndContinue: %v", err)
+	}
+	fresh, err = rolloverAndContinue(context.Background(), runner, runner.Provider, runner.Model, fresh, goal, runner.MaxTurnContextTokens, runner.ResponseFormat)
+	if err != nil {
+		t.Fatalf("second rolloverAndContinue: %v", err)
+	}
+	finalWire := append(append([]schema.ChatMessage{}, fresh...), schema.ChatMessage{
+		Role:    schema.RoleAssistant,
+		Content: "the later real answer",
+	})
+	if _, err := runner.Rollover.flushArchive(context.Background(), finalWire); err != nil {
+		t.Fatalf("flushArchive: %v", err)
+	}
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+
+	gen1 := store.archived["gen-1"]
+	if len(gen1) != 1 {
+		t.Fatalf("gen-1 archived %d rows, want 1: %+v", len(gen1), gen1)
+	}
+	if gen1[0].Role != "user" || gen1[0].Content != goal {
+		t.Errorf("gen-1 row = %+v, want the unmarked original goal", gen1[0])
+	}
+	if gen1[0].CompactionScaffold {
+		t.Errorf("gen-1 original goal is marked as scaffold")
+	}
+
+	for _, genID := range []string{"gen-2", "gen-3"} {
+		var marked []db.ArchivedTurn
+		for _, turn := range store.archived[genID] {
+			if turn.CompactionScaffold {
+				marked = append(marked, turn)
+			}
+		}
+		if len(marked) != 3 {
+			t.Fatalf("%s marked rows = %d, want 3: %+v", genID, len(marked), marked)
+		}
+		if marked[0].Role != "user" || marked[0].Content != goal {
+			t.Errorf("%s copied goal = %+v, want unedited user goal", genID, marked[0])
+		}
+		if marked[1].Role != "assistant" {
+			t.Errorf("%s summary role = %q, want assistant", genID, marked[1].Role)
+		}
+		if marked[2].Role != "user" {
+			t.Errorf("%s continuation role = %q, want user", genID, marked[2].Role)
+		}
+	}
+
+	var answers []db.ArchivedTurn
+	for _, turn := range store.archived["gen-3"] {
+		if !turn.CompactionScaffold && turn.Role == "assistant" && turn.Content == "the later real answer" {
+			answers = append(answers, turn)
+		}
+	}
+	if len(answers) != 1 {
+		t.Errorf("gen-3 unmarked later answer count = %d, want 1", len(answers))
 	}
 }
 

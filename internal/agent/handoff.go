@@ -41,9 +41,9 @@ func (r *Runner) summarizeAndContinue(ctx context.Context, p provider.Provider, 
 	fresh = r.appendSkillBodies(fresh)
 	markCacheAnchor(fresh)
 	fresh = append(fresh,
-		schema.ChatMessage{Role: schema.RoleUser, Content: goal},
-		schema.ChatMessage{Role: schema.RoleAssistant, Content: "Progress summary (earlier transcript was compacted to fit the context budget):\n\n" + summary},
-		schema.ChatMessage{Role: schema.RoleUser, Content: continueInstruction(r.hasTool("transcript_read"))},
+		schema.ChatMessage{Role: schema.RoleUser, Content: goal, CompactionScaffold: true},
+		schema.ChatMessage{Role: schema.RoleAssistant, Content: "Progress summary (earlier transcript was compacted to fit the context budget):\n\n" + summary, CompactionScaffold: true},
+		schema.ChatMessage{Role: schema.RoleUser, Content: continueInstruction(r.hasTool("transcript_read")), CompactionScaffold: true},
 	)
 	// The rebuilt slice REPLACES the wire the archival cursor indexes into, so
 	// a cursor left over from the discarded window sits past the end of the new

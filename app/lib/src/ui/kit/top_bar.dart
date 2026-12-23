@@ -8,6 +8,7 @@ import 'btn.dart';
 import 'dot.dart';
 import 'hairline.dart';
 import 'icon_btn.dart';
+import 'menu.dart';
 import 'meter.dart';
 import 'press.dart';
 import 'surface.dart';
@@ -258,7 +259,9 @@ class TopBar extends StatelessWidget {
         extras.isEmpty &&
         facts.isEmpty &&
         usage == null &&
-        actions.every((action) => action is IconBtn);
+        actions.every(
+          (action) => action is IconBtn || (action is Menu && action.icon),
+        );
     final second = inline
         ? false
         : giveWay

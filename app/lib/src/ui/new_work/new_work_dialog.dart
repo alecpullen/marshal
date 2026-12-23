@@ -26,10 +26,10 @@ Sheet newWorkDialog(
 }) {
   final isWorkOrder = model.kind == NewWorkKind.workItem;
   return Sheet(
-    title: isWorkOrder ? 'New work item' : 'Start a new agent',
+    title: isWorkOrder ? 'New work item' : 'New conversation',
     actions: [
       Btn.primary(
-        isWorkOrder ? 'Review handoff' : 'Start',
+        isWorkOrder ? 'Review plan' : 'Start',
         onTap: () async {
           if (model.kind == NewWorkKind.workItem) {
             // "Work item" opens the handoff review with the prompt as the
@@ -166,12 +166,15 @@ class _NewWorkFormState extends State<NewWorkForm> {
                             for (final option in chip.options)
                               MenuChoice(
                                 option,
-                                option == chip.value
-                                    ? 'The ${chip.name.toLowerCase()} this '
-                                          'agent starts with'
-                                    : 'Change the '
-                                          '${chip.name.toLowerCase()} to '
-                                          '$option',
+                                chip.details[option] ??
+                                    (option == chip.value
+                                        ? 'The '
+                                              '${chip.name.toLowerCase()} '
+                                              'this agent starts with'
+                                        : 'Change the '
+                                              '${chip.name.toLowerCase()} to '
+                                              '$option'),
+                                selected: option == chip.value,
                                 onSelect: () =>
                                     model.setChoice(chip.name, option),
                               ),

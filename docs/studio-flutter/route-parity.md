@@ -267,6 +267,8 @@ until the work it names lands.
 | POST | `/api/sessions` | — | dropped: the app starts work through spawn; the web client’s own session create and list have no caller |
 | GET | `/api/sessions/all` | sessionIndex |  |
 | DELETE | `/api/sessions/X` | deleteSession | agent control, decision 5: the thread header deletes an idle conversation |
+| GET | `/api/sessions/X/agent-options` | agentOptions | the external agent's model and effort options for one session |
+| POST | `/api/sessions/X/agent-options` | setAgentOption | chooses one of the agent's options for a session |
 | GET | `/api/sessions/X/access` | access |  |
 | PATCH | `/api/sessions/X/access` | — | dropped: the PATCH that changes access has no caller; a session’s access is answered through the asks |
 | POST | `/api/sessions/X/cancel` | cancel |  |

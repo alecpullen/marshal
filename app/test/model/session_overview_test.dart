@@ -102,6 +102,8 @@ ThreadRef _thread({
   String? model,
   String? provider,
   String? preset,
+  String? agent,
+  String? effort,
   int? contextPct,
   List<WorkerSubagent>? subagents,
 }) => ThreadRef(
@@ -119,6 +121,8 @@ ThreadRef _thread({
   model: model,
   provider: provider,
   preset: preset,
+  agent: agent,
+  effort: effort,
   contextPct: contextPct,
   subagents: subagents,
 );
@@ -1602,6 +1606,42 @@ void main() {
         reason: 'the thread plan is not borrowed either',
       );
       store.dispose();
+    });
+
+    test('an external agent carries its own model and effort, no route', () {
+      final store = StackStore.seeded(_stack());
+      final external = _overview(
+        store,
+        thread: _thread(
+          agent: 'Claude Agent',
+          model: 'Opus 5.6',
+          effort: 'High',
+        ),
+      );
+      expect(external.agent, 'Claude Agent');
+      expect(external.model, 'Opus 5.6');
+      expect(external.effort, 'High');
+      expect(external.provider, isNull);
+      expect(external.preset, isNull);
+      store.dispose();
+
+      // An older daemon reports Marshal's own route for the session: none of
+      // it is shown on an external agent.
+      final old = StackStore.seeded(_stack());
+      final stale = _overview(
+        old,
+        thread: _thread(
+          agent: 'Claude Agent',
+          model: 'deepseek-v4.1-flash',
+          provider: 'ollama-cloud',
+          preset: 'ollama-cloud/deepseek-v4.1-flash',
+        ),
+      );
+      expect(stale.agent, 'Claude Agent');
+      expect(stale.model, isNull);
+      expect(stale.provider, isNull);
+      expect(stale.preset, isNull);
+      old.dispose();
     });
 
     test('an omitted Fleet percentage stays unknown', () {

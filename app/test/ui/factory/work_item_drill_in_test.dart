@@ -246,7 +246,7 @@ void main() {
         factoryEvent(i, 'implement_started', 'step $i'),
     ];
 
-    await show(tester, item(history: history(30)), height: 600);
+    await show(tester, item(history: history(30)), height: 400);
     await tester.drag(find.byType(Scrollable), const Offset(0, -300));
     await tester.pump();
     final read = tester
@@ -257,7 +257,7 @@ void main() {
 
     // The store polls and one more entry arrives, appended: the reader stays
     // where they were.
-    await show(tester, item(history: history(31)), height: 600);
+    await show(tester, item(history: history(31)), height: 400);
     await tester.pump();
     expect(find.text('step 31'), findsOneWidget);
     expect(

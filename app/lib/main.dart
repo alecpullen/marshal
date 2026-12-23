@@ -23,6 +23,7 @@ import 'src/menu/desktop_stub.dart'
 import 'src/menu/model.dart'
     show TrayHostLine, TrayReach, trayUnavailablePreference;
 import 'src/model/access_model.dart';
+import 'src/model/agent_options_model.dart';
 import 'src/model/agents_model.dart';
 import 'src/model/agent_registry_model.dart';
 import 'src/model/audit_log_model.dart';
@@ -667,6 +668,12 @@ Future<void> main([List<String> args = const []]) async {
         // decides whether what came back is text: a filter would refuse a
         // text file that has no extension and offer a binary named .txt.
         pick: pickTextFile,
+      ),
+      // An external agent's model and effort for one session, read and
+      // changed through that thread's own host (docs/external-agent-options).
+      agentOptionsFor: (thread) => AgentOptionsModel.forSession(
+        _clientFor(hosts, thread.host),
+        thread.id,
       ),
       // The new-work dialog starts on the thread's own host and may start
       // on any other that answers with a project (spec D10, P8 plan 2

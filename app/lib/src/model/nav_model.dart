@@ -7,12 +7,13 @@ import 'floor_model.dart' show FloorOrderSummary;
 import 'place.dart';
 import 'rack_model.dart' show RackSlot;
 import 'thread_ref.dart';
-import 'work_item_model.dart' show threadOfItem;
+import 'work_item_model.dart' show isHistoricalItem, threadOfItem;
 
 /// The fixed places that sit above the projects in the sidebar; the rest of
-/// [NavModel.fixed] sits below them (Now, Work, Pull requests
-/// and Marshal above the tree; Automations, Library and Settings at its foot).
-const navAboveProjects = 4;
+/// [NavModel.fixed] sits below them (Now, Work, Conversations, Pull requests,
+/// Marshal and Library above the projects; Automations and Settings at the
+/// foot — studio-work-layout S1).
+const navAboveProjects = 6;
 
 /// How old an idle thread must be to count as earlier (F2 Decisions): an
 /// agent that is idle and was last active more than a day ago.
@@ -25,8 +26,12 @@ class NavPlace {
     required this.kind,
     required this.label,
     this.count,
+    this.note,
     this.active = false,
   });
+
+  /// Words the row says in place of [count]: "1 ready".
+  final String? note;
 
   final PlaceKind kind;
   final String label;
@@ -45,15 +50,17 @@ class NavPlace {
       other.kind == kind &&
       other.label == label &&
       other.count == count &&
+      other.note == note &&
       other.active == active;
 
   @override
-  int get hashCode => Object.hash(kind, label, count, active);
+  int get hashCode => Object.hash(kind, label, count, note, active);
 
   @override
   String toString() =>
       'NavPlace(${kind.name}, "$label"'
       '${count == null ? '' : ', $count'}'
+      '${note == null ? '' : ', $note'}'
       '${active ? ', active' : ''})';
 }
 
@@ -69,7 +76,15 @@ class NavProject {
     this.active = false,
     this.host,
     this.hosts = const [],
+    this.openItems = 0,
+    this.running = false,
   });
+
+  /// How many work items it has open (studio-work-layout S3).
+  final int openItems;
+
+  /// Something of its is running now.
+  final bool running;
 
   /// The project's id: its root, as both hosts and places name it.
   final String id;
@@ -131,7 +146,7 @@ class NavProject {
 class NavModel {
   const NavModel({required this.fixed, required this.projects});
 
-  /// The six fixed places in the design's order: the first
+  /// The fixed places in the design's order: the first
   /// [navAboveProjects] sit above the projects, the rest below.
   final List<NavPlace> fixed;
 
@@ -277,11 +292,8 @@ bool isEarlier(ThreadRef thread, DateTime now) =>
 
 /// The sidebar for [place], from what [store] holds.
 ///
-/// The places read Now, Work, Pull requests, Marshal (Studio redesign
-/// R2). The plan also lists Conversations after Pull requests, but no place
-/// lists conversations: they are the threads under each project, so the row
-/// is not drawn rather than invented (recorded in
-/// docs/studio-flutter/design-system.md, "Sidebar places").
+/// The places read Now, Work, Conversations, Pull requests, Marshal and
+/// Library, with Automations and Settings at the foot (studio-work-layout S1).
 ///
 /// [needsYou] is how many entries Now's *Needs you* holds, which its row
 /// counts.
@@ -313,6 +325,18 @@ NavModel buildNavModel(
   // Now's own count of what needs the person, when the caller has it: the
   // fleet's queue alone knows nothing of work items.
   final inboxCount = needsYou ?? store.inbox().length;
+  // Work's open count, and each project's, from the items the store holds.
+  final openByProject = <(String, String), int>{};
+  for (final host in store.hosts) {
+    for (final item
+        in factory?.items(host: host.name) ?? const <FactoryItem>[]) {
+      if (isHistoricalItem(item)) continue;
+      final thread = threadOfItem(host.name, item);
+      final key = (host.name, thread.project);
+      openByProject[key] = (openByProject[key] ?? 0) + 1;
+    }
+  }
+  final openItems = openByProject.values.fold(0, (a, b) => a + b);
   final fixed = [
     NavPlace(
       kind: PlaceKind.now,
@@ -323,12 +347,21 @@ NavModel buildNavModel(
     NavPlace(
       kind: PlaceKind.floor,
       label: _label(PlaceKind.floor),
+      count: _countOrNull(openItems),
       active: place.kind == PlaceKind.floor,
+    ),
+    // Conversations holds every project's threads (S5): a thread's own place
+    // lights it, as the list beside the thread is that place's.
+    NavPlace(
+      kind: PlaceKind.chats,
+      label: 'Conversations',
+      active: place.kind == PlaceKind.chats || place.kind == PlaceKind.thread,
     ),
     NavPlace(
       kind: PlaceKind.pulls,
       label: _label(PlaceKind.pulls),
       count: _countOrNull(pullsReady),
+      note: pullsReady > 0 ? '$pullsReady ready' : null,
       active: place.kind == PlaceKind.pulls,
     ),
     // Marshal is the cross-project conversation the operator opens Studio to
@@ -339,8 +372,8 @@ NavModel buildNavModel(
       active: place.kind == PlaceKind.marshal,
     ),
     for (final kind in const [
-      PlaceKind.automations,
       PlaceKind.library,
+      PlaceKind.automations,
       PlaceKind.settings,
     ])
       NavPlace(kind: kind, label: _label(kind), active: place.kind == kind),
@@ -400,15 +433,17 @@ NavModel buildNavModel(
   }
 
   final projects =
-      [for (final builder in byProject.values) builder.build(place, now)]
-        ..sort((a, b) {
-          final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
-          if (byName != 0) return byName;
-          // Two hosts listing one root are two rows when they are not grouped,
-          // so the host settles the order as the id does.
-          final byHost = (a.host ?? '').compareTo(b.host ?? '');
-          return byHost != 0 ? byHost : a.id.compareTo(b.id);
-        });
+      [
+        for (final builder in byProject.values)
+          builder.build(place, now, openByProject),
+      ]..sort((a, b) {
+        final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        if (byName != 0) return byName;
+        // Two hosts listing one root are two rows when they are not grouped,
+        // so the host settles the order as the id does.
+        final byHost = (a.host ?? '').compareTo(b.host ?? '');
+        return byHost != 0 ? byHost : a.id.compareTo(b.id);
+      });
 
   return NavModel(fixed: List.unmodifiable(fixed), projects: projects);
 }
@@ -462,7 +497,11 @@ class _ProjectBuilder {
     _threads.addAll(threads);
   }
 
-  NavProject build(Place place, DateTime now) {
+  NavProject build(
+    Place place,
+    DateTime now,
+    Map<(String, String), int> openItems,
+  ) {
     final current = [
       for (final thread in _threads)
         if (!isEarlier(thread, now)) thread,
@@ -486,6 +525,11 @@ class _ProjectBuilder {
       active: active,
       host: host,
       hosts: List.unmodifiable(_hosts),
+      openItems: _hosts.fold(
+        0,
+        (n, each) => n + (openItems[(each, root)] ?? 0),
+      ),
+      running: _threads.any((thread) => thread.status == ThreadStatus.running),
     );
   }
 

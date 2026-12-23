@@ -32,6 +32,7 @@ class ProjectComposer extends StatefulWidget {
     this.onSetUpModel,
     this.inSheet = false,
     this.state,
+    this.initialOptionsOpen = false,
   });
 
   final NewWorkModel model;
@@ -71,6 +72,10 @@ class ProjectComposer extends StatefulWidget {
   /// a person opened, which says what its model says.
   final StateKind? state;
 
+  /// Whether the non-prompt controls start open. False for a person, who opens
+  /// them with the Options button; a fixture that shows the chips opens them.
+  final bool initialOptionsOpen;
+
   /// The label the non-prompt controls sit behind (design-system.md §5: at
   /// most one primary action, and the prompt is what a person came to write).
   static const optionsLabel = 'Options';
@@ -91,6 +96,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
   @override
   void initState() {
     super.initState();
+    _options = widget.initialOptionsOpen;
     widget.model.addListener(_syncPrompt);
     _prompt.addListener(_syncToModel);
     unawaited(widget.model.load());
@@ -163,7 +169,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
         final isWorkOrder = model.kind == NewWorkKind.workItem;
         final submitLabel = model.starting
             ? 'Starting…'
-            : (isWorkOrder ? 'Review handoff' : 'Send');
+            : (isWorkOrder ? 'Review plan' : 'Send');
         final promptLabel = isWorkOrder
             ? 'Work item brief'
             : (model.promptOptional
@@ -261,7 +267,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
         return PageBody(
           // The page's own name is what it does; the project it does it in
           // sits above the input, where a person checks it before typing.
-          title: isWorkOrder ? 'New work item' : 'Start a new agent',
+          title: _heading,
           subtitle: '${projectName(root)} on $activeHost',
           children: children,
         );
@@ -322,11 +328,14 @@ class _ProjectComposerState extends State<ProjectComposer> {
                       for (final option in chip.options)
                         MenuChoice(
                           option,
-                          option == chip.value
-                              ? 'The ${chip.name.toLowerCase()} this agent '
-                                    'starts with'
-                              : 'Change the '
-                                    '${chip.name.toLowerCase()} to $option',
+                          chip.details[option] ??
+                              (option == chip.value
+                                  ? 'The ${chip.name.toLowerCase()} this agent '
+                                        'starts with'
+                                  : 'Change the '
+                                        '${chip.name.toLowerCase()} to '
+                                        '$option'),
+                          selected: option == chip.value,
                           onSelect: () => model.setChoice(chip.name, option),
                         ),
                     ],
@@ -446,6 +455,10 @@ class _ProjectComposerState extends State<ProjectComposer> {
     detail: 'The lists that fill the prompt may have moved',
   );
 
+  String get _heading => widget.model.kind == NewWorkKind.workItem
+      ? 'New work item'
+      : 'New conversation';
+
   /// One §7 state, shown where the composer would be: a project that could not
   /// be read has nothing to start in, and a fixture pumps it here rather than
   /// inventing a prompt.
@@ -455,7 +468,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
       onTap: () => Navigator.of(context).maybePop(),
     );
     return PageBody(
-      title: 'Start a new agent',
+      title: _heading,
       subtitle: projectName(widget.project),
       children: [
         switch (state) {
@@ -479,7 +492,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
             action: back,
           ),
           StateKind.planned => StateMessage.planned(
-            name: 'Start a new agent',
+            name: _heading,
             note: 'Not built yet',
           ),
         },

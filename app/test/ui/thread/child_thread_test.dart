@@ -17,6 +17,8 @@ import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 
+import 'support.dart' show unfold;
+
 /// A transport these tests never use: every store here is seeded or injects
 /// its own fetcher, so no request is sent and no socket is opened.
 class _UnusedTransport implements Transport {
@@ -288,12 +290,15 @@ void main() {
 
   testWidgets('a row that started a subagent opens it', (tester) async {
     final opened = <int>[];
+    final store = StackStore.seeded(parentSnapshot());
+    final view = ThreadViewState();
+    unfold(store, view);
     await pump(
       tester,
       ThreadScreen(
         thread: thread(),
-        store: StackStore.seeded(parentSnapshot()),
-        view: ThreadViewState(),
+        store: store,
+        view: view,
         onOpenSubagent: opened.add,
       ),
     );

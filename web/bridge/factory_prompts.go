@@ -904,7 +904,8 @@ func factoryEarlierFindingID(round, index int) string {
 // back for repair (design D5): any blocking finding, any severity the factory
 // cannot classify, and on an approval's first review every should-fix finding.
 // On a repeat review a should-fix finding outside the repair goes to the
-// backlog instead of sending the item back, and a nit never sends it back.
+// backlog instead of sending the item back, and a nit never sends it back. A
+// defect the item's change introduced is never outside the repair (design D1).
 func factoryFindingSendsBack(f ReviewFinding, repeat bool) bool {
 	switch f.Severity {
 	case "nit":
@@ -1113,7 +1114,9 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 	var b strings.Builder
 	b.WriteString("Repair review:\n")
 	fmt.Fprintf(&b, "This is not the first review of this approval. The previous review saw head %s, and the candidate head is %s. Review the repair's own range %s..%s for new defects rather than re-auditing unchanged code; the full range from the review base to %s remains available for context only if needed to understand the delta.\n", previous, head, previous, head, head)
-	b.WriteString("A finding in code the repair did not touch is outside the repair: report it with outsideRepair. A should-fix finding outside the repair goes to the project backlog and does not send the change back; a blocking finding always sends it back.\n")
+	b.WriteString("A defect the item's change introduced is never outside the repair, even when this repair did not touch it: report it without outsideRepair, and say in its body that this change introduced it. A defect is wrong behaviour: a crash, a wrong result, lost data, or a broken promise of the plan or the spec.\n")
+	b.WriteString("Any other finding in code the repair did not touch is outside the repair: report it with outsideRepair, and say in its body that it is outside the repair. That covers a problem that was there before the item's change, and a remark on structure, naming, wording or test coverage.\n")
+	b.WriteString("A should-fix finding outside the repair goes to the project backlog and does not send the change back; a blocking finding always sends it back.\n")
 	b.WriteString("Rules for this review:\n")
 	b.WriteString("- For each blocking or should-fix finding of the review before, answer it: fixed true when the repair fixed it, false when it did not; and when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.\n")
 	b.WriteString("- Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.\n")

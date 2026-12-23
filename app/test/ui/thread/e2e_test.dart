@@ -125,8 +125,8 @@ void main() {
     expect(answeredAction?.label, 'Approve once');
     expect(answeredAction?.primary, isTrue);
 
-    // The transcript the screen shows is the session's own projection: every
-    // row's plain text, in order, is what selecting all copies.
+    // Selecting all copies what the rows show, in order: a call is its target
+    // and its result, and the receipt is not a row of the Reading view.
     await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
@@ -140,9 +140,9 @@ void main() {
       store.plainText('msg:1'),
       for (var i = 1; i <= 2; i++) ...[
         store.plainText('step:$i'),
-        store.plainText('tool:$i'),
+        'internal/acp/stack.go',
+        '${100 + i} lines',
       ],
-      store.plainText('receipt:1'),
     ].join('\n');
     expect(clipboard, projection);
 

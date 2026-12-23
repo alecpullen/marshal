@@ -66,6 +66,8 @@ type FleetDelta struct {
 	Model    string `json:"model,omitempty"`
 	Provider string `json:"provider,omitempty"`
 	Preset   string `json:"preset,omitempty"`
+	// Effort is the effort an external agent answers with, by its own name.
+	Effort string `json:"effort,omitempty"`
 	// Subagents is the session's child list, whole. A delta that carries it
 	// replaces the agent's list; a delta that does not says nothing about it.
 	// An empty list is the agent's report that it has no children, which is

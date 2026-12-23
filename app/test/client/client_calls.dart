@@ -20,6 +20,8 @@ const Map<String, String> clientCalls = {
   'addHost': 'requests only: writes fleet.toml on the daemon host',
   'addReviewComment': 'live/inspector_test.dart',
   'agentInstall': 'requests only: no install is in progress in the fixture',
+  'agentOptions':
+      'requests only: the fixture runs no external agent with options',
   'agentRegistry':
       'requests only: the registry is fetched from a network source',
   'agents': 'live/fleet_test.dart',
@@ -478,6 +480,8 @@ const Map<String, String> clientCalls = {
   'setMemoryConfidence':
       'requests only: a confidence change needs a memory the fixture seeds',
   'setMode': 'live/fleet_test.dart',
+  'setAgentOption':
+      'requests only: the fixture runs no external agent with options',
   'setModelOverrides': 'live/settings_test.dart',
   // The recorded request is the unconditional read that opens the call; the
   // conditioned settings write it then sends is the same route

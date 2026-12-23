@@ -144,7 +144,11 @@ void main() {
             inbox: box,
             factory: factory,
             readPreference: (key) => key == floorFoldedPreference
-                ? floorFoldedValue(const {'rack': false, 'rack:parked': false})
+                ? floorFoldedValue(const {
+                    'workers': false,
+                    'rack': false,
+                    'rack:parked': false,
+                  })
                 : null,
             threadStore: (thread) =>
                 StackStore.seeded(parent?.call(thread.id) ?? empty(thread.id)),

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 )
 
@@ -35,7 +36,9 @@ type ProbeResult struct {
 	NeedsSignIn bool
 	// MissingEnv are the env_pass names not set where the test ran.
 	MissingEnv []string
-	Error      string
+	// Options are the agent options it offered (O6), without current values.
+	Options []acpwire.AgentOption
+	Error   string
 }
 
 // Mode is one mode an agent offers, as it names it.
@@ -144,6 +147,7 @@ func Probe(ctx context.Context, name string, cfg config.ExternalAgentConfig, sec
 	for _, mode := range set.Modes {
 		result.Modes = append(result.Modes, Mode{ID: mode.ID, Name: mode.Name})
 	}
+	result.Options = withoutCurrents(optionsOf(session.ConfigOptions))
 
 	return result, nil
 }

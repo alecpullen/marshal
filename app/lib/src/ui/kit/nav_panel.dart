@@ -1,10 +1,12 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'brand_mark.dart';
 import 'hairline.dart';
 import 'label.dart';
 import 'nav_row.dart';
 import 'press.dart';
+import 'search_button.dart';
 import 'surface.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -23,7 +25,12 @@ class NavPanelItem {
     this.active = false,
     this.count,
     this.countTone = Status.needsYou,
+    this.note,
   });
+
+  /// Words the expanded row says instead of its count, in the count's colour:
+  /// "1 ready". The slim panel badges the count.
+  final String? note;
 
   final IconData icon;
 
@@ -38,8 +45,9 @@ class NavPanelItem {
   /// What the item counts. Null, or zero, draws nothing.
   final int? count;
 
-  /// The collapsed badge's status colour.
-  final Status countTone;
+  /// The collapsed badge's status colour. Null counts without asking for
+  /// attention: a plain number on the row, and no badge on the icon.
+  final Status? countTone;
 }
 
 /// The Studio's one navigation panel (design-system.md §5, Navigation): slim
@@ -73,7 +81,28 @@ class NavPanel extends StatelessWidget {
     this.body = const [],
     this.footer = const [],
     this.docked = true,
+    this.brand,
+    this.brandAction,
+    this.onSearch,
+    this.searchLabel = 'Search or run a command',
+    this.searchShortcut = '',
   });
+
+  /// The workspace's name beside the mark, when expanded. With a [brand] the
+  /// mark is the toggle.
+  final String? brand;
+
+  /// A small control that belongs to the [brand]: at the right of its row
+  /// when expanded, directly under the mark when slim. An icon button, or the
+  /// menu one opens.
+  final Widget? brandAction;
+
+  /// Opens the command palette: a search field under the name when expanded,
+  /// a search icon when slim. Null draws neither.
+  final VoidCallback? onSearch;
+
+  final String searchLabel;
+  final String searchShortcut;
 
   /// The destinations, in order.
   final List<NavPanelItem> items;
@@ -121,7 +150,7 @@ class NavPanel extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (onToggle != null)
+          if (onToggle != null || brand != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(
                 Space.s8,
@@ -129,19 +158,33 @@ class NavPanel extends StatelessWidget {
                 Space.s8,
                 Space.s2,
               ),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: _IconItem(
-                  icon: Glyphs.sidebar_left,
-                  tooltip: expanded
-                      ? 'Collapse the navigation'
-                      : 'Expand the navigation',
-                  onTap: onToggle!,
-                ),
-              ),
+              child: _head(context),
             )
           else
             const SizedBox(height: Space.s8),
+          if (onSearch != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.s8,
+                Space.s4,
+                Space.s8,
+                Space.s4,
+              ),
+              child: expanded
+                  ? SearchButton(
+                      label: searchLabel,
+                      shortcut: searchShortcut,
+                      onTap: onSearch!,
+                    )
+                  : Align(
+                      alignment: Alignment.centerLeft,
+                      child: _IconItem(
+                        icon: Glyphs.search,
+                        tooltip: searchLabel,
+                        onTap: onSearch!,
+                      ),
+                    ),
+            ),
           Expanded(child: _scroll(context)),
         ],
       ),
@@ -156,6 +199,55 @@ class NavPanel extends StatelessWidget {
           const Hairline.vertical(),
         ],
       ),
+    );
+  }
+
+  /// The head: the mark, which collapses and expands the panel, and the
+  /// workspace's name when there is room for it.
+  Widget _head(BuildContext context) {
+    final toggle = onToggle;
+    final mark = _IconItem(
+      icon: Glyphs.sidebar_left,
+      tooltip: toggle == null
+          ? brand!
+          : (expanded ? 'Collapse the navigation' : 'Expand the navigation'),
+      onTap: toggle ?? () {},
+      mark: brand != null,
+    );
+    // Alone, the mark is held to the slim panel's width, touch target and all.
+    final action = brandAction;
+    if (!expanded && action != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          mark,
+          const SizedBox(height: Space.s2),
+          SizedBox(
+            width: Layout.rail - 2 * Space.s8 - Sizes.border,
+            child: Center(child: action),
+          ),
+        ],
+      );
+    }
+    if (!expanded || brand == null) {
+      return Align(alignment: Alignment.centerLeft, child: mark);
+    }
+    return Row(
+      children: [
+        mark,
+        ...[
+          const SizedBox(width: Space.s4),
+          Expanded(
+            child: Text(
+              brand!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Ember.of(context).bodyStrong,
+            ),
+          ),
+        ],
+        ?action,
+      ],
     );
   }
 
@@ -244,6 +336,8 @@ class NavPanel extends StatelessWidget {
             icon: item.icon,
             count: item.count != null && item.count! > 0 ? item.count : null,
             countTone: item.countTone,
+            note: item.note,
+            noteTone: item.countTone,
             selected: item.active,
             onTap: item.onTap,
           )
@@ -269,6 +363,7 @@ class _IconItem extends StatelessWidget {
     this.active = false,
     this.count,
     this.countTone = Status.needsYou,
+    this.mark = false,
   });
 
   final IconData icon;
@@ -276,13 +371,17 @@ class _IconItem extends StatelessWidget {
   final VoidCallback onTap;
   final bool active;
   final int? count;
-  final Status countTone;
+  final Status? countTone;
+
+  /// Draws Marshal's mark, and [icon] only under the pointer.
+  final bool mark;
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final count = this.count;
-    final showBadge = count != null && count > 0;
+    final countTone = this.countTone;
+    final showBadge = count != null && count > 0 && countTone != null;
     return Tip(
       message: tooltip,
       child: Press(
@@ -300,11 +399,15 @@ class _IconItem extends StatelessWidget {
                 borderRadius: BorderRadius.circular(Radii.control),
               ),
               alignment: Alignment.center,
-              child: Icon(
-                icon,
-                size: Sizes.iconNav,
-                color: active ? e.accent : (state.hovered ? e.fg : e.muted),
-              ),
+              child: mark && !state.hovered && !state.focused
+                  ? const BrandMark()
+                  : Icon(
+                      icon,
+                      size: Sizes.iconNav,
+                      color: active
+                          ? e.accent
+                          : (state.hovered ? e.fg : e.muted),
+                    ),
             ),
             if (showBadge)
               Positioned(

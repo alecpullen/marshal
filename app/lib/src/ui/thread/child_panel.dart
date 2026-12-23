@@ -281,6 +281,7 @@ class _ChildPanelState extends State<ChildPanel> {
           selection: _selection,
           asks: const [],
           now: widget.now,
+          home: (host: widget.thread.host, project: widget.thread.project),
         );
     }
   }

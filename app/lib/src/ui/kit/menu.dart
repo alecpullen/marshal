@@ -3,18 +3,28 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'press.dart';
+import 'vocabulary.dart';
 
 /// One choice in a [Menu]: its name and one line saying what it does.
 ///
 /// With no [onSelect] the choice is disabled: its name is muted, and
-/// [explanation] says why, so it is never only grey (§7).
+/// [explanation] says why, so it is never only grey (§7). [selected] marks
+/// the value in use with a check, never by colour alone.
 @immutable
 class MenuChoice {
-  const MenuChoice(this.name, this.explanation, {required this.onSelect});
+  const MenuChoice(
+    this.name,
+    this.explanation, {
+    required this.onSelect,
+    this.selected = false,
+  });
 
   final String name;
   final String explanation;
   final VoidCallback? onSelect;
+
+  /// Whether this is the value in use now.
+  final bool selected;
 }
 
 /// A popover of choices (design-system.md §5). Each item is a name and one
@@ -22,12 +32,25 @@ class MenuChoice {
 /// on Escape, or on a click outside it.
 ///
 /// [anchor] draws the control that opens it — an `IconBtn` caret or a
-/// `Btn` — given the callback that opens and closes the menu.
+/// `Btn` — given the callback that opens and closes the menu. [footer] is one
+/// quiet line under the choices, for what a change will do rather than a
+/// choice the menu offers.
 class Menu extends StatefulWidget {
-  const Menu({super.key, required this.choices, required this.anchor});
+  const Menu({
+    super.key,
+    required this.choices,
+    required this.anchor,
+    this.icon = false,
+    this.footer,
+  });
 
   final List<MenuChoice> choices;
   final Widget Function(BuildContext context, VoidCallback toggle) anchor;
+  final String? footer;
+
+  /// Whether [anchor] draws an icon button, so a bar keeps the menu beside its
+  /// title as it does an `IconBtn`.
+  final bool icon;
 
   /// The popover's width, which its explanations wrap within.
   static const double width = Layout.sidebar;
@@ -67,9 +90,17 @@ class _MenuState extends State<Menu> {
           0.0,
           (info.overlaySize.width - Menu.width).clamp(0.0, double.infinity),
         );
+        // A menu whose anchor sits in the lower half of the window grows
+        // upward: a popover drawn below a composer at the foot of the screen
+        // would fall past the bottom edge, where no choice can be reached.
+        final above = below.dy > info.overlaySize.height / 2;
         return Positioned(
           left: left,
-          top: below.dy,
+          top: above ? null : below.dy,
+          bottom: above
+              ? (info.overlaySize.height - info.anchorRect.top + Space.s4)
+                    .clamp(0.0, info.overlaySize.height)
+              : null,
           width: Menu.width,
           child: TapRegion(
             groupId: info.tapRegionGroupId,
@@ -113,6 +144,19 @@ class _MenuState extends State<Menu> {
                                       choice.onSelect!();
                                     },
                             ),
+                          if ((widget.footer ?? '').trim().isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                Space.s8,
+                                Space.s6,
+                                Space.s8,
+                                Space.s4,
+                              ),
+                              child: Text(
+                                widget.footer!,
+                                style: e.small.tint(e.muted),
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -149,15 +193,26 @@ class _Item extends StatelessWidget {
           color: state.hovered ? e.hover : null,
           borderRadius: BorderRadius.circular(Radii.control),
         ),
-        child: Column(
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              choice.name,
-              style: onSelect == null ? e.body.tint(e.muted) : e.body,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    choice.name,
+                    style: onSelect == null ? e.body.tint(e.muted) : e.body,
+                  ),
+                  if (choice.explanation.isNotEmpty)
+                    Text(choice.explanation, style: e.small.tint(e.muted)),
+                ],
+              ),
             ),
-            if (choice.explanation.isNotEmpty)
-              Text(choice.explanation, style: e.small.tint(e.muted)),
+            if (choice.selected) ...[
+              const SizedBox(width: Space.s8),
+              Icon(Glyphs.checkmark, size: Sizes.iconRow, color: e.accent),
+            ],
           ],
         ),
       ),

@@ -260,7 +260,10 @@ void main() {
       );
       expect(find.textContaining('2 occurrences'), findsNothing);
 
-      // The two reads in the step are one folded activity.
+      // A finished step opens on its calls, where the two reads are one
+      // folded activity.
+      await tester.tap(find.byType(StepHeader).first);
+      await settleIo(tester);
       expect(find.text('×2'), findsOneWidget);
       expect(find.text('internal/viewmodel/band.go'), findsNothing);
       await tester.tap(find.text('×2'));

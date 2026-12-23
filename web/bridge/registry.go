@@ -1100,6 +1100,40 @@ func (r *Registry) AccessState(ctx context.Context, id string) (AccessState, err
 	return decodeAccessState(res)
 }
 
+// AgentOptions reads the session's external agent options
+// (session/agent_options). Options is never nil.
+func (r *Registry) AgentOptions(ctx context.Context, id string) (contract.AgentOptions, error) {
+	res, err := r.call(ctx, id, "session/agent_options", "agent_options", nil)
+	if err != nil {
+		return contract.AgentOptions{}, err
+	}
+	var out contract.AgentOptions
+	if err := json.Unmarshal(res, &out); err != nil {
+		return contract.AgentOptions{}, fmt.Errorf("bridge: decode agent options: %w", err)
+	}
+	if out.Options == nil {
+		out.Options = []contract.AgentOption{}
+	}
+	return out, nil
+}
+
+// SetAgentOption chooses one of the session's external agent options
+// (session/set_agent_option) and answers the options with the choice made.
+func (r *Registry) SetAgentOption(ctx context.Context, id, optionID, value string) (contract.AgentOptions, error) {
+	res, err := r.call(ctx, id, "session/set_agent_option", "agent_options", map[string]any{"id": optionID, "value": value})
+	if err != nil {
+		return contract.AgentOptions{}, err
+	}
+	var out contract.AgentOptions
+	if err := json.Unmarshal(res, &out); err != nil {
+		return contract.AgentOptions{}, fmt.Errorf("bridge: decode agent options: %w", err)
+	}
+	if out.Options == nil {
+		out.Options = []contract.AgentOption{}
+	}
+	return out, nil
+}
+
 // call sends one session-scoped request to the agent and returns the raw
 // result. A method-not-found reply becomes ErrUnsupported{feature}.
 func (r *Registry) call(ctx context.Context, id, method, feature string, params map[string]any) (json.RawMessage, error) {

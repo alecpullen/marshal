@@ -705,6 +705,7 @@ class AgentStatus {
     this.model,
     this.provider,
     this.preset,
+    this.effort,
     this.interrupted,
     this.versionWarning,
     this.held,
@@ -782,6 +783,9 @@ class AgentStatus {
   final String? model;
   final String? provider;
   final String? preset;
+  /// Effort is the effort an external agent answers with, by its own name;
+  /// empty for Marshal's own.
+  final String? effort;
   final bool? interrupted;
   /// VersionWarning, when non-empty, says the agent runs a marshal other
   /// than the daemon's, in the daemon's own words: "agent runs marshal
@@ -865,6 +869,7 @@ class AgentStatus {
       model: json['model'] as String?,
       provider: json['provider'] as String?,
       preset: json['preset'] as String?,
+      effort: json['effort'] as String?,
       interrupted: json['interrupted'] as bool?,
       versionWarning: json['versionWarning'] as String?,
       held: json['held'] as bool?,
@@ -958,6 +963,9 @@ class AgentStatus {
     }
     if (preset != null) {
       json['preset'] = preset;
+    }
+    if (effort != null) {
+      json['effort'] = effort;
     }
     if (interrupted != null) {
       json['interrupted'] = interrupted;
@@ -9024,6 +9032,7 @@ class ExternalAgent {
     required this.title,
     this.signIn,
     this.problem,
+    this.options,
     this.version,
     this.changed,
   });
@@ -9053,6 +9062,9 @@ class ExternalAgent {
   final String? signIn;
   /// Problem is why a turn would be refused now, in the agent's terms.
   final String? problem;
+  /// Options is what the entry last offered (O6): its model and effort
+  /// choices, without current values.
+  final List<AgentOption>? options;
   /// Version is an installed agent's version; Changed says its program is
   /// no longer the one Marshal put there.
   final String? version;
@@ -9090,6 +9102,10 @@ class ExternalAgent {
       title: json['title'] as String,
       signIn: json['signIn'] as String?,
       problem: json['problem'] as String?,
+      options: _listOrNull(
+        json['options'],
+        (value) => _object(value, AgentOption.fromJson),
+      ),
       version: json['version'] as String?,
       changed: json['changed'] as bool?,
     );
@@ -9138,12 +9154,149 @@ class ExternalAgent {
     if (problem != null) {
       json['problem'] = problem;
     }
+    if (options != null) {
+      json['options'] = [
+        for (final value in options!) value.toJson(),
+      ];
+    }
     if (version != null) {
       json['version'] = version;
     }
     if (changed != null) {
       json['changed'] = changed;
     }
+    return json;
+  }
+}
+
+/// AgentOption is one choice an external agent offers for a session: its model,
+/// or its effort. The names and descriptions are the agent's own words.
+class AgentOption {
+  const AgentOption({
+    required this.id,
+    required this.category,
+    required this.name,
+    this.current,
+    required this.values,
+  });
+
+  final String id;
+  /// Category is "model" or "thought_level"; no other category is reported.
+  final String category;
+  final String name;
+  /// Current is the value in use, or the person's choice when it has not been
+  /// applied yet; "" when neither is known.
+  final String? current;
+  final List<AgentOptionValue> values;
+
+  factory AgentOption.fromJson(Map<String, dynamic> json) {
+    return AgentOption(
+      id: json['id'] as String,
+      category: json['category'] as String,
+      name: json['name'] as String,
+      current: json['current'] as String?,
+      values: _list(
+        json['values'],
+        (value) => _object(value, AgentOptionValue.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['category'] = category;
+    json['name'] = name;
+    if (current != null) {
+      json['current'] = current;
+    }
+    json['values'] = [
+      for (final value in values) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// AgentOptionValue is one value of an option.
+class AgentOptionValue {
+  const AgentOptionValue({
+    required this.value,
+    required this.name,
+    this.description,
+  });
+
+  final String value;
+  final String name;
+  final String? description;
+
+  factory AgentOptionValue.fromJson(Map<String, dynamic> json) {
+    return AgentOptionValue(
+      value: json['value'] as String,
+      name: json['name'] as String,
+      description: json['description'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['value'] = value;
+    json['name'] = name;
+    if (description != null) {
+      json['description'] = description;
+    }
+    return json;
+  }
+}
+
+/// AgentOptions is GET /api/sessions/{id}/agent-options' answer. Options is
+/// never null; it is empty when the session's agent has not said what it offers.
+class AgentOptions {
+  const AgentOptions({
+    required this.options,
+  });
+
+  final List<AgentOption> options;
+
+  factory AgentOptions.fromJson(Map<String, dynamic> json) {
+    return AgentOptions(
+      options: _list(
+        json['options'],
+        (value) => _object(value, AgentOption.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['options'] = [
+      for (final value in options) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// AgentOptionRequest is POST /api/sessions/{id}/agent-options' body. It answers
+/// AgentOptions, with the choice made.
+class AgentOptionRequest {
+  const AgentOptionRequest({
+    required this.id,
+    required this.value,
+  });
+
+  final String id;
+  final String value;
+
+  factory AgentOptionRequest.fromJson(Map<String, dynamic> json) {
+    return AgentOptionRequest(
+      id: json['id'] as String,
+      value: json['value'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['value'] = value;
     return json;
   }
 }
@@ -9752,7 +9905,8 @@ class ReviewFinding {
   /// none knows the severity is the reviewer's own.
   final String? reportedSeverity;
   /// OutsideRepair marks a finding in code the repair did not touch, on a
-  /// review after the first (design D5). A should-fix finding outside the
+  /// review after the first (design D5), unless it is a defect the item's own
+  /// change introduced. A should-fix finding outside the
   /// repair does not send the item back: it goes to the project's backlog. It
   /// is appended last, so a finding journalled before it existed replays
   /// unchanged.
@@ -19415,6 +19569,7 @@ class FactoryItemStatus {
     this.hostReach,
     this.blockedQueuedCount,
     this.blockedQueuedIDs,
+    this.explain,
   });
 
   /// ItemID is the item this status describes.
@@ -19553,6 +19708,11 @@ class FactoryItemStatus {
   /// sorted and bounded, so a client can say which items one stop holds
   /// without deriving the needs graph itself.
   final List<String>? blockedQueuedIDs;
+  /// Explain is the stop told plainly (factory decision cards R1): what
+  /// happened, its cause, what the factory already tried and the action the
+  /// person should most likely take. It is present only when the item holds a
+  /// decision, and it is derived on request like the rest of the status.
+  final FactoryExplain? explain;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -19620,6 +19780,10 @@ class FactoryItemStatus {
       blockedQueuedIDs: _listOrNull(
         json['blockedQueuedIds'],
         (value) => value as String,
+      ),
+      explain: _objectOrNull(
+        json['explain'],
+        FactoryExplain.fromJson,
       ),
     );
   }
@@ -19711,6 +19875,125 @@ class FactoryItemStatus {
     }
     if (blockedQueuedIDs != null) {
       json['blockedQueuedIds'] = blockedQueuedIDs!;
+    }
+    if (explain != null) {
+      json['explain'] = explain!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryExplain is a stop told plainly: what happened, its cause, what the
+/// factory already did about it, and what to do now (factory decision cards
+/// R1).
+class FactoryExplain {
+  const FactoryExplain({
+    required this.what,
+    required this.cause,
+    this.tried,
+    this.recommend,
+    this.alternatives,
+    required this.detail,
+    this.waiting,
+  });
+
+  /// What is one plain sentence saying what happened.
+  final String what;
+  /// Cause is what kind of cause the stop is, from a closed vocabulary:
+  /// environment, model, code, plan, external, conflict or unknown.
+  final String cause;
+  /// Tried is the automatic actions the factory already took about the
+  /// stop, oldest first, the newest few kept.
+  final List<String>? tried;
+  /// Recommend is the one command the person should most likely send, or
+  /// nil when there is none or the factory settles the stop itself.
+  final FactoryExplainAction? recommend;
+  /// Alternatives is every other admitted command, each with a one-line
+  /// consequence.
+  final List<FactoryExplainAction>? alternatives;
+  /// Detail is the decision's raw reason, unchanged, for a client to show
+  /// behind a disclosure rather than in the card's sentence.
+  final String detail;
+  /// Waiting is set when the factory will settle the stop itself; Recommend
+  /// is then nil.
+  final String? waiting;
+
+  factory FactoryExplain.fromJson(Map<String, dynamic> json) {
+    return FactoryExplain(
+      what: json['what'] as String,
+      cause: json['cause'] as String,
+      tried: _listOrNull(
+        json['tried'],
+        (value) => value as String,
+      ),
+      recommend: _objectOrNull(
+        json['recommend'],
+        FactoryExplainAction.fromJson,
+      ),
+      alternatives: _listOrNull(
+        json['alternatives'],
+        (value) => _object(value, FactoryExplainAction.fromJson),
+      ),
+      detail: json['detail'] as String,
+      waiting: json['waiting'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['what'] = what;
+    json['cause'] = cause;
+    if (tried != null) {
+      json['tried'] = tried!;
+    }
+    if (recommend != null) {
+      json['recommend'] = recommend!.toJson();
+    }
+    if (alternatives != null) {
+      json['alternatives'] = [
+        for (final value in alternatives!) value.toJson(),
+      ];
+    }
+    json['detail'] = detail;
+    if (waiting != null) {
+      json['waiting'] = waiting;
+    }
+    return json;
+  }
+}
+
+/// FactoryExplainAction is one command an explain offers: an admitted action
+/// kind, its label, the one line saying what it does, and the brief a retry is
+/// pre-filled with when the factory suggested one.
+class FactoryExplainAction {
+  const FactoryExplainAction({
+    required this.kind,
+    required this.label,
+    required this.consequence,
+    this.reason,
+  });
+
+  final String kind;
+  final String label;
+  final String consequence;
+  final String? reason;
+
+  factory FactoryExplainAction.fromJson(Map<String, dynamic> json) {
+    return FactoryExplainAction(
+      kind: json['kind'] as String,
+      label: json['label'] as String,
+      consequence: json['consequence'] as String,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['label'] = label;
+    json['consequence'] = consequence;
+    if (reason != null) {
+      json['reason'] = reason;
     }
     return json;
   }
@@ -31983,6 +32266,7 @@ class SpawnRequest {
     this.routing,
     this.workspace,
     this.agent,
+    this.agentOptions,
   });
 
   final String project;
@@ -32019,6 +32303,10 @@ class SpawnRequest {
   /// project's default, and MarshalAgent is Marshal's own whatever that
   /// default is.
   final String? agent;
+  /// AgentOptions is the first choice of the external agent's options
+  /// (option id to value); read only when the start runs on an external
+  /// agent.
+  final Map<String, String>? agentOptions;
 
   factory SpawnRequest.fromJson(Map<String, dynamic> json) {
     return SpawnRequest(
@@ -32036,6 +32324,10 @@ class SpawnRequest {
       routing: json['routing'],
       workspace: json['workspace'] as String?,
       agent: json['agent'] as String?,
+      agentOptions: _mapOrNull(
+        json['agentOptions'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -32080,6 +32372,9 @@ class SpawnRequest {
     }
     if (agent != null) {
       json['agent'] = agent;
+    }
+    if (agentOptions != null) {
+      json['agentOptions'] = agentOptions!;
     }
     return json;
   }
@@ -33194,6 +33489,7 @@ class WireBand {
     this.children,
     this.model,
     this.provider,
+    this.effort,
     this.estimatedTokens,
     this.maxTokens,
   });
@@ -33221,6 +33517,9 @@ class WireBand {
   /// when the route is unknown.
   final String? model;
   final String? provider;
+  /// Effort is the effort an external agent's session answers at, by the
+  /// agent's own name; omitted when it has none or the session is Marshal's.
+  final String? effort;
   /// EstimatedTokens and MaxTokens are the source's context-pack token
   /// usage; nil when the capacity is unknown.
   final int? estimatedTokens;
@@ -33253,6 +33552,7 @@ class WireBand {
       ),
       model: json['model'] as String?,
       provider: json['provider'] as String?,
+      effort: json['effort'] as String?,
       estimatedTokens: (json['estimatedTokens'] as num?)?.toInt(),
       maxTokens: (json['maxTokens'] as num?)?.toInt(),
     );
@@ -33300,6 +33600,9 @@ class WireBand {
     }
     if (provider != null) {
       json['provider'] = provider;
+    }
+    if (effort != null) {
+      json['effort'] = effort;
     }
     if (estimatedTokens != null) {
       json['estimatedTokens'] = estimatedTokens;
@@ -33732,6 +34035,7 @@ class FleetDelta {
     this.model,
     this.provider,
     this.preset,
+    this.effort,
     this.subagents,
     this.pendingKind,
     this.gate,
@@ -33764,6 +34068,8 @@ class FleetDelta {
   final String? model;
   final String? provider;
   final String? preset;
+  /// Effort is the effort an external agent answers with, by its own name.
+  final String? effort;
   /// Subagents is the session's child list, whole. A delta that carries it
   /// replaces the agent's list; a delta that does not says nothing about it.
   /// An empty list is the agent's report that it has no children, which is
@@ -33813,6 +34119,7 @@ class FleetDelta {
       model: json['model'] as String?,
       provider: json['provider'] as String?,
       preset: json['preset'] as String?,
+      effort: json['effort'] as String?,
       subagents: _listOrNull(
         json['subagents'],
         (value) => _object(value, WorkerSubagent.fromJson),
@@ -33870,6 +34177,9 @@ class FleetDelta {
     }
     if (preset != null) {
       json['preset'] = preset;
+    }
+    if (effort != null) {
+      json['effort'] = effort;
     }
     if (subagents != null) {
       json['subagents'] = [

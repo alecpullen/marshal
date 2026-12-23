@@ -33,6 +33,7 @@ class ThreadRef {
     this.model,
     this.provider,
     this.preset,
+    this.effort,
     this.contextPct,
     this.agent,
     this.planning = false,
@@ -102,6 +103,10 @@ class ThreadRef {
   final String? provider;
   final String? preset;
 
+  /// The effort an external agent answers with, by its own name; null for
+  /// Marshal's own and when the agent has not said.
+  final String? effort;
+
   /// The Fleet context percentage the agent last reported, or null when it
   /// reported none: omitted usage stays unknown, never zero. A session row
   /// carries no Fleet percentage, so its thread leaves this null; a session's
@@ -145,6 +150,7 @@ class ThreadRef {
       other.model == model &&
       other.provider == provider &&
       other.preset == preset &&
+      other.effort == effort &&
       other.contextPct == contextPct &&
       other.agent == agent &&
       listEquals(other.subagents, subagents) &&
@@ -170,6 +176,7 @@ class ThreadRef {
     model,
     provider,
     preset,
+    effort,
     contextPct,
     agent,
     Object.hashAll(subagents ?? const <WorkerSubagent>[]),
@@ -235,6 +242,7 @@ ThreadRef threadFor(String host, AgentStatus agent) {
     model: _nonEmpty(agent.model),
     provider: _nonEmpty(agent.provider),
     preset: _nonEmpty(agent.preset),
+    effort: _nonEmpty(agent.effort),
     contextPct: agent.contextPct,
     agent: agent.externalAgent,
     planning: agent.planning ?? false,

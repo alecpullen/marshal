@@ -457,3 +457,18 @@ String _firstSentence(String text) {
   final match = RegExp(r'^(.*?[.!?])(?:\s|$)').firstMatch(trimmed);
   return match?.group(1) ?? trimmed;
 }
+
+/// [groups] narrowed to one project, by its name (studio-work-layout S3). An
+/// entry with no order names its project first in its where line.
+List<NowGroup> nowGroupsOfProject(List<NowGroup> groups, String project) => [
+  for (final group in groups)
+    if ([
+          for (final entry in group.entries)
+            if ((entry.order?.projectName ??
+                    (entry.where ?? '').split(' · ').first) ==
+                project)
+              entry,
+        ]
+        case final kept when kept.isNotEmpty)
+      NowGroup(group.kind, kept),
+];

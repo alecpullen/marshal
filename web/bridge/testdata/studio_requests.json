@@ -37,6 +37,13 @@
     "body": []
   },
   {
+    "method": "agentOptions",
+    "http": "GET",
+    "path": "/api/sessions/session-1/agent-options",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "agentRegistry",
     "http": "GET",
     "path": "/api/external-agents/registry",
@@ -2143,6 +2150,16 @@
       "cwd"
     ],
     "body": []
+  },
+  {
+    "method": "setAgentOption",
+    "http": "POST",
+    "path": "/api/sessions/session-1/agent-options",
+    "query": [],
+    "body": [
+      "id",
+      "value"
+    ]
   },
   {
     "method": "setExternalAgentSecret",

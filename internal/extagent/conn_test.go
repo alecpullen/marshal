@@ -526,7 +526,7 @@ func TestLoadDiscardsTheReplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
-	if err := s.conn.loadSession(ctx, result.SessionID, t.TempDir()); err != nil {
+	if _, err := s.conn.loadSession(ctx, result.SessionID, t.TempDir()); err != nil {
 		t.Fatalf("session/load: %v", err)
 	}
 

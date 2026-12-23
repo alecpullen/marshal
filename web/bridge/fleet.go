@@ -1857,6 +1857,9 @@ type SpawnOptions struct {
 	// because an automation is not a person choosing where its work happens.
 	Agent      string
 	AgentTitle string
+	// AgentOptions is the first choice of the external agent's options (option
+	// id to value). Read only when Agent names one.
+	AgentOptions map[string]string
 	// NoSlotWait claims the concurrency slot without waiting for one, and
 	// refuses with ErrFactoryNoSlot when every slot is taken. Only the
 	// factory sets it: a scheduling pass has nobody to wait for, because the
@@ -1917,20 +1920,21 @@ func (f *Fleet) Spawn(ctx context.Context, root string, opts SpawnOptions) (stri
 // ID is a conflict, because the ID would then mean two things.
 func spawnRequestDigest(root string, opts SpawnOptions) string {
 	payload, err := json.Marshal(struct {
-		Project   string          `json:"project"`
-		Name      string          `json:"name,omitempty"`
-		Mode      string          `json:"mode,omitempty"`
-		Auto      *bool           `json:"auto,omitempty"`
-		Verify    *bool           `json:"verify,omitempty"`
-		Prompt    string          `json:"prompt,omitempty"`
-		Planning  bool            `json:"planning,omitempty"`
-		Isolated  bool            `json:"isolated,omitempty"`
-		Branch    string          `json:"branch,omitempty"`
-		BaseRef   string          `json:"baseRef,omitempty"`
-		Routing   json.RawMessage `json:"routing,omitempty"`
-		Workspace string          `json:"workspace,omitempty"`
-		Agent     string          `json:"agent,omitempty"`
-	}{root, opts.Name, opts.Mode, opts.Auto, opts.Verify, opts.Prompt, opts.Planning, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
+		Project      string            `json:"project"`
+		Name         string            `json:"name,omitempty"`
+		Mode         string            `json:"mode,omitempty"`
+		Auto         *bool             `json:"auto,omitempty"`
+		Verify       *bool             `json:"verify,omitempty"`
+		Prompt       string            `json:"prompt,omitempty"`
+		Planning     bool              `json:"planning,omitempty"`
+		Isolated     bool              `json:"isolated,omitempty"`
+		Branch       string            `json:"branch,omitempty"`
+		BaseRef      string            `json:"baseRef,omitempty"`
+		Routing      json.RawMessage   `json:"routing,omitempty"`
+		Workspace    string            `json:"workspace,omitempty"`
+		Agent        string            `json:"agent,omitempty"`
+		AgentOptions map[string]string `json:"agentOptions,omitempty"`
+	}{root, opts.Name, opts.Mode, opts.Auto, opts.Verify, opts.Prompt, opts.Planning, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent, opts.AgentOptions})
 	if err != nil {
 		return ""
 	}
@@ -2429,6 +2433,9 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	}
 	if opts.Agent != "" {
 		params["externalAgent"] = opts.Agent
+		if len(opts.AgentOptions) > 0 {
+			params["externalAgentOptions"] = opts.AgentOptions
+		}
 	}
 	// The resolved child-settings snapshot, when the caller has one, binds to
 	// this session alone. Sending nothing is not the same as sending zeros:
@@ -3094,7 +3101,7 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			ChangedFiles: live.changedFiles, Interrupted: a.Interrupted,
 			StepsDone: live.stepsDone,
 			TodosDone: live.todosDone, TodosTotal: live.todosTotal, TodoCurrent: live.todoCurrent,
-			Model: live.model, Provider: live.provider, Preset: live.preset,
+			Model: live.model, Provider: live.provider, Preset: live.preset, Effort: live.effort,
 			// The session's children, as it last reported them. Nil is
 			// "not reported" and an empty list is "reported none", so a
 			// client only clears the children it showed on the second.

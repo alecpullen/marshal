@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'press.dart';
 import 'tip.dart';
 
 /// A labelled bar for capacity and quota (design-system.md §5). The bar is
@@ -13,6 +14,7 @@ class Meter extends StatelessWidget {
     required this.value,
     required this.fraction,
     this.tooltip,
+    this.onTap,
   }) : fault = false;
 
   const Meter.fault({
@@ -21,6 +23,7 @@ class Meter extends StatelessWidget {
     required this.value,
     required this.fraction,
     this.tooltip,
+    this.onTap,
   }) : fault = true;
 
   /// What is measured: a host, the disk.
@@ -37,11 +40,24 @@ class Meter extends StatelessWidget {
 
   final bool fault;
 
+  /// Opens what the meter summarises. Null draws a plain reading.
+  final VoidCallback? onTap;
+
   /// The bar's thickness.
   static const double thickness = Space.s4;
 
   @override
   Widget build(BuildContext context) {
+    final open = onTap;
+    if (open == null) return _meter(context);
+    return Press(
+      onTap: open,
+      semanticLabel: tooltip ?? '$label $value',
+      builder: (context, state) => _meter(context),
+    );
+  }
+
+  Widget _meter(BuildContext context) {
     final e = Ember.of(context);
     final share = fraction.clamp(0.0, 1.0);
     final tip = tooltip ?? '${(share * 100).round()}% used';

@@ -454,13 +454,12 @@ void main() {
     await settleIo(tester);
 
     // One child at a time: the second is beside the parent and the first is
-    // released with its own store, its model and its view. The bar's search
-    // is a field too, so the parent's composer and the child's are the other
-    // two.
+    // released with its own store, its model and its view. The parent's
+    // composer and the child's are the two fields.
     expect(find.byType(ChildPanel), findsOneWidget);
     expect(find.text('#8 · the docs sweep'), findsOneWidget);
     expect(find.text('#7 · the callers scan'), findsNothing);
-    expect(find.byType(EditableText), findsNWidgets(3));
+    expect(find.byType(EditableText), findsNWidgets(2));
   });
 
   testWidgets('steer and stop are sent to the child’s own routes', (
@@ -551,8 +550,15 @@ void main() {
     final navigation = recordNavigation(tester);
     await pumpStudio(tester, navigation: navigation, parent: _longParent);
 
-    // The person scrolls the parent up from the live end and types in its
-    // field: both choices live in the shell-held view state.
+    // The person opens the running turn's earlier steps, returns to the live
+    // end, scrolls up from it and types in the parent's field: the choices
+    // live in the shell-held view state.
+    await tester.tap(find.textContaining('earlier steps', findRichText: true));
+    await settleIo(tester);
+    // Moved by the controller: a drag past the end stretches the content.
+    final controller = tester.widget<ListView>(parentList().first).controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await settleIo(tester);
     await tester.drag(parentList().first, const Offset(0, 300));
     await settleIo(tester);
     final reading = parentScroll(tester);

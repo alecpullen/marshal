@@ -236,7 +236,7 @@ void main() {
       await settleIo(tester);
 
       // The draft survives the uncertainty, and the composer says so.
-      expect(find.text('Start a new agent'), findsOneWidget);
+      expect(find.text('New conversation'), findsOneWidget);
       expect(find.text('Fix the login redirect'), findsOneWidget);
       expect(find.textContaining('did not confirm'), findsOneWidget);
 
@@ -500,7 +500,7 @@ void main() {
 
     // The composer closed onto the thread it started, not the one it opened
     // from.
-    expect(find.text('Start a new agent'), findsNothing);
+    expect(find.text('New conversation'), findsNothing);
     expect(find.text('Step in the new thread'), findsOneWidget);
     expect(find.text('Step in the first thread'), findsNothing);
   });
@@ -578,7 +578,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Start a new agent'), findsOneWidget);
+    expect(find.text('New conversation'), findsOneWidget);
 
     // The bar's search sits above the page and inside the composer's subtree,
     // so the composer's own field is the last one drawn.
@@ -606,7 +606,7 @@ void main() {
 
     // …and the composer closed onto the thread it started
     // (`onStarted` in ui/shell/shell.dart), not the one it opened from.
-    expect(find.text('Start a new agent'), findsNothing);
+    expect(find.text('New conversation'), findsNothing);
     expect(find.text('Step in the new thread'), findsOneWidget);
     expect(find.text('Step in the first thread'), findsNothing);
   });
@@ -748,7 +748,7 @@ void main() {
 
     // …and the composer closed onto the thread it started there, not onto the
     // thread on the host it opened from.
-    expect(find.text('Start a new agent'), findsNothing);
+    expect(find.text('New conversation'), findsNothing);
     expect(find.text('Step in the studio thread'), findsOneWidget);
     expect(find.text('Step in the first thread'), findsNothing);
   });

@@ -54,6 +54,20 @@ void main() {
     );
   });
 
+  testWidgets('entries line up at the start on a touch layout', (tester) async {
+    await pumpKit(tester, menu(), width: 390, height: 844);
+    await tester.tap(find.byType(IconBtn));
+    await tester.pump();
+    final left = tester.getTopLeft(find.text('Investigate only')).dx;
+    for (final words in [
+      'Report the cause, change nothing',
+      'Fix with a note',
+      'Tell the worker what you suspect',
+    ]) {
+      expect(tester.getTopLeft(find.text(words)).dx, left, reason: words);
+    }
+  });
+
   testWidgets('a disabled choice says why and does nothing', (tester) async {
     await pumpKit(
       tester,
@@ -103,6 +117,32 @@ void main() {
     await tester.pump();
     expect(find.text('Investigate only'), findsNothing);
     expect(picked, isEmpty);
+  });
+
+  testWidgets('the current choice is marked and a footer says what changes', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      Menu(
+        choices: [
+          MenuChoice(
+            'Opus 5.6',
+            'Most capable',
+            onSelect: () {},
+            selected: true,
+          ),
+          MenuChoice('Sonnet 5', 'Balanced', onSelect: () {}),
+        ],
+        footer: 'Applies from your next message',
+        anchor: (context, toggle) =>
+            IconBtn(Glyphs.chevron_down, tooltip: 'Model', onTap: toggle),
+      ),
+    );
+    await tester.tap(find.byType(IconBtn));
+    await tester.pump();
+    expect(find.byIcon(Glyphs.checkmark), findsOneWidget);
+    expect(find.text('Applies from your next message'), findsOneWidget);
   });
 
   testWidgets('near the right edge it stays on screen', (tester) async {

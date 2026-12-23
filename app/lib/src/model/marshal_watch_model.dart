@@ -17,6 +17,7 @@ import 'fleet_store.dart' show FleetStore, describeFailure;
 import 'inbox_model.dart' show Ask, InboxModel;
 import 'marshal_model.dart' show MarshalTask;
 import 'place.dart';
+import 'reference_links.dart';
 import 'thread_ref.dart' show ThreadStatus;
 import 'work_item_model.dart' show statusOfItem;
 
@@ -830,55 +831,22 @@ class MarshalWatchModel extends ChangeNotifier {
 
   /// [text] with each bare `#689` that names one known pull request made a
   /// link, so an update's numbers open the work they are about.
-  String linkNumbers(String text) {
-    if (!text.contains('#')) return text;
-    return text.replaceAllMapped(_bareNumber, (match) {
-      final whole = match.group(0)!;
-      final number = match.group(1);
-      if (number == null || _itemOfPull(int.parse(number)) == null) {
-        return whole;
-      }
-      return '[$whole]($whole)';
-    });
-  }
-
-  /// A code span or a whole link, which are left alone, or a bare number.
-  static final _bareNumber = RegExp(
-    r'`[^`]*`|\[[^\]]*\]\([^)]*\)|(?<![\w/&#])#(\d{1,7})\b',
-  );
+  String linkNumbers(String text) =>
+      markPullNumbers(text, (number) => _itemOfPull(number) != null);
 
   /// The item whose pull request [number] is, or null when no item has it or
-  /// two do: a number two repositories share names neither.
+  /// two do.
   String? _itemOfPull(int number) {
     final seeded = _seeded;
     if (seeded != null) return seeded.pulls[number];
-    String? found;
-    for (final item in _factory?.items(host: host) ?? const <FactoryItem>[]) {
-      if (!item.pRs.any((pr) => pr.number == number)) continue;
-      if (found != null) return null;
-      found = item.id;
-    }
-    return found;
+    final factory = _factory;
+    return factory == null ? null : itemOfPull(factory, host, number);
   }
 
   /// The place [href] opens, or null when it names none this Studio can open:
   /// its words are then drawn as words, never as a dead link.
-  Place? placeFor(String href) {
-    final number = _pullLink.firstMatch(href)?.group(1);
-    if (number != null) {
-      final item = _itemOfPull(int.parse(number));
-      return item == null ? null : Place.floorWithItem(host, item);
-    }
-    if (!href.startsWith('/') || href.startsWith('//')) return null;
-    final place = parsePlace(href);
-    // parsePlace answers its default for a path it does not know.
-    if (place == parsePlace('/no/such/place/here') && href != '/floor') {
-      return null;
-    }
-    return place;
-  }
-
-  static final _pullLink = RegExp(r'(?:^#|/pulls?/)(\d{1,7})/?$');
+  Place? placeFor(String href) =>
+      placeOfReference(href, host: host, itemOf: _itemOfPull);
 
   // ── Reading ────────────────────────────────────────────────────────────
 

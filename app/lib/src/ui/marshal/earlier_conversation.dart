@@ -20,7 +20,12 @@ class EarlierConversation extends StatelessWidget {
     this.store,
     this.view,
     this.onOpen,
+    this.host = '',
   });
+
+  /// The daemon the conversation is on: its answers' references are read
+  /// there, across its projects as Marshal's own are.
+  final String host;
 
   final MarshalModel model;
   final DateTime now;
@@ -87,7 +92,13 @@ class EarlierConversation extends StatelessWidget {
     final store = this.store;
     final view = this.view;
     if (store != null && view != null && store.roots.isNotEmpty) {
-      return Transcript(store: store, view: view, now: now);
+      return Transcript(
+        store: store,
+        view: view,
+        now: now,
+        running: false,
+        home: (host: host, project: null),
+      );
     }
     final handoff = model.handoff;
     final waiting = reading || store?.status == StackStatus.loading;

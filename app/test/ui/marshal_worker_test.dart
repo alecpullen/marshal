@@ -524,7 +524,7 @@ void main() {
   testWidgets('a density change redraws the live view without new stores', (
     tester,
   ) async {
-    final density = ValueNotifier<Density>(Density.comfortable);
+    final density = ValueNotifier<Density>(Density.reading);
     addTearDown(density.dispose);
     var liveBuilds = 0;
 
@@ -550,7 +550,7 @@ void main() {
     await settle(tester);
     expect(liveBuilds, 1);
     final first = tester.widget<Transcript>(find.byType(Transcript));
-    expect(first.view.density, Density.comfortable);
+    expect(first.view.density, Density.reading);
 
     // The builder closure is fresh on every parent rebuild. Only its presence
     // counts, so the built store and its cursor stay while the rows change.

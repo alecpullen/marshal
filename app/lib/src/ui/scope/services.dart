@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show Listenable;
 
 import '../../model/backlog_model.dart';
+import '../../model/agent_options_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart';
@@ -128,6 +129,7 @@ class AttentionServices {
 class ComposeServices {
   const ComposeServices({
     this.composerFor,
+    this.agentOptionsFor,
     this.newWorkFor,
     this.newProjectFor,
     this.memory,
@@ -135,6 +137,7 @@ class ComposeServices {
 
   final ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
   composerFor;
+  final AgentOptionsModel Function(model.ThreadRef thread)? agentOptionsFor;
   final NewWorkModel Function(String host, String project)? newWorkFor;
   final NewProjectModel Function(String host)? newProjectFor;
   final ProjectMemory? memory;
@@ -203,7 +206,7 @@ class Preferences {
   const Preferences({
     this.readPreference,
     this.writePreference,
-    this.density = Density.comfortable,
+    this.density = Density.reading,
   });
 
   final String? Function(String key)? readPreference;

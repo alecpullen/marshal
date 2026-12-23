@@ -234,20 +234,20 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Lanes` | A run's tasks by role | One row per task, one column per lane — Implement, Verify, Review, Commit. Every cell is a status dot and its word, never colour alone; a cell with an action opens that role's conversation and one without is a fact |
 | `TaskGraph` | A plan's tasks as a dependency graph | Tasks laid out in dependency layers, left to right, with straight `border` edges and no free dragging. A plan that declares no dependency is drawn as one chain, in order, because that is the work it describes |
 | `ActivityRow` | One entry of a thread's activity | Who acted, in words, and what they did, with the event's own kind small beneath it and its age at the right. A timeline, not a transcript. Its age may carry the exact time in a `Tip` (§8) |
-| `Meter` | A labelled bar | Capacity and quota. Bar is `muted` unless it reports a fault |
+| `Meter` | A labelled bar | Capacity and quota. Bar is `muted` unless it reports a fault. `onTap` opens what it summarises |
 | `Spark` | A small line | One series, `fg`, no axes |
 | `TimeTrack` | One item's time by kind on a shared axis | A fill per kind, a now line, and a label on every span. `person` and `lost` are hatched as well as coloured, `queued` is a dashed line and `merged` a diamond, so the kinds differ by more than hue. The range is the caller's: no scrolling, pinching or zooming inside it. Never a progress bar (`Segments`, `Meter`) or a chart of counts (`Chart`) — see §10 |
 | `CheckStrip` | One block per CI check | Order is the forge's order; tooltip names each check |
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
 | `PropertyList` | A two-column list of facts | The label in `small` `muted` at `labelWidth` (120), the value in `small` `fg` or `mono`. Rows are `Space.s8` apart. A value with `onTap` is `accent` and underlined; a `tone` colours the value |
-| `WorkRow` | One row drawing a work item, an ask or a stopped item | D6. A row about a work item is always titled with the item's name, and what is asked is its sentence; an ask about no item keeps its own title. A paused item and one ready to merge are never counted or listed as needing the person. The status dot leads in a `Space.s16` lead; the title is `bodyStrong` on one line, ellipsised; the state sentence is `small` — `err` for `Status.failed`, `fg` for `Status.needsYou`, `muted` otherwise — one line wide and up to two on a phone. Then the `StageMarker` (if any), the where column (`small` `muted`) and the age (`monoSmall` `muted`) at the right. At most two actions, as `Btn`s `Space.s8` apart; the first is primary when `AskAction.primary` is set. On desktop they sit inline at the row's right, after the age (`desktop-now.html`); in the narrow form they sit under the sentence, in thumb reach (D16). Padding `Space.s8` vertical and `Space.s12` horizontal, no border, `selected` or `hover` fill, radius `Radii.control`. Narrow: no stage marker, no where column, sentence may wrap to two lines, padding `Space.s12` vertical, touch target at least 44. `statusTip` replaces the dot's word for a row whose mark stands for something the five words do not name — something watched, something already done. `flush` is the phone's list row: a `card` fill from edge to edge with a `Hairline` under it, padding `Space.s16` at the sides, the actions as pill `Btn`s (`Sizes.pill` tall, fully round) across the row's whole width and `where` on a `caption` line of its own. `menu` is what may be done to the row's item whatever it waits on (*Hold…*): a `⋯` `IconBtn` at the row's end that opens a `Menu`. An empty list keeps the column, so rows line up. A flush row draws none; holding the row offers the same |
+| `WorkRow` | One row drawing a work item, an ask or a stopped item | D6. A row about a work item is always titled with the item's name, and what is asked is its sentence; an ask about no item keeps its own title. A paused item and one ready to merge are never counted or listed as needing the person. The status dot leads in a `Space.s16` lead; the title is `bodyStrong` on one line, ellipsised; the state sentence is `small` — `err` for `Status.failed`, `fg` for `Status.needsYou`, `muted` otherwise — one line wide and up to two on a phone. Then the `StageMarker` (if any), the where column (`small` `muted`) and the age (`monoSmall` `muted`) at the right. At most two actions, as `Btn`s `Space.s8` apart; the first is primary when `AskAction.primary` is set. On desktop they sit inline at the row's right, after the age (`desktop-now.html`); in the narrow form they sit under the sentence, in thumb reach (D16). Padding `Space.s8` vertical and `Space.s12` horizontal, no border, `selected` or `hover` fill, radius `Radii.control`. Narrow: no stage marker, no where column, sentence may wrap to two lines, padding `Space.s12` vertical, touch target at least 44. `statusTip` replaces the dot's word for a row whose mark stands for something the five words do not name — something watched, something already done. `flush` is the phone's list row: a `card` fill from edge to edge with a `Hairline` under it, padding `Space.s16` at the sides, the actions as pill `Btn`s (`Sizes.pill` tall, fully round) across the row's whole width and `where` on a `caption` line of its own. The `list` form is Work's column row: the dot, the title, the age and one `muted` sentence, no actions, and `menu` through a `HoverMenu`. `menu` is what may be done to the row's item whatever it waits on (*Hold…*): a `⋯` `IconBtn` at the row's end that opens a `Menu`. An empty list keeps the column, so rows line up. A flush row draws none; holding the row offers the same |
 | `LargeTitleScaffold`, `TitleButton`, `BackLink` | A phone place, its title-row buttons and a pushed page's way back | D15. A scroll view under a title row: the title in `largeTitle`, `TitleButton`s at the right (circles of `Sizes.touch`, `card` with a border; the primary filled `accent`), padding `Space.s16`. Once the title has scrolled away a `surface` bar fades in at `Motion.fast` with the title centred in `barTitle`, the same buttons and a `Hairline` |
 | `Rows` | A list of name, description, value, and optionally a day's `Spark` or a row-local `trailing` control | Every settings-style list |
 | `RankedList` | A ranked list of work, with a drag handle and Move up/Move down on each row | The only list whose order a person sets. A row is its rank, its title and why it sits there in words; the list never re-sorts itself, and a move is reported to its caller as `from`/`to`. Dragging is never the only way: every row's arrows move it one place, so ranking works without a pointer. A row may name a `group` — a quiet `Label` separates it from a different neighbour's group, while one index space still spans every row — and may carry a `trailing` control, which sits beside the arrows on a wide row and under the title below `Layout.narrow`. Not for a list whose order someone else owns — that is `Rows` |
 | `NavRow` | A row of the sidebar | An icon, a label, an optional count; a project's row has a disclosure chevron instead of an icon. Only threads carry a status, in a `ThreadRow` |
 | `PageBody` | Title, subtitle, actions, content | Every page that is not a thread. `large` draws it as a phone tab's own page, under a `LargeTitleScaffold` |
-| `AskCard` | Something waiting on the user | The only way an ask is shown. Primary is the action the caller marks, at most one and first; a question's options are equals, so none of them is. Its optional `detail` sits between the context and the actions: what the answer is read against, when a paragraph cannot carry it (a stopped item's open findings). `AskPlacement.detail` draws with no outer border (the pane is the border), its title in `title` and body in `reading`; `showHeader: false` leaves out the kind, source and wait line and the title, for a pane that names the ask in its own header (Now's). `AskPlacement.deck` puts the actions full width and stacked, the primary first and `Sizes.touch` tall; two secondaries may share a row. `quiet` draws it without the needs-you tone, `muted` kind and a plain border: an ask on a held item, which is not waiting on the person |
+| `AskCard` | Something waiting on the user | The only way an ask is shown. Primary is the action the caller marks, at most one and first; a question's options are equals, so none of them is. Its optional `detail` sits between the context and the actions: what the answer is read against, when a paragraph cannot carry it (a stopped item's open findings). Its optional `cause` is drawn as a `Pill` beside the wait: what kind of cause a stop is (`environment`, `model`, `conflict`, factory decision cards R3). `AskPlacement.detail` draws with no outer border (the pane is the border), its title in `title` and body in `reading`; `showHeader: false` leaves out the kind, source and wait line and the title, for a pane that names the ask in its own header (Now's). `AskPlacement.deck` puts the actions full width and stacked, the primary first and `Sizes.touch` tall; two secondaries may share a row. `quiet` draws it without the needs-you tone, `muted` kind and a plain border: an ask on a held item, which is not waiting on the person |
 | `WhyBlock` | A stopped or failed item explaining itself | D12. A `card` fill with a one-pixel border: `failing` for `Status.failed`, `attention` for `Status.needsYou`, `border` otherwise; radius `Radii.panel`, padding `Space.s20`. The heading is `bodyStrong` in `err` or `warn`; the sentence is `reading`, with `**bold**` spans for emphasis; the excerpt is `mono` in a `codeBg` block; the actions are `Btn`s. Below `Layout.narrow` an excerpt longer than six lines is cut, with *Show all*. When the item also waits on a person the block is the one box for the reason and the decision: an optional `detail` (findings, the merges that come first, the answer field, a form) sits between the evidence and the actions, `waiting` (`monoSmall`, `muted`) ends the heading line, and a `footer` (a refusal, a confirmation, a pending note) follows the actions. None of the three is drawn when absent |
 | `DetailPane` | The pane the shell shows beside a list on desktop | D8, D10. A `card` fill with a one-pixel `border` on its leading edge only. The header is padded `Space.s20`, with a close `IconBtn` (tooltip "Close") at its top right when `onClose` is set, then a `Hairline`. The body scrolls in a `SingleChildScrollView` padded `Space.s20`, keyed by a `PageStorageKey` of the header's key |
 | `SwipeRow` | A row revealed by a left swipe | D17. At most two trailing actions, each 76 wide and the full row height, filled with its status colour and labelled `onAccent` `caption`; the primary is on the outside. A left swipe snaps open at 40% of the revealed width and closed below it, and one past 60% of the row's width runs the primary action unless it needs a tap (`AskAction.needsTap`: it cannot be undone and opens no confirmation or form first). A primary action is filled `accent`, and one with no status `muted`. A right swipe past 60% of the row's width runs `leading`. Each action is also in the row's `Semantics` `customSemanticsActions` |
@@ -259,7 +259,10 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `PrCard` | A pull request with its CI | The only way a pull request is shown in a list |
 | `ThreadRow` | A thread in a list | Dot, title, kind icon |
 | `TurnPrompt` | What the user said | Right-aligned, bordered, no fill. A row of the transcript, never a chat bubble |
-| `StepHeader` | A step's ordinal, headline and duration | The running dot while it is worked on. Its disclosure folds the step's rows; the duration is mono |
+| `StepHeader` | A step as one row: its title and what came of it | No number. The title is the agent's headline, else the wire's label. The result is mono at the right, `err` when something failed. The current step is `large`, with the running dot; its disclosure folds the step's calls |
+| `WorkLine` | One line for what is folded beneath it | A finished turn's work ("Worked for 13 min · 4 steps"), earlier steps, repeated warnings, a written report. Failures inside are counted on it, in words and `err`. It says Show or Hide |
+| `TaskCard` | A long or machine-written prompt, short | On `surface`, full width, left, so it never reads as the person's words. A job's title and one sentence, or three lines of the first paragraph; links; "Show it all". Typed text stays a `TurnPrompt` |
+| `FindingRow` | One recorded review finding | Title, one sentence, file in mono. A finding a repair must answer says "Blocking" or "Should fix"; a nit says nothing. Taken from the record, never from prose |
 | `ToolRow` | One tool call | Verb and target in mono, the result at the right. Indented to the step's text; `err` colours only a failed result |
 | `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour. A link is its words alone unless `linkFor` answers what following it does: then it is `accent` and underlined, as a `PropertyList` value that opens something is |
 | `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, the agent's thinking, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |
@@ -267,13 +270,18 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `LiveRow` | The row work is happening on | One running dot, the headline, the latest line. The only row that moves |
 | `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7) |
 | `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`). `autofocus` puts the keyboard in the field when it opens. `Field.secret` draws what is typed as dots, for a key or a token; it is never for text a person reads, and the keyboard's suggestions never learn its value |
-| `Menu` | A popover of choices | Each item is a name and one line of explanation. A choice with no `onSelect` is disabled: its name is `muted` and its line says why |
+| `Menu` | A popover of choices | Each item is a name and one line of explanation. A choice with no `onSelect` is disabled: its name is `muted` and its line says why. The value in use carries a check, and an optional `footer` line sits under the choices ("Applies from your next message") |
 | `UsageMenu` | The plan-usage popover the floor's indicator opens | One block per provider: its name, a `Meter` per window (`Meter.fault` when the window is limited or at 90% or more), a line per balance, the reading's age and its error sentence. Loading, empty, stale and error are `StateMessage`s; a stale reading keeps its numbers under the stale marker |
 | `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Its selection stays visible when the list scrolls (eight rows). Empty says `No matches`; still loading says `Loading…`. Not a menu of commands to run from a page — that is `Menu` |
 | `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most. Below `Layout.narrow` it sits along the bottom edge and takes its own height; with `fullHeightNarrow` it takes the height under the safe area less `Space.s32`, draws a 40 × 5 handle in `faint` above its title, and a swipe down on that handle past a quarter of its height closes it. A swipe anywhere else scrolls the body and never closes it, and its Close button is always drawn (§9) |
-| `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why. The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
+| `Composer` | The field a thread is driven from | The draft, the mode, model and effort chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model and effort chips are when their values are not named. A model or effort chip with choices opens a `Menu`; on a conversation on an external agent they are the agent's own model and effort, named in their tooltips ("Claude Agent's model"). A read-only session is one line saying why. The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
-| `NavPanel` | The one navigation panel, slim (52) or expanded (252) | The same `NavPanelItem`s in both states: a labelled `NavRow` expanded, an icon with a required tooltip and a count badge slim. The toggle sits first and every icon keeps its place across it. Expanded adds a `header` and a `body` below the items and a pinned `footer`; slim draws the items alone. The app's places and Settings' sections are both drawn by it, so they share width, padding, row height, type and selection. Never draws a second column beside itself |
+| `NavPanel` | The one navigation panel, slim (52) or expanded (252) | The same `NavPanelItem`s in both states: a labelled `NavRow` expanded, an icon with a required tooltip and a count badge slim. The toggle sits first and every icon keeps its place across it, under the `brandAction` when slim. A `brandAction` (the shell's `New` menu) sits at the right of the brand row, or under the mark when slim. Expanded adds a `header` and a `body` below the items and a pinned `footer`; slim draws the items alone. The app's places and Settings' sections are both drawn by it, so they share width, padding, row height, type and selection. Never draws a second column beside itself |
+| `SplitFrame` | A list column beside the page of its open row | The list is `Layout.workList` wide with a `Hairline` to the page. The page is told the room it has, and never less than `Layout.narrow`, so it does not draw itself as a phone. `SplitFrame.fits` says when there is room |
+| `ListHeader` | The head of a list column | The name in `title`, its count in `monoSmall` `muted`, then `IconBtn`s and menus `Space.s4` apart |
+| `HoverMenu` | A row's menu where no button fits | `⋯` takes the trailing fact's place on hover or keyboard focus; a secondary click or long press opens the same `Menu`. With no choices the row is drawn as it is |
+| `SearchButton` | The sidebar's search | Looks like a field: the label and the platform's shortcut. It opens the command palette, where the typing happens |
+| `BrandMark` | Marshal's mark | A `Space.s20` square of `fg`, radius `Radii.control` |
 | `TopBar` | A 48px Studio header bar, above every page | The page's title, optional subtitle, flexible extras (running pill, host chips), fixed facts (spend `Meter`, filter menu), at most one primary action first among its actions, and the shell's leading, search and status chrome. Compact draws two rows. `TopBarScope` carries the shell's chrome into every `PageBody` |
 | `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Status conduits run on their own vertical track in each gap, with gaps sized by the lines crossing them, and each node card carries its status dot, its status in words, and its own open control. A card's tap (or keyboard activation) highlights its chain and fades the rest; tapping it again or tapping the background clears it. Columns are at least `Layout.dagNodeMinWidth` wide and the canvas pans horizontally inside its own frame when they do not fit — by a drag, a horizontal wheel or a chevron at the frame's edge, and clipped there, so it is no `Scrollable` — a chevron at the frame's edge saying there is more. Below `Layout.narrow` it draws one item's chain — its needs above, the item, and its dependents below — and says to pick an item with nothing selected (see "A readable `DagCanvas`" in §10) |
 | `WorkerRack` | The Factory Floor's workers, folded to one line | Closed it is a `Press` line: a chevron, the label ("Workers") and one summary of facts the caller wrote — "8 of 8 lanes busy · 1 needs you · 5 running · 31 parked" — with a dot beside the label only while a worker needs the person or has failed. Opened, it lists the running workers first, then the lanes as compact chips, then the parked group (see "The worker rack folds" in §10). A worker is a card: the status dot, the role, a word for any state but running, its age, then the item, what it is doing, one progress row for each thing counted (`RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero), the children line (`RackSlotData.childrenLine`, see §10), and one faint mono line for its host and model route. Wide, the cards are tiles up to `Layout.rackSlotMax`; below `Layout.narrow` the rack is a list, one full-width card for each worker, whose lines wrap, and every line that opens something meets the 44 target. The rack is controlled: `open`/`onToggle` and `parkedOpen`/`onToggleParked`, which the Floor keeps with its attention list's folding choices (`rack`, `rack:parked`; closed unless a person opens them). With no `onToggle` it is always open |
@@ -284,7 +292,7 @@ label, an optional count; the selected row is filled and its icon is
 `accent`; the icon is drawn in a cell a button wide, so `NavPanel`'s slim state
 puts its icons on the same line). The selected row is the open place alone: a project whose thread is
 open is not filled, because the thread's row is where the person is. A thread
-is never a `NavRow`: it is a `ThreadRow`, which carries its status. A project's
+is never a `NavRow`: it is a `ThreadRow`, which carries its status. A `NavRow` may carry a square `mark` for a status, a `note` in place of a count, and a `menu` (a `HoverMenu`). A project's
 `Earlier` row is a `NavRow` with a disclosure chevron and the count of the
 threads it holds, and the threads it opens are `ThreadRow`s. In Settings the
 panel's items are its sections, in the design's order under a `Back` row
@@ -296,35 +304,53 @@ is open, and the page beside the sidebar draws the open section alone.
 There is one navigation panel (`NavPanel`), in one of two states, and never two
 columns of navigation side by side.
 
-**Sidebar places (Studio redesign R2).** On a window at or above `Layout.medium`
-the sidebar opens labelled (`Layout.sidebarLabelled`, 212) by default, and a
-person's collapse to the rail is kept. Its places read Now, Work,
-Pull requests, Marshal. The redesign plan also lists a *Conversations* row
-after Pull requests; no place lists conversations (they are the threads under
-each project), so the row is deliberately not drawn, and is left to a later
-round that gives it a destination. The floor is named *Work* (R4): it opens at `/work`, and an old `/floor` link
+**Sidebar places (studio-work-layout S1).** On a window at or above
+`Layout.medium` the sidebar opens labelled (`Layout.sidebarLabelled`, 212) by
+default, and a person's collapse to the rail is kept. On **Work** and
+**Conversations**, which have a list column of their own, it opens as the rail
+unless expanded there, and that choice is remembered apart. Its places read
+Now, **Work** (open items), **Conversations**, **Pull requests** ("1 ready"),
+**Marshal** and **Library**; **Automations** and **Settings** sit at the foot.
+The floor is named *Work* (R4): it opens at `/work`, and an old `/floor` link
 redirects to it.
+
+**The sidebar's New (studio-work-layout S6).** A plus with the tooltip `New` sits
+at the right of the `Marshal` title row, and directly under the mark in the slim
+rail. It opens the `New` menu: a deliberate addition to the mockup.
 
 - **Slim** (`Layout.rail`, 52): the toggle, then each destination as an icon
   with its label as a tooltip and its count as a badge. The selected place is
   filled with `selected` and its icon is `accent`.
-- **Expanded** (`Layout.sidebar`, 252): the same toggle and the same
-  destinations, each as a `NavRow` with its icon, its label and its count,
-  selected as in the slim state. Below them come the host switcher, the search
-  field, and the projects with their current and earlier threads, and at the
-  foot **Open Fleet in TUI**.
+- **Expanded**: the `BrandMark` and the name (the mark collapses it), a
+  `SearchButton` that opens the command palette, the places as `NavRow`s, then
+  one row per project with its open count — a press filters Now and Work to
+  it, a second press clears the filter, and its menu opens the project page or
+  a conversation — then the hosts with their lanes (an unreachable one in
+  `err`, saying for how long), the foot places and **Open Fleet in TUI**.
 
 The toggle is the first item in both states and changes the panel in place.
 Every icon sits where it did, because a `NavRow`'s icon is drawn in a cell as
 wide as the slim panel's items. The panel is the app's chrome on desktop
-(`width >= Layout.narrow`) and its state is the shell's: it opens slim, stays
-as chosen while people navigate, and is not saved between launches.
+(`width >= Layout.narrow`) and its state is the shell's.
 
-The destinations are the model's fixed places, in order: **Work**
-(`/work`; `/floor` redirects to it, and `/` resolves to Now), **Marshal**, **Overview**,
-**Needs you** (with its live ask count), **Pull requests** (with its ready
-count), **Automations**, **Library** and **Settings**. **⌘K** expands the panel
-and focuses its search.
+Threads are not listed in the sidebar: they are **Conversations**, a list
+column with its page beside it (`SplitFrame`), the same shape as Work. **⌘K**
+opens the command palette.
+
+### A list beside its page (studio-work-layout)
+
+At or above `Layout.medium` Work is the rail, a list column
+(`Layout.workList`, 304) and the open item's page, drawn by `SplitFrame`. The
+column starts with a `ListHeader` (the name, the count, the grouping, *New
+work item* and a `⋯` for the other views and controls), then the groups Needs
+you, Stopped, Running, Ready to merge, Queued, Paused and Merged today, and the
+workers folded at its foot. Its rows are `WorkRow`'s list form: dot, title,
+age and one sentence, no buttons — the actions are on the page, and the row's
+menu is a `HoverMenu`. The list keeps its scroll while items are opened. With
+nothing chosen the first item is drawn, without a history entry. Between
+`Layout.narrow` and `Layout.medium` the column is alone, and an opened item
+takes its place, with the breadcrumb's *Work* leading back. Below
+`Layout.narrow` nothing changes: the phone keeps its own pages.
 
 **Settings** is drawn by the same panel. While it is open its items are the
 sections, in the design's order, each with an icon, under a **Back** row and a
@@ -977,6 +1003,14 @@ recorded here. The shell's bar appends the place-level `New` only when the
 page supplies no primary `Btn` labelled `New` of its own, so the Overview's,
 the Project page's and a `PageBody` page's `New` are not doubled; the Floor's
 distinct `New work item` stays beside the place-level `New`.
+
+Every `New` control (the bar's plus, the Conversations column's and the phone's
+Chats title button) opens one `Menu`: **New conversation** ("Start an agent and
+talk to it", also `⌘N`) and **New work item** ("Hand a plan to the factory",
+left out when a work item cannot be started). Every `New work item` button, on
+any page and in the palette, opens the work item form in a sheet. A `Menu`
+whose anchor is an icon button says so (`icon: true`), and `TopBar` keeps it on
+the title's row as it does an `IconBtn`.
 
 What it must not be used for:
 

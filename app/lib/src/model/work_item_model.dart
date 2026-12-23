@@ -2220,6 +2220,90 @@ List<Ask> asksOf(
   return List.unmodifiable(asks);
 }
 
+/// The explain the decision ask [askID] is drawn from, or null when the ask
+/// is not a stop's decision or the bridge served none (factory decision
+/// cards R1).
+///
+/// The decision's own asks are the ones the item builds for it: the recovery
+/// card every stop decision raises, and the need card a need decision raises.
+/// A question, a disputed finding and a delivery choice keep their own
+/// cards, which carry the choices the worker offered and the person answers;
+/// a check wait is the legacy wait that is kept waiting by itself.
+FactoryExplain? stopExplainOf(WorkItemView item, String askID) {
+  final explain = item.explain;
+  if (explain == null) return null;
+  final kind = item.decisionKind;
+  if (kind.isEmpty || kind == 'delivery_decision' || kind == 'ci_wait') {
+    return null;
+  }
+  if (askID != '${item.id}:recovery' && askID != '${item.id}:need') {
+    return null;
+  }
+  return explain;
+}
+
+/// What the stop's card says under its sentence (factory decision cards
+/// R1, R3): the wait when the factory settles the stop itself, else the
+/// tried list under its heading. Empty when the factory already tried
+/// nothing the card can say.
+String stopExplainBody(FactoryExplain explain) {
+  final waiting = (explain.waiting ?? '').trim();
+  if (waiting.isNotEmpty) return waiting;
+  final tried = explain.tried ?? const <String>[];
+  if (tried.isEmpty) return '';
+  return 'Already tried:\n${tried.map((each) => '• $each').join('\n')}';
+}
+
+/// The commands the stop's card offers, from the explain (factory decision
+/// cards R3): the recommended action first as the primary one, then the
+/// alternatives, each with its consequence as the action's tooltip.
+///
+/// A stop the factory settles by itself has no primary action: its only
+/// action is Stop, because nothing the person presses moves the wait on
+/// (design R4).
+List<AskAction> stopExplainActions(FactoryExplain explain) {
+  if ((explain.waiting ?? '').trim().isNotEmpty) {
+    return const [AskAction(stopLabel)];
+  }
+  final actions = <AskAction>[];
+  final recommend = explain.recommend;
+  if (recommend != null) {
+    actions.add(
+      AskAction(
+        recommend.label,
+        primary: true,
+        note: stopExplainConsequence(recommend.consequence, recommend.label),
+      ),
+    );
+  }
+  for (final alternative
+      in explain.alternatives ?? const <FactoryExplainAction>[]) {
+    actions.add(
+      AskAction(
+        alternative.label,
+        note: stopExplainConsequence(alternative.consequence, alternative.label),
+      ),
+    );
+  }
+  return actions;
+}
+
+/// What one action of a stop does, in one line: its consequence, or its own
+/// label when the bridge served no words for it.
+String stopExplainConsequence(String consequence, String label) {
+  final words = consequence.trim();
+  return words.isEmpty ? label : words;
+}
+
+/// The reason a retry of the stop is pre-filled with: the recommendation's
+/// own brief when the factory recommends a retry, else empty (factory
+/// decision cards R1).
+String stopExplainRetryReason(FactoryExplain explain) {
+  final recommend = explain.recommend;
+  if (recommend == null || recommend.kind != 'retry') return '';
+  return (recommend.reason ?? '').trim();
+}
+
 /// The plan change waiting for the person (revision visibility D1): who
 /// proposed it and when, how the assessment ended, and the one action that
 /// opens the item's Plan change card.
@@ -4082,6 +4166,7 @@ class WorkItemView {
     this.retryNeedsRounds = true,
     this.retryNeedsMerges = false,
     this.retryBrief = '',
+    this.explain,
     required this.endWord,
     required this.lastActive,
     required this.version,
@@ -4266,6 +4351,7 @@ class WorkItemView {
       retryNeedsRounds: status?.retryNeedsRounds ?? true,
       retryNeedsMerges: status?.retryNeedsMerges ?? false,
       retryBrief: status?.retryBrief ?? '',
+      explain: status?.explain,
       discarded: _discardedOf(item),
       // An approved item reads its approval's record; a draft reads its own.
       // Both were copied from the request when the text was read.
@@ -4568,6 +4654,13 @@ class WorkItemView {
   /// stopped it. Empty when there is none. The retry form pre-fills its note
   /// with it, in place of `Continue`.
   final String retryBrief;
+
+  /// The stop told plainly, as the bridge's status served it (factory
+  /// decision cards R1), or null when the item holds no decision or the
+  /// bridge served none: what happened, its cause, what the factory already
+  /// tried, the one command the person should most likely send, and the raw
+  /// reason kept for the details disclosure.
+  final FactoryExplain? explain;
 
   /// The word beside the strip for an ending item, or null.
   final String? endWord;

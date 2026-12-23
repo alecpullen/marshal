@@ -280,6 +280,10 @@ class ItemAsks extends StatefulWidget {
   State<ItemAsks> createState() => _ItemAsksState();
 }
 
+/// What the notice above a stop's raw reason leads with: the raw reason
+/// itself sits behind its *Details* disclosure (factory decision cards R3).
+const factorySaidLine = 'The factory said';
+
 /// What the attesting confirmation says is lost: the worker that is still
 /// running, and the work it is doing.
 const workerStoppedLoss =
@@ -470,10 +474,17 @@ class ItemAskController extends ChangeNotifier {
   /// closed so deciding again costs no retyping.
   String _deliveryBrief = '';
 
-  /// What the retry's fields open with: the bridge's suggested instruction
-  /// when there is one, else `Continue`.
-  String get _initialNote =>
-      _w.item.retryBrief.isEmpty ? 'Continue' : _w.item.retryBrief;
+  /// What the retry's fields open with: the stop's recommended brief when
+  /// the factory recommended a retry with one, else the bridge's suggested
+  /// instruction, else `Continue` (factory decision cards R1).
+  String get _initialNote {
+    final explain = _w.item.explain;
+    if (explain != null) {
+      final reason = stopExplainRetryReason(explain);
+      if (reason.isNotEmpty) return reason;
+    }
+    return _w.item.retryBrief.isEmpty ? 'Continue' : _w.item.retryBrief;
+  }
 
   void _adopt(WorkItemAskDraft? draft) {
     _draft = draft ?? WorkItemAskDraft();
@@ -514,6 +525,10 @@ class ItemAskController extends ChangeNotifier {
     final asks = _w.item.asks;
     if (asks.isEmpty || asks.first.id != ask.id) return const [];
     if (_keepsChoices(ask)) return const [];
+    final explain = stopExplainOf(_w.item, ask.id);
+    if (explain != null) {
+      return stopExplainActions(explain).take(2).toList();
+    }
     return _actions(ask).take(2).toList();
   }
 
@@ -733,6 +748,39 @@ class ItemAskController extends ChangeNotifier {
     final waiting = relativeAgeWords(_w.now, ask.since);
     final body = ask.body.trim();
     final convergence = _convergenceOf(ask);
+    final explain = stopExplainOf(_w.item, ask.id);
+    if (explain != null) {
+      // The stop is told plainly through the one card it always had (factory
+      // decision cards R3): what happened is the title, the wait or the
+      // tried list is the body, the cause is a pill beside the wait, the
+      // recommend is the one primary action, and the raw reason sits behind
+      // the notice's Details disclosure.
+      final raw = explain.detail.trim();
+      final detailParts = <Widget>[
+        if (convergence != null) ConvergenceFindings(view: convergence),
+        if (raw.isNotEmpty) Notice(text: '$factorySaidLine\n$raw'),
+      ];
+      final explained = stopExplainBody(explain);
+      return AskCard(
+        kind: _kind(ask.kind),
+        placement: AskPlacement.thread,
+        title: explain.what,
+        body: explained.isEmpty ? null : explained,
+        cause: explain.cause,
+        detail: detailParts.isEmpty
+            ? null
+            : _stacked(detailParts, Space.s12),
+        waiting: waiting,
+        actions: [
+          for (final action in stopExplainActions(
+            explain,
+          ).skip(lifted(ask).length))
+            _action(context, ask, action, enabled),
+        ],
+        // A held item is not waiting on the person.
+        quiet: _w.item.itemHold != null,
+      );
+    }
     final order = _mergeOrderOf(ask);
     final orderDetail = order == null ? null : _mergeOrderDetail(order);
     // The answer field is the card's own, inside its border and ahead of the
@@ -972,7 +1020,12 @@ class ItemAskController extends ChangeNotifier {
   bool absorbsReason() {
     final reason = _w.reason;
     final asks = _w.item.asks;
-    return reason != null && asks.isNotEmpty && !_keepsChoices(asks.first);
+    if (reason == null || asks.isEmpty) return false;
+    // A stop the bridge explained is drawn in its decision's card, which says
+    // what happened and keeps the raw reason behind Details: the reason is
+    // not drawn a second time as its own box.
+    if (stopExplainOf(_w.item, asks.first.id) != null) return true;
+    return !_keepsChoices(asks.first);
   }
 
   /// What the one box says when [ask] is also the item's reason for stopping,
@@ -1691,9 +1744,19 @@ class ItemAskController extends ChangeNotifier {
           // (factory-legibility D4). When it is showing, its fields are sent.
           case retryLabel:
           case keepWaitingLabel:
+            // The retry carries the stop's recommended brief when one was
+            // served, and the Studio's own note otherwise (factory decision
+            // cards R1).
+            final explain = _w.item.explain;
+            final prefill = explain == null
+                ? ''
+                : stopExplainRetryReason(explain);
             final choice = _showsForm(ask)
                 ? _sentChoice()
-                : const RecoveryChoice(rounds: 0, note: retryNote);
+                : RecoveryChoice(
+                    rounds: 0,
+                    note: prefill.isEmpty ? retryNote : prefill,
+                  );
             _run(ask.id, () async {
               if (_alive) _set(() => _retryError = null);
               try {

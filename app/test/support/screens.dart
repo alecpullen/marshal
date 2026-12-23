@@ -5106,6 +5106,78 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A stop told plainly (factory decision cards R1, R3): the explain is the
+  // card's what, its cause a pill beside the wait, the tried list its body,
+  // the recommended action the first primary, and the raw reason behind
+  // Details. One case per cause, one waiting card, and one item without an
+  // explain, which keeps the rendering it had.
+  for (final (cause, what) in const [
+    ('environment', 'The worker’s turn ended without finishing.'),
+    ('model', 'The worker’s turn ended without finishing.'),
+    ('code', 'Reviews keep finding the same kind of problem.'),
+    ('plan', 'The worker asked a question.'),
+    ('external', 'The item stopped.'),
+    ('conflict', 'The pull request changed outside the factory.'),
+    ('unknown', 'The item stopped.'),
+  ])
+    ScreenCase(
+      name: 'work item · explain · $cause',
+      ready: () => _stoppedScreen(
+        status: _workItemStatus(
+          explain: _workItemExplain(cause: cause, what: what),
+        ),
+      ),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _stoppedScreen(
+            state: kind,
+            status: _workItemStatus(
+              explain: _workItemExplain(cause: cause, what: what),
+            ),
+          ),
+      },
+    ),
+  ScreenCase(
+    name: 'work item · explain · waiting for a need',
+    ready: () => _stoppedScreen(
+      status: _workItemStatus(
+        explain: _workItemExplain(
+          what: 'Two of the work this item builds on conflict.',
+          cause: 'conflict',
+          tried: null,
+          waiting: 'waiting for Parser rewrite (implementing)',
+          detail: 'The needs conflict with each other.',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(
+            explain: _workItemExplain(
+              what: 'Two of the work this item builds on conflict.',
+              cause: 'conflict',
+              tried: null,
+              waiting: 'waiting for Parser rewrite (implementing)',
+              detail: 'The needs conflict with each other.',
+            ),
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · stop without an explain',
+    ready: () =>
+        _stoppedScreen(status: _workItemStatus(retryNeedsRounds: true)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(retryNeedsRounds: true),
+        ),
+    },
+  ),
   ScreenCase(
     name: 'work item · exhausted with a blocking finding',
     ready: () => _stoppedScreen(item: _exhaustedOnABlocker()),
@@ -8943,6 +9015,7 @@ contract.FactoryItemStatus _workItemStatus({
   String mergeable = '',
   contract.FactoryWorkerStatus? worker,
   List<String>? actions,
+  contract.FactoryExplain? explain,
 }) => contract.FactoryItemStatus(
   itemID: 'item-8',
   actions: actions,
@@ -8952,12 +9025,59 @@ contract.FactoryItemStatus _workItemStatus({
   retryNeedsRounds: retryNeedsRounds,
   retryNeedsMerges: retryNeedsMerges,
   retryBrief: retryBrief,
+  explain: explain,
   unpushed: unpushed,
   unpushedKnown: unpushedKnown,
   mergeable: mergeable,
   worker: worker,
   observedAt: '2026-11-17T04:05:00Z',
   waitingSince: '2026-11-17T04:05:00Z',
+);
+
+/// A stop told plainly, as the bridge serves it (factory decision cards
+/// R1): what happened, its cause, the tried list, the one recommended
+/// action and the raw reason behind Details.
+///
+/// [waiting] is set when the factory settles the stop itself, and neither a
+/// recommendation nor an alternative is served then.
+contract.FactoryExplain _workItemExplain({
+  String what = 'The worker’s turn ended without finishing.',
+  String cause = 'environment',
+  List<String>? tried = const ['retried after a stall'],
+  String? recommendKind = 'retry',
+  String recommendLabel = 'Retry',
+  String recommendReason = 'Fix the disk space, then retry.',
+  List<(String, String, String)> alternatives = const [
+    ('stop', 'Pause', 'ends the item; its branch stays'),
+    ('set_route', 'Change the model', 'changes the model for the next step'),
+  ],
+  String detail =
+      'synthesizer reported an incomplete turn: no space left on device',
+  String? waiting,
+}) => contract.FactoryExplain(
+  what: what,
+  cause: cause,
+  tried: tried,
+  recommend: waiting != null || recommendKind == null
+      ? null
+      : contract.FactoryExplainAction(
+          kind: recommendKind,
+          label: recommendLabel,
+          consequence: 'starts the work again from where it stopped',
+          reason: recommendReason.isEmpty ? null : recommendReason,
+        ),
+  alternatives: waiting != null
+      ? null
+      : [
+          for (final (kind, label, consequence) in alternatives)
+            contract.FactoryExplainAction(
+              kind: kind,
+              label: label,
+              consequence: consequence,
+            ),
+        ],
+  detail: detail,
+  waiting: waiting,
 );
 
 /// The status of an item whose worker has a runtime the bridge cannot let the

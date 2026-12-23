@@ -64,19 +64,21 @@ type threadRecord struct {
 	Closed      bool              `json:"closed,omitempty"`
 	Failure     string            `json:"failure,omitempty"` // the last failure's reason
 	RestartedAt *time.Time        `json:"restartedAt,omitempty"`
-	// NoticeRequestID is the pending request the restart notice was added to,
-	// and NoticeFingerprint is the digest of that noticed body. Both are kept so
-	// a retry after a crash fingerprints the same body, and so a duplicate of a
-	// delivered noticed message is proven by the receipt rather than
-	// reconstructed from the recent list.
-	NoticeRequestID   string          `json:"noticeRequestId,omitempty"`
-	NoticeFingerprint string          `json:"noticeFingerprint,omitempty"`
-	StartedBy         *contract.Actor `json:"startedBy,omitempty"`
-	RequestID         string          `json:"requestId"`
-	Digest            string          `json:"digest"` // of the create request
-	Revision          uint64          `json:"revision"`
-	CreatedAt         time.Time       `json:"createdAt"`
-	ActiveAt          time.Time       `json:"activeAt"`
+	// NoticeRequestID is the pending request the restart notice was added to.
+	// NoticeText is the whole composed text that was first sent, and
+	// NoticeSource is sendFingerprint of the person's own message without the
+	// notice. All three are written once, before the send, and never rewritten
+	// for that request ID, so a resend carries the same body as its receipt
+	// rather than rebuilding it from the mutable recent list.
+	NoticeRequestID string          `json:"noticeRequestId,omitempty"`
+	NoticeText      string          `json:"noticeText,omitempty"`
+	NoticeSource    string          `json:"noticeSource,omitempty"`
+	StartedBy       *contract.Actor `json:"startedBy,omitempty"`
+	RequestID       string          `json:"requestId"`
+	Digest          string          `json:"digest"` // of the create request
+	Revision        uint64          `json:"revision"`
+	CreatedAt       time.Time       `json:"createdAt"`
+	ActiveAt        time.Time       `json:"activeAt"`
 }
 
 // threadStore owns threads on disk. Every mutation is serialized under one

@@ -332,6 +332,11 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		return reg, current, nil
 	}
 	recordFailure := func(cause error) threadRecord {
+		// A cancelled start or a draining daemon says nothing about the
+		// thread: the message simply waits for the next pass.
+		if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, ErrIntakeDraining) {
+			return current
+		}
 		updated, uerr := svc.store.Update(current.ID, func(r *threadRecord) bool {
 			if r.Failure == cause.Error() {
 				return false
@@ -376,7 +381,8 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 			r.SessionID = replacement
 			r.RestartedAt = &now
 			r.NoticeRequestID = ""
-			r.NoticeFingerprint = ""
+			r.NoticeText = ""
+			r.NoticeSource = ""
 			return true
 		})
 		if uerr != nil {
@@ -425,21 +431,30 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	}
 	reg, current, err := s.threadEnsure(ctx, rec)
 	if err != nil {
-		svc.failed(id, now)
+		// A cancelled start or a draining daemon is not a failed attempt; the
+		// message waits for the next pass without a backoff.
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrIntakeDraining) {
+			svc.failed(id, now)
+		}
 		s.threadUpdated()
 		return
 	}
+	source := sendFingerprint(contract.SendOperationPrompt, msg)
 	body := msg
-	// The decision to add the restart notice is kept for the pending request
-	// so a retry after a crash hashes the same body as the receipt it wrote.
-	noticeWanted := current.NoticeRequestID == msg.RequestID ||
-		(current.RestartedAt != nil && current.ActiveAt.Before(*current.RestartedAt))
-	if noticeWanted {
+	switch {
+	case current.NoticeRequestID == msg.RequestID && current.NoticeSource == source && current.NoticeText != "":
+		// This request ID was already sent with the restart notice: send the
+		// stored body again so the receipt answers it as a replay.
+		body.Text = current.NoticeText
+	case current.NoticeRequestID == msg.RequestID && current.NoticeSource != "":
+		// The same request ID with different content: send the message as it
+		// is and leave the stored fields alone; admission answers the conflict.
+	case current.RestartedAt != nil && current.ActiveAt.Before(*current.RestartedAt):
 		recent, rerr := svc.store.Recent(id)
 		if rerr != nil {
 			// The restart notice must reach the agent, and the body cannot be
-			// rebuilt identically without the recent messages. Leave the
-			// message waiting for the next pass, with the reason visible.
+			// rebuilt without the recent messages. Leave the message waiting
+			// for the next pass, with the reason visible.
 			reason := rerr.Error()
 			if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
 				if r.Closed || r.Failure == reason {
@@ -455,37 +470,33 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 			return
 		}
 		body.Text = composeThreadNotice(recent, msg.Text)
-		// Record the noticed body's digest before the send, so a crash at any
-		// later point leaves a receipt whose fingerprint can be matched against
-		// a durable fact rather than against the mutable recent list.
-		fingerprint := sendFingerprint(contract.SendOperationPrompt, body)
-		if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
-			if r.NoticeRequestID == msg.RequestID && r.NoticeFingerprint == fingerprint {
+		text := body.Text
+		// Store the whole composed text and the person's own fingerprint before
+		// the send, and never rewrite them for this request ID. If the write
+		// fails, do not send: the message waits for the next pass.
+		updated, uerr := svc.store.Update(id, func(r *threadRecord) bool {
+			if r.Closed || r.NoticeRequestID == msg.RequestID {
 				return false
 			}
 			r.NoticeRequestID = msg.RequestID
-			r.NoticeFingerprint = fingerprint
+			r.NoticeText = text
+			r.NoticeSource = source
 			return true
-		}); uerr != nil {
-			slog.Default().Warn("webbridge: thread notice marker could not be recorded", "thread", id, "err", uerr)
+		})
+		if uerr != nil {
+			slog.Default().Warn("webbridge: thread notice could not be recorded", "thread", id, "err", uerr)
+			svc.failed(id, now)
+			s.threadUpdated()
+			return
 		}
+		current.NoticeRequestID = updated.NoticeRequestID
+		current.NoticeText = updated.NoticeText
+		current.NoticeSource = updated.NoticeSource
 	}
 	admission, err := s.admitPrompt(reg, current.SessionID, body, current.StartedBy)
 	if err != nil {
 		switch {
 		case errors.Is(err, errSendRequestConflict):
-			// A duplicate of a message that was delivered with the restart
-			// notice: the receipt's fingerprint matches the noticed body
-			// recorded in the thread, so the send already happened.
-			if current.NoticeRequestID == msg.RequestID && current.NoticeFingerprint != "" &&
-				current.NoticeFingerprint == admission.receipt.Fingerprint {
-				if derr := svc.store.ResolveDeliveredPending(id, msg.RequestID); derr != nil {
-					slog.Default().Warn("webbridge: thread message could not be resolved", "thread", id, "err", derr)
-				}
-				svc.reset(id)
-				s.threadUpdated()
-				return
-			}
 			// A receipt already holds this request ID for different content, so
 			// nothing proves this message was sent. Record why, then drop the
 			// pending message without adding its text to the recent list.
@@ -547,7 +558,13 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	}); uerr != nil {
 		slog.Default().Warn("webbridge: thread activity could not be recorded", "thread", id, "err", uerr)
 	}
-	if err := svc.store.ClearPending(id, msg.RequestID); err != nil {
+	if admission.replay {
+		// A replay of a message already in a receipt must not add its text to
+		// the recent list a second time.
+		if err := svc.store.ResolveDeliveredPending(id, msg.RequestID); err != nil {
+			slog.Default().Warn("webbridge: thread message could not be resolved", "thread", id, "err", err)
+		}
+	} else if err := svc.store.ClearPending(id, msg.RequestID); err != nil {
 		slog.Default().Warn("webbridge: thread message could not be cleared", "thread", id, "err", err)
 	}
 	svc.reset(id)

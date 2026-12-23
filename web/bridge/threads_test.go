@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"sort"
@@ -853,6 +854,215 @@ func TestThreadRetriedNoticedMessageAfterALaterMessageStaysHealthy(t *testing.T)
 	}
 	if got := len(child.calls("session/prompt")); got != 3 {
 		t.Fatalf("session/prompt sent %d times, want 3", got)
+	}
+}
+
+// TestThreadNoticedMessageResentTwiceStaysHealthy pins that a stored noticed
+// body is never rewritten for its request ID: two duplicate sends after a later
+// message was delivered both resolve quietly, dispatch nothing, and leave the
+// stored notice fields as they were.
+func TestThreadNoticedMessageResentTwiceStaysHealthy(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	child := fx.child(workDir)
+	child.mu.Lock()
+	child.refusals = map[string]*childError{
+		"session/resume": {Code: rpcServerError, Message: "unknown session: s-1"},
+	}
+	child.mu.Unlock()
+	pc := fx.f.projectChild(workDir)
+	pc.mu.Lock()
+	reg := pc.reg
+	pc.mu.Unlock()
+	current, _ := fx.store().Get(rec.ID)
+	reg.forget(current.SessionID)
+
+	fx.now = fx.now.Add(time.Minute)
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+		t.Fatalf("PutPending noticed: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the noticed message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok && len(child.calls("session/prompt")) == 2
+	})
+	fx.now = fx.now.Add(time.Minute)
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-3", Text: "third"}); err != nil {
+		t.Fatalf("PutPending later: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the later message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok && len(child.calls("session/prompt")) == 3
+	})
+	stored, _ := fx.store().Get(rec.ID)
+	if stored.NoticeRequestID != "req-2" || stored.NoticeText == "" || stored.NoticeSource == "" {
+		t.Fatalf("stored notice fields = (%q, %q, %q), want all set for req-2",
+			stored.NoticeRequestID, stored.NoticeText, stored.NoticeSource)
+	}
+	for i := 0; i < 2; i++ {
+		if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+			t.Fatalf("PutPending retry %d: %v", i+1, err)
+		}
+		fx.srv.threadDeliver(ctx, rec.ID)
+		waitFor(t, 5*time.Second, "the retried message to resolve", func() bool {
+			_, ok, _ := fx.store().Pending(rec.ID)
+			return !ok
+		})
+		current, _ = fx.store().Get(rec.ID)
+		if current.Failure != "" {
+			t.Fatalf("failure after retry %d = %q, want empty", i+1, current.Failure)
+		}
+		if current.NoticeRequestID != stored.NoticeRequestID ||
+			current.NoticeText != stored.NoticeText ||
+			current.NoticeSource != stored.NoticeSource {
+			t.Fatalf("retry %d rewrote the stored notice fields", i+1)
+		}
+	}
+	if got := len(child.calls("session/prompt")); got != 3 {
+		t.Fatalf("session/prompt sent %d times, want 3", got)
+	}
+}
+
+// TestThreadNoticedRequestIDReusedWithDifferentText pins that a noticed request
+// ID reused with different content fails visibly, sends nothing, and never
+// adds the undelivered text to the recent list.
+func TestThreadNoticedRequestIDReusedWithDifferentText(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	child := fx.child(workDir)
+	child.mu.Lock()
+	child.refusals = map[string]*childError{
+		"session/resume": {Code: rpcServerError, Message: "unknown session: s-1"},
+	}
+	child.mu.Unlock()
+	pc := fx.f.projectChild(workDir)
+	pc.mu.Lock()
+	reg := pc.reg
+	pc.mu.Unlock()
+	current, _ := fx.store().Get(rec.ID)
+	reg.forget(current.SessionID)
+
+	fx.now = fx.now.Add(time.Minute)
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+		t.Fatalf("PutPending noticed: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the noticed message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok && len(child.calls("session/prompt")) == 2
+	})
+	// The same request ID returns with different text.
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "different"}); err != nil {
+		t.Fatalf("PutPending reused id: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the refused message to drop", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	current, _ = fx.store().Get(rec.ID)
+	if current.Failure == "" {
+		t.Fatal("failure was not recorded for the reused noticed request id")
+	}
+	if got := len(child.calls("session/prompt")); got != 2 {
+		t.Fatalf("session/prompt sent %d times, want 2", got)
+	}
+	recent, err := fx.store().Recent(rec.ID)
+	if err != nil {
+		t.Fatalf("Recent: %v", err)
+	}
+	for _, line := range recent {
+		if strings.Contains(line, "different") {
+			t.Fatalf("recent = %q, want the undelivered text left out", recent)
+		}
+	}
+}
+
+// TestThreadDeliversStoredNoticeText pins that a crash after the notice fields
+// were stored and before the send delivers exactly the stored text rather than
+// rebuilding it from the recent list.
+func TestThreadDeliversStoredNoticeText(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	// Force a restart so the next message is a noticed one, then store the
+	// notice fields as a crash between the write and the send would leave them.
+	restarted := fx.now.Add(time.Minute)
+	if _, err := fx.store().Update(rec.ID, func(r *threadRecord) bool {
+		r.RestartedAt = &restarted
+		return true
+	}); err != nil {
+		t.Fatalf("Update restarted: %v", err)
+	}
+	msg := contract.PromptRequest{RequestID: "req-2", Text: "second"}
+	if err := fx.store().PutPending(rec.ID, msg); err != nil {
+		t.Fatalf("PutPending: %v", err)
+	}
+	const storedText = "This conversation was started again and its earlier turns are gone. The person's last messages were:\n- first\n\nsecond"
+	source := sendFingerprint(contract.SendOperationPrompt, msg)
+	if _, err := fx.store().Update(rec.ID, func(r *threadRecord) bool {
+		r.NoticeRequestID = msg.RequestID
+		r.NoticeText = storedText
+		r.NoticeSource = source
+		return true
+	}); err != nil {
+		t.Fatalf("Update notice fields: %v", err)
+	}
+	fx.now = fx.now.Add(time.Minute)
+	fx.srv.threadDeliver(ctx, rec.ID)
+	child := fx.child(workDir)
+	waitFor(t, 5*time.Second, "the stored notice text to be sent", func() bool {
+		return len(child.calls("session/prompt")) == 2
+	})
+	got := promptText(t, child.calls("session/prompt")[1])
+	if got != storedText {
+		t.Fatalf("sent text = %q, want the stored notice text", got)
+	}
+}
+
+// TestThreadCancelledOpenLeavesNoFailure pins that a cancelled start is not
+// recorded as a durable thread failure.
+func TestThreadCancelledOpenLeavesNoFailure(t *testing.T) {
+	fx := newThreadFixture(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	canceled, cancel := context.WithCancel(ctlContext(t))
+	cancel()
+	if _, _, err := fx.srv.threadEnsure(canceled, rec); err == nil {
+		t.Fatal("threadEnsure with a cancelled context succeeded, want an error")
+	}
+	current, err := fx.store().Get(rec.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if current.Failure != "" {
+		t.Fatalf("failure after a cancelled open = %q, want empty", current.Failure)
 	}
 }
 

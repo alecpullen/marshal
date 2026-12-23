@@ -837,6 +837,22 @@ func TestFactoryFirstReviewPromptIsUnchanged(t *testing.T) {
 	}
 }
 
+// TestFactoryFirstReviewHasNoOutsideRepairRule pins design D5's scope: the
+// outsideRepair rule belongs to a repeat review only.
+func TestFactoryFirstReviewHasNoOutsideRepairRule(t *testing.T) {
+	i := loopItem()
+	e := factoryNext(&i, "review", "reviewer", 1, time.Now())
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unwanted := range []string{"outsideRepair, and say", "is never outside the repair"} {
+		if strings.Contains(prompt, unwanted) {
+			t.Fatalf("a first review carries the outsideRepair rule %q: %s", unwanted, prompt)
+		}
+	}
+}
+
 // TestFactoryRepairReviewNamesEarlierFindings pins design D5 at the prompt: the
 // reviewer of a repair knows the range the repair added and what every earlier
 // review of this approval found, with the round and id each finding came from,
@@ -874,6 +890,7 @@ func TestFactoryRepairReviewNamesEarlierFindings(t *testing.T) {
 		// label and the fixed answer about each earlier finding.
 		"For each blocking or should-fix finding of the review before, answer it: fixed true when the repair fixed it, false when it did not; and when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.",
 		"report it with outsideRepair",
+		"A defect the item's change introduced is never outside the repair, even when this repair did not touch it",
 		"A should-fix finding outside the repair goes to the project backlog and does not send the change back; a blocking finding always sends it back.",
 		"Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.",
 		"A new finding in the repair's own changes takes its real severity.",
@@ -1742,6 +1759,7 @@ func TestFactoryRepairReviewChecksTheRepair(t *testing.T) {
 					"- round 1 [" + sev + "] defect (a.go) [id 1/0]",
 					"answer it: fixed true when the repair fixed it, false when it did not; and when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.",
 					"report it with outsideRepair",
+					"A defect the item's change introduced is never outside the repair, even when this repair did not touch it",
 				} {
 					if !strings.Contains(prompt, want) {
 						t.Fatalf("%s prior review prompt missing %q:\n%s", sev, want, prompt)

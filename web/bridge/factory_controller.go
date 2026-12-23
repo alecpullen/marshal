@@ -3738,8 +3738,9 @@ func factoryFindingAnswerFixed(answers []FindingAnswer, id string) bool {
 // back for repair (design D5): an unfixed earlier finding, a finding inside the
 // repair's diff (a should-fix finding not marked outsideRepair, or any blocking
 // finding). A should-fix finding outside the repair does not send it back, and
-// a nit never does. The first review keeps its rule: every should-fix finding
-// sends the change back.
+// a nit never does, but a defect the item's change introduced is never outside
+// the repair (design D1). The first review keeps its rule: every should-fix
+// finding sends the change back.
 func factoryRoundReviewSendsBack(i FactoryItem, r FactoryRound) bool {
 	if r.Review == nil {
 		return false
@@ -4772,7 +4773,9 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 		} else {
 			// The round records the review as the reviewer reported it: a
 			// finding in code the repair did not touch carries the reviewer's
-			// outsideRepair label (design D5), and its severity stands.
+			// outsideRepair label (design D5), and its severity stands. A
+			// defect the item's change introduced is not outside the repair
+			// (design D1).
 			review := *outcome.Report
 			r.Review = &review
 			r.FinishedAt = now

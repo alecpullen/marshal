@@ -5,6 +5,7 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
+import 'package:marshal_app/src/model/transcript_reading.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
@@ -98,8 +99,22 @@ StackSnapshot transcriptFixture({int steps = 3}) => StackSnapshot(
 StackStore fixtureStore({int steps = 3}) =>
     StackStore.seeded(transcriptFixture(steps: steps));
 
+/// Opens every Reading fold of [store] in [view], so a test about something
+/// else (following, asks, selection) has every row to work with.
+void unfold(StackStore store, ThreadViewState view) {
+  for (final root in store.roots) {
+    view
+      ..setOpen(workKey(root), true)
+      ..setOpen(earlierKey(root), true);
+    for (final child in store.node(root)?.children ?? const <String>[]) {
+      if (store.node(child)?.kind == 'step') view.setOpen(stepKey(child), true);
+    }
+  }
+}
+
 /// The screen, pumped under the kit's root at a window the transcript scrolls
-/// in.
+/// in. [unfolded] draws every fold open; a test of the folding itself passes
+/// false.
 Future<void> pumpThread(
   WidgetTester tester, {
   required StackStore store,
@@ -116,7 +131,9 @@ Future<void> pumpThread(
   void Function(Place place)? onOpenAssignment,
   Future<void> Function(String assignmentId)? onRetryAssignment,
   void Function(String nodeId)? onOpenNode,
+  bool unfolded = true,
 }) async {
+  if (unfolded) unfold(store, view);
   tester.view.physicalSize = const Size(900, 700);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);

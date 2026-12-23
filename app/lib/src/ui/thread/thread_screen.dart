@@ -12,6 +12,7 @@ import '../../model/recall_model.dart';
 import '../../model/selection.dart';
 import '../../model/session_overview.dart';
 import '../../model/stack_store.dart';
+import '../../model/transcript_reading.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/transcript_activity.dart';
@@ -55,7 +56,7 @@ const threadKeys = <ThreadKey>[
   ThreadKey('K', 'upTen', 'Ten rows up'),
   ThreadKey('g', 'first', 'First row'),
   ThreadKey('G', 'last', 'Last row'),
-  ThreadKey('Enter', 'density', 'Cycle Conversation, Activity and Detailed'),
+  ThreadKey('Enter', 'view', 'Switch between Reading and Everything'),
   ThreadKey('z', 'fold', 'Fold or unfold the cursor row'),
   ThreadKey('y', 'copy', 'Copy the cursor row'),
   ThreadKey('⌘C', 'copySelection', 'Copy the selection'),
@@ -159,6 +160,7 @@ class ThreadScreen extends StatefulWidget {
     this.parentTitle,
     this.onBack,
     this.onOpenSubagent,
+    this.onOpenWorkItem,
     this.side,
     this.onCloseSubagent,
   });
@@ -304,6 +306,10 @@ class ThreadScreen extends StatefulWidget {
 
   /// Opens the subagent a row started. Null leaves the row without the
   /// affordance.
+  /// Opens the work item a factory worker's card links to, by its host and
+  /// id. Null leaves the card without the link.
+  final void Function(String host, String itemID)? onOpenWorkItem;
+
   final void Function(int subagentId)? onOpenSubagent;
 
   /// The child open beside this conversation (D3): its own plan, messages and
@@ -1025,6 +1031,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   // A child's screen draws the child's transcript: the parent's
                   // asks belong to the parent's conversation (decision 1).
                   asks: widget.child == null ? widget.asks : const [],
+                  running: _turnRunning,
+                  onOpenChanges: widget.onOpenWorkItem,
                   onAnswer: widget.onAnswer,
                   now: widget.now,
                   onOpenNode: _openNode,
@@ -1305,15 +1313,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// The conversation narrowed to step headlines, what an expanded inspector
   /// leaves beside it (decision 3). Selecting one inspects it.
   Widget _outline(BuildContext context, StackStore store) {
-    // Each turn's steps, numbered as the transcript numbers them.
-    final steps = <(String, String, String)>[];
+    final steps = <(String, String)>[];
     for (final root in store.roots) {
-      var n = 0;
       for (final child in store.node(root)?.children ?? const <String>[]) {
         final step = store.node(child)?.step;
-        if (step == null) continue;
-        n++;
-        steps.add((child, '$n', step.headline));
+        if (step == null || stepTitle(step).isEmpty) continue;
+        steps.add((child, stepTitle(step)));
       }
     }
     return Column(
@@ -1332,9 +1337,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   padding: const EdgeInsets.all(Space.s12),
                   itemCount: steps.length,
                   itemBuilder: (context, i) {
-                    final (id, number, headline) = steps[i];
+                    final (id, headline) = steps[i];
                     return StepHeader(
-                      number: number,
                       headline: headline,
                       live: store.node(id)?.live ?? false,
                       onTap: () => _openNode(id),

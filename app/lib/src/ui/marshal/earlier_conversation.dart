@@ -87,7 +87,7 @@ class EarlierConversation extends StatelessWidget {
     final store = this.store;
     final view = this.view;
     if (store != null && view != null && store.roots.isNotEmpty) {
-      return Transcript(store: store, view: view, now: now);
+      return Transcript(store: store, view: view, now: now, running: false);
     }
     final handoff = model.handoff;
     final waiting = reading || store?.status == StackStatus.loading;

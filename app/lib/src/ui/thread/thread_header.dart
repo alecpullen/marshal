@@ -33,7 +33,7 @@ class ThreadHeader extends StatelessWidget {
     this.onInspect,
     this.onHandToFactory,
     this.handToFactoryWhy,
-    this.density = Density.comfortable,
+    this.density = Density.reading,
     this.onDensityChanged,
   });
 
@@ -96,7 +96,7 @@ class ThreadHeader extends StatelessWidget {
   /// answer, it has written no plan, or the host has no factory (§7).
   final String? handToFactoryWhy;
 
-  /// The detail level in force: Conversation, Activity or Detailed. The
+  /// The view in force: Reading or Everything. The
   /// control says its label and offers all three.
   final Density density;
 

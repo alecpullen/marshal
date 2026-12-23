@@ -290,7 +290,7 @@ Future<void> _pumpSessionPlace(
   WidgetTester tester,
   ModelFixture fixture, {
   required StackStore Function(String sessionId) storeFor,
-  Density density = Density.comfortable,
+  Density density = Density.reading,
 }) async {
   final inbox = InboxModel(fixture.store, client: fixture.clientFor);
   addTearDown(inbox.dispose);

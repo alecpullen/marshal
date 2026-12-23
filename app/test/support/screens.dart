@@ -128,6 +128,7 @@ import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/session_access_model.dart';
+import 'package:marshal_app/src/model/factory_job.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
@@ -153,6 +154,7 @@ import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
+import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/ui/floor/work_desk.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/library/learn_tab.dart';
@@ -252,6 +254,7 @@ import 'floor_list.dart'
 import 'marshal_screens.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
+import 'reading_fixtures.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -4320,6 +4323,68 @@ final screens = <ScreenCase>[
   ScreenCase(
     name: 'parked worker transcript',
     ready: () => _parkedTranscript(ParkedTranscriptStatus.ready),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · factory review',
+    ready: () => _reading(reviewSnapshot(), job: reviewJob()),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · a long prompt, folded',
+    ready: () => _reading(reviewSnapshot(failing: true, edited: true)),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · stopped, with its work open',
+    ready: () => _reading(
+      reviewSnapshot(answered: false, endNote: 'Agent turn cancelled.'),
+    ),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · a running turn',
+    ready: () => _reading(runningSnapshot(), running: true),
     states: {
       StateKind.loading: () =>
           _parkedTranscript(ParkedTranscriptStatus.loading),
@@ -12414,7 +12479,7 @@ Widget _parkedTranscript(
         },
         readAt: held ? DateTime.utc(2026, 12, 10, 9, 26) : null,
       ),
-      density: Density.comfortable,
+      density: Density.reading,
       now: DateTime.utc(2026, 12, 10, 9, 30),
       host: 'studio-box',
       unreachableHost: unreachableHost,
@@ -12422,6 +12487,23 @@ Widget _parkedTranscript(
     ),
   );
 }
+
+/// A transcript in the Reading view (studio-transcripts).
+Widget _reading(
+  StackSnapshot snapshot, {
+  bool running = false,
+  FactoryJob? job,
+}) => SizedBox(
+  height: 700,
+  child: Transcript(
+    store: readingStore(snapshot),
+    view: ThreadViewState(),
+    running: running,
+    job: job,
+    onOpenChanges: (_, _) {},
+    now: DateTime.utc(2026, 12, 10, 9, 30),
+  ),
+);
 
 /// Settings › Factory's grants (multi-host factory design H4, H9): the factory
 /// work this host's owner grants other homes, per origin and project, in each

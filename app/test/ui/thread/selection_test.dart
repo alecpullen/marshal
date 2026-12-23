@@ -268,7 +268,7 @@ void main() {
   testWidgets('the context menu copies the selection', (tester) async {
     _captureClipboard();
     final store = fixtureStore();
-    final view = ThreadViewState();
+    final view = ThreadViewState()..density = Density.full;
     await pumpThread(tester, store: store, view: view);
 
     await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);

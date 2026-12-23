@@ -123,6 +123,9 @@ class _GalleryState extends State<Gallery> {
         ..._section('ThreadRow', _threads()),
         ..._section('TurnPrompt', _turnPrompts()),
         ..._section('StepHeader', _stepHeaders()),
+        ..._section('TaskCard', _taskCards()),
+        ..._section('WorkLine', _workLines()),
+        ..._section('FindingRow', _findingRows()),
         ..._section('ToolRow', _toolRows()),
         ..._section('Narration', _narrations()),
         ..._section('Notice', _notices()),
@@ -2002,30 +2005,114 @@ class _GalleryState extends State<Gallery> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const StepHeader(
-            number: '1',
             headline: 'Mapped the fixtures and who reads them',
-            took: '41s',
+            result: 'Read 9 files',
           ),
           const StepHeader(
-            number: '2',
             headline: 'Removed the fixtures that are plainly dead',
-            took: '1m 08s',
+            result: '2 failed',
+            resultFailed: true,
             foldable: true,
             onTap: _noop,
           ),
           const StepHeader(
-            number: '3',
             headline: 'Waiting for your call on testdata/legacy',
+            large: true,
             live: true,
           ),
           StepHeader(
-            number: '4',
             headline: 'Ran the suite',
-            took: '2m 01s',
+            result: 'Tests passed',
             foldable: true,
             folded: true,
             onTap: _noop,
           ),
+        ],
+      ),
+    ),
+  ];
+
+  /// The rows a transcript folds behind: the task a long prompt is, the line
+  /// for a finished turn's work, and a recorded review's findings.
+  List<Widget> _taskCards() => [
+    _narrow(
+      Layout.reading,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TaskCard(
+            title: 'Review R6, round 1',
+            summary:
+                'Check the finished change against its approved plan and '
+                'report what must be fixed.',
+            body: '',
+            open: false,
+            onToggle: _noop,
+            links: const [
+              LabelLink('Plan', onTap: _noop),
+              LabelLink('Spec', onTap: _noop),
+              LabelLink('Changes to review', onTap: _noop),
+            ],
+          ),
+          const TaskCard(
+            excerpt:
+                'Move the fixtures into one package and delete the ones '
+                'nothing reads.',
+            body: '',
+            open: false,
+            onToggle: _noop,
+          ),
+          const TaskCard(
+            body:
+                'Move the fixtures into one package.\n\nThen delete the rest.',
+            open: true,
+            onToggle: _noop,
+          ),
+        ],
+      ),
+    ),
+  ];
+
+  List<Widget> _workLines() => [
+    _narrow(
+      Layout.reading,
+      const Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          WorkLine(
+            words: 'Worked for 13 min · 4 steps',
+            open: false,
+            onTap: _noop,
+          ),
+          WorkLine(
+            words: 'Worked for 2 min · 2 steps',
+            failed: '2 commands failed',
+            open: true,
+            onTap: _noop,
+          ),
+        ],
+      ),
+    ),
+  ];
+
+  List<Widget> _findingRows() => [
+    _narrow(
+      Layout.reading,
+      const Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FindingRow(
+            title: 'The deck builds its own list of actions',
+            severity: 'blocking',
+            detail: 'The plan asked for the ones the list already offers.',
+            file: 'app/lib/src/model/now_asks.dart:42',
+          ),
+          FindingRow(
+            title: 'A question with no text still gets buttons',
+            severity: 'should-fix',
+            file: 'web/bridge/occurrences.go',
+          ),
+          FindingRow(title: 'Wording only', severity: 'nit'),
         ],
       ),
     ),

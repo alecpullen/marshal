@@ -481,8 +481,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     final owned = widget.childStoreFor?.call(thread, id);
     final store = owned ?? parent;
     owned?.start();
-    final view = ThreadViewState()
-      ..density = _view?.density ?? Density.comfortable;
+    final view = ThreadViewState()..density = _view?.density ?? Density.reading;
     setState(() {
       _childId = id;
       _childOwnedStore = owned;

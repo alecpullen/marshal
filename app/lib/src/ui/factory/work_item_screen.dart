@@ -201,7 +201,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onWithdrawPlanChange,
     this.onReproposePlanChange,
     this.parkedTranscriptFor,
-    this.density = Density.comfortable,
+    this.density = Density.reading,
     this.askDraft,
     this.holds,
     this.onRetryCaller,
@@ -1631,6 +1631,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     return _WorkerTranscript(
       key: ValueKey('worker-transcript:${worker.agentID}:${worker.sessionID}'),
       build: () => build(widget.item.host, worker.agentID),
+      onOpenChanges: (_, _) => setState(() => _tab = 2),
       density: widget.density,
       now: _now,
       host: widget.item.host,
@@ -1790,8 +1791,10 @@ class _WorkerTranscript extends StatefulWidget {
     required this.now,
     required this.host,
     required this.live,
+    this.onOpenChanges,
   });
 
+  final void Function(String host, String itemID)? onOpenChanges;
   final ParkedTranscriptStore Function() build;
   final Density density;
   final DateTime now;
@@ -1819,5 +1822,6 @@ class _WorkerTranscriptState extends State<_WorkerTranscript> {
     host: widget.host,
     what: 'The worker’s transcript',
     live: widget.live,
+    onOpenChanges: widget.onOpenChanges,
   );
 }

@@ -111,7 +111,7 @@ StudioServices fakeServices({
   void Function(String host, String itemID)? onOpenAuditFor,
   SignalsStore? signals,
   ProviderUsageModel? plans,
-  Density density = Density.comfortable,
+  Density density = Density.reading,
   String? Function(String key)? readPreference,
   void Function(String key, String value)? writePreference,
 }) {

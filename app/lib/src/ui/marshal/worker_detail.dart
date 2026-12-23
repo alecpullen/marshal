@@ -29,7 +29,7 @@ class WorkerDetail extends StatefulWidget {
     this.parkedStoreFor,
     this.factory,
     this.now,
-    this.density = Density.comfortable,
+    this.density = Density.reading,
     this.onOpenConversation,
     this.onDiscuss,
   });
@@ -360,6 +360,7 @@ class _WorkerDetailState extends State<WorkerDetail> {
         store: live,
         view: _view!,
         now: widget.now,
+        running: true,
       );
     }
     final parked = _parked;
@@ -416,6 +417,7 @@ class _WorkerDetailState extends State<WorkerDetail> {
         store: live,
         view: view,
         now: widget.now,
+        running: true,
       );
     }
     return Center(

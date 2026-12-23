@@ -259,7 +259,10 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `PrCard` | A pull request with its CI | The only way a pull request is shown in a list |
 | `ThreadRow` | A thread in a list | Dot, title, kind icon |
 | `TurnPrompt` | What the user said | Right-aligned, bordered, no fill. A row of the transcript, never a chat bubble |
-| `StepHeader` | A step's ordinal, headline and duration | The running dot while it is worked on. Its disclosure folds the step's rows; the duration is mono |
+| `StepHeader` | A step as one row: its title and what came of it | No number. The title is the agent's headline, else the wire's label. The result is mono at the right, `err` when something failed. The current step is `large`, with the running dot; its disclosure folds the step's calls |
+| `WorkLine` | One line for what is folded beneath it | A finished turn's work ("Worked for 13 min · 4 steps"), earlier steps, repeated warnings, a written report. Failures inside are counted on it, in words and `err`. It says Show or Hide |
+| `TaskCard` | A long or machine-written prompt, short | On `surface`, full width, left, so it never reads as the person's words. A job's title and one sentence, or three lines of the first paragraph; links; "Show it all". Typed text stays a `TurnPrompt` |
+| `FindingRow` | One recorded review finding | Title, one sentence, file in mono. A finding a repair must answer says "Blocking" or "Should fix"; a nit says nothing. Taken from the record, never from prose |
 | `ToolRow` | One tool call | Verb and target in mono, the result at the right. Indented to the step's text; `err` colours only a failed result |
 | `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour. A link is its words alone unless `linkFor` answers what following it does: then it is `accent` and underlined, as a `PropertyList` value that opens something is |
 | `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, the agent's thinking, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |

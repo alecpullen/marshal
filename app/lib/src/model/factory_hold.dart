@@ -23,9 +23,8 @@ const releaseFirstNote =
 
 /// What the Studio says where nobody is named (D16).
 const namesOffWords =
-    'Names are off, so the factory cannot tell who holds an item. It refuses '
-    'Release and Extend for everyone, the holder included, until a day after '
-    'the end time has passed.';
+    'Names are off, so the factory cannot tell who holds an item. An unnamed '
+    'reader may Release or Extend it, and is asked to confirm.';
 
 /// How to name the people who use this Studio (who-did-what D1).
 const turnNamesOnWords =
@@ -42,9 +41,12 @@ bool holdOwnedBy(Actor owner, Actor caller) {
   return owner.name == caller.name;
 }
 
-/// Whether a hold's owner has no name to be told apart by.
+/// Whether a hold's owner has no name to be told apart by. The owner and the
+/// factory are named by their kind, so neither is unnamed (matching
+/// `factoryHoldUnnamedPair`).
 bool ownerUnnamed(Actor owner) =>
     owner.kind != 'owner' &&
+    owner.kind != 'factory' &&
     (owner.kind == 'unidentified' || (owner.name ?? '').trim().isEmpty);
 
 /// Who holds [hold], as words that follow "Held by".
@@ -134,13 +136,20 @@ class HoldView {
     final hold = item.hold;
     if (hold == null) return null;
     final mine = caller != null && holdOwnedBy(hold.owner, caller);
+    // An unnamed caller may let an unnamed hold go or extend it (D1), and the
+    // bridge lists that under the owner's actions: read those, not what
+    // anyone may do.
+    final unnamedPair =
+        caller?.kind == 'unidentified' && ownerUnnamed(hold.owner);
     final handover = status?.handover;
     final since = holdTime(hold.since);
     return HoldView(
       hold: hold,
       caller: caller,
       callerState: callerState,
-      actions: (mine ? status?.ownerActions : status?.actions) ?? const [],
+      actions:
+          (mine || unnamedPair ? status?.ownerActions : status?.actions) ??
+          const [],
       statusRead: status != null,
       wait: handover?.wait ?? '',
       branch: handover?.branch ?? item.branch,
@@ -186,9 +195,13 @@ class HoldView {
   /// Whether this caller has no name, so no unnamed hold can be told apart.
   bool get callerUnnamed => caller?.kind == 'unidentified';
 
+  /// Whether the owner and the caller are both unnamed, so the caller may
+  /// release or extend the hold after confirming (D1, D4).
+  bool get unnamedPair => unnamed && callerUnnamed;
+
   /// Whether everyone is asked to confirm, because the owner cannot be told
   /// from anyone else (D16).
-  bool get confirmEveryone => unnamed || callerUnnamed;
+  bool get confirmEveryone => unnamedPair;
 
   String get heading {
     final who = mine ? 'you' : holder;
@@ -206,7 +219,10 @@ class HoldView {
     final verb = kind == 'extend_hold' ? 'extend' : 'release';
     if (kind == 'take_over') return 'The factory does not offer this now';
     if (unnamed) {
-      return 'Names are off, so the factory refuses this for everyone';
+      if (kind == 'release_hold' || kind == 'extend_hold') {
+        return 'Names are off, so only an unnamed caller may $verb this hold';
+      }
+      return 'Names are off, so the factory refuses this until the hold is released';
     }
     return mine
         ? 'The factory does not offer this now'
@@ -246,6 +262,10 @@ class HoldView {
     if (mine) {
       return 'The end time has passed. Extend the hold, release it, or let it '
           'go: a day after asking, anyone may release it.';
+    }
+    if (confirmEveryone) {
+      return 'The end time has passed. Extend the hold, release it, or let it '
+          'go.';
     }
     if (admits('release_hold')) {
       return 'The end time passed over a day ago, so anyone may release it.';

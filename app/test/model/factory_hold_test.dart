@@ -136,7 +136,7 @@ void main() {
     expect(theirs.holdNote('take_over'), isNull);
   });
 
-  test('with names off nobody is told apart', () {
+  test('with names off an unnamed caller may release or extend', () {
     final view = _view(
       _hold(kind: 'unidentified', name: null),
       caller: const Actor(kind: 'unidentified'),
@@ -144,6 +144,33 @@ void main() {
     expect(view.mine, isFalse);
     expect(view.unnamed, isTrue);
     expect(view.confirmEveryone, isTrue);
+    expect(view.admits('release_hold'), isTrue);
+    expect(view.admits('extend_hold'), isTrue);
+    expect(view.holdNote('release_hold'), isNull);
+    expect(view.holdNote('extend_hold'), isNull);
+    expect(view.admits('take_over'), isTrue);
+    expect(view.admits('retry'), isFalse);
+  });
+
+  test('a nameless owner lets an unnamed caller release or extend', () {
+    final view = _view(
+      _hold(kind: 'person', name: null),
+      caller: const Actor(kind: 'unidentified'),
+    );
+    expect(view.unnamed, isTrue);
+    expect(view.confirmEveryone, isTrue);
+    expect(view.admits('release_hold'), isTrue);
+    expect(view.admits('extend_hold'), isTrue);
+  });
+
+  test('with names off a named caller is refused release and extend', () {
+    final view = _view(_hold(kind: 'unidentified', name: null), caller: _alex);
+    expect(view.unnamed, isTrue);
+    expect(view.confirmEveryone, isFalse);
+    expect(view.admits('release_hold'), isFalse);
+    expect(view.admits('extend_hold'), isFalse);
+    expect(view.holdNote('release_hold'), contains('only an unnamed caller'));
+    expect(view.holdNote('take_over'), isNull);
   });
 
   test('a passed end time is said', () {

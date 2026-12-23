@@ -713,7 +713,13 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		BlockedQueuedIDs:   blockedQueuedIDs,
 	}
 	if item.Hold != nil {
-		owner := &factoryPrincipal{Actor: item.Hold.Owner}
+		ownerActor := item.Hold.Owner
+		if factoryHoldOwnerUnnamed(*item.Hold) {
+			// An unnamed owner cannot be probed as itself: the caller that
+			// may let it go or extend it is an unidentified one (design D1).
+			ownerActor = contract.Actor{Kind: contract.ActorUnidentified}
+		}
+		owner := &factoryPrincipal{Actor: ownerActor}
 		st.Actions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, nil)
 		st.OwnerActions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, owner)
 		st.Handover = factoryHoldHandover(item)

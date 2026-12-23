@@ -82,14 +82,10 @@ func factoryHoldOwnedBy(h contract.FactoryItemHold, a contract.Actor) bool {
 	return h.Owner.Name == a.Name
 }
 
-// factoryHoldUnnamedPair reports whether neither the hold's owner nor the
-// caller can be told apart from anyone else: the owner is unidentified or has
-// no name, and the caller is unidentified. The daemon's own owner is named by
-// its kind, so it is never unnamed.
-func factoryHoldUnnamedPair(h contract.FactoryItemHold, a contract.Actor) bool {
-	if a.Kind != contract.ActorUnidentified {
-		return false
-	}
+// factoryHoldOwnerUnnamed reports whether a hold's owner cannot be told apart
+// from anyone else: it is unidentified or has no name. The daemon's own owner
+// is named by its kind, so it is never unnamed.
+func factoryHoldOwnerUnnamed(h contract.FactoryItemHold) bool {
 	switch h.Owner.Kind {
 	case contract.ActorUnidentified:
 		return true
@@ -97,6 +93,14 @@ func factoryHoldUnnamedPair(h contract.FactoryItemHold, a contract.Actor) bool {
 		return false
 	}
 	return strings.TrimSpace(h.Owner.Name) == ""
+}
+
+// factoryHoldUnnamedPair reports whether neither the hold's owner nor the
+// caller can be told apart from anyone else: the owner is unidentified or has
+// no name, and the caller is unidentified. The daemon's own owner is named by
+// its kind, so it is never unnamed.
+func factoryHoldUnnamedPair(h contract.FactoryItemHold, a contract.Actor) bool {
+	return a.Kind == contract.ActorUnidentified && factoryHoldOwnerUnnamed(h)
 }
 
 func factoryActorLabel(a contract.Actor) string {

@@ -47,6 +47,11 @@ const (
 	// default one. Excluded from AllRoles for the same reason RoleFast is —
 	// it is not a user-editable role, and nothing dispatches it as a work role.
 	RoleCoordinator AgentRole = "coordinator"
+
+	// RoleThread is a Marshal thread's role: it talks with the person like the
+	// general role and takes the marshal slot like RoleCoordinator. It is in
+	// neither AllRoles nor a settings list.
+	RoleThread AgentRole = "thread"
 )
 
 // FastRoles are the low-stakes roles that resolve through the fast slot
@@ -95,13 +100,14 @@ func ValidSlot(s string) bool {
 }
 
 // RoleSlot returns the dedicated slot for role: SlotFast for FastRoles,
-// SlotReviewer for ReviewerRoles, SlotMarshal for RoleCoordinator,
-// SlotEmbedding for RoleEmbedding, and SlotDefault for all other chat roles.
+// SlotReviewer for ReviewerRoles, SlotMarshal for RoleCoordinator and
+// RoleThread, SlotEmbedding for RoleEmbedding, and SlotDefault for all other
+// chat roles.
 func RoleSlot(role AgentRole) Slot {
 	if role == RoleEmbedding {
 		return SlotEmbedding
 	}
-	if role == RoleCoordinator {
+	if role == RoleCoordinator || role == RoleThread {
 		return SlotMarshal
 	}
 	if FastRoles[role] {

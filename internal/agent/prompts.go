@@ -35,6 +35,7 @@ const (
 	RoleSDDReviewer       AgentRole = routing.RoleSDDReviewer
 	RoleSDDBranchReviewer AgentRole = routing.RoleSDDBranchReviewer
 	RoleSDDPlanAuthor     AgentRole = routing.RoleSDDPlanAuthor
+	RoleThread            AgentRole = routing.RoleThread
 )
 
 type rolePrompt struct {

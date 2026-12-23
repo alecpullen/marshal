@@ -16,10 +16,10 @@ func (r *Runner) actor(model, provider string) session.Actor {
 	return session.Actor{Role: r.actorRole(), Label: r.actorLabel(), Model: model, Provider: provider}
 }
 
-// actorRole is the role stamped on steps and audits. The general role is the
-// orchestrator and is stored as "".
+// actorRole is the role stamped on steps and audits. A conversational role is
+// the orchestrator and is stored as "".
 func (r *Runner) actorRole() string {
-	if r.role() == RoleGeneral {
+	if r.conversational() {
 		return ""
 	}
 	return string(r.role())

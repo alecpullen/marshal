@@ -125,7 +125,10 @@ void main() {
       FloorGrouping.waitingOn,
       _now,
     );
-    expect(work.single.rows.single.nowLine, 'Held by the factory: finishing by hand');
+    expect(
+      work.single.rows.single.nowLine,
+      'Held by the factory: finishing by hand',
+    );
   });
 
   test('an item waiting on a held one says whom it waits for', () {

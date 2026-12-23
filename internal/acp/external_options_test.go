@@ -172,6 +172,14 @@ type = "openai_compatible"
 base_url = "http://localhost:11434/v1"
 api_key = "test"
 
+[providers.remote]
+type = "openai_compatible"
+base_url = "https://remote.example/v1"
+api_key = "test"
+
+[privacy]
+remote_providers_allowed = false
+
 [models]
 default = "p/m"
 
@@ -246,6 +254,38 @@ func TestAgentOptionsMethodsOnAMarshalSession(t *testing.T) {
 	}, &cleared)
 	if cleared.Options[1].Current != "" {
 		t.Fatalf("effort current after clearing = %q, want the Default value", cleared.Options[1].Current)
+	}
+}
+
+// TestAgentOptionsRefusalsOnAMarshalSession: an option or value Marshal's own
+// session does not offer is invalid params naming it, not a server error.
+func TestAgentOptionsRefusalsOnAMarshalSession(t *testing.T) {
+	p := newExternalProject(t)
+	marshalOptionsConfig(t, p.home)
+	h := p.serve(t, true)
+
+	res := h.newSession(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cases := []struct {
+		id, value, want string
+	}{
+		{"temperature", "hot", "temperature"},
+		{"model", "p/ghost", "ghost"},
+		{"effort", "max", "max"},
+		{"model", "remote/rm", "remote"},
+	}
+	for _, c := range cases {
+		err := h.callErr(ctx, acpwire.MethodSetAgentOption, map[string]any{
+			"sessionId": res.SessionID, "id": c.id, "value": c.value,
+		}, nil)
+		var coded *rpc.Error
+		if !errors.As(err, &coded) || coded.Code != invalidParams {
+			t.Fatalf("%s = %q = %v, want invalid params", c.id, c.value, err)
+		}
+		if !strings.Contains(coded.Message, c.want) {
+			t.Fatalf("%s = %q refusal = %q, want it to name %q", c.id, c.value, coded.Message, c.want)
+		}
 	}
 }
 

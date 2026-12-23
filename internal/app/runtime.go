@@ -1325,7 +1325,7 @@ func (rt *Runtime) SetSessionOption(id, value string) ([]acpwire.AgentOption, er
 	case "effort":
 		return rt.setSessionEffortOption(value)
 	default:
-		return nil, fmt.Errorf("option %q is not offered by this session", id)
+		return nil, &session.OptionRefusal{Message: fmt.Sprintf("option %q is not offered by this session", id)}
 	}
 }
 
@@ -1334,7 +1334,7 @@ func (rt *Runtime) SetSessionOption(id, value string) ([]acpwire.AgentOption, er
 func (rt *Runtime) setSessionModel(value string) ([]acpwire.AgentOption, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return nil, fmt.Errorf("%w: no model reference", ErrInvalidSessionRouting)
+		return nil, &session.OptionRefusal{Message: "model reference is required"}
 	}
 	options := rt.SessionOptions()
 	var modelOption *acpwire.AgentOption
@@ -1357,10 +1357,10 @@ func (rt *Runtime) setSessionModel(value string) ([]acpwire.AgentOption, error) 
 	if !offered {
 		if providerName, _, ok := routing.ParseModelRef(value); ok {
 			if pc, known := cfg.Providers[providerName]; known && !routing.IsLocalProvider(pc.BaseURL) && !cfg.Privacy.RemoteProvidersAllowed {
-				return nil, fmt.Errorf("%w: model %s", routing.ErrRemoteProviderBlocked, value)
+				return nil, &session.OptionRefusal{Message: fmt.Sprintf("%v: model %s", routing.ErrRemoteProviderBlocked, value)}
 			}
 		}
-		return nil, fmt.Errorf("model %q is not offered by this session", value)
+		return nil, &session.OptionRefusal{Message: fmt.Sprintf("model %q is not offered by this session", value)}
 	}
 
 	choice := rt.State.RouteChoice()
@@ -1409,6 +1409,12 @@ func (rt *Runtime) setSessionModel(value string) ([]acpwire.AgentOption, error) 
 // setSessionEffortOption chooses the session's effort through SetSessionEffort,
 // so a running turn behaves as it does today, and stores the level with the
 // session's routing.
+//
+// The offered levels describe the chosen model, which a running turn may not
+// be using (a model chosen mid-turn applies from the next message). When the
+// chosen model differs from the running route's model, the level is recorded
+// for that model and applies from the next turn instead of being validated
+// against the route that is running now.
 func (rt *Runtime) setSessionEffortOption(value string) ([]acpwire.AgentOption, error) {
 	options := rt.SessionOptions()
 	offered := false
@@ -1425,10 +1431,16 @@ func (rt *Runtime) setSessionEffortOption(value string) ([]acpwire.AgentOption, 
 		break
 	}
 	if !offered {
-		return nil, fmt.Errorf("effort %q is not offered by this session", value)
+		return nil, &session.OptionRefusal{Message: fmt.Sprintf("effort %q is not offered by this session", value)}
 	}
 	choice := rt.State.RouteChoice()
 	cfg := rt.State.ConfigSnapshot()
+	active := rt.State.ActiveRoute()
+	activeRef := ""
+	if active.Provider != "" && active.Model != "" {
+		activeRef = active.Provider + "/" + active.Model
+	}
+	applyToRunning := choice.Model == "" || choice.Model == activeRef
 	routingChoice := cfg.SessionRouting
 	if choice.Model != "" {
 		routingChoice.Model = choice.Model
@@ -1436,11 +1448,16 @@ func (rt *Runtime) setSessionEffortOption(value string) ([]acpwire.AgentOption, 
 	routingChoice.Thinking = value
 
 	prevEffort := rt.State.EffortOverride()
-	if _, err := rt.SetSessionEffort(value); err != nil {
-		return nil, err
+	if applyToRunning {
+		if _, err := rt.SetSessionEffort(value); err != nil {
+			rt.State.SetEffortOverride(prevEffort)
+			return nil, &session.OptionRefusal{Message: err.Error()}
+		}
 	}
 	if err := rt.saveSessionRouting(routingChoice); err != nil {
-		rt.State.SetEffortOverride(prevEffort)
+		if applyToRunning {
+			rt.State.SetEffortOverride(prevEffort)
+		}
 		return nil, err
 	}
 	choice.Thinking = value
@@ -1448,7 +1465,7 @@ func (rt *Runtime) setSessionEffortOption(value string) ([]acpwire.AgentOption, 
 	// Between turns the active route's effort follows at once, as a model
 	// change does, so status and lists show the level just chosen.
 	if _, running := rt.State.TurnRoute(); !running {
-		if active := rt.State.ActiveRoute(); active.Model != "" {
+		if active.Model != "" {
 			active.Thinking = value
 			rt.State.SetActiveRoute(active)
 		}

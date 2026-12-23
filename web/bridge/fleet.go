@@ -2912,10 +2912,8 @@ func (f *Fleet) FactoryWorkItemSession(id string) bool {
 	if a, ok := f.agentOwning(id); ok && a.FactoryItemID != "" {
 		return true
 	}
-	if f.ws != nil {
-		if a, ok := f.ws.Agent(id); ok && a.FactoryItemID != "" {
-			return true
-		}
+	if a, ok := f.ws.Agent(id); ok && a.FactoryItemID != "" {
+		return true
 	}
 	return false
 }

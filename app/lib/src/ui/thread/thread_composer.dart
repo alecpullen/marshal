@@ -76,13 +76,13 @@ class ThreadComposer extends StatefulWidget {
   final ComposerModel model;
   final ThreadViewState view;
 
-  /// The external agent's model and effort options, when this thread runs on
-  /// one: the composer draws its chips from what the agent offers, and shows a
-  /// refused change under the field.
+  /// The model and effort options of the engine this thread runs on: the
+  /// external agent's, or Marshal's own session options. The composer draws
+  /// its chips from these and shows a refused change under the field.
   final AgentOptionsModel? agentOptions;
 
   /// The external agent's title, as its tooltips name it. Null on Marshal's
-  /// own agent, whose model chip stays as it was.
+  /// own agent, whose tooltips say this conversation's.
   final String? agentTitle;
 
   /// The reference slot above the field: removable chips and the exact block

@@ -5814,6 +5814,22 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'composer · marshal options',
+    ready: () => _marshalComposer(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _marshalComposer(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · marshal model menu',
+    ready: () => const _ComposerWithModelMenu(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _ComposerWithModelMenu(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'plan run',
     ready: () => _runScreen(),
     states: {
@@ -10806,6 +10822,75 @@ Widget _externalComposer({required bool withOptions, StateKind? state}) =>
       state: state,
       initialOptionsOpen: true,
     );
+
+/// The start composer with Marshal's own agent chosen and its overrides open,
+/// so the Model and Effort chips the host's models fill are what the shot
+/// shows.
+Widget _marshalComposer({StateKind? state}) => ProjectComposer(
+  model: _composerModel(),
+  project: '/home/u/marshal',
+  host: 'local',
+  now: shellNow,
+  state: state,
+  drafts: const [],
+  initialOptionsOpen: true,
+);
+
+/// The start composer with Marshal's Model menu open, so the long list of
+/// thirty models — scrolling within the menu — is what the shot shows. The
+/// menu is opened as a person does, through the composer's own chip control,
+/// found in the tree the composer built.
+class _ComposerWithModelMenu extends StatefulWidget {
+  const _ComposerWithModelMenu({this.state});
+
+  final StateKind? state;
+
+  @override
+  State<_ComposerWithModelMenu> createState() => _ComposerWithModelMenuState();
+}
+
+class _ComposerWithModelMenuState extends State<_ComposerWithModelMenu> {
+  bool _opened = false;
+  int _frames = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+  }
+
+  void _open() {
+    if (_opened || !mounted) return;
+    VoidCallback? toggle;
+    void visit(Element element) {
+      if (toggle != null) return;
+      final widget = element.widget;
+      if (widget is Btn &&
+          widget.label.startsWith('Model:') &&
+          widget.onTap != null) {
+        toggle = widget.onTap;
+        return;
+      }
+      element.visitChildren(visit);
+    }
+
+    (context as Element).visitChildren(visit);
+    if (toggle == null) {
+      // The composer reads its host's models over a frame or two: ask for
+      // another frame and look again.
+      if (_frames++ < 4) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+        WidgetsBinding.instance.scheduleFrame();
+      }
+      return;
+    }
+    _opened = true;
+    toggle!();
+  }
+
+  @override
+  Widget build(BuildContext context) => _marshalComposer(state: widget.state);
+}
 
 /// One project's composer (agent-first Studio, task 2) with its unfinished
 /// [drafts] in the Options menu, or with none.

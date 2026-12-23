@@ -275,6 +275,10 @@ class _Host {
   /// The host's models for a start on Marshal's own agent.
   ModelsConfig models = _defaultModels;
 
+  /// Holds this host's models answer open until a test lets it through, so a
+  /// slower earlier read can be shown to lose to a faster later one.
+  Completer<void>? modelsGate;
+
   /// Holds this host's agents answer open until a test lets it through, so a
   /// slower earlier read can be shown to lose to a faster later one.
   Completer<void>? agentGate;
@@ -320,7 +324,11 @@ class _Host {
     },
     allowAgents: (root) async {},
     projectAgent: (root) async => defaultAgent,
-    models: () async => models,
+    models: () async {
+      final gate = modelsGate;
+      if (gate != null) await gate.future;
+      return models;
+    },
   );
 }
 
@@ -834,7 +842,7 @@ void main() {
       expect(chips['Base branch']!.note, contains('F6'));
       expect(chips['Environment']!.chooseable, isFalse);
       expect(chips['Model']!.chooseable, isFalse);
-      expect(chips['Model']!.note, contains('F6'));
+      expect(chips['Model']!.note, contains('project default'));
       expect(chips['Host']!.chooseable, isFalse);
       expect(chips['Host']!.note, 'The only host that answers with a project');
       model.dispose();
@@ -1814,4 +1822,145 @@ void main() {
     expect(routes.spawns.single.routing, isNull);
     model.dispose();
   });
+
+  test('the default model offers its own effort levels only', () async {
+    final routes = _Routes();
+    final model = routes.model();
+    await model.load();
+
+    // The project default local/qwen3 advertises low and high, not the whole
+    // ladder the daemon would refuse.
+    final effort = model.chips.firstWhere((c) => c.name == 'Effort');
+    expect(effort.options, ['The model default', 'low', 'high']);
+    model.dispose();
+
+    // A model the host reported no levels for offers only the model default.
+    final bareRoutes = _Routes()
+      ..models = const ModelsConfig(
+        providers: {},
+        models: ModelSlots(default_: 'local/bare'),
+        overrides: {},
+        discovered: {
+          'local': [DiscoveredModel(id: 'bare')],
+        },
+        customAgents: [],
+        budgets: Budgets(
+          dailyUSD: 0,
+          perAgentUSD: 0,
+          onDailyCap: 'warn',
+          onAgentCap: 'warn',
+        ),
+      );
+    final bare = bareRoutes.model();
+    await bare.load();
+    final bareEffort = bare.chips.firstWhere((c) => c.name == 'Effort');
+    expect(bareEffort.options, ['The model default']);
+    expect(bareEffort.chooseable, isFalse);
+    bare.setChoice('Effort', 'max');
+    expect(
+      bare.chips.firstWhere((c) => c.name == 'Effort').value,
+      'The model default',
+    );
+    await bare.start();
+    expect(bareRoutes.spawns.single.routing, isNull);
+    bare.dispose();
+  });
+
+  test('returning to the project default drops an effort it lacks', () async {
+    final routes = _Routes()
+      ..models = const ModelsConfig(
+        providers: {},
+        models: ModelSlots(default_: 'local/qwen3'),
+        overrides: {},
+        discovered: {
+          'local': [
+            DiscoveredModel(id: 'qwen3', thinkingLevels: ['low']),
+            DiscoveredModel(id: 'other', thinkingLevels: ['low', 'high']),
+          ],
+        },
+        customAgents: [],
+        budgets: Budgets(
+          dailyUSD: 0,
+          perAgentUSD: 0,
+          onDailyCap: 'warn',
+          onAgentCap: 'warn',
+        ),
+      );
+    final model = routes.model();
+    await model.load();
+    model.setChoice('Model', 'other');
+    model.setChoice('Effort', 'high');
+    expect(model.chips.firstWhere((c) => c.name == 'Effort').value, 'high');
+
+    model.setChoice('Model', 'The project default');
+    expect(model.choices['Model'], 'The project default');
+    expect(
+      model.chips.firstWhere((c) => c.name == 'Effort').value,
+      'The model default',
+    );
+    await model.start();
+    expect(routes.spawns.single.routing, isNull);
+    model.dispose();
+  });
+
+  test(
+    'a slower earlier host\'s models do not overwrite a later host\'s',
+    () async {
+      final localGate = Completer<void>();
+      final studioGate = Completer<void>();
+      final hosts = _twoHosts();
+      hosts.local.models = const ModelsConfig(
+        providers: {},
+        models: ModelSlots(default_: 'local/local-default'),
+        overrides: {},
+        discovered: {
+          'local': [
+            DiscoveredModel(id: 'local-default', thinkingLevels: ['low']),
+          ],
+        },
+        customAgents: [],
+        budgets: Budgets(
+          dailyUSD: 0,
+          perAgentUSD: 0,
+          onDailyCap: 'warn',
+          onAgentCap: 'warn',
+        ),
+      );
+      hosts.studio.models = const ModelsConfig(
+        providers: {},
+        models: ModelSlots(default_: 'studio/studio-default'),
+        overrides: {},
+        discovered: {
+          'studio': [
+            DiscoveredModel(id: 'studio-default', thinkingLevels: ['high']),
+          ],
+        },
+        customAgents: [],
+        budgets: Budgets(
+          dailyUSD: 0,
+          perAgentUSD: 0,
+          onDailyCap: 'warn',
+          onAgentCap: 'warn',
+        ),
+      );
+      // The model opens on local, whose models read is held open, then switches
+      // to studio, whose read answers first.
+      hosts.local.modelsGate = localGate;
+      hosts.studio.modelsGate = studioGate;
+      final loading = hosts.model.load();
+      await Future<void>.delayed(Duration.zero);
+      hosts.model.setChoice('Host', 'studio');
+      studioGate.complete();
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      localGate.complete();
+      await loading;
+      await Future<void>.delayed(Duration.zero);
+
+      final chip = hosts.model.chips.firstWhere((c) => c.name == 'Model');
+      expect(chip.options, contains('studio-default'));
+      expect(chip.options, isNot(contains('local-default')));
+      hosts.model.dispose();
+    },
+  );
 }

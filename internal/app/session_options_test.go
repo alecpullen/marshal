@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,24 +102,52 @@ func TestSessionOptionsListsModelsAndEffort(t *testing.T) {
 
 func TestSessionOptionsRefusesWhatItDoesNotOffer(t *testing.T) {
 	rt, state := sessionOptionsRuntime(t)
-	if _, err := rt.SetSessionOption("model", "remote/rm"); err == nil ||
-		!strings.Contains(err.Error(), "remote") {
-		t.Fatalf("forbidden remote model = %v, want it refused", err)
+	refused := func(id, value, want string) {
+		t.Helper()
+		_, err := rt.SetSessionOption(id, value)
+		if err == nil {
+			t.Fatalf("%s = %q: want it refused", id, value)
+		}
+		var refusal *session.OptionRefusal
+		if !errors.As(err, &refusal) {
+			t.Fatalf("%s = %q = %T %v, want *session.OptionRefusal", id, value, err, err)
+		}
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s = %q = %q, want it to name %q", id, value, err.Error(), want)
+		}
 	}
-	if _, err := rt.SetSessionOption("model", "p/ghost"); err == nil ||
-		!strings.Contains(err.Error(), "not offered") {
-		t.Fatalf("unoffered model = %v, want it refused", err)
-	}
-	if _, err := rt.SetSessionOption("effort", "max"); err == nil ||
-		!strings.Contains(err.Error(), "not offered") {
-		t.Fatalf("unoffered effort = %v, want it refused", err)
-	}
-	if _, err := rt.SetSessionOption("temperature", "hot"); err == nil ||
-		!strings.Contains(err.Error(), "temperature") {
-		t.Fatalf("unknown option = %v, want it refused naming the option", err)
-	}
+	refused("model", "remote/rm", "remote")
+	refused("model", "p/ghost", "not offered")
+	refused("effort", "max", "not offered")
+	refused("temperature", "hot", "temperature")
 	if got := state.RouteChoice(); got != (session.RouteChoice{}) {
 		t.Fatalf("a refused choice changed the session's route choice to %+v", got)
+	}
+}
+
+// TestSessionOptionEffortDuringATurnForAChosenModel: a model chosen mid-turn
+// changes the model the effort menu describes, so an effort that model offers
+// is recorded for it instead of being validated against the running route.
+func TestSessionOptionEffortDuringATurnForAChosenModel(t *testing.T) {
+	rt, state := sessionOptionsRuntime(t)
+	state.SetTurnRoute(session.RouteInfo{Provider: "p", Model: "m", Thinking: "high"})
+	before := state.ActiveRoute()
+	if _, err := rt.SetSessionOption("model", "q/ml"); err != nil {
+		t.Fatalf("SetSessionOption(model q/ml): %v", err)
+	}
+	// q/ml offers low; the running p/m offers low, medium and high, so a
+	// level only the running route offers must still be the chosen model's.
+	if _, err := rt.SetSessionOption("effort", "low"); err != nil {
+		t.Fatalf("SetSessionOption(effort low) for the chosen model: %v", err)
+	}
+	if got := state.RouteChoice(); got.Model != "q/ml" || got.Thinking != "low" {
+		t.Fatalf("choice = %+v, want q/ml at low", got)
+	}
+	if got := state.ActiveRoute(); got != before {
+		t.Fatalf("active route during the turn = %+v, want the running %+v", got, before)
+	}
+	if got := state.EffortOverride(); got != (session.EffortOverride{}) {
+		t.Fatalf("effort override during the turn = %+v, want none for the running model", got)
 	}
 }
 

@@ -633,8 +633,8 @@ func (m *ControlManager) service(sessionID string) (*service.Session, error) {
 
 // AgentOptions handles session/agent_options: the options the session's
 // engine offers — the external agent's model and effort, or Marshal's own
-// session model and effort. A factory work item's session answers an empty
-// list.
+// session model and effort. (The bridge answers an empty list for a factory
+// work item's session, which decides its own model.)
 func (m *ControlManager) AgentOptions(ctx context.Context, params json.RawMessage) (any, error) {
 	var p sessionIDParams
 	if err := decodeParams(params, &p, acpwire.MethodAgentOptions); err != nil {

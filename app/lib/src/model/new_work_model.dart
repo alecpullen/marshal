@@ -373,7 +373,8 @@ class NewWorkModel extends ChangeNotifier {
       notes: {
         'Base branch': 'The project default branch; F6 brings the choice',
         'Environment': 'A local spawn; F6 brings the choice',
-        'Model': 'The project default; F6 brings the models by role',
+        'Model':
+            "This host's models could not be read; using the project default",
         if (routes.length < 2)
           'Host': 'The only host that answers with a project',
         if (project.isolation != 'available' && project.isolation.isNotEmpty)
@@ -515,6 +516,14 @@ class NewWorkModel extends ChangeNotifier {
   /// leaves the Model chip the fixed pill it was.
   List<ModelChoice> _hostModels = const [];
   bool _modelsRead = false;
+
+  /// The project's default model reference, as the host's models named it: the
+  /// model an effort is offered for while "The project default" is chosen.
+  String _defaultModelRef = '';
+
+  /// Counts models reads, so a slower earlier host's answer cannot land on a
+  /// later host's list the way [_agentRead] guards agents.
+  int _modelRead = 0;
 
   /// The model and effort a start on Marshal's own agent carries; empty means
   /// the project default and the model's own effort, and sends no routing.
@@ -835,10 +844,22 @@ class NewWorkModel extends ChangeNotifier {
     _ => _choices[name]!,
   };
 
-  /// The effort levels offered for the chosen model, or for the model's own
-  /// default ladder when no model was chosen.
+  /// The effort levels offered for the chosen model, or for the project
+  /// default's model while "The project default" is chosen. Only levels the
+  /// host named for that model are offered: a model it reported none for gets
+  /// only "The model default", which sends no level the daemon could refuse.
   List<String> get _effortLevels =>
-      thinkingLevelsFor(_hostModels, _route.model);
+      _levelsFor(_route.model.isEmpty ? _defaultModelRef : _route.model);
+
+  List<String> _levelsFor(String ref) {
+    if (ref.isEmpty) return const [];
+    for (final choice in _hostModels) {
+      if (choice.ref == ref && choice.thinkingLevels.isNotEmpty) {
+        return choice.thinkingLevels;
+      }
+    }
+    return const [];
+  }
 
   /// What the menu says about each value of an agent option chip, in the
   /// agent's own words.
@@ -1157,18 +1178,27 @@ class NewWorkModel extends ChangeNotifier {
 
   /// Reads the host's models for a start on Marshal's own agent. A failed read
   /// leaves the Model chip the fixed pill it was rather than an empty menu.
+  /// Each read counts itself, so an earlier host's slower answer cannot land
+  /// on a later host's list.
   Future<void> _readModels(NewWorkRoutes routes) async {
+    final token = ++_modelRead;
     final read = routes.models;
     if (read == null) {
       _hostModels = const [];
+      _defaultModelRef = '';
       _modelsRead = false;
       return;
     }
     try {
-      _hostModels = modelChoicesOf(await read());
+      final config = await read();
+      if (token != _modelRead || _disposed) return;
+      _hostModels = modelChoicesOf(config);
+      _defaultModelRef = config.models.default_ ?? '';
       _modelsRead = true;
     } catch (_) {
+      if (token != _modelRead || _disposed) return;
       _hostModels = const [];
+      _defaultModelRef = '';
       _modelsRead = false;
     }
   }
@@ -1240,9 +1270,9 @@ class NewWorkModel extends ChangeNotifier {
             ? ''
             : (_modelChoiceForLabel(value)?.ref ?? '');
         var thinking = _route.thinking;
-        if (next.isNotEmpty &&
-            thinking.isNotEmpty &&
-            !thinkingLevelsFor(_hostModels, next).contains(thinking)) {
+        if (thinking.isNotEmpty &&
+            !_levelsFor(next.isEmpty ? _defaultModelRef : next)
+                .contains(thinking)) {
           thinking = '';
         }
         _route = RouteSpec(model: next, thinking: thinking);
@@ -1302,6 +1332,11 @@ class NewWorkModel extends ChangeNotifier {
       _host = value;
       _route = const RouteSpec();
       _choices['Model'] = _projectDefault;
+      // The old host's models no longer describe this one: a pick before the
+      // new read lands must not resolve a label against them. The chips stay
+      // until the answer lands, offering only the project and model defaults.
+      _hostModels = const [];
+      _defaultModelRef = '';
       _issuesFromRepo = _asksRepo(routes);
       notifyListeners();
       unawaited(_switchTo(routes));

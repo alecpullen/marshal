@@ -780,7 +780,7 @@ func (s *Session) AgentOptions() acpwire.AgentOptions {
 // when it runs on one, else Marshal's own session model or effort.
 func (s *Session) SetAgentOption(id, value string) (acpwire.AgentOptions, error) {
 	if s.setAgentOption == nil {
-		return acpwire.AgentOptions{}, fmt.Errorf("This session offers no model or effort choices.")
+		return acpwire.AgentOptions{}, fmt.Errorf("This session cannot change its model or effort.")
 	}
 	options, err := s.setAgentOption(id, value)
 	if err != nil {

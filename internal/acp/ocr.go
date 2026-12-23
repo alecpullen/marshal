@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"marshal/internal/acpwire"
@@ -495,6 +496,11 @@ func ocrSpecFromConfig(alias string, p config.OCRProfileConfig) ocr.ProfileSpec 
 		Rule:         p.Rule,
 		RuleSHA256:   p.RuleSHA256,
 		Projects:     p.Projects,
+		Limits: ocr.Limits{
+			MaxTokens:   p.MaxTokens,
+			Concurrency: p.Concurrency,
+			Timeout:     time.Duration(p.TimeoutMinutes) * time.Minute,
+		},
 	}
 }
 

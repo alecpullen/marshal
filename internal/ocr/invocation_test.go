@@ -465,6 +465,29 @@ func TestInvocation(t *testing.T) {
 		}
 	})
 
+	t.Run("profile limits reach the arguments", func(t *testing.T) {
+		root, base, head := makeTestRepo(t)
+		req := validRequest(t, root, base, head)
+		req.Profile.Limits = Limits{MaxTokens: 4000000, Concurrency: 5}
+		inv, err := prepare(req)
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		defer inv.cleanup()
+		flags := map[string]string{}
+		for i := 0; i+1 < len(inv.argv); i++ {
+			if strings.HasPrefix(inv.argv[i], "--") {
+				flags[inv.argv[i]] = inv.argv[i+1]
+			}
+		}
+		if flags["--max-tokens-budget"] != "4000000" {
+			t.Fatalf("--max-tokens-budget = %q, want 4000000", flags["--max-tokens-budget"])
+		}
+		if flags["--concurrency"] != "5" {
+			t.Fatalf("--concurrency = %q, want 5", flags["--concurrency"])
+		}
+	})
+
 	t.Run("cleanup after setup failure", func(t *testing.T) {
 		root, base, head := makeTestRepo(t)
 		isolated := t.TempDir()

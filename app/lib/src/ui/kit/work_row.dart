@@ -10,6 +10,7 @@ import 'icon_btn.dart';
 import 'menu.dart';
 import 'press.dart';
 import 'stage_marker.dart';
+import 'tip.dart';
 import 'vocabulary.dart';
 
 /// Which list form a [WorkRow] is drawn in (D6).
@@ -28,12 +29,82 @@ enum WorkRowForm {
   list,
 }
 
+/// A priority worth saying in a [WorkRow]'s tail. A normal one says nothing,
+/// so it has no value here.
+enum RowPriorityLevel {
+  urgent('Urgent'),
+  high('High'),
+  low('Low');
+
+  const RowPriorityLevel(this.word);
+
+  final String word;
+}
+
+/// A row's priority: its word, and the sentence its tooltip carries.
+@immutable
+class RowPriority {
+  const RowPriority(this.level, {required this.tooltip});
+
+  final RowPriorityLevel level;
+  final String tooltip;
+}
+
+/// That a row's item moved while the person was not looking: [when] it did
+/// ("Moved · 5m ago") and [what] changed, one change to a line.
+@immutable
+class RowMoved {
+  const RowMoved({required this.when, required this.what});
+
+  final String when;
+  final String what;
+}
+
+/// What a [WorkRow] says at the end of its sentence's line: the priority as a
+/// word, then a dot for an item that moved. It is never cut.
+@immutable
+class RowTail {
+  const RowTail({this.priority, this.moved});
+
+  final RowPriority? priority;
+  final RowMoved? moved;
+
+  bool get isEmpty => priority == null && moved == null;
+}
+
+/// The one warning a [WorkRow] says, as words in its sentence.
+@immutable
+class RowWarning {
+  /// Said after the sentence: "same finding in 3 reviews".
+  const RowWarning(this.words) : usual = null, time = null;
+
+  /// A turn running long, said before whatever else the sentence holds, with
+  /// the usual time in needs-you ink: "Reviewing for 21m, usually 9m". A row
+  /// with no room for that says "21m, usually 9m", and with less still the
+  /// usual time alone, so that it is the last thing cut.
+  const RowWarning.longTurn(
+    this.words, {
+    required String this.time,
+    required String this.usual,
+  });
+
+  final String words;
+  final String? usual;
+
+  /// How long the turn has run, without saying what it is doing.
+  final String? time;
+
+  /// The warning as one phrase.
+  String get said => usual == null ? words : '$words, $usual';
+}
+
 /// One row drawing a work item, an ask or a stopped item in every list
 /// (design-system.md §5, D6).
 ///
 /// The status dot leads, the title is `bodyStrong` on one line, and the
-/// state sentence is the bridge's own words (D2) in `small`. A stopped row
-/// colours its sentence `err` and one that needs you `fg`; every other is
+/// state sentence is the bridge's own words (D2) in `small`, with the [tail]
+/// at the right of its first line and at most one [warning] in it. A stopped
+/// row colours its sentence `err` and one that needs you `fg`; every other is
 /// `muted`. At most two actions are drawn: inline at the row's right on
 /// desktop (desktop-now.html), and under the sentence in the narrow form
 /// (D16).
@@ -53,7 +124,8 @@ class WorkRow extends StatelessWidget {
     this.semanticsLabel,
     this.statusTip,
     this.flush = false,
-    this.marks = const [],
+    this.tail = const RowTail(),
+    this.warning,
     this.menu,
   }) : assert(actions.length <= 2, 'A WorkRow shows at most two actions.');
 
@@ -82,8 +154,8 @@ class WorkRow extends StatelessWidget {
   final VoidCallback? onTap;
   final WorkRowForm form;
 
-  /// What assistive technology says; the title, the status and the sentence
-  /// when null.
+  /// What assistive technology says first; the title, the status and the
+  /// sentence when null. The [tail] and the [warning] are said after it.
   final String? semanticsLabel;
 
   /// What the dot says instead of its status word, for a row whose mark stands
@@ -95,10 +167,10 @@ class WorkRow extends StatelessWidget {
   /// it, its actions drawn as pills and [where] on a line of its own.
   final bool flush;
 
-  /// Chips about the item: a priority, a *Moved* mark. Every form draws them
-  /// inside the row, under the sentence from the title's edge, so they are
-  /// part of its fill and its tap target.
-  final List<Widget> marks;
+  /// The priority and the *Moved* dot.
+  final RowTail tail;
+
+  final RowWarning? warning;
 
   /// The row's menu, behind `⋯` at its end. An empty list keeps the column
   /// empty, so rows with and without choices line up; null draws none. A flush
@@ -113,6 +185,139 @@ class WorkRow extends StatelessWidget {
       width >= Layout.medium ||
       MediaQuery.textScalerOf(context).scale(1) <= 1;
 
+  /// The title's line: its height, and its baseline, whatever else is on it.
+  static StrutStyle _titleStrut(Ember e) =>
+      StrutStyle.fromTextStyle(e.bodyStrong, forceStrutHeight: true);
+
+  /// The sentence's line, which the tail shares.
+  static StrutStyle _sentenceStrut(Ember e) =>
+      StrutStyle.fromTextStyle(e.small, forceStrutHeight: true);
+
+  /// Everything the row says: [semanticsLabel] or the title, the status and
+  /// the sentence, then the priority, what moved and the warning.
+  String get _said {
+    final priority = tail.priority;
+    final moved = tail.moved;
+    return [
+      semanticsLabel ??
+          [
+            title,
+            statusTip ?? status.word,
+            if (sentence.isNotEmpty) sentence,
+          ].join(', '),
+      if (priority != null) '${priority.level.word} priority',
+      if (moved != null) '${moved.when}, ${moved.what.replaceAll('\n', '; ')}',
+      ?warning?.said,
+    ].join(', ');
+  }
+
+  bool get _hasSentence => sentence.isNotEmpty || warning != null;
+
+  Widget _title(Ember e, {int maxLines = 1}) => Text(
+    title,
+    maxLines: maxLines,
+    overflow: TextOverflow.ellipsis,
+    style: e.bodyStrong,
+    strutStyle: _titleStrut(e),
+  );
+
+  /// The sentence, with the warning in it. Cut, it says itself in full in a
+  /// tooltip, except on a phone's row, where holding the row is for its
+  /// actions.
+  Widget _sentence(Ember e, {required Color ink, required int maxLines}) {
+    final warning = this.warning;
+    final usual = warning?.usual;
+    final rest = [
+      if (sentence.isNotEmpty) sentence,
+      if (warning != null && usual == null) warning.words,
+    ].join(' \u00B7 ');
+    TextSpan line(String? lead) => TextSpan(
+      style: e.small.tint(ink),
+      children: [
+        if (usual != null) ...[
+          if (lead != null) TextSpan(text: '$lead, '),
+          TextSpan(text: usual, style: e.small.tint(Status.needsYou.color(e))),
+          if (rest.isNotEmpty) const TextSpan(text: ' \u00B7 '),
+        ],
+        TextSpan(text: rest),
+      ],
+    );
+    return _CutText(
+      [
+        line(warning?.words),
+        // Shorter ways to say a long turn, tried in turn.
+        if (usual != null) ...[line(warning!.time), line(null)],
+      ],
+      maxLines: maxLines,
+      strut: _sentenceStrut(e),
+      tip: !flush,
+    );
+  }
+
+  Widget _tail(Ember e) {
+    final priority = tail.priority;
+    final moved = tail.moved;
+    final strut = _sentenceStrut(e);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (priority != null)
+          Tip(
+            message: priority.tooltip,
+            child: Text(
+              priority.level.word,
+              maxLines: 1,
+              softWrap: false,
+              strutStyle: strut,
+              style: e.caption.tint(switch (priority.level) {
+                RowPriorityLevel.urgent => e.err,
+                RowPriorityLevel.high => e.fg,
+                RowPriorityLevel.low => e.muted,
+              }),
+            ),
+          ),
+        if (priority != null && moved != null) const SizedBox(width: Space.s6),
+        // Last, so the dots of all rows stand in one line.
+        if (moved != null)
+          Text.rich(
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Tip(
+                message: '${moved.when}\n${moved.what}',
+                child: SizedBox.square(
+                  dimension: Space.s6,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: e.accent,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            style: e.small,
+            strutStyle: strut,
+          ),
+      ],
+    );
+  }
+
+  /// The sentence's line: the sentence gives way, the tail stays at its end.
+  Widget _sentenceLine(Ember e, {required Color ink, required int maxLines}) =>
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: _sentence(e, ink: ink, maxLines: maxLines),
+          ),
+          if (!tail.isEmpty) ...[const SizedBox(width: Space.s8), _tail(e)],
+        ],
+      );
+
+  Widget _age(Ember e) =>
+      Text(age, style: e.monoSmall.tint(e.muted), strutStyle: _titleStrut(e));
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -125,48 +330,98 @@ class WorkRow extends StatelessWidget {
     };
     final where = this.where;
     final mark = stage;
-    final said =
-        semanticsLabel ?? '$title, ${statusTip ?? status.word}, $sentence';
+    final said = _said;
+    // A phone's ask with no sentence of its own (the question is its title)
+    // gives the title the second line, and the tail stands beside it.
+    final titleOnly = flush && !_hasSentence;
 
-    final content = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // A phone's ask with no sentence of its own (the question is its
-        // title) gives the title the second line.
-        Text(
-          title,
-          maxLines: flush && sentence.isEmpty ? 2 : 1,
-          overflow: TextOverflow.ellipsis,
-          style: e.bodyStrong,
-        ),
-        if (!flush || sentence.isNotEmpty) ...[
-          const SizedBox(height: Space.s2),
-          Text(
-            sentence,
-            maxLines: narrow ? 2 : 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.small.tint(sentenceInk),
+    final Widget body;
+    if (narrow) {
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: _title(e, maxLines: titleOnly ? 2 : 1)),
+              if (titleOnly && !tail.isEmpty) ...[
+                const SizedBox(width: Space.s8),
+                _tail(e),
+              ],
+              const SizedBox(width: Space.s12),
+              _age(e),
+            ],
+          ),
+          if (!titleOnly) ...[
+            const SizedBox(height: Space.s2),
+            _sentenceLine(e, ink: sentenceInk, maxLines: 2),
+          ],
+          if (flush && where != null) ...[
+            const SizedBox(height: Space.s2),
+            Text(
+              where,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: e.caption.tint(e.muted),
+            ),
+          ],
+          // On a phone the actions sit under the sentence, in thumb reach
+          // (Studio redesign D16); on desktop they sit inline, below.
+          if (!flush && actions.isNotEmpty) ...[
+            const SizedBox(height: Space.s8),
+            _actionRow(),
+          ],
+        ],
+      );
+    } else {
+      // The age and the tail are one column at the row's end, so the tail of
+      // every row stands in one place; the actions come before it.
+      body = Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _title(e),
+                const SizedBox(height: Space.s2),
+                _sentence(e, ink: sentenceInk, maxLines: 1),
+              ],
+            ),
+          ),
+          if (actions.isNotEmpty) ...[
+            const SizedBox(width: Space.s12),
+            _actionRow(),
+          ],
+          const SizedBox(width: Space.s12),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (mark != null) ...[mark, const SizedBox(width: Space.s12)],
+                  if (where != null) ...[
+                    Text(
+                      where,
+                      style: e.small.tint(e.muted),
+                      strutStyle: _titleStrut(e),
+                    ),
+                    const SizedBox(width: Space.s12),
+                  ],
+                  _age(e),
+                ],
+              ),
+              if (!tail.isEmpty) ...[
+                const SizedBox(height: Space.s2),
+                _tail(e),
+              ],
+            ],
           ),
         ],
-        if (flush && where != null) ...[
-          const SizedBox(height: Space.s2),
-          Text(
-            where,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.caption.tint(e.muted),
-          ),
-        ],
-        if (marks.isNotEmpty) ...[const SizedBox(height: Space.s4), _marks()],
-        // On a phone the actions sit under the sentence, in thumb reach
-        // (Studio redesign D16); on desktop they sit inline at the row's right
-        // (desktop-now.html), below.
-        if (narrow && !flush && actions.isNotEmpty) ...[
-          const SizedBox(height: Space.s8),
-          _actionRow(),
-        ],
-      ],
-    );
+      );
+    }
 
     final row = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -181,30 +436,7 @@ class WorkRow extends StatelessWidget {
             ),
           ),
         ),
-        Expanded(child: content),
-        if (!narrow && mark != null) ...[
-          const SizedBox(width: Space.s12),
-          Padding(
-            padding: const EdgeInsets.only(top: Space.s6),
-            child: mark,
-          ),
-        ],
-        if (!narrow && where != null) ...[
-          const SizedBox(width: Space.s12),
-          Padding(
-            padding: const EdgeInsets.only(top: Space.s2),
-            child: Text(where, style: e.small.tint(e.muted)),
-          ),
-        ],
-        const SizedBox(width: Space.s12),
-        Padding(
-          padding: const EdgeInsets.only(top: Space.s2),
-          child: Text(age, style: e.monoSmall.tint(e.muted)),
-        ),
-        if (!narrow && actions.isNotEmpty) ...[
-          const SizedBox(width: Space.s12),
-          _actionRow(),
-        ],
+        Expanded(child: body),
         if (!flush && menu != null) ...[
           const SizedBox(width: Space.s8),
           if (menu!.isEmpty)
@@ -246,7 +478,7 @@ class WorkRow extends StatelessWidget {
                     ),
                     child: actions.isEmpty
                         ? row
-                        // Under the age too: the pills take the row's whole
+                        // Under the age too: the actions take the row's whole
                         // width, however long the age is.
                         : Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -293,8 +525,7 @@ class WorkRow extends StatelessWidget {
   }
 
   Widget _listRow(BuildContext context, Ember e) {
-    final said =
-        semanticsLabel ?? '$title, ${statusTip ?? status.word}, $sentence';
+    final said = _said;
     return HoverMenu(
       choices: menu,
       tooltip: 'More actions for $title',
@@ -334,29 +565,13 @@ class WorkRow extends StatelessWidget {
                     children: [
                       Row(
                         children: [
-                          Expanded(
-                            child: Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: e.bodyStrong,
-                            ),
-                          ),
+                          Expanded(child: _title(e)),
                           const SizedBox(width: Space.s8),
                           trailing(Text(age, style: e.monoSmall.tint(e.muted))),
                         ],
                       ),
                       const SizedBox(height: Space.s2),
-                      Text(
-                        sentence,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: e.small.tint(e.muted),
-                      ),
-                      if (marks.isNotEmpty) ...[
-                        const SizedBox(height: Space.s4),
-                        _marks(),
-                      ],
+                      _sentenceLine(e, ink: e.muted, maxLines: 1),
                     ],
                   ),
                 ),
@@ -368,9 +583,6 @@ class WorkRow extends StatelessWidget {
     );
   }
 
-  Widget _marks() =>
-      Wrap(spacing: Space.s8, runSpacing: Space.s4, children: marks);
-
   Widget _actionRow() => Wrap(
     spacing: Space.s8,
     runSpacing: Space.s8,
@@ -381,4 +593,65 @@ class WorkRow extends StatelessWidget {
   Widget _action(AskAction action) => action.primary
       ? Btn.primary(action.label, onTap: action.onTap, pill: flush)
       : Btn(action.label, onTap: action.onTap, pill: flush);
+}
+
+/// The first of [spans] that fits on at most [maxLines] lines, or the last,
+/// cut. Where [tip] is set and that is not the first one whole, a tooltip says
+/// the first in full.
+class _CutText extends StatelessWidget {
+  const _CutText(
+    this.spans, {
+    required this.maxLines,
+    required this.strut,
+    required this.tip,
+  });
+
+  final List<TextSpan> spans;
+  final int maxLines;
+  final StrutStyle strut;
+  final bool tip;
+
+  bool _fits(BuildContext context, TextSpan span, double width) {
+    final painter = TextPainter(
+      text: TextSpan(
+        style: DefaultTextStyle.of(context).style.merge(span.style),
+        children: span.children,
+      ),
+      maxLines: maxLines,
+      strutStyle: strut,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: width);
+    final fits = !painter.didExceedMaxLines;
+    painter.dispose();
+    return fits;
+  }
+
+  // The span's style goes on the Text itself, where the default style is
+  // merged under it as for any other line.
+  Widget _text(TextSpan span) => Text.rich(
+    TextSpan(children: span.children),
+    style: span.style,
+    maxLines: maxLines,
+    overflow: TextOverflow.ellipsis,
+    strutStyle: strut,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    if (!tip && spans.length == 1) return _text(spans.single);
+    return LayoutBuilder(
+      builder: (context, box) {
+        var at = 0;
+        var fits = _fits(context, spans.first, box.maxWidth);
+        while (!fits && at < spans.length - 1) {
+          fits = _fits(context, spans[++at], box.maxWidth);
+        }
+        final text = _text(spans[at]);
+        return tip && (at > 0 || !fits)
+            ? Tip(message: spans.first.toPlainText(), child: text)
+            : text;
+      },
+    );
+  }
 }

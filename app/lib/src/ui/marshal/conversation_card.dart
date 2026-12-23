@@ -158,8 +158,7 @@ class ConversationCard extends StatelessWidget {
   };
 
   static String _kindTip(MarshalCard card) => switch (card.evidence) {
-    MarshalCardEvidence.reference =>
-      'Attached to this conversation as a reference',
+    MarshalCardEvidence.reference => 'Attached here as a reference',
     MarshalCardEvidence.handoff => 'From a recorded handoff',
     MarshalCardEvidence.submissionLink => 'From a verified submission link',
     MarshalCardEvidence.submitResult =>

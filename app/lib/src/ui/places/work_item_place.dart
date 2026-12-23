@@ -13,6 +13,7 @@ import '../../model/model_choices.dart';
 import '../../model/parked_transcript_store.dart';
 import '../../model/pulls_model.dart';
 import '../../model/revision_model.dart';
+import '../../model/row_signals.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
@@ -352,6 +353,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
                 : null,
           );
     return WorkItemScreen(
+      warnings: signalSentences(widget.factory.signalsOf(host, item.id)),
       askDraft: widget.askDraft,
       desk: widget.desk,
       center: worker == null || build == null

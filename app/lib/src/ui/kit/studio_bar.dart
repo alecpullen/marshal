@@ -13,6 +13,7 @@ import 'pill.dart';
 import 'press.dart';
 import 'search_button.dart';
 import 'surface.dart';
+import 'tabs.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
@@ -45,28 +46,50 @@ class BarFilter extends StatelessWidget implements BarMenuSource {
   const BarFilter({
     super.key,
     required this.label,
-    required this.clearLabel,
-    required this.onClear,
+    this.clearLabel,
+    this.onClear,
+    this.choices = const [],
+    this.onShown,
   });
+
+  /// Told, after a `StudioBar` has laid its actions out, whether this one is
+  /// drawn: where it is not, it is only in the bar's `⋯`, and a page whose
+  /// filter is in force says so itself.
+  final ValueChanged<bool>? onShown;
+
+  /// What may be chosen instead: with any, [label] is a button that offers
+  /// them.
+  final List<MenuChoice> choices;
 
   /// "Project: marshal".
   final String label;
 
-  /// "Show every project".
-  final String clearLabel;
+  /// "Show every project", or null while nothing is filtered.
+  final String? clearLabel;
   final VoidCallback? onClear;
 
   @override
   List<MenuChoice> get menuChoices => [
-    MenuChoice(clearLabel, label, onSelect: onClear),
+    if (clearLabel case final clear?)
+      MenuChoice(clear, label, onSelect: onClear),
+    ...choices,
   ];
 
   @override
   Widget build(BuildContext context) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Flexible(child: Pill(label)),
-      IconBtn(Glyphs.xmark, tooltip: clearLabel, onTap: onClear),
+      Flexible(
+        child: choices.isEmpty
+            ? Pill(label)
+            : Menu(
+                choices: choices,
+                anchor: (context, toggle) =>
+                    Btn(label, icon: Glyphs.chevron_down, onTap: toggle),
+              ),
+      ),
+      if (clearLabel case final clear?)
+        IconBtn(Glyphs.xmark, tooltip: clear, onTap: onClear),
     ],
   );
 }
@@ -229,6 +252,65 @@ class StudioBar extends StatelessWidget {
   );
 
   Widget _title(BuildContext context) {
+    if (data.views case final views?) {
+      return LayoutBuilder(
+        builder: (context, constraints) =>
+            _titled(context, _views(context, views, constraints.maxWidth)),
+      );
+    }
+    return _titled(context, null);
+  }
+
+  /// The view switch: tabs while the title keeps some room beside them, and
+  /// otherwise one button that names the view on screen.
+  Widget _views(BuildContext context, PageViews views, double room) {
+    final e = Ember.of(context);
+    double measure(String text, TextStyle style) {
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      final width = painter.width;
+      painter.dispose();
+      return width;
+    }
+
+    // What is left of a long title: it says the rest in its tooltip.
+    final title = measure(data.title, e.strong).clamp(0.0, Space.s32 * 4);
+    final parent = data.parentLabel;
+    final path = parent == null
+        ? 0.0
+        : measure('$parent /', e.body) + Space.s6 * 2;
+    final fits =
+        path + title + Space.s16 + Tabs.widthOf(context, views.labels) <= room;
+    if (fits) {
+      return Tabs(
+        oneLine: true,
+        index: views.index,
+        tabs: [for (final label in views.labels) TabItem(label)],
+        onChanged: views.onChanged,
+      );
+    }
+    return Menu(
+      choices: [
+        for (final (i, label) in views.labels.indexed)
+          MenuChoice(
+            label,
+            '',
+            selected: i == views.index,
+            onSelect: () => views.onChanged(i),
+          ),
+      ],
+      anchor: (context, toggle) => Btn(
+        views.labels[views.index],
+        icon: Glyphs.chevron_down,
+        onTap: toggle,
+      ),
+    );
+  }
+
+  Widget _titled(BuildContext context, Widget? views) {
     final e = Ember.of(context);
     final parent = data.parentLabel;
     final title = Semantics(
@@ -263,6 +345,7 @@ class StudioBar extends StatelessWidget {
             const SizedBox(width: Space.s6),
           ],
           Flexible(child: title),
+          if (views != null) ...[const SizedBox(width: Space.s16), views],
         ],
       ),
       items: data.facts,
@@ -316,6 +399,14 @@ class _ActionsState extends State<_Actions> {
   Widget build(BuildContext context) {
     final actions = _flat(widget.actions).toList();
     final hidden = actions.skip(_shown);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      for (final (index, action) in actions.indexed) {
+        if (action is BarFilter) {
+          action.onShown?.call(index < (_next ?? _shown));
+        }
+      }
+    });
     return FitRow(
       gap: Space.s8,
       alignEnd: true,

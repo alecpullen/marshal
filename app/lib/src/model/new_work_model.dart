@@ -904,8 +904,8 @@ class NewWorkModel extends ChangeNotifier {
     'Model' when _marshalModels => null,
     'Effort' => null,
     'Model' when agentChosen =>
-      'Its models appear here after its first conversation or a test in '
-          'Settings › Agents',
+      'Its models appear here after it has run an agent once, or after a '
+          'test in Settings › External agents',
     'Permission mode' when _kind == NewWorkKind.planFirst => planModeNote,
     _ => _notes[name],
   };

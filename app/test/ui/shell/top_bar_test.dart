@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/bar_fixed.dart';
 import 'package:marshal_app/src/ui/shell/host_switcher.dart';
@@ -192,13 +193,19 @@ void main() {
     // Work's title row: the title and count are the bar's, the grouping and
     // the menu stay at the head of the list.
     await show(tester, 'conversations');
-    expect(inBar(find.text('Conversations')), findsOneWidget);
+    expect(inBar(find.text('Agents')), findsOneWidget);
     expect(find.byTooltip('Add a project'), findsOneWidget);
 
     await show(tester, 'work');
     expect(inBar(find.text('Work')), findsOneWidget);
     expect(inBar(find.textContaining('open')), findsNothing);
-    expect(find.textContaining('Waiting on'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(FloorGroupingTabs),
+        matching: find.text('Waiting on'),
+      ),
+      findsOneWidget,
+    );
     // The item's breadcrumb row: Work is the path, the project and the id are
     // in the line under the title.
     expect(find.text('wo-rebase'), findsOneWidget);

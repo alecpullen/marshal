@@ -92,7 +92,7 @@ void main() {
     expect(find.byType(Sheet), findsOneWidget);
     expect(find.text('Work item brief'), findsOneWidget);
     expect(find.text('Review plan'), findsOneWidget);
-    expect(find.text('New conversation'), findsNothing);
+    expect(find.text('New agent'), findsNothing);
   }
 
   testWidgets("the bar's New opens the sheet from Now on a desktop", (
@@ -124,9 +124,9 @@ void main() {
   ) async {
     await open(tester, place: const Place(PlaceKind.chats));
     await tap(tester, barNew());
-    await tap(tester, find.text('New conversation'));
+    await tap(tester, find.text('New agent'));
     expect(find.byType(Sheet), findsNothing);
-    expect(find.text('New conversation'), findsOneWidget);
+    expect(find.text('New agent'), findsOneWidget);
     expect(find.text('Review plan'), findsNothing);
   });
 
@@ -171,7 +171,7 @@ void main() {
     await tester.pump();
     expect(find.text('Hand a plan to the factory'), findsNothing);
     expect(find.byType(Sheet), findsNothing);
-    expect(find.text('New conversation'), findsOneWidget);
+    expect(find.text('New agent'), findsOneWidget);
   });
 
   testWidgets('the palette has both entries', (tester) async {
@@ -182,7 +182,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.enterText(find.byType(EditableText).last, 'New ');
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('New conversation'), findsOneWidget);
+    expect(find.text('New agent'), findsOneWidget);
     expect(find.text('⌘N'), findsOneWidget);
     await tap(tester, find.text('Hand a plan to the factory'));
     expectWorkItemSheet();

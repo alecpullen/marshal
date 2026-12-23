@@ -292,7 +292,7 @@ bool isEarlier(ThreadRef thread, DateTime now) =>
 
 /// The sidebar for [place], from what [store] holds.
 ///
-/// The places read Now, Work, Conversations, Pull requests, Marshal and
+/// The places read Now, Work, Agents, Pull requests, Marshal and
 /// Library, with Automations and Settings at the foot (studio-work-layout S1).
 ///
 /// [needsYou] is how many entries Now's *Needs you* holds, which its row
@@ -350,11 +350,11 @@ NavModel buildNavModel(
       count: _countOrNull(openItems),
       active: place.kind == PlaceKind.floor,
     ),
-    // Conversations holds every project's threads (S5): a thread's own place
+    // Agents holds every project's threads (S5): a thread's own place
     // lights it, as the list beside the thread is that place's.
     NavPlace(
       kind: PlaceKind.chats,
-      label: 'Conversations',
+      label: 'Agents',
       active: place.kind == PlaceKind.chats || place.kind == PlaceKind.thread,
     ),
     NavPlace(
@@ -474,7 +474,7 @@ String _label(PlaceKind kind) => switch (kind) {
   PlaceKind.automations => 'Automations',
   PlaceKind.library => 'Library',
   PlaceKind.settings => 'Settings',
-  PlaceKind.chats => 'Chats',
+  PlaceKind.chats => 'Agents',
   PlaceKind.more => 'More',
 };
 

@@ -455,9 +455,8 @@ class _ProjectComposerState extends State<ProjectComposer> {
     detail: 'The lists that fill the prompt may have moved',
   );
 
-  String get _heading => widget.model.kind == NewWorkKind.workItem
-      ? 'New work item'
-      : 'New conversation';
+  String get _heading =>
+      widget.model.kind == NewWorkKind.workItem ? 'New work item' : 'New agent';
 
   /// One §7 state, shown where the composer would be: a project that could not
   /// be read has nothing to start in, and a fixture pumps it here rather than

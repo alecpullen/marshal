@@ -739,7 +739,7 @@ class _ShellState extends State<Shell> {
         PlaceKind.now => 'Now',
         PlaceKind.floor => 'Work',
         PlaceKind.pulls => 'PRs',
-        PlaceKind.chats => 'Chats',
+        PlaceKind.chats => 'Agents',
         PlaceKind.more => 'More',
         PlaceKind.marshal => 'Marshal',
         _ => 'Back',
@@ -784,7 +784,7 @@ class _ShellState extends State<Shell> {
               ),
               const BottomTab('Work', Glyphs.square_grid_2x2),
               const BottomTab('PRs', Glyphs.arrow_merge),
-              const BottomTab('Chats', Glyphs.chat_bubble),
+              const BottomTab('Agents', Glyphs.chat_bubble),
               const BottomTab('More', Glyphs.ellipsis),
             ],
           ),
@@ -982,15 +982,15 @@ class _ShellState extends State<Shell> {
         );
       case PlaceKind.chats:
       case PlaceKind.thread:
-        // A conversation is read inside Conversations (S5), which the first
+        // A transcript is read inside Agents (S5), which the first
         // part of its path goes back to.
         return PageBarData(
           parentLabel: page == null || place.kind == PlaceKind.chats
               ? null
-              : 'Conversations',
+              : 'Agents',
           onParent: () =>
               _leave(() => widget.onSelect(const Place(PlaceKind.chats))),
-          title: page?.title ?? 'Conversations',
+          title: page?.title ?? 'Agents',
           facts: facts,
           actions: actions,
         );
@@ -998,6 +998,7 @@ class _ShellState extends State<Shell> {
         return PageBarData(
           parentLabel: page?.parentLabel,
           onParent: page?.onParent,
+          views: page?.views,
           title: page?.title ?? placeTitle(place, widget.nav),
           facts: facts,
           actions: actions,
@@ -1071,6 +1072,7 @@ class _ShellState extends State<Shell> {
     required String title,
     String? parentLabel,
     VoidCallback? onParent,
+    PageViews? views,
     String? subtitle,
     List<Widget> extras = const [],
     List<Widget> facts = const [],
@@ -1084,6 +1086,7 @@ class _ShellState extends State<Shell> {
             title: title,
             parentLabel: parentLabel,
             onParent: onParent,
+            views: views,
             facts: [
               ...extras,
               if (subtitle != null)
@@ -1367,7 +1370,7 @@ class _ShellState extends State<Shell> {
     final content = _tabPage() ?? _hostPlace() ?? _place();
     final state = widget.state;
     if (state == null) return content;
-    // A phone's Now draws its own states under its large title, and its Chats
+    // A phone's Now draws its own states under its large title, and its Agents
     // and More are the navigation, which is drawn whatever the fleet says.
     if ((!_docked && widget.place.kind == PlaceKind.now) ||
         (!_docked && widget.place.kind == PlaceKind.chats) ||
@@ -3171,8 +3174,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             : '\$${spend.spentUSD.toStringAsFixed(2)} today',
         state: _state(store),
         staleAge: _staleAge(store),
-        onSelect: (entry) =>
-            navigation.go(Place.now(host: entry.host, id: entry.id)),
+        moved: widget.services.places.seen == null
+            ? null
+            : (entry) {
+                final item = entry.item;
+                return item == null
+                    ? null
+                    : widget.services.places.seen!.movedFor(
+                        entry.host,
+                        item.item.id,
+                      );
+              },
+        onSelect: (entry) {
+          // Opening an item clears its *Moved* mark, here as on Work.
+          widget.services.places.seen?.markSeen(
+            entry.host,
+            entry.item?.item.id ?? entry.id,
+          );
+          navigation.go(Place.now(host: entry.host, id: entry.id));
+        },
         onAnswer: (ask, action, {reply, answers}) =>
             inbox.answer(ask, action, reply: reply, answers: answers),
         itemAsksFor: factory == null
@@ -3509,6 +3529,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       needsYouCount: inbox.asks.length,
       readyPullCount: widget.services.attention.pulls?.readyCount ?? 0,
       statuses: statuses,
+      itemSignals: {
+        for (final entry in items)
+          (entry.host, entry.item.id):
+              factory?.signalsOf(entry.host, entry.item.id) ?? const [],
+      },
       now: store.now,
     );
     return (floor: floor, statuses: statuses);
@@ -4344,7 +4369,7 @@ class _ProjectPlace extends StatefulWidget {
   final BacklogModel Function(String host, String root)? backlog;
 
   /// Builds the project's read-only Recall model (ML-08). Null leaves
-  /// "Search past conversations" off the page.
+  /// "Search past work" off the page.
   final ProjectRecallModel Function(String host, String root)? recallFor;
 
   /// Builds the project's harness friction review model (ML-09). Null leaves

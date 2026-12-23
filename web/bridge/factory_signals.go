@@ -202,21 +202,28 @@ func factoryItemFindingRepeatSignal(i FactoryItem) []FactorySignal {
 			Kind:     "finding_repeat",
 			Text:     fmt.Sprintf("%q raised in %d reviews", rec.title, rec.count),
 			Severity: "warn",
+			Reviews:  rec.count,
 		})
 	}
 	sort.SliceStable(out, func(a, b int) bool { return out[a].Text < out[b].Text })
 	return out
 }
 
+// factorySlowTurnFloor is how long a turn has run before it can be called
+// slow: twice a short usual time is still a short turn.
+const factorySlowTurnFloor = 10 * time.Minute
+
 // factoryItemSlowTurnSignal reports the last effect when it is dispatched and
-// has run longer than twice the usual turn for its role and model. It is info,
-// and warn past 80% of the request ceiling when the ceiling is known.
+// has run longer than twice the usual turn for its role and model, and for
+// factorySlowTurnFloor or more. It is info, and warn past 80% of the request
+// ceiling when the ceiling is known. A spawn, a publish or any other step that
+// is not a worker's turn is never reported: it has no usual turn to run past.
 func factoryItemSlowTurnSignal(i FactoryItem, base factorySignalBase, now time.Time) (FactorySignal, bool) {
 	if len(i.Effects) == 0 {
 		return FactorySignal{}, false
 	}
 	e := i.Effects[len(i.Effects)-1]
-	if e.Status != "dispatched" {
+	if e.Status != "dispatched" || factoryEffectRole(e.Kind) == "" {
 		return FactorySignal{}, false
 	}
 	role := factorySignalRole(e)
@@ -229,18 +236,22 @@ func factoryItemSlowTurnSignal(i FactoryItem, base factorySignalBase, now time.T
 		return FactorySignal{}, false
 	}
 	elapsed := now.Sub(e.CreatedAt)
-	if elapsed <= time.Duration(2*median)*time.Second {
+	if elapsed <= time.Duration(2*median)*time.Second || elapsed < factorySlowTurnFloor {
 		return FactorySignal{}, false
 	}
 	severity := "info"
 	if base.Ceiling > 0 && elapsed > base.Ceiling*4/5 {
 		severity = "warn"
 	}
+	running := factorySignalMinutes(elapsed)
+	usual := factorySignalMinutes(time.Duration(median) * time.Second)
 	return FactorySignal{
-		Kind: "slow_turn",
-		Text: fmt.Sprintf("%s turn running %dm (usual %dm)", role,
-			factorySignalMinutes(elapsed), factorySignalMinutes(time.Duration(median)*time.Second)),
-		Severity: severity,
+		Kind:           "slow_turn",
+		Text:           fmt.Sprintf("%s turn running %dm (usual %dm)", role, running, usual),
+		Severity:       severity,
+		Role:           role,
+		ElapsedMinutes: running,
+		UsualMinutes:   usual,
 	}, true
 }
 
@@ -270,13 +281,37 @@ func factoryItemRoundBudgetSignal(i FactoryItem) (FactorySignal, bool) {
 	}, true
 }
 
-// factorySignalBaseOf computes the median completed turn duration, in seconds,
-// keyed by "<role>/<model>", over the last 7 days.
+// factorySignalTurnWorked reports whether an effect is a turn in which a
+// worker did an item's work: an implement or a review that reported back with
+// that work, finished or not. A spawn, a publish, a restack or a park ends in
+// seconds under the same role, a turn that failed reports nothing, and a
+// description is a far shorter step than either, so none of them says how long
+// a turn usually takes.
+func factorySignalTurnWorked(e FactoryEffect) bool {
+	if e.Kind != "implement" && e.Kind != "review" {
+		return false
+	}
+	if e.Outcome == nil || e.Outcome.Report == nil {
+		return false
+	}
+	switch e.Outcome.Report.Outcome {
+	case "complete", "partial", "needs_input":
+		return true
+	}
+	return false
+}
+
+// factorySignalBaseOf computes the median duration, in seconds, of the turns
+// that did their work (factorySignalTurnWorked), keyed by "<role>/<model>",
+// over the last 7 days.
 func factorySignalBaseOf(items []FactoryItem, now time.Time) factorySignalBase {
 	since := now.Add(-7 * 24 * time.Hour)
 	durations := map[string][]int{}
 	for _, item := range items {
 		for _, e := range item.Effects {
+			if !factorySignalTurnWorked(e) {
+				continue
+			}
 			end, ok := factorySignalEffectEnd(item, e)
 			if !ok || end.Before(since) || end.After(now) {
 				continue

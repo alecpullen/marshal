@@ -439,7 +439,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
         children: [
           Expanded(
             child: Text(
-              "Search this project's recent and archived conversation.",
+              "Search this project's recent and archived history.",
               style: e.small.tint(e.muted),
             ),
           ),
@@ -669,7 +669,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     }
     if (store.status == StackStatus.gone) {
       return StateMessage.error(
-        message: 'This session was closed while idle.',
+        message: 'This agent was closed while idle.',
         retry: StateAction('Reopen', onTap: store.reopen),
       );
     }
@@ -769,8 +769,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   if (widget.onBack != null) ...[
                     IconBtn(
                       Glyphs.back,
-                      tooltip:
-                          'Back to the conversation that started this subagent',
+                      tooltip: 'Back to the agent that started this subagent',
                       onTap: widget.onBack,
                     ),
                     const SizedBox(width: Space.s8),
@@ -1162,10 +1161,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
     final confirmed = await Sheet.show<bool>(
       context,
       Sheet(
-        title: 'Delete this conversation?',
+        title: 'Delete this agent?',
         actions: [
           Btn.primary(
-            'Delete conversation',
+            'Delete agent',
             onTap: () => Navigator.maybePop(context, true),
           ),
           Btn('Keep it', onTap: () => Navigator.maybePop(context, false)),
@@ -1174,7 +1173,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'The conversation’s history is removed from this project and '
+              'The agent’s history is removed from this project and '
               'cannot be recovered.',
               style: e.body,
             ),
@@ -1602,9 +1601,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// words rather than the strip's.
   String? get _connectionWords => switch (widget.store.status) {
     StackStatus.ready => null,
-    StackStatus.loading => 'Connecting to the session…',
+    StackStatus.loading => 'Connecting to the agent…',
     StackStatus.error =>
-      widget.store.failure ?? 'The connection to the session was lost.',
+      widget.store.failure ?? 'The connection to the agent was lost.',
     StackStatus.unsupported => null,
     StackStatus.gone => null,
   };

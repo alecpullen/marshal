@@ -21,7 +21,7 @@ class LearnTab extends StatelessWidget {
   Widget build(BuildContext context) {
     return SectionPage<SkillDraft>(
       title: 'Learn',
-      subtitle: 'Project skill drafts proposed from this session',
+      subtitle: 'Skill drafts Marshal proposes for this project',
       model: model,
       state: state,
       readOnly: true,
@@ -30,7 +30,7 @@ class LearnTab extends StatelessWidget {
       detailTitle: (draft) =>
           draft.id == 0 ? 'Create from template' : 'Draft ${draft.id}',
       emptyMessage:
-          'A draft Marshal proposes from this session appears here for '
+          'A draft Marshal proposes appears here for '
           'review. Nothing is written until you apply it.',
       row: (draft, onTap) => RowItem(
         name: draft.kind == 'new' ? 'New skill' : 'Refinement',

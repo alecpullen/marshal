@@ -211,7 +211,12 @@ class WorkerRack extends StatelessWidget {
     this.onToggleParked,
     this.hint,
     this.empty = 'No active workers',
+    this.pinHeader = false,
   });
+
+  /// For a rack held to a height at the foot of a column: the heading line
+  /// stays put and the workers under it scroll in what is left.
+  final bool pinHeader;
 
   final String label;
   final List<RackSlotData> slots;
@@ -268,10 +273,22 @@ class WorkerRack extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _header(context, compact: compact, shown: shown),
-                    if (shown) ..._body(context, compact: compact),
+                    if (shown && !pinHeader)
+                      ..._body(context, compact: compact),
                   ],
                 ),
               ),
+              if (shown && pinHeader)
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(horizontal: Space.s12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: _body(context, compact: compact),
+                    ),
+                  ),
+                ),
             ],
           );
         },
@@ -456,7 +473,7 @@ class WorkerRack extends StatelessWidget {
     final toggle = onToggleParked;
     final shown = toggle == null || parkedOpen;
     final count = parked.length;
-    final noun = count == 1 ? 'parked session' : 'parked sessions';
+    final noun = count == 1 ? 'parked agent' : 'parked agents';
     final header = ConstrainedBox(
       constraints: BoxConstraints(minHeight: compact ? Sizes.touch : Sizes.row),
       child: Row(

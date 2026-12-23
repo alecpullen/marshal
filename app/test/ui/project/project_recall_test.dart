@@ -157,13 +157,13 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.text('Search past conversations'));
+    await tester.tap(find.text('Search past work'));
     await tester.pumpAndSettle();
     expect(find.textContaining('alpha · box'), findsWidgets);
-    expect(find.text('Search conversations'), findsOneWidget);
+    expect(find.text('Search history'), findsOneWidget);
     await _submit(tester, 'daemon reconnect');
     expect(find.textContaining('we daemon reconnect'), findsOneWidget);
-    expect(find.textContaining('session s-1'), findsOneWidget);
+    expect(find.textContaining('transcript s-1'), findsOneWidget);
     // The search went to the project route only: no session was opened.
     expect(transport.requests, isNotEmpty);
     for (final request in transport.requests) {
@@ -648,7 +648,7 @@ void main() {
     expect(
       find.textContaining(
         'Not available on local: this host does not support searching past '
-        'conversations.',
+        'work.',
       ),
       findsOneWidget,
     );

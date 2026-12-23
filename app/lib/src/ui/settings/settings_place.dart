@@ -36,7 +36,7 @@ extension SettingsSectionName on SettingsSectionKind {
     SettingsSectionKind.environments => 'Environments',
     SettingsSectionKind.connections => 'Connections',
     SettingsSectionKind.models => 'Models and routing',
-    SettingsSectionKind.agents => 'Agents',
+    SettingsSectionKind.agents => 'External agents',
     SettingsSectionKind.secrets => 'Secrets',
     SettingsSectionKind.network => 'Network',
     SettingsSectionKind.usage => 'Usage and audit',

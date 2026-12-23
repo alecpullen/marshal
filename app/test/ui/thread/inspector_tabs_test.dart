@@ -206,7 +206,7 @@ void main() {
     // The Overview is projected from the stack and thread, not from the
     // host's Inspect body.
     expect(find.text('Subagents'), findsOneWidget);
-    expect(find.text('Session'), findsOneWidget);
+    expect(find.text('Details'), findsOneWidget);
     expect(find.text('0 running'), findsOneWidget);
   });
 
@@ -227,7 +227,7 @@ void main() {
 
     for (final label in const [
       'Plan',
-      'Agents',
+      'Workers',
       'Checks',
       'Changes',
       'Pull requests',
@@ -373,7 +373,7 @@ void main() {
     expect(find.text('Attached'), findsNothing);
     expect(find.textContaining('null'), findsNothing);
     expect(find.textContaining('unknown'), findsNothing);
-    expect(find.text('Session'), findsOneWidget);
+    expect(find.text('Details'), findsOneWidget);
   });
 
   testWidgets('retry failure stays inside Inspect across tab switches', (

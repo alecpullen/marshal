@@ -161,7 +161,7 @@ void main() {
       calls.clear();
 
       await tester.tap(
-        find.byTooltip('Back to the conversation that started this subagent'),
+        find.byTooltip('Back to the agent that started this subagent'),
       );
       await settleIo(tester);
 

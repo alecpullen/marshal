@@ -579,7 +579,7 @@ String routeLineOf(ThreadRef? agent) {
 }
 
 /// A parked worker is resting: its runtime is stopped and its session saved.
-const _parkedWords = 'Parked · session saved';
+const _parkedWords = 'Parked · transcript saved';
 
 /// The word a child's status is drawn and counted as: what the agent said, or
 /// [unknownChildStatus] when it said nothing. A status this build has never

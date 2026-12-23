@@ -161,7 +161,7 @@ class _WatchFormState extends State<_WatchForm> {
           choices: [
             MenuChoice(
               'Studio',
-              'The bridge’s own control session',
+              'The bridge’s own control agent',
               onSelect: () => setState(() {
                 _selectedAgent = '';
                 _customAgent = false;

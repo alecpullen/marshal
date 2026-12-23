@@ -317,14 +317,14 @@ class _ThreadComposerState extends State<ThreadComposer> {
                           : model.model),
                 modelTooltip: external
                     ? "$agentTitle's model"
-                    : 'The model of this conversation',
+                    : 'The model used here',
                 modelChoices: _choicesFor(options, modelOption),
                 effort: external
                     ? effortOption?.chipLabel
                     : (hasOptions ? effortOption?.chipLabel : null),
                 effortTooltip: external
                     ? "$agentTitle's effort"
-                    : 'The effort of this conversation',
+                    : 'The effort used here',
                 effortChoices: _choicesFor(options, effortOption),
                 menuFooter: model.running
                     ? 'Applies from your next message'
@@ -411,7 +411,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 Padding(
                   padding: const EdgeInsets.only(top: Space.s4),
                   child: Text(
-                    'Cancellation requested; waiting for the session to stop.',
+                    'Cancellation requested; waiting for it to stop.',
                     style: e.small.tint(e.muted),
                   ),
                 ),

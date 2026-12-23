@@ -470,7 +470,7 @@ void main() {
     // Nothing is written until the loss is confirmed.
     expect(
       find.text(
-        'Sessions on it can still be read. They cannot run another turn.',
+        'Agents that ran on it can still be read. They cannot run another turn.',
       ),
       findsOneWidget,
     );
@@ -685,8 +685,8 @@ void main() {
     // The files Marshal unpacked are the loss, not only the entry.
     expect(
       find.text(
-        'Its files are deleted. Sessions on it can still be read. They cannot '
-        'run another turn.',
+        'Its files are deleted. Agents that ran on it can still be read. They '
+        'cannot run another turn.',
       ),
       findsOneWidget,
     );

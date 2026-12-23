@@ -307,7 +307,7 @@ String _sessionTitle(SessionRow row) {
   if (title.isNotEmpty) return title;
   final id = row.sessionID;
   final bare = id.startsWith('sess_') ? id.substring('sess_'.length) : id;
-  return 'Session ${bare.length > 8 ? bare.substring(0, 8) : bare}';
+  return 'Agent ${bare.length > 8 ? bare.substring(0, 8) : bare}';
 }
 
 /// When an agent last did anything.

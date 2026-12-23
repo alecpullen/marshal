@@ -202,7 +202,7 @@ void main() {
     );
     await tester.pump();
     expect(tester.getSize(find.byType(NavPanel)).width, Layout.sidebarLabelled);
-    expect(inPanel(find.text('Agents')), findsOneWidget);
+    expect(inPanel(find.text('External agents')), findsOneWidget);
 
     // Moving between sections keeps the person's choice.
     await tester.tap(find.byTooltip('Collapse the navigation'));
@@ -239,7 +239,9 @@ void main() {
         expanded: true,
       ),
     );
-    final settings = tester.getRect(find.widgetWithText(NavRow, 'Agents'));
+    final settings = tester.getRect(
+      find.widgetWithText(NavRow, 'External agents'),
+    );
     expect(tester.getRect(find.byType(NavPanel)), mainPanel);
     expect(settings.size, main.size);
     expect(settings.left, main.left);

@@ -160,19 +160,22 @@ void main() {
     await _pump(tester, model);
 
     expect(find.textContaining('alpha · box'), findsWidgets);
-    expect(find.textContaining('Sampled 12 recent sessions'), findsOneWidget);
+    expect(
+      find.textContaining('Sampled 12 recent transcripts'),
+      findsOneWidget,
+    );
     // Coverage is shown per signal and is not the sample size.
     expect(
-      find.text('6 of 12 sampled sessions had usable evidence'),
+      find.text('6 of 12 sampled transcripts had usable evidence'),
       findsOneWidget,
     );
     expect(
-      find.text('4 of 12 sampled sessions had usable evidence'),
+      find.text('4 of 12 sampled transcripts had usable evidence'),
       findsOneWidget,
     );
     expect(find.textContaining('Partial coverage'), findsOneWidget);
     expect(
-      find.textContaining('Recurring: 2 affected sessions, 5 recorded'),
+      find.textContaining('Recurring: 2 affected transcripts, 5 recorded'),
       findsOneWidget,
     );
     expect(
@@ -180,13 +183,13 @@ void main() {
       findsOneWidget,
     );
     // Only recurring signals show inspectable session identifiers.
-    expect(find.text('Session s-b'), findsOneWidget);
-    expect(find.text('Session s-a'), findsOneWidget);
+    expect(find.text('Transcript s-b'), findsOneWidget);
+    expect(find.text('Transcript s-a'), findsOneWidget);
     expect(find.text('Inspect'), findsNWidgets(2));
 
     await tester.tap(find.text('Inspect').first);
     await tester.pumpAndSettle();
-    expect(find.textContaining('Session s-b'), findsWidgets);
+    expect(find.textContaining('Transcript s-b'), findsWidgets);
     expect(
       find.textContaining('Reported 2026-12-23T09:30:00Z'),
       findsOneWidget,
@@ -198,7 +201,7 @@ void main() {
     await tester.tap(find.text('Back to review'));
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('Recurring: 2 affected sessions'),
+      find.textContaining('Recurring: 2 affected transcripts'),
       findsOneWidget,
     );
   });
@@ -239,7 +242,7 @@ void main() {
       findsNWidgets(2),
     );
     expect(
-      find.textContaining('1 affected session, 9 recorded occurrences'),
+      find.textContaining('1 affected transcript, 9 recorded occurrences'),
       findsOneWidget,
     );
     expect(find.text('Inspect'), findsNothing);
@@ -287,7 +290,9 @@ void main() {
     );
     await _pump(tester, noneModel);
     expect(
-      find.textContaining('No accessible sessions in this project to review'),
+      find.textContaining(
+        'No accessible transcripts in this project to review',
+      ),
       findsOneWidget,
     );
   });
@@ -360,8 +365,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Session s-new'), findsOneWidget);
-    expect(find.text('Session s-old'), findsNothing);
+    expect(find.text('Transcript s-new'), findsOneWidget);
+    expect(find.text('Transcript s-old'), findsNothing);
 
     // Closing a detail invalidates its pending read: no excerpt text appears.
     await tester.tap(find.text('Inspect'));
@@ -371,7 +376,7 @@ void main() {
     staleDetail.complete(_json(_excerptJson(session: 's-new')));
     await tester.pumpAndSettle();
     expect(find.textContaining('Reported'), findsNothing);
-    expect(find.text('Session s-new'), findsOneWidget);
+    expect(find.text('Transcript s-new'), findsOneWidget);
 
     // A confirmed unavailable source offers a fresh review and keeps no text.
     transport.handler = (request) async {
@@ -390,7 +395,7 @@ void main() {
     await tester.tap(find.text('Fresh review'));
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('Recurring: 2 affected sessions'),
+      find.textContaining('Recurring: 2 affected transcripts'),
       findsOneWidget,
     );
 
@@ -404,7 +409,7 @@ void main() {
     await tester.tap(find.text('Try again'));
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('Recurring: 2 affected sessions'),
+      find.textContaining('Recurring: 2 affected transcripts'),
       findsOneWidget,
     );
 
@@ -422,7 +427,7 @@ void main() {
     await tester.tap(find.text('Try again'));
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('Recurring: 2 affected sessions'),
+      find.textContaining('Recurring: 2 affected transcripts'),
       findsOneWidget,
     );
 
@@ -496,7 +501,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(built, ['box:/home/u/alpha']);
     expect(find.textContaining('alpha · box'), findsWidgets);
-    expect(find.textContaining('Sampled 12 recent sessions'), findsOneWidget);
+    expect(
+      find.textContaining('Sampled 12 recent transcripts'),
+      findsOneWidget,
+    );
 
     // Switching host/project disposes the scope's model and closes the sheet.
     await tester.pumpWidget(
@@ -512,7 +520,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(() => models.first.addListener(() {}), throwsFlutterError);
-    expect(find.text('Sampled 12 recent sessions'), findsNothing);
+    expect(find.text('Sampled 12 recent transcripts'), findsNothing);
     expect(find.textContaining('alpha · box'), findsNothing);
 
     await tester.tap(find.text('Review harness friction'));

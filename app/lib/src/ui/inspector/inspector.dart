@@ -59,7 +59,7 @@ class Inspector extends StatelessWidget {
     InspectorTab.preview => 'Preview',
     InspectorTab.inspect => 'Inspect',
     InspectorTab.plan => 'Plan',
-    InspectorTab.agents => 'Agents',
+    InspectorTab.agents => 'Workers',
     InspectorTab.checks => 'Checks',
     InspectorTab.pulls => 'Pull requests',
   };

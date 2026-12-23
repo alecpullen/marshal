@@ -197,6 +197,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onStopWorker,
     this.onDeliveryChoice,
     this.workerAsks = const [],
+    this.warnings = const [],
     this.onAnswerWorkerAsk,
     this.usage,
     this.onRetryUsage,
@@ -411,6 +412,10 @@ class WorkItemScreen extends StatefulWidget {
   /// request a worker waits on is answered where the item is shown, which is
   /// where a person is told the item needs them.
   final List<WorkerAskView> workerAsks;
+
+  /// What the factory warns of on this item, each said whole: a row has room
+  /// for one, in fewer words.
+  final List<String> warnings;
 
   /// Answers a worker's request, the way the inbox answers one. Null leaves the
   /// card drawn without a control that would do nothing.
@@ -1080,6 +1085,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        ..._warnings(context),
         ..._main(context, item, asks, agents: false),
         const SizedBox(height: Space.s16),
         Row(
@@ -1169,7 +1175,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       final properties = _properties(context, item);
       final column = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: main,
+        children: [..._warnings(context), ...main],
       );
       // Beside a list column (studio-work-layout W1) a 1440 window leaves
       // the page a little under `Layout.medium`, and the column still fits.
@@ -1193,6 +1199,16 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       );
     },
   );
+
+  List<Widget> _warnings(BuildContext context) => [
+    if (widget.warnings.isNotEmpty) ...[
+      const Label('Warnings'),
+      const SizedBox(height: Space.s4),
+      for (final warning in widget.warnings)
+        Text(warning, style: Ember.of(context).small),
+      const SizedBox(height: Space.s16),
+    ],
+  ];
 
   /// The whole allowed rounds the approval froze, read from the settings row.
   int _allowanceOf(WorkItemView item) {

@@ -142,7 +142,7 @@ class ProjectPage extends StatefulWidget {
   final String hostLabel;
 
   /// Builds the project Recall model for this page's host and project root.
-  /// Null leaves "Search past conversations" out rather than opening a view
+  /// Null leaves "Search past work" out rather than opening a view
   /// that could not read.
   final ProjectRecallModel Function(String host, String root)? recallFor;
 
@@ -336,11 +336,7 @@ class _ProjectPageState extends State<ProjectPage> {
               MediaQuery.sizeOf(context).width < Layout.narrow))
         Btn.primary('New', icon: Glyphs.plus, onTap: newWork),
       if (widget.recallFor != null)
-        Btn(
-          'Search past conversations',
-          icon: Glyphs.search,
-          onTap: _openRecall,
-        ),
+        Btn('Search past work', icon: Glyphs.search, onTap: _openRecall),
       if (widget.frictionFor != null)
         Btn('Review harness friction', onTap: _openFriction),
       if (_tab == _defaultsTab)
@@ -365,7 +361,7 @@ class _ProjectPageState extends State<ProjectPage> {
       Sheet.show<void>(
         context,
         Sheet(
-          title: 'Search past conversations',
+          title: 'Search past work',
           fullHeightNarrow: true,
           child: Builder(
             builder: (sheetContext) {
@@ -547,7 +543,7 @@ class _ProjectPageState extends State<ProjectPage> {
               ),
           ]),
         const SizedBox(height: Space.s20),
-        Label('Sessions', count: widget.sessions.length),
+        Label('Other agents', count: widget.sessions.length),
         const SizedBox(height: Space.s8),
         _sessions(context),
         const SizedBox(height: Space.s20),
@@ -612,7 +608,7 @@ class _ProjectPageState extends State<ProjectPage> {
           if (sessions.isNotEmpty) const SizedBox(height: Space.s12),
         ] else if (sessions.isEmpty)
           Text(
-            'Sessions started with marshal in this project appear here.',
+            'Other agents started with marshal in this project appear here.',
             style: e.small.tint(e.muted),
           ),
         if (sessions.isNotEmpty)

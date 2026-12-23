@@ -520,7 +520,7 @@ void main() {
         // callback, not input posted by the drill.
         setHost(() => looking = true);
         await settleIo(tester);
-        await tester.tap(find.text('Open full conversation'));
+        await tester.tap(find.text('Open full transcript'));
         await tester.pump();
         expect(opened, hasLength(1));
         expect(opened.single.key, worker.key);

@@ -2521,11 +2521,24 @@ class BridgeClient {
             final kind = entry['kind'];
             final text = entry['text'];
             if (kind is! String || text is! String) continue;
-            list.add((
-              kind: kind,
-              text: text,
-              warn: entry['severity'] == 'warn',
-            ));
+            int whole(String key) => switch (entry[key]) {
+              final num n => n.toInt(),
+              _ => 0,
+            };
+            list.add(
+              FactorySignalInfo(
+                kind: kind,
+                text: text,
+                warn: entry['severity'] == 'warn',
+                role: switch (entry['role']) {
+                  final String role => role,
+                  _ => '',
+                },
+                elapsedMinutes: whole('elapsedMinutes'),
+                usualMinutes: whole('usualMinutes'),
+                reviews: whole('reviews'),
+              ),
+            );
           }
           if (list.isNotEmpty) signals[id] = List.unmodifiable(list);
         }

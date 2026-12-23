@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import 'contract.g.dart';
 
 /// One item a list carried that this Studio could not decode.
@@ -24,7 +26,31 @@ class UnreadableFactoryItem {
 
 /// One early warning on an item: its kind, the bridge's words, and whether it
 /// is a warning (severity "warn") or info.
-typedef FactorySignalInfo = ({String kind, String text, bool warn});
+///
+/// The rest are the facts [text] words, each on the kind it belongs to and
+/// empty or zero from a daemon that sends none: who is running a slow turn,
+/// for how long and how long it usually takes, and how many reviews raised a
+/// repeated finding.
+@immutable
+class FactorySignalInfo {
+  const FactorySignalInfo({
+    required this.kind,
+    required this.text,
+    this.warn = false,
+    this.role = '',
+    this.elapsedMinutes = 0,
+    this.usualMinutes = 0,
+    this.reviews = 0,
+  });
+
+  final String kind;
+  final String text;
+  final bool warn;
+  final String role;
+  final int elapsedMinutes;
+  final int usualMinutes;
+  final int reviews;
+}
 
 /// The answer to a read of the summary list.
 class FactoryItemList {

@@ -57,7 +57,7 @@ void main() {
       [
         'Now',
         'Work',
-        'Conversations',
+        'Agents',
         'Pull requests',
         'Marshal',
         'Library',
@@ -350,7 +350,7 @@ void main() {
     // competing with the places above the projects.
     expect(
       [for (final row in fixed.take(navAboveProjects)) row.label],
-      ['Now', 'Work', 'Conversations', 'Pull requests', 'Marshal', 'Library'],
+      ['Now', 'Work', 'Agents', 'Pull requests', 'Marshal', 'Library'],
     );
     expect(
       [for (final row in fixed.skip(navAboveProjects)) row.kind],

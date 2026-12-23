@@ -1373,7 +1373,7 @@ StopCopy stopCopyOf(
     case 'worker_stopped':
       return const StopCopy(
         'Ready to start again',
-        'You said the previous worker stopped. Retry starts a fresh session on '
+        'You said the previous worker stopped. Retry starts a fresh worker on '
             'the same checkout.',
       );
     case 'step_failed':
@@ -1490,7 +1490,7 @@ String? nextStepNote(String next, int nextRound) => switch (next) {
     nextRound > 0
         ? 'Starts implementation round $nextRound'
         : 'Starts another implementation round',
-  'resume' => "Reopens the implementer's session",
+  'resume' => "Picks up the implementer's transcript",
   'spawn' => 'Starts a new worker',
   'seed' => 'Prepares the checkout',
   'create_pr' => 'Opens the pull request',
@@ -3635,9 +3635,9 @@ class WorkItemOcrComparison {
   String get unavailableWords {
     final why = reason.trim();
     if (why.isEmpty) {
-      return 'Comparison with the previous session is unavailable.';
+      return 'Comparison with the previous review is unavailable.';
     }
-    return 'Comparison with the previous session is unavailable ($why).';
+    return 'Comparison with the previous review is unavailable ($why).';
   }
 }
 

@@ -204,7 +204,7 @@ class _WatchDetailState extends State<_WatchDetail> {
           value:
               watch.owner ??
               (watch.agentID == 'studio'
-                  ? 'The bridge’s own session'
+                  ? 'The bridge’s own agent'
                   : 'Agent ${watch.agentID}'),
         ),
         _Fact(

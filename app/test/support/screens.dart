@@ -95,6 +95,7 @@ import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/row_signals.dart';
 import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/floor_timeline_model.dart';
 import 'package:marshal_app/src/model/plan_progress.dart';
@@ -439,7 +440,7 @@ NavModel shellNavFor(Place place, {int needsYou = 3}) => NavModel(
     ),
     NavPlace(
       kind: PlaceKind.chats,
-      label: 'Conversations',
+      label: 'Agents',
       active: place.kind == PlaceKind.chats || place.kind == PlaceKind.thread,
     ),
     NavPlace(
@@ -922,7 +923,7 @@ Widget _paletteScreen({StateKind? state}) {
               onRun: noop,
             ),
             PaletteEntry(
-              'New conversation',
+              'New agent',
               subtitle: 'Start an agent and talk to it',
               group: 'Commands',
               shortcut: '⌘N',
@@ -935,7 +936,7 @@ Widget _paletteScreen({StateKind? state}) {
               onRun: noop,
             ),
             PaletteEntry(
-              'Search conversations for …',
+              'Search agents for …',
               subtitle: 'Find a thread, project, work item or worker',
               group: 'Commands',
               onRun: noop,
@@ -1074,6 +1075,316 @@ Widget _shellWork({
     hostLanes: const {'local': '1/3'},
     content: (_) =>
         _work(state: state, host: host, id: id, paused: paused, pages: true),
+  );
+}
+
+/// Marks the named items as moved, whatever the looks say: a fixture of the
+/// dot needs no history behind it.
+class _MovedItems extends FloorSeenModel {
+  _MovedItems(this.ids);
+
+  final Set<String> ids;
+
+  @override
+  MovedMark? movedFor(String host, String itemId) => ids.contains(itemId)
+      ? const MovedMark(
+          label: 'Moved · 5m ago',
+          tooltip: 'Stage: Checks → Review',
+        )
+      : null;
+}
+
+/// Work items whose rows show every priority, moved or not, each warning, a
+/// long title and a long sentence, for Work, Now and the phone.
+({
+  List<model.Ask> asks,
+  FloorModel floor,
+  Map<(String, String), contract.FactoryItemStatus> statuses,
+  _MovedItems moved,
+})
+_rowsFixture() {
+  const slow = FactorySignalInfo(
+    kind: 'slow_turn',
+    text: 'reviewer turn running 21m (usual 9m)',
+    role: 'reviewer',
+    elapsedMinutes: 21,
+    usualMinutes: 9,
+  );
+  const slowBuild = FactorySignalInfo(
+    kind: 'slow_turn',
+    text: 'implementer turn running 82m (usual 19m)',
+    role: 'implementer',
+    elapsedMinutes: 82,
+    usualMinutes: 19,
+  );
+  const repeat = FactorySignalInfo(
+    kind: 'finding_repeat',
+    text: '"Missing test" raised in 3 reviews',
+    warn: true,
+    reviews: 3,
+  );
+  const lastRound = FactorySignalInfo(
+    kind: 'round_budget',
+    text: '1 repair round left',
+  );
+  // id, title, state, priority, moved, signals, words
+  const rows =
+      <
+        (String, String, String, String, bool, List<FactorySignalInfo>, String?)
+      >[
+        (
+          'wo-ask',
+          'Model and effort menus',
+          'needs_input',
+          'urgent',
+          true,
+          [],
+          null,
+        ),
+        (
+          'wo-stop',
+          'Restack after the rebase',
+          'needs_input',
+          'high',
+          false,
+          [lastRound],
+          null,
+        ),
+        (
+          'wo-review',
+          'Studio: seven faults seen in the live build',
+          'implementing',
+          'high',
+          true,
+          [slow],
+          null,
+        ),
+        (
+          'wo-checks',
+          'Harness friction review',
+          'implementing',
+          'normal',
+          true,
+          [],
+          null,
+        ),
+        (
+          'wo-low',
+          'A project follows the build',
+          'implementing',
+          'low',
+          false,
+          [],
+          null,
+        ),
+        (
+          'wo-repeat',
+          'Capture branch keeps the shim',
+          'implementing',
+          'urgent',
+          false,
+          [repeat],
+          null,
+        ),
+        (
+          'wo-title',
+          'A very long title that names every part of the change it makes',
+          'implementing',
+          'normal',
+          false,
+          [lastRound],
+          null,
+        ),
+        (
+          'wo-long',
+          'Inbox filters keep order',
+          'implementing',
+          'high',
+          true,
+          [lastRound],
+          'Paused while the release is cut and the notes are written',
+        ),
+        (
+          'wo-build',
+          'Worker rack attach',
+          'implementing',
+          'urgent',
+          true,
+          [slowBuild],
+          null,
+        ),
+        ('wo-queued', 'Transcripts page', 'queued', 'low', true, [], null),
+        (
+          'wo-done',
+          'Keep the list scroll position',
+          'closed',
+          'urgent',
+          true,
+          [],
+          null,
+        ),
+      ];
+  final items = [
+    for (final (index, row) in rows.indexed)
+      (
+        host: 'local',
+        item: factoryItem(
+          id: row.$1,
+          title: row.$2,
+          state: row.$3,
+          updatedAt: shellNow.subtract(Duration(minutes: 3 + index)),
+          needs: row.$1 == 'wo-queued' ? const ['wo-checks'] : const [],
+          prs: row.$1 == 'wo-done'
+              ? [factoryPR(number: 104, state: 'merged')]
+              : const [],
+          decision: row.$3 != 'needs_input'
+              ? null
+              : contract.FactoryDecision(
+                  id: 'dec-${row.$1}',
+                  kind: row.$1 == 'wo-ask' ? 'question' : 'restack_conflict',
+                  question: row.$1 == 'wo-ask'
+                      ? 'Which effort levels should the menu offer?'
+                      : '',
+                  reason: 'main moved 3 commits since the plan was approved',
+                  effectID: 'effect-1',
+                  createdAt: shellNow
+                      .subtract(const Duration(minutes: 6))
+                      .toIso8601String(),
+                ),
+        ),
+      ),
+  ];
+  final statuses = {
+    for (final (index, row) in rows.indexed)
+      ('local', row.$1): contract.FactoryItemStatus(
+        itemID: row.$1,
+        priority: row.$4,
+        effectivePriority: row.$4,
+        inheritedFrom: row.$1 == 'wo-repeat' ? 'wo-build' : null,
+        cause: row.$1 == 'wo-stop' ? 'restack_conflict' : null,
+        waitingOn: switch (row.$3) {
+          'needs_input' => 'person',
+          'queued' => 'need',
+          'closed' => '',
+          _ => 'worker',
+        },
+        waitingSince: shellNow
+            .subtract(Duration(minutes: 3 + index))
+            .toIso8601String(),
+        retryNeedsRounds: false,
+        unpushed: 0,
+        unpushedKnown: false,
+        observedAt: shellNow.toIso8601String(),
+      ),
+  };
+  final asks = [
+    for (final entry in items)
+      if (entry.item.state == 'needs_input')
+        ...wmodel.asksOf(
+          'local',
+          entry.item,
+          status: statuses[('local', entry.item.id)],
+          now: shellNow,
+        ),
+  ];
+  final floor = buildFloorModel(
+    items: items,
+    independentAgents: const [],
+    hosts: const [],
+    needsYouCount: asks.length,
+    readyPullCount: 0,
+    statuses: statuses,
+    pausedItems: {
+      for (final row in rows)
+        if (row.$7 != null) ('local', row.$1): row.$7!,
+    },
+    itemSignals: {for (final row in rows) ('local', row.$1): row.$6},
+    now: shellNow,
+  );
+  return (
+    asks: asks,
+    floor: floor,
+    statuses: statuses,
+    moved: _MovedItems({
+      for (final row in rows)
+        if (row.$5) row.$1,
+    }),
+  );
+}
+
+/// The whole shell around Work over [_rowsFixture], one running item
+/// selected.
+Widget _rowsWork({StateKind? state}) {
+  final (:asks, :floor, :statuses, :moved) = _rowsFixture();
+  final place = Place.work(host: 'local', id: 'wo-review');
+  return Shell(
+    nav: shellNavFor(place),
+    hosts: shellHosts,
+    place: place,
+    state: state,
+    now: shellNow,
+    onRetry: () {},
+    onSelect: (_) {},
+    onLeaveSettings: () {},
+    onAddProject: () {},
+    onNew: () {},
+    content: (_) => FloorScreen(
+      model: floor,
+      now: shellNow,
+      state: state,
+      staleAge: state == StateKind.stale ? '4m' : null,
+      groups: floorListGroups(
+        floor.allOrders,
+        statuses,
+        FloorGrouping.waitingOn,
+        shellNow,
+      ),
+      grouping: FloorGrouping.waitingOn,
+      seen: moved,
+      itemPageFor: (_, id) => _workPage(floor.allOrders, statuses, id),
+      linkedItem: (host: 'local', id: 'wo-review'),
+      onRetry: () {},
+      onNewWorkOrder: () {},
+      onSelectOrder: (_, _) {},
+      onSelectProject: (_) {},
+      onSelectHost: (_) {},
+      onGrouping: (_) {},
+      onCloseOrder: () {},
+    ),
+  );
+}
+
+/// Now over [_rowsFixture] in the shell.
+Widget _rowsNow({StateKind? state}) {
+  final (:asks, :floor, :statuses, :moved) = _rowsFixture();
+  const place = Place.now();
+  return Shell(
+    nav: shellNavFor(place),
+    hosts: shellHosts,
+    place: place,
+    state: state,
+    now: shellNow,
+    onRetry: () {},
+    onSelect: (_) {},
+    onLeaveSettings: () {},
+    onAddProject: () {},
+    onNew: () {},
+    content: (_) => NowPlace(
+      asks: asks,
+      orders: floor.allOrders,
+      statuses: statuses,
+      now: shellNow,
+      state: state,
+      moved: (entry) => entry.item == null
+          ? null
+          : moved.movedFor(entry.host, entry.item!.item.id),
+      onSelect: (_) {},
+      onAnswer: (_, _, {reply, answers}) async {},
+      onNewWork: () {},
+      onRetry: () {},
+      onOpenFullPage: (_) {},
+      onClose: () {},
+    ),
   );
 }
 
@@ -4333,6 +4644,22 @@ final screens = <ScreenCase>[
           kind: () => _work(state: kind, grouping: grouping, paused: true),
       },
     ),
+  // The rows of a work item with their tail and warning, in every
+  // combination.
+  ScreenCase(
+    name: 'rows · work',
+    ready: _rowsWork,
+    states: {
+      for (final kind in requiredStates) kind: () => _rowsWork(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'rows · now',
+    ready: _rowsNow,
+    states: {
+      for (final kind in requiredStates) kind: () => _rowsNow(state: kind),
+    },
+  ),
   ...marshalScreens,
   ScreenCase(
     name: 'marshal · blocker detail',
@@ -12297,19 +12624,25 @@ Widget _floorSignals({int count = 1, FloorHealthLine? health}) {
   );
   final signals = [
     if (count >= 1)
-      (
+      const FactorySignalInfo(
         kind: 'slow_turn',
         text: 'implementer turn running 11m (usual 5m)',
-        warn: false,
+        role: 'implementer',
+        elapsedMinutes: 11,
+        usualMinutes: 5,
       ),
     if (count >= 2)
-      (
+      const FactorySignalInfo(
         kind: 'finding_repeat',
         text: '"Missing test" raised in 2 reviews',
         warn: true,
+        reviews: 2,
       ),
     if (count >= 3)
-      (kind: 'round_budget', text: '1 repair round left', warn: false),
+      const FactorySignalInfo(
+        kind: 'round_budget',
+        text: '1 repair round left',
+      ),
   ];
   final model = buildFloorModel(
     items: [(host: 'strix', item: item)],

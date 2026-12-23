@@ -1,6 +1,6 @@
 import '../kit/kit.dart';
 
-/// Conversations on a desktop (studio-work-layout S5): [list], every
+/// The Agents place on a desktop (studio-work-layout S5): [list], every
 /// project's threads, beside [page], the open one. A window without room for
 /// both draws the page, or the list when none is open.
 class ConversationsFrame extends StatelessWidget {
@@ -20,7 +20,7 @@ class ConversationsFrame extends StatelessWidget {
             Center(
               child: Padding(
                 padding: const EdgeInsets.all(Space.s24),
-                child: StateMessage.empty(message: 'Choose a conversation'),
+                child: StateMessage.empty(message: 'Choose an agent'),
               ),
             ),
       );

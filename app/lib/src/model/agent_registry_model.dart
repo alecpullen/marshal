@@ -237,7 +237,7 @@ class RegistryInstall {
   String toString() => 'RegistryInstall($id $version, $state)';
 }
 
-/// Settings › Agents' view of the ACP registry (docs/external-agents/design.md,
+/// Settings › External agents' view of the ACP registry (docs/external-agents/design.md,
 /// plan 3 Task 8): what can be installed on this machine, one install as it
 /// runs, and the row whose detail is open. No widgets, and no request until a
 /// person asks for one.

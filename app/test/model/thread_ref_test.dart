@@ -309,17 +309,17 @@ void main() {
         '/home/u/alpha',
         sessionRow(id: 'sess_0123456789abcdef'),
       ).title,
-      'Session 01234567',
+      'Agent 01234567',
     );
     // An empty or whitespace title is no title.
     expect(
       threadOfSession('local', '/home/u/alpha', sessionRow(title: '   ')).title,
-      'Session 01234567',
+      'Agent 01234567',
     );
     // An id with no prefix is taken as it is.
     expect(
       threadOfSession('local', '/home/u/alpha', sessionRow(id: 'abc')).title,
-      'Session abc',
+      'Agent abc',
     );
     // A title is what the session is called.
     expect(

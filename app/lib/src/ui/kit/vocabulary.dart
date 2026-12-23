@@ -36,7 +36,7 @@ enum ThreadKind {
   agent('Agent', CupertinoIcons.chat_bubble),
   workItem('Work item', CupertinoIcons.square_stack_3d_up),
   planRun('Plan run', CupertinoIcons.arrow_branch),
-  session('Session', CupertinoIcons.desktopcomputer);
+  session('Other agent', CupertinoIcons.desktopcomputer);
 
   const ThreadKind(this.word, this.icon);
 

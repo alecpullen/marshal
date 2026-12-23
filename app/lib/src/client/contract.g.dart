@@ -14707,17 +14707,34 @@ class FactorySignal {
     required this.kind,
     required this.text,
     required this.severity,
+    this.role,
+    this.elapsedMinutes,
+    this.usualMinutes,
+    this.reviews,
   });
 
   final String kind;
   final String text;
   final String severity;
+  /// The facts Text words, for a client that words them itself. Each is set
+  /// only on the kind it belongs to, and an older daemon sets none. Role,
+  /// ElapsedMinutes and UsualMinutes are a slow_turn's: who is running, for
+  /// how long and how long that usually takes, in whole minutes. Reviews is a
+  /// finding_repeat's: how many reviews raised it.
+  final String? role;
+  final int? elapsedMinutes;
+  final int? usualMinutes;
+  final int? reviews;
 
   factory FactorySignal.fromJson(Map<String, dynamic> json) {
     return FactorySignal(
       kind: json['kind'] as String,
       text: json['text'] as String,
       severity: json['severity'] as String,
+      role: json['role'] as String?,
+      elapsedMinutes: (json['elapsedMinutes'] as num?)?.toInt(),
+      usualMinutes: (json['usualMinutes'] as num?)?.toInt(),
+      reviews: (json['reviews'] as num?)?.toInt(),
     );
   }
 
@@ -14726,6 +14743,18 @@ class FactorySignal {
     json['kind'] = kind;
     json['text'] = text;
     json['severity'] = severity;
+    if (role != null) {
+      json['role'] = role;
+    }
+    if (elapsedMinutes != null) {
+      json['elapsedMinutes'] = elapsedMinutes;
+    }
+    if (usualMinutes != null) {
+      json['usualMinutes'] = usualMinutes;
+    }
+    if (reviews != null) {
+      json['reviews'] = reviews;
+    }
     return json;
   }
 }

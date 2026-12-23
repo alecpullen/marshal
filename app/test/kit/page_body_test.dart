@@ -100,6 +100,7 @@ void main() {
                 required title,
                 parentLabel,
                 onParent,
+                views,
                 subtitle,
                 extras = const [],
                 facts = const [],

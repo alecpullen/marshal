@@ -598,7 +598,7 @@ void main() {
           detail: 'Parked item of $role',
           status: status ?? Status.idle,
           tooltip: '$role parked tooltip',
-          summary: 'Parked · session saved',
+          summary: 'Parked · transcript saved',
           parked: true,
           onTap: onTap,
         );
@@ -705,7 +705,7 @@ void main() {
       expect(find.text('Reviewer'), findsNothing);
       expect(find.text('Verifier'), findsNothing);
       expect(
-        hasTip(tester, find.text('2 parked'), 'Show the parked sessions'),
+        hasTip(tester, find.text('2 parked'), 'Show the parked agents'),
         isTrue,
       );
 
@@ -729,13 +729,13 @@ void main() {
       );
 
       expect(
-        hasTip(tester, find.text('2 parked'), 'Hide the parked sessions'),
+        hasTip(tester, find.text('2 parked'), 'Hide the parked agents'),
         isTrue,
       );
       expect(find.text('Reviewer'), findsOneWidget);
       expect(find.text('Parked item of Reviewer'), findsOneWidget);
       // The summary every parked worker shares is not repeated on each row.
-      expect(find.text('Parked · session saved'), findsNothing);
+      expect(find.text('Parked · transcript saved'), findsNothing);
       // A parked worker whose item needs the person says so, in a word.
       expect(find.text('Needs you'), findsOneWidget);
       expect(
@@ -752,7 +752,7 @@ void main() {
     ) async {
       await pumpRack(tester, open: true, slots: [worker('Implementer')]);
 
-      expect(find.byTooltip('Show the parked sessions'), findsNothing);
+      expect(find.byTooltip('Show the parked agents'), findsNothing);
       expect(find.text('2 parked'), findsNothing);
     });
 

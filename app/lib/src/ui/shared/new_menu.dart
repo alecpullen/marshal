@@ -1,6 +1,6 @@
 import '../kit/kit.dart';
 
-/// The menu behind every New control: a conversation with an agent, or a work
+/// The menu behind every New control: a new agent, or a work
 /// item for the factory. [anchor] draws the icon button that opens it, and a
 /// null [onWorkItem] leaves the second entry out.
 Menu newMenu({
@@ -11,7 +11,7 @@ Menu newMenu({
   icon: true,
   choices: [
     MenuChoice(
-      'New conversation',
+      'New agent',
       'Start an agent and talk to it',
       onSelect: onConversation,
     ),

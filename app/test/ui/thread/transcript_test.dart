@@ -401,7 +401,7 @@ void main() {
     final tip = tester.widget<Tip>(
       find.ancestor(of: find.text('Subagent #7'), matching: find.byType(Tip)),
     );
-    expect(tip.message, 'Open this subagent’s conversation');
+    expect(tip.message, 'Open this subagent’s transcript');
 
     await tester.tap(find.text('Subagent #7'));
     await tester.pump();

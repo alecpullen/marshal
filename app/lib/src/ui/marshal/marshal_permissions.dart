@@ -106,8 +106,8 @@ class _MarshalPermissionsState extends State<MarshalPermissions> {
         if (view.override != null) ...[
           const SizedBox(height: Space.s8),
           Text(
-            'This session has its own access. It is set from the session, '
-            'not here.',
+            'Marshal has its own access here. It is not changed from this '
+            'sheet.',
             style: e.small.tint(e.muted),
           ),
         ],
@@ -121,26 +121,26 @@ class _MarshalPermissionsState extends State<MarshalPermissions> {
     final override = view.override;
     final fromSession =
         override != null && _set(override.access, field) != _unset;
-    return fromSession ? 'From this session' : 'From the project';
+    return fromSession ? 'Marshal’s own' : 'From the project';
   }
 
   /// Why a view that is not connected reports no access: the bridge's own
   /// state in a person's words, and never a denial it did not compute.
   static String _stateWords(String state) => switch (state) {
     'unavailable' =>
-      'This session has no project the daemon tracks yet, so what it may do '
-          'in the factory is not known.',
+      'The daemon tracks no project here yet, so what Marshal may do in the '
+          'factory is not known.',
     'ambiguous' =>
-      'This session could be on more than one project, so what it may do in '
+      'This could be on more than one project, so what Marshal may do in '
           'the factory is not resolved.',
     'unauthorized' =>
-      'This session is not associated with the project it named, so what it '
-          'may do in the factory is not known.',
+      'Marshal is not associated with the project named here, so what it may '
+          'do in the factory is not known.',
     'unsupported' =>
-      'This daemon has no Studio connection, so what this session may do in '
-          'the factory is not reported.',
+      'This daemon has no Studio connection, so what Marshal may do in the '
+          'factory is not reported.',
     _ =>
-      'This session is not connected, so what it may do in the factory is '
+      'Marshal is not connected here, so what it may do in the factory is '
           'not known.',
   };
 

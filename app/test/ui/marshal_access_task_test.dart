@@ -85,10 +85,7 @@ void main() {
     expect(askedProject, 'p-alpha');
     expect(askedSession, 'sess-1');
     // Nothing is set by the session, so the tab does not claim it is.
-    expect(
-      find.textContaining('This session has its own access'),
-      findsNothing,
-    );
+    expect(find.textContaining('Marshal has its own access'), findsNothing);
   });
 
   testWidgets('a session override is named as one', (tester) async {
@@ -106,11 +103,11 @@ void main() {
     );
     await open(tester);
 
-    expect(find.text('From this session'), findsWidgets);
+    expect(find.text('Marshal’s own'), findsWidgets);
     expect(
       find.text(
-        'This session has its own access. It is set from the session, not '
-        'here.',
+        'Marshal has its own access here. It is not changed from this '
+        'sheet.',
       ),
       findsOneWidget,
     );

@@ -13,7 +13,7 @@ class PhoneBack extends InheritedWidget {
     required super.child,
   });
 
-  /// "Now", "Work", "PRs", "Chats", "More", or "Back".
+  /// "Now", "Work", "PRs", "Agents", "More", or "Back".
   final String label;
 
   /// Null on a tab's own page, where there is nothing to go back to.

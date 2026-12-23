@@ -101,7 +101,7 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
           ),
           const SizedBox(height: Space.s12),
           Field(
-            label: 'Search conversations',
+            label: 'Search history',
             hint: 'Phrase',
             controller: _query,
             onSubmitted: (_) => _search(),
@@ -119,10 +119,10 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
     if (forced != null) return _stateMessage(forced);
     if (m.accessDenied) {
       return StateMessage.unreadable(
-        what: 'Access to past conversations',
+        what: 'Access to past work',
         reason:
             'Access denied for this project on ${widget.hostLabel}. You no '
-            'longer have access to its stored conversations.',
+            'longer have access to its history.',
       );
     }
     if (m.featureUnavailable) {
@@ -130,7 +130,7 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
         what: 'Project Recall',
         reason:
             'Not available on ${widget.hostLabel}: this host does not support '
-            'searching past conversations.',
+            'searching past work.',
       );
     }
     if (m.disconnected) {
@@ -183,7 +183,7 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
     }
     return Text(
       "Search this project's live transcripts and archived generations for a "
-      'phrase. Every stored conversation is included, open or closed.',
+      'phrase. All stored history is included, from open and closed agents.',
       style: e.small.tint(e.muted),
     );
   }
@@ -373,7 +373,7 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
     final where = ref.live == true
         ? 'live turn ${ref.messageID ?? 0}'
         : 'generation ${ref.generationSeq ?? 0} · turn ${ref.turnSeq}';
-    return '${ref.role} · session ${ref.sessionID} · $date · $where';
+    return '${ref.role} · transcript ${ref.sessionID} · $date · $where';
   }
 
   /// The corpus name ML-05 uses, spelled out for the partial warning.
@@ -394,7 +394,7 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
       ),
       StateKind.stale => const StateMessage.stale(age: '4m'),
       StateKind.error => StateMessage.error(
-        message: 'This project\'s past conversations could not be searched.',
+        message: 'This project\'s past work could not be searched.',
         retry: retry,
       ),
       StateKind.unavailable => StateMessage.unavailable(

@@ -510,7 +510,11 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	case current.NoticeRequestID == msg.RequestID && current.NoticeSource != "":
 		// The same request ID with different content: send the message as it
 		// is and leave the stored fields alone; admission answers the conflict.
-	case current.RestartedAt != nil && current.ActiveAt.Before(*current.RestartedAt):
+	case current.RestartedAt != nil && current.NoticeRequestID == "":
+		// The first message after the restart carries the restart notice. The
+		// notice marker is what proves none has been sent yet: comparing
+		// ActiveAt with RestartedAt races the previous turn's end, which can
+		// record its activity at the same instant as the restart.
 		recent, rerr := svc.store.Recent(id)
 		if rerr != nil {
 			// The restart notice must reach the agent, and the body cannot be

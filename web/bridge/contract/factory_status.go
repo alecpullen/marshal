@@ -415,4 +415,8 @@ type FactoryHealth struct {
 	// Restart is the daemon's own pending restart — a new build waiting to
 	// load — or nil when none waits.
 	Restart *DaemonRestart `json:"restart,omitempty"`
+	// Signals are the host's early warnings: the temp filesystem filling, a
+	// model whose turns keep failing, or a reviewer model whose clean reviews
+	// fail CI. Computed read-only from the journal plus statfs, cached for 60s.
+	Signals []FactorySignal `json:"signals,omitempty"`
 }

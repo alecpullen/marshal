@@ -298,9 +298,9 @@ func factoryPlanTasks(plan string) []int {
 // request asked for through `include=closed` (spec D3). `state=closed` answers
 // the closed items alone, newest first, a page at a time from the `before`
 // cursor the previous page returned.
-func factorySummaryList(items []FactoryItem, closedOnly, includeClosed bool, before string, limit int) (FactoryItemPage, error) {
+func factorySummaryList(items []FactoryItem, closedOnly, includeClosed bool, before string, limit int, signals map[string][]FactorySignal) (FactoryItemPage, error) {
 	if closedOnly {
-		return factoryClosedPage(items, before, limit)
+		return factoryClosedPage(items, before, limit, signals)
 	}
 	needed := map[string]bool{}
 	for _, item := range items {
@@ -326,13 +326,14 @@ func factorySummaryList(items []FactoryItem, closedOnly, includeClosed bool, bef
 		}
 		summary := factorySummarize(item)
 		summary.BlockedQueuedCount, summary.BlockedQueuedIDs = blockedCounts[item.ID], blockedIDs[item.ID]
+		summary.Signals = signals[item.ID]
 		page.Items = append(page.Items, summary)
 	}
 	page.Total = len(page.Items)
 	return page, nil
 }
 
-func factoryClosedPage(items []FactoryItem, before string, limit int) (FactoryItemPage, error) {
+func factoryClosedPage(items []FactoryItem, before string, limit int, signals map[string][]FactorySignal) (FactoryItemPage, error) {
 	closed := []FactoryItem{}
 	for _, item := range items {
 		if item.State == "closed" {
@@ -368,6 +369,7 @@ func factoryClosedPage(items []FactoryItem, before string, limit int) (FactoryIt
 	for _, item := range closed[start:end] {
 		summary := factorySummarize(item)
 		summary.BlockedQueuedCount, summary.BlockedQueuedIDs = blockedCounts[item.ID], blockedIDs[item.ID]
+		summary.Signals = signals[item.ID]
 		page.Items = append(page.Items, summary)
 	}
 	if end < len(closed) && end > start {

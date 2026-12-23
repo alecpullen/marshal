@@ -909,6 +909,15 @@
     ]
   },
   {
+    "method": "factoryReviewStats",
+    "http": "GET",
+    "path": "/api/factory/review-stats",
+    "query": [
+      "days"
+    ],
+    "body": []
+  },
+  {
     "method": "factoryRoutes",
     "http": "POST",
     "path": "/api/factory/routes",

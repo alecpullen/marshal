@@ -4962,6 +4962,16 @@ type FactoryController struct {
 	// under it, so a health read cannot hold a lock the tick waits on.
 	healthMu sync.Mutex
 	health   factorySchedulerHealth
+	// signals caches the early warnings computed read-only from the journal
+	// (factory_signals.go). It is recomputed at most once per
+	// factorySignalsTTL.
+	signals factorySignalsCache
+	// tmpUse measures the system temp filesystem's used percentage for the
+	// host's tmp_space signal. Nil is the platform probe.
+	tmpUse func() factoryDiskUse
+	// requestCeiling is the agent's request_ceiling_seconds in nanoseconds
+	// when the daemon knows it, or 0 when unknown.
+	requestCeiling atomic.Int64
 	// noteMu guards stopCancelSeen: the stop_cancel_children_uncertain
 	// records this controller has already journalled in its boot, keyed by item
 	// and message. A new boot starts with none, so the record repeats once

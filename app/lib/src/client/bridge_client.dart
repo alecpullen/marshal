@@ -2340,6 +2340,7 @@ class BridgeClient {
     return FactoryItemList(
       items: decoded.items,
       unreadable: decoded.unreadable,
+      signals: decoded.signals,
       etag: response.headers['etag'] ?? '',
       closedWorkerIDs: {
         for (final id
@@ -2377,7 +2378,11 @@ class BridgeClient {
 
   /// Decodes each item of a summary list on its own, carrying the ones this
   /// Studio cannot read beside the readable ones.
-  ({List<FactoryItem> items, List<UnreadableFactoryItem> unreadable})
+  ({
+    List<FactoryItem> items,
+    List<UnreadableFactoryItem> unreadable,
+    Map<String, List<FactorySignalInfo>> signals,
+  })
   _summaries(Map<String, dynamic> body) => _decodeFactoryItems(
     body['items'] as List<dynamic>? ?? const [],
     summary: true,
@@ -2385,10 +2390,15 @@ class BridgeClient {
 
   /// Decodes each item in [values] separately: one record this build cannot
   /// read is one [UnreadableFactoryItem], never a failed list.
-  ({List<FactoryItem> items, List<UnreadableFactoryItem> unreadable})
+  ({
+    List<FactoryItem> items,
+    List<UnreadableFactoryItem> unreadable,
+    Map<String, List<FactorySignalInfo>> signals,
+  })
   _decodeFactoryItems(List<dynamic> values, {required bool summary}) {
     final items = <FactoryItem>[];
     final unreadable = <UnreadableFactoryItem>[];
+    final signals = <String, List<FactorySignalInfo>>{};
     for (final value in values) {
       if (value is! Map<String, dynamic>) {
         unreadable.add(
@@ -2402,6 +2412,23 @@ class BridgeClient {
       try {
         final decoded = summary ? hydrateFactorySummary(value) : value;
         items.add(FactoryItem.fromJson(decoded));
+        final id = _rawString(value, 'id');
+        final raw = value['signals'];
+        if (summary && id.isNotEmpty && raw is List<dynamic>) {
+          final list = <FactorySignalInfo>[];
+          for (final entry in raw) {
+            if (entry is! Map<String, dynamic>) continue;
+            final kind = entry['kind'];
+            final text = entry['text'];
+            if (kind is! String || text is! String) continue;
+            list.add((
+              kind: kind,
+              text: text,
+              warn: entry['severity'] == 'warn',
+            ));
+          }
+          if (list.isNotEmpty) signals[id] = List.unmodifiable(list);
+        }
       } catch (error) {
         unreadable.add(
           UnreadableFactoryItem(
@@ -2415,12 +2442,29 @@ class BridgeClient {
     return (
       items: List.unmodifiable(items),
       unreadable: List.unmodifiable(unreadable),
+      signals: Map.unmodifiable(signals),
     );
   }
 
   static String _rawString(Map<String, dynamic> json, String key) {
     final value = json[key];
     return value is String ? value : '';
+  }
+
+  /// GET /api/factory/review-stats: per reviewer model review statistics
+  /// over a window of [days] days (default 7, at most 30). The route answers
+  /// `{"stats": [...]}`.
+  Future<List<FactoryReviewStats>> factoryReviewStats({int days = 7}) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/review-stats',
+      (json) => json,
+      query: {'days': '$days'},
+    );
+    return [
+      for (final entry
+          in (body['stats'] as List<dynamic>? ?? const <dynamic>[]))
+        FactoryReviewStats.fromJson(entry as Map<String, dynamic>),
+    ];
   }
 
   /// GET /api/factory/items: every work item the bridge holds, whole, in the

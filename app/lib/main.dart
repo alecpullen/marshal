@@ -34,6 +34,7 @@ import 'src/model/connections_model.dart';
 import 'src/model/device_push.dart';
 import 'src/model/environment_model.dart';
 import 'src/model/environments_model.dart';
+import 'src/model/factory_review_stats_model.dart';
 import 'src/model/factory_store.dart';
 import 'src/model/factory_settings_model.dart';
 import 'src/model/fleet_store.dart';
@@ -1850,6 +1851,7 @@ class _Sections {
         SettingsSectionKind.factory: (state) => FactorySection(
           model: models.factory,
           state: state,
+          reviewStats: models.reviewStats,
           grants: models.hostGrants,
         ),
         SettingsSectionKind.audit: (state) => AuditSection(
@@ -2023,6 +2025,7 @@ class _Settings {
          ),
        ),
        factory = FactorySettingsModel(client),
+       reviewStats = FactoryReviewStatsModel(client),
        general = GeneralModel(
          preferences: preferences,
          // The mode row is a desktop's (native apps D3): a browser was served
@@ -2061,6 +2064,8 @@ class _Settings {
     // The lanes are one setting, not a list of rows, so they load beside the
     // sections rather than in their loop.
     unawaited(factory.load());
+    // The review statistics are a read-only table beside the lanes.
+    unawaited(reviewStats.load());
     // The factory work this host's owner grants other homes is its own read
     // too, beside the sections (multi-host factory design H9, decision 4).
     unawaited(hostGrants.load());
@@ -2095,6 +2100,7 @@ class _Settings {
   late final AgentRegistryModel agentRegistry;
 
   final FactorySettingsModel factory;
+  final FactoryReviewStatsModel reviewStats;
   final GeneralModel general;
 
   /// Why this desktop shows no menu-bar item, or null when it has one (native
@@ -2123,6 +2129,7 @@ class _Settings {
     }
     agentRegistry.dispose();
     factory.dispose();
+    reviewStats.dispose();
     hostGrants.dispose();
   }
 }

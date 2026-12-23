@@ -133,8 +133,12 @@ type Engine struct {
 	options      []acpwire.AgentOption
 	choices      map[string]string
 	choicesRead  bool
-	tr           *transcript
-	agentMode    string
+	// choicesMu serialises the read-modify-write of the saved choices (the
+	// in-memory map and its store write) between SetOption and applyOptions,
+	// apart from mu so the store write is never done holding mu.
+	choicesMu sync.Mutex
+	tr        *transcript
+	agentMode string
 
 	// The binding is what the Store holds, as this engine last read or wrote
 	// it. The run goroutine alone touches it, as it does the config the running
@@ -420,6 +424,12 @@ func (e *Engine) ensure(ctx context.Context) error {
 		_ = c.close()
 		return errClosed
 	}
+	// A new process started as a different agent (its command, arguments or
+	// environment changed) may not offer the previous one's options: those are
+	// forgotten, and the answer below says what this agent offers, if anything.
+	if !e.key.same(key) {
+		e.options = nil
+	}
 	e.conn = c
 	e.stderr = stderr
 	e.key = key
@@ -659,6 +669,11 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 		return nil, err
 	}
 
+	// Held across the read, the store write and the in-memory update, so a
+	// drop in applyOptions cannot overwrite this choice in the store.
+	e.choicesMu.Lock()
+	defer e.choicesMu.Unlock()
+
 	offered, choices := e.offeredNow()
 	var option *acpwire.AgentOption
 	for i := range offered {
@@ -691,10 +706,8 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 	}
 	next[id] = value
 
-	if e.deps.Store != nil {
-		if err := e.deps.Store.SaveOptions(next); err != nil {
-			return nil, err
-		}
+	if err := e.saveChoices(next); err != nil {
+		return nil, err
 	}
 
 	e.mu.Lock()
@@ -868,34 +881,15 @@ func (e *Engine) applyOptions(ctx context.Context) error {
 	// dropped. An agent that has said nothing about its options yet (an answer
 	// that carried only the mode, say) keeps the choices: silence about the
 	// agent options is not the agent withdrawing them.
-	e.mu.Lock()
-	dropped := map[string]string{}
-	if len(options) > 0 {
-		offeredIDs := make(map[string]bool, len(options))
-		for _, option := range options {
-			offeredIDs[option.ID] = true
-		}
-		for optionID, value := range e.choices {
-			if offeredIDs[optionID] {
-				continue
-			}
-			dropped[optionID] = value
-			delete(e.choices, optionID)
-		}
+	dropped, err := e.dropUnoffered(options)
+	if err != nil {
+		return err
 	}
-	var saved map[string]string
-	if len(dropped) > 0 {
-		saved = e.copyChoicesLocked()
-	}
-	e.mu.Unlock()
 	if len(dropped) > 0 {
 		for _, value := range dropped {
 			e.notice(fmt.Sprintf("%s does not offer %s any more, so this turn runs without it.", e.title, value))
 		}
 		e.syncRoute()
-		if err := e.saveChoices(saved); err != nil {
-			return err
-		}
 	}
 
 	tried := map[string]bool{}
@@ -913,25 +907,16 @@ func (e *Engine) applyOptions(ctx context.Context) error {
 			// what the agent has. Only when the choice is still the one read:
 			// a choice SetOption accepted while this turn ran stays for the
 			// next one.
-			e.mu.Lock()
-			still := e.choices[option.ID] == choice
-			if still {
-				delete(e.choices, option.ID)
+			still, err := e.dropChoice(option.ID, choice)
+			if err != nil {
+				return err
 			}
-			var droppedSaved map[string]string
-			if still {
-				droppedSaved = e.copyChoicesLocked()
-			}
-			e.mu.Unlock()
 			if !still {
 				continue
 			}
 			e.notice(fmt.Sprintf("%s does not offer %s any more, so this turn runs on %s.",
 				e.title, choice, optionCurrentName(option)))
 			e.syncRoute()
-			if err := e.saveChoices(droppedSaved); err != nil {
-				return err
-			}
 			i++
 			continue
 		}
@@ -986,6 +971,64 @@ func (e *Engine) saveChoices(choices map[string]string) error {
 		return nil
 	}
 	return e.deps.Store.SaveOptions(choices)
+}
+
+// dropUnoffered drops and saves every choice whose option the agent no longer
+// offers at all, answering what was dropped. It holds choicesMu across the
+// delete and the save, so a choice SetOption accepted meanwhile is not lost to
+// an older copy of the map. An empty offer list says nothing about the agent
+// options and drops nothing.
+func (e *Engine) dropUnoffered(options []acpwire.AgentOption) (map[string]string, error) {
+	if len(options) == 0 {
+		return nil, nil
+	}
+	offeredIDs := make(map[string]bool, len(options))
+	for _, option := range options {
+		offeredIDs[option.ID] = true
+	}
+	e.choicesMu.Lock()
+	defer e.choicesMu.Unlock()
+	e.mu.Lock()
+	dropped := map[string]string{}
+	for optionID, value := range e.choices {
+		if offeredIDs[optionID] {
+			continue
+		}
+		dropped[optionID] = value
+		delete(e.choices, optionID)
+	}
+	var saved map[string]string
+	if len(dropped) > 0 {
+		saved = e.copyChoicesLocked()
+	}
+	e.mu.Unlock()
+	if len(dropped) == 0 {
+		return nil, nil
+	}
+	if err := e.saveChoices(saved); err != nil {
+		return dropped, err
+	}
+	return dropped, nil
+}
+
+// dropChoice deletes one choice and saves, only when it is still the value
+// read: a choice SetOption accepted meanwhile stays. It holds choicesMu across
+// the compare, delete and save so the store write cannot clobber that choice.
+func (e *Engine) dropChoice(optionID, choice string) (bool, error) {
+	e.choicesMu.Lock()
+	defer e.choicesMu.Unlock()
+	e.mu.Lock()
+	if e.choices[optionID] != choice {
+		e.mu.Unlock()
+		return false, nil
+	}
+	delete(e.choices, optionID)
+	saved := e.copyChoicesLocked()
+	e.mu.Unlock()
+	if err := e.saveChoices(saved); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 // optionOffers reports whether option still offers value.

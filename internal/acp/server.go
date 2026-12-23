@@ -1180,6 +1180,11 @@ func (s *Server) failure(herr error) error {
 	var coded *jsonRPCError
 	if errors.As(herr, &coded) {
 		out.safeMessage = coded.safeMessage
+		if coded.safeMessage {
+			// The mark is tied to the sentence it was declared safe for: a
+			// wrapper's own text is never sent verbatim under F-SEC-37.
+			out.Message = coded.Message
+		}
 	}
 	return out
 }

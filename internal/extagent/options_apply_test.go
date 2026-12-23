@@ -336,6 +336,40 @@ func TestSetOptionBeforeTheAgentRunsAnswersTheRememberedOptions(t *testing.T) {
 	}
 }
 
+// TestAChangedAgentConfigurationForgetsTheOfferedOptions: a re-dial under a
+// changed command starts a different agent, whose answer names no agent
+// options; the previous agent's options must not survive as this session's.
+func TestAChangedAgentConfigurationForgetsTheOfferedOptions(t *testing.T) {
+	f := newFixture(t)
+	f.agent.Options = modelAndEffort()
+
+	if err := f.run("first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if got := f.engine.Options(); len(got) != 2 {
+		t.Fatalf("Options() after the first agent ran = %+v, want model and effort", got)
+	}
+	if _, err := f.engine.SetOption("model", "sonnet"); err != nil {
+		t.Fatalf("SetOption: %v", err)
+	}
+
+	// The entry's command changes: a new agent that offers no agent options.
+	f.agent.Options = nil
+	f.setCfg(func(c *config.ExternalAgentConfig) { c.Command = "other-agent" })
+	if err := f.run("second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if got := f.engine.Options(); len(got) != 0 {
+		t.Fatalf("Options() after a re-dial as a different agent = %+v, want none", got)
+	}
+	if _, err := f.engine.SetOption("model", "sonnet"); err == nil {
+		t.Fatal("SetOption was accepted against the previous agent's options")
+	}
+	if _, ok := f.state.DisplayRoute(); ok {
+		t.Fatal("the session still names the previous agent's model as its route")
+	}
+}
+
 // TestAnAgentAnswerWithoutAgentOptionsKeepsTheChoices: an update that carries
 // no agent option (only the mode, say) must not wipe the offered options, the
 // stored choices or the shown route.

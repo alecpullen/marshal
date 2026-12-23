@@ -738,7 +738,7 @@ class _ShellState extends State<Shell> {
         PlaceKind.now => 'Now',
         PlaceKind.floor => 'Work',
         PlaceKind.pulls => 'PRs',
-        PlaceKind.chats => 'Chats',
+        PlaceKind.chats => 'Agents',
         PlaceKind.more => 'More',
         PlaceKind.marshal => 'Marshal',
         _ => 'Back',
@@ -783,7 +783,7 @@ class _ShellState extends State<Shell> {
               ),
               const BottomTab('Work', Glyphs.square_grid_2x2),
               const BottomTab('PRs', Glyphs.arrow_merge),
-              const BottomTab('Chats', Glyphs.chat_bubble),
+              const BottomTab('Agents', Glyphs.chat_bubble),
               const BottomTab('More', Glyphs.ellipsis),
             ],
           ),
@@ -981,15 +981,15 @@ class _ShellState extends State<Shell> {
         );
       case PlaceKind.chats:
       case PlaceKind.thread:
-        // A conversation is read inside Conversations (S5), which the first
+        // A transcript is read inside Agents (S5), which the first
         // part of its path goes back to.
         return PageBarData(
           parentLabel: page == null || place.kind == PlaceKind.chats
               ? null
-              : 'Conversations',
+              : 'Agents',
           onParent: () =>
               _leave(() => widget.onSelect(const Place(PlaceKind.chats))),
-          title: page?.title ?? 'Conversations',
+          title: page?.title ?? 'Agents',
           facts: facts,
           actions: actions,
         );
@@ -1366,7 +1366,7 @@ class _ShellState extends State<Shell> {
     final content = _tabPage() ?? _hostPlace() ?? _place();
     final state = widget.state;
     if (state == null) return content;
-    // A phone's Now draws its own states under its large title, and its Chats
+    // A phone's Now draws its own states under its large title, and its Agents
     // and More are the navigation, which is drawn whatever the fleet says.
     if ((!_docked && widget.place.kind == PlaceKind.now) ||
         (!_docked && widget.place.kind == PlaceKind.chats) ||
@@ -4341,7 +4341,7 @@ class _ProjectPlace extends StatefulWidget {
   final BacklogModel Function(String host, String root)? backlog;
 
   /// Builds the project's read-only Recall model (ML-08). Null leaves
-  /// "Search past conversations" off the page.
+  /// "Search past work" off the page.
   final ProjectRecallModel Function(String host, String root)? recallFor;
 
   final FleetStore store;

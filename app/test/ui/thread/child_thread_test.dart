@@ -310,7 +310,7 @@ void main() {
     final tip = tester.widget<Tip>(
       find.ancestor(of: find.text('Subagent #7'), matching: find.byType(Tip)),
     );
-    expect(tip.message, 'Open this subagent’s conversation');
+    expect(tip.message, 'Open this subagent’s transcript');
 
     await tester.tap(find.text('Subagent #7'));
     await tester.pump();
@@ -344,7 +344,7 @@ void main() {
     // subagent, not the row itself (agent control, decision 1 as amended), and
     // the screen hands the move to its caller.
     await tester.tap(
-      find.byTooltip('Back to the conversation that started this subagent'),
+      find.byTooltip('Back to the agent that started this subagent'),
     );
     await tester.pump();
 

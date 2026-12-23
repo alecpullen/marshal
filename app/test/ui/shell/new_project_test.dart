@@ -117,7 +117,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(TabBarBottom),
-        matching: find.text('Chats'),
+        matching: find.text('Agents'),
       ),
     );
     await tester.pump();
@@ -223,7 +223,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(TabBarBottom),
-        matching: find.text('Chats'),
+        matching: find.text('Agents'),
       ),
     );
     await tester.pump();

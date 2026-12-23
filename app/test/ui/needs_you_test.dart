@@ -368,10 +368,10 @@ void main() {
     await tester.tap(find.text('Search'));
     await settle(tester);
     await tester.ensureVisible(
-      inPalette(find.text('Search conversations for \u2026')),
+      inPalette(find.text('Search agents for \u2026')),
     );
     await tester.pump();
-    await tester.tap(inPalette(find.text('Search conversations for \u2026')));
+    await tester.tap(inPalette(find.text('Search agents for \u2026')));
     await settle(tester);
     expect(find.byType(CommandPalette), findsNothing);
     expect(find.byType(SearchPopover), findsOneWidget);

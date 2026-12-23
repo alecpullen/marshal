@@ -112,7 +112,7 @@ void main() {
       expect(find.byType(MarshalPlace), findsOneWidget);
       expect(find.byType(EarlierConversation), findsNothing);
       expect(find.text(marshalComposerHint), findsOneWidget);
-      expect(find.text('New conversation'), findsNothing);
+      expect(find.text('New agent'), findsNothing);
       expect(find.text('New task'), findsNothing);
     });
   }
@@ -122,9 +122,7 @@ void main() {
     await pumpAt(tester, const Place.marshal(host: 'local', id: 'old'));
     expect(find.byType(EarlierConversation), findsOneWidget);
     expect(
-      find.text(
-        'This conversation never had an agent. Ask Marshal here instead.',
-      ),
+      find.text('No agent ever answered here. Ask Marshal instead.'),
       findsOneWidget,
     );
     expect(find.text(marshalComposerHint), findsNothing);
@@ -142,7 +140,7 @@ void main() {
     await tester.tap(find.byTooltip('More'));
     await tester.pump();
     await tester.pump();
-    await tester.tap(find.text('Earlier conversations'));
+    await tester.tap(find.text('Earlier'));
     await tester.pump();
     await tester.pump();
     await tester.tap(find.text('The old one'));

@@ -342,13 +342,13 @@ void main() {
       tester,
       _overview(store),
       pending: 2,
-      connection: 'The connection to the session was lost.',
+      connection: 'The connection to the agent was lost.',
       waiting: 'Waiting for you',
     );
 
     final approval = tester.getTopLeft(find.text('2 waiting for your answers'));
     final link = tester.getTopLeft(
-      find.text('The connection to the session was lost.'),
+      find.text('The connection to the agent was lost.'),
     );
     final step = tester.getTopLeft(find.text('Step 2 of 9'));
     final wait = tester.getTopLeft(find.text('Waiting for you'));

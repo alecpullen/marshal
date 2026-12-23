@@ -57,7 +57,7 @@ class PhoneTabs {
 
   /// The tab [place] is shown in. A thread, a run or a project is pushed on
   /// whichever tab the person is in; [workItem] sends a thread that opens the
-  /// app to Work rather than Chats.
+  /// app to Work rather than Agents.
   PhoneTab _tabOf(Place place, {required bool workItem}) =>
       switch (place.kind) {
         PlaceKind.now || PlaceKind.overview || PlaceKind.inbox => PhoneTab.now,

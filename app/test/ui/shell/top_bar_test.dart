@@ -192,7 +192,7 @@ void main() {
     // Work's title row: the title and count are the bar's, the grouping and
     // the menu stay at the head of the list.
     await show(tester, 'conversations');
-    expect(inBar(find.text('Conversations')), findsOneWidget);
+    expect(inBar(find.text('Agents')), findsOneWidget);
     expect(find.byTooltip('Add a project'), findsOneWidget);
 
     await show(tester, 'work');

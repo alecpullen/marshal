@@ -255,7 +255,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `TabBarBottom` | The phone's bottom navigation | D15. `surface` fill and a `Hairline` on top; one equal slot per tab: an icon (`Sizes.iconTab`, 22) over a `caption` label. The current slot is `accent`, the rest `muted`. A badge is a small `warn` pill with the count at the icon's top right. Height is `Sizes.touch` plus `Space.s8`, plus the bottom inset. Each slot's `Semantics` is `selected:` and `button:` |
 | `TriageCard` | One ask in the triage deck | D20. A `card` fill with a one-pixel border — `attention` for a needs-you ask, `failing` for a failed one — radius `Radii.sheet` (18), padding `Space.s20`. The eyebrow is `caption` in its status colour, with the age in `monoSmall` `muted` at the right; the context is `small` `muted`; the title is `cardTitle`; the body is `reading`; then an optional `detail`. The actions are full width and stacked: the primary `Sizes.primaryTouch` (52) tall, every other choice `Sizes.choiceTouch` (50). With a `footer` the other choices take a row each and the footer's at most two quiet actions share one row at `Sizes.touch` (44) under them; with no footer, two secondaries may share a row. A `minHeight` keeps the actions at the bottom with the room to spare above them |
 | `TriageDeck` | One ask at a time with its progress | D19, D20. A header row with "Needs you · $position of $total" in `label` `warn` and one dot per card up to five on the right, the current one a 16 × 4 bar. Then the card, then an optional `next` as a 12-high lip peeking below in `card` with a border. Advancing slides and fades at `Motion.emphasized`, collapsed under Reduce Motion. A horizontal fling slower than `TriageDeck.flingVelocity` (300 logical pixels a second) does nothing; a faster one left calls `onNext` and right `onPrevious` |
-| `CommandPalette` | The searchable list of places, items and actions | R7. A `card`-filled `Surface` (`Layout.palette` = 560 wide) at most 60% of the window tall, with the scrim behind it. A `Field.search` takes the keyboard; results are grouped under their `label`, each row showing the title (`body`), subtitle (`small` `muted`) and shortcut (`mono`). Every word of the query is a case-insensitive substring of the title and subtitle; ↑/↓ move the selection, Enter runs the entry and closes, Escape closes, and no match says "Nothing matches". Below `Layout.narrow` it fills the screen and names no shortcuts; More's Search opens it, and its "Search conversations for …" entry opens the search sheet |
+| `CommandPalette` | The searchable list of places, items and actions | R7. A `card`-filled `Surface` (`Layout.palette` = 560 wide) at most 60% of the window tall, with the scrim behind it. A `Field.search` takes the keyboard; results are grouped under their `label`, each row showing the title (`body`), subtitle (`small` `muted`) and shortcut (`mono`). Every word of the query is a case-insensitive substring of the title and subtitle; ↑/↓ move the selection, Enter runs the entry and closes, Escape closes, and no match says "Nothing matches". Below `Layout.narrow` it fills the screen and names no shortcuts; More's Search opens it, and its "Search agents for …" entry opens the search sheet |
 | `PrCard` | A pull request with its CI | The only way a pull request is shown in a list |
 | `ThreadRow` | A thread in a list | Dot, title, kind icon |
 | `TurnPrompt` | What the user said | Right-aligned, bordered, no fill. A row of the transcript, never a chat bubble |
@@ -313,9 +313,9 @@ columns of navigation side by side.
 **Sidebar places (studio-work-layout S1).** On a window at or above
 `Layout.medium` the sidebar opens labelled (`Layout.sidebarLabelled`, 212) by
 default, and a person's collapse to the rail is kept. On **Work** and
-**Conversations**, which have a list column of their own, it opens as the rail
+**Agents**, which have a list column of their own, it opens as the rail
 unless expanded there, and that choice is remembered apart. Its places read
-Now, **Work** (open items), **Conversations**, **Pull requests** ("1 ready"),
+Now, **Work** (open items), **Agents**, **Pull requests** ("1 ready"),
 **Marshal** and **Library**; **Automations** and **Settings** sit at the foot.
 The floor is named *Work* (R4): it opens at `/work`, and an old `/floor` link
 redirects to it.
@@ -330,14 +330,14 @@ whole window. The sidebar holds places, projects and hosts alone.
 - **Expanded**: the places as `NavRow`s, then
   one row per project with its open count — a press filters Now and Work to
   it, a second press clears the filter, and its menu opens the project page or
-  a conversation — then the hosts with their lanes (an unreachable one in
+  its agent — then the hosts with their lanes (an unreachable one in
   `err`, saying for how long), the foot places and **Open Fleet in TUI**.
 
 Every icon keeps its place across the two states, because a `NavRow`'s icon is
 drawn in a cell as wide as the slim panel's items. The panel is the app's
 chrome on desktop (`width >= Layout.narrow`) and its state is the shell's.
 
-Threads are not listed in the sidebar: they are **Conversations**, a list
+Threads are not listed in the sidebar: they are **Agents**, a list
 column with its page beside it (`SplitFrame`), the same shape as Work. **⌘K**
 opens the command palette.
 
@@ -365,10 +365,10 @@ Back leaves Settings for the place it was opened from.
 Below `Layout.narrow` there is no panel: the Studio is a phone app (D15–D18).
 
 - A `TabBarBottom` holds **Now** (with the needs-you count), **Work**, **PRs**,
-  **Chats** and **More**. Each tab keeps its own stack of pages and their
+  **Agents** and **More**. Each tab keeps its own stack of pages and their
   scroll positions; tapping the current tab returns to its root. **More** holds
   search, Marshal, Library, Automations, Settings, the hosts and *Open Fleet in
-  TUI*; **Chats** holds the projects and their threads.
+  TUI*; **Agents** holds the projects and their threads.
 - A tab's own page has a large title (`LargeTitleScaffold`). Filters sit in a
   sheet behind one button.
 - A work item, a thread, Settings, Library, Automations and Marshal are pushed
@@ -380,8 +380,10 @@ Below `Layout.narrow` there is no panel: the Studio is a phone app (D15–D18).
   action it admits.
 
 Existing deep links (`/overview`, `/inbox`, `/pulls`,
-`/project/...`, `/conversation/...`, `/thread/...`, `/marshal/...`) continue to
-resolve.
+`/project/...`, `/thread/...`, `/marshal/...`) continue to
+resolve. The Agents place is `/agents`, a project's new agent is
+`/agents/<host>/<root>` (`/agents/new` before a project is chosen), and the old
+`/chats` and `/conversation/...` links redirect to them.
 
 Marshal is the host's one supervising conversation
 ([`docs/marshal-always-on`](../marshal-always-on/feature-spec.md)). `/marshal`
@@ -543,8 +545,9 @@ Five statuses, used for threads, agents, checks and pull requests alike:
 | Idle | `faint` | hollow dot | Idle |
 
 Four kinds of thread, told apart by icon and tooltip, never by colour:
-agent, work item, plan run, session. A session is a conversation a daemon's
-project holds that no agent owns, usually one a terminal started, and its
+agent, work item, plan run, terminal agent. A terminal agent is a transcript a
+daemon's project holds that no fleet agent owns, usually one a terminal
+started, and its
 icon is the desktop computer.
 
 A new status or kind is a change to this document first.
@@ -752,7 +755,7 @@ What it must not be used for:
   carries Move up and Move down, and a row at an end has the arrow it cannot
   take disabled.
 
-### `ChoiceRow` (added for the Library's Sessions tab)
+### `ChoiceRow` (added for the Library's Agent access tab)
 
 What it is: one row for a setting with three states — inherit, on and off —
 with its name, what it does, the value in force and where that value comes
@@ -1006,8 +1009,8 @@ right before the sidebar and the page.
 Below `Layout.narrow` nothing changes: each page draws its own `TopBar` or
 large title, with `TelemetryUsage` as its plan-usage indicator.
 
-Every `New` control (the bar's button and the phone's Chats title button) opens
-one `Menu`: **New conversation** ("Start an agent and
+Every `New` control (the bar's button and the phone's Agents title button) opens
+one `Menu`: **New agent** ("Start an agent and
 talk to it", also `⌘N`) and **New work item** ("Hand a plan to the factory",
 left out when a work item cannot be started). Every `New work item` button, on
 any page and in the palette, opens the work item form in a sheet. A `Menu`

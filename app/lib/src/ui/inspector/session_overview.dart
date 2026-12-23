@@ -245,7 +245,7 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
         if (open) ...[
           const SizedBox(height: Space.s8),
           if (children.isEmpty)
-            Text('No subagents in this session.', style: e.small.tint(e.muted))
+            Text('No subagents here.', style: e.small.tint(e.muted))
           else
             for (final child in children)
               Padding(
@@ -407,7 +407,7 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
       rows.add(
         RowItem(
           name: 'Attached',
-          description: 'What it reports is attached to the session',
+          description: 'What it reports is attached to this agent',
           value: terminal,
         ),
       );
@@ -484,14 +484,14 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
 
     if (facts.isEmpty) {
       facts.add(
-        Text('No session details were reported.', style: e.small.tint(e.muted)),
+        Text('No details were reported.', style: e.small.tint(e.muted)),
       );
     }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Label('Session'),
+        const Label('Details'),
         const SizedBox(height: Space.s8),
         ...facts,
       ],

@@ -80,7 +80,7 @@ void main() {
 
     // The item names what to do first, and taking it does nothing.
     expect(find.text('Stop the turn first'), findsOneWidget);
-    await tester.tap(find.text('Delete conversation'));
+    await tester.tap(find.text('Delete agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
@@ -92,21 +92,21 @@ void main() {
     await pump(tester, threadRef: thread(), onDelete: () async => deleted++);
 
     await openMenu(tester);
-    await tester.tap(find.text('Delete conversation'));
+    await tester.tap(find.text('Delete agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
     // The confirmation says the history is gone for good.
     expect(
       find.text(
-        'The conversation’s history is removed from this project and cannot '
+        'The agent’s history is removed from this project and cannot '
         'be recovered.',
       ),
       findsOneWidget,
     );
     expect(deleted, 0);
 
-    await tester.tap(find.widgetWithText(Btn, 'Delete conversation').last);
+    await tester.tap(find.widgetWithText(Btn, 'Delete agent').last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
@@ -122,7 +122,7 @@ void main() {
     );
 
     await openMenu(tester);
-    await tester.tap(find.text('Delete conversation'));
+    await tester.tap(find.text('Delete agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 

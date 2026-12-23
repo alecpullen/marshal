@@ -221,7 +221,8 @@ void main() {
     tester,
   ) async {
     final model = await _selected();
-    model.modelRequest = 'The session’s request is not shown for a subagent.';
+    model.modelRequest =
+        'The parent agent’s request is not shown for a subagent.';
     await pumpKit(
       tester,
       SizedBox(width: 400, height: 800, child: InspectTab(model: model)),
@@ -233,7 +234,7 @@ void main() {
     await tester.tap(find.text('Model request'));
     await tester.pumpAndSettle();
     expect(
-      find.text('The session’s request is not shown for a subagent.'),
+      find.text('The parent agent’s request is not shown for a subagent.'),
       findsOneWidget,
     );
   });

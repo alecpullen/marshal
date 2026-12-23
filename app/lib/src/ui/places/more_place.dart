@@ -59,11 +59,7 @@ class MorePlace extends StatelessWidget {
               description: 'Places, threads and work items',
               onTap: search,
             ),
-          _place(
-            'Marshal',
-            'The conversation across projects',
-            PlaceKind.marshal,
-          ),
+          _place('Marshal', 'Direct work across projects', PlaceKind.marshal),
           _place('Library', 'Skills, plugins and memory', PlaceKind.library),
           _place(
             'Automations',

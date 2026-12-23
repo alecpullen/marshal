@@ -256,7 +256,7 @@ class _RecallPanelState extends State<RecallPanel> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Field(
-            label: 'Search conversation',
+            label: 'Search history',
             hint: 'Phrase',
             controller: _query,
             onSubmitted: (_) => _search(),
@@ -279,7 +279,7 @@ class _RecallPanelState extends State<RecallPanel> {
       ),
       StateKind.stale => const StateMessage.stale(age: '4m'),
       StateKind.error => StateMessage.error(
-        message: 'The conversation history could not be searched.',
+        message: 'The history could not be searched.',
         retry: retry,
       ),
       StateKind.unavailable => StateMessage.unavailable(
@@ -452,7 +452,7 @@ class _RecallPanelState extends State<RecallPanel> {
     final where = ref.live == true
         ? 'live turn ${ref.messageID ?? 0}'
         : 'generation ${ref.generationSeq ?? 0} · turn ${ref.turnSeq}';
-    return '${ref.role} · session ${ref.sessionID} · $date · $where';
+    return '${ref.role} · transcript ${ref.sessionID} · $date · $where';
   }
 }
 

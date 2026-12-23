@@ -1558,8 +1558,8 @@ void main() {
     expect(chips['Model']!.chooseable, isFalse);
     expect(
       chips['Model']!.note,
-      'Its models appear here after its first conversation or a test in '
-      'Settings › Agents',
+      'Its models appear here after it has run an agent once, or after a '
+      'test in Settings › External agents',
     );
     expect(chips.containsKey('Effort'), isFalse);
     model.dispose();

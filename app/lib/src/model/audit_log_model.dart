@@ -146,7 +146,7 @@ const auditWording = <String, AuditWording>{
     'removed project',
     subject: AuditSubject.project,
   ),
-  'POST /api/sessions': AuditWording('started a session'),
+  'POST /api/sessions': AuditWording('started an agent'),
   'POST /api/sessions/{id}/prompt': AuditWording(
     'sent a prompt to',
     subject: AuditSubject.session,

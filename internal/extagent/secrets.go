@@ -81,7 +81,7 @@ func noKeychain(name string) error {
 func unreadableSecret(name string) error {
 	return &refusal{
 		message: fmt.Sprintf("%s could not be read: it is not set, or the keychain refused. "+
-			"Set it again in Settings › Agents.", name),
+			"Set it again in Settings › External agents.", name),
 		cause: ErrSecret,
 	}
 }

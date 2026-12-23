@@ -238,6 +238,6 @@ void main() {
     );
 
     expect(find.byTooltip('Hide the workers'), findsOneWidget);
-    expect(find.byTooltip('Hide the parked sessions'), findsOneWidget);
+    expect(find.byTooltip('Hide the parked agents'), findsOneWidget);
   });
 }

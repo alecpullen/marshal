@@ -188,7 +188,7 @@ void main() {
 
     await tester.tap(choiceIn('Create a draft', 'Off'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Save the session’s access'));
+    await tester.tap(find.text('Save the agent’s access'));
     await tester.pumpAndSettle();
 
     final puts = transport.requests

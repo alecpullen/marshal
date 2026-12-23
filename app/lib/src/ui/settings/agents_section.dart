@@ -58,7 +58,7 @@ class AgentsSection extends StatelessWidget {
     // that no agent was found (design-system.md §7).
     final away = model.unavailable;
     return SectionPage<AgentRow>(
-      title: 'Agents',
+      title: 'External agents',
       subtitle: 'Other coding agents Marshal can run',
       model: model,
       state: state,
@@ -443,10 +443,10 @@ class _ConfiguredFormState extends State<_ConfiguredForm> {
               // An agent Marshal installed is Marshal's files: removing the
               // entry deletes them, and that is the loss the person confirms.
               loss: row.version.isEmpty
-                  ? 'Sessions on it can still be read. They cannot run '
-                        'another turn.'
-                  : 'Its files are deleted. Sessions on it can still be read. '
-                        'They cannot run another turn.',
+                  ? 'Agents that ran on it can still be read. They cannot '
+                        'run another turn.'
+                  : 'Its files are deleted. Agents that ran on it can still '
+                        'be read. They cannot run another turn.',
               confirmLabel: 'Remove the agent',
               onConfirm: () => unawaited(_remove()),
               onCancel: () => setState(() => _confirmingRemoval = false),
@@ -580,7 +580,7 @@ class _RollbackActionState extends State<_RollbackAction> {
                 question: 'Go back to $previous?',
                 loss:
                     'The version installed now is replaced by the one before '
-                    'it. Sessions already running keep the version they '
+                    'it. Agents already running keep the version they '
                     'started with.',
                 confirmLabel: busy ? 'Going back' : 'Go back',
                 onConfirm: () => unawaited(_go(previous)),
@@ -1021,7 +1021,7 @@ class _ProjectDetailState extends State<_ProjectDetail> {
             question: 'Stop allowing agents in ${widget.row.title}?',
             loss:
                 'A turn started there is refused until you allow it again. '
-                'Sessions on it can still be read.',
+                'Agents that ran there can still be read.',
             confirmLabel: 'Stop allowing',
             onConfirm: () => unawaited(_revoke()),
             onCancel: () => setState(() => _confirming = false),

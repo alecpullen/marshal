@@ -2418,7 +2418,7 @@ class _SubagentLink extends StatelessWidget {
       child: Align(
         alignment: Alignment.centerLeft,
         child: Tip(
-          message: 'Open this subagent’s conversation',
+          message: 'Open this subagent’s transcript',
           child: Btn('Subagent #$id', icon: Glyphs.arrow_right, onTap: onOpen),
         ),
       ),

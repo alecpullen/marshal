@@ -328,7 +328,7 @@ class _RecordDetail extends StatelessWidget {
       case AuditSubject.session:
         final open = onOpenSession;
         if (open == null) return null;
-        return ('Open the session', () => open(row.subjectId));
+        return ('Open the agent', () => open(row.subjectId));
       case AuditSubject.project:
         final open = onOpenProject;
         if (open == null) return null;

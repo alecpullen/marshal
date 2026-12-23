@@ -382,7 +382,7 @@ class _ConversationEntry extends StatelessWidget {
     }
     return PageBody(
       title: 'Start a new agent',
-      subtitle: 'Choose the project this conversation belongs to.',
+      subtitle: 'Choose the project this agent works in.',
       children: [
         ...continueRow,
         const Label('Projects'),
@@ -698,7 +698,7 @@ class ThreadPlaceState extends State<ThreadPlace> {
         id: widget.thread.project,
       ),
     );
-    widget.onNotice?.call('Conversation deleted');
+    widget.onNotice?.call('Agent deleted');
   }
 
   @override
@@ -1188,7 +1188,7 @@ class ConversationPlace extends StatelessWidget {
           return HostChoice(
             root: root,
             hosts: hosts,
-            subtitle: 'Choose the host this conversation runs on.',
+            subtitle: 'Choose the host this agent runs on.',
             onOpen: (host) =>
                 navigation.go(Place.conversation(host: host, id: root)),
           );

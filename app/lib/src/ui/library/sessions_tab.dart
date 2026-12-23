@@ -6,7 +6,7 @@ import '../kit/kit.dart';
 import '../sections/section_page.dart';
 import 'library_place.dart' show LibraryTabs;
 
-/// The Sessions tab of Library (docs/studio-session-access/design.md §4): the
+/// The Agent access tab of Library (docs/studio-session-access/design.md §4): the
 /// projects this daemon holds, what each one's own agent sessions may do with
 /// the Studio's tools, and each session's override of it.
 ///
@@ -26,8 +26,8 @@ class SessionsTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SectionPage<ProjectStatus>(
-      title: 'Sessions',
-      subtitle: "What this daemon's own agent sessions may do",
+      title: 'Agent access',
+      subtitle: "What this daemon's own agents may do",
       model: model,
       tabs: tabs?.items,
       tabIndex: tabs?.index ?? 0,
@@ -35,7 +35,7 @@ class SessionsTab extends StatelessWidget {
       state: state,
       readOnly: true,
       emptyMessage:
-          'A project this daemon holds appears here, with what its sessions '
+          'A project this daemon holds appears here, with what its agents '
           'may do.',
       detailTitle: (project) => project.root,
       row: (project, onTap) => RowItem(
@@ -251,7 +251,7 @@ class _ProjectPageState extends State<_ProjectPage> {
           // A bridge that is not a daemon has no built-in enrollment, so its
           // sessions have no access of their own to edit here.
           Text(
-            'This bridge is not a daemon, so its sessions have no built-in '
+            'This bridge is not a daemon, so its agents have no built-in '
             'access here.',
             style: e.body,
           )
@@ -270,10 +270,10 @@ class _ProjectPageState extends State<_ProjectPage> {
                 widget.model.saveDefault(widget.project, stored, access),
           ),
         const SizedBox(height: Space.s20),
-        Label('Sessions'),
+        Label('Agents'),
         const SizedBox(height: Space.s8),
         if ((_sessions ?? const <SessionSummary>[]).isEmpty)
-          Text('No session on this project yet.', style: e.small.tint(e.muted))
+          Text('No agent on this project yet.', style: e.small.tint(e.muted))
         else
           Rows([
             for (final session in _sessions!)
@@ -380,7 +380,7 @@ class _SessionPageState extends State<_SessionPage> {
           child: Btn('Back to the project', onTap: widget.onBack),
         ),
         const SizedBox(height: Space.s16),
-        Label('Session'),
+        Label('Agent'),
         const SizedBox(height: Space.s8),
         Text(_name, style: e.body),
         const SizedBox(height: Space.s4),
@@ -410,7 +410,7 @@ class _SessionPageState extends State<_SessionPage> {
           _LayerEditor(
             view: view,
             beneath: widget.projectLayer ?? view.default_,
-            saveLabel: 'Save the session’s access',
+            saveLabel: 'Save the agent’s access',
             layerOf: (saved) => saved.override ?? _emptyLayer(saved),
             onSaved: (stored) => setState(() => _view = stored),
             save: (stored, access) =>
@@ -420,7 +420,7 @@ class _SessionPageState extends State<_SessionPage> {
       case 'ambiguous':
         return [
           Text(
-            'This session could be on more than one project. Choose the one it '
+            'This agent could be on more than one project. Choose the one it '
             'is on.',
             style: e.body,
           ),
@@ -441,10 +441,7 @@ class _SessionPageState extends State<_SessionPage> {
         ];
       default:
         return [
-          Text(
-            'This session has no Studio access to edit here.',
-            style: e.body,
-          ),
+          Text('This agent has no Studio access to edit here.', style: e.body),
         ];
     }
   }

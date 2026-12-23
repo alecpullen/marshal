@@ -727,7 +727,7 @@ void main() {
       'Environments',
       'Connections',
       'Models and routing',
-      'Agents',
+      'External agents',
       'Secrets',
       'Network',
       'Usage and audit',
@@ -1235,7 +1235,7 @@ void main() {
       if (!narrow) {
         for (final name in [
           'Now',
-          'Conversations',
+          'Agents',
           'Projects',
           'Automations',
           'Library',
@@ -1254,7 +1254,7 @@ void main() {
         expect(tester.widget<ThreadRow>(running).status, Status.running);
         await tester.tap(running);
       } else {
-        await tester.tap(row('Conversations'));
+        await tester.tap(row('Agents'));
       }
       await tester.pump();
       if (!narrow) {
@@ -1887,11 +1887,11 @@ void main() {
 
     await tester.tap(find.byTooltip('New'));
     await tester.pump();
-    await tester.tap(find.text('New conversation'));
+    await tester.tap(find.text('New agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('New conversation'), findsOneWidget);
+    expect(find.text('New agent'), findsOneWidget);
   });
 
   testWidgets(
@@ -2198,7 +2198,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(StudioBar),
-        matching: find.textContaining('Session'),
+        matching: find.textContaining('Terminal agent'),
       ),
       findsWidgets,
       reason: 'the header names the thread\'s kind',
@@ -2306,7 +2306,7 @@ void main() {
     // those frames: one more build of the same place draws its answer.
     await _pumpSessionPlace(tester, fixture, storeFor: (_) => store);
 
-    expect(find.text('This session was closed while idle.'), findsOneWidget);
+    expect(find.text('This agent was closed while idle.'), findsOneWidget);
     expect(find.text('Reopen'), findsOneWidget);
 
     await tester.tap(find.text('Reopen'));
@@ -2417,7 +2417,7 @@ void main() {
       threadStore: (_) => store,
     );
 
-    expect(find.text('This session was closed while idle.'), findsOneWidget);
+    expect(find.text('This agent was closed while idle.'), findsOneWidget);
 
     await tester.tap(find.text('Reopen'));
     await tester.pump();
@@ -2694,7 +2694,7 @@ void main() {
     );
     expect(find.text('Work item brief'), findsOneWidget);
     expect(find.text('Review plan'), findsOneWidget);
-    expect(find.text('New conversation'), findsNothing);
+    expect(find.text('New agent'), findsNothing);
     expect(find.text('Send'), findsNothing);
   });
 

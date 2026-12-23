@@ -99,7 +99,7 @@ class DefaultsTab extends StatelessWidget {
         Rows([
           RowItem(
             name: 'Agent',
-            description: 'The agent a new conversation starts on',
+            description: 'The program a new agent starts on',
             value: _agentWords(draft.agent),
             onTap: () => _agent(context, draft.agent),
           ),
@@ -133,7 +133,7 @@ class DefaultsTab extends StatelessWidget {
           ),
           RowItem(
             name: 'Interaction mode',
-            description: 'What a new session may do without asking',
+            description: 'What a new agent may do without asking',
             value: _words(draft.mode),
             onTap: () => _choose(
               context,
@@ -149,7 +149,7 @@ class DefaultsTab extends StatelessWidget {
           ),
           RowItem(
             name: 'Auto',
-            description: 'Whether a new session starts approving its own work',
+            description: 'Whether a new agent starts approving its own work',
             value: _autoWords(draft.auto),
             onTap: () => _choose(
               context,
@@ -170,7 +170,7 @@ class DefaultsTab extends StatelessWidget {
           ),
           RowItem(
             name: 'Isolation',
-            description: 'Where a new session runs',
+            description: 'Where a new agent runs',
             value: _isolationWords(draft.isolation),
             onTap: () => _choose(
               context,
@@ -376,7 +376,7 @@ class DefaultsTab extends StatelessWidget {
       Label('What Marshal may do here'),
       const SizedBox(height: Space.s8),
       Text(
-        'Marshal\'s own conversation acts within these. Anything left to '
+        'Marshal acts within these on its own page. Anything left to '
         'inherit is read only.',
         style: e.small.tint(e.muted),
       ),

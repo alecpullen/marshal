@@ -24,6 +24,13 @@ class SourceFile {
   /// `Colors.red` is not a colour.
   late final String code = strip(text, blankStrings: true);
 
+  /// Every string literal outside a comment, as written between its quotes,
+  /// with each `${...}` and `$name` replaced by `§`. A literal inside an
+  /// interpolation is listed too.
+  late final List<({int offset, String text})> strings = _strings(
+    withoutComments,
+  );
+
   /// Every URI named by an `import` or `export` directive, including each
   /// branch of a configurable import (`import 'a.dart' if (dart.library.io)
   /// 'b.dart';`).
@@ -100,6 +107,48 @@ List<String> _directiveUris(String source) {
   }
   return uris;
 }
+
+List<({int offset, String text})> _strings(String s) {
+  final out = <({int offset, String text})>[];
+  var i = 0;
+  while (i < s.length) {
+    if (!_startsString(s, i)) {
+      i++;
+      continue;
+    }
+    final end = _stringEnd(s, i);
+    final raw = s[i] == 'r' || s[i] == 'R';
+    final open = raw ? i + 1 : i;
+    final width = s.startsWith(s[open] * 3, open) ? 3 : 1;
+    final text = StringBuffer();
+    var k = open + width;
+    while (k < end - width) {
+      if (!raw && s[k] == r'\') {
+        text.write(s.substring(k, k + 2));
+        k += 2;
+      } else if (!raw && s.startsWith(r'${', k)) {
+        text.write('§');
+        // A literal inside the interpolation is words of its own.
+        final close = _codeEnd(s, k + 2);
+        for (final inner in _strings(s.substring(k + 2, close - 1))) {
+          out.add((offset: k + 2 + inner.offset, text: inner.text));
+        }
+        k = close;
+      } else if (!raw && _name.matchAsPrefix(s, k) != null) {
+        text.write('§');
+        k = _name.matchAsPrefix(s, k)!.end;
+      } else {
+        text.write(s[k]);
+        k++;
+      }
+    }
+    out.add((offset: i, text: text.toString()));
+    i = end;
+  }
+  return out;
+}
+
+final _name = RegExp(r'\$[A-Za-z_]\w*');
 
 /// Replaces every comment in [source] with spaces, and with [blankStrings]
 /// every string literal too, keeping newlines so offsets and line numbers

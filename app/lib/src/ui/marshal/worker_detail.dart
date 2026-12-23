@@ -326,7 +326,7 @@ class _WorkerDetailState extends State<WorkerDetail> {
               if (widget.onOpenConversation != null &&
                   worker.canOpenConversation)
                 Btn(
-                  'Open full conversation',
+                  'Open full transcript',
                   icon: Glyphs.arrow_up_right,
                   onTap: () => widget.onOpenConversation!(worker),
                 ),
@@ -429,7 +429,7 @@ class _WorkerDetailState extends State<WorkerDetail> {
         padding: const EdgeInsets.all(Space.s16),
         child: StateMessage.unreadable(
           what: 'The worker’s transcript',
-          reason: 'This Studio has no live session to read for this worker.',
+          reason: 'This Studio has no live transcript to read for this worker.',
         ),
       ),
     );

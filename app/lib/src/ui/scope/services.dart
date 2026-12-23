@@ -99,7 +99,7 @@ class FactoryServices {
   final BacklogModel Function(String host, String root)? backlogFor;
 
   /// Builds one project's read-only Recall model (ML-08). Null leaves the
-  /// project page without "Search past conversations".
+  /// project page without "Search past work".
   final ProjectRecallModel Function(String host, String root)? recallFor;
 }
 

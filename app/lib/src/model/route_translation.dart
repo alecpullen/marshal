@@ -90,7 +90,7 @@ Place? translateLegacyHash(String hash) {
 
   // The new-work dialog: `#new[?project=<root>]`. It opens the project it
   // names, which is that project's board: the conversation entry is the
-  // sidebar's row and this build's own `/conversation` path, so an old
+  // sidebar's row and this build's own `/agents` path, so an old
   // bookmark still resolves exactly as it did (agent-first Studio, task 2).
   if (_newAgent.hasMatch(route)) return _scoped(_queryValue(route, 'project'));
   if (_plannerNew.hasMatch(route)) {

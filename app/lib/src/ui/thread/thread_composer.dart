@@ -400,7 +400,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 Padding(
                   padding: const EdgeInsets.only(top: Space.s4),
                   child: Text(
-                    'Cancellation requested; waiting for the session to stop.',
+                    'Cancellation requested; waiting for it to stop.',
                     style: e.small.tint(e.muted),
                   ),
                 ),

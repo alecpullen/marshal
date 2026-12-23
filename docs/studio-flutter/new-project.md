@@ -58,7 +58,7 @@ that the daemon registers; the Studio now asks the host to make one.
    waiting for its next snapshot.
 8. **The plus beside *Projects* opens this sheet**, titled *Add a project*;
    *Connect a repository* stays in Settings → Connections, where its issue
-   intake belongs. The conversation entry with no project offers *Add a
+   intake belongs. The new-agent entry with no project offers *Add a
    project* too.
 
 ## Contract

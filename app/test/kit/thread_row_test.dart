@@ -44,7 +44,7 @@ void main() {
     await pump(tester, kind: ThreadKind.session);
     expect(find.byIcon(ThreadKind.session.icon), findsOneWidget);
     expect(
-      hasTip(tester, find.byIcon(ThreadKind.session.icon), 'Session'),
+      hasTip(tester, find.byIcon(ThreadKind.session.icon), 'Terminal agent'),
       isTrue,
     );
   });

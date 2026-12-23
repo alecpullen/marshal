@@ -217,7 +217,7 @@ class Composer extends StatelessWidget {
                 const SizedBox(width: Space.s8),
                 Expanded(
                   child: Text(
-                    readOnlyReason ?? 'This session can only be read.',
+                    readOnlyReason ?? 'This transcript can only be read.',
                     style: e.body.tint(e.muted),
                   ),
                 ),

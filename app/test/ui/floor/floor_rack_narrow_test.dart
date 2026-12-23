@@ -145,7 +145,7 @@ void main() {
       expect(tester.getSize(press).height, greaterThanOrEqualTo(Sizes.touch));
     }
     // In the sheet the rack itself does not fold.
-    for (final tip in ['Hide the parked session']) {
+    for (final tip in ['Hide the parked agent']) {
       final press = find.descendant(
         of: find.byWidgetPredicate((w) => w is Tip && w.message == tip),
         matching: find.byType(Press),

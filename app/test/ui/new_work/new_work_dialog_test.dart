@@ -366,7 +366,7 @@ void main() {
 
     expect(find.text('New work item'), findsOneWidget);
     expect(find.text('Review plan'), findsOneWidget);
-    expect(find.text('New conversation'), findsNothing);
+    expect(find.text('New agent'), findsNothing);
     expect(find.text('Start'), findsNothing);
     model.dispose();
   });

@@ -31,7 +31,7 @@ class PaletteEntry {
   final VoidCallback onRun;
 
   /// The entry's words for the query typed so far, when they follow it: the
-  /// "Search conversations for …" entry names the words the palette holds.
+  /// "Search agents for …" entry names the words the palette holds.
   final String Function(String query)? titleFor;
 
   /// What running the entry does with the query typed so far. Null leaves

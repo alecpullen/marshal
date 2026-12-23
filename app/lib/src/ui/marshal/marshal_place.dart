@@ -369,8 +369,8 @@ class _MarshalPlaceState extends State<MarshalPlace> {
         ),
       if (widget.earlier.isNotEmpty)
         MenuChoice(
-          'Earlier conversations',
-          'Read what was said before this one',
+          'Earlier',
+          'Read what was said before',
           onSelect: _openEarlier,
         ),
     ];
@@ -386,7 +386,7 @@ class _MarshalPlaceState extends State<MarshalPlace> {
     Sheet.show<void>(
       context,
       Sheet(
-        title: 'Earlier conversations',
+        title: 'Earlier',
         maxWidth: Layout.palette,
         child: Rows([
           for (final task in widget.earlier)

@@ -175,7 +175,7 @@ NowEntry? paletteSelectedEntry(StudioServices services, Place current) {
 
 /// Every entry the palette offers at this moment, in group order: Actions
 /// (for the selected item), Items (visible on Now and Work), Places, then
-/// "New work item" and "Search conversations for …" (R7).
+/// "New work item" and "Search agents for …" (R7).
 ///
 /// [go], [openItem], [newWork], [newWorkItem] and [searchConversations] are what running an
 /// entry does, supplied by the shell that shows the palette. [desk] is the
@@ -280,7 +280,7 @@ List<PaletteEntry> paletteEntries(
     ..add(
       placeEntry('Pull requests', const Place(PlaceKind.pulls), shortcut: '⌘3'),
     )
-    ..add(placeEntry('Conversations', const Place.conversation()))
+    ..add(placeEntry('Agents', const Place(PlaceKind.chats)))
     ..add(placeEntry('Marshal', const Place.marshal()))
     ..add(placeEntry('Automations', const Place(PlaceKind.automations)))
     ..add(placeEntry('Library', const Place(PlaceKind.library)));
@@ -303,12 +303,12 @@ List<PaletteEntry> paletteEntries(
     entries.add(placeEntry(project.name, project.conversation));
   }
 
-  // 4. The commands at the foot: starting a conversation or a work item, each
-  // omitted when the screen cannot do it, and searching conversations.
+  // 4. The commands at the foot: starting an agent or a work item, each
+  // omitted when the screen cannot do it, and searching agents.
   if (newWork != null) {
     entries.add(
       PaletteEntry(
-        'New conversation',
+        'New agent',
         subtitle: 'Start an agent and talk to it',
         group: 'Commands',
         shortcut: '⌘N',
@@ -328,12 +328,12 @@ List<PaletteEntry> paletteEntries(
   }
   entries.add(
     PaletteEntry(
-      'Search conversations for …',
+      'Search agents for …',
       subtitle: 'Find a thread, project, work item or worker',
       group: 'Commands',
       titleFor: (query) => query.trim().isEmpty
-          ? 'Search conversations for …'
-          : 'Search conversations for “${query.trim()}”',
+          ? 'Search agents for …'
+          : 'Search agents for “${query.trim()}”',
       onRun: () => searchConversations?.call(''),
       onRunQuery: (query) => searchConversations?.call(query),
     ),

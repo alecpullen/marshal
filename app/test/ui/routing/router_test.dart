@@ -48,6 +48,7 @@ void main() {
       Place(PlaceKind.settings, section: 'general'),
       Place(PlaceKind.project, id: '/home/u/alpha'),
       Place(PlaceKind.project, host: 'local', id: '/home/u/alpha'),
+      Place(PlaceKind.chats),
       Place.conversation(),
       Place.conversation(id: '/home/u/alpha'),
       Place.conversation(host: 'local', id: '/home/u/alpha'),
@@ -103,6 +104,36 @@ void main() {
     router.go('/nothing');
     await tester.pumpAndSettle();
     expect(find.text(labelOf(const Place.floor())), findsOneWidget);
+  });
+
+  testWidgets('an old conversation link lands on its Agents address', (
+    tester,
+  ) async {
+    final router = studioRouter(
+      initial: const Place.floor(),
+      buildPlace: buildPlace,
+    );
+    addTearDown(router.dispose);
+    await pumpRouter(tester, router);
+
+    for (final (old, written) in const [
+      ('/chats', '/agents'),
+      ('/conversation', '/agents/new'),
+      ('/conversation/%2Fhome%2Fu%2Falpha', '/agents/%2Fhome%2Fu%2Falpha'),
+      (
+        '/conversation/strix/%2Fhome%2Fu%2Falpha?w=400',
+        '/agents/strix/%2Fhome%2Fu%2Falpha?w=400',
+      ),
+    ]) {
+      router.go(old);
+      await tester.pumpAndSettle();
+      expect(
+        router.routeInformationProvider.value.uri.toString(),
+        written,
+        reason: old,
+      );
+      expect(find.text(labelOf(parsePlace(written))), findsOneWidget);
+    }
   });
 
   testWidgets('overview redirects to now', (tester) async {

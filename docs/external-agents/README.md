@@ -2,7 +2,7 @@
 
 Date: 2026-12-01. Plans 1, 2, 3 and 5 of [design.md](design.md). An agent is
 named in the user config by hand, as below, or added from the Studio's
-Settings › Agents, which writes the same entry for you. [hands-on.md](hands-on.md)
+Settings › External agents, which writes the same entry for you. [hands-on.md](hands-on.md)
 is the run a person makes in a real Studio to check what this page and plans 2,
 3 and 5 promise.
 
@@ -100,7 +100,7 @@ them but the person.
 
 ## Adding an agent from the Studio
 
-Settings › Agents on a host does what the rest of this page does by hand, and
+Settings › External agents on a host does what the rest of this page does by hand, and
 writes the same `[external_agents.<name>]` entry (`PUT /api/external-agents`,
 `web/bridge/externalagents.go`). It has three groups: **Configured**, the entries
 that host holds; **On this machine**, the agents it found on that host's `PATH`;
@@ -129,10 +129,10 @@ What each refusal means:
 | refusal | what it says | what to do |
 |---|---|---|
 | a row marked **Needs attention** | `<title> was not found: <command>`, or `<title> needs the <program> program, which is not installed.` | install the program there, or fix the entry's command (`internal/acp/external_agents.go`, `agentProblem`) |
-| `agent_unknown` | `<name> is not configured.`, or the entry's own problem in the resolver's words | add it in Settings › Agents; the same words are why a turn would be refused |
+| `agent_unknown` | `<name> is not configured.`, or the entry's own problem in the resolver's words | add it in Settings › External agents; the same words are why a turn would be refused |
 | `agent_not_allowed` | `<title> may not run in <project> yet.` | answer the composer's question with **Allow and start**, or run `marshal agents allow` |
 | `agent_workspace` | `<title> runs on this machine only. This project's agents run in a workspace.` | start it in a project with no workspace; containers are plan 6 |
-| `agent_unsupported` | `This daemon's marshal cannot run external agents yet.` | the host's `marshal` is older than its bridge: update it. Settings › Agents says the same where its rows would be |
+| `agent_unsupported` | `This daemon's marshal cannot run external agents yet.` | the host's `marshal` is older than its bridge: update it. Settings › External agents says the same where its rows would be |
 | `another test is running` | one test at a time on a host | wait for the first to finish |
 | `<title> signs in with its own program, and takes no secret from Marshal` | a key was offered to an agent that needs none | nothing to set; sign in with its own command |
 | `<title> needs you to sign in: <message>. Sign in with its own command, then try again.` | a turn failed at the agent's sign-in | sign in with that program, as [Signing in](#signing-in) says |
@@ -154,13 +154,13 @@ Where permissions are kept:
   never crosses to a client: the Studio writes one and can only ever read a
   name.
 - **A project's default agent.** The project's own settings document, which the
-  Studio's project page writes (Project › Defaults › Agent, "The agent a new
-  conversation starts on"). The composer's Agent chip opens on it, and
+  Studio's project page writes (Project › Defaults › Agent, "The program a new
+  agent starts on"). The composer's Agent chip opens on it, and
   Marshal's own is `marshal`, which overrides any default.
 
 ## Installing from the ACP registry
 
-Settings › Agents has **Browse agents**, which lists what the ACP registry
+Settings › External agents has **Browse agents**, which lists what the ACP registry
 publishes and installs one on the host whose Settings are open (D1, D2, plan 3).
 The registry is
 `https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`. It is run
@@ -218,7 +218,7 @@ it, and learns what any web server learns from a request: that this machine's
 Marshal asked, and when. A download is a separate request, made only for a
 version you confirmed, to the address the sheet showed you.
 
-Opening Settings › Agents, or the sheet, sends nothing. There is no background
+Opening Settings › External agents, or the sheet, sends nothing. There is no background
 refresh and no update check at startup; **Show the registry**, and **Refresh**
 after it, are the requests that fetch.
 
@@ -258,7 +258,7 @@ agent's own; reinstalling is the answer if you did not expect the change.
 
 ### Removing one by hand
 
-**Remove** in Settings › Agents deletes the entry, and deletes its installed
+**Remove** in Settings › External agents deletes the entry, and deletes its installed
 versions unless another entry's command is in one of them. Without the Studio,
 delete the entry's `[external_agents.<name>]` table from the user config, then
 delete its directory:
@@ -391,7 +391,7 @@ project's Marshal config, hooks or plugins, and trust still does not come from
 the Studio. No agent, MCP client or container can give it.
 
 From the Studio, the first start on an external agent in a project asks instead
-(`Allow and start` / `Not now`, EA-2 task 11), and Settings › Agents lists the
+(`Allow and start` / `Not now`, EA-2 task 11), and Settings › External agents lists the
 projects that are allowed, with **Stop allowing**. Either way the same file
 changes: `PUT /api/external-agents/projects` takes only a project this daemon
 holds, so a browser cannot permit a directory nobody added.
@@ -471,12 +471,12 @@ program, or takes a key you give it through `env` or `env_pass`.
 
 - **An agent.** Delete its `[external_agents.<name>]` table from the user config
   (`~/.config/marshal/config.toml`, or `MARSHAL_CONFIG_DIR`/`XDG_CONFIG_HOME`
-  when they relocate it), or press **Remove** in Settings › Agents, which writes
+  when they relocate it), or press **Remove** in Settings › External agents, which writes
   the same deletion and drops its keys. A session bound to it then refuses its
   turns and names the agent; no other agent takes over (D3). Its history still
   reads.
 - **A project's permission.** `marshal agents revoke [dir]`, or **Stop allowing**
-  on its row in Settings › Agents. A project whose `.marshal/config.toml` is
+  on its row in Settings › External agents. A project whose `.marshal/config.toml` is
   trusted needs no permission, and revoking does not take that trust away: trust
   is given and withdrawn in Marshal itself.
 - **A value given to an agent.** Delete it from that entry's `env` or

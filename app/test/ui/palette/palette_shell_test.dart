@@ -14,7 +14,7 @@ import '../../support/fake_services.dart';
 /// The command palette (R7) through the Studio's production Shell: a
 /// destructive action confirms without the palette closing its dialog, an
 /// item opens from any place, the phone's search opens it full screen, and
-/// "Search conversations for …" keeps the keyboard in the bar's search.
+/// "Search agents for …" keeps the keyboard in the bar's search.
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
 
@@ -254,7 +254,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(CommandPalette),
-        matching: find.text('Search conversations for “alpha”'),
+        matching: find.text('Search agents for “alpha”'),
       ),
     );
     await tester.pump();

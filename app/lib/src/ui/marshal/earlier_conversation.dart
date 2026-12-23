@@ -54,7 +54,7 @@ class EarlierConversation extends StatelessWidget {
       if (model.stopping || (model.handoff != null && model.canStop))
         Tip(
           message:
-              'Stops what this conversation started. Threads it only linked '
+              'Stops the work started from here. Threads it only linked '
               'keep running.',
           child: Btn(
             model.stopping ? 'Stopping…' : 'Stop its work',
@@ -62,7 +62,7 @@ class EarlierConversation extends StatelessWidget {
           ),
         ),
     ];
-    final title = task?.name ?? 'Earlier conversation';
+    final title = task?.name ?? 'Earlier';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -130,9 +130,7 @@ class EarlierConversation extends StatelessWidget {
             _unread(context)
           else
             StateMessage.empty(
-              message:
-                  'This conversation never had an agent. Ask Marshal here '
-                  'instead.',
+              message: 'No agent ever answered here. Ask Marshal instead.',
               action: StateAction('Ask Marshal', onTap: onBack),
             ),
         ],
@@ -147,11 +145,11 @@ class EarlierConversation extends StatelessWidget {
       action: StateAction('Try again', onTap: model.refresh),
     ),
     MarshalStatus.error => StateMessage.error(
-      message: model.failure ?? 'This conversation could not be read.',
+      message: model.failure ?? 'This could not be read.',
       retry: StateAction('Try again', onTap: model.refresh),
     ),
     _ => StateMessage.empty(
-      message: 'This host holds no such conversation.',
+      message: 'This host holds nothing at this link.',
       action: StateAction('Ask Marshal', onTap: onBack),
     ),
   };

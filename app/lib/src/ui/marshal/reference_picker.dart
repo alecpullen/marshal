@@ -302,5 +302,5 @@ Future<String?> attachMarshalReference(
   if (chosen == null) return null;
   return model.attachReference(chosen)
       ? null
-      : 'That reference is outside this conversation’s scope.';
+      : 'That reference is outside what Marshal can see here.';
 }

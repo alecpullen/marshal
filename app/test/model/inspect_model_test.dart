@@ -420,7 +420,7 @@ void main() {
     expect(opens, 1, reason: 'one in-flight open shared by both reads');
     expect(model.error, isNull);
     expect(model.facts.title, 'Run the bridge suite');
-    expect(model.modelRequest, 'This session has made no request.');
+    expect(model.modelRequest, 'This agent has made no request.');
     expect(
       bridge.requests.where((r) => r.uri == '/api/sessions/s-1/nodes/n1'),
       hasLength(2),
@@ -476,7 +476,7 @@ void main() {
 
     await model.loadRequest();
 
-    expect(model.modelRequest, 'This session has made no request.');
+    expect(model.modelRequest, 'This agent has made no request.');
   });
 
   test('a denial is never retried, and opens nothing', () async {
@@ -685,7 +685,7 @@ void main() {
     );
     expect(
       model.modelRequest,
-      'The session’s request is not shown for a subagent.',
+      'The parent agent’s request is not shown for a subagent.',
     );
   });
 }

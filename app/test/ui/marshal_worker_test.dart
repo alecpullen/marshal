@@ -124,7 +124,7 @@ void main() {
 
     expect(openedConversations, isEmpty);
     expect(discussed, isEmpty);
-    await tester.tap(find.text('Open full conversation'));
+    await tester.tap(find.text('Open full transcript'));
     await tester.pump();
     expect(openedConversations.single.key, worker.key);
     await tester.tap(find.text('Discuss with Marshal'));

@@ -10,7 +10,7 @@ void main() {
     BottomTab('Now', Glyphs.clock, badge: 3),
     BottomTab('Work', Glyphs.line_horizontal_3),
     BottomTab('PRs', Glyphs.arrow_branch),
-    BottomTab('Chats', Glyphs.text_bubble),
+    BottomTab('Agents', Glyphs.text_bubble),
     BottomTab('More', Glyphs.ellipsis),
   ];
 

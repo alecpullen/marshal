@@ -437,7 +437,7 @@ NavModel shellNavFor(Place place, {int needsYou = 3}) => NavModel(
     ),
     NavPlace(
       kind: PlaceKind.chats,
-      label: 'Conversations',
+      label: 'Agents',
       active: place.kind == PlaceKind.chats || place.kind == PlaceKind.thread,
     ),
     NavPlace(
@@ -920,7 +920,7 @@ Widget _paletteScreen({StateKind? state}) {
               onRun: noop,
             ),
             PaletteEntry(
-              'New conversation',
+              'New agent',
               subtitle: 'Start an agent and talk to it',
               group: 'Commands',
               shortcut: '⌘N',
@@ -933,7 +933,7 @@ Widget _paletteScreen({StateKind? state}) {
               onRun: noop,
             ),
             PaletteEntry(
-              'Search conversations for …',
+              'Search agents for …',
               subtitle: 'Find a thread, project, work item or worker',
               group: 'Commands',
               onRun: noop,

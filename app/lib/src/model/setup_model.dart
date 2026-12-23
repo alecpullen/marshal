@@ -74,7 +74,7 @@ class HostSetup {
   final bool hasProject;
 
   /// Whether a person's own start on this host runs on a configured external
-  /// agent (Settings › Agents). When it does, this host can run an agent with
+  /// agent (Settings › External agents). When it does, this host can run an agent with
   /// no provider and no model slot, so those two steps are done.
   final bool externalAgent;
 

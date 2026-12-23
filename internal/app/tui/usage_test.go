@@ -8,12 +8,14 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/app/tui/agents"
+	"marshal/internal/app/tui/dock"
 	"marshal/internal/commands"
 )
 
@@ -236,5 +238,98 @@ func TestUsageReportPrintsTheActiveProviderInFull(t *testing.T) {
 
 	if got := usageReport("opencode-go", acpwire.ProviderUsageResult{}, nil, now); got != "No configured provider reports plan usage." {
 		t.Fatalf("usageReport empty = %q", got)
+	}
+}
+
+func TestUsagePanelRendersFramedContentAndClips(t *testing.T) {
+	p := newUsagePanel("first\nsecond\nthird\nfourth\nfifth")
+	if got := p.Sizing(); got != dock.Docked {
+		t.Fatalf("Sizing() = %v, want Docked", got)
+	}
+
+	view := ansi.Strip(p.View(80, 4))
+	rows := strings.Split(view, "\n")
+	if len(rows) > 4 {
+		t.Fatalf("panel rendered %d rows above its 4-row budget:\n%s", len(rows), view)
+	}
+	if len(rows) == 0 {
+		t.Fatal("panel rendered no rows")
+	}
+	if !strings.HasPrefix(rows[0], "╭─ Usage") || !strings.Contains(rows[0], "esc close") {
+		t.Fatalf("panel header = %q, want titled Usage frame and close hint", rows[0])
+	}
+	if !strings.Contains(view, "first") || strings.Contains(view, "fifth") {
+		t.Fatalf("panel content was not clipped to its height budget:\n%s", view)
+	}
+}
+
+func TestUsagePanelEscapeRequestsClose(t *testing.T) {
+	p := newUsagePanel("report")
+	cmd := p.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if cmd == nil {
+		t.Fatal("Escape returned no close command")
+	}
+	if msg, ok := cmd().(usagePanelClosedMsg); !ok {
+		t.Fatalf("Escape emitted %T, want usagePanelClosedMsg", msg)
+	}
+	if cmd := p.Update(tea.KeyPressMsg{Code: 'x', Text: "x"}); cmd != nil {
+		t.Fatal("read-only panel handled unrelated input")
+	}
+}
+
+func TestUsageCommandShowsLoadingThenResultInPanel(t *testing.T) {
+	cases := []struct {
+		name   string
+		result acpwire.ProviderUsageResult
+		err    error
+		want   string
+	}{
+		{
+			name: "success",
+			result: acpwire.ProviderUsageResult{Providers: []acpwire.ProviderUsage{{
+				Provider: "opencode-go",
+				Windows:  []acpwire.UsageWindow{{Label: "5 hours", Used: 0.61}},
+			}}},
+			want: "Plan usage for opencode-go",
+		},
+		{name: "provider error", err: errors.New("transport gone"), want: "Could not read plan usage: transport gone"},
+		{name: "empty", want: "No configured provider reports plan usage."},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newStatusTestModel(t)
+			stateOf(m).SetActiveRoute(session.RouteInfo{Active: true, Model: "m", Provider: "opencode-go"})
+			m.host = &usageFakeHost{result: tc.result, err: tc.err}
+
+			updated, _ := tuiCommandEffects["usage"](&m, nil)
+			m = asModel(t, updated)
+			p, ok := m.dock.Panel().(*usagePanel)
+			if !ok {
+				t.Fatalf("loading panel = %T, want *usagePanel", m.dock.Panel())
+			}
+			if view := ansi.Strip(p.View(100, 10)); !strings.Contains(view, "Reading provider plan usage…") {
+				t.Fatalf("loading panel does not show its loading message:\n%s", view)
+			}
+
+			for _, msg := range runCallCmds(m.serveCalls()) {
+				m = feedCallMsg(t, m, msg)
+			}
+			p, ok = m.dock.Panel().(*usagePanel)
+			if !ok {
+				t.Fatalf("completed panel = %T, want *usagePanel", m.dock.Panel())
+			}
+			if view := ansi.Strip(p.View(100, 10)); !strings.Contains(view, tc.want) {
+				t.Fatalf("completed panel is missing %q:\n%s", tc.want, view)
+			}
+
+			for _, msg := range stateOf(m).Messages() {
+				if strings.Contains(msg.Content, "Plan usage for ") ||
+					strings.Contains(msg.Content, "Could not read plan usage: ") ||
+					strings.Contains(msg.Content, "No configured provider reports plan usage.") {
+					t.Fatalf("/usage result was added to the transcript: %q", msg.Content)
+				}
+			}
+		})
 	}
 }

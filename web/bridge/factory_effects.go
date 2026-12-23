@@ -1112,7 +1112,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return out, err
 		}
 		if err := host.Park(ctx, item, *e.Worker); err != nil {
-			return out, fmt.Errorf("%w: park: %v", ErrFactoryUncertain, err)
+			return out, fmt.Errorf("%w: park: %w", ErrFactoryUncertain, err)
 		}
 	case "resume":
 		if e.Worker == nil {

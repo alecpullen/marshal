@@ -131,6 +131,7 @@ func TestCancelReconcileResumesIdleOrAbsent(t *testing.T) {
 		wantStatus  string
 		wantParked  bool
 		wantState   string
+		wantEvent   string
 	}{
 		{
 			name:        "a park whose worker a restart took completes",
@@ -139,6 +140,7 @@ func TestCancelReconcileResumesIdleOrAbsent(t *testing.T) {
 			wantStatus:  "completed",
 			wantParked:  true,
 			wantState:   "queued",
+			wantEvent:   factoryCancelReconciledEvent,
 		},
 		{
 			name:        "a park of an idle worker is sent again",
@@ -146,6 +148,7 @@ func TestCancelReconcileResumesIdleOrAbsent(t *testing.T) {
 			observation: cancelIdleObservation(),
 			wantStatus:  "prepared",
 			wantState:   "queued",
+			wantEvent:   "park_settled",
 		},
 		{
 			name: "a resume whose worker is live on its session completes",
@@ -155,6 +158,7 @@ func TestCancelReconcileResumesIdleOrAbsent(t *testing.T) {
 				Workers:      []FactoryWorker{{AgentID: "impl", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn", Parked: true}}},
 			wantStatus: "completed",
 			wantState:  "implementing",
+			wantEvent:  factoryCancelReconciledEvent,
 		},
 		{
 			name:        "a resume whose worker a restart took is sent again",
@@ -162,6 +166,7 @@ func TestCancelReconcileResumesIdleOrAbsent(t *testing.T) {
 			observation: FactoryObservation{BaseSHA: "base", AbsentWorkers: []string{"impl"}},
 			wantStatus:  "prepared",
 			wantState:   "implementing",
+			wantEvent:   factoryCancelReconciledEvent,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -194,14 +199,17 @@ func TestCancelReconcileResumesIdleOrAbsent(t *testing.T) {
 			if tc.wantParked && !got.Workers[0].Parked {
 				t.Fatalf("the worker the park settled was not parked: %+v", got.Workers[0])
 			}
-			event, ok := cancelHistoryEvent(got, factoryCancelReconciledEvent, last.ID)
+			event, ok := cancelHistoryEvent(got, tc.wantEvent, last.ID)
 			if !ok {
-				t.Fatalf("no cancel_reconciled entry was journalled: %+v", got.History)
+				t.Fatalf("no %s entry was journalled: %+v", tc.wantEvent, got.History)
 			}
-			if tc.wantStatus == "prepared" && !strings.Contains(event.Message, "sent again") {
+			if tc.wantEvent == "park_settled" && !strings.Contains(event.Message, "tried again") {
+				t.Fatalf("the park_settled entry = %q, want it to say the park is tried again", event.Message)
+			}
+			if tc.wantEvent == factoryCancelReconciledEvent && tc.wantStatus == "prepared" && !strings.Contains(event.Message, "sent again") {
 				t.Fatalf("the cancel_reconciled entry = %q, want it to say the step is sent again", event.Message)
 			}
-			if tc.wantStatus == "completed" && !strings.Contains(event.Message, "settled") {
+			if tc.wantEvent == factoryCancelReconciledEvent && tc.wantStatus == "completed" && !strings.Contains(event.Message, "settled") {
 				t.Fatalf("the cancel_reconciled entry = %q, want it to say the step settled", event.Message)
 			}
 		})

@@ -9107,6 +9107,9 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	// goroutine was started with: a restart may have reconciled it.
 	e.Delegated = latest.Effects[len(latest.Effects)-1].Delegated
 	if runErr != nil {
+		if factoryParkWaits(e, runErr, c.now()) {
+			return c.requeuePark(dispatched, e)
+		}
 		if errors.Is(runErr, ErrFactoryUnreachable) {
 			hostID := factoryEffectHost(dispatched, e)
 			if c.factoryHostPeer(hostID) {

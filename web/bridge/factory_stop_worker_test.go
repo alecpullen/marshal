@@ -26,6 +26,7 @@ type stuckWorker struct {
 	root string
 	// opens counts how many times the worker's process was started.
 	opens *atomic.Int32
+	tr    *captureTransport
 }
 
 // openCounting wraps a transport so a test can tell a process that was started
@@ -93,7 +94,7 @@ func newStuckWorker(t *testing.T, work json.RawMessage, effects func(w FactoryWo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &stuckWorker{f: f, s: s, c: NewFactoryController(s, parkedResumeEffects(f, i), time.Now), item: i, w: w, root: root, opens: opens}
+	return &stuckWorker{f: f, s: s, c: NewFactoryController(s, parkedResumeEffects(f, i), time.Now), item: i, w: w, root: root, opens: opens, tr: tr}
 }
 
 // stuckPark is the live box's case: the factory tried to park the worker and
@@ -150,7 +151,9 @@ func historyHas(i FactoryItem, kind string) bool {
 // the runtime, keeps the record and the checkout, and settles the decision.
 func TestFactoryStopWorkerSettlesAnUnconfirmedPark(t *testing.T) {
 	ctx := context.Background()
-	sw := newStuckWorker(t, json.RawMessage(`{}`), stuckPark, "reviewer")
+	// The worker has active work during the check, so the park is not settled
+	// as idle and the attestation is refused. The work ends before the stop.
+	sw := newStuckWorker(t, json.RawMessage(`{"items":[{"id":"job"}]}`), stuckPark, "reviewer")
 
 	// Today's way out is refused, and says why.
 	got, err := sw.c.Command(ctx, sw.item.ID, FactoryCommand{Kind: "recover", RequestID: "attest", ExpectedVersion: sw.item.Version, ConfirmPreviousWorkerStopped: true, Reason: "The worker " + sw.w.AgentID + " has stopped"})
@@ -163,6 +166,7 @@ func TestFactoryStopWorkerSettlesAnUnconfirmedPark(t *testing.T) {
 	if !sw.live() {
 		t.Fatal("the refused attestation stopped the runtime")
 	}
+	sw.tr.results["session/end_work"] = json.RawMessage(`{}`)
 
 	got, err = sw.c.Command(ctx, sw.item.ID, sw.stopCommand("stop", got.Decision.ID, got.Version))
 	if err != nil {

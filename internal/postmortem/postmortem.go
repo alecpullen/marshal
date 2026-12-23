@@ -129,9 +129,14 @@ type Report struct {
 
 // SessionInfo identifies the session the report describes.
 type SessionInfo struct {
-	ID         string    `json:"id"`
-	Project    string    `json:"project"`
-	StartedAt  time.Time `json:"started_at"`
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	// ProjectRoot is the authoritative stored session ownership recorded when
+	// the report is built: the project root the stored session row belongs to,
+	// not the runtime's current (possibly rebound) worktree. Omitted when
+	// ownership cannot be read, so an old or unowned report never claims one.
+	ProjectRoot string    `json:"project_root,omitempty"`
+	StartedAt   time.Time `json:"started_at"`
 	EndedAt    time.Time `json:"ended_at"`
 	Turns      int       `json:"turns"`
 	ModelsUsed []string  `json:"models_used"`
@@ -349,6 +354,23 @@ func Build(state *session.State, database *db.DB) (Report, error) {
 		EndedAt:    time.Now(),
 		Turns:      countUserTurns(state.Messages()),
 		ModelsUsed: []string{},
+	}
+
+	// New reports carry verifiable ownership: the stored session row names the
+	// project the session belongs to, which a later reader verifies against.
+	// It is authoritative even when the runtime was rebound to a worktree (the
+	// slug above stays the runtime's folder name). Ownership we cannot read is
+	// omitted rather than guessed, so an unowned report can never prove a
+	// project.
+	if database != nil && report.Session.ID != "" {
+		if stored, err := database.GetSession(report.Session.ID); err == nil {
+			if root, err := database.ProjectRoot(stored.ProjectID); err == nil && root != "" {
+				report.Session.ProjectRoot = root
+				// The stored row's start time is the durable one: reopening a
+				// session must not substitute the runtime's start time.
+				report.Session.StartedAt = stored.StartedAt
+			}
+		}
 	}
 
 	// Preflight timings are read from the session's in-memory collector, so

@@ -121,6 +121,16 @@ func serveHelperSocketConn(conn net.Conn, token string) {
 			})
 			continue
 		}
+		if req.Method == "project/state" {
+			// A project child's own answer: current, so a fleet-level test can
+			// let the daemon's build check be what decides a restart.
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"version": "test"},
+			})
+			continue
+		}
 		_ = enc.Encode(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      req.ID,

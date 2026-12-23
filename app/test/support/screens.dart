@@ -128,6 +128,7 @@ import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/session_access_model.dart';
+import 'package:marshal_app/src/model/factory_job.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
@@ -154,6 +155,7 @@ import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
+import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/ui/floor/work_desk.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/library/learn_tab.dart';
@@ -199,6 +201,8 @@ import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
+import 'package:marshal_app/src/ui/shell/conversations.dart';
+import 'package:marshal_app/src/ui/shell/sidebar.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/child_panel.dart';
 import 'package:marshal_app/src/ui/thread/command_result.dart';
@@ -253,6 +257,7 @@ import 'floor_list.dart'
 import 'marshal_screens.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
+import 'reading_fixtures.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -424,10 +429,17 @@ NavModel shellNavFor(Place place) => NavModel(
     NavPlace(
       kind: PlaceKind.floor,
       label: 'Work',
+      count: 4,
       active: place.kind == PlaceKind.floor,
     ),
     NavPlace(
+      kind: PlaceKind.chats,
+      label: 'Conversations',
+      active: place.kind == PlaceKind.chats || place.kind == PlaceKind.thread,
+    ),
+    NavPlace(
       kind: PlaceKind.pulls,
+      note: '1 ready',
       label: 'Pull requests',
       // F5: the place exists, so its row opens it and carries the ready count.
       count: 1,
@@ -439,8 +451,8 @@ NavModel shellNavFor(Place place) => NavModel(
       active: place.kind == PlaceKind.marshal,
     ),
     for (final kind in const [
-      PlaceKind.automations,
       PlaceKind.library,
+      PlaceKind.automations,
       PlaceKind.settings,
     ])
       NavPlace(
@@ -481,6 +493,14 @@ NavModel shellNavFor(Place place) => NavModel(
         ),
       ],
       active: place.kind == PlaceKind.project && place.id == '/home/u/marshal',
+      openItems: 4,
+      running: true,
+    ),
+    const NavProject(
+      id: '/home/u/widgets',
+      name: 'acme/widgets',
+      current: [],
+      openItems: 1,
     ),
   ],
 );
@@ -530,6 +550,7 @@ Widget _shellNow({StateKind? state, String? host, String? id}) {
     onLeaveSettings: () {},
     onAddProject: () {},
     onNew: () {},
+    hostLanes: const {'local': '1/3'},
     content: (_) => _now(state: state, host: host, id: id),
   );
 }
@@ -896,10 +917,16 @@ Widget _paletteScreen({StateKind? state}) {
               onRun: noop,
             ),
             PaletteEntry(
-              'New work item',
-              subtitle: 'Start an agent',
+              'New conversation',
+              subtitle: 'Start an agent and talk to it',
               group: 'Commands',
               shortcut: '⌘N',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'New work item',
+              subtitle: 'Hand a plan to the factory',
+              group: 'Commands',
               onRun: noop,
             ),
             PaletteEntry(
@@ -925,6 +952,9 @@ Widget _work({
   String? id,
   FloorGrouping grouping = FloorGrouping.waitingOn,
   bool paused = false,
+  // The whole page: each item's own page beside the list, as the Studio
+  // builds it.
+  bool pages = false,
 }) {
   final (:asks, :floor, :statuses) = _nowFixture(
     withQueued: true,
@@ -959,6 +989,8 @@ Widget _work({
       grouping: grouping,
       // The paused group is shown open, so a render reads its rows.
       foldOverrides: const {'paused': false},
+      itemPageFor: pages ? (_, id) => _workPage(listed, statuses, id) : null,
+      rowMenu: tools.menu,
       health: const FloorHealthLine(
         scheduler: 'running',
         lostNow: 0,
@@ -968,7 +1000,6 @@ Widget _work({
       ),
       linkedItem: host == null || id == null ? null : (host: host, id: id),
       rowActions: tools.rowActions,
-      detailBuilder: tools.detail,
       onRetry: () {},
       onNewWorkOrder: () {},
       onSelectOrder: (_, _) {},
@@ -978,6 +1009,40 @@ Widget _work({
       onCloseOrder: () {},
     ),
   );
+}
+
+/// One item's page as Work draws it beside the list: the stopped item with
+/// its run's facts, any other with its own title.
+Widget? _workPage(
+  List<FloorOrderSummary> listed,
+  Map<(String, String), contract.FactoryItemStatus> statuses,
+  String id,
+) {
+  for (final order in listed) {
+    if (order.item.id != id) continue;
+    // A paused item's page offers Resume and Close.
+    if (id == 'wo-paused') {
+      return WorkItemScreen(
+        item: wmodel.WorkItemView.of(
+          order.host,
+          order.item,
+          status: statuses[(order.host, id)],
+        ),
+        now: shellNow,
+        onResume: () async {},
+        onClose: (_, _) async {},
+      );
+    }
+    return _workItemScreen(
+      id: id,
+      title: order.item.title,
+      decisionKind: 'restack_conflict',
+      decisionText: 'main moved 3 commits since the plan was approved',
+      progressed: true,
+      cause: statuses[(order.host, id)]?.cause,
+    );
+  }
+  return null;
 }
 
 /// The whole shell around Work, as the Studio boots it, with [host] and [id]
@@ -1001,7 +1066,40 @@ Widget _shellWork({
     onLeaveSettings: () {},
     onAddProject: () {},
     onNew: () {},
-    content: (_) => _work(state: state, host: host, id: id, paused: paused),
+    hostLanes: const {'local': '1/3'},
+    content: (_) =>
+        _work(state: state, host: host, id: id, paused: paused, pages: true),
+  );
+}
+
+/// The whole shell around Conversations: the list of every project's threads,
+/// with the empty page or an open thread's beside it.
+Widget _shellConversations({StateKind? state}) {
+  const place = Place(PlaceKind.chats);
+  final nav = shellNavFor(place);
+  return Shell(
+    nav: nav,
+    hosts: shellHosts,
+    place: place,
+    state: state,
+    now: shellNow,
+    onRetry: () {},
+    onSelect: (_) {},
+    onLeaveSettings: () {},
+    onAddProject: () {},
+    onNew: () {},
+    hostLanes: const {'local': '1/3'},
+    content: (_) => ConversationsFrame(
+      list: Sidebar(
+        nav: nav,
+        hosts: shellHosts,
+        place: place,
+        column: true,
+        onSelect: (_) {},
+        onAddProject: () {},
+        onNew: () {},
+      ),
+    ),
   );
 }
 
@@ -1545,7 +1643,44 @@ const _approvedSuggestion = suggestions.SuggestionEntry(
   lesson: 'use the shared cache',
   revision: 2,
   memoryID: 9,
+  memoryStatus: 'as_approved',
+  sources: [
+    suggestions.SuggestionSource(
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      rationale: 'user asked and the test passed',
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 1', accessible: true),
+      ],
+      evidenceVerified: true,
+    ),
+  ],
   sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+  resolvedAt: '2026-11-17T03:06:00Z',
+);
+
+/// One resolved suggestion whose only cited turn is unavailable, with a
+/// legacy rationale the model must not show.
+const _unavailableResolvedSuggestion = suggestions.SuggestionEntry(
+  id: 7,
+  kind: 'fact',
+  state: 'dismissed',
+  originalLesson: 'remove the stale cache',
+  lesson: 'remove the stale cache',
+  revision: 2,
+  sources: [
+    suggestions.SuggestionSource(
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      rationale: 'legacy rationale that must stay hidden',
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 2', accessible: false),
+      ],
+    ),
+  ],
+  sourceAvailable: false,
   createdAt: '2026-11-17T03:00:00Z',
   updatedAt: '2026-11-17T03:05:00Z',
   resolvedAt: '2026-11-17T03:06:00Z',
@@ -1597,19 +1732,23 @@ Widget _suggestions({
   List<suggestions.SuggestionEntry> pending = const [_pendingSuggestion],
   List<suggestions.SuggestionEntry> resolved = const [_approvedSuggestion],
   String? error,
+  bool? fresh,
 }) {
   final model = suggestions.SuggestionsModel.fixture(
     pending,
     resolved,
     project: '/home/u/marshal',
     error: error,
+    // A failed read leaves the model unfresh unless a case says otherwise: a
+    // refused mutation followed by a successful reload has an error and is
+    // still fresh.
+    fresh: fresh ?? error == null,
   );
-  return EmberApp(
-    brightness: Brightness.light,
-    home: SingleChildScrollView(
-      padding: const EdgeInsets.all(Space.s20),
-      child: SuggestionsSection(model: model, state: state),
-    ),
+  // The harness wraps every case in EmberApp(brightness: the shot's), so
+  // returning the page itself keeps the dark pass dark.
+  return SingleChildScrollView(
+    padding: const EdgeInsets.all(Space.s20),
+    child: SuggestionsSection(model: model, state: state),
   );
 }
 
@@ -1619,9 +1758,15 @@ ScreenCase _suggestionsCase(
   List<suggestions.SuggestionEntry> pending = const [_pendingSuggestion],
   List<suggestions.SuggestionEntry> resolved = const [_approvedSuggestion],
   String? error,
+  bool? fresh,
 }) => ScreenCase(
   name: name,
-  ready: () => _suggestions(pending: pending, resolved: resolved, error: error),
+  ready: () => _suggestions(
+    pending: pending,
+    resolved: resolved,
+    error: error,
+    fresh: fresh,
+  ),
   states: {
     for (final kind in requiredStates)
       kind: () => _suggestions(
@@ -1629,9 +1774,117 @@ ScreenCase _suggestionsCase(
         pending: pending,
         resolved: resolved,
         error: error,
+        fresh: fresh,
       ),
   },
 );
+
+/// One approved suggestion whose linked memory has the given [status].
+suggestions.SuggestionEntry _approvedWithStatus(String status, {int id = 31}) =>
+    suggestions.SuggestionEntry(
+      id: id,
+      kind: 'decision',
+      state: 'approved',
+      originalLesson: 'use the shared cache',
+      lesson: 'use the shared cache',
+      revision: 2,
+      memoryID: 9,
+      memoryStatus: status,
+      sourceAvailable: true,
+      createdAt: '2026-11-17T03:00:00Z',
+      updatedAt: '2026-11-17T03:05:00Z',
+      resolvedAt: '2026-11-17T03:06:00Z',
+    );
+
+/// A section that opens one resolved suggestion's detail on its first frame,
+/// so the registered case renders the sheet and its citation states.
+class _OpenedSuggestion extends StatefulWidget {
+  const _OpenedSuggestion({required this.model, required this.id});
+
+  final suggestions.SuggestionsModel model;
+  final int id;
+
+  @override
+  State<_OpenedSuggestion> createState() => _OpenedSuggestionState();
+}
+
+class _OpenedSuggestionState extends State<_OpenedSuggestion> {
+  bool _opened = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _opened) return;
+      _opened = true;
+      unawaited(showSuggestionDetail(context, widget.model, widget.id));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => SuggestionsSection(model: widget.model);
+}
+
+suggestions.SuggestionsModel _detailModel({
+  required List<suggestions.SuggestionEntry> resolved,
+  bool fresh = true,
+  suggestions.SuggestionEvidence? evidence,
+  bool evidenceLoading = false,
+  String? evidenceError,
+  int? evidenceID,
+}) => suggestions.SuggestionsModel.fixture(
+  const [],
+  resolved,
+  project: '/home/u/marshal',
+  fresh: fresh,
+  evidence: evidence,
+  evidenceLoading: evidenceLoading,
+  evidenceError: evidenceError,
+  evidenceID: evidenceID,
+  evidenceSourceIndex: evidenceID == null ? null : 0,
+  evidenceCitationIndex: evidenceID == null ? null : 0,
+);
+
+/// One registered resolved-detail case: the sheet opened with the given
+/// citation state.
+ScreenCase _suggestionDetailCase(
+  String name, {
+  required List<suggestions.SuggestionEntry> resolved,
+  bool fresh = true,
+  suggestions.SuggestionEvidence? evidence,
+  bool evidenceLoading = false,
+  String? evidenceError,
+}) {
+  final id = resolved.first.id;
+  Widget ready() {
+    final model = _detailModel(
+      resolved: resolved,
+      fresh: fresh,
+      evidence: evidence,
+      evidenceLoading: evidenceLoading,
+      evidenceError: evidenceError,
+      evidenceID: id,
+    );
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(Space.s20),
+      child: _OpenedSuggestion(model: model, id: id),
+    );
+  }
+
+  Widget state(StateKind kind) => SingleChildScrollView(
+    padding: const EdgeInsets.all(Space.s20),
+    child: SuggestionsSection(
+      model: _detailModel(resolved: resolved, fresh: fresh),
+      state: kind,
+    ),
+  );
+
+  return ScreenCase(
+    name: name,
+    ready: ready,
+    states: {for (final kind in requiredStates) kind: () => state(kind)},
+  );
+}
 
 /// One pending preference proposal: cited turns that resolve, with its
 /// original model wording and rationale.
@@ -3803,6 +4056,36 @@ final screens = <ScreenCase>[
   // its three groupings. Timeline and the queue keep the Floor's own cases
   // ('floor · timeline', 'factory floor queue').
   ScreenCase(
+    name: 'work · shell, nothing selected',
+    ready: () => _shellWork(),
+    states: {
+      for (final kind in const [
+        StateKind.loading,
+        StateKind.empty,
+        StateKind.stale,
+        StateKind.error,
+        StateKind.unavailable,
+        StateKind.unauthorized,
+      ])
+        kind: () => _shellWork(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'conversations · shell',
+    ready: () => _shellConversations(),
+    states: {
+      for (final kind in const [
+        StateKind.loading,
+        StateKind.empty,
+        StateKind.stale,
+        StateKind.error,
+        StateKind.unavailable,
+        StateKind.unauthorized,
+      ])
+        kind: () => _shellConversations(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'work · shell',
     ready: () => _shellWork(host: 'local', id: 'wo-rebase'),
     states: {
@@ -4321,6 +4604,68 @@ final screens = <ScreenCase>[
   ScreenCase(
     name: 'parked worker transcript',
     ready: () => _parkedTranscript(ParkedTranscriptStatus.ready),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · factory review',
+    ready: () => _reading(reviewSnapshot(), job: reviewJob()),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · a long prompt, folded',
+    ready: () => _reading(reviewSnapshot(failing: true, edited: true)),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · stopped, with its work open',
+    ready: () => _reading(
+      reviewSnapshot(answered: false, endNote: 'Agent turn cancelled.'),
+    ),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · a running turn',
+    ready: () => _reading(runningSnapshot(), running: true),
     states: {
       StateKind.loading: () =>
           _parkedTranscript(ParkedTranscriptStatus.loading),
@@ -5107,6 +5452,175 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A stop told plainly (factory decision cards R1, R3): the explain is the
+  // card's what, its cause a pill beside the wait, the tried list its body,
+  // the recommended action the first primary, and the raw reason behind
+  // Details. One case per cause, one waiting card, and one item without an
+  // explain, which keeps the rendering it had.
+  for (final (cause, what) in const [
+    ('environment', 'The worker’s turn ended without finishing.'),
+    ('model', 'The worker’s turn ended without finishing.'),
+    ('code', 'Reviews keep finding the same kind of problem.'),
+    ('plan', 'The worker asked a question.'),
+    ('external', 'The item stopped.'),
+    ('conflict', 'The pull request changed outside the factory.'),
+    ('unknown', 'The item stopped.'),
+  ])
+    ScreenCase(
+      name: 'work item · explain · $cause',
+      ready: () => _stoppedScreen(
+        status: _workItemStatus(
+          explain: _workItemExplain(cause: cause, what: what),
+        ),
+      ),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _stoppedScreen(
+            state: kind,
+            status: _workItemStatus(
+              explain: _workItemExplain(cause: cause, what: what),
+            ),
+          ),
+      },
+    ),
+  ScreenCase(
+    name: 'work item · explain · waiting for a need',
+    ready: () => _stoppedScreen(
+      status: _workItemStatus(
+        explain: _workItemExplain(
+          what: 'Two of the work this item builds on conflict.',
+          cause: 'conflict',
+          tried: null,
+          waiting: 'waiting for Parser rewrite (implementing)',
+          detail: 'The needs conflict with each other.',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(
+            explain: _workItemExplain(
+              what: 'Two of the work this item builds on conflict.',
+              cause: 'conflict',
+              tried: null,
+              waiting: 'waiting for Parser rewrite (implementing)',
+              detail: 'The needs conflict with each other.',
+            ),
+          ),
+        ),
+    },
+  ),
+  // A kind outside the plan's own eight still gets its own sentence and
+  // primary action from the admitted commands (factory decision cards R1).
+  ScreenCase(
+    name: 'work item · explain · merge cap',
+    ready: () => _stoppedScreen(
+      item: _mergeCapItem(),
+      status: _workItemStatus(
+        retryNeedsMerges: true,
+        explain: _workItemExplain(
+          what: 'The work used all the conflict merges it was allowed.',
+          cause: 'unknown',
+          recommendReason: '',
+          alternatives: const [
+            ('stop', 'Pause', 'ends the item; its branch stays'),
+            (
+              'set_route',
+              'Change the model',
+              'changes the model for the next step',
+            ),
+          ],
+          detail: 'main has moved 3 times; the conflict-merge cap is reached',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          item: _mergeCapItem(),
+          status: _workItemStatus(
+            retryNeedsMerges: true,
+            explain: _workItemExplain(
+              what: 'The work used all the conflict merges it was allowed.',
+              cause: 'unknown',
+              recommendReason: '',
+              alternatives: const [
+                ('stop', 'Pause', 'ends the item; its branch stays'),
+                (
+                  'set_route',
+                  'Change the model',
+                  'changes the model for the next step',
+                ),
+              ],
+              detail:
+                  'main has moved 3 times; the conflict-merge cap is reached',
+            ),
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · explain · no progress',
+    ready: () => _stoppedScreen(
+      status: _workItemStatus(
+        explain: _workItemExplain(
+          what: 'A repair attempt changed nothing.',
+          cause: 'unknown',
+          alternatives: const [
+            ('stop', 'Pause', 'ends the item; its branch stays'),
+          ],
+          detail: 'repair did not change the tracked tree',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(
+            explain: _workItemExplain(
+              what: 'A repair attempt changed nothing.',
+              cause: 'unknown',
+              alternatives: const [
+                ('stop', 'Pause', 'ends the item; its branch stays'),
+              ],
+              detail: 'repair did not change the tracked tree',
+            ),
+          ),
+        ),
+    },
+  ),
+  // A refused command keeps its words under the explained card (the card's
+  // own refusal feedback is not lost in the explain branch).
+  ScreenCase(
+    name: 'work item · explain · retry refused',
+    ready: () => _RefusedRetry(
+      item: _notConvergingItem(),
+      status: _workItemStatus(explain: _workItemExplain()),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(explain: _workItemExplain()),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · stop without an explain',
+    ready: () =>
+        _stoppedScreen(status: _workItemStatus(retryNeedsRounds: true)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(retryNeedsRounds: true),
+        ),
+    },
+  ),
   ScreenCase(
     name: 'work item · exhausted with a blocking finding',
     ready: () => _stoppedScreen(item: _exhaustedOnABlocker()),
@@ -5281,6 +5795,22 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _composer(state: kind, drafts: false),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · external agent options',
+    ready: () => _externalComposer(withOptions: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalComposer(withOptions: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · external agent without options',
+    ready: () => _externalComposer(withOptions: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalComposer(withOptions: false, state: kind),
     },
   ),
   ScreenCase(
@@ -5505,12 +6035,68 @@ final screens = <ScreenCase>[
     resolved: const [],
   ),
   _suggestionsCase(
+    'library · suggestions · resolved source unavailable',
+    pending: const [],
+    resolved: const [_unavailableResolvedSuggestion],
+  ),
+  _suggestionsCase(
+    'library · suggestions · stale claims',
+    pending: const [],
+    resolved: const [_approvedSuggestion],
+    fresh: false,
+  ),
+  _suggestionsCase(
+    'library · suggestions · approved changed memory',
+    pending: const [],
+    resolved: [_approvedWithStatus('changed')],
+  ),
+  _suggestionsCase(
+    'library · suggestions · approved missing memory',
+    pending: const [],
+    resolved: [_approvedWithStatus('missing')],
+  ),
+  _suggestionsCase(
+    'library · suggestions · approved unverified memory',
+    pending: const [],
+    resolved: [_approvedWithStatus('unverified')],
+  ),
+  _suggestionsCase(
     'library · suggestions · stale revision',
     error: 'suggestion revision is stale',
+    fresh: true,
   ),
   _suggestionsCase(
     'library · suggestions · unavailable ledger',
     error: 'The daemon has no database for this project.',
+  ),
+  _suggestionDetailCase(
+    'library · suggestions · resolved detail',
+    resolved: const [_approvedSuggestion],
+    evidence: const suggestions.SuggestionEvidence(
+      available: true,
+      role: 'user',
+      text: 'remember to check the shared cache before reading the package',
+    ),
+  ),
+  _suggestionDetailCase(
+    'library · suggestions · resolved detail · citation loading',
+    resolved: const [_approvedSuggestion],
+    evidenceLoading: true,
+  ),
+  _suggestionDetailCase(
+    'library · suggestions · resolved detail · citation error',
+    resolved: const [_approvedSuggestion],
+    evidenceError: 'The cited turn could not be read.',
+  ),
+  _suggestionDetailCase(
+    'library · suggestions · resolved detail · source unavailable',
+    resolved: const [_unavailableResolvedSuggestion],
+    evidence: const suggestions.SuggestionEvidence(available: false),
+  ),
+  _suggestionDetailCase(
+    'library · suggestions · resolved detail · stale memory',
+    resolved: const [_approvedSuggestion],
+    fresh: false,
   ),
   _preferencesCase('library · preferences'),
   _preferencesCase(
@@ -6676,7 +7262,7 @@ model.ThreadRef _externalAgentThread({
   lastActive: DateTime.utc(2026, 11, 17, 4, 10),
 );
 
-contract.AgentOptions _agentOptions({String current = 'sonnet'}) =>
+contract.AgentOptions _agentOptions({String current = 'opus'}) =>
     contract.AgentOptions(
       options: [
         contract.AgentOption(
@@ -8708,6 +9294,8 @@ Widget _workItemScreen({
   bool progressed = false,
   bool failedStop = false,
   String? decisionText,
+  // The bridge's cause for a stop, on the facts [progressed] serves.
+  String? cause,
   // A hold on the item, as the wire carries it, and who is reading.
   Map<String, Object?>? hold,
   List<Map<String, Object?>> history = const [],
@@ -8769,6 +9357,7 @@ Widget _workItemScreen({
             : progressed
             ? contract.FactoryItemStatus(
                 itemID: id,
+                cause: cause,
                 retryNeedsRounds: false,
                 unpushed: 0,
                 unpushedKnown: false,
@@ -9180,6 +9769,7 @@ contract.FactoryItemStatus _workItemStatus({
   String mergeable = '',
   contract.FactoryWorkerStatus? worker,
   List<String>? actions,
+  contract.FactoryExplain? explain,
 }) => contract.FactoryItemStatus(
   itemID: 'item-8',
   actions: actions,
@@ -9189,12 +9779,59 @@ contract.FactoryItemStatus _workItemStatus({
   retryNeedsRounds: retryNeedsRounds,
   retryNeedsMerges: retryNeedsMerges,
   retryBrief: retryBrief,
+  explain: explain,
   unpushed: unpushed,
   unpushedKnown: unpushedKnown,
   mergeable: mergeable,
   worker: worker,
   observedAt: '2026-11-17T04:05:00Z',
   waitingSince: '2026-11-17T04:05:00Z',
+);
+
+/// A stop told plainly, as the bridge serves it (factory decision cards
+/// R1): what happened, its cause, the tried list, the one recommended
+/// action and the raw reason behind Details.
+///
+/// [waiting] is set when the factory settles the stop itself, and neither a
+/// recommendation nor an alternative is served then.
+contract.FactoryExplain _workItemExplain({
+  String what = 'The worker’s turn ended without finishing.',
+  String cause = 'environment',
+  List<String>? tried = const ['retried after a stall'],
+  String? recommendKind = 'retry',
+  String recommendLabel = 'Retry',
+  String recommendReason = 'Fix the disk space, then retry.',
+  List<(String, String, String)> alternatives = const [
+    ('stop', 'Pause', 'ends the item; its branch stays'),
+    ('set_route', 'Change the model', 'changes the model for the next step'),
+  ],
+  String detail =
+      'synthesizer reported an incomplete turn: no space left on device',
+  String? waiting,
+}) => contract.FactoryExplain(
+  what: what,
+  cause: cause,
+  tried: tried,
+  recommend: waiting != null || recommendKind == null
+      ? null
+      : contract.FactoryExplainAction(
+          kind: recommendKind,
+          label: recommendLabel,
+          consequence: 'starts the work again from where it stopped',
+          reason: recommendReason.isEmpty ? null : recommendReason,
+        ),
+  alternatives: waiting != null
+      ? null
+      : [
+          for (final (kind, label, consequence) in alternatives)
+            contract.FactoryExplainAction(
+              kind: kind,
+              label: label,
+              consequence: consequence,
+            ),
+        ],
+  detail: detail,
+  waiting: waiting,
 );
 
 /// The status of an item whose worker has a runtime the bridge cannot let the
@@ -10122,6 +10759,53 @@ NewWorkModel _composerModel() => NewWorkModel(
   notes: const {},
   models: () async => _marshalModelsConfig(),
 );
+
+/// A start composer whose Agent chip holds an external agent: with the model
+/// and effort it last offered ([withOptions]), or none yet, which leaves the
+/// Model chip on the agent's own and its note naming where models appear.
+NewWorkModel _externalComposerModel({required bool withOptions}) =>
+    NewWorkModel(
+      defaults: NewWorkDefaults.fromProject(
+        const contract.ProjectStatus(
+          root: '/home/u/marshal',
+          available: true,
+          trust: contract.TrustState.trustTrusted,
+          isolation: 'available',
+        ),
+      ),
+      recentPrompts: () async => const contract.RecentPrompts(prompts: []),
+      issues: (project) async => const [],
+      recipes: () async => const [],
+      spawn: (request) async => const contract.SpawnResult(agentID: 'a-9'),
+      options: const {},
+      notes: const {},
+      agents: (project) async => contract.ExternalAgents(
+        agents: {
+          'claude-agent': contract.ExternalAgent(
+            command: 'claude-agent',
+            title: 'Claude Agent',
+            options: withOptions ? _agentOptions().options : null,
+          ),
+        },
+        detected: const [],
+        projects: const [],
+        keyStore: 'keychain',
+        allowed: true,
+      ),
+      projectAgent: (project) async => 'claude-agent',
+    );
+
+/// The start composer with an external agent chosen and its overrides open,
+/// so the Model and Effort chips are what the shot shows.
+Widget _externalComposer({required bool withOptions, StateKind? state}) =>
+    ProjectComposer(
+      model: _externalComposerModel(withOptions: withOptions),
+      project: '/home/u/marshal',
+      host: 'local',
+      now: shellNow,
+      state: state,
+      initialOptionsOpen: true,
+    );
 
 /// One project's composer (agent-first Studio, task 2) with its unfinished
 /// [drafts] in the Options menu, or with none.
@@ -12652,7 +13336,7 @@ Widget _parkedTranscript(
         },
         readAt: held ? DateTime.utc(2026, 12, 10, 9, 26) : null,
       ),
-      density: Density.comfortable,
+      density: Density.reading,
       now: DateTime.utc(2026, 12, 10, 9, 30),
       host: 'studio-box',
       unreachableHost: unreachableHost,
@@ -12660,6 +13344,23 @@ Widget _parkedTranscript(
     ),
   );
 }
+
+/// A transcript in the Reading view (studio-transcripts).
+Widget _reading(
+  StackSnapshot snapshot, {
+  bool running = false,
+  FactoryJob? job,
+}) => SizedBox(
+  height: 700,
+  child: Transcript(
+    store: readingStore(snapshot),
+    view: ThreadViewState(),
+    running: running,
+    job: job,
+    onOpenChanges: (_, _) {},
+    now: DateTime.utc(2026, 12, 10, 9, 30),
+  ),
+);
 
 /// Settings › Factory's grants (multi-host factory design H4, H9): the factory
 /// work this host's owner grants other homes, per origin and project, in each

@@ -132,89 +132,9 @@ void main() {
     view.dispose();
   });
 
-  testWidgets('steps are numbered among steps, not rows', (tester) async {
-    final store = StackStore.seeded(
-      StackSnapshot(
-        sessionID: 's-1',
-        rev: 1,
-        roots: const ['turn:1'],
-        nodes: const [
-          WireNode(
-            id: 'turn:1',
-            kind: 'turn',
-            children: [
-              'msg:user',
-              'msg:1',
-              'step:1',
-              'tool:1',
-              'msg:2',
-              'step:2',
-            ],
-          ),
-          WireNode(
-            id: 'msg:user',
-            kind: 'message',
-            parent: 'turn:1',
-            message: WireMessage(role: 'user', content: 'Map the fixtures'),
-          ),
-          WireNode(
-            id: 'msg:1',
-            kind: 'message',
-            parent: 'turn:1',
-            message: WireMessage(role: 'assistant', content: 'Reading them'),
-          ),
-          WireNode(
-            id: 'step:1',
-            kind: 'step',
-            parent: 'turn:1',
-            step: WireStep(headline: 'Read the fixtures'),
-          ),
-          WireNode(
-            id: 'tool:1',
-            kind: 'tool',
-            parent: 'turn:1',
-            tool: WireTool(
-              name: 'file.read',
-              display: 'Read file',
-              verb: 'read',
-              calls: [WireCall(callID: 'c1', target: 'test/fixtures.go')],
-            ),
-          ),
-          WireNode(
-            id: 'msg:2',
-            kind: 'message',
-            parent: 'turn:1',
-            message: WireMessage(role: 'assistant', content: 'Rewriting them'),
-          ),
-          WireNode(
-            id: 'step:2',
-            kind: 'step',
-            parent: 'turn:1',
-            step: WireStep(headline: 'Rewrote the fixtures'),
-          ),
-        ],
-      ),
-    );
-    final view = ThreadViewState()..density = Density.full;
-    await pumpThread(tester, store: store, view: view);
-
-    // The prompt, a narration and a tool row sit before and between the
-    // steps; the second step is still the second step.
-    final numbers = [
-      for (final header in tester.widgetList<StepHeader>(
-        find.byType(StepHeader),
-      ))
-        header.number,
-    ];
-    expect(numbers, ['1', '2']);
-
-    store.dispose();
-    view.dispose();
-  });
-
   testWidgets('a folded step hides its children', (tester) async {
     final store = fixtureStore();
-    final view = ThreadViewState();
+    final view = ThreadViewState()..density = Density.full;
     await pumpThread(tester, store: store, view: view);
 
     expect(find.text('internal/acp/stack.go'), findsNWidgets(3));
@@ -224,78 +144,6 @@ void main() {
 
     expect(find.text('internal/acp/stack.go'), findsNWidgets(2));
     expect(find.text('Step number 1 mapped the fixtures'), findsOneWidget);
-
-    store.dispose();
-    view.dispose();
-  });
-
-  testWidgets('Conversation keeps prose; Activity shows steps; Detailed adds '
-      'output', (tester) async {
-    final store = StackStore.seeded(
-      StackSnapshot(
-        sessionID: 's-1',
-        rev: 1,
-        roots: const ['turn:1'],
-        nodes: const [
-          WireNode(id: 'turn:1', kind: 'turn', children: ['msg:1', 'step:1']),
-          WireNode(
-            id: 'msg:1',
-            kind: 'message',
-            parent: 'turn:1',
-            message: WireMessage(
-              role: 'assistant',
-              content: 'There are 96 files',
-            ),
-          ),
-          WireNode(
-            id: 'step:1',
-            kind: 'step',
-            parent: 'turn:1',
-            children: ['tool:1'],
-            step: WireStep(headline: 'Mapped the fixtures'),
-          ),
-          WireNode(
-            id: 'tool:1',
-            kind: 'tool',
-            parent: 'turn:1',
-            tool: WireTool(
-              name: 'file.read',
-              display: 'Read file',
-              verb: 'read',
-              calls: [
-                WireCall(callID: 'c1', target: 'a.go', output: 'the output'),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-    final view = ThreadViewState()..density = Density.outline;
-    await pumpThread(tester, store: store, view: view);
-
-    // Conversation keeps the agent's prose, not a numbered step row, and
-    // leaves the routine tool and its output out.
-    expect(find.text('There are 96 files'), findsOneWidget);
-    expect(find.text('Mapped the fixtures'), findsOneWidget);
-    expect(find.byType(StepHeader), findsNothing);
-    expect(find.byType(ToolRow), findsNothing);
-    expect(find.textContaining('the output'), findsNothing);
-
-    // Activity shows the step header and its tool row, still without output.
-    view.density = Density.comfortable;
-    await tester.pumpAndSettle();
-    expect(find.text('There are 96 files'), findsOneWidget);
-    expect(find.byType(StepHeader), findsOneWidget);
-    expect(find.byType(ToolRow), findsOneWidget);
-    expect(find.byType(OutputBlock), findsNothing);
-    expect(find.textContaining('the output'), findsNothing);
-
-    // Detailed renders every event and its output.
-    view.density = Density.full;
-    await tester.pumpAndSettle();
-    expect(find.byType(StepHeader), findsOneWidget);
-    expect(find.byType(OutputBlock), findsOneWidget);
-    expect(find.text('the output'), findsOneWidget);
 
     store.dispose();
     view.dispose();
@@ -379,86 +227,6 @@ void main() {
     expect(find.byType(ToolRow), findsNWidgets(2));
     expect(find.text('a.go'), findsOneWidget);
     expect(find.text('b.go'), findsOneWidget);
-
-    store.dispose();
-    view.dispose();
-  });
-
-  testWidgets('Conversation keeps outcomes, approvals and risks', (
-    tester,
-  ) async {
-    final store = StackStore.seeded(
-      StackSnapshot(
-        sessionID: 's-1',
-        rev: 1,
-        roots: const ['turn:1'],
-        nodes: const [
-          WireNode(id: 'turn:1', kind: 'turn', children: ['step:1', 'done:1']),
-          WireNode(
-            id: 'step:1',
-            kind: 'step',
-            parent: 'turn:1',
-            children: ['tool:1', 'tool:2'],
-            step: WireStep(headline: 'Did the work'),
-          ),
-          WireNode(
-            id: 'tool:1',
-            kind: 'tool',
-            parent: 'step:1',
-            tool: WireTool(
-              name: 'shell.run',
-              display: 'Run command',
-              verb: 'shell',
-              calls: [
-                WireCall(
-                  callID: 'c1',
-                  target: 'go test ./...',
-                  summaryLine: 'ok',
-                  exitCode: 0,
-                ),
-              ],
-            ),
-          ),
-          WireNode(
-            id: 'tool:2',
-            kind: 'tool',
-            parent: 'step:1',
-            tool: WireTool(
-              name: 'shell.run',
-              display: 'Run command',
-              verb: 'shell',
-              calls: [
-                WireCall(
-                  callID: 'c2',
-                  target: 'rm -rf build',
-                  risk: 'destructive',
-                  approval: 'pending',
-                ),
-              ],
-            ),
-          ),
-          WireNode(
-            id: 'done:1',
-            kind: 'completion',
-            parent: 'turn:1',
-            completion: WireCompletion(
-              source: 'job',
-              id: 'job-1',
-              label: 'shell.run',
-              outcome: 'done',
-            ),
-          ),
-        ],
-      ),
-    );
-    final view = ThreadViewState()..density = Density.outline;
-    await pumpThread(tester, store: store, view: view);
-
-    // The routine command is left out, and the risky approval and the
-    // outcome stay.
-    expect(find.text('go test ./...'), findsNothing);
-    expect(find.text('rm -rf build'), findsOneWidget);
-    expect(find.text('shell.run done'), findsOneWidget);
 
     store.dispose();
     view.dispose();
@@ -614,6 +382,7 @@ void main() {
       ),
     );
     final view = ThreadViewState();
+    unfold(store, view);
     tester.view.physicalSize = const Size(900, 700);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -651,13 +420,13 @@ void main() {
       ..following = false;
     await pumpThread(tester, store: store, view: view);
 
-    // Switching to Conversation scrolls the selected node into the window.
-    view.density = Density.outline;
+    // Switching views scrolls the selected node into the window.
+    view.density = Density.full;
     await tester.pumpAndSettle();
     expect(find.text('Step number 40 mapped the fixtures'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    view.density = Density.comfortable;
+    view.density = Density.reading;
     await tester.pumpAndSettle();
     expect(find.text('Step number 40 mapped the fixtures'), findsOneWidget);
 
@@ -989,7 +758,7 @@ void main() {
         ],
       ),
     );
-    final view = ThreadViewState();
+    final view = ThreadViewState()..density = Density.full;
     await pumpThread(tester, store: store, view: view);
 
     // Thinking is not the agent's reply: it names itself and starts folded,
@@ -1009,12 +778,6 @@ void main() {
       find.textContaining('The fixtures it reads matter more'),
       findsOneWidget,
     );
-
-    // Outline density is headlines only, so thinking is not drawn at all.
-    view.density = Density.outline;
-    await tester.pumpAndSettle();
-    expect(find.byType(Notice), findsNothing);
-    expect(find.textContaining('The parser is the first stop.'), findsNothing);
 
     store.dispose();
     view.dispose();
@@ -1165,7 +928,7 @@ void main() {
 
   testWidgets('the receipt stands apart', (tester) async {
     final store = fixtureStore();
-    final view = ThreadViewState();
+    final view = ThreadViewState()..density = Density.full;
     // An ask with no step is pinned after the last row, so the receipt has a
     // row below it and the space under it is measured rather than assumed.
     await pumpThread(
@@ -1355,20 +1118,20 @@ void main() {
     final view = ThreadViewState();
     await pumpThread(tester, store: store, view: view);
 
-    // The header shows the visible label in force and switches the view.
-    expect(find.text('Activity'), findsOneWidget);
-    await tester.tap(find.text('Activity'));
+    // The header shows the view in force and switches it.
+    expect(find.text('Reading'), findsOneWidget);
+    await tester.tap(find.text('Reading'));
     await tester.pump();
     await tester.pump();
-    await tester.tap(find.text('Conversation'));
+    await tester.tap(find.text('Everything'));
     await tester.pumpAndSettle();
 
-    expect(view.density, Density.outline);
-    expect(find.text('Conversation'), findsOneWidget);
-    // The Enter help string names the same three visible labels.
+    expect(view.density, Density.full);
+    expect(find.text('Everything'), findsOneWidget);
+    // The Enter help string names the same two views.
     expect(
       threadKeys.firstWhere((entry) => entry.key == 'Enter').description,
-      'Cycle Conversation, Activity and Detailed',
+      'Switch between Reading and Everything',
     );
 
     store.dispose();

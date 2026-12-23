@@ -250,18 +250,18 @@ void main() {
     view.dispose();
   });
 
-  testWidgets('Enter cycles the density', (tester) async {
+  testWidgets('Enter switches the view', (tester) async {
     final store = fixtureStore();
     final view = ThreadViewState();
     await pumpThread(tester, store: store, view: view);
 
-    expect(view.density, Density.comfortable);
+    expect(view.density, Density.reading);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(view.density, Density.full);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
-    expect(view.density, Density.outline);
+    expect(view.density, Density.reading);
 
     store.dispose();
     view.dispose();
@@ -343,7 +343,7 @@ void main() {
     await tester.pump();
 
     expect(view.cursor, 'step:2');
-    expect(view.density, Density.comfortable);
+    expect(view.density, Density.reading);
     expect(tester.takeException(), isNull);
 
     store.dispose();

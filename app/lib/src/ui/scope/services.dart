@@ -200,7 +200,7 @@ class Preferences {
   const Preferences({
     this.readPreference,
     this.writePreference,
-    this.density = Density.comfortable,
+    this.density = Density.reading,
   });
 
   final String? Function(String key)? readPreference;

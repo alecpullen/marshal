@@ -50,7 +50,11 @@ class WorkItemHeader extends StatelessWidget {
     this.secondary,
     this.more = const [],
     required this.meta,
+    this.onOpenWork,
   });
+
+  /// Opens Work from the breadcrumb.
+  final VoidCallback? onOpenWork;
 
   final String project;
 
@@ -142,7 +146,16 @@ class WorkItemHeader extends StatelessWidget {
       children: [
         Text(project, style: small),
         slash(),
-        Text('Work', style: small),
+        if (onOpenWork case final open?)
+          Press(
+            onTap: open,
+            builder: (context, state) => Text(
+              'Work',
+              style: e.small.tint(state.hovered ? e.fg : e.muted),
+            ),
+          )
+        else
+          Text('Work', style: small),
         slash(),
         Tip(
           message: 'Copy id',

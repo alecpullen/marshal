@@ -31,7 +31,7 @@ void main() {
         height: 520,
         child: ParkedTranscriptBody(
           store: store,
-          density: Density.comfortable,
+          density: Density.reading,
           now: DateTime.utc(2026, 12, 20, 12),
           host: 'home',
           unreachableHost: 'strix',
@@ -66,7 +66,7 @@ void main() {
         height: 520,
         child: ParkedTranscriptBody(
           store: store,
-          density: Density.comfortable,
+          density: Density.reading,
           now: DateTime.utc(2026, 12, 20, 12),
           host: 'home',
           live: () => const SizedBox.shrink(),

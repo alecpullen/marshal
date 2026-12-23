@@ -9,7 +9,7 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' show stopLabel;
 import 'package:marshal_app/src/ui/factory/plan_change_card.dart';
 import 'package:marshal_app/src/ui/factory/stop_confirm.dart';
-import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
+import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
@@ -156,9 +156,6 @@ void main() {
                 'rack': false,
                 'rack:parked': false,
               }),
-              // Pinned, so the item is the panel these tests read
-              // (floor-attention D6).
-              floorPinnedPreference => 'true',
               _ => null,
             },
             threadStore: (thread) => StackStore.seeded(
@@ -186,7 +183,7 @@ void main() {
     // "Needed by" is read from the host's items, which the Floor's item view
     // must be given for the section to exist at all: without them the same
     // item showed no edges on the Floor and both on its own page.
-    final panel = find.byType(FloorItemView);
+    final panel = find.byType(WorkItemScreen);
     expect(panel, findsOneWidget);
     expect(
       find.descendant(of: panel, matching: find.text('Needed by')),
@@ -203,7 +200,7 @@ void main() {
     await tester.ensureVisible(dependent);
     await tester.tap(dependent);
     await settle(tester);
-    final swapped = find.byType(FloorItemView);
+    final swapped = find.byType(WorkItemScreen);
     expect(
       find.descendant(of: swapped, matching: find.text('Needed by')),
       findsNothing,
@@ -225,7 +222,7 @@ void main() {
 
     await tester.tap(
       find.descendant(
-        of: find.byType(FloorItemView),
+        of: find.byType(WorkItemScreen),
         matching: find.text(stopLabel),
       ),
     );
@@ -261,7 +258,7 @@ void main() {
   ) async {
     final fixture = await pumpStudio(tester, items: [planChangeItem()]);
 
-    final panel = find.byType(FloorItemView);
+    final panel = find.byType(WorkItemScreen);
     expect(panel, findsOneWidget);
 
     // The card the work item page draws is drawn here too, with the same
@@ -276,7 +273,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      tester.widget<FloorItemView>(panel).onAuthorizePlanChange,
+      tester.widget<WorkItemScreen>(panel).onAuthorizePlanChange,
       isNotNull,
     );
 

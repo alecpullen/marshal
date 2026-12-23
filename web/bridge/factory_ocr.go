@@ -1281,11 +1281,19 @@ func factoryOCRRunSameRange(a, b FactoryOCRRun) bool {
 		a.OCRHeadSHA == b.OCRHeadSHA
 }
 
+// factoryOCRRunCancelled reports whether run was cut short by a cancellation,
+// such as a daemon restart. It holds no evidence, so a later review step on the
+// round replaces it instead of reusing it.
+func factoryOCRRunCancelled(run *FactoryOCRRun) bool {
+	return run != nil && run.State == factoryOCRStateUnavailable && run.ReasonCode == "cancelled"
+}
+
 // factoryOCRRunReusable reports whether a round already holds a settled run
 // for want. A settled unavailable run is reused too: interruption is recorded
-// once, and a resume does not repeat paid work (D4).
+// once, and a resume does not repeat paid work (D4). A cancelled run is the
+// exception: it holds no evidence, so the review runs OCR again.
 func factoryOCRRunReusable(run *FactoryOCRRun, want FactoryOCRRun) bool {
-	if run == nil || run.State == factoryOCRStateRunning {
+	if run == nil || run.State == factoryOCRStateRunning || factoryOCRRunCancelled(run) {
 		return false
 	}
 	return factoryOCRRunSameKey(*run, want) &&
@@ -1363,7 +1371,12 @@ func factoryOCRStartGuard(i *FactoryItem, effectID string, run FactoryOCRRun) er
 			// Already started for this exact key: keep the durable record.
 			return ErrFactoryOCRAlreadyRecorded
 		}
-		return fmt.Errorf("%w: the round already carries ocr evidence for another range or state", ErrFactoryConflict)
+		// A cancelled run holds no evidence: the same run started again
+		// replaces it. Every other settled run, and a cancelled one for another
+		// key, is still refused.
+		if !(factoryOCRRunCancelled(r.OCRRun) && factoryOCRRunSameKey(*r.OCRRun, run)) {
+			return fmt.Errorf("%w: the round already carries ocr evidence for another range or state", ErrFactoryConflict)
+		}
 	}
 	copied := run
 	r.OCRRun = &copied
@@ -1490,7 +1503,8 @@ var errFactoryOCRAdoptNoChange = errors.New("factory: ocr run not adopted")
 // factoryOCRRunAdopt moves the round's settled run to a later review effect of
 // the same round, so a continued review reads the evidence already there. It
 // answers false, and changes nothing, when the round has no run, the run
-// already belongs to want's effect, it is still running, or its range differs.
+// already belongs to want's effect, it is still running, it was cancelled, or
+// its range differs.
 func (c *FactoryController) factoryOCRRunAdopt(itemID, effectID string, want FactoryOCRRun) (bool, error) {
 	_, err := c.factoryOCRRunMutate(itemID, effectID, "adopt", func(dst *FactoryItem) error {
 		_, ri, err := factoryOCRPendingReviewRound(dst, effectID)
@@ -1499,7 +1513,7 @@ func (c *FactoryController) factoryOCRRunAdopt(itemID, effectID string, want Fac
 		}
 		r := &dst.Rounds[ri]
 		if r.OCRRun == nil || r.OCRRun.EffectID == want.EffectID ||
-			r.OCRRun.State == factoryOCRStateRunning || !factoryOCRRunSameRange(*r.OCRRun, want) {
+			r.OCRRun.State == factoryOCRStateRunning || factoryOCRRunCancelled(r.OCRRun) || !factoryOCRRunSameRange(*r.OCRRun, want) {
 			return errFactoryOCRAdoptNoChange
 		}
 		copied := *r.OCRRun
@@ -1551,11 +1565,13 @@ func factoryOCRSetAsideGuard(i *FactoryItem, effectID string, run FactoryOCRRun)
 		return fmt.Errorf("%w: the round head moved before the ocr set-aside", ErrFactoryConflict)
 	}
 	if r.OCRRun != nil && r.OCRRun.EffectID == effectID {
-		if !factoryOCRRunSameKey(*r.OCRRun, run) || r.OCRRun.State != factoryOCRStateRunning {
+		// A pre-launch running entry is superseded by its terminal outcome, and
+		// a cancelled run holds no evidence and is replaced by the same key; a
+		// run that never launched is never left looking cancelled.
+		if !factoryOCRRunSameKey(*r.OCRRun, run) ||
+			(r.OCRRun.State != factoryOCRStateRunning && !factoryOCRRunCancelled(r.OCRRun)) {
 			return fmt.Errorf("%w: the round already carries ocr evidence for another range or state", ErrFactoryConflict)
 		}
-		// A pre-launch running entry is superseded by its terminal outcome;
-		// a run that never launched is never left looking cancelled.
 	}
 	copied := run
 	r.OCRRun = &copied

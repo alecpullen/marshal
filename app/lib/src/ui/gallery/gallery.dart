@@ -116,6 +116,9 @@ class _GalleryState extends State<Gallery> {
         ..._section('RankedList', _rankedLists()),
         ..._section('NavRow', _navRows()),
         ..._section('NavPanel', _navPanels()),
+        ..._section('BrandMark, SearchButton', _brand()),
+        ..._section('SplitFrame, ListHeader', _splitFrames()),
+        ..._section('HoverMenu', _hoverMenus()),
         ..._section('AskCard', _asks()),
         ..._section('WhyBlock', _whyBlocks()),
         ..._section('DetailPane', _detailPanes()),
@@ -123,6 +126,9 @@ class _GalleryState extends State<Gallery> {
         ..._section('ThreadRow', _threads()),
         ..._section('TurnPrompt', _turnPrompts()),
         ..._section('StepHeader', _stepHeaders()),
+        ..._section('TaskCard', _taskCards()),
+        ..._section('WorkLine', _workLines()),
+        ..._section('FindingRow', _findingRows()),
         ..._section('ToolRow', _toolRows()),
         ..._section('Narration', _narrations()),
         ..._section('Notice', _notices()),
@@ -510,6 +516,54 @@ class _GalleryState extends State<Gallery> {
     Meter(label: 'studio-box', value: '6 of 8 slots', fraction: 0.75),
     Meter(label: 'Local daemon', value: '1 of 2 slots', fraction: 0.5),
     Meter.fault(label: 'vps-syd', value: 'unreachable 4m', fraction: 0),
+    Meter(label: 'week', value: '40%', fraction: 0.4, onTap: _nothing),
+  ];
+
+  static void _nothing() {}
+
+  /// Marshal's mark and the sidebar's search.
+  List<Widget> _brand() => [
+    const Align(alignment: Alignment.centerLeft, child: BrandMark()),
+    _narrow(
+      Layout.sidebarLabelled,
+      SearchButton(
+        label: 'Search or run a command',
+        shortcut: '⌘K',
+        onTap: _nothing,
+      ),
+    ),
+  ];
+
+  List<Widget> _hoverMenus() => [
+    _narrow(
+      Layout.workList,
+      HoverMenu(
+        choices: const [
+          MenuChoice('Hold', 'Keep it from starting', onSelect: null),
+        ],
+        tooltip: 'Row actions',
+        builder: (context, trailing) => Row(
+          children: [
+            const Expanded(
+              child: Text('A row whose fact gives way to its menu'),
+            ),
+            trailing(const Text('6h')),
+          ],
+        ),
+      ),
+    ),
+  ];
+
+  /// A list column beside its page, with the column's head.
+  List<Widget> _splitFrames() => [
+    _narrow(Layout.workList, const ListHeader(title: 'Work', count: 4)),
+    SizedBox(
+      height: Space.s32 * 4,
+      child: SplitFrame(
+        list: const ListHeader(title: 'Conversations'),
+        page: const Center(child: Text('Choose a conversation')),
+      ),
+    ),
   ];
 
   /// The one chart: a single series in `fg`, and bars whose height is a
@@ -871,6 +925,18 @@ class _GalleryState extends State<Gallery> {
   ];
 
   List<Widget> _workRows() => [
+    _narrow(
+      Layout.workList,
+      WorkRow(
+        status: Status.running,
+        title: 'Checks station on the assembly line',
+        sentence: 'Implementer is working · step 4 of 7',
+        age: '40m',
+        onTap: _noop,
+        selected: true,
+        form: WorkRowForm.list,
+      ),
+    ),
     LayoutBuilder(
       builder: (context, box) {
         final form = box.maxWidth < Layout.narrow
@@ -1085,6 +1151,20 @@ class _GalleryState extends State<Gallery> {
         AskAction('Keep to reconnects', primary: true, onTap: () {}),
         AskAction('Expand scope', onTap: () {}),
         AskAction('Discuss', onTap: () {}),
+      ],
+    ),
+    // A stop told plainly carries its cause in a pill beside the wait
+    // (factory decision cards R3).
+    AskCard(
+      kind: AskKind.decision,
+      title: 'The worker’s turn ended without finishing.',
+      body: 'Already tried:\n• retried after a stall',
+      cause: 'environment',
+      waiting: '3m',
+      source: 'marshal › Reliable session recovery',
+      actions: [
+        AskAction('Retry', primary: true, onTap: () {}),
+        AskAction('Pause', onTap: () {}),
       ],
     ),
     AskCard(
@@ -1748,6 +1828,23 @@ class _GalleryState extends State<Gallery> {
             indent: true,
             onTap: () {},
           ),
+          NavRow(
+            label: 'go-service',
+            mark: Status.running,
+            count: 2,
+            menu: const [
+              MenuChoice('Project page', 'Open the project', onSelect: null),
+            ],
+            menuTooltip: 'Project actions',
+            onTap: () {},
+          ),
+          NavRow(
+            icon: Glyphs.arrow_merge,
+            label: 'Pull requests',
+            note: '1 ready',
+            noteTone: Status.ready,
+            onTap: () {},
+          ),
         ],
       ),
     ),
@@ -1787,10 +1884,20 @@ class _GalleryState extends State<Gallery> {
     Widget panel(NavPanel panel) => SizedBox(height: 360, child: panel);
     return [
       _row([
-        panel(NavPanel(expanded: false, onToggle: () {}, items: places)),
+        panel(
+          NavPanel(
+            expanded: false,
+            onToggle: () {},
+            brand: 'Marshal',
+            brandAction: IconBtn(Glyphs.plus, tooltip: 'New', onTap: () {}),
+            items: places,
+          ),
+        ),
         panel(
           NavPanel(
             onToggle: () {},
+            brand: 'Marshal',
+            brandAction: IconBtn(Glyphs.plus, tooltip: 'New', onTap: () {}),
             items: places,
             header: const Padding(
               padding: EdgeInsets.symmetric(horizontal: Space.s8),
@@ -2002,30 +2109,114 @@ class _GalleryState extends State<Gallery> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const StepHeader(
-            number: '1',
             headline: 'Mapped the fixtures and who reads them',
-            took: '41s',
+            result: 'Read 9 files',
           ),
           const StepHeader(
-            number: '2',
             headline: 'Removed the fixtures that are plainly dead',
-            took: '1m 08s',
+            result: '2 failed',
+            resultFailed: true,
             foldable: true,
             onTap: _noop,
           ),
           const StepHeader(
-            number: '3',
             headline: 'Waiting for your call on testdata/legacy',
+            large: true,
             live: true,
           ),
           StepHeader(
-            number: '4',
             headline: 'Ran the suite',
-            took: '2m 01s',
+            result: 'Tests passed',
             foldable: true,
             folded: true,
             onTap: _noop,
           ),
+        ],
+      ),
+    ),
+  ];
+
+  /// The rows a transcript folds behind: the task a long prompt is, the line
+  /// for a finished turn's work, and a recorded review's findings.
+  List<Widget> _taskCards() => [
+    _narrow(
+      Layout.reading,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TaskCard(
+            title: 'Review R6, round 1',
+            summary:
+                'Check the finished change against its approved plan and '
+                'report what must be fixed.',
+            body: '',
+            open: false,
+            onToggle: _noop,
+            links: const [
+              LabelLink('Plan', onTap: _noop),
+              LabelLink('Spec', onTap: _noop),
+              LabelLink('Changes to review', onTap: _noop),
+            ],
+          ),
+          const TaskCard(
+            excerpt:
+                'Move the fixtures into one package and delete the ones '
+                'nothing reads.',
+            body: '',
+            open: false,
+            onToggle: _noop,
+          ),
+          const TaskCard(
+            body:
+                'Move the fixtures into one package.\n\nThen delete the rest.',
+            open: true,
+            onToggle: _noop,
+          ),
+        ],
+      ),
+    ),
+  ];
+
+  List<Widget> _workLines() => [
+    _narrow(
+      Layout.reading,
+      const Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          WorkLine(
+            words: 'Worked for 13 min · 4 steps',
+            open: false,
+            onTap: _noop,
+          ),
+          WorkLine(
+            words: 'Worked for 2 min · 2 steps',
+            failed: '2 commands failed',
+            open: true,
+            onTap: _noop,
+          ),
+        ],
+      ),
+    ),
+  ];
+
+  List<Widget> _findingRows() => [
+    _narrow(
+      Layout.reading,
+      const Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FindingRow(
+            title: 'The deck builds its own list of actions',
+            severity: 'blocking',
+            detail: 'The plan asked for the ones the list already offers.',
+            file: 'app/lib/src/model/now_asks.dart:42',
+          ),
+          FindingRow(
+            title: 'A question with no text still gets buttons',
+            severity: 'should-fix',
+            file: 'web/bridge/occurrences.go',
+          ),
+          FindingRow(title: 'Wording only', severity: 'nit'),
         ],
       ),
     ),

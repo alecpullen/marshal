@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -577,6 +578,36 @@ func (s *State) AddReflection(content string, candidate ReflectionCandidate) (Me
 	return msg, nil
 }
 
+// citationMessageIDsLocked resolves each validated citation reference against
+// the current in-memory transcript, mapping the original citation key to the
+// cited submitted user message's durable row id. Unknown references and
+// transient (unpersisted) messages contribute nothing. s.mu must be held.
+func (s *State) citationMessageIDsLocked(turns []string) map[string]int64 {
+	var out map[string]int64
+	for _, turn := range turns {
+		ref := strings.TrimSpace(turn)
+		ref = strings.TrimPrefix(ref, "Turns ")
+		n, err := strconv.ParseInt(ref, 10, 64)
+		if err != nil || n <= 0 {
+			continue
+		}
+		m, ok := s.msgByID[n]
+		if !ok || m.Role != RoleUser || m.DBID <= 0 {
+			continue
+		}
+		switch m.ContentType {
+		case "", ContentTypePlain, ContentTypeMarkdown:
+		default:
+			continue
+		}
+		if out == nil {
+			out = make(map[string]int64, len(turns))
+		}
+		out[turn] = m.DBID
+	}
+	return out
+}
+
 // AddReflectionQueued commits the Reflection entry exactly as AddReflection does
 // and, when candidate carries project lessons, queues them as project suggestions
 // in the SAME project-database transaction through db.SaveReflectionCommit: the
@@ -616,6 +647,7 @@ func (s *State) AddReflectionQueued(content string, candidate ReflectionCandidat
 					Generation: candidate.Generation,
 					Rationale:  l.Rationale,
 					Turns:      l.Turns,
+					MessageIDs: s.citationMessageIDsLocked(l.Turns),
 				},
 			})
 		}

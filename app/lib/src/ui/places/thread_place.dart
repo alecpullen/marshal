@@ -35,6 +35,7 @@ import '../shell/shell.dart'
         ThreadInspector,
         draftsScopeMoved,
         reviewForPlan;
+import '../thread/link_scope.dart';
 import '../thread/child_panel.dart';
 import '../thread/plan_handoff_sheet.dart';
 import '../thread/share_sheet.dart';
@@ -428,7 +429,7 @@ class ThreadPlace extends StatefulWidget {
     this.onAnswer,
     this.now,
     this.pulls,
-    this.density = Density.comfortable,
+    this.density = Density.reading,
     this.handoffFor,
     this.planHandoffFor,
     this.deleteSessionFor,
@@ -813,9 +814,13 @@ class ThreadPlaceState extends State<ThreadPlace> {
             width: Layout.inspector,
             height: Layout.inspector,
             child: Builder(
-              builder: (sheetContext) => _sidePanel(
-                side,
-                onExpand: () => _expandSide(side, sheetContext),
+              builder: (sheetContext) => LinkScope.carry(
+                context,
+                sheetContext,
+                child: _sidePanel(
+                  side,
+                  onExpand: () => _expandSide(side, sheetContext),
+                ),
               ),
             ),
           ),
@@ -901,6 +906,10 @@ class ThreadPlaceState extends State<ThreadPlace> {
       view: _view,
       asks: widget.asks,
       onAnswer: widget.onAnswer,
+      onOpenWorkItem: widget.onOpen == null
+          ? null
+          : (host, id) =>
+                widget.onOpen!(Place(PlaceKind.thread, host: host, id: id)),
       now: widget.now,
       // The child this screen shows, when the place names one (agent control,
       // decision 1): its breadcrumb, its state and its controls read the

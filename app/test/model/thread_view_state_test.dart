@@ -2,15 +2,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 
 void main() {
-  test('density cycles outline, comfortable, full, outline', () {
-    final view = ThreadViewState()..density = Density.outline;
-
-    view.cycleDensity();
-    expect(view.density, Density.comfortable);
+  test('density switches between Reading and Everything', () {
+    final view = ThreadViewState();
+    expect(view.density, Density.reading);
     view.cycleDensity();
     expect(view.density, Density.full);
     view.cycleDensity();
-    expect(view.density, Density.outline);
+    expect(view.density, Density.reading);
     view.dispose();
   });
 
@@ -62,10 +60,9 @@ void main() {
     view.dispose();
   });
 
-  test('the three levels are named Conversation, Activity and Detailed', () {
-    expect(Density.outline.words, 'Conversation');
-    expect(Density.comfortable.words, 'Activity');
-    expect(Density.full.words, 'Detailed');
+  test('the two views are named Reading and Everything', () {
+    expect(Density.reading.words, 'Reading');
+    expect(Density.full.words, 'Everything');
   });
 
   test('a group starts collapsed and toggles and expands by first ID', () {

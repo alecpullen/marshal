@@ -80,7 +80,7 @@ func (rt *Runtime) SetExternalAgentOption(id, value string) ([]acpwire.AgentOpti
 	engine := rt.External
 	rt.mu.Unlock()
 	if engine == nil {
-		return nil, fmt.Errorf("This session does not run on an external agent.")
+		return nil, &session.OptionRefusal{Message: "This session does not run on an external agent."}
 	}
 	return engine.SetOption(id, value)
 }

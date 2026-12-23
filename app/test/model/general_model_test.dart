@@ -14,7 +14,7 @@ void main() {
     expect(preferences.brightness, Brightness.dark);
     expect(preferences.appearanceWords, 'Dark');
     expect(preferences.density, Density.full);
-    expect(preferences.densityWords, 'Detailed');
+    expect(preferences.densityWords, 'Everything');
   });
 
   test('an unknown saved name is ignored', () {
@@ -27,7 +27,7 @@ void main() {
 
     expect(preferences.appearance, Appearance.system);
     expect(preferences.brightness, isNull);
-    expect(preferences.density, Density.comfortable);
+    expect(preferences.density, Density.reading);
   });
 
   test('a change is saved', () {
@@ -39,12 +39,12 @@ void main() {
     preferences.setAppearance(Appearance.dark);
     expect(saved, {'appearance': 'dark'});
 
-    preferences.setDensity(Density.outline);
-    expect(saved, {'appearance': 'dark', 'density': 'outline'});
+    preferences.setDensity(Density.full);
+    expect(saved, {'appearance': 'dark', 'density': 'full'});
 
     // Choosing what is already chosen changes nothing, so nothing is written.
     preferences.setAppearance(Appearance.dark);
-    expect(saved, {'appearance': 'dark', 'density': 'outline'});
+    expect(saved, {'appearance': 'dark', 'density': 'full'});
   });
 
   // Native apps D3, task 2: Settings › General shows the mode and lets the

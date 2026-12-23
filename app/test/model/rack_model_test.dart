@@ -821,10 +821,22 @@ void main() {
         id: 'a-impl',
         agent: 'Claude Agent',
         model: 'Opus 5.6',
-        provider: 'ollama-cloud',
-        preset: 'ollama-cloud/deepseek-v4.1-flash',
       );
       expect(routeLineOf(external), 'Claude Agent · Opus 5.6');
+      // A daemon without part 1 still reports Marshal's provider and preset
+      // for an external session: its model is Marshal's too, never named (O7).
+      expect(
+        routeLineOf(
+          _agentThread(
+            id: 'a-impl',
+            agent: 'Claude Agent',
+            model: 'deepseek-v4.1-flash',
+            provider: 'ollama-cloud',
+            preset: 'ollama-cloud/deepseek-v4.1-flash',
+          ),
+        ),
+        'Claude Agent',
+      );
       expect(
         routeLineOf(_agentThread(id: 'a-impl', agent: 'Claude Agent')),
         'Claude Agent',

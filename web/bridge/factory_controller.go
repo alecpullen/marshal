@@ -1064,10 +1064,14 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 		last.Kind == "implement" && last.Status == "completed" && last.WorkerRole == "implementer" &&
 		last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "complete" &&
 		factoryRoundUnpublished(i) {
-		// Only a genuinely finished round resumes into publish. A turn that
-		// ended with needs_input asked the person a question and is not finished:
-		// its next step is the round's next implement, never a publish of a head
-		// the question may still change.
+		// Only a genuinely finished round resumes into publish (or the restack
+		// its unpublished base is owed). A turn that ended with needs_input
+		// asked the person a question and is not finished: its next step is the
+		// round's next implement, never a publish of a head the question may
+		// still change.
+		if step := factoryUnpublishedRoundStep(i); step != "" {
+			return step
+		}
 		return "publish"
 	}
 	_, e, err := AdvanceFactory(cleared, FactoryObservation{}, now)
@@ -1102,6 +1106,42 @@ func factoryRoundUnpublished(i FactoryItem) bool {
 		}
 	}
 	return true
+}
+
+// factoryUnpublishedRoundStep answers the step an unpublished round is owed
+// instead of a spawn (spec D4): a restack when the round's base is not the
+// item's stacked base, and a publish when it is. It stays empty when the item
+// has no implementer that is not retired to run either, so a lost implementer
+// still spawns.
+func factoryUnpublishedRoundStep(i FactoryItem) string {
+	if len(i.Rounds) == 0 || !factoryRoundUnpublished(i) {
+		return ""
+	}
+	if factoryWorker(i, "implementer") == nil {
+		return ""
+	}
+	// An item with no stack of its own has no stacked base to restack onto:
+	// the effects layer refuses a restack without a stack. Whatever moved the
+	// round's base (a conflict repair leaves an unstacked item's own base
+	// alone), its unpublished round owes a publish.
+	if i.Stack == nil {
+		return "publish"
+	}
+	if r := i.Rounds[len(i.Rounds)-1]; r.BaseSHA != i.BaseSHA {
+		return "restack"
+	}
+	return "publish"
+}
+
+// factoryRestackOldBase is the base a restack replays the item's own commits
+// from: the base the newest round stood on, else the base the last completed
+// stack or restack recorded on the item, never a base a plan the retry makes
+// has yet to stand on.
+func factoryRestackOldBase(i FactoryItem) string {
+	if n := len(i.Rounds); n > 0 && i.Rounds[n-1].BaseSHA != "" {
+		return i.Rounds[n-1].BaseSHA
+	}
+	return i.BaseSHA
 }
 
 // factoryParkedWaiting reports whether effect e is a park journalled by
@@ -1150,7 +1190,17 @@ func factoryParkedResumeTo(i FactoryItem) string {
 		if prev.ResumeTo == "" && factoryRoundUnpublished(i) {
 			// The park recorded no step because the round's head had never
 			// reached the remote: the resumed worker publishes it.
+			if step := factoryUnpublishedRoundStep(i); step != "" {
+				return step
+			}
 			return "publish"
+		}
+		if prev.ResumeTo == "spawn" {
+			// A spawn over an unpublished round is answered by the step the
+			// round is owed (spec D4).
+			if step := factoryUnpublishedRoundStep(i); step != "" {
+				return step
+			}
 		}
 		return prev.ResumeTo
 	}
@@ -1381,6 +1431,11 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 	}
 	if base != "" {
 		e.ExpectedBase = base
+	}
+	if kind == "restack" {
+		// The restack's own-commit range starts at the base the item stood on
+		// before the retry planned its new one (spec D1).
+		e.ExpectedBase = factoryRestackOldBase(*i)
 	}
 	if e.ExpectedBase == "" {
 		e.ExpectedBase = i.BaseSHA
@@ -2220,6 +2275,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 			kind = "spawn"
 			role = "implementer"
+			if step := factoryUnpublishedRoundStep(i); step != "" {
+				// An unpublished round with a live implementer is carried by a
+				// restack or a publish, never a spawn (spec D4).
+				kind = step
+			}
 		case "spawn":
 			if last.Outcome != nil && last.Outcome.Error != "" {
 				// A failed spawn made no worker, so the retry spawns again:
@@ -2227,6 +2287,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// there.
 				kind = "spawn"
 				role = last.WorkerRole
+				if role == "implementer" {
+					if step := factoryUnpublishedRoundStep(i); step != "" {
+						// The item has an unpublished round and its implementer
+						// still has its checkout: the retry carries the round
+						// instead of spawning over it (spec D3, D4).
+						kind = step
+					}
+				}
 			} else if last.WorkerRole == "implementer" && !factoryPROnBranch(i) {
 				// The new branch has no pull request of the item's own yet
 				// (factoryPROnBranch), so it is seeded as a first run's is.
@@ -2500,6 +2568,13 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// is cleared. A park or a resume of its own worker is the
 				// parked state itself, which the rules below already continue.
 				kind = last.ResumeTo
+				if kind == "spawn" {
+					// A spawn over an unpublished round is answered by the step
+					// the round is owed (spec D3, D4).
+					if step := factoryUnpublishedRoundStep(i); step != "" {
+						kind = step
+					}
+				}
 				if kind == "restack" && restackDeferred {
 					// The round the answer unblocks comes before the restack
 					// the park recorded.
@@ -3738,8 +3813,9 @@ func factoryFindingAnswerFixed(answers []FindingAnswer, id string) bool {
 // back for repair (design D5): an unfixed earlier finding, a finding inside the
 // repair's diff (a should-fix finding not marked outsideRepair, or any blocking
 // finding). A should-fix finding outside the repair does not send it back, and
-// a nit never does. The first review keeps its rule: every should-fix finding
-// sends the change back.
+// a nit never does, but a defect the item's change introduced is never outside
+// the repair (design D1). The first review keeps its rule: every should-fix
+// finding sends the change back.
 func factoryRoundReviewSendsBack(i FactoryItem, r FactoryRound) bool {
 	if r.Review == nil {
 		return false
@@ -4772,7 +4848,9 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 		} else {
 			// The round records the review as the reviewer reported it: a
 			// finding in code the repair did not touch carries the reviewer's
-			// outsideRepair label (design D5), and its severity stands.
+			// outsideRepair label (design D5), and its severity stands. A
+			// defect the item's change introduced is not outside the repair
+			// (design D1).
 			review := *outcome.Report
 			r.Review = &review
 			r.FinishedAt = now
@@ -7614,6 +7692,17 @@ func (c *FactoryController) retryNeedConflictStack(ctx context.Context, i Factor
 	next := factoryCopy(i)
 	next.Stack = &stack
 	next.History = append(next.History, FactoryEvent{At: now, Kind: "need_conflict_retry", Message: "a need moved or merged; stacking is tried again", Auto: true})
+	if factoryStackMade(i) {
+		// The item already stood on a base of its own: the retry continues with
+		// a restack, which the derivation plans from the stack left restacking
+		// (spec D1).
+		stack.State = factoryStackRestacking
+		next.Stack = &stack
+		next.State = "checking"
+	} else {
+		// An item that never had a base is stacked as a first run is.
+		next.State = "queued"
+	}
 	retried, err := c.internalUpdate(i, "need_conflict_retry", func(dst *FactoryItem) error {
 		*dst = next
 		dst.Version = i.Version
@@ -7621,6 +7710,9 @@ func (c *FactoryController) retryNeedConflictStack(ctx context.Context, i Factor
 	})
 	if err != nil {
 		return err
+	}
+	if factoryStackMade(i) {
+		return nil
 	}
 	return c.stackQueued(ctx, retried, view)
 }
@@ -8534,6 +8626,12 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 		// not start at all.
 		c.pendingSlots[e.ID] = struct{}{}
 	}
+	// The dispatch is counted as running work from the moment the journal holds
+	// it dispatched, not from the moment its goroutine starts: Quiesce waits on
+	// c.active before it reads the journal for its shutdown pass, so a dispatch
+	// caught between the append and the prompt settles its own outcome before
+	// Quiesce can look (design D2).
+	c.active.Add(1)
 	c.mu.Unlock()
 	// The reservation is taken and the append is durable, so the item behind
 	// this one may take its own: the ticket is released before the prompt is
@@ -8551,11 +8649,18 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 	}
 	c.mu.Lock()
 	if c.closing {
+		// The controller closed between the append that dispatched the step and
+		// the turn that would send its prompt: nothing started, so the step goes
+		// back to prepared rather than staying dispatched for Quiesce to stamp
+		// uncertain (design D2).
+		settleErr := c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: the controller closed before the prompt was sent", ErrFactoryNotStarted))
 		c.mu.Unlock()
 		if factoryLaneEffects[e.Kind] {
 			c.releasePendingSlot(e.ID)
 		}
 		release()
+		c.active.Done()
+		c.logItemError(dispatched.ID, settleErr)
 		return nil
 	}
 	// A turn's host work and a profile pre-publish push already ran off the
@@ -8572,7 +8677,6 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 	}
 	execCtx, cancel := context.WithCancel(ctx)
 	c.execCancels[e.ID] = cancel
-	c.active.Add(1)
 	go func() {
 		defer c.active.Done()
 		if factoryLaneEffects[e.Kind] {
@@ -8588,8 +8692,15 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 			c.afterAdmission(execCtx)
 		}
 		if execCtx.Err() != nil {
+			// The step was cancelled after its dispatch was journalled and before
+			// its prompt was sent: no turn exists, so put it back to prepared
+			// instead of leaving it for Quiesce to call uncertain (design D2).
+			c.mu.Lock()
+			settleErr := c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: %v", ErrFactoryNotStarted, execCtx.Err()))
+			c.mu.Unlock()
+			c.logItemError(dispatched.ID, settleErr)
 			if done != nil {
-				done <- nil
+				done <- settleErr
 			}
 			return
 		}
@@ -8853,6 +8964,12 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "continuation_dispatched", EffectID: e.ID, Message: d.ContinuationID})
 		return nil
 	})
+	if err == nil {
+		// Counted as running work from the moment the journal holds the
+		// continuation dispatched, so Quiesce's active.Wait orders this
+		// dispatch's own settlement before its journal pass (design D2).
+		c.active.Add(1)
+	}
 	c.mu.Unlock()
 	if err != nil {
 		release()
@@ -8863,13 +8980,18 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 	}
 	c.mu.Lock()
 	if c.closing {
+		// Nothing was sent: the continuation goes back to a prepared
+		// continuation rather than staying dispatched for Quiesce to call
+		// uncertain (design D2).
+		settleErr := c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: the controller closed before the prompt was sent", ErrFactoryNotStarted))
 		c.mu.Unlock()
 		release()
+		c.active.Done()
+		c.logItemError(dispatched.ID, settleErr)
 		return false, nil
 	}
 	execCtx, cancel := context.WithCancel(ctx)
 	c.execCancels[dispatchID] = cancel
-	c.active.Add(1)
 	go func() {
 		defer c.active.Done()
 		defer func() { c.mu.Lock(); delete(c.execCancels, dispatchID); c.mu.Unlock(); cancel() }()
@@ -8878,6 +9000,13 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 			c.afterAdmission(execCtx)
 		}
 		if execCtx.Err() != nil {
+			// Cancelled between the continuation's dispatch and its prompt:
+			// nothing started, so it goes back to a prepared continuation
+			// instead of being made uncertain by Quiesce (design D2).
+			c.mu.Lock()
+			settleErr := c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: %v", ErrFactoryNotStarted, execCtx.Err()))
+			c.mu.Unlock()
+			c.logItemError(dispatched.ID, settleErr)
 			return
 		}
 		_ = c.finishContinuation(execCtx, dispatched, e)
@@ -9119,7 +9248,11 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.Wake()
-	if c.closing {
+	// A step cancelled before its prompt was sent is settled even while the
+	// controller is closing: Quiesce waits for running steps before it reads
+	// the journal, so this write lands first and the step is not made
+	// uncertain.
+	if c.closing && !errors.Is(runErr, ErrFactoryNotStarted) {
 		return nil
 	}
 	latest, getErr := c.store.Get(dispatched.ID)
@@ -9669,6 +9802,22 @@ func (c *FactoryController) retryTransientReport(item FactoryItem, e FactoryEffe
 // The caller holds c.mu.
 func (c *FactoryController) settleNotStarted(item FactoryItem, e FactoryEffect, cause error) error {
 	return c.settleUnstarted(item, e, cause, "dispatch_refused", "continuation_refused")
+}
+
+// settleBeforeStartLocked settles an effect whose dispatch was admitted but
+// whose turn never started, because a cancellation or the controller's closing
+// landed between the journal append and the prompt. Quiesce waits for running
+// steps before it reads the journal, so this write lands first and the step is
+// put back to prepared rather than made uncertain with a recovery question
+// (design D2).
+//
+// The caller holds c.mu.
+func (c *FactoryController) settleBeforeStartLocked(itemID string, e FactoryEffect, cause error) error {
+	item, err := c.store.Get(itemID)
+	if err != nil {
+		return err
+	}
+	return c.settleNotStarted(item, e, cause)
 }
 
 // settleSlotWait returns a dispatched effect that found every agent slot taken

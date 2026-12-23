@@ -34,7 +34,7 @@ class GeneralPreferences extends ChangeNotifier {
     void Function(String key, String value)? save,
   }) : _save = save,
        _appearance = _saved(Appearance.values, appearance) ?? Appearance.system,
-       _density = _saved(Density.values, density) ?? Density.comfortable;
+       _density = _saved(Density.values, density) ?? Density.reading;
 
   Appearance _appearance;
   Density _density;
@@ -396,22 +396,17 @@ class GeneralModel extends SectionModel<GeneralSetting> {
     GeneralSetting(
       id: 'density',
       name: 'Transcript density',
-      description: 'How much of each row a thread opens with',
+      description: 'Which view a thread opens with',
       value: preferences.density.name,
       choices: const [
         GeneralChoice(
-          value: 'outline',
-          label: 'Conversation',
-          about: 'Messages, outcomes and risks; routine calls left out',
-        ),
-        GeneralChoice(
-          value: 'comfortable',
-          label: 'Activity',
-          about: 'Activity in collapsible groups',
+          value: 'reading',
+          label: 'Reading',
+          about: 'The answer first, with the work folded',
         ),
         GeneralChoice(
           value: 'full',
-          label: 'Detailed',
+          label: 'Everything',
           about: 'Every recorded operation and timing',
         ),
       ],

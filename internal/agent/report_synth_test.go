@@ -1682,6 +1682,22 @@ func TestSynthesizeRetriesATransientStreamFailure(t *testing.T) {
 	})
 }
 
+// TestReviewerReportRuleCopiesTheOutsideRepairLabel proves the reviewer's
+// synthesis rules copy the reviewer's own outsideRepair answer rather than
+// working it out from the paths the repair touched.
+func TestReviewerReportRuleCopiesTheOutsideRepairLabel(t *testing.T) {
+	rules := synthesizeSystemPrompt(acpwire.SynthesizeRoleReviewer)
+	if !strings.Contains(rules, "Set outsideRepair true only for a finding the reviewer says is outside the repair") {
+		t.Fatal("the reviewer synthesis rules do not copy the reviewer's outsideRepair label")
+	}
+	if !strings.Contains(rules, "when the reviewer does not say") {
+		t.Fatal("the reviewer synthesis rules do not default outsideRepair to false when the reviewer does not say")
+	}
+	if strings.Contains(rules, "in code the repair did not touch is marked") {
+		t.Fatal("the reviewer synthesis rules still work out the label from the paths the repair touched")
+	}
+}
+
 // TestReviewSynthOCRIsNotAnInput proves the reviewer's synthesis rules say
 // missing OCR evidence is never an input the review needed, and the
 // implementer's do not.

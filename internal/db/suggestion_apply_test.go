@@ -467,6 +467,109 @@ func TestUndoNeverDeletesOrRewritesASharedMemory(t *testing.T) {
 	}
 }
 
+func TestSuggestionMemoryStatusMatchesUndo(t *testing.T) {
+	now := time.Unix(3000, 0).UTC()
+	approvedRow := func(t *testing.T, d *DB, projectID int64) Suggestion {
+		t.Helper()
+		id := queuedForApprove(t, d, projectID, "check the package first", now)
+		approved, err := d.ApproveSuggestion(context.Background(), projectID, id, 1, "", now.Add(time.Minute))
+		if err != nil {
+			t.Fatalf("ApproveSuggestion: %v", err)
+		}
+		return approved
+	}
+
+	t.Run("unchanged row", func(t *testing.T) {
+		d := openMemDB(t)
+		a, _ := twoProjects(t, d)
+		row := approvedRow(t, d, a)
+		if _, err := d.UndoSuggestion(context.Background(), a, row.ID, now.Add(2*time.Minute)); err != nil {
+			t.Fatalf("undo should be safe for the same row: %v", err)
+		}
+		_ = row
+	})
+	t.Run("unchanged and metadata edit", func(t *testing.T) {
+		d := openMemDB(t)
+		a, _ := twoProjects(t, d)
+		row := approvedRow(t, d, a)
+		status, err := d.SuggestionMemoryStatus(context.Background(), row)
+		if err != nil || status != SuggestionMemoryMatch {
+			t.Fatalf("status = %q, %v, want %q", status, err, SuggestionMemoryMatch)
+		}
+		if _, err := d.SQLDB().Exec(`UPDATE memories SET kind = 'decision' WHERE id = ?`, row.MemoryID); err != nil {
+			t.Fatal(err)
+		}
+		status, err = d.SuggestionMemoryStatus(context.Background(), row)
+		if err != nil || status != SuggestionMemoryChanged {
+			t.Fatalf("after metadata edit status = %q, %v, want %q", status, err, SuggestionMemoryChanged)
+		}
+	})
+	t.Run("removed and unrelated same-text row", func(t *testing.T) {
+		d := openMemDB(t)
+		a, b := twoProjects(t, d)
+		row := approvedRow(t, d, a)
+		if _, err := d.SQLDB().Exec(`DELETE FROM memories WHERE id = ?`, row.MemoryID); err != nil {
+			t.Fatal(err)
+		}
+		// The same lesson in another project is not the linked record.
+		if err := d.SaveMemory(b, "fact", "check the package first", "", now.Add(2*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		status, err := d.SuggestionMemoryStatus(context.Background(), row)
+		if err != nil || status != SuggestionMemoryMissing {
+			t.Fatalf("status = %q, %v, want %q", status, err, SuggestionMemoryMissing)
+		}
+	})
+	t.Run("relocated outside the project scope", func(t *testing.T) {
+		d := openMemDB(t)
+		a, _ := twoProjects(t, d)
+		row := approvedRow(t, d, a)
+		if err := d.PromoteMemory(row.MemoryID, MemoryScopeGlobal, "", now.Add(2*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		status, err := d.SuggestionMemoryStatus(context.Background(), row)
+		if err != nil || status != SuggestionMemoryMissing {
+			t.Fatalf("status = %q, %v, want %q", status, err, SuggestionMemoryMissing)
+		}
+	})
+	t.Run("missing linkage and unusable snapshot", func(t *testing.T) {
+		d := openMemDB(t)
+		a, _ := twoProjects(t, d)
+		row := approvedRow(t, d, a)
+		unlinked := row
+		unlinked.MemoryID = 0
+		if status, err := d.SuggestionMemoryStatus(context.Background(), unlinked); err != nil || status != SuggestionMemoryUnknown {
+			t.Fatalf("missing linkage status = %q, %v, want %q", status, err, SuggestionMemoryUnknown)
+		}
+		noSnapshot := row
+		noSnapshot.AfterMemory = MemorySnapshot{}
+		if status, err := d.SuggestionMemoryStatus(context.Background(), noSnapshot); err != nil || status != SuggestionMemoryUnknown {
+			t.Fatalf("unusable snapshot status = %q, %v, want %q", status, err, SuggestionMemoryUnknown)
+		}
+	})
+	t.Run("unapproved row has no status", func(t *testing.T) {
+		d := openMemDB(t)
+		a, _ := twoProjects(t, d)
+		row := approvedRow(t, d, a)
+		row.State = SuggestionStatePending
+		if status, err := d.SuggestionMemoryStatus(context.Background(), row); err != nil || status != "" {
+			t.Fatalf("pending status = %q, %v, want empty", status, err)
+		}
+	})
+	t.Run("read failure is unknown and an error", func(t *testing.T) {
+		d := openMemDB(t)
+		a, _ := twoProjects(t, d)
+		row := approvedRow(t, d, a)
+		if err := d.sqlDB.Close(); err != nil {
+			t.Fatal(err)
+		}
+		status, err := d.SuggestionMemoryStatus(context.Background(), row)
+		if err == nil || status != SuggestionMemoryUnknown {
+			t.Fatalf("closed db status = %q, %v, want %q with an error", status, err, SuggestionMemoryUnknown)
+		}
+	})
+}
+
 func TestApproveAndUndoAreAtomicOnInjectedFailure(t *testing.T) {
 	d := openMemDB(t)
 	a, _ := twoProjects(t, d)

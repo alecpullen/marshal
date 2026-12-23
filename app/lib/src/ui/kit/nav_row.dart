@@ -1,6 +1,8 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'hover_menu.dart';
+import 'menu.dart';
 import 'press.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -26,7 +28,28 @@ class NavRow extends StatelessWidget {
     this.onToggle,
     this.indent = false,
     this.mono = false,
+    this.note,
+    this.noteTone,
+    this.mark,
+    this.menu,
+    this.menuTooltip,
   });
+
+  /// A few words at the right end instead of a count: "1 ready".
+  final String? note;
+
+  /// The note's status colour; muted when null.
+  final Status? noteTone;
+
+  /// A small square before the label, in a status colour: a project's row.
+  final Status? mark;
+
+  /// The row's choices, behind `⋯` in place of its count while the pointer or
+  /// the keyboard is on it.
+  final List<MenuChoice>? menu;
+
+  /// What that `⋯` says.
+  final String? menuTooltip;
 
   /// What the row says.
   final String label;
@@ -67,68 +90,95 @@ class NavRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final expanded = this.expanded;
-    return Press(
-      onTap: onTap,
-      selected: selected,
-      builder: (context, state) => Container(
-        constraints: const BoxConstraints(minHeight: Sizes.row),
-        padding: EdgeInsets.only(
-          left: indent ? Space.s16 : Space.s4,
-          right: Space.s4,
-        ),
-        decoration: BoxDecoration(
-          color: selected ? e.selected : (state.hovered ? e.hover : null),
-          borderRadius: BorderRadius.circular(Radii.control),
-        ),
-        child: Row(
-          children: [
-            if (expanded != null) _disclosure(e, expanded),
-            if (icon != null) ...[
-              // The icon sits in a cell of a button's width, so a row's mark
-              // is in the same place as the collapsed navigation panel's.
-              SizedBox(
-                width: Sizes.control,
-                child: Icon(
-                  icon,
-                  size: Sizes.iconNav,
-                  color: selected ? e.accent : e.muted,
+    return HoverMenu(
+      choices: menu,
+      tooltip: menuTooltip ?? 'More actions for $label',
+      builder: (context, trailing) => Press(
+        onTap: onTap,
+        selected: selected,
+        builder: (context, state) => Container(
+          constraints: const BoxConstraints(minHeight: Sizes.row),
+          padding: EdgeInsets.only(
+            left: indent ? Space.s16 : Space.s4,
+            right: Space.s4,
+          ),
+          decoration: BoxDecoration(
+            color: selected ? e.selected : (state.hovered ? e.hover : null),
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: Row(
+            children: [
+              if (expanded != null) _disclosure(e, expanded),
+              if (mark case final mark?) ...[
+                SizedBox(
+                  width: Sizes.control,
+                  child: Center(
+                    child: SizedBox.square(
+                      dimension: Space.s8,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: mark.color(e),
+                          borderRadius: BorderRadius.circular(Radii.bar),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: Space.s4),
+              ],
+              if (icon != null) ...[
+                // The icon sits in a cell of a button's width, so a row's mark
+                // is in the same place as the collapsed navigation panel's.
+                SizedBox(
+                  width: Sizes.control,
+                  child: Icon(
+                    icon,
+                    size: Sizes.iconNav,
+                    color: selected ? e.accent : e.muted,
+                  ),
+                ),
+                const SizedBox(width: Space.s4),
+              ],
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: mono
+                      ? e.mono.tint(selected ? e.fg : e.muted)
+                      : (selected ? e.bodyStrong : e.body),
                 ),
               ),
-              const SizedBox(width: Space.s4),
+              if (note != null || count != null || menu != null) ...[
+                const SizedBox(width: Space.s8),
+                trailing(_trailing(e)),
+              ],
             ],
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: mono
-                    ? e.mono.tint(selected ? e.fg : e.muted)
-                    : (selected ? e.bodyStrong : e.body),
-              ),
-            ),
-            if (count != null) ...[
-              const SizedBox(width: Space.s8),
-              if (countTone case final tone?)
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: tone.color(e),
-                    borderRadius: BorderRadius.circular(Radii.full),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: Space.s4),
-                    child: Text('$count', style: e.monoSmall.tint(e.onAccent)),
-                  ),
-                )
-              else
-                Text(
-                  '$count',
-                  style: e.monoSmall.tint(selected ? e.fg : e.muted),
-                ),
-            ],
-          ],
+          ),
         ),
       ),
     );
+  }
+
+  Widget _trailing(Ember e) {
+    if (note case final note?) {
+      return Text(note, style: e.caption.tint(noteTone?.color(e) ?? e.muted));
+    }
+    final count = this.count;
+    if (count == null) return const SizedBox(width: Space.s8);
+    if (countTone case final tone?) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: tone.color(e),
+          borderRadius: BorderRadius.circular(Radii.full),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.s4),
+          child: Text('$count', style: e.monoSmall.tint(e.onAccent)),
+        ),
+      );
+    }
+    return Text('$count', style: e.monoSmall.tint(selected ? e.fg : e.muted));
   }
 
   /// The chevron that opens and closes a project. It has no words, so its

@@ -49,17 +49,30 @@ var (
 	ErrUndoUnsafe         = errors.New("db: the approved memory changed since approval")
 )
 
+// SuggestionMemoryStatus reports the state of an approved row's linked memory.
+// Empty is reserved for unapproved rows; unknown means it could not be verified.
+type SuggestionMemoryStatus string
+
+// These values distinguish a match, an edit, absence in scope, and uncertainty.
+const (
+	SuggestionMemoryMatch   SuggestionMemoryStatus = "as_approved"
+	SuggestionMemoryChanged SuggestionMemoryStatus = "changed"
+	SuggestionMemoryMissing SuggestionMemoryStatus = "missing"
+	SuggestionMemoryUnknown SuggestionMemoryStatus = "unverified"
+)
+
 // SuggestionSource is one immutable provenance record of a suggestion: the
 // Reflection message row that proposed it, its session and generation, that
 // candidate's model rationale (untrusted display text), and the stable turn
 // references ML-01 validated. An exact duplicate appends a source; no source is
 // ever edited.
 type SuggestionSource struct {
-	ReflectionID int64    `json:"reflectionId,omitempty"`
-	SessionID    string   `json:"sessionId,omitempty"`
-	Generation   string   `json:"generation,omitempty"`
-	Rationale    string   `json:"rationale,omitempty"`
-	Turns        []string `json:"turns,omitempty"`
+	ReflectionID int64            `json:"reflectionId,omitempty"`
+	SessionID    string           `json:"sessionId,omitempty"`
+	Generation   string           `json:"generation,omitempty"`
+	Rationale    string           `json:"rationale,omitempty"`
+	Turns        []string         `json:"turns,omitempty"`
+	MessageIDs   map[string]int64 `json:"messageIds,omitempty"`
 }
 
 // Suggestion is one project-scoped suggestion row. OriginalLesson is the
@@ -724,6 +737,34 @@ func (db *DB) ApproveSuggestion(ctx context.Context, projectID, id, revision int
 		return Suggestion{}, fmt.Errorf("commit approve suggestion: %w", err)
 	}
 	return out, nil
+}
+
+// SuggestionMemoryStatus compares the stored approval snapshot with its linked
+// record in project memory. Read errors produce unknown and an error. Only an
+// approved suggestion has a status; any other state is the empty status. The
+// linked row is read by id within the row's project-memory scope and project,
+// never by lesson text or in another scope.
+func (db *DB) SuggestionMemoryStatus(ctx context.Context, row Suggestion) (SuggestionMemoryStatus, error) {
+	if row.State != SuggestionStateApproved {
+		return "", nil
+	}
+	if row.MemoryID == 0 || isZeroSnapshot(row.AfterMemory) {
+		return SuggestionMemoryUnknown, nil
+	}
+	m, err := scanMemory(db.sqlDB.QueryRow(
+		`SELECT `+memoryColumns+` FROM memories WHERE id = ? AND scope = ? AND project_id = ?`,
+		row.MemoryID, MemoryScopeProject, row.ProjectID,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return SuggestionMemoryMissing, nil
+	}
+	if err != nil {
+		return SuggestionMemoryUnknown, fmt.Errorf("query linked memory: %w", err)
+	}
+	if sameMemorySnapshot(snapshotOfMemory(m), row.AfterMemory) {
+		return SuggestionMemoryMatch, nil
+	}
+	return SuggestionMemoryChanged, nil
 }
 
 // UndoSuggestion undoes an approved suggestion in ONE transaction. It reads the

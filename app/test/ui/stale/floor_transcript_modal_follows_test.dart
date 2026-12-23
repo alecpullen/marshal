@@ -65,7 +65,11 @@ void main() {
             inbox: inboxModel,
             factory: factoryStore,
             readPreference: (key) => key == floorFoldedPreference
-                ? floorFoldedValue(const {'rack': false, 'rack:parked': false})
+                ? floorFoldedValue(const {
+                    'workers': false,
+                    'rack': false,
+                    'rack:parked': false,
+                  })
                 : null,
             threadStore: (thread) => StackStore.seeded(
               StackSnapshot(

@@ -130,6 +130,7 @@ class AgentOptionsModel extends ChangeNotifier {
   Future<void> refresh() async {
     final seq = ++_seq;
     _changing = null;
+    _failure = null;
     List<AgentOptionView> options;
     try {
       options = _views(await _read());

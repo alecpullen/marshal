@@ -86,8 +86,9 @@ func TestAgentOptionsRoutes(t *testing.T) {
 	}
 }
 
-// TestAgentOptionsRoutesRefusal: the agent's invalid-params refusal arrives as
-// 400 with its sentence, which is how the Studio says why.
+// TestAgentOptionsRoutesRefusal: the agent's refusal arrives as invalid params
+// (-32602) carrying the session's own sentence, and the bridge answers 400 with
+// that sentence — which is how the Studio says why (O10).
 func TestAgentOptionsRoutesRefusal(t *testing.T) {
 	tr := &captureTransport{errs: map[string]*rpcError{
 		"session/set_agent_option": {Code: -32602, Message: `This session does not run on an external agent.`},

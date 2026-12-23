@@ -185,6 +185,10 @@ class WorkItemScreen extends StatefulWidget {
     this.onRefreshSources,
     this.onSetEdges,
     this.onOpenAudit,
+    this.onAskMarshal,
+    this.onOpenWork,
+    this.moveTargets = const [],
+    this.onMove,
     this.onAddToBacklog,
     this.pullActionsFor,
     this.onAccept,
@@ -201,7 +205,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onWithdrawPlanChange,
     this.onReproposePlanChange,
     this.parkedTranscriptFor,
-    this.density = Density.comfortable,
+    this.density = Density.reading,
     this.askDraft,
     this.holds,
     this.onRetryCaller,
@@ -348,6 +352,18 @@ class WorkItemScreen extends StatefulWidget {
   /// it, read from the log rather than guessed (who-did-what D5). Null leaves
   /// the action off, which is what a build with no log gets.
   final VoidCallback? onOpenAudit;
+
+  /// Opens Marshal's conversation on this item, sending nothing. Null leaves
+  /// the action off: no conversation could answer.
+  final VoidCallback? onAskMarshal;
+
+  /// The hosts the item may move to now (multi-host factory design H5, H9),
+  /// and the move: the home operator's decision, between rounds.
+  final List<String> moveTargets;
+  final ValueChanged<String>? onMove;
+
+  /// The breadcrumb's *Work*: the way back to the list.
+  final VoidCallback? onOpenWork;
 
   /// Sends one review finding to the project's backlog (queue spec §6.4), and
   /// answers where it went in words. Null leaves the findings as facts.
@@ -1155,7 +1171,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: main,
       );
-      if (box.maxWidth < Layout.medium) {
+      // Beside a list column (studio-work-layout W1) a 1440 window leaves
+      // the page a little under `Layout.medium`, and the column still fits.
+      if (box.maxWidth < Layout.narrow) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1336,6 +1354,19 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           'What this order needs, and what it may not run alongside',
           widget.onSetEdges!,
         ),
+      if (widget.onAskMarshal != null)
+        MenuChoice(
+          'Ask Marshal',
+          'Talk about this item; nothing is sent until you do',
+          onSelect: widget.onAskMarshal!,
+        ),
+      if (widget.onMove case final move?)
+        for (final target in widget.moveTargets)
+          MenuChoice(
+            'Move to $target',
+            'Moves the item to $target between rounds',
+            onSelect: () => move(target),
+          ),
       if (widget.onOpenAudit != null)
         MenuChoice(
           'Changes to this item',
@@ -1362,6 +1393,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   String _chip(WorkItemView item, Status status, {required bool discarded}) =>
       discarded
       ? 'Discarded'
+      : item.stoppedByCause
+      ? 'Stopped'
       : item.endWord ??
             switch (status) {
               Status.failed => 'Stopped',
@@ -1390,6 +1423,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     return WorkItemHeader(
       project: projectName(item.projectRoot),
       id: item.id,
+      onOpenWork: widget.onOpenWork,
       title: item.title,
       status: status,
       chip: _chip(item, status, discarded: discarded),
@@ -1631,6 +1665,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     return _WorkerTranscript(
       key: ValueKey('worker-transcript:${worker.agentID}:${worker.sessionID}'),
       build: () => build(widget.item.host, worker.agentID),
+      onOpenChanges: (_, _) => setState(() => _tab = 2),
       density: widget.density,
       now: _now,
       host: widget.item.host,
@@ -1686,18 +1721,17 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// The status the header's chip and strip say: the item's own, except that
   /// a plan change waiting for the person is the item needing them whatever
   /// its worker is doing.
-  Status _headerStatus(WorkItemView item) =>
-      item.planChange?.awaitingPerson == true && _status(item) == Status.running
+  Status _headerStatus(WorkItemView item) => item.stoppedByCause
+      ? Status.failed
+      : item.planChange?.awaitingPerson == true &&
+            _status(item) == Status.running
       ? Status.needsYou
       : _status(item);
 
   /// The item's state as its row in Now and Work draws it: stopped, ready, or
   /// else what the page's header says.
-  Status _rowStatus(WorkItemView item) => item.stoppedByCause
-      ? Status.failed
-      : item.listedReady
-      ? Status.ready
-      : _headerStatus(item);
+  Status _rowStatus(WorkItemView item) =>
+      item.listedReady ? Status.ready : _headerStatus(item);
 
   /// The item's status in the kit's vocabulary.
   static Status _status(WorkItemView item) => switch (item.status) {
@@ -1790,8 +1824,10 @@ class _WorkerTranscript extends StatefulWidget {
     required this.now,
     required this.host,
     required this.live,
+    this.onOpenChanges,
   });
 
+  final void Function(String host, String itemID)? onOpenChanges;
   final ParkedTranscriptStore Function() build;
   final Density density;
   final DateTime now;
@@ -1819,5 +1855,6 @@ class _WorkerTranscriptState extends State<_WorkerTranscript> {
     host: widget.host,
     what: 'The worker’s transcript',
     live: widget.live,
+    onOpenChanges: widget.onOpenChanges,
   );
 }

@@ -5,6 +5,7 @@ import 'ask_card.dart';
 import 'btn.dart';
 import 'dot.dart';
 import 'hairline.dart';
+import 'hover_menu.dart';
 import 'icon_btn.dart';
 import 'menu.dart';
 import 'press.dart';
@@ -20,6 +21,11 @@ enum WorkRowForm {
   /// A phone: the sentence may wrap to two lines, and the stage marker and
   /// the where column are dropped.
   narrow,
+
+  /// A list column beside the open page (studio-work-layout W2): the dot, the
+  /// title and the age, and one line of the sentence. No buttons; the menu
+  /// waits under the pointer.
+  list,
 }
 
 /// One row drawing a work item, an ask or a stopped item in every list
@@ -101,13 +107,14 @@ class WorkRow extends StatelessWidget {
   /// with enlarged text has none until the window is generous; the item's page
   /// offers the same choices.
   static bool fitsMenu(BuildContext context, double width, WorkRowForm form) =>
-      form == WorkRowForm.narrow ||
+      form != WorkRowForm.wide ||
       width >= Layout.medium ||
       MediaQuery.textScalerOf(context).scale(1) <= 1;
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    if (form == WorkRowForm.list) return _listRow(context, e);
     final narrow = form == WorkRowForm.narrow;
     final sentenceInk = switch (status) {
       Status.failed => e.err,
@@ -281,6 +288,78 @@ class WorkRow extends StatelessWidget {
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: row,
+        ),
+      ),
+    );
+  }
+
+  Widget _listRow(BuildContext context, Ember e) {
+    final said =
+        semanticsLabel ?? '$title, ${statusTip ?? status.word}, $sentence';
+    return HoverMenu(
+      choices: menu,
+      tooltip: 'More actions for $title',
+      builder: (context, trailing) => Semantics(
+        label: said,
+        container: true,
+        child: Press(
+          onTap: onTap,
+          selected: selected,
+          ringInside: true,
+          semanticLabel: said,
+          builder: (context, state) => Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s8,
+              vertical: Space.s8,
+            ),
+            decoration: BoxDecoration(
+              color: selected ? e.selected : (state.hovered ? e.hover : null),
+              borderRadius: BorderRadius.circular(Radii.control),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: Space.s20,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: Space.s4),
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: Dot(status, tooltip: statusTip),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: e.bodyStrong,
+                            ),
+                          ),
+                          const SizedBox(width: Space.s8),
+                          trailing(Text(age, style: e.monoSmall.tint(e.muted))),
+                        ],
+                      ),
+                      const SizedBox(height: Space.s2),
+                      Text(
+                        sentence,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: e.small.tint(e.muted),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

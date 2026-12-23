@@ -128,7 +128,9 @@ repair section.
     with its original title.
   - New findings in the repair's own changes take their real severity.
   - A new finding outside the repair's changes is at most a nit, unless it is
-    blocking. Earlier rounds already reviewed that code.
+    blocking. Earlier rounds already reviewed that code. A defect the item's
+    own change introduced is not outside the repair, whichever round finds it
+    (`docs/factory-own-defects/feature-spec.md`).
   - Do not raise a finding that undoes an earlier finding's fix unless the
     fix is itself a blocking defect. Say so in the finding's body when you do.
 - **The bridge enforces the cap.** A should-fix whose path the repair did not

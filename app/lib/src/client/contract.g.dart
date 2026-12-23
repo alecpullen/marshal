@@ -9905,7 +9905,8 @@ class ReviewFinding {
   /// none knows the severity is the reviewer's own.
   final String? reportedSeverity;
   /// OutsideRepair marks a finding in code the repair did not touch, on a
-  /// review after the first (design D5). A should-fix finding outside the
+  /// review after the first (design D5), unless it is a defect the item's own
+  /// change introduced. A should-fix finding outside the
   /// repair does not send the item back: it goes to the project's backlog. It
   /// is appended last, so a finding journalled before it existed replays
   /// unchanged.
@@ -19568,6 +19569,7 @@ class FactoryItemStatus {
     this.hostReach,
     this.blockedQueuedCount,
     this.blockedQueuedIDs,
+    this.explain,
   });
 
   /// ItemID is the item this status describes.
@@ -19706,6 +19708,11 @@ class FactoryItemStatus {
   /// sorted and bounded, so a client can say which items one stop holds
   /// without deriving the needs graph itself.
   final List<String>? blockedQueuedIDs;
+  /// Explain is the stop told plainly (factory decision cards R1): what
+  /// happened, its cause, what the factory already tried and the action the
+  /// person should most likely take. It is present only when the item holds a
+  /// decision, and it is derived on request like the rest of the status.
+  final FactoryExplain? explain;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -19773,6 +19780,10 @@ class FactoryItemStatus {
       blockedQueuedIDs: _listOrNull(
         json['blockedQueuedIds'],
         (value) => value as String,
+      ),
+      explain: _objectOrNull(
+        json['explain'],
+        FactoryExplain.fromJson,
       ),
     );
   }
@@ -19864,6 +19875,125 @@ class FactoryItemStatus {
     }
     if (blockedQueuedIDs != null) {
       json['blockedQueuedIds'] = blockedQueuedIDs!;
+    }
+    if (explain != null) {
+      json['explain'] = explain!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryExplain is a stop told plainly: what happened, its cause, what the
+/// factory already did about it, and what to do now (factory decision cards
+/// R1).
+class FactoryExplain {
+  const FactoryExplain({
+    required this.what,
+    required this.cause,
+    this.tried,
+    this.recommend,
+    this.alternatives,
+    required this.detail,
+    this.waiting,
+  });
+
+  /// What is one plain sentence saying what happened.
+  final String what;
+  /// Cause is what kind of cause the stop is, from a closed vocabulary:
+  /// environment, model, code, plan, external, conflict or unknown.
+  final String cause;
+  /// Tried is the automatic actions the factory already took about the
+  /// stop, oldest first, the newest few kept.
+  final List<String>? tried;
+  /// Recommend is the one command the person should most likely send, or
+  /// nil when there is none or the factory settles the stop itself.
+  final FactoryExplainAction? recommend;
+  /// Alternatives is every other admitted command, each with a one-line
+  /// consequence.
+  final List<FactoryExplainAction>? alternatives;
+  /// Detail is the decision's raw reason, unchanged, for a client to show
+  /// behind a disclosure rather than in the card's sentence.
+  final String detail;
+  /// Waiting is set when the factory will settle the stop itself; Recommend
+  /// is then nil.
+  final String? waiting;
+
+  factory FactoryExplain.fromJson(Map<String, dynamic> json) {
+    return FactoryExplain(
+      what: json['what'] as String,
+      cause: json['cause'] as String,
+      tried: _listOrNull(
+        json['tried'],
+        (value) => value as String,
+      ),
+      recommend: _objectOrNull(
+        json['recommend'],
+        FactoryExplainAction.fromJson,
+      ),
+      alternatives: _listOrNull(
+        json['alternatives'],
+        (value) => _object(value, FactoryExplainAction.fromJson),
+      ),
+      detail: json['detail'] as String,
+      waiting: json['waiting'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['what'] = what;
+    json['cause'] = cause;
+    if (tried != null) {
+      json['tried'] = tried!;
+    }
+    if (recommend != null) {
+      json['recommend'] = recommend!.toJson();
+    }
+    if (alternatives != null) {
+      json['alternatives'] = [
+        for (final value in alternatives!) value.toJson(),
+      ];
+    }
+    json['detail'] = detail;
+    if (waiting != null) {
+      json['waiting'] = waiting;
+    }
+    return json;
+  }
+}
+
+/// FactoryExplainAction is one command an explain offers: an admitted action
+/// kind, its label, the one line saying what it does, and the brief a retry is
+/// pre-filled with when the factory suggested one.
+class FactoryExplainAction {
+  const FactoryExplainAction({
+    required this.kind,
+    required this.label,
+    required this.consequence,
+    this.reason,
+  });
+
+  final String kind;
+  final String label;
+  final String consequence;
+  final String? reason;
+
+  factory FactoryExplainAction.fromJson(Map<String, dynamic> json) {
+    return FactoryExplainAction(
+      kind: json['kind'] as String,
+      label: json['label'] as String,
+      consequence: json['consequence'] as String,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['label'] = label;
+    json['consequence'] = consequence;
+    if (reason != null) {
+      json['reason'] = reason;
     }
     return json;
   }
@@ -33350,6 +33480,7 @@ class WireBand {
     this.children,
     this.model,
     this.provider,
+    this.effort,
     this.estimatedTokens,
     this.maxTokens,
   });
@@ -33377,6 +33508,9 @@ class WireBand {
   /// when the route is unknown.
   final String? model;
   final String? provider;
+  /// Effort is the effort an external agent's session answers at, by the
+  /// agent's own name; omitted when it has none or the session is Marshal's.
+  final String? effort;
   /// EstimatedTokens and MaxTokens are the source's context-pack token
   /// usage; nil when the capacity is unknown.
   final int? estimatedTokens;
@@ -33409,6 +33543,7 @@ class WireBand {
       ),
       model: json['model'] as String?,
       provider: json['provider'] as String?,
+      effort: json['effort'] as String?,
       estimatedTokens: (json['estimatedTokens'] as num?)?.toInt(),
       maxTokens: (json['maxTokens'] as num?)?.toInt(),
     );
@@ -33456,6 +33591,9 @@ class WireBand {
     }
     if (provider != null) {
       json['provider'] = provider;
+    }
+    if (effort != null) {
+      json['effort'] = effort;
     }
     if (estimatedTokens != null) {
       json['estimatedTokens'] = estimatedTokens;
@@ -34405,6 +34543,7 @@ class SuggestionSource {
     this.generation,
     this.rationale,
     this.citations,
+    this.evidenceVerified,
   });
 
   final int? reflectionID;
@@ -34412,6 +34551,7 @@ class SuggestionSource {
   final String? generation;
   final String? rationale;
   final List<SuggestionCitation>? citations;
+  final bool? evidenceVerified;
 
   factory SuggestionSource.fromJson(Map<String, dynamic> json) {
     return SuggestionSource(
@@ -34423,6 +34563,7 @@ class SuggestionSource {
         json['citations'],
         (value) => _object(value, SuggestionCitation.fromJson),
       ),
+      evidenceVerified: json['evidenceVerified'] as bool?,
     );
   }
 
@@ -34445,6 +34586,9 @@ class SuggestionSource {
         for (final value in citations!) value.toJson(),
       ];
     }
+    if (evidenceVerified != null) {
+      json['evidenceVerified'] = evidenceVerified;
+    }
     return json;
   }
 }
@@ -34461,6 +34605,7 @@ class SuggestionEntry {
     required this.revision,
     this.sources,
     this.memoryID,
+    this.memoryStatus,
     required this.sourceAvailable,
     required this.createdAt,
     required this.updatedAt,
@@ -34475,6 +34620,7 @@ class SuggestionEntry {
   final int revision;
   final List<SuggestionSource>? sources;
   final int? memoryID;
+  final String? memoryStatus;
   final bool sourceAvailable;
   final String createdAt;
   final String updatedAt;
@@ -34493,6 +34639,7 @@ class SuggestionEntry {
         (value) => _object(value, SuggestionSource.fromJson),
       ),
       memoryID: (json['memoryId'] as num?)?.toInt(),
+      memoryStatus: json['memoryStatus'] as String?,
       sourceAvailable: json['sourceAvailable'] as bool,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
@@ -34515,6 +34662,9 @@ class SuggestionEntry {
     }
     if (memoryID != null) {
       json['memoryId'] = memoryID;
+    }
+    if (memoryStatus != null) {
+      json['memoryStatus'] = memoryStatus;
     }
     json['sourceAvailable'] = sourceAvailable;
     json['createdAt'] = createdAt;
@@ -34632,6 +34782,40 @@ class SuggestionDecision {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['revision'] = revision;
+    return json;
+  }
+}
+
+/// SuggestionEvidence is GET /api/library/suggestions/{id}/evidence's answer.
+/// It carries only the verified turn, without surrounding text.
+class SuggestionEvidence {
+  const SuggestionEvidence({
+    required this.available,
+    this.role,
+    this.text,
+  });
+
+  final bool available;
+  final String? role;
+  final String? text;
+
+  factory SuggestionEvidence.fromJson(Map<String, dynamic> json) {
+    return SuggestionEvidence(
+      available: json['available'] as bool,
+      role: json['role'] as String?,
+      text: json['text'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['available'] = available;
+    if (role != null) {
+      json['role'] = role;
+    }
+    if (text != null) {
+      json['text'] = text;
+    }
     return json;
   }
 }

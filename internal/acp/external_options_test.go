@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"marshal/internal/acp/service"
 	"marshal/internal/acpclient/rpc"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
@@ -265,6 +266,9 @@ func TestAgentOptionsRefusals(t *testing.T) {
 	if !errors.As(err, &coded) || coded.Code != invalidParams {
 		t.Fatalf("unknown option = %v, want invalid params", err)
 	}
+	if !strings.Contains(coded.Message, "temperature") {
+		t.Fatalf("wire refusal = %q, want it to name the unknown option", coded.Message)
+	}
 	extSess, ok := h.host.manager.Service(external.SessionID)
 	if !ok {
 		t.Fatal("no service for the external session")
@@ -284,5 +288,27 @@ func TestAgentOptionsRefusals(t *testing.T) {
 	})
 	if !errors.As(err, &coded) || coded.Code != invalidParams {
 		t.Fatalf("options without an external agent = %v, want invalid params", err)
+	}
+}
+
+// TestBandEvidenceForAnExternalSessionNeverNamesMarshalRoute: with a Marshal
+// active route set, an external session's band names no model before the agent
+// runs and the agent's model and effort after, never Marshal's provider; a
+// Marshal session's band is unchanged.
+func TestBandEvidenceForAnExternalSessionNeverNamesMarshalRoute(t *testing.T) {
+	state := session.New(config.Default(), "/tmp", time.Now(), session.Persistence{})
+	state.SetActiveRoute(session.RouteInfo{Preset: "p", Provider: "p", Model: "deepseek", Thinking: "low"})
+	state.SetExternalRoute("", "")
+	if ev := service.BandEvidenceOf(state); ev.Model != "" || ev.Provider != "" || ev.Effort != "" {
+		t.Fatalf("before the agent runs the band names %+v", ev)
+	}
+	state.SetExternalRoute("Opus", "High")
+	if ev := service.BandEvidenceOf(state); ev.Model != "Opus" || ev.Provider != "" || ev.Effort != "High" {
+		t.Fatalf("external band evidence = %+v, want Opus at High with no provider", ev)
+	}
+	own := session.New(config.Default(), "/tmp", time.Now(), session.Persistence{})
+	own.SetActiveRoute(session.RouteInfo{Preset: "p", Provider: "p", Model: "deepseek", Thinking: "low"})
+	if ev := service.BandEvidenceOf(own); ev.Model != "deepseek" || ev.Provider != "p" || ev.Effort != "" {
+		t.Fatalf("Marshal band evidence = %+v, want deepseek from p with no effort", ev)
 	}
 }

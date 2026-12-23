@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb, setEquals;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import '../thread/link_scope.dart';
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/child_thread_model.dart';
@@ -23,7 +24,12 @@ import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/new_work_model.dart';
 import '../../model/now_model.dart'
-    show FactoryItemStatus, NowGroupKind, nowGroups, nowModePreference;
+    show
+        FactoryItemStatus,
+        NowEntry,
+        NowGroupKind,
+        nowGroups,
+        nowModePreference;
 import '../../model/fleet_store.dart';
 import '../../model/inspector_state.dart';
 import '../../model/nav_model.dart';
@@ -49,7 +55,6 @@ import '../../model/thread_view_state.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart'
     show WorkItemView, isHistoricalItem, retryModelChoices, threadOfItem;
-import '../floor/floor_item_view.dart';
 import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
 import '../factory/approve_together_sheet.dart';
@@ -77,9 +82,12 @@ import '../routing/routes.dart';
 import '../scope/studio_scope.dart';
 import '../sections/unsaved_guard.dart';
 import '../settings/settings_place.dart';
+import '../shared/new_menu.dart';
+import '../shared/item_link.dart';
 import '../shared/phone_back.dart';
 import '../new_work/project_composer.dart';
 import 'new_project_sheet.dart';
+import 'conversations.dart';
 import 'frame.dart';
 import 'host_switcher.dart';
 import 'keys.dart';
@@ -210,6 +218,7 @@ class Shell extends StatefulWidget {
     this.signals,
     this.onAddProject,
     this.onNew,
+    this.onNewWorkItem,
     this.onOpenProject,
     this.onLeaveSettings,
     this.onAttachTui,
@@ -229,6 +238,9 @@ class Shell extends StatefulWidget {
     this.needsYou,
     this.missingItem = false,
     this.paletteDesk,
+    this.projectFilter,
+    this.onProjectFilter,
+    this.hostLanes = const {},
   });
 
   /// Whether Work's address names an item no host holds: a phone then draws the
@@ -307,6 +319,10 @@ class Shell extends StatefulWidget {
   /// leaves both out — there is no project to start work in.
   final VoidCallback? onNew;
 
+  /// Opens the new work item sheet, leaving through the navigation it is
+  /// given. Null leaves it out of the New menu and the palette.
+  final void Function(PlaceNavigation navigation)? onNewWorkItem;
+
   /// A project selected in the sidebar opens the project's *conversation*
   /// (agent-first Studio, task 2), which is not the same action as opening
   /// its board: the board keeps `/project/<id>` and the links that name it
@@ -336,6 +352,13 @@ class Shell extends StatefulWidget {
   /// put the keyboard there from anywhere on a wide window. Null leaves the
   /// field its own node.
   final FocusNode? searchFocus;
+
+  /// The project Now and Work show alone, and what a project's row does.
+  final String? projectFilter;
+  final void Function(String project)? onProjectFilter;
+
+  /// Each host's lanes in use, "3/4" (studio-work-layout S4).
+  final Map<String, String> hostLanes;
 
   /// Starts with the navigation panel expanded rather than slim.
   final bool? initiallyExpanded;
@@ -405,10 +428,9 @@ class _ShellState extends State<Shell> {
   /// drawer being closed until the person asks for it.
   bool _byDefault = false;
 
-  /// The bar's search: its field, what was typed in it, and whether the
+  /// The bar's search: its field, and whether the
   /// narrow layout's search sheet is open.
   final _search = TextEditingController();
-  String _searchQuery = '';
   bool _searchOpen = false;
 
   /// Whether the command palette (R7) is open over the place, and the node
@@ -435,6 +457,7 @@ class _ShellState extends State<Shell> {
 
   @override
   void dispose() {
+    _sheetSearchFocus.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -503,18 +526,10 @@ class _ShellState extends State<Shell> {
   void _searchConversations(String query) {
     _search.text = query;
     _search.selection = TextSelection.collapsed(offset: query.length);
-    setState(() => _searchQuery = query);
     // The search field owns the keyboard now; the palette's restore must not
     // take it back (R7: the entry hands the query to the search to type on).
     _paletteRestoreToken++;
-    if (MediaQuery.sizeOf(context).width < Layout.narrow) {
-      unawaited(_openSearchSheet(context));
-    } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        widget.searchFocus?.requestFocus();
-      });
-    }
+    unawaited(_openSearchSheet(context));
   }
 
   /// The palette's entries over the place now showing (R7): places, items and
@@ -550,6 +565,7 @@ class _ShellState extends State<Shell> {
         );
       },
       newWork: widget.onNew,
+      newWorkItem: _newWorkItem,
       searchConversations: _searchConversations,
       desk: widget.paletteDesk,
     );
@@ -558,10 +574,7 @@ class _ShellState extends State<Shell> {
   /// Empties the search and closes the narrow search sheet, if it is open.
   void _closeSearch() {
     _search.clear();
-    setState(() {
-      _searchQuery = '';
-      _searchOpen = false;
-    });
+    setState(() => _searchOpen = false);
   }
 
   /// Opens the narrow layout's search sheet.
@@ -596,6 +609,7 @@ class _ShellState extends State<Shell> {
     _panelSettled = true;
     // A wide window boots with the labelled sidebar; a caller that names the
     // state (a test, a deep link) keeps it. The person may still collapse it.
+    _listPanel = widget.initiallyExpanded ?? false;
     if (widget.initiallyExpanded == null && _wide) {
       _panel = true;
       _byDefault = true;
@@ -653,7 +667,7 @@ class _ShellState extends State<Shell> {
       actions: {
         FocusSearchIntent: CallbackAction<FocusSearchIntent>(
           onInvoke: (_) {
-            widget.searchFocus?.requestFocus();
+            unawaited(_openSearchSheet(context));
             return null;
           },
         ),
@@ -670,9 +684,23 @@ class _ShellState extends State<Shell> {
 
   /// Whether the panel shows: open, and not merely the wide default seen from
   /// a narrow window.
-  bool get _open => _panel && !(_byDefault && !_wide);
+  bool get _open => _onList ? _listPanel : _panel && !(_byDefault && !_wide);
+
+  /// Whether the place draws a list column beside its page, where the
+  /// navigation is the slim rail unless a person expands it there
+  /// (studio-work-layout W9), a choice kept apart from the other places'.
+  bool get _onList => switch (widget.place.kind) {
+    PlaceKind.floor || PlaceKind.chats || PlaceKind.thread => true,
+    _ => false,
+  };
+
+  bool _listPanel = false;
 
   void _togglePanel() => setState(() {
+    if (_onList) {
+      _listPanel = !_open;
+      return;
+    }
     _panel = !_open;
     _byDefault = false;
   });
@@ -770,6 +798,8 @@ class _ShellState extends State<Shell> {
     onHost: _setHost,
     onSelect: (place) => _leave(() => _select(place)),
     onAddProject: widget.onAddProject,
+    onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
+    onNewWorkItem: _newWorkItem,
     onOpenFleetInTui: _openFleetInTui,
     // Settings' Back row is a way out of a place like any other, so it asks
     // the one guard through [_leave] as the rows do (design-system.md §9).
@@ -780,18 +810,33 @@ class _ShellState extends State<Shell> {
     expanded: expanded,
     docked: docked,
     onToggle: onToggle,
+    onSearch: _openPalette,
+    projectFilter: widget.projectFilter,
+    onProjectFilter: widget.onProjectFilter == null
+        ? null
+        : (project) => _leave(() => widget.onProjectFilter!(project)),
+    onOpenProjectPage: (place) => _leave(() => widget.onSelect(place)),
+    lanes: widget.hostLanes,
   );
 
   /// The place's content, handed the shell's one way of leaving: the sidebar,
   /// the app bar and whatever the place itself draws all come through
   /// [_leave], so no path can leave a dirty place without asking.
-  Widget _place() => widget.content(
-    PlaceNavigation(
-      go: (place) => _leave(() => widget.onSelect(place)),
-      unsaved: widget.unsaved,
-      host: _host,
-    ),
+  Widget _place() {
+    final navigation = _navigation;
+    return LinkScope(open: navigation.go, child: widget.content(navigation));
+  }
+
+  PlaceNavigation get _navigation => PlaceNavigation(
+    go: (place) => _leave(() => widget.onSelect(place)),
+    unsaved: widget.unsaved,
+    host: _host,
   );
+
+  VoidCallback? get _newWorkItem {
+    final open = widget.onNewWorkItem;
+    return open == null ? null : () => open(_navigation);
+  }
 
   /// Opens what a sidebar row names.
   ///
@@ -930,16 +975,11 @@ class _ShellState extends State<Shell> {
         ),
         null => null,
       },
+      // A wide window searches from the navigation's own field (S2); a
+      // phone keeps the icon, which opens the palette full screen (R7).
       search: narrow
-          ? IconBtn(
-              Glyphs.search,
-              tooltip: 'Search',
-              // The phone's search opens the palette full screen (R7); its
-              // "Search conversations for …" entry opens the narrow search
-              // sheet in turn.
-              onTap: _openPalette,
-            )
-          : _searchPopover(),
+          ? IconBtn(Glyphs.search, tooltip: 'Search', onTap: _openPalette)
+          : null,
       status: Row(
         mainAxisSize: MainAxisSize.min,
         children: [if (!narrow) tray, ?widget.usage],
@@ -952,54 +992,53 @@ class _ShellState extends State<Shell> {
       actions: [
         ...actions,
         if (widget.onNew != null && !hasOwnNew(actions))
-          IconBtn(
-            Glyphs.plus,
-            tooltip: 'New',
-            onTap: () => _leave(widget.onNew!),
+          newMenu(
+            onConversation: () => _leave(widget.onNew!),
+            onWorkItem: _newWorkItem,
+            anchor: (context, toggle) =>
+                IconBtn(Glyphs.plus, tooltip: 'New', onTap: toggle),
           ),
       ],
     );
   }
 
-  /// The wide bar's search: one field with its popover below it.
-  Widget _searchPopover() => SearchPopover(
-    controller: _search,
-    focusNode: widget.searchFocus,
-    query: _searchQuery,
-    fixed: widget.nav.fixed,
-    projects: widget.nav.projects,
-    workItems: widget.workItems,
-    workers: widget.workers,
-    onQuery: (text) => setState(() => _searchQuery = text),
-    onSelect: (place) => _leave(() => _select(place)),
-    onOpenWorkItem: widget.onOpenWorkItem ?? (_, _) {},
-    onClose: _closeSearch,
-  );
+  final _sheetSearchFocus = FocusNode(debugLabel: 'Sheet search');
 
   /// Opens the narrow layout's search: the same popover in a `Sheet`.
   Future<void> _openSearchSheet(BuildContext context) async {
     if (_searchOpen) return;
     _openSearch();
+    // The field takes the keyboard as the sheet opens, so a query handed in
+    // (or `/`) is ready to type on.
+    final focus = widget.searchFocus ?? _sheetSearchFocus;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) focus.requestFocus();
+    });
     try {
       await Sheet.show<void>(
         context,
         Sheet(
           title: 'Search',
-          child: SearchPopover(
-            controller: _search,
-            focusNode: widget.searchFocus,
-            query: _searchQuery,
-            fixed: widget.nav.fixed,
-            projects: widget.nav.projects,
-            workItems: widget.workItems,
-            workers: widget.workers,
-            onQuery: (text) => setState(() => _searchQuery = text),
-            onSelect: (place) => _leave(() => _select(place)),
-            onOpenWorkItem: widget.onOpenWorkItem ?? (_, _) {},
-            onClose: () {
-              _closeSearch();
-              Navigator.of(context).maybePop();
-            },
+          // The sheet is a route of its own, which the shell's rebuilds do
+          // not reach: it follows the field itself.
+          child: ListenableBuilder(
+            listenable: _search,
+            builder: (context, _) => SearchPopover(
+              controller: _search,
+              focusNode: focus,
+              query: _search.text,
+              fixed: widget.nav.fixed,
+              projects: widget.nav.projects,
+              workItems: widget.workItems,
+              workers: widget.workers,
+              onQuery: (_) {},
+              onSelect: (place) => _leave(() => _select(place)),
+              onOpenWorkItem: widget.onOpenWorkItem ?? (_, _) {},
+              onClose: () {
+                _closeSearch();
+                Navigator.of(context).maybePop();
+              },
+            ),
           ),
         ),
       );
@@ -1167,7 +1206,7 @@ class _ShellState extends State<Shell> {
       stateMessage: _tabState(),
       onSelect: (place) => _leave(() => widget.onSelect(place)),
     ),
-    PlaceKind.chats => Sidebar(
+    PlaceKind.chats when !_docked => Sidebar(
       nav: widget.nav,
       hosts: widget.hosts,
       place: widget.place,
@@ -1175,6 +1214,7 @@ class _ShellState extends State<Shell> {
       projectsOnly: true,
       onAddProject: widget.onAddProject,
       onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
+      onNewWorkItem: _newWorkItem,
       stateMessage: _tabState(),
       onSelect: (place) => _leave(() => _select(place)),
     ),
@@ -1189,7 +1229,7 @@ class _ShellState extends State<Shell> {
     // A phone's Now draws its own states under its large title, and its Chats
     // and More are the navigation, which is drawn whatever the fleet says.
     if ((!_docked && widget.place.kind == PlaceKind.now) ||
-        widget.place.kind == PlaceKind.chats ||
+        (!_docked && widget.place.kind == PlaceKind.chats) ||
         widget.place.kind == PlaceKind.more) {
       return content;
     }
@@ -1383,14 +1423,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   Map<String, bool> _readFloorFolded() => floorFoldedOf(
     widget.services.preferences.readPreference?.call(floorFoldedPreference),
   );
-
-  /// Whether a work item is pinned to the side (floor-attention D6), as this
-  /// device last chose. It is not offered below `Layout.medium`, where the
-  /// Floor has no side to pin to, so a pinned preference opens as a modal
-  /// there and becomes a panel again when the window widens.
-  late bool _floorPinned =
-      widget.services.preferences.readPreference?.call(floorPinnedPreference) ==
-      'true';
 
   /// What *Ask Marshal* and *Discuss with Marshal* are bringing to each host's
   /// conversation. It is kept here because the address carries an id and not
@@ -1970,6 +2002,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _tuiNoticeTimer?.cancel();
     _drainReread?.cancel();
     _unsaved.dispose();
+    for (final queue in _laneQueues) {
+      queue.removeListener(_lanesChanged);
+    }
     _searchFocus.dispose();
     _queues.dispose();
     // The views outlive no place: each is released once nothing draws it.
@@ -2212,8 +2247,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           );
           final activeNotice = _tuiNotice ?? _notice;
           final itemPage = _isItemPage(place);
+          // An old link to a work item's thread is Work with that item (W6).
+          if (itemPage && !_phone) _moveToWork(place);
           _phoneTabs.visit(place, workItem: itemPage);
           final shell = Shell(
+            projectFilter: _floorProjectFilter,
+            onProjectFilter: _filterProject,
+            hostLanes: _phone ? const {} : _hostLanes(store.hosts),
             tabs: _phoneTabs,
             itemPage: itemPage,
             needsYou: needsYou,
@@ -2251,6 +2291,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             // the keyboard from a composer and a button that asked the key path
             // would do nothing while one held it.
             onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
+            onNewWorkItem: _canNewWorkItem
+                ? (navigation) => unawaited(_openNewWorkItemSheet(navigation))
+                : null,
             // A project row is a project *selection*, so it opens the project's
             // conversation (agent-first Studio, task 2); a board link — the
             // Overview's row, `/project/<id>` — keeps opening the board.
@@ -2545,6 +2588,35 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _openMarshalAbout(host: host, text: text, reference: reference);
   }
 
+  /// What *Ask Marshal* does on the item [id]'s page, or null where no
+  /// conversation could answer.
+  VoidCallback? _askMarshalFor(String host, String id) {
+    final marshal = widget.services.marshal;
+    if (marshal.marshalFor == null) return null;
+    for (final order in _searchOrders()) {
+      if (order.host != host || order.item.id != id) continue;
+      final may = marshal.canAskMarshal;
+      if (may != null) {
+        // Asked once per project; the action appears when the answer is yes.
+        final key = (host, order.item.projectRoot);
+        if (!_mayAsk.containsKey(key)) {
+          _mayAsk[key] = false;
+          unawaited(
+            may(host, order.item.projectRoot).then((allowed) {
+              if (mounted && allowed) setState(() => _mayAsk[key] = true);
+            }),
+          );
+        }
+        if (_mayAsk[key] != true) return null;
+      }
+      return () => _askMarshalAbout(order);
+    }
+    return null;
+  }
+
+  /// Whether Marshal may be asked about each host's project.
+  final _mayAsk = <(String, String), bool>{};
+
   /// The canonical project id of [root] on [host], from the fleet's own
   /// project status, or empty when no project names one: a filesystem path
   /// is never a canonical project id, and a reference without one is refused
@@ -2794,6 +2866,20 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// never by setting the place here: a row or an ask can no more leave a
   /// dirty place without asking than the sidebar can.
   Widget _content(Place place, NavModel nav, PlaceNavigation navigation) {
+    if (!_phone && place.kind == PlaceKind.chats) {
+      return _conversations(nav, navigation, null);
+    }
+    // A thread opened from anywhere is shown in Conversations (S5); a work
+    // item's is Work's (W6), which the address is moved to.
+    if (!_phone && place.kind == PlaceKind.thread) {
+      final page = _placeContent(place, nav, navigation);
+      if (_threadRef(place)?.kind == model.ThreadKind.workItem) return page;
+      return _conversations(nav, navigation, page);
+    }
+    return _placeContent(place, nav, navigation);
+  }
+
+  Widget _placeContent(Place place, NavModel nav, PlaceNavigation navigation) {
     if (place.kind == PlaceKind.floor) {
       return WorkPlace(
         navigation: navigation,
@@ -2812,7 +2898,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         floorQueueView: _floorQueueView,
         floorGrouping: _floorGrouping,
         floorFoldOverrides: _floorFoldOverrides,
-        floorPinned: _floorPinned,
         read: _read,
         failure: _failure,
         floorItem: _place.floorItem,
@@ -2836,9 +2921,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         copyTui: _copyTuiCommand,
         openApproveTogether: (host, submissionID) =>
             unawaited(_openApproveTogether(host, submissionID)),
-        askMarshalAbout: _askMarshalAbout,
-        onNewWorkOrder: (floorModel) =>
-            unawaited(_openFloorNewWorkOrder(navigation, floorModel)),
+        onNewWorkOrder: (floorModel) => unawaited(
+          _openNewWorkItemSheet(navigation, selected: floorModel.selectedOrder),
+        ),
         onGrouping: (grouping) {
           setState(() => _floorGrouping = grouping);
           widget.services.preferences.writePreference?.call(
@@ -2868,13 +2953,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onSelectHost: (host) => setState(() {
           _floorHostFilter = _floorHostFilter == host ? null : host;
         }),
-        onPinned: (pinned) {
-          setState(() => _floorPinned = pinned);
-          widget.services.preferences.writePreference?.call(
-            floorPinnedPreference,
-            pinned ? 'true' : 'false',
-          );
-        },
       );
     }
     if (place.kind == PlaceKind.marshal) {
@@ -2950,7 +3028,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (host, id) => HoldCommands.of(factory, host, id),
         onOpenItem: (host, itemID) =>
-            navigation.go(Place(PlaceKind.thread, host: host, id: itemID)),
+            navigation.go(itemLink(context, host, itemID)),
+        projectFilter: _floorProjectFilter,
+        onClearProject: () => setState(() => _floorProjectFilter = null),
         onClose: () => navigation.go(const Place.now()),
         modelFor: (entry) {
           final order = entry.order;
@@ -2959,24 +3039,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           final model = route?.model.trim() ?? '';
           return model.isEmpty ? null : model;
         },
-        onNewWork: widget.services.compose.newWorkFor == null ? null : _newWork,
+        onNewWork: _canNewWorkItem
+            ? () => unawaited(_openNewWorkItemSheet(navigation))
+            : null,
         onRetry: _reread,
         // *Open full page ↗* opens today's work-item page, and *All activity
         // →* the same page's whole history.
-        onOpenFullPage: (entry) => navigation.go(
-          Place(
-            PlaceKind.thread,
-            host: entry.host,
-            id: entry.order?.item.id ?? entry.ask?.thread?.id ?? entry.id,
-          ),
-        ),
-        onOpenActivity: (entry) => navigation.go(
-          Place(
-            PlaceKind.thread,
-            host: entry.host,
-            id: entry.order?.item.id ?? entry.ask?.thread?.id ?? entry.id,
-          ),
-        ),
+        onOpenFullPage: (entry) => navigation.go(_entryLink(entry)),
+        onOpenActivity: (entry) => navigation.go(_entryLink(entry)),
         itemPageFor: (host, id) => _itemPageFor(host, id, navigation),
         draftFor: _askDraft,
         downHosts: [
@@ -3302,10 +3372,100 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// Whether the window is a phone's.
   bool get _phone => MediaQuery.sizeOf(context).width < Layout.narrow;
 
+  /// Rewrites a work item's thread address as Work's, after the frame.
+  void _moveToWork(Place place) {
+    final host = place.host ?? floorLocalHost;
+    final id = place.id;
+    if (id == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _place != place) return;
+      final next = Place.work(host: host, id: id);
+      setState(() {
+        _place = next;
+        _floorSelection = next.floorItem;
+        _floorView = FloorView.list;
+      });
+      _writeAddress(next, replace: true);
+    });
+  }
+
   /// Whether [place] is a work item's page named by its thread.
   bool _isItemPage(Place place) =>
       place.kind == PlaceKind.thread &&
       _threadRef(place)?.kind == model.ThreadKind.workItem;
+
+  /// Where a Now entry opens in full: a work item on Work (N1), an agent's
+  /// ask on its thread.
+  Place _entryLink(NowEntry entry) {
+    final item = entry.order?.item.id;
+    if (item != null) return itemLink(context, entry.host, item);
+    return Place(
+      PlaceKind.thread,
+      host: entry.host,
+      id: entry.ask?.thread?.id ?? entry.id,
+    );
+  }
+
+  /// A project's row was pressed (S3): Now and Work show it alone, and a
+  /// second press shows every project again.
+  void _filterProject(String project) {
+    setState(
+      () =>
+          _floorProjectFilter = _floorProjectFilter == project ? null : project,
+    );
+    if (_place.kind != PlaceKind.now && _place.kind != PlaceKind.floor) {
+      _go(const Place.floor());
+    }
+  }
+
+  /// Each host's lanes in use (S4), from the queue Work's header reads. A
+  /// host whose queue has not answered, or runs no lanes, is left out.
+  Map<String, String> _hostLanes(Iterable<HostView> hosts) {
+    final lanes = <String, String>{};
+    for (final host in hosts) {
+      if (!host.live) continue;
+      final queue = _queueFor(host.name);
+      if (queue == null) continue;
+      if (_laneQueues.add(queue)) queue.addListener(_lanesChanged);
+      if (queue.lanes > 0) lanes[host.name] = '${queue.held}/${queue.lanes}';
+    }
+    return lanes;
+  }
+
+  /// The queues the sidebar's lane counts are listened from.
+  final _laneQueues = <QueueModel>{};
+
+  void _lanesChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// The Conversations list beside [page] on a wide window (S5).
+  Widget _conversations(
+    NavModel nav,
+    PlaceNavigation navigation,
+    Widget? page,
+  ) {
+    final list = Sidebar(
+      nav: nav,
+      hosts: widget.services.fleet.store.hosts,
+      place: _place,
+      column: true,
+      closed: _closedProjects,
+      openEarlier: _earlierProjects,
+      onAddProject: widget.services.compose.newProjectFor == null
+          ? null
+          : () => unawaited(_openNewProject(context)),
+      onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
+      onNewWorkItem: _canNewWorkItem
+          ? () => unawaited(_openNewWorkItemSheet(navigation))
+          : null,
+      onSelect: navigation.go,
+    );
+    return ConversationsFrame(list: list, page: page);
+  }
+
+  final _closedProjects = <String>{};
+  final _earlierProjects = <String>{};
 
   /// A work item's page: what its thread's place draws, and what a phone draws
   /// for a selected entry of Now and Work (D18).
@@ -3331,7 +3491,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // inbox owns the ask, and the item's status is asked for again once
       // an answer lands, so the card leaves when the bridge says so.
       inbox: widget.services.attention.inbox,
-      onWorkerAsked: () => unawaited(factory.refresh(thread.host)),
+      // The queue's `ask` is the bridge's answer about the fleet, which no
+      // stream carries to it, so the list's row is read again too.
+      onWorkerAsked: () {
+        unawaited(factory.refresh(thread.host));
+        final queue = _queueFor(thread.host);
+        if (queue != null) unawaited(queue.refresh());
+      },
       // A priority change moves the order in the host's queue too, so the
       // Floor's queue view is read again when one is present (factory queue
       // priority D8).
@@ -3352,8 +3518,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       ),
       // A need, and a merge that waits for one, open another item's
       // thread: the item's screen is where a person decides about it.
-      onOpenItem: (id) =>
-          navigation.go(Place(PlaceKind.thread, host: thread.host, id: id)),
+      onOpenItem: (id) => navigation.go(itemLink(context, thread.host, id)),
       // The models a retry may route to are the host's, read once when
       // the item's screen opens (factory decision 7).
       readModels: () => retryModelChoices(
@@ -3372,6 +3537,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           : () =>
                 widget.services.places.onOpenAuditFor!(thread.host, thread.id),
       backlog: widget.services.factory.backlogFor,
+      // Ask Marshal (factory-manager design D10): offered only when the host
+      // serves Marshal and the session may read the item's project.
+      onAskMarshal: _askMarshalFor(thread.host, thread.id),
+      // A phone's page has its own Back.
+      onOpenWork: _phone ? null : () => navigation.go(const Place.floor()),
       // The item is in no list once it is discarded, so the page gives way
       // to the Floor and says how many drafts went with it.
       onDiscarded: (count) {
@@ -3775,14 +3945,23 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     navigation.go(Place(PlaceKind.thread, host: host, id: run.agentID));
   }
 
-  Future<void> _openFloorNewWorkOrder(
-    PlaceNavigation navigation,
-    FloorModel floorModel,
-  ) async {
-    final selected = floorModel.selectedOrder;
-    String? host = selected?.host;
-    String? project = selected?.item.projectRoot;
-    if (host == null || project == null) {
+  /// Whether a work item can be started: through the composer, or straight
+  /// into the handoff review.
+  bool get _canNewWorkItem =>
+      widget.services.compose.newWorkFor != null ||
+      widget.services.factory.handoffFor != null;
+
+  /// The one way *New work item* opens, wherever it is asked for: the work
+  /// item form in a sheet. It is for the project of the [selected] or open
+  /// item, else the last project, else the first one.
+  Future<void> _openNewWorkItemSheet(
+    PlaceNavigation navigation, {
+    FloorOrderSummary? selected,
+  }) async {
+    final open = selected == null ? _threadRef(_place) : null;
+    String? host = selected?.host ?? open?.host;
+    String? project = selected?.item.projectRoot ?? open?.project;
+    if (host == null || project == null || project.isEmpty) {
       final last = _memory.lastProject;
       if (last != null) {
         host = last.host;

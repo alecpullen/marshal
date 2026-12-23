@@ -171,6 +171,7 @@ until the work it names lands.
 | POST | `/api/library/suggestions/X/approve` | approveSuggestion |  |
 | POST | `/api/library/suggestions/X/dismiss` | dismissSuggestion |  |
 | POST | `/api/library/suggestions/X/undo` | undoSuggestion |  |
+| GET | `/api/library/suggestions/X/evidence` | suggestionEvidence |  |
 | GET | `/api/marshal/home` | marshalHome | the host's one primary Marshal conversation and its agent state (marshal-always-on MA-1) |
 | GET | `/api/marshal/watch` | marshalWatch | what Marshal is watching, asking and has done (marshal-always-on MA-2) |
 | POST | `/api/marshal/decisions/X/answer` | answerMarshalDecision | the person presses one option on a decision card (marshal-always-on MA-2) |
@@ -264,6 +265,8 @@ until the work it names lands.
 | POST | `/api/sessions` | — | dropped: the app starts work through spawn; the web client’s own session create and list have no caller |
 | GET | `/api/sessions/all` | sessionIndex |  |
 | DELETE | `/api/sessions/X` | deleteSession | agent control, decision 5: the thread header deletes an idle conversation |
+| GET | `/api/sessions/X/agent-options` | agentOptions | the external agent's model and effort options for one session |
+| POST | `/api/sessions/X/agent-options` | setAgentOption | chooses one of the agent's options for a session |
 | GET | `/api/sessions/X/access` | access |  |
 | PATCH | `/api/sessions/X/access` | — | dropped: the PATCH that changes access has no caller; a session’s access is answered through the asks |
 | GET | `/api/sessions/X/agent-options` | agentOptions | the session’s model and effort options; also serves Marshal’s own conversation |

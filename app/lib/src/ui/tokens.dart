@@ -554,6 +554,10 @@ abstract final class Layout {
   static const double sidebarLabelled = 212;
   static const double inspector = 400;
 
+  /// The list column beside an open page (studio-work-layout W1): Work's
+  /// list and Conversations'.
+  static const double workList = 304;
+
   /// The reading column's maximum.
   static const double reading = 760;
 

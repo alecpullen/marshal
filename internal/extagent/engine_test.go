@@ -150,6 +150,7 @@ func newFixture(t *testing.T, opts ...extagent.Option) *fixture {
 			return f.cfg, nil
 		},
 		Store: f.store,
+		Seen:  extagent.NewSeenOptions(filepath.Join(f.dir, "agent-options.json")),
 		Dial:  f.dial,
 		Now:   func() time.Time { return time.Unix(1000, 0) },
 		Allowed: func() (bool, error) {

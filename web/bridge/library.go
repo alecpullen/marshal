@@ -599,6 +599,50 @@ func (s *Server) suggestionUndo(w http.ResponseWriter, r *http.Request) {
 	writeRaw(w, raw)
 }
 
+// suggestionEvidence proxies a scoped citation read; bad input or a failed
+// upstream read produces an error without exposing source text.
+func (s *Server) suggestionEvidence(w http.ResponseWriter, r *http.Request) {
+	project, ok := memoryProject(w, r)
+	if !ok {
+		return
+	}
+	id, ok := suggestionID(w, r)
+	if !ok {
+		return
+	}
+	sourceIndex, ok := queryIndex(w, r, "sourceIndex")
+	if !ok {
+		return
+	}
+	citationIndex, ok := queryIndex(w, r, "citationIndex")
+	if !ok {
+		return
+	}
+	raw, err := s.fleet.libraryCall(r.Context(), "project", project, "session/suggestion_evidence", map[string]any{
+		"id": id, "sourceIndex": sourceIndex, "citationIndex": citationIndex,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeRaw(w, raw)
+}
+
+// queryIndex validates a required non-negative integer query parameter.
+func queryIndex(w http.ResponseWriter, r *http.Request, name string) (int, bool) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": name + " is required"})
+		return 0, false
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": name + " must be a non-negative integer"})
+		return 0, false
+	}
+	return n, true
+}
+
 // preferenceID validates a preference route's string id.
 func preferenceID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := strings.TrimSpace(r.PathValue("id"))
@@ -807,4 +851,5 @@ func (s *Server) libraryRoutes() {
 	s.mux.HandleFunc("POST /api/library/suggestions/{id}/approve", s.suggestionApprove)
 	s.mux.HandleFunc("POST /api/library/suggestions/{id}/dismiss", s.suggestionDismiss)
 	s.mux.HandleFunc("POST /api/library/suggestions/{id}/undo", s.suggestionUndo)
+	s.mux.HandleFunc("GET /api/library/suggestions/{id}/evidence", s.suggestionEvidence)
 }

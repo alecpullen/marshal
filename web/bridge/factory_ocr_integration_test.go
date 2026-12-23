@@ -3,9 +3,11 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -368,6 +370,12 @@ func TestFactoryOCRShadow(t *testing.T) {
 		if err == nil {
 			t.Fatal("a cancelled review succeeded")
 		}
+		if !errors.Is(err, ErrFactoryNotStarted) {
+			t.Fatalf("cancelled review error = %v, want ErrFactoryNotStarted", err)
+		}
+		if errors.Is(err, ErrFactoryRefused) {
+			t.Fatalf("cancelled review error = %v, must not be ErrFactoryRefused", err)
+		}
 		if n := fx.calls("session/prompt"); n != 0 {
 			t.Fatalf("review was prompted %d times after cancellation", n)
 		}
@@ -377,6 +385,80 @@ func TestFactoryOCRShadow(t *testing.T) {
 		run := fx.ocrRun(t)
 		if run == nil || run.State != factoryOCRStateUnavailable || run.ReasonCode != "cancelled" {
 			t.Fatalf("cancelled run = %+v", run)
+		}
+	})
+
+	t.Run("a review sent again after a cancellation runs OCR again", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.defaultReviewScript(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		prev := fx.tr.onRequest
+		var cancelOnce sync.Once
+		// The hook stays installed but cancels only the first pass, so the test
+		// never writes the transport's hook while its serve goroutine reads it.
+		fx.tr.onRequest = func(method string) error {
+			if method == "session/ocr_review" {
+				cancelOnce.Do(cancel)
+			}
+			if prev != nil {
+				return prev(method)
+			}
+			return nil
+		}
+		if _, err := fx.run(ctx); err == nil {
+			t.Fatal("a cancelled review succeeded")
+		}
+		if run := fx.ocrRun(t); run == nil || run.State != factoryOCRStateUnavailable || run.ReasonCode != "cancelled" {
+			t.Fatalf("cancelled run = %+v", run)
+		}
+		// The next daemon sends the same step again with a live context and no
+		// cancellation: the cancelled run holds no evidence, so OCR runs
+		// again and the reviewer is prompted once.
+		out, err := fx.run(context.Background())
+		if err != nil || !out.Confirmed || out.Report == nil {
+			t.Fatalf("review sent again after a cancellation = %+v, %v", out, err)
+		}
+		if n := fx.calls("session/ocr_review"); n != 2 {
+			t.Fatalf("ocr invocations = %d, want 2", n)
+		}
+		if run := fx.ocrRun(t); run == nil || run.State != factoryOCRStateComplete {
+			t.Fatalf("run after the review was sent again = %+v", run)
+		}
+		if n := fx.calls("session/prompt"); n != 1 {
+			t.Fatalf("review prompts = %d, want 1", n)
+		}
+	})
+
+	t.Run("a failure without a cancellation is still refused", func(t *testing.T) {
+		fx := newOCRShadowFixture(t, root, base, head, shadow)
+		fx.defaultReviewScript(t)
+		prev := fx.tr.onRequest
+		fx.tr.onRequest = func(method string) error {
+			if method == "session/ocr_review" {
+				a, ok := fx.fleet.ws.Agent(fx.worker.AgentID)
+				if ok {
+					a.Project = t.TempDir()
+					_ = fx.fleet.ws.PutAgent(a)
+				}
+			}
+			if prev != nil {
+				return prev(method)
+			}
+			return nil
+		}
+		_, err := fx.run(context.Background())
+		if err == nil {
+			t.Fatal("a replaced checkout was not rejected")
+		}
+		if !errors.Is(err, ErrFactoryRefused) {
+			t.Fatalf("replaced checkout error = %v, want ErrFactoryRefused", err)
+		}
+		if errors.Is(err, ErrFactoryNotStarted) {
+			t.Fatalf("replaced checkout error = %v, must not be ErrFactoryNotStarted", err)
+		}
+		if n := fx.calls("session/prompt"); n != 0 {
+			t.Fatalf("review was prompted %d times after checkout drift", n)
 		}
 	})
 

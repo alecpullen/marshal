@@ -57,7 +57,13 @@ class NowPlace extends StatefulWidget {
     this.draftFor,
     this.holdFor,
     this.downHosts = const [],
+    this.projectFilter,
+    this.onClearProject,
   });
+
+  /// Only this project's entries are shown (studio-work-layout S3).
+  final String? projectFilter;
+  final VoidCallback? onClearProject;
 
   /// The Inbox model's queue (every ask a person can answer).
   final List<inbox.Ask> asks;
@@ -204,9 +210,11 @@ class _NowPlaceState extends State<NowPlace> {
       statuses: widget.statuses,
       now: widget.now,
     );
-    if (widget.state != StateKind.empty) return all;
+    final project = widget.projectFilter;
+    final shown = project == null ? all : nowGroupsOfProject(all, project);
+    if (widget.state != StateKind.empty) return shown;
     return [
-      for (final group in all)
+      for (final group in shown)
         if (group.kind == NowGroupKind.running ||
             group.kind == NowGroupKind.ready)
           group,
@@ -312,6 +320,8 @@ class _NowPlaceState extends State<NowPlace> {
       onNewWork: widget.onNewWork,
       onOpenFullPage: widget.onOpenFullPage,
       onCloseDetail: widget.onClose,
+      projectFilter: widget.projectFilter,
+      onClearProject: widget.onClearProject,
     );
     final selected = _selected(groups);
     if (selected == null) return list;
@@ -335,15 +345,28 @@ class _NowPlaceState extends State<NowPlace> {
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth >= Layout.medium) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(child: list),
-              AnimatedSwitcher(
-                duration: Motion.of(context, Motion.fast),
-                child: detail,
-              ),
-            ],
+          return NowList(
+            key: _listKey,
+            groups: groups,
+            now: widget.now,
+            selectedHost: widget.host,
+            selectedId: widget.id,
+            showNeeds: widget.showNeeds,
+            empty: state == StateKind.empty,
+            staleAge: list.staleAge,
+            spendToday: widget.spendToday,
+            onSelect: widget.onSelect,
+            actionsFor: _rowActions,
+            menuFor: _desk.menu,
+            onNewWork: widget.onNewWork,
+            onOpenFullPage: widget.onOpenFullPage,
+            onCloseDetail: widget.onClose,
+            projectFilter: widget.projectFilter,
+            onClearProject: widget.onClearProject,
+            beside: AnimatedSwitcher(
+              duration: Motion.of(context, Motion.fast),
+              child: detail,
+            ),
           );
         }
         // Below `Layout.medium` the pane covers the list from the right edge

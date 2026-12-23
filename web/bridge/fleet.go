@@ -2902,6 +2902,22 @@ func (f *Fleet) agentOwning(sessionID string) (Agent, bool) {
 	return Agent{}, false
 }
 
+// FactoryWorkItemSession reports whether id names a session a factory work
+// item decides the model of: a worker's session, named by its session id or by
+// its agent id.
+func (f *Fleet) FactoryWorkItemSession(id string) bool {
+	if f == nil || id == "" {
+		return false
+	}
+	if a, ok := f.agentOwning(id); ok && a.FactoryItemID != "" {
+		return true
+	}
+	if a, ok := f.ws.Agent(id); ok && a.FactoryItemID != "" {
+		return true
+	}
+	return false
+}
+
 // agentDisplayName is an agent as a sentence names it: its Name, else its ID.
 func agentDisplayName(a Agent) string {
 	if a.Name != "" {

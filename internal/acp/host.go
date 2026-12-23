@@ -738,6 +738,10 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		// history; a viewer is not the driver and is refused (ML-08).
 		srv.Handle(acpwire.MethodProjectRecall, refuse)
 		srv.Handle(acpwire.MethodProjectRecallContext, refuse)
+		// Project friction review is likewise the driver's read of its own
+		// project; a viewer is refused (ML-09).
+		srv.Handle(acpwire.MethodProjectFriction, refuse)
+		srv.Handle(acpwire.MethodProjectFrictionExample, refuse)
 		// The drain gate belongs to the process's owner: a viewer may neither
 		// install, read nor withdraw it (durable restart, plan 2 task 1). A
 		// container viewer's allowlist never carries these methods, so its
@@ -785,6 +789,9 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 			// project Recall over its own stored history (ML-08).
 			srv.Handle(acpwire.MethodProjectRecall, h.projectRecall)
 			srv.Handle(acpwire.MethodProjectRecallContext, h.projectRecallContext)
+			// And its on-demand harness friction review and example reads (ML-09).
+			srv.Handle(acpwire.MethodProjectFriction, h.projectFriction)
+			srv.Handle(acpwire.MethodProjectFrictionExample, h.projectFrictionExample)
 		}
 	}
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -59,6 +60,287 @@ func reportedRestart(t *testing.T, f *Fleet, root string) (*DaemonRestart, bool)
 // staleState is the project/state answer of a child running an old build.
 func staleState() map[string]any {
 	return map[string]any{"stale": []string{"a new marshal build"}, "version": "v1"}
+}
+
+// recordChildBuild gives pc's child the socket options and marshal binary a
+// socket-served child of the fleet has, and writes its record naming
+// recordedDigest (or none when it is empty). The record lives under the fleet's
+// state directory, which is where the sweep reads it.
+func recordChildBuild(t *testing.T, f *Fleet, pc *projectChild, marshalBin, recordedDigest string) {
+	t.Helper()
+	pc.mu.Lock()
+	pc.child.Socket = &SocketServeOptions{StateDir: f.stateDir, Key: pc.root}
+	pc.child.MarshalBin = marshalBin
+	pc.mu.Unlock()
+	rec := agentRecord{
+		Key: pc.root, PID: os.Getpid(), Token: "tok-" + pc.root,
+		Socket:  filepath.Join(f.stateDir, "c", "child.sock"),
+		Marshal: marshalBin, Version: "v1", MarshalDigest: recordedDigest,
+	}
+	if err := writeAgentRecord(agentRecordPath(f.stateDir, pc.root), rec); err != nil {
+		t.Fatalf("write the record for %s: %v", pc.root, err)
+	}
+}
+
+// TestAChildOnAnOlderBuildIsRestartedThoughItSaysItIsCurrent: the daemon
+// compares the digest in the child's record with the binary a restart would
+// spawn, so a child that answers "current" is restarted anyway.
+func TestAChildOnAnOlderBuildIsRestartedThoughItSaysItIsCurrent(t *testing.T) {
+	f, fake, pc, root := restartFleet(t)
+	ctx := ctlContext(t)
+	oldBin := writeMarshalScript(t, t.TempDir(), `echo "marshal v1"`)
+	recordChildBuild(t, f, pc, f.marshalBin, digestOrEmpty(oldBin))
+	fakeResult(fake, "project/state", map[string]any{"version": "v1"})
+	f.checkBuild = func(ctx context.Context, bin string) (string, error) { return "v2", nil }
+
+	f.SweepRestarts(ctx, time.Now())
+
+	if gen := fake.generations(); gen != 2 {
+		t.Fatalf("generations = %d, want 2", gen)
+	}
+	notes := fake.calls("project/note")
+	if len(notes) != 1 {
+		t.Fatalf("project/note sent %d times, want 1: %v", len(notes), notes)
+	}
+	if text, _ := paramsOf(t, notes[0])["text"].(string); text != "Restarting on v2: a new marshal build." {
+		t.Errorf("project/note text = %q", text)
+	}
+	restart, ok := reportedRestart(t, f, root)
+	if !ok || restart != nil {
+		t.Fatalf("restart = %+v (reported %v), want nil", restart, ok)
+	}
+}
+
+// TestAChildOnTheCurrentBuildIsLeftAlone: the record naming the binary's own
+// digest is the child the daemon would spawn, so it is not stale.
+func TestAChildOnTheCurrentBuildIsLeftAlone(t *testing.T) {
+	f, fake, pc, root := restartFleet(t)
+	ctx := ctlContext(t)
+	recordChildBuild(t, f, pc, f.marshalBin, digestOrEmpty(f.marshalBin))
+	fakeResult(fake, "project/state", map[string]any{"version": "v1"})
+	var checks int
+	f.checkBuild = func(ctx context.Context, bin string) (string, error) {
+		checks++
+		return "v2", nil
+	}
+
+	f.SweepRestarts(ctx, time.Now())
+
+	if checks != 0 {
+		t.Errorf("build checks = %d, want none", checks)
+	}
+	if notes := fake.calls("project/note"); len(notes) != 0 {
+		t.Errorf("project/note sent %d times, want none: %v", len(notes), notes)
+	}
+	if gen := fake.generations(); gen != 1 {
+		t.Errorf("generations = %d, want 1", gen)
+	}
+	if restart, ok := reportedRestart(t, f, root); !ok || restart != nil {
+		t.Errorf("restart = %+v, want nil", restart)
+	}
+}
+
+// TestAChildOnAnOlderBuildWaitsWhileBusy: a busy child on an older build is
+// kept, and the restart reported for it carries the daemon's reason and what
+// it waits for.
+func TestAChildOnAnOlderBuildWaitsWhileBusy(t *testing.T) {
+	f, fake, pc, root := restartFleet(t)
+	ctx := ctlContext(t)
+	oldBin := writeMarshalScript(t, t.TempDir(), `echo "marshal v1"`)
+	recordChildBuild(t, f, pc, f.marshalBin, digestOrEmpty(oldBin))
+	fakeResult(fake, "project/state", map[string]any{
+		"busy":    []string{"a run in s-1"},
+		"version": "v1",
+	})
+	f.checkBuild = func(ctx context.Context, bin string) (string, error) {
+		t.Error("the build was checked for a child that is busy")
+		return "v2", nil
+	}
+
+	f.SweepRestarts(ctx, time.Now())
+
+	if gen := fake.generations(); gen != 1 {
+		t.Errorf("generations = %d, want the busy child kept", gen)
+	}
+	restart, ok := reportedRestart(t, f, root)
+	if !ok || restart == nil {
+		t.Fatal("no restart was reported for the busy child")
+	}
+	if want := []string{reasonNewBuild}; !reflect.DeepEqual(restart.Reasons, want) {
+		t.Errorf("reasons = %v, want %v", restart.Reasons, want)
+	}
+	if restart.WaitingFor != "a run in s-1" {
+		t.Errorf("waitingFor = %q, want %q", restart.WaitingFor, "a run in s-1")
+	}
+}
+
+// TestAChildWithNoRecordedBuildDecidesForItself: with no record, or a record
+// without a digest, the child's own answer is all there is, so a current child
+// is kept.
+func TestAChildWithNoRecordedBuildDecidesForItself(t *testing.T) {
+	cases := []struct {
+		name   string
+		record bool
+	}{
+		{"no record", false},
+		{"record with no digest", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f, fake, pc, root := restartFleet(t)
+			ctx := ctlContext(t)
+			if c.record {
+				recordChildBuild(t, f, pc, f.marshalBin, "")
+			} else {
+				pc.mu.Lock()
+				pc.child.Socket = &SocketServeOptions{StateDir: f.stateDir, Key: pc.root}
+				pc.child.MarshalBin = f.marshalBin
+				pc.mu.Unlock()
+			}
+			fakeResult(fake, "project/state", map[string]any{"version": "v1"})
+			var checks int
+			f.checkBuild = func(ctx context.Context, bin string) (string, error) {
+				checks++
+				return "v2", nil
+			}
+
+			f.SweepRestarts(ctx, time.Now())
+
+			if checks != 0 {
+				t.Errorf("build checks = %d, want none", checks)
+			}
+			if gen := fake.generations(); gen != 1 {
+				t.Errorf("generations = %d, want the child kept", gen)
+			}
+			if restart, ok := reportedRestart(t, f, root); !ok || restart != nil {
+				t.Errorf("restart = %+v, want nil", restart)
+			}
+		})
+	}
+}
+
+// TestStaleReasons: the daemon's reason comes first, once, before whatever the
+// child answered.
+func TestStaleReasons(t *testing.T) {
+	cases := []struct {
+		name    string
+		older   bool
+		answers []string
+		want    []string
+	}{
+		{"nothing", false, nil, nil},
+		{"older only", true, nil, []string{reasonNewBuild}},
+		{"a config reason with older", true, []string{"config changed"}, []string{reasonNewBuild, "config changed"}},
+		{"the child answered the build reason too", true, []string{reasonNewBuild}, []string{reasonNewBuild}},
+		{"the child answered alone", false, []string{reasonNewBuild}, []string{reasonNewBuild}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			answered := append([]string(nil), c.answers...)
+			got := staleReasons(answered, c.older)
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("staleReasons(%v, %v) = %v, want %v", c.answers, c.older, got, c.want)
+			}
+			if !reflect.DeepEqual(answered, c.answers) {
+				t.Errorf("staleReasons modified its argument: %v, want %v", answered, c.answers)
+			}
+		})
+	}
+}
+
+// writeMarshalWrapper writes a stand-in marshal binary that re-executes the
+// test binary with whatever arguments it was given, the way the socket agent
+// tests start one. Two wrappers with different bodies have different digests
+// and run the same fake agent.
+func writeMarshalWrapper(t *testing.T, dir, body string) string {
+	t.Helper()
+	quoted := "'" + strings.ReplaceAll(os.Args[0], "'", `'\''`) + "'"
+	script := "#!/bin/sh\n# " + body + "\nexec " + quoted + " \"$@\"\n"
+	path := filepath.Join(dir, "marshal")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("write the marshal wrapper: %v", err)
+	}
+	return path
+}
+
+// socketProjectFleetOn is a fleet whose project children are real socket-served
+// agents started from bin. It is the daemon image of one build: an update runs
+// the next image on the same state directory with the next binary.
+func socketProjectFleetOn(t *testing.T, stateDir, bin string) *Fleet {
+	t.Helper()
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if _, err := ws.Load(); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFleet(ws, bin, nil, stateDir, Limits{}, "test")
+	f.newProjectChild = func(root, socket string) (*Child, error) {
+		return &Child{
+			MarshalBin: bin,
+			Args:       []string{"--viewers", "unix://" + socket},
+			Env:        socketAgentEnv(t),
+			Socket:     &SocketServeOptions{StateDir: stateDir, Key: root, Version: "test"},
+		}, nil
+	}
+	return f
+}
+
+// TestARestartedChildIsNoLongerOnAnOlderBuild: a project child started from
+// one build is restarted onto the daemon's build, the record of the new
+// generation names the new build, and the sweep after that leaves it alone.
+func TestARestartedChildIsNoLongerOnAnOlderBuild(t *testing.T) {
+	stateDir := shortStateDir(t)
+	root := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	a := writeMarshalWrapper(t, t.TempDir(), "build a")
+	b := writeMarshalWrapper(t, t.TempDir(), "build b")
+
+	// The daemon that started the child runs A.
+	first := socketProjectFleetOn(t, stateDir, a)
+	pc, err := first.projectChildFor(ctx, root)
+	if err != nil {
+		t.Fatalf("start the project child: %v", err)
+	}
+	if pc == nil || pc.child == nil {
+		t.Fatal("the project child did not come up")
+	}
+	if got, want := projectChildRecord(t, stateDir, root).MarshalDigest, digestOrEmpty(a); got != want {
+		t.Fatalf("the record names %q, want the build it started from %q", got, want)
+	}
+	// The update's re-exec: the old image detaches and leaves the child running.
+	first.SetCloseDetaches(true)
+	first.Close()
+
+	// The next image runs B and reattaches to the child A started.
+	second := socketProjectFleetOn(t, stateDir, b)
+	t.Cleanup(second.Close)
+	pc2, err := second.projectChildFor(ctx, root)
+	if err != nil {
+		t.Fatalf("reattach to the project child: %v", err)
+	}
+	if !pc2.ready {
+		t.Fatal("the reattached project child is not ready")
+	}
+	if got, want := projectChildRecord(t, stateDir, root).MarshalDigest, digestOrEmpty(a); got != want {
+		t.Fatalf("the record names %q after the reattach, want %q", got, want)
+	}
+	second.checkBuild = func(ctx context.Context, bin string) (string, error) { return "v2", nil }
+
+	second.SweepRestarts(ctx, time.Now())
+
+	if gen := pc2.child.Generation(); gen != 2 {
+		t.Fatalf("generations = %d, want 2", gen)
+	}
+	if got, want := projectChildRecord(t, stateDir, root).MarshalDigest, digestOrEmpty(b); got != want {
+		t.Fatalf("the record after the restart names %q, want %q", got, want)
+	}
+
+	second.SweepRestarts(ctx, time.Now())
+
+	if gen := pc2.child.Generation(); gen != 2 {
+		t.Fatalf("generations after the second sweep = %d, want 2", gen)
+	}
 }
 
 // TestAStaleIdleChildIsRestarted: a stale child nobody is using is restarted

@@ -358,7 +358,11 @@ Each gives the decision first, then the alternative it was weighed against.
 - **The reasons.** "a new marshal build" when the executable's identity
   differs; "config.toml changed" or ".marshal/config.toml changed" when a
   file's hash differs from the record. The check compares against the record
-  each time, so a file put back as it was is no longer a reason.
+  each time, so a file put back as it was is no longer a reason. The daemon
+  also gives "a new marshal build" itself, first and once, when the digest in
+  the child's record is not that of the binary a restart would run, because
+  the child runs from a private copy of its build that an update does not
+  change and so cannot see the update in its own answer.
 - **`project/state`** is a new request on the bridge's own connection, served
   only by a project child, beside `project/hold`. Its answer:
   - `stale`: the reasons, empty when the child is current;

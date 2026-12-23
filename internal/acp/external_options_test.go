@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -156,48 +158,151 @@ func TestAgentOptionsMethodsOnAnExternalSession(t *testing.T) {
 	}
 }
 
-// TestAgentOptionsRefusals: Marshal's own session answers an empty list and
-// refuses a change; an option or value not offered is named; options without
-// an external agent are refused by session/new.
+// marshalOptionsConfig writes a user config with a provider and two chat
+// models, so a session on Marshal's own agent offers a model and an effort.
+func marshalOptionsConfig(t *testing.T, home string) {
+	t.Helper()
+	path := config.UserConfigPath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("create config dir: %v", err)
+	}
+	body := externalUserConfig + `
+[providers.p]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+api_key = "test"
+
+[providers.remote]
+type = "openai_compatible"
+base_url = "https://remote.example/v1"
+api_key = "test"
+
+[privacy]
+remote_providers_allowed = false
+
+[models]
+default = "p/m"
+
+[models.overrides."p/m"]
+thinking = "high"
+thinking_options = { levels = ["low", "medium", "high"] }
+
+[models.overrides."p/m2"]
+thinking_options = { levels = ["low", "high"] }
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write user config: %v", err)
+	}
+}
+
+// TestAgentOptionsMethodsOnAMarshalSession: Marshal's own session reports its
+// model and effort, takes a choice of each, and the route update and status
+// follow the choice.
+func TestAgentOptionsMethodsOnAMarshalSession(t *testing.T) {
+	p := newExternalProject(t)
+	marshalOptionsConfig(t, p.home)
+	h := p.serve(t, true)
+
+	res := h.newSession(t, nil)
+	var options acpwire.AgentOptions
+	h.call(t, acpwire.MethodAgentOptions, map[string]any{"sessionId": res.SessionID}, &options)
+	if len(options.Options) != 2 || options.Options[0].ID != "model" || options.Options[1].ID != "effort" {
+		t.Fatalf("Marshal session options = %+v, want model then effort", options.Options)
+	}
+	if options.Options[0].Current != "p/m" {
+		t.Fatalf("model current = %q, want p/m", options.Options[0].Current)
+	}
+	if options.Options[1].Current != "high" || len(options.Options[1].Values) != 4 {
+		t.Fatalf("effort option = %+v, want high over Default/low/medium/high", options.Options[1])
+	}
+
+	var changed acpwire.AgentOptions
+	var chosen acpwire.AgentOptions
+	h.call(t, acpwire.MethodSetAgentOption, map[string]any{
+		"sessionId": res.SessionID, "id": "effort", "value": "high",
+	}, &chosen)
+	h.call(t, acpwire.MethodSetAgentOption, map[string]any{
+		"sessionId": res.SessionID, "id": "model", "value": "p/m2",
+	}, &changed)
+	if changed.Options[0].Current != "p/m2" {
+		t.Fatalf("model current after the change = %q, want p/m2", changed.Options[0].Current)
+	}
+	// The chosen effort high is offered by p/m2, so it is kept.
+	if changed.Options[1].Current != "high" {
+		t.Fatalf("effort current after the model change = %q, want the kept high", changed.Options[1].Current)
+	}
+	if status := h.status(t, res.SessionID); status.ActiveRoute.Model != "m2" || status.ActiveRoute.Thinking != "high" {
+		t.Fatalf("status route after the model change = %+v, want m2 at high", status.ActiveRoute)
+	}
+	h.waitFrame(t, "session/update", `"model":"m2"`)
+
+	var effortChanged acpwire.AgentOptions
+	h.call(t, acpwire.MethodSetAgentOption, map[string]any{
+		"sessionId": res.SessionID, "id": "effort", "value": "low",
+	}, &effortChanged)
+	if effortChanged.Options[1].Current != "low" {
+		t.Fatalf("effort current after the change = %q, want low", effortChanged.Options[1].Current)
+	}
+	if status := h.status(t, res.SessionID); status.ActiveRoute.Thinking != "low" {
+		t.Fatalf("status effort after the change = %q, want low", status.ActiveRoute.Thinking)
+	}
+
+	// The empty value is the effort's Default, which clears the choice.
+	var cleared acpwire.AgentOptions
+	h.call(t, acpwire.MethodSetAgentOption, map[string]any{
+		"sessionId": res.SessionID, "id": "effort", "value": "",
+	}, &cleared)
+	if cleared.Options[1].Current != "" {
+		t.Fatalf("effort current after clearing = %q, want the Default value", cleared.Options[1].Current)
+	}
+}
+
+// TestAgentOptionsRefusalsOnAMarshalSession: an option or value Marshal's own
+// session does not offer is invalid params naming it, not a server error.
+func TestAgentOptionsRefusalsOnAMarshalSession(t *testing.T) {
+	p := newExternalProject(t)
+	marshalOptionsConfig(t, p.home)
+	h := p.serve(t, true)
+
+	res := h.newSession(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cases := []struct {
+		id, value, want string
+	}{
+		{"temperature", "hot", "temperature"},
+		{"model", "p/ghost", "ghost"},
+		{"effort", "max", "max"},
+		{"model", "remote/rm", "remote"},
+	}
+	for _, c := range cases {
+		err := h.callErr(ctx, acpwire.MethodSetAgentOption, map[string]any{
+			"sessionId": res.SessionID, "id": c.id, "value": c.value,
+		}, nil)
+		var coded *rpc.Error
+		if !errors.As(err, &coded) || coded.Code != invalidParams {
+			t.Fatalf("%s = %q = %v, want invalid params", c.id, c.value, err)
+		}
+		if !strings.Contains(coded.Message, c.want) {
+			t.Fatalf("%s = %q refusal = %q, want it to name %q", c.id, c.value, coded.Message, c.want)
+		}
+	}
+}
+
+// TestAgentOptionsRefusals: an option or value not offered is named; options
+// without an external agent are refused by session/new.
 func TestAgentOptionsRefusals(t *testing.T) {
 	p := newExternalProject(t)
 	p.agent.Options = optionsModelAndEffort()
 	h := p.serve(t, true)
 
-	own := h.newSession(t, nil)
-	var options acpwire.AgentOptions
-	h.call(t, acpwire.MethodAgentOptions, map[string]any{"sessionId": own.SessionID}, &options)
-	if options.Options == nil || len(options.Options) != 0 {
-		t.Fatalf("Marshal's own session options = %+v, want an empty non-nil list", options)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err := h.callErr(ctx, acpwire.MethodSetAgentOption, map[string]any{
-		"sessionId": own.SessionID, "id": "model", "value": "opus",
-	}, nil)
-	var coded *rpc.Error
-	if !errors.As(err, &coded) || coded.Code != invalidParams {
-		t.Fatalf("changing Marshal's own session option = %v, want invalid params", err)
-	}
-	// The refusal's sentence is the session's own, sent as it stands so the
-	// bridge's routes and the Studio can say why (O10, F-SEC-37's safe
-	// server-authored message).
-	if !strings.Contains(coded.Message, "does not run on an external agent") {
-		t.Fatalf("wire refusal = %q, want it to name the reason", coded.Message)
-	}
-	ownSess, ok := h.host.manager.Service(own.SessionID)
-	if !ok {
-		t.Fatal("no service for the Marshal session")
-	}
-	if _, err := ownSess.SetAgentOption("model", "opus"); err == nil ||
-		!strings.Contains(err.Error(), "does not run on an external agent") {
-		t.Errorf("refusal = %v, want it to say the session does not run on an external agent", err)
-	}
-
 	external := h.newSession(t, externalSession())
-	err = h.callErr(ctx, acpwire.MethodSetAgentOption, map[string]any{
+	err := h.callErr(ctx, acpwire.MethodSetAgentOption, map[string]any{
 		"sessionId": external.SessionID, "id": "temperature", "value": "hot",
 	}, nil)
+	var coded *rpc.Error
 	if !errors.As(err, &coded) || coded.Code != invalidParams {
 		t.Fatalf("unknown option = %v, want invalid params", err)
 	}

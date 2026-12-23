@@ -5,6 +5,7 @@ import 'package:marshal_app/src/model/floor_model.dart'
     show FloorOrderSummary, buildFloorModel;
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
 import 'package:marshal_app/src/model/now_model.dart';
+import 'package:marshal_app/src/model/work_item_model.dart' show WorkItemView;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/now/now_detail.dart';
 import 'package:marshal_app/src/ui/now/now_place.dart';
@@ -198,6 +199,32 @@ void main() {
     expect(find.byType(NowDetail), findsOneWidget);
     expect(inDetail(find.byType(WhyBlock)), findsOneWidget);
     expect(inDetail(find.text('Why it stopped')), findsOneWidget);
+  });
+
+  testWidgets("a stopped item's stage names the stage alone", (tester) async {
+    final floor = stoppedFloor();
+    final item = floor.items.single;
+    final view = WorkItemView.of(
+      'local',
+      item,
+      status: floor.statuses[('local', 'wo-rebase')],
+      now: shellNow,
+    );
+    expect(view.stageName, 'Implementing');
+    expect(view.stageWords, 'Implementing · Needs you');
+
+    final entry = NowEntry(
+      host: 'local',
+      id: 'wo-rebase',
+      kind: NowGroupKind.stopped,
+      title: 'Restack after the rebase',
+      sentence: 'Stopped.',
+      since: shellNow.subtract(const Duration(hours: 5)),
+    );
+    await pump(tester, NowDetail(entry: entry, view: view, now: shellNow));
+
+    expect(inDetail(find.text('Implementing')), findsOneWidget);
+    expect(inDetail(find.textContaining('Needs you')), findsNothing);
   });
 
   testWidgets('answering selects the next entry', (tester) async {

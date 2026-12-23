@@ -13,6 +13,7 @@ import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'agent_options_model.dart';
 import 'fleet_store.dart' show describeFailure;
+import 'model_choices.dart';
 import 'setup_model.dart';
 
 /// What a new work item may start (spec decision 11). Only an agent is built
@@ -150,6 +151,7 @@ class NewWorkRoutes {
     this.agents,
     this.allowAgents,
     this.projectAgent,
+    this.models,
   });
 
   /// The routes one project's own bridge backs, as the dialog has built them
@@ -210,6 +212,10 @@ class NewWorkRoutes {
           return null;
         }
       },
+      // The host's models, for a start on Marshal's own agent: its slots, its
+      // override keys and what its providers last reported. A host too old to
+      // answer leaves the Model chip as it was.
+      models: () => client.models(),
     );
   }
 
@@ -240,6 +246,11 @@ class NewWorkRoutes {
   /// name; null is Marshal's own. The chip opens on it, and the request leaves
   /// it out so the bridge resolves the same default itself.
   final Future<String?> Function(String project)? projectAgent;
+
+  /// The host's models for a start on Marshal's own agent, read once when the
+  /// composer loads. Null means the host cannot answer, and the Model chip
+  /// stays the fixed pill it was.
+  final Future<ModelsConfig> Function()? models;
 }
 
 /// One new-work dialog's state: the prompt, the kind, the chips, and the
@@ -266,10 +277,13 @@ class NewWorkModel extends ChangeNotifier {
     Future<ExternalAgents> Function(String project)? agents,
     Future<void> Function(String project)? allowAgents,
     Future<String?> Function(String project)? projectAgent,
+    Future<ModelsConfig> Function()? models,
     HostSetup? setup,
     Map<String, HostSetup> setups = const {},
+    HostSetup? Function(String host)? setupOf,
   }) : _host = defaults.host,
        _setups = {...setups, defaults.host: ?setup},
+       _setupOf = setupOf,
        _routes = {
          defaults.host: NewWorkRoutes(
            project: defaults.project,
@@ -282,6 +296,7 @@ class NewWorkModel extends ChangeNotifier {
            agents: agents,
            allowAgents: allowAgents,
            projectAgent: projectAgent,
+           models: models,
          ),
        },
        _issuesFromRepo = issuesFromRepo,
@@ -308,11 +323,13 @@ class NewWorkModel extends ChangeNotifier {
     BridgeClient client, {
     String host = 'local',
     HostSetup? setup,
+    HostSetup? Function(String host)? setupOf,
   }) => NewWorkModel.forHosts(
     host: host,
     routes: {host: NewWorkRoutes.forProject(project, client)},
     project: project,
     setups: {host: ?setup},
+    setupOf: setupOf,
   );
 
   /// The dialog over every host it may start on (spec D10, P8 plan 2 decision
@@ -325,6 +342,7 @@ class NewWorkModel extends ChangeNotifier {
     required Map<String, NewWorkRoutes> routes,
     required ProjectStatus project,
     Map<String, HostSetup> setups = const {},
+    HostSetup? Function(String host)? setupOf,
   }) {
     // A host the routes do not name opens the first that they do: the dialog
     // never starts on a bridge it holds no routes for.
@@ -340,9 +358,11 @@ class NewWorkModel extends ChangeNotifier {
       agents: routes[opens]!.agents,
       allowAgents: routes[opens]!.allowAgents,
       projectAgent: routes[opens]!.projectAgent,
+      models: routes[opens]!.models,
       // What each host still needs before its first agent can run, as the
       // caller read it: the Host chip reads the new host's steps from here.
       setups: setups,
+      setupOf: setupOf,
       // What a menu can offer this phase, from data that exists: the two
       // permission modes the session's mode route takes, the two workspaces
       // the project's isolation answer allows, and every host that answers
@@ -359,7 +379,8 @@ class NewWorkModel extends ChangeNotifier {
       notes: {
         'Base branch': 'The project default branch; F6 brings the choice',
         'Environment': 'A local spawn; F6 brings the choice',
-        'Model': 'The project default; F6 brings the models by role',
+        'Model':
+            "This host's models could not be read; using the project default",
         if (routes.length < 2)
           'Host': 'The only host that answers with a project',
         if (project.isolation != 'available' && project.isolation.isNotEmpty)
@@ -418,6 +439,11 @@ class NewWorkModel extends ChangeNotifier {
   /// and the planner hold it.
   final Map<String, HostSetup> _setups;
 
+  /// What a host still needs now, asked each time a start is judged. It is used
+  /// ahead of the setups the model was built with; null, or a null answer, falls
+  /// back to those.
+  final HostSetup? Function(String host)? _setupOf;
+
   /// What still stops an agent start on this host, or null when it can run.
   /// A work item and a planned run are not blocked: the factory and the
   /// planner check their own routes.
@@ -428,7 +454,7 @@ class NewWorkModel extends ChangeNotifier {
     // second rule). What the chip holds is the live answer to that, not a
     // guess read once at construction.
     if (_startsOnExternalAgent) return null;
-    final setup = _setups[_host];
+    final setup = _setupOf?.call(_host) ?? _setups[_host];
     if (setup == null) return null;
     // The store answers the host's rule for the start it would default to,
     // which is the project's own agent. A person who pointed the chip at
@@ -495,6 +521,31 @@ class NewWorkModel extends ChangeNotifier {
   /// Whether the last agents read failed, which leaves the chip on Marshal
   /// with a note saying so.
   bool _agentsUnreadable = false;
+
+  /// The host's models for a start on Marshal's own agent, read when the
+  /// composer loads. [_modelsRead] is false until a read answers: a failed read
+  /// leaves the Model chip the fixed pill it was.
+  List<ModelChoice> _hostModels = const [];
+  bool _modelsRead = false;
+
+  /// The project's default model reference, as the host's models named it: the
+  /// model an effort is offered for while "The project default" is chosen.
+  String _defaultModelRef = '';
+
+  /// Counts models reads, so a slower earlier host's answer cannot land on a
+  /// later host's list the way [_agentRead] guards agents.
+  int _modelRead = 0;
+
+  /// The model and effort a start on Marshal's own agent carries; empty means
+  /// the project default and the model's own effort, and sends no routing.
+  RouteSpec _route = const RouteSpec();
+
+  /// The Model chip's value for no model chosen: the request carries none, so
+  /// the bridge resolves the project's default itself.
+  static const _projectDefault = 'The project default';
+
+  /// The Effort chip's value for no effort chosen: the model's own default.
+  static const _modelDefaultEffort = 'The model default';
 
   /// The agent the project's own settings name as its default, by entry name;
   /// null is Marshal's own.
@@ -636,7 +687,8 @@ class NewWorkModel extends ChangeNotifier {
           note: _chipNote(name),
         ),
       );
-      if (name == 'Model' && _optionForChip('Effort') != null) {
+      if (name == 'Model' &&
+          (_optionForChip('Effort') != null || _marshalModels)) {
         result.add(
           NewWorkChip(
             'Effort',
@@ -649,6 +701,32 @@ class NewWorkModel extends ChangeNotifier {
       }
     }
     return result;
+  }
+
+  /// Whether Marshal's own agent is chosen and its host's models were read.
+  bool get _marshalModels => _agentChoice == null && _modelsRead;
+
+  /// The label the Model chip and its menu use for one host model: its id,
+  /// or its canonical reference when two providers share the id.
+  String _modelLabel(ModelChoice choice) {
+    final shared = _hostModels.where((c) => c.model == choice.model).length > 1;
+    return shared ? choice.ref : choice.model;
+  }
+
+  /// The host model a Model chip label names, or null when it names none.
+  ModelChoice? _modelChoiceForLabel(String label) {
+    for (final choice in _hostModels) {
+      if (_modelLabel(choice) == label) return choice;
+    }
+    return null;
+  }
+
+  /// The label the Model chip shows for the chosen reference.
+  String _modelLabelOf(String ref) {
+    for (final choice in _hostModels) {
+      if (choice.ref == ref) return _modelLabel(choice);
+    }
+    return ref;
   }
 
   /// The model and effort the external agent the Agent chip holds offers, as
@@ -768,14 +846,47 @@ class NewWorkModel extends ChangeNotifier {
             _optionChoices[_optionForChip('Effort')!.id] ?? '',
           ) ??
           _agentOwn,
+    'Model' when _marshalModels =>
+      _route.model.isEmpty ? _projectDefault : _modelLabelOf(_route.model),
+    'Effort' when _marshalModels =>
+      _route.thinking.isEmpty ? _modelDefaultEffort : _route.thinking,
     'Model' when agentChosen => _agentOwn,
     'Permission mode' when _kind == NewWorkKind.planFirst => 'Ask',
     _ => _choices[name]!,
   };
 
+  /// The effort levels offered for the chosen model, or for the project
+  /// default's model while "The project default" is chosen. Only levels the
+  /// host named for that model are offered: a model it reported none for gets
+  /// only "The model default", which sends no level the daemon could refuse.
+  List<String> get _effortLevels =>
+      _levelsFor(_route.model.isEmpty ? _defaultModelRef : _route.model);
+
+  List<String> _levelsFor(String ref) {
+    if (ref.isEmpty) return const [];
+    for (final choice in _hostModels) {
+      if (choice.ref == ref && choice.thinkingLevels.isNotEmpty) {
+        return choice.thinkingLevels;
+      }
+    }
+    return const [];
+  }
+
   /// What the menu says about each value of an agent option chip, in the
   /// agent's own words.
   Map<String, String> _chipDetails(String name) {
+    if (name == 'Model' && _marshalModels) {
+      return {
+        _projectDefault: 'The model the project defaults to',
+        for (final choice in _hostModels) _modelLabel(choice): choice.provider,
+      };
+    }
+    if (name == 'Effort' && _marshalModels) {
+      return {
+        _modelDefaultEffort: 'Send no effort and let the model decide',
+        for (final level in _effortLevels) level: 'Ask for $level effort',
+      };
+    }
     final option = _optionForChip(name);
     if (option == null) return const {};
     return {
@@ -790,6 +901,7 @@ class NewWorkModel extends ChangeNotifier {
     agentChip when _agentsUnreadable => agentsUnreadable,
     agentChip => _notes[name],
     'Model' when _optionForChip('Model') != null => null,
+    'Model' when _marshalModels => null,
     'Effort' => null,
     'Model' when agentChosen =>
       'Its models appear here after its first conversation or a test in '
@@ -805,6 +917,34 @@ class NewWorkModel extends ChangeNotifier {
     // and offers no menu, and the mode changes in the thread.
     if (name == 'Permission mode' && _kind == NewWorkKind.planFirst) {
       return [value];
+    }
+    // Marshal's own model and effort, read from the host's models: the
+    // project's default first, then every model the host knows, and the
+    // effort levels the chosen model advertises.
+    if (name == 'Model' || name == 'Effort') {
+      if (_marshalModels) {
+        if (name == 'Model') {
+          final chosen = _route.model.isEmpty
+              ? ''
+              : _modelLabelOf(_route.model);
+          final seen = <String>{_projectDefault};
+          if (chosen.isNotEmpty) seen.add(chosen);
+          return [
+            _projectDefault,
+            if (chosen.isNotEmpty) chosen,
+            for (final choice in _hostModels)
+              if (seen.add(_modelLabel(choice))) _modelLabel(choice),
+          ];
+        }
+        final seen = <String>{_modelDefaultEffort};
+        if (_route.thinking.isNotEmpty) seen.add(_route.thinking);
+        return [
+          _modelDefaultEffort,
+          if (_route.thinking.isNotEmpty) _route.thinking,
+          for (final level in _effortLevels)
+            if (seen.add(level)) level,
+        ];
+      }
     }
     // An external agent's own model and effort: what it offers, plus the
     // agent's own setting that sends nothing.
@@ -1038,12 +1178,57 @@ class NewWorkModel extends ChangeNotifier {
     _failure = null;
     _promptMissing = false;
     notifyListeners();
+    // A host chosen while these reads are in flight takes over the dialog: the
+    // switch reads the new host's lists itself, so the old host's answers —
+    // started after the switch, with a fresh read token — must not land on it.
+    final token = _switch;
     final routes = _current;
     await _read(routes);
+    if (token != _switch || _disposed) return _abandonLoad();
     await _readAgents(routes, _choices['Project']!);
-    _setProjectMenu(await _readProjects(routes));
+    if (token != _switch || _disposed) return _abandonLoad();
+    await _readModels(routes);
+    if (token != _switch || _disposed) return _abandonLoad();
+    final roots = await _readProjects(routes);
+    if (token != _switch || _disposed) return _abandonLoad();
+    _setProjectMenu(roots);
     _loading = false;
     notifyListeners();
+  }
+
+  /// Ends a load the switch's reads replaced, so the dialog is not left
+  /// waiting for it.
+  void _abandonLoad() {
+    if (_disposed) return;
+    _loading = false;
+    notifyListeners();
+  }
+
+  /// Reads the host's models for a start on Marshal's own agent. A failed read
+  /// leaves the Model chip the fixed pill it was rather than an empty menu.
+  /// Each read counts itself, so an earlier host's slower answer cannot land
+  /// on a later host's list.
+  Future<void> _readModels(NewWorkRoutes routes) async {
+    final token = ++_modelRead;
+    final read = routes.models;
+    if (read == null) {
+      _hostModels = const [];
+      _defaultModelRef = '';
+      _modelsRead = false;
+      return;
+    }
+    try {
+      final config = await read();
+      if (token != _modelRead || _disposed) return;
+      _hostModels = modelChoicesOf(config);
+      _defaultModelRef = config.models.default_ ?? '';
+      _modelsRead = true;
+    } catch (_) {
+      if (token != _modelRead || _disposed) return;
+      _hostModels = const [];
+      _defaultModelRef = '';
+      _modelsRead = false;
+    }
   }
 
   /// Reads the host's three lists for the project the dialog would start.
@@ -1103,6 +1288,31 @@ class NewWorkModel extends ChangeNotifier {
   /// the project is kept when that host lists it, and the lists are read again
   /// (decision 7) while the prompt and the kind stay as they are.
   void setChoice(String name, String value) {
+    // Marshal's own model and effort, chosen from the host's models; the
+    // project default and the model's own effort clear the choice.
+    if ((name == 'Model' || name == 'Effort') && _marshalModels) {
+      if (_chipValue(name) == value) return;
+      if (!_optionsFor(name, _chipValue(name)).contains(value)) return;
+      if (name == 'Model') {
+        final next = value == _projectDefault
+            ? ''
+            : (_modelChoiceForLabel(value)?.ref ?? '');
+        var thinking = _route.thinking;
+        if (thinking.isNotEmpty &&
+            !_levelsFor(next.isEmpty ? _defaultModelRef : next)
+                .contains(thinking)) {
+          thinking = '';
+        }
+        _route = RouteSpec(model: next, thinking: thinking);
+      } else {
+        _route = _route.copyWith(
+          thinking: value == _modelDefaultEffort ? '' : value,
+        );
+      }
+      _choices['Model'] = _chipValue('Model');
+      notifyListeners();
+      return;
+    }
     // An external agent's model and effort are chosen by value, under the
     // option's own id, and "The agent's own" clears the choice.
     if (name == 'Model' || name == 'Effort') {
@@ -1132,8 +1342,12 @@ class NewWorkModel extends ChangeNotifier {
     if (name == 'Workspace') _workspaceChosen = true;
     if (name == agentChip) {
       // The person's own choice stands until they make another one: only a
-      // chip nobody touched follows the project's default.
+      // chip nobody touched follows the project's default. The model and
+      // effort belong to the agent they were chosen on, so another agent
+      // starts on its own.
       _agentChosen = true;
+      _route = const RouteSpec();
+      _choices['Model'] = _projectDefault;
       if (_choices[name] != value) _optionChoices.clear();
       _choices[name] = value;
       notifyListeners();
@@ -1144,6 +1358,18 @@ class NewWorkModel extends ChangeNotifier {
       if (routes == null) return;
       _choices[name] = value;
       _host = value;
+      _route = const RouteSpec();
+      _choices['Model'] = _projectDefault;
+      // The old host's models no longer describe this one: a pick before the
+      // new read lands must not resolve a label against them. The chips stay
+      // until the answer lands, offering only the project and model defaults.
+      // The read counters bump here too, not only when the new read begins:
+      // the new host's read waits for its projects, lists and agents first,
+      // and an earlier host's slower answer can land in that window.
+      _modelRead++;
+      _agentRead++;
+      _hostModels = const [];
+      _defaultModelRef = '';
       _issuesFromRepo = _asksRepo(routes);
       notifyListeners();
       unawaited(_switchTo(routes));
@@ -1182,6 +1408,8 @@ class NewWorkModel extends ChangeNotifier {
     // The new host's agents and its project's default are read beside its
     // lists: a title, an entry, and a permission all belong to that host.
     await _readAgents(routes, _choices['Project']!);
+    if (token != _switch || _disposed) return;
+    await _readModels(routes);
     if (token != _switch || _disposed) return;
     _setProjectMenu(roots);
     notifyListeners();
@@ -1290,6 +1518,10 @@ class NewWorkModel extends ChangeNotifier {
     final isolated = planning && !_workspaceChosen ? null : workspace;
     final agent = _agentForRequest;
     final agentOptions = _chosenOptions;
+    // A start on Marshal's own agent carries the person's model and effort as
+    // routing; an external agent answers its own options, and a start on the
+    // project's default carries none.
+    final routing = agentChosen ? <String, Object?>{} : _route.toJson();
     final SpawnRequest request;
     try {
       request = SpawnRequest(
@@ -1303,6 +1535,7 @@ class NewWorkModel extends ChangeNotifier {
           isolated,
           agent,
           agentOptions,
+          routing,
         ),
         // An agent started with nothing to do carries no first turn at all:
         // the route spawns it idle and its thread takes the first prompt,
@@ -1326,6 +1559,9 @@ class NewWorkModel extends ChangeNotifier {
         agentOptions: agentOptions == null || agentOptions.isEmpty
             ? null
             : agentOptions,
+        // Marshal's own model and effort: whichever was chosen, and nothing at
+        // all when neither was.
+        routing: routing.isEmpty ? null : routing,
       );
     } catch (error) {
       // Building the request can fail by itself — a range the platform refuses
@@ -1446,6 +1682,7 @@ class NewWorkModel extends ChangeNotifier {
     bool? isolated,
     String? agent,
     Map<String, String>? agentOptions,
+    Map<String, Object?>? routing,
   ) {
     final content = [
       // The kind is part of the content: the same draft started as an agent
@@ -1468,6 +1705,10 @@ class NewWorkModel extends ChangeNotifier {
       // the same agent with another model is different work.
       if (agentOptions != null)
         for (final entry in agentOptions.entries) '${entry.key}=${entry.value}',
+      // Marshal's own chosen model and effort are part of the content too.
+      if (routing != null)
+        for (final entry in routing.entries)
+          'routing.${entry.key}=${entry.value}',
     ].join('\u0000');
     if (_requestId == null || _requestIdContent != content) {
       _requestIdContent = content;

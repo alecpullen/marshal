@@ -1457,6 +1457,25 @@
     "body": []
   },
   {
+    "method": "projectFriction",
+    "http": "POST",
+    "path": "/api/projects/friction",
+    "query": [],
+    "body": [
+      "project"
+    ]
+  },
+  {
+    "method": "projectFrictionExample",
+    "http": "POST",
+    "path": "/api/projects/friction/example",
+    "query": [],
+    "body": [
+      "project",
+      "ref"
+    ]
+  },
+  {
     "method": "projectHealth",
     "http": "GET",
     "path": "/api/projects/health",

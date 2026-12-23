@@ -618,12 +618,12 @@ class ThreadPlaceState extends State<ThreadPlace> {
     // The composer's "@" menu searches the same files this thread's inspector
     // draws, so a mention is a path the person can see and the agent can open.
     _composer?.setFiles(_inspector?.files);
-    // An external agent's model and effort: read once when the conversation
-    // opens, so the chips name the model it answers on from the first answer.
-    if ((widget.thread.agent ?? '').trim().isNotEmpty) {
-      _options = widget.agentOptionsFor?.call(widget.thread);
-      unawaited(_options?.refresh());
-    }
+    // Every conversation's model and effort, Marshal's own included: read once
+    // when the conversation opens, so the chips name the model it answers on
+    // from the first answer. A session that offers none — a factory work item's
+    // or an older daemon's — keeps the label it always had.
+    _options = widget.agentOptionsFor?.call(widget.thread);
+    unawaited(_options?.refresh());
     _share = widget.shareFor?.call(widget.thread.host, widget.thread.id);
     // The handoff this thread is the source of: read once here, and its answer
     // is what the transcript's band draws. A thread nothing was handed off from
@@ -1298,38 +1298,50 @@ class ComposerPlaceHost extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final services = StudioScope.of(context);
-    return _ComposerPlace(
-      key: ValueKey('conversation/$host/$project'),
-      host: host,
-      project: project,
-      build: buildNewWork,
-      draftsFor: services.factory.draftsFor,
-      now: services.fleet.store.now,
-      onStarted: (host, root, agentId) {
-        memory
-          ..rememberProject(host, root)
-          ..rememberThread(host, root, agentId);
-        // The daemon keeps the same place, so a device that has never opened
-        // this project is offered the thread the person just started (plan 3,
-        // task 2). A thread the fleet does not list yet cannot be remembered
-        // by navigation, so it is recorded here, where it is known.
-        rememberForOperator(host: host, project: root, thread: agentId);
-        navigation.go(Place(PlaceKind.thread, host: host, id: agentId));
+    final store = services.fleet.store;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        if (store.awaitsRead(host)) {
+          return const Padding(
+            padding: EdgeInsets.all(Layout.pageSide),
+            child: StateMessage.loading(),
+          );
+        }
+        return _ComposerPlace(
+          key: ValueKey('conversation/$host/$project'),
+          host: host,
+          project: project,
+          build: buildNewWork,
+          draftsFor: services.factory.draftsFor,
+          now: store.now,
+          onStarted: (host, root, agentId) {
+            memory
+              ..rememberProject(host, root)
+              ..rememberThread(host, root, agentId);
+            // The daemon keeps the same place, so a device that has never opened
+            // this project is offered the thread the person just started (plan 3,
+            // task 2). A thread the fleet does not list yet cannot be remembered
+            // by navigation, so it is recorded here, where it is known.
+            rememberForOperator(host: host, project: root, thread: agentId);
+            navigation.go(Place(PlaceKind.thread, host: host, id: agentId));
+          },
+          onWorkItem: (host, root, prompt) =>
+              openNewWorkItem(navigation, host, root, prompt),
+          onSetUpModel: (host) => navigation.go(
+            Place(PlaceKind.settings, section: 'connections', host: host),
+          ),
+          onOpenDraft: (host, root, draft) => openNewWorkItem(
+            navigation,
+            host,
+            root,
+            draft.content.plan,
+            draft: draft,
+          ),
+          onOpenProject: (host, root) =>
+              navigation.go(Place.conversation(host: host, id: root)),
+        );
       },
-      onWorkItem: (host, root, prompt) =>
-          openNewWorkItem(navigation, host, root, prompt),
-      onSetUpModel: (host) => navigation.go(
-        Place(PlaceKind.settings, section: 'connections', host: host),
-      ),
-      onOpenDraft: (host, root, draft) => openNewWorkItem(
-        navigation,
-        host,
-        root,
-        draft.content.plan,
-        draft: draft,
-      ),
-      onOpenProject: (host, root) =>
-          navigation.go(Place.conversation(host: host, id: root)),
     );
   }
 }

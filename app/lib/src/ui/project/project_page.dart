@@ -6,6 +6,7 @@ import '../../model/drafts_model.dart' show DraftVersion;
 import '../../model/expected_checks.dart';
 import '../../model/marshal_access_model.dart';
 import '../../model/place.dart' show automationsSections;
+import '../../model/project_friction_model.dart';
 import '../../model/project_model.dart';
 import '../../model/project_recall_model.dart';
 import '../../model/section_model.dart' show SaveState;
@@ -17,6 +18,7 @@ import 'backlog_tab.dart';
 import 'board.dart';
 import 'defaults_tab.dart';
 import 'health_tab.dart';
+import 'project_friction_view.dart';
 import 'project_recall_view.dart';
 import 'status.dart';
 
@@ -63,6 +65,7 @@ class ProjectPage extends StatefulWidget {
     this.access,
     this.hostLabel = 'local',
     this.recallFor,
+    this.frictionFor,
   });
 
   final ProjectModel model;
@@ -143,6 +146,11 @@ class ProjectPage extends StatefulWidget {
   /// that could not read.
   final ProjectRecallModel Function(String host, String root)? recallFor;
 
+  /// Builds the project friction review model for this page's host and project
+  /// root. Null leaves "Review harness friction" out rather than opening a view
+  /// that could not read.
+  final ProjectFrictionModel Function(String host, String root)? frictionFor;
+
   @override
   State<ProjectPage> createState() => _ProjectPageState();
 }
@@ -178,6 +186,11 @@ class _ProjectPageState extends State<ProjectPage> {
   /// closes it rather than leaving it drawing the old scope on a disposed
   /// model.
   ModalRoute<dynamic>? _recallRoute;
+
+  /// The open sheet's friction review model, bound to this page's host and
+  /// project root and disposed when the sheet closes or the scope changes.
+  ProjectFrictionModel? _friction;
+  ModalRoute<dynamic>? _frictionRoute;
 
   String _scopeOf(ProjectPage page) => '${page.hostLabel}\n${page.model.root}';
 
@@ -217,6 +230,7 @@ class _ProjectPageState extends State<ProjectPage> {
     // model.
     if (_scopeOf(oldWidget) != _scopeOf(widget)) {
       _closeRecall();
+      _closeFriction();
     }
   }
 
@@ -226,6 +240,7 @@ class _ProjectPageState extends State<ProjectPage> {
     widget.model.removeListener(_changed);
     widget.access?.removeListener(_changed);
     _closeRecall();
+    _closeFriction();
     super.dispose();
   }
 
@@ -326,6 +341,8 @@ class _ProjectPageState extends State<ProjectPage> {
           icon: Glyphs.search,
           onTap: _openRecall,
         ),
+      if (widget.frictionFor != null)
+        Btn('Review harness friction', onTap: _openFriction),
       if (_tab == _defaultsTab)
         Btn(
           saving ? 'Saving…' : 'Save',
@@ -383,10 +400,65 @@ class _ProjectPageState extends State<ProjectPage> {
     _recall = null;
     _recallRoute = null;
     recall?.dispose();
+    _removeSheetRoute(route);
+  }
+
+  /// Opens the read-only harness friction review under this page's host and
+  /// project. Each opening gets a fresh model, so the sheet starts with a
+  /// fresh review and the closed sheet keeps no excerpt text in memory; the
+  /// model is disposed when the sheet closes.
+  void _openFriction() {
+    final build = widget.frictionFor;
+    if (build == null) return;
+    _closeFriction();
+    final friction = build(widget.hostLabel, widget.model.root);
+    _friction = friction;
+    unawaited(
+      Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'Review harness friction',
+          fullHeightNarrow: true,
+          child: Builder(
+            builder: (sheetContext) {
+              if (identical(_friction, friction)) {
+                _frictionRoute = ModalRoute.of(sheetContext);
+              }
+              return ProjectFrictionView(
+                model: friction,
+                hostLabel: widget.hostLabel,
+                projectLabel: widget.model.name,
+              );
+            },
+          ),
+        ),
+      ).whenComplete(() {
+        if (identical(_friction, friction)) {
+          _friction = null;
+          _frictionRoute = null;
+          friction.dispose();
+        }
+      }),
+    );
+  }
+
+  /// Closes the open friction review sheet, if any, and disposes its model so
+  /// no stale evidence or excerpt text stay on screen and pending reads are
+  /// invalidated.
+  void _closeFriction() {
+    final friction = _friction;
+    final route = _frictionRoute;
+    _friction = null;
+    _frictionRoute = null;
+    friction?.dispose();
+    _removeSheetRoute(route);
+  }
+
+  /// Removes a sheet route that lives outside this subtree. Removal is
+  /// deferred to the end of the frame: a scope change arrives during
+  /// didUpdateWidget (a build), and the navigator cannot be mutated mid-build.
+  void _removeSheetRoute(ModalRoute<dynamic>? route) {
     if (route == null || !route.isActive) return;
-    // The sheet is a route outside this subtree. Removal is deferred to the
-    // end of the frame: a scope change arrives during didUpdateWidget (a
-    // build), and the navigator cannot be mutated mid-build.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final navigator = route.navigator;
       if (route.isActive && navigator != null) {

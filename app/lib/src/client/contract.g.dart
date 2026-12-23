@@ -21266,6 +21266,189 @@ class CommitStatusContexts {
   }
 }
 
+/// FrictionRef locates an exact saved report revision and raw section entry.
+/// It is a selector, not proof of ownership or permission. Scope names the
+/// receiving host and canonical project of an HTTP answer; the bridge strips
+/// it before forwarding to the agent.
+class FrictionRef {
+  const FrictionRef({
+    required this.sessionID,
+    required this.revision,
+    required this.signal,
+    required this.index,
+    this.scope,
+  });
+
+  final String sessionID;
+  final String revision;
+  final String signal;
+  final int index;
+  final String? scope;
+
+  factory FrictionRef.fromJson(Map<String, dynamic> json) {
+    return FrictionRef(
+      sessionID: json['sessionId'] as String,
+      revision: json['revision'] as String,
+      signal: json['signal'] as String,
+      index: (json['index'] as num).toInt(),
+      scope: json['scope'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    json['revision'] = revision;
+    json['signal'] = signal;
+    json['index'] = index;
+    if (scope != null) {
+      json['scope'] = scope;
+    }
+    return json;
+  }
+}
+
+/// FrictionBucket reports per-signal coverage and counts. Examples are empty
+/// for a nonrecurring signal and never carry report text.
+class FrictionBucket {
+  const FrictionBucket({
+    required this.signal,
+    required this.covered,
+    required this.affected,
+    required this.occurrences,
+    required this.examples,
+  });
+
+  final String signal;
+  final int covered;
+  final int affected;
+  final int occurrences;
+  final List<FrictionRef> examples;
+
+  factory FrictionBucket.fromJson(Map<String, dynamic> json) {
+    return FrictionBucket(
+      signal: json['signal'] as String,
+      covered: (json['covered'] as num).toInt(),
+      affected: (json['affected'] as num).toInt(),
+      occurrences: (json['occurrences'] as num).toInt(),
+      examples: _list(
+        json['examples'],
+        (value) => _object(value, FrictionRef.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['signal'] = signal;
+    json['covered'] = covered;
+    json['affected'] = affected;
+    json['occurrences'] = occurrences;
+    json['examples'] = [
+      for (final value in examples) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FrictionReview is one on-demand snapshot; a zero sample means no sessions.
+class FrictionReview {
+  const FrictionReview({
+    required this.reviewedAt,
+    required this.sampled,
+    required this.buckets,
+  });
+
+  final String reviewedAt;
+  final int sampled;
+  final List<FrictionBucket> buckets;
+
+  factory FrictionReview.fromJson(Map<String, dynamic> json) {
+    return FrictionReview(
+      reviewedAt: json['reviewedAt'] as String,
+      sampled: (json['sampled'] as num).toInt(),
+      buckets: _list(
+        json['buckets'],
+        (value) => _object(value, FrictionBucket.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['reviewedAt'] = reviewedAt;
+    json['sampled'] = sampled;
+    json['buckets'] = [
+      for (final value in buckets) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FrictionExcerpt returns only allowlisted fields. When Available is false,
+/// there is no verified report revision or entry and all other fields are empty.
+class FrictionExcerpt {
+  const FrictionExcerpt({
+    required this.available,
+    this.sessionID,
+    this.reportedAt,
+    this.signal,
+    this.count,
+    this.detail,
+    this.tool,
+    this.finishReason,
+  });
+
+  final bool available;
+  final String? sessionID;
+  final String? reportedAt;
+  final String? signal;
+  final int? count;
+  final String? detail;
+  final String? tool;
+  final String? finishReason;
+
+  factory FrictionExcerpt.fromJson(Map<String, dynamic> json) {
+    return FrictionExcerpt(
+      available: json['available'] as bool,
+      sessionID: json['sessionId'] as String?,
+      reportedAt: json['reportedAt'] as String?,
+      signal: json['signal'] as String?,
+      count: (json['count'] as num?)?.toInt(),
+      detail: json['detail'] as String?,
+      tool: json['tool'] as String?,
+      finishReason: json['finishReason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['available'] = available;
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
+    if (reportedAt != null) {
+      json['reportedAt'] = reportedAt;
+    }
+    if (signal != null) {
+      json['signal'] = signal;
+    }
+    if (count != null) {
+      json['count'] = count;
+    }
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    if (tool != null) {
+      json['tool'] = tool;
+    }
+    if (finishReason != null) {
+      json['finishReason'] = finishReason;
+    }
+    return json;
+  }
+}
+
 /// Actor is who a request is attributed to. Name is the person's name as the
 /// proxy wrote it, an MCP client's ID, or a session's; it is empty for the
 /// owner and for an unidentified caller.

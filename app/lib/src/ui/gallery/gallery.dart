@@ -2302,9 +2302,9 @@ class _GalleryState extends State<Gallery> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           FindingRow(
-            title: 'The deck builds its own list of actions',
+            title: 'The deck builds its own list of `actions`',
             severity: 'blocking',
-            detail: 'The plan asked for the ones the list already offers.',
+            detail: 'The plan asked for the ones **WorkPlace** already offers.',
             file: 'app/lib/src/model/now_asks.dart:42',
           ),
           FindingRow(

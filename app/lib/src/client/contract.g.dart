@@ -34233,6 +34233,7 @@ class SuggestionSource {
     this.generation,
     this.rationale,
     this.citations,
+    this.evidenceVerified,
   });
 
   final int? reflectionID;
@@ -34240,6 +34241,7 @@ class SuggestionSource {
   final String? generation;
   final String? rationale;
   final List<SuggestionCitation>? citations;
+  final bool? evidenceVerified;
 
   factory SuggestionSource.fromJson(Map<String, dynamic> json) {
     return SuggestionSource(
@@ -34251,6 +34253,7 @@ class SuggestionSource {
         json['citations'],
         (value) => _object(value, SuggestionCitation.fromJson),
       ),
+      evidenceVerified: json['evidenceVerified'] as bool?,
     );
   }
 
@@ -34273,6 +34276,9 @@ class SuggestionSource {
         for (final value in citations!) value.toJson(),
       ];
     }
+    if (evidenceVerified != null) {
+      json['evidenceVerified'] = evidenceVerified;
+    }
     return json;
   }
 }
@@ -34289,6 +34295,7 @@ class SuggestionEntry {
     required this.revision,
     this.sources,
     this.memoryID,
+    this.memoryStatus,
     required this.sourceAvailable,
     required this.createdAt,
     required this.updatedAt,
@@ -34303,6 +34310,7 @@ class SuggestionEntry {
   final int revision;
   final List<SuggestionSource>? sources;
   final int? memoryID;
+  final String? memoryStatus;
   final bool sourceAvailable;
   final String createdAt;
   final String updatedAt;
@@ -34321,6 +34329,7 @@ class SuggestionEntry {
         (value) => _object(value, SuggestionSource.fromJson),
       ),
       memoryID: (json['memoryId'] as num?)?.toInt(),
+      memoryStatus: json['memoryStatus'] as String?,
       sourceAvailable: json['sourceAvailable'] as bool,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
@@ -34343,6 +34352,9 @@ class SuggestionEntry {
     }
     if (memoryID != null) {
       json['memoryId'] = memoryID;
+    }
+    if (memoryStatus != null) {
+      json['memoryStatus'] = memoryStatus;
     }
     json['sourceAvailable'] = sourceAvailable;
     json['createdAt'] = createdAt;
@@ -34460,6 +34472,40 @@ class SuggestionDecision {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['revision'] = revision;
+    return json;
+  }
+}
+
+/// SuggestionEvidence is GET /api/library/suggestions/{id}/evidence's answer.
+/// It carries only the verified turn, without surrounding text.
+class SuggestionEvidence {
+  const SuggestionEvidence({
+    required this.available,
+    this.role,
+    this.text,
+  });
+
+  final bool available;
+  final String? role;
+  final String? text;
+
+  factory SuggestionEvidence.fromJson(Map<String, dynamic> json) {
+    return SuggestionEvidence(
+      available: json['available'] as bool,
+      role: json['role'] as String?,
+      text: json['text'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['available'] = available;
+    if (role != null) {
+      json['role'] = role;
+    }
+    if (text != null) {
+      json['text'] = text;
+    }
     return json;
   }
 }

@@ -107,7 +107,28 @@ func (m *SuggestionManager) Undo(ctx context.Context, params json.RawMessage) (a
 	return sess.UndoSuggestion(ctx, p.ID)
 }
 
-// registerSuggestions registers the five new-only methods through
+// Evidence handles session/suggestion_evidence: it resolves one recorded
+// citation in the session's project ledger. Both citation selectors are
+// required and negative selectors are refused before reaching the session.
+func (m *SuggestionManager) Evidence(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.SuggestionEvidenceParams
+	if err := decodeParams(params, &p, acpwire.MethodSuggestionEvidence); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	if p.SourceIndex == nil || p.CitationIndex == nil {
+		return nil, invalidParamsError("acp: %s: sourceIndex and citationIndex are required", acpwire.MethodSuggestionEvidence)
+	}
+	if *p.SourceIndex < 0 || *p.CitationIndex < 0 {
+		return nil, invalidParamsError("acp: %s: sourceIndex and citationIndex must be non-negative", acpwire.MethodSuggestionEvidence)
+	}
+	sess, err := m.session(p.SessionID, acpwire.MethodSuggestionEvidence)
+	if err != nil {
+		return nil, err
+	}
+	return sess.SuggestionEvidence(ctx, p.ID, *p.SourceIndex, *p.CitationIndex)
+}
+
+// registerSuggestions registers the six new-only methods through
 // settingsFailureOf, as registerBrowsers registers its new-only ones: no
 // marshalOr branch and no entry in others.
 func registerSuggestions(srv *Server, m *SuggestionManager) {
@@ -116,4 +137,5 @@ func registerSuggestions(srv *Server, m *SuggestionManager) {
 	srv.Handle(acpwire.MethodSuggestionApprove, settingsFailureOf(m.Approve))
 	srv.Handle(acpwire.MethodSuggestionDismiss, settingsFailureOf(m.Dismiss))
 	srv.Handle(acpwire.MethodSuggestionUndo, settingsFailureOf(m.Undo))
+	srv.Handle(acpwire.MethodSuggestionEvidence, settingsFailureOf(m.Evidence))
 }

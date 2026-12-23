@@ -23,20 +23,21 @@ import (
 type suggestionStoreStub struct {
 	mu sync.Mutex
 
-	rows       []db.Suggestion
-	listErr    error
-	getRow     db.Suggestion
-	getErr     error
-	edited     db.Suggestion
-	editErr    error
-	approved   db.Suggestion
-	approveErr error
-	dismissed  db.Suggestion
-	dismissErr error
-	undone     db.Suggestion
-	undoErr    error
-	reviewed   string
-	archive    map[string]map[int]bool
+	rows         []db.Suggestion
+	listErr      error
+	getRow       db.Suggestion
+	getErr       error
+	edited       db.Suggestion
+	editErr      error
+	approved     db.Suggestion
+	approveErr   error
+	dismissed    db.Suggestion
+	dismissErr   error
+	undone       db.Suggestion
+	undoErr      error
+	reviewed     string
+	archive      map[string]map[int]bool
+	memoryStatus db.SuggestionMemoryStatus
 
 	calls         []string
 	lastProjectID int64
@@ -120,6 +121,16 @@ func (s *suggestionStoreStub) GenerationTurnExists(generationID string, turnSeq 
 	return s.archive[generationID][turnSeq], nil
 }
 
+func (s *suggestionStoreStub) SuggestionMemoryStatus(ctx context.Context, row db.Suggestion) (db.SuggestionMemoryStatus, error) {
+	s.record("SuggestionMemoryStatus", row.ProjectID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.memoryStatus == "" {
+		return db.SuggestionMemoryUnknown, nil
+	}
+	return s.memoryStatus, nil
+}
+
 // newSuggestionAgent serves the suggestion handlers over one session whose
 // service carries stub as its ledger, and returns the manager.
 func newSuggestionAgent(t *testing.T, stub *suggestionStoreStub) *SuggestionManager {
@@ -141,6 +152,62 @@ func suggestionCall(t *testing.T, params any) json.RawMessage {
 		t.Fatalf("marshal params: %v", err)
 	}
 	return raw
+}
+
+func intPtr(v int) *int { return &v }
+
+func TestSuggestionEvidenceDispatchScope(t *testing.T) {
+	src := db.SuggestionSource{
+		ReflectionID: 4, SessionID: "sess-1", Generation: "gen-1", Rationale: "because",
+		Turns: []string{"5"},
+	}
+	row := db.Suggestion{
+		ID: 8, State: db.SuggestionStateApproved, Lesson: "lesson", Kind: "fact", Revision: 2,
+		Sources: []db.SuggestionSource{src}, MemoryID: 11,
+	}
+	stub := &suggestionStoreStub{getRow: row}
+	mgr := newSuggestionAgent(t, stub)
+
+	res, err := mgr.Evidence(context.Background(), suggestionCall(t, acpwire.SuggestionEvidenceParams{
+		SessionID: "s1", ID: 8, SourceIndex: intPtr(0), CitationIndex: intPtr(0),
+	}))
+	if err != nil {
+		t.Fatalf("Evidence: %v", err)
+	}
+	ev, ok := res.(acpwire.SuggestionEvidence)
+	if !ok {
+		t.Fatalf("Evidence result type = %T, want SuggestionEvidence", res)
+	}
+	if ev.Available || ev.Text != "" || ev.Role != "" {
+		t.Fatalf("unavailable evidence = %+v, want no text or metadata", ev)
+	}
+	if stub.lastProjectID != 42 || stub.lastID != 8 {
+		t.Fatalf("recorded project/id = %d/%d, want the session's 42 and id 8", stub.lastProjectID, stub.lastID)
+	}
+	before := len(stub.called())
+
+	bad := []struct {
+		name   string
+		params acpwire.SuggestionEvidenceParams
+	}{
+		{"missing sourceIndex", acpwire.SuggestionEvidenceParams{SessionID: "s1", ID: 8, CitationIndex: intPtr(0)}},
+		{"missing citationIndex", acpwire.SuggestionEvidenceParams{SessionID: "s1", ID: 8, SourceIndex: intPtr(0)}},
+		{"negative sourceIndex", acpwire.SuggestionEvidenceParams{SessionID: "s1", ID: 8, SourceIndex: intPtr(-1), CitationIndex: intPtr(0)}},
+		{"negative citationIndex", acpwire.SuggestionEvidenceParams{SessionID: "s1", ID: 8, SourceIndex: intPtr(0), CitationIndex: intPtr(-1)}},
+		{"unknown session", acpwire.SuggestionEvidenceParams{SessionID: "unknown", ID: 8, SourceIndex: intPtr(0), CitationIndex: intPtr(0)}},
+	}
+	for _, tc := range bad {
+		_, err := mgr.Evidence(context.Background(), suggestionCall(t, tc.params))
+		if err == nil {
+			t.Fatalf("%s: Evidence succeeded, want an error", tc.name)
+		}
+		if strings.Contains(err.Error(), "because") {
+			t.Fatalf("%s: error leaked source rationale: %v", tc.name, err)
+		}
+	}
+	if got := len(stub.called()); got != before {
+		t.Fatalf("bad selectors reached the session: %v", stub.called())
+	}
 }
 
 func TestSuggestionManagerListForwardsToTheSession(t *testing.T) {
@@ -281,6 +348,9 @@ func TestSuggestionMethodsAreRegistered(t *testing.T) {
 		{acpwire.MethodSuggestionApprove, acpwire.SuggestionDecisionParams{SessionID: "s1", ID: 1, Revision: 1}},
 		{acpwire.MethodSuggestionDismiss, acpwire.SuggestionDecisionParams{SessionID: "s1", ID: 1, Revision: 1}},
 		{acpwire.MethodSuggestionUndo, acpwire.SuggestionUndoParams{SessionID: "s1", ID: 1}},
+		{acpwire.MethodSuggestionEvidence, acpwire.SuggestionEvidenceParams{
+			SessionID: "s1", ID: 1, SourceIndex: intPtr(0), CitationIndex: intPtr(0),
+		}},
 	}
 	for _, c := range calls {
 		handler, ok := srv.handlers[c.method]

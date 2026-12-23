@@ -2334,6 +2334,99 @@ void main() {
       );
     });
   });
+
+  test('answerChoice waits for the question to be listed', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+    ], now: now);
+    final inbox = await inboxFor(fixture);
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/questions/q-1',
+      const FakeReply(200),
+    );
+    final answered = inbox.answerChoice(
+      'local',
+      'q-1',
+      'release',
+      within: const Duration(seconds: 2),
+    );
+    await Future<void>.delayed(Duration.zero);
+    fixture.serve('local', '/api/agents', [
+      agent(
+        id: 'a-1',
+        status: AgentState.agentAwaitingQuestion,
+        lastActive: now,
+        pending: const PendingRequest(
+          kind: PendingKind.pendingQuestion,
+          id: 'q-1',
+          params: {
+            'questions': [
+              {
+                'question': 'Which branch?',
+                'options': ['main', 'release'],
+              },
+            ],
+          },
+        ),
+      ).toJson(),
+    ]);
+    await fixture.refresh();
+
+    expect(await answered, isTrue);
+    final posted = fixture.requests('local').last;
+    expect(posted.method, 'POST');
+    expect(posted.uri, '/api/questions/q-1');
+    expect(posted.body, contains('"answer":"release"'));
+  });
+
+  test(
+    'answerChoice refuses a label that is not a choice, and an approval',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          agents: [
+            agent(
+              id: 'a-1',
+              status: AgentState.agentAwaitingQuestion,
+              lastActive: now,
+              pending: const PendingRequest(
+                kind: PendingKind.pendingQuestion,
+                id: 'q-1',
+                params: {
+                  'questions': [
+                    {
+                      'question': 'Which branch?',
+                      'options': ['main', 'release'],
+                    },
+                  ],
+                },
+              ),
+            ),
+            agent(
+              id: 'a-2',
+              status: AgentState.agentAwaitingApproval,
+              lastActive: now,
+              pending: approval(),
+            ),
+          ],
+        ),
+      ], now: now);
+      final inbox = await inboxFor(fixture);
+
+      expect(await inbox.answerChoice('local', 'q-1', 'nope'), isFalse);
+      expect(
+        await inbox.answerChoice('local', 'tc-1', 'Approve once'),
+        isFalse,
+      );
+      expect(
+        fixture.requests('local').where((request) => request.method == 'POST'),
+        isEmpty,
+      );
+    },
+  );
 }
 
 /// The budget report one paused agent is read from.

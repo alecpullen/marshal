@@ -1408,13 +1408,70 @@ class InboxModel extends ChangeNotifier {
   }
 
   bool _disposed = false;
+  final _choiceWaiters = <Completer<Ask?>>[];
 
   @override
   void dispose() {
     _disposed = true;
+    for (final waiter in _choiceWaiters) {
+      if (!waiter.isCompleted) waiter.complete(null);
+    }
+    _choiceWaiters.clear();
     _store.removeListener(_rebuild);
     factory?.removeListener(_rebuild);
     super.dispose();
+  }
+
+  /// Posts the choice labelled [label] of the question [id] on [host], waiting
+  /// up to [within] for the stream to list it. False, with nothing posted, when
+  /// it is not listed in time, is not a single question, or has no such choice.
+  Future<bool> answerChoice(
+    String host,
+    String id,
+    String label, {
+    Duration within = const Duration(seconds: 30),
+  }) async {
+    Ask? find() {
+      for (final each in _asks) {
+        if (each.host == host && each.id == id) return each;
+      }
+      return null;
+    }
+
+    var ask = find();
+    if (ask == null && !_disposed) {
+      final waiter = Completer<Ask?>();
+      _choiceWaiters.add(waiter);
+      void listener() {
+        final match = find();
+        if (match != null && !waiter.isCompleted) waiter.complete(match);
+      }
+
+      addListener(listener);
+      final timer = Timer(within, () {
+        if (!waiter.isCompleted) waiter.complete(null);
+      });
+      try {
+        ask = await waiter.future;
+      } finally {
+        timer.cancel();
+        removeListener(listener);
+        _choiceWaiters.remove(waiter);
+      }
+    }
+    if (ask == null || _disposed) return false;
+    if (ask.kind != AskKind.question) return false;
+    if (ask.questions.length != 1) return false;
+    AskAction? choice;
+    for (final action in ask.actions) {
+      if (action.kind == AskActionKind.option && action.label == label) {
+        choice = action;
+        break;
+      }
+    }
+    if (choice == null) return false;
+    await answer(ask, choice);
+    return true;
   }
 
   /// One queue entry as an ask, or null when it names something this build

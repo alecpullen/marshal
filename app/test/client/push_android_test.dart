@@ -101,22 +101,26 @@ class FakeNotifications implements PushNotifications {
           String body,
           String payload,
           String tag,
+          List<String> actions,
+          String? groupKey,
+          bool groupSummary,
+          bool groupChildren,
         })
       >[];
 
   /// The callback a tap on a notification reaches.
-  void Function(String payload)? onTap;
+  void Function(PushTap tap)? onTap;
 
-  /// The payload a launch by a tap names.
-  String? launch;
+  /// The tap a launch by a tap names.
+  PushTap? launch;
 
   @override
-  Future<void> initialize(void Function(String payload) onTap) async {
+  Future<void> initialize(void Function(PushTap tap) onTap) async {
     this.onTap = onTap;
   }
 
   @override
-  Future<String?> launchPayload() async => launch;
+  Future<PushTap?> launchTap() async => launch;
 
   @override
   Future<bool> enabled() async => allowed;
@@ -137,6 +141,10 @@ class FakeNotifications implements PushNotifications {
     required String body,
     required String payload,
     required String tag,
+    List<String> actions = const [],
+    String? groupKey,
+    bool groupSummary = false,
+    bool groupChildren = false,
   }) async {
     shown.add((
       id: id,
@@ -145,6 +153,10 @@ class FakeNotifications implements PushNotifications {
       body: body,
       payload: payload,
       tag: tag,
+      actions: actions,
+      groupKey: groupKey,
+      groupSummary: groupSummary,
+      groupChildren: groupChildren,
     ));
   }
 }
@@ -290,7 +302,7 @@ void main() {
     );
     final endpoints = <PushSubscriptionData>[];
     final messages = <({List<int> content, bool decrypted})>[];
-    final taps = <String>[];
+    final taps = <PushTap>[];
     await adapter.check();
     adapter.listen(
       onEndpoint: (subscription) async => endpoints.add(subscription),
@@ -307,13 +319,19 @@ void main() {
       'new-auth',
     );
     connector.onMessage!(Uint8List.fromList([1, 2, 3]), true);
-    notifications.onTap!('https://box.the.net/#chat/a-1');
+    notifications.onTap!((
+      payload: 'https://box.the.net/#chat/a-1',
+      action: null,
+    ));
     await Future<void>.delayed(Duration.zero);
 
     expect(endpoints.single.endpoint, 'https://distributor.example/new');
     expect(messages.single.content, [1, 2, 3]);
     expect(messages.single.decrypted, isTrue);
-    expect(taps.single, 'https://box.the.net/#chat/a-1');
+    expect(taps.single, (
+      payload: 'https://box.the.net/#chat/a-1',
+      action: null,
+    ));
   });
 
   test('showing a notification names its channel, tag and payload', () async {
@@ -347,9 +365,80 @@ void main() {
     expect(shown.id, pushNotificationId(delivery.tag));
   });
 
+  test('actions become buttons that open the app', () async {
+    final notifications = FakeNotifications(allowed: true);
+    final adapter = AndroidPushAdapter(
+      connector: FakeConnector(),
+      notifications: notifications,
+    );
+    adapter.listen(
+      onEndpoint: (_) async {},
+      onMessage: (_, _) {},
+      onTap: (_) {},
+    );
+    const delivery = PushDelivery(
+      title: 'Which branch?',
+      body: 'Answer required',
+      url: 'https://box.the.net/thread/box/t-1?ask=i:question:q-1',
+      tag: 'i:question:q-1',
+      actions: ['main', 'release'],
+    );
+
+    await adapter.show(delivery, channel: 'needs_you');
+
+    expect(notifications.shown.single.actions, ['main', 'release']);
+  });
+
+  test(
+    'two notifications from one host share a group and its summary',
+    () async {
+      final notifications = FakeNotifications(allowed: true);
+      final adapter = AndroidPushAdapter(
+        connector: FakeConnector(),
+        notifications: notifications,
+      );
+      adapter.listen(
+        onEndpoint: (_) async {},
+        onMessage: (_, _) {},
+        onTap: (_) {},
+      );
+      const first = PushDelivery(
+        title: 'First',
+        body: 'b',
+        url: 'https://box.the.net/thread/box/t-1?ask=i:question:q-1',
+        tag: 'i:question:q-1',
+      );
+      const second = PushDelivery(
+        title: 'Second',
+        body: 'b',
+        url: 'https://box.the.net/thread/box/t-2?ask=i:approval:q-2',
+        tag: 'i:approval:q-2',
+      );
+
+      await adapter.show(first, channel: 'needs_you', group: 'box');
+      await adapter.show(second, channel: 'needs_you', group: 'box');
+
+      expect(notifications.shown, hasLength(4));
+      final a = notifications.shown[0];
+      final summaryA = notifications.shown[1];
+      final b = notifications.shown[2];
+      final summaryB = notifications.shown[3];
+      expect(a.groupKey, 'host:box');
+      expect(b.groupKey, 'host:box');
+      expect(a.groupSummary, isFalse);
+      expect(summaryA.groupKey, 'host:box');
+      expect(summaryA.groupSummary, isTrue);
+      expect(summaryA.groupChildren, isTrue);
+      expect(summaryA.id, pushNotificationId('group:box'));
+      expect(summaryA.title, 'box');
+      expect(summaryA.payload, 'https://box.the.net/now');
+      expect(summaryB.id, summaryA.id);
+    },
+  );
+
   test('the launch payload is read when the app started from a tap', () async {
     final notifications = FakeNotifications(allowed: true)
-      ..launch = 'https://box.the.net/#chat/a-1';
+      ..launch = (payload: 'https://box.the.net/#chat/a-1', action: 'main');
     final adapter = AndroidPushAdapter(
       connector: FakeConnector(),
       notifications: notifications,
@@ -360,7 +449,10 @@ void main() {
       onTap: (_) {},
     );
 
-    expect(await adapter.launchPayload(), 'https://box.the.net/#chat/a-1');
+    expect(await adapter.launchTap(), (
+      payload: 'https://box.the.net/#chat/a-1',
+      action: 'main',
+    ));
   });
 
   test('an occurrence and an event kind each have their channel', () {

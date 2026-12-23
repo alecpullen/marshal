@@ -118,23 +118,28 @@ void main() {
     );
   });
 
-  test('hasRead is false until a snapshot comes back, answered or failed', () async {
-    final fixture = await fixtureWith();
-    expect(fixture.store.hasRead('local'), isFalse);
-    await fixture.refresh();
-    expect(fixture.store.hasRead('local'), isTrue);
+  test(
+    'hasRead is false until a snapshot comes back, answered or failed',
+    () async {
+      final fixture = await fixtureWith();
+      expect(fixture.store.hasRead('local'), isFalse);
+      await fixture.refresh();
+      expect(fixture.store.hasRead('local'), isTrue);
 
-    final failed = await ModelFixture.start([const FixtureHost(name: 'local')]);
-    failed.fail('local', '/api/agents');
-    expect(failed.store.hasRead('local'), isFalse);
-    await failed.refresh();
-    expect(failed.store.failure('local'), isNotNull);
-    expect(
-      failed.store.hasRead('local'),
-      isTrue,
-      reason: 'a failed read still came back',
-    );
-  });
+      final failed = await ModelFixture.start([
+        const FixtureHost(name: 'local'),
+      ]);
+      failed.fail('local', '/api/agents');
+      expect(failed.store.hasRead('local'), isFalse);
+      await failed.refresh();
+      expect(failed.store.failure('local'), isNotNull);
+      expect(
+        failed.store.hasRead('local'),
+        isTrue,
+        reason: 'a failed read still came back',
+      );
+    },
+  );
 
   test('a refresh reads the models beside the snapshot', () async {
     final fixture = await ModelFixture.start([

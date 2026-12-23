@@ -1,4 +1,3 @@
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -78,10 +77,7 @@ void main() {
   testWidgets('a marker inside code is text', (tester) async {
     await pumpKit(
       tester,
-      const FindingRow(
-        title: 'Rename `__init__` and `a**b`',
-        severity: 'nit',
-      ),
+      const FindingRow(title: 'Rename `__init__` and `a**b`', severity: 'nit'),
     );
     expect(
       find.text('Rename __init__ and a**b', findRichText: true),

@@ -1454,7 +1454,10 @@ void main() {
       findsNothing,
     );
     expect(
-      find.descendant(of: find.byType(NavPanel), matching: find.byTooltip('New')),
+      find.descendant(
+        of: find.byType(NavPanel),
+        matching: find.byTooltip('New'),
+      ),
       findsOneWidget,
     );
     expect(

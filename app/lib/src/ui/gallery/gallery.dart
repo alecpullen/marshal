@@ -2208,8 +2208,7 @@ class _GalleryState extends State<Gallery> {
           FindingRow(
             title: 'The deck builds its own list of `actions`',
             severity: 'blocking',
-            detail:
-                'The plan asked for the ones **WorkPlace** already offers.',
+            detail: 'The plan asked for the ones **WorkPlace** already offers.',
             file: 'app/lib/src/model/now_asks.dart:42',
           ),
           FindingRow(

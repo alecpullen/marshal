@@ -540,8 +540,14 @@ void main() {
         issues: (project) async => const [],
         recipes: () async => const [],
         spawn: (request) async => const SpawnResult(agentID: 'a-9'),
-        options: const {'Workspace': ['Project']},
-        setup: const HostSetup(host: 'local', reachable: true, hasProject: true),
+        options: const {
+          'Workspace': ['Project'],
+        },
+        setup: const HostSetup(
+          host: 'local',
+          reachable: true,
+          hasProject: true,
+        ),
         setupOf: (host) => HostSetup(
           host: host,
           reachable: true,

@@ -251,7 +251,8 @@ class _NowDetailState extends State<NowDetail> {
     final view = widget.view;
     final order = entry.order;
     final properties = <Property>[];
-    final stage = entry.round ??
+    final stage =
+        entry.round ??
         (entry.kind == NowGroupKind.stopped
             ? view?.stageName
             : view?.stageWords);

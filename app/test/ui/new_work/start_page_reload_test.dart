@@ -38,23 +38,16 @@ void main() {
 
   /// Two hosts: the peer keeps an agent so the shell draws the page rather
   /// than a fleet-level state while this host is unread.
-  Future<ModelFixture> startFixture() async => (await ModelFixture.start([
-    FixtureHost(
-      name: 'local',
-      projects: [project(root)],
-      models: models(),
-    ),
+  Future<ModelFixture> startFixture() async => ModelFixture.start([
+    FixtureHost(name: 'local', projects: [project(root)], models: models()),
     FixtureHost(
       name: 'peer',
       projects: [project(peerRoot)],
       agents: [agent(id: 'a-peer', project: peerRoot)],
     ),
-  ], now: now))!;
+  ], now: now);
 
-  Future<void> pumpStartPage(
-    WidgetTester tester,
-    ModelFixture fixture,
-  ) async {
+  Future<void> pumpStartPage(WidgetTester tester, ModelFixture fixture) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);

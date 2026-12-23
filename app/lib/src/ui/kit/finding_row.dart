@@ -46,9 +46,7 @@ class FindingRow extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text.rich(
-              TextSpan(
-                children: emphasis(title, e.bodyStrong, code: e.mono),
-              ),
+              TextSpan(children: emphasis(title, e.bodyStrong, code: e.mono)),
             ),
             if (detail.isNotEmpty) ...[
               const SizedBox(height: Space.s2),

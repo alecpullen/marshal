@@ -57,8 +57,10 @@ Map<String, dynamic> _agent(
   String problem = '',
   String version = '',
   bool changed = false,
+  bool plans = false,
 }) => {
   'title': title,
+  'plans': plans,
   'command': command,
   if (args.isNotEmpty) 'args': args,
   if (envPass.isNotEmpty) 'envPass': envPass,

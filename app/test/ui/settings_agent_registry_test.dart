@@ -269,6 +269,7 @@ void main() {
           'agents': {
             'gemini': {
               'title': 'Gemini CLI',
+              'plans': false,
               'command': 'gemini',
               'args': ['--acp'],
               'askMode': 'default',

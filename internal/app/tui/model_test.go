@@ -11748,7 +11748,7 @@ type sendNowFixture struct {
 // newSendNowFixture builds the fixture. supported controls whether an operation
 // interruption handler is installed, which is what makes the runtime's
 // snapshot report the turn as eligible.
-func newSendNowFixture(t *testing.T, width, height int, supported bool) *sendNowFixture {
+func newSendNowFixture(t *testing.T, width, height int, supported bool, changeDeps ...func(*service.Deps)) *sendNowFixture {
 	t.Helper()
 	t.Setenv("MARSHAL_CONFIG_DIR", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -11771,7 +11771,11 @@ func newSendNowFixture(t *testing.T, width, height int, supported bool) *sendNow
 		f.submits = append(f.submits, req)
 	}}
 	f.stub = stub
-	m := testModelStubWith(t, service.Deps{State: state, Commands: reg, Auth: newMemAuth()}, stub, WithHomeDir(t.TempDir()),
+	deps := service.Deps{State: state, Commands: reg, Auth: newMemAuth()}
+	for _, change := range changeDeps {
+		change(&deps)
+	}
+	m := testModelStubWith(t, deps, stub, WithHomeDir(t.TempDir()),
 		WithOpenBrowser(func(string) error { return nil }))
 	m.resize(width, height)
 	m.busy = true
@@ -11975,15 +11979,12 @@ func TestSendNowComposerRoutesSuspendedAsyncResultsOnce(t *testing.T) {
 
 	// Expiry: an access request cancelled while the composer was up must not be
 	// resurrected on close.
-	g := newSendNowFixture(t, 120, 40, true)
-	_, sess := acptest.Open(t, service.Deps{
-		State:         g.state,
-		AccessRequest: func() (session.AccessRequest, bool) { return g.state.AccessRequest() },
-		ResolveAccess: func(session.AccessChoice) (session.AccessResult, error) {
+	g := newSendNowFixture(t, 120, 40, true, func(d *service.Deps) {
+		d.AccessRequest = func() (session.AccessRequest, bool) { return d.State.AccessRequest() }
+		d.ResolveAccess = func(session.AccessChoice) (session.AccessResult, error) {
 			return session.AccessResult{}, nil
-		},
+		}
 	})
-	g.m.sess = sess
 	call := &session.PendingToolCall{
 		ID:           "call-1",
 		Name:         "mode.request",

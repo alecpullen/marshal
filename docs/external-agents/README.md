@@ -433,6 +433,43 @@ It is not a sandbox:
 - The agent's process is your user's process, with your files and your network.
   Only a workspace container confines one (plan 6).
 
+## Marshal's tools
+
+An ordinary session's agent is given one MCP server, named `marshal`, beside the
+person's own servers, plugins and skills (`internal/app/external_tools.go`). It
+carries what an agent cannot do for itself:
+
+| Tools | For |
+|---|---|
+| `factory_projects`, `factory_defaults`, `factory_list`, `factory_get`, `factory_status`, `factory_health`, `factory_queue`, `factory_activity`, `factory_transcript`, `factory_timeline` | What is being built, and why something stopped |
+| `factory_create_draft`, `factory_submit_plans`, `factory_update_draft` | Turning what it found into work for the factory |
+| `project_history`, `project_history_read` | Searching this project's earlier transcripts |
+| `project_lessons` | The saved lessons: what people have asked for and what is known about this project |
+
+It is not given file, search, shell, Git, todo or question tools: its own do
+those. The server's own instructions tell it to read the lessons before
+starting, to search the project's history, and to offer large work to the
+factory; `factory_create_draft` with `dryRun: true` checks a plan first.
+
+**Access is the session's.** A credential enrolled for an external agent covers
+that session's project, follows the project's Marshal access settings, and ends
+with the session. No setting widens it past the list above: answering,
+approving, operating and merging are refused by the daemon, and a draft the
+session did not create cannot be changed by it. Reads run; creating or changing
+a draft follows the session's mode and rules, so in Ask nothing is created and
+in Edit the Studio's usual approval card asks first. An older daemon that does
+not answer the enrollment with the narrowed access is refused rather than given
+the full access.
+
+**A server of the person's own named `marshal` is replaced.** Because the server
+Marshal passes on `session/new` carries that name, it takes the place of a
+server the person configured as `marshal`, and their other servers stay. That
+this works is proved for Claude; another agent's catalog entry says it takes the
+name only after the same check passes (`docs/external-agents/live-check.md`).
+If Marshal's own tool server cannot start, the name `marshal` is still taken and
+a line in the transcript says Marshal's tools are missing, so the machine-wide
+credential from `marshal mcp setup` does not come back in an ordinary session.
+
 ## What the agent's environment is
 
 An agent is given, in order, later entries replacing earlier ones (D7):

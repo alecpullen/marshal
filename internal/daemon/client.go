@@ -740,6 +740,10 @@ type MarshalEnrollment struct {
 	Status    MarshalStatus
 	Token     string
 	ExpiresAt time.Time
+	// External is whether the daemon's binding was limited as an external
+	// agent's session. An answer that does not say it is an older daemon that
+	// would give the full access.
+	External bool
 }
 
 // marshalEnrollRequest is the enrollment request body.
@@ -875,7 +879,8 @@ func (c *Client) EnrollMarshal(ctx context.Context, root, sessionID string, exte
 			Role:       out.Role,
 			Candidates: out.Candidates,
 		},
-		Token: out.Token,
+		Token:    out.Token,
+		External: out.External,
 	}
 	if out.ExpiresAt != "" {
 		if expiresAt, err := time.Parse(time.RFC3339, out.ExpiresAt); err == nil {

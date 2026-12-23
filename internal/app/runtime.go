@@ -148,6 +148,12 @@ type Runtime struct {
 	toolServer    *toolserver.Server
 	toolServerDir string
 	toolServerErr error
+	// externalTools is what this runtime serves an ordinary session's external
+	// agent: Marshal's one tool server and the tools it answers. It is built
+	// once, for the runtime's life, and nil on a thread or a Marshal-agent
+	// session. Its handlers read the current engine, state and database under
+	// mu, so a new session's engine is the one they act as.
+	externalTools *externalTools
 	ToolRegistry  *registry.Registry
 	SwarmRunner   *swarm.Orchestrator
 	// PipelineFactory builds a plan-execution runner for one plan file.
@@ -2057,6 +2063,14 @@ func (rt *Runtime) Close(ctx context.Context) error {
 			}
 			rt.toolServerDir = ""
 		}
+		// 6f. an ordinary external session's tool server, its factory client
+		// and their private folder, after the engine that names them is closed.
+		if rt.externalTools != nil {
+			if err := rt.externalTools.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("external tools close: %w", err))
+			}
+			rt.externalTools = nil
+		}
 
 		// 7. database.
 		if rt.DB != nil {
@@ -2727,6 +2741,9 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	if role == conversationThread && externalAgent != "" {
 		rt.startThreadToolServer()
 	}
+	if externalAgent != "" && role != conversationThread {
+		rt.externalTools = rt.newExternalTools(marshalStudio)
+	}
 	if externalAgent != "" {
 		rt.External = rt.newExternalEngine(externalAgent, state, database, sessionID, runner)
 		rt.externalAgent = externalAgent
@@ -2921,6 +2938,15 @@ func enrollMarshalStudio(homeDir, projectRoot, sessionID string, external bool) 
 	// tools however the state is spelled. Recording it as connected would claim
 	// a Studio this session cannot use, and — because revalidation is only ever
 	// provoked by a client that was never built — nothing would correct it.
+	if external && enrollment.Status.State == daemon.MarshalStateConnected && !enrollment.External {
+		// An older daemon does not limit an external agent's access. Its
+		// credential would carry the full access, so it is refused rather
+		// than taken.
+		enrollment.Status.State = daemon.MarshalStateUnsupported
+		enrollment.Token = ""
+		enrollment.ExpiresAt = time.Time{}
+		retryable = false
+	}
 	if enrollment.Status.State == daemon.MarshalStateConnected && enrollment.Token == "" {
 		enrollment.Status.State = daemon.MarshalStateUnavailable
 		// The daemon *answered*: the answer is a protocol mismatch, not a

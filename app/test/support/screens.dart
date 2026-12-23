@@ -128,6 +128,7 @@ import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/session_access_model.dart';
+import 'package:marshal_app/src/model/factory_job.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
@@ -138,6 +139,7 @@ import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
 import 'package:marshal_app/src/model/agents_model.dart';
+import 'package:marshal_app/src/model/agent_options_model.dart';
 import 'package:marshal_app/src/model/agent_registry_model.dart';
 import 'package:marshal_app/src/model/watches_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' as wmodel;
@@ -153,6 +155,7 @@ import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
+import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/ui/floor/work_desk.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/library/learn_tab.dart';
@@ -254,6 +257,7 @@ import 'floor_list.dart'
 import 'marshal_screens.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
+import 'reading_fixtures.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -4457,6 +4461,68 @@ final screens = <ScreenCase>[
           _parkedTranscript(ParkedTranscriptStatus.unauthorized),
     },
   ),
+  ScreenCase(
+    name: 'transcript · factory review',
+    ready: () => _reading(reviewSnapshot(), job: reviewJob()),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · a long prompt, folded',
+    ready: () => _reading(reviewSnapshot(failing: true, edited: true)),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · stopped, with its work open',
+    ready: () => _reading(
+      reviewSnapshot(answered: false, endNote: 'Agent turn cancelled.'),
+    ),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · a running turn',
+    ready: () => _reading(runningSnapshot(), running: true),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
   // A worker's session on a host the home cannot reach: the last transcript
   // the home can read, marked stale, and each state it can be in
   // (multi-host factory design H9, decision 3).
@@ -5577,6 +5643,22 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'composer · external agent options',
+    ready: () => _externalComposer(withOptions: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalComposer(withOptions: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · external agent without options',
+    ready: () => _externalComposer(withOptions: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalComposer(withOptions: false, state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'plan run',
     ready: () => _runScreen(),
     states: {
@@ -6345,6 +6427,34 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · external agent options',
+    ready: () => _externalThreadScreen(withOptions: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalThreadScreen(withOptions: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · external agent without options',
+    ready: () => _externalThreadScreen(withOptions: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalThreadScreen(withOptions: false, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · external agent refused change',
+    ready: () => _externalThreadScreen(withOptions: true, refused: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalThreadScreen(
+          withOptions: true,
+          refused: true,
+          state: kind,
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'thread with inspector',
     ready: () => _threadScreen(inspector: _inspectorState()),
     states: {
@@ -6914,6 +7024,114 @@ const requiredStates = {
   StateKind.unavailable,
   StateKind.unauthorized,
 };
+
+/// A thread on an external agent, with the model and effort it answers on.
+model.ThreadRef _externalAgentThread({
+  String? modelName = 'Opus 5.6',
+  String? effort = 'High',
+}) => model.ThreadRef(
+  host: 'local',
+  id: 'a-ext',
+  project: '/home/u/marshal',
+  title: 'Fix the login bug',
+  kind: model.ThreadKind.agent,
+  status: model.ThreadStatus.idle,
+  headline: 'Waiting for your next message',
+  agent: 'Claude Agent',
+  model: modelName,
+  effort: effort,
+  lastActive: DateTime.utc(2026, 11, 17, 4, 10),
+);
+
+contract.AgentOptions _agentOptions({String current = 'opus'}) =>
+    contract.AgentOptions(
+      options: [
+        contract.AgentOption(
+          id: 'model',
+          category: 'model',
+          name: 'Model',
+          current: current,
+          values: const [
+            contract.AgentOptionValue(
+              value: 'sonnet',
+              name: 'Sonnet 5',
+              description: 'Balanced',
+            ),
+            contract.AgentOptionValue(
+              value: 'opus',
+              name: 'Opus 5.6',
+              description: 'Most capable',
+            ),
+          ],
+        ),
+        const contract.AgentOption(
+          id: 'effort',
+          category: 'thought_level',
+          name: 'Effort',
+          current: 'high',
+          values: [
+            contract.AgentOptionValue(
+              value: 'low',
+              name: 'Low',
+              description: 'Answers quickly',
+            ),
+            contract.AgentOptionValue(
+              value: 'high',
+              name: 'High',
+              description: 'Thinks more',
+            ),
+          ],
+        ),
+      ],
+    );
+
+/// An external agent's options for a fixture, read once it is built. A
+/// [refused] fixture tries one change the daemon refuses, so the composer draws
+/// the refusal under the field.
+AgentOptionsModel _externalOptions({
+  bool withOptions = true,
+  bool refused = false,
+}) {
+  final model = AgentOptionsModel(
+    read: () async => withOptions
+        ? _agentOptions()
+        : const contract.AgentOptions(options: []),
+    set: (id, value) async => refused
+        ? throw BridgeFailure(409, '{"error":"the agent no longer offers it"}')
+        : _agentOptions(current: 'opus'),
+  );
+  if (refused) {
+    unawaited(model.refresh().then((_) => model.choose('model', 'opus')));
+  } else {
+    unawaited(model.refresh());
+  }
+  return model;
+}
+
+Widget _externalThreadScreen({
+  required bool withOptions,
+  bool refused = false,
+  StateKind? state,
+}) {
+  final view = ThreadViewState();
+  final composer = ComposerModel.fixture(view: view);
+  final options = _externalOptions(withOptions: withOptions, refused: refused);
+  return _threadScreen(
+    thread: _externalAgentThread(
+      modelName: withOptions ? 'Opus 5.6' : null,
+      effort: withOptions ? 'High' : null,
+    ),
+    view: view,
+    state: state,
+    composer: ThreadComposer(
+      model: composer,
+      view: view,
+      agentOptions: options,
+      agentTitle: 'Claude Agent',
+    ),
+    inspector: _inspectorState(tab: InspectorTab.overview),
+  );
+}
 
 /// The thread the screen cases show.
 model.ThreadRef get _threadRef => model.ThreadRef(
@@ -10230,6 +10448,53 @@ NewWorkModel _composerModel() => NewWorkModel(
   notes: const {},
 );
 
+/// A start composer whose Agent chip holds an external agent: with the model
+/// and effort it last offered ([withOptions]), or none yet, which leaves the
+/// Model chip on the agent's own and its note naming where models appear.
+NewWorkModel _externalComposerModel({required bool withOptions}) =>
+    NewWorkModel(
+      defaults: NewWorkDefaults.fromProject(
+        const contract.ProjectStatus(
+          root: '/home/u/marshal',
+          available: true,
+          trust: contract.TrustState.trustTrusted,
+          isolation: 'available',
+        ),
+      ),
+      recentPrompts: () async => const contract.RecentPrompts(prompts: []),
+      issues: (project) async => const [],
+      recipes: () async => const [],
+      spawn: (request) async => const contract.SpawnResult(agentID: 'a-9'),
+      options: const {},
+      notes: const {},
+      agents: (project) async => contract.ExternalAgents(
+        agents: {
+          'claude-agent': contract.ExternalAgent(
+            command: 'claude-agent',
+            title: 'Claude Agent',
+            options: withOptions ? _agentOptions().options : null,
+          ),
+        },
+        detected: const [],
+        projects: const [],
+        keyStore: 'keychain',
+        allowed: true,
+      ),
+      projectAgent: (project) async => 'claude-agent',
+    );
+
+/// The start composer with an external agent chosen and its overrides open,
+/// so the Model and Effort chips are what the shot shows.
+Widget _externalComposer({required bool withOptions, StateKind? state}) =>
+    ProjectComposer(
+      model: _externalComposerModel(withOptions: withOptions),
+      project: '/home/u/marshal',
+      host: 'local',
+      now: shellNow,
+      state: state,
+      initialOptionsOpen: true,
+    );
+
 /// One project's composer (agent-first Studio, task 2) with its unfinished
 /// [drafts] in the Options menu, or with none.
 Widget _composer({StateKind? state, bool drafts = true}) => ProjectComposer(
@@ -12759,7 +13024,7 @@ Widget _parkedTranscript(
         },
         readAt: held ? DateTime.utc(2026, 12, 10, 9, 26) : null,
       ),
-      density: Density.comfortable,
+      density: Density.reading,
       now: DateTime.utc(2026, 12, 10, 9, 30),
       host: 'studio-box',
       unreachableHost: unreachableHost,
@@ -12767,6 +13032,23 @@ Widget _parkedTranscript(
     ),
   );
 }
+
+/// A transcript in the Reading view (studio-transcripts).
+Widget _reading(
+  StackSnapshot snapshot, {
+  bool running = false,
+  FactoryJob? job,
+}) => SizedBox(
+  height: 700,
+  child: Transcript(
+    store: readingStore(snapshot),
+    view: ThreadViewState(),
+    running: running,
+    job: job,
+    onOpenChanges: (_, _) {},
+    now: DateTime.utc(2026, 12, 10, 9, 30),
+  ),
+);
 
 /// Settings › Factory's grants (multi-host factory design H4, H9): the factory
 /// work this host's owner grants other homes, per origin and project, in each

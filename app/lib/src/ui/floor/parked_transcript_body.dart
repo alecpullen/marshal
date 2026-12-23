@@ -1,4 +1,5 @@
 import '../../model/age.dart';
+import '../../model/factory_store.dart';
 import '../../model/parked_transcript_store.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
@@ -30,7 +31,20 @@ class ParkedTranscriptBody extends StatefulWidget {
     required this.host,
     this.what = 'The saved transcript',
     this.unreachableHost,
+    this.factory,
+    this.onOpenChanges,
+    this.home,
   });
+
+  /// Where the worker's references are read, as [Transcript.home].
+  final ({String host, String? project})? home;
+
+  /// Where the worker's work item is read from, when the Studio's own is not
+  /// above this widget.
+  final FactoryStore? factory;
+
+  /// Opens the work item whose changes the worker's card links to.
+  final void Function(String host, String itemID)? onOpenChanges;
 
   final ParkedTranscriptStore store;
   final Density density;
@@ -203,6 +217,10 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
                   store: store.stack!,
                   view: _view,
                   now: widget.now,
+                  running: false,
+                  factory: widget.factory,
+                  onOpenChanges: widget.onOpenChanges,
+                  home: widget.home,
                 );
               }
               return TranscriptBody(
@@ -214,6 +232,10 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
                   store: store.stack!,
                   view: _view,
                   now: widget.now,
+                  running: false,
+                  factory: widget.factory,
+                  onOpenChanges: widget.onOpenChanges,
+                  home: widget.home,
                 ),
               );
             },

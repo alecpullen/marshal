@@ -7,35 +7,29 @@ import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'place.dart';
 
-/// How much of each row the transcript draws (design-system.md §5).
+/// Which of the two views a transcript draws (design-system.md §5).
 ///
-/// The enum's names are the saved values; the words a person sees are
-/// Conversation, Activity and Detailed (see [DensityWords]).
+/// The enum's names are the saved values. A choice saved by an older Studio
+/// (`outline`, `comfortable`) names no value here, so it opens as [reading].
 enum Density {
-  /// Conversation: messages, decisions, reports, outcomes and risks; routine
-  /// activity is left out.
-  outline,
+  /// Reading (the default): each turn is its prompt, one line for the work and
+  /// the answer.
+  reading,
 
-  /// Activity (the default): the conversation with activity in collapsible
-  /// groups.
-  comfortable,
-
-  /// Detailed: every recorded operation and timing.
+  /// Everything: every recorded operation and timing.
   full,
 }
 
 extension DensityWords on Density {
   /// The label the header control and the settings show for this level.
   String get words => switch (this) {
-    Density.outline => 'Conversation',
-    Density.comfortable => 'Activity',
-    Density.full => 'Detailed',
+    Density.reading => 'Reading',
+    Density.full => 'Everything',
   };
 
   /// What choosing this level shows, in one line.
   String get about => switch (this) {
-    Density.outline => 'Messages, outcomes and risks; routine calls left out',
-    Density.comfortable => 'Activity in collapsible groups',
+    Density.reading => 'The answer first, with the work folded',
     Density.full => 'Every recorded operation and timing',
   };
 }
@@ -587,7 +581,9 @@ enum ThreadFocus {
 class ThreadViewState extends ChangeNotifier {
   ThreadViewState();
 
-  Density _density = Density.comfortable;
+  Density _density = Density.reading;
+  final _open = <String, bool>{};
+  final _held = <String>{};
   String? _cursor;
   bool _following = true;
   String _draft = '';
@@ -610,16 +606,38 @@ class ThreadViewState extends ChangeNotifier {
   /// How much of each row to draw.
   Density get density => _density;
 
-  /// Switches the density, in the order the spec cycles them: outline,
-  /// comfortable, full, outline.
+  /// Switches between the two views.
   void cycleDensity() {
-    _density = switch (_density) {
-      Density.outline => Density.comfortable,
-      Density.comfortable => Density.full,
-      Density.full => Density.outline,
-    };
+    _density = _density == Density.reading ? Density.full : Density.reading;
     notifyListeners();
   }
+
+  /// What the person chose for the disclosure [key] names (a turn's work, a
+  /// step, a prompt's card), or null when they chose nothing and the
+  /// disclosure's own default holds.
+  bool? openChoice(String key) => _open[key];
+
+  /// Opens or closes the disclosure [key] names.
+  void setOpen(String key, bool value) {
+    if (_open[key] == value) return;
+    _open[key] = value;
+    notifyListeners();
+  }
+
+  /// Opens [key] without notifying, for a transcript already rebuilding
+  /// around a move to what is inside it.
+  void revealOpen(String key) => _open[key] = true;
+
+  /// Whether the finished turn [turnId] keeps the layout it had while it ran,
+  /// so that nothing the person is reading moves.
+  bool held(String turnId) => _held.contains(turnId);
+
+  /// Holds [turnId]'s running layout until [releaseHeld]. It notifies nobody:
+  /// the transcript that asks is rebuilding already.
+  void hold(String turnId) => _held.add(turnId);
+
+  /// Lets every held turn fold: the person has left the thread.
+  void releaseHeld() => _held.clear();
 
   /// Sets the density directly, for the settings screen.
   set density(Density value) {

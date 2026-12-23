@@ -5,6 +5,7 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/host.dart' show HostRegistry;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/backlog_model.dart';
+import 'package:marshal_app/src/model/agent_options_model.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
@@ -83,6 +84,7 @@ StudioServices fakeServices({
   parkedTranscriptFor,
   ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
   composerFor,
+  AgentOptionsModel Function(model.ThreadRef thread)? agentOptionsFor,
   NewWorkModel Function(String host, String project)? newWorkFor,
   MarshalModel Function(String host)? marshalFor,
   Future<bool> Function(String host, String projectRoot)? canAskMarshal,
@@ -111,7 +113,7 @@ StudioServices fakeServices({
   void Function(String host, String itemID)? onOpenAuditFor,
   SignalsStore? signals,
   ProviderUsageModel? plans,
-  Density density = Density.comfortable,
+  Density density = Density.reading,
   String? Function(String key)? readPreference,
   void Function(String key, String value)? writePreference,
 }) {
@@ -154,6 +156,7 @@ StudioServices fakeServices({
     ),
     compose: ComposeServices(
       composerFor: composerFor,
+      agentOptionsFor: agentOptionsFor,
       newWorkFor: newWorkFor,
       newProjectFor: newProjectFor,
       memory: memory,

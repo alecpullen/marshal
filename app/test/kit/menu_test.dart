@@ -119,6 +119,32 @@ void main() {
     expect(picked, isEmpty);
   });
 
+  testWidgets('the current choice is marked and a footer says what changes', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      Menu(
+        choices: [
+          MenuChoice(
+            'Opus 5.6',
+            'Most capable',
+            onSelect: () {},
+            selected: true,
+          ),
+          MenuChoice('Sonnet 5', 'Balanced', onSelect: () {}),
+        ],
+        footer: 'Applies from your next message',
+        anchor: (context, toggle) =>
+            IconBtn(Glyphs.chevron_down, tooltip: 'Model', onTap: toggle),
+      ),
+    );
+    await tester.tap(find.byType(IconBtn));
+    await tester.pump();
+    expect(find.byIcon(Glyphs.checkmark), findsOneWidget);
+    expect(find.text('Applies from your next message'), findsOneWidget);
+  });
+
   testWidgets('near the right edge it stays on screen', (tester) async {
     await pumpKit(
       tester,

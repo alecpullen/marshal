@@ -534,6 +534,7 @@ class StackStore extends ChangeNotifier {
     final step = node.step;
     if (step != null) {
       add(step.headline);
+      add(step.label);
       add(step.rest);
       for (final narration in step.narration ?? const <String>[]) {
         add(narration);

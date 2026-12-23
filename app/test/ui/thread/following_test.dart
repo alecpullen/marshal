@@ -469,7 +469,7 @@ void main() {
     tester,
   ) async {
     final store = fixtureStore(steps: 40);
-    final view = ThreadViewState();
+    final view = ThreadViewState()..density = Density.full;
     await pumpThread(tester, store: store, view: view);
 
     await tester.drag(find.byType(ListView), const Offset(0, 300));

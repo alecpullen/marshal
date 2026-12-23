@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb, setEquals;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import '../thread/link_scope.dart';
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/child_thread_model.dart';
@@ -821,7 +822,10 @@ class _ShellState extends State<Shell> {
   /// The place's content, handed the shell's one way of leaving: the sidebar,
   /// the app bar and whatever the place itself draws all come through
   /// [_leave], so no path can leave a dirty place without asking.
-  Widget _place() => widget.content(_navigation);
+  Widget _place() {
+    final navigation = _navigation;
+    return LinkScope(open: navigation.go, child: widget.content(navigation));
+  }
 
   PlaceNavigation get _navigation => PlaceNavigation(
     go: (place) => _leave(() => widget.onSelect(place)),
@@ -3264,6 +3268,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             on: on,
           ),
           composerFor: widget.services.compose.composerFor,
+          agentOptionsFor: widget.services.compose.agentOptionsFor,
           density: widget.services.preferences.density,
           // The thread's own ⌘N opens the Studio's one dialog, naming the
           // thread's host and project; the dialog may then move to another
@@ -3506,6 +3511,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         buildStore: build,
         view: view,
         composerFor: widget.services.compose.composerFor,
+        agentOptionsFor: widget.services.compose.agentOptionsFor,
         now: widget.services.fleet.store.now,
         density: widget.services.preferences.density,
         pulls: widget.services.attention.pulls,

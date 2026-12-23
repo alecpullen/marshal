@@ -6,74 +6,83 @@ import 'press.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
-/// A step's header (design-system.md §5): its ordinal, its headline, how long
-/// it took, and — where the step holds rows — a disclosure that folds them.
+/// A step as one row (design-system.md §5): its title, what came of it at the
+/// right and — where it holds rows — a disclosure that opens them.
 ///
-/// [live] draws the running dot beside the headline while the step is being
-/// worked on. The duration is mono, because it is a number that lines up
-/// down the transcript (§3).
+/// [large] is the step being worked on, in the heading role. [live] draws the
+/// running dot beside the title.
 class StepHeader extends StatelessWidget {
   const StepHeader({
     super.key,
-    required this.number,
     required this.headline,
-    this.took,
+    this.result,
+    this.resultFailed = false,
     this.live = false,
+    this.large = false,
     this.foldable = false,
     this.folded = false,
     this.onTap,
   });
 
-  /// The step's ordinal, as the agent counts steps. Drawn in mono, faint.
-  final String number;
-
-  /// The step's one-line headline. It is the tree's own, never re-derived.
+  /// The step's title: the agent's own headline, or the label worked out from
+  /// its calls. It is the tree's own, never re-derived.
   final String headline;
 
-  /// How long the step took, e.g. "41s". Null while it is still running, or
-  /// when the agent reported no end.
-  final String? took;
+  /// What came of it — "Tests passed", "2 failed" — or how long it took. Null
+  /// when the record says neither.
+  final String? result;
+
+  /// Whether [result] reports a failure.
+  final bool resultFailed;
 
   /// Whether the step is still being worked on.
   final bool live;
 
-  /// Whether the step has rows to fold away.
+  /// Whether this is the current step, drawn larger.
+  final bool large;
+
+  /// Whether the step has rows to open.
   final bool foldable;
 
   /// Whether those rows are hidden.
   final bool folded;
 
-  /// Toggles the fold, or moves the browse cursor. A step with no fold and no
-  /// [onTap] is plain text.
+  /// Opens or folds the step. A step with no [onTap] is plain text.
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    final took = this.took;
+    final result = this.result;
     final row = Row(
       children: [
-        SizedBox(
-          width: Sizes.row,
-          child: Text(number, style: e.monoSmall.tint(e.faint)),
-        ),
         if (live) ...[
           const Dot(Status.running),
           const SizedBox(width: Space.s8),
         ],
         Expanded(
+          // The title has most of the row; the result keeps to its right edge.
+          flex: 3,
           child: Text(
             headline,
-            style: e.bodyStrong,
-            maxLines: 2,
+            style: large ? e.title : e.bodyStrong,
+            maxLines: large ? 3 : 2,
             overflow: TextOverflow.ellipsis,
           ),
         ),
-        if (took != null) ...[
+        if (result != null) ...[
           const SizedBox(width: Space.s8),
-          // A duration is read, not decoration: design-system.md §2 keeps
+          // A result is read, not decoration: design-system.md §2 keeps
           // `faint` for what never carries information by itself.
-          Text(took, style: e.monoSmall.tint(e.muted)),
+          Expanded(
+            child: Text(
+              result,
+              style: e.monoSmall.tint(resultFailed ? e.err : e.muted),
+              textAlign: TextAlign.end,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
         ],
         if (foldable) ...[
           const SizedBox(width: Space.s6),
@@ -97,8 +106,8 @@ class StepHeader extends StatelessWidget {
     return Press(
       onTap: onTap,
       semanticLabel: foldable
-          ? (folded ? 'Unfold step $number' : 'Fold step $number')
-          : 'Step $number',
+          ? (folded ? 'Unfold step $headline' : 'Fold step $headline')
+          : headline,
       builder: (context, state) => DecoratedBox(
         decoration: BoxDecoration(
           color: state.hovered ? e.hover : null,

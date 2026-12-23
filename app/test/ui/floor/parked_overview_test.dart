@@ -65,7 +65,7 @@ void main() {
           height: 860,
           child: ParkedTranscriptBody(
             store: store,
-            density: Density.comfortable,
+            density: Density.reading,
             now: now,
             host: 'studio-box',
             live: () => const SizedBox.shrink(),

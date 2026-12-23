@@ -1888,12 +1888,19 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 	if base == "" || head == "" {
 		return nil
 	}
+	project, err := w.factoryOCRWorkerCheck(item, effect, worker, rt)
+	if err != nil {
+		return fmt.Errorf("factory: %v", err)
+	}
 	// A repair round reviews the delta from the head its previous complete
 	// review under this approval read, when that head is an ancestor of the
-	// head (factory OCR D6). Every other round reviews the approved range.
-	ocrBase, ocrHead := base, head
+	// head (factory OCR D6) and the target was not merged after it (D4). Every
+	// other round, a first review included, reads the item's own change: the
+	// approved range moved past any target work the branch has merged (D1, D3).
+	own := w.factoryReviewOwnBase(ctx, project, item, base, head)
+	ocrBase, ocrHead := own, head
 	repair := factoryPreviousReviewHead(item, effect)
-	if repair != "" {
+	if repair != "" && (repair == head || !w.factoryMergedSince(ctx, project, own, repair)) {
 		ocrBase = repair
 	}
 	want := FactoryOCRRun{
@@ -1904,9 +1911,11 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		Profile:          ocr.Profile,
 		Digest:           ocr.Digest,
 	}
-	if repair != "" && repair != head && (ocrBase != base || ocrHead != head) {
-		// The approved range and the OCR range are distinct: record both, so
-		// the repair range never reads as the approved one.
+	if ocrBase != base && ocrBase != head {
+		// The approved range and the OCR range are distinct — for a repair or
+		// after a merge of the target: record both, so neither range reads as
+		// the approved one. A range ending at the approved head would name no
+		// repair and is left unrecorded.
 		want.OCRBaseSHA, want.OCRHeadSHA = ocrBase, ocrHead
 	}
 	// Reuse matching evidence already recorded on the round for this approved
@@ -1926,10 +1935,6 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 	}
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	project, err := w.factoryOCRWorkerCheck(item, effect, worker, rt)
-	if err != nil {
-		return fmt.Errorf("factory: %v", err)
 	}
 	if repair == head {
 		// Identical heads leave an empty delta: the incremental run is skipped

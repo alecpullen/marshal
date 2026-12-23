@@ -325,12 +325,19 @@ class _ActionsState extends State<_Actions> {
         for (final (index, action) in actions.indexed)
           ExcludeFocus(excluding: index >= _shown, child: action),
       ],
-      more: Menu(
-        icon: true,
-        choices: [for (final action in hidden) ...menuChoicesOf(action)],
-        anchor: (context, toggle) =>
-            IconBtn(Glyphs.ellipsis, tooltip: 'More actions', onTap: toggle),
-      ),
+      // Built only while something is hidden, so it is never a second
+      // "More actions" beside a page's own.
+      more: hidden.isEmpty
+          ? null
+          : Menu(
+              icon: true,
+              choices: [for (final action in hidden) ...menuChoicesOf(action)],
+              anchor: (context, toggle) => IconBtn(
+                Glyphs.ellipsis,
+                tooltip: 'More actions',
+                onTap: toggle,
+              ),
+            ),
     );
   }
 }

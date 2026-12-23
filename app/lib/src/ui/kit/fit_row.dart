@@ -35,11 +35,29 @@ class FitRow extends MultiChildRenderObjectWidget {
   final ValueChanged<int>? onFit;
 
   @override
+  MultiChildRenderObjectElement createElement() => _FitRowElement(this);
+
+  @override
   RenderObject createRenderObject(BuildContext context) => _RenderFitRow(this);
 
   @override
   void updateRenderObject(BuildContext context, RenderObject renderObject) =>
       (renderObject as _RenderFitRow).config = this;
+}
+
+/// Counts the children left undrawn as offstage, so nothing that walks the
+/// screen (a finder, an inspector) meets what a person cannot see.
+class _FitRowElement extends MultiChildRenderObjectElement {
+  _FitRowElement(FitRow super.widget);
+
+  @override
+  void debugVisitOnstageChildren(ElementVisitor visitor) {
+    for (final child in children) {
+      final box = child.renderObject;
+      final data = box?.parentData;
+      if (data is! _FitParentData || !data.hidden) visitor(child);
+    }
+  }
 }
 
 class _FitParentData extends ContainerBoxParentData<RenderBox> {

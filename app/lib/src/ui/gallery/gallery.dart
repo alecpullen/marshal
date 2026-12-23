@@ -117,6 +117,10 @@ class _GalleryState extends State<Gallery> {
         ..._section('NavRow', _navRows()),
         ..._section('NavPanel', _navPanels()),
         ..._section('BrandMark, SearchButton', _brand()),
+        ..._section(
+          'StudioBar, BrandToggle, BarFilter, LineMeter',
+          _barParts(),
+        ),
         ..._section('SplitFrame, ListHeader', _splitFrames()),
         ..._section('HoverMenu', _hoverMenus()),
         ..._section('AskCard', _asks()),
@@ -1917,6 +1921,48 @@ class _GalleryState extends State<Gallery> {
       ]),
     ];
   }
+
+  /// The one bar of a wide window, and the pieces pages and the shell put in
+  /// it.
+  List<Widget> _barParts() => [
+    LayoutBuilder(
+      builder: (context, constraints) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(size: Size(constraints.maxWidth, Layout.topBar)),
+        child: StudioBar(
+          data: PageBarData(
+            parentLabel: 'Work',
+            title: 'Restack after the rebase',
+            onParent: _nothing,
+          ),
+          expanded: false,
+          onToggle: _nothing,
+          brandWidth: Layout.rail,
+          onSearch: _nothing,
+          searchShortcut: 'Ctrl K',
+          fixed: const SizedBox.shrink(),
+        ),
+      ),
+    ),
+    _row([
+      BrandToggle(brand: 'Marshal', expanded: false, onToggle: _nothing),
+      const BarFilter(
+        label: 'Project: marshal',
+        clearLabel: 'Show every project',
+        onClear: _nothing,
+      ),
+      LineMeter(
+        icon: '\u26a1',
+        value: '94%',
+        fraction: 0.94,
+        fault: true,
+        tooltip: 'Plan usage: 94%, near the limit',
+        onTap: _nothing,
+      ),
+      // Draws nothing: it hands the bar what a page says.
+      const PageBarEntry(PageBarData(title: 'Now')),
+    ]),
+  ];
 
   Widget _narrow(double width, Widget child) => Align(
     alignment: Alignment.topLeft,

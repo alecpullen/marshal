@@ -96,9 +96,9 @@ void main() {
       expect(inPanel(find.text(label)), findsOneWidget, reason: label);
       expect(inPanel(find.byIcon(icon)), findsOneWidget, reason: label);
     }
-    // The places the sidebar always had, and the foot, are there too. Marshal
-    // is the workspace name as well as the place, so it is drawn twice.
-    expect(inPanel(find.text('Marshal')), findsNWidgets(2));
+    // The places the sidebar always had, and the foot, are there too. The
+    // workspace name is the bar's, above the panel.
+    expect(inPanel(find.text('Marshal')), findsOneWidget);
     for (final label in ['Now', 'Open Fleet in TUI']) {
       expect(inPanel(find.text(label)), findsOneWidget, reason: label);
     }
@@ -106,8 +106,8 @@ void main() {
     // its ready count.
     expect(inPanel(find.text('3')), findsOneWidget);
     expect(inPanel(find.text('1')), findsOneWidget);
-    // The workspace name, search and tree come in the labelled sidebar: the
-    // name and search above the places, Projects below them.
+    // The workspace name and search are the bar's, above the places, and
+    // Projects comes below them.
     expect(find.text('Marshal'), findsNWidgets(2));
     expect(find.byType(SearchButton), findsOneWidget);
     expect(find.text('Projects'), findsOneWidget);
@@ -179,7 +179,7 @@ void main() {
           if (expanded) {
             expect(inPanel(find.text(kind.label)), findsOneWidget);
           } else {
-            expect(find.byTooltip(kind.label), findsOneWidget);
+            expect(inPanel(find.byTooltip(kind.label)), findsOneWidget);
           }
         }
         // A way back out is the first row of the panel.

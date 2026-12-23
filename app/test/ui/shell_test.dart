@@ -1243,8 +1243,8 @@ void main() {
         ]) {
           expect(row(name), findsOneWidget);
         }
-        // `Marshal` is the workspace name and the place row.
-        expect(row('Marshal'), findsNWidgets(2));
+        // The workspace name is the bar's: the sidebar says `Marshal` once.
+        expect(row('Marshal'), findsOneWidget);
       }
       if (narrow) {
         final running = find.widgetWithText(
@@ -1424,43 +1424,47 @@ void main() {
     expect(find.byType(Wrap), findsNothing);
   });
 
-  testWidgets('the sidebar holds the search field; the wide bar has none', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1200, 900);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    final (shell, _) = shellAt(
-      const Place.overview(),
-      onNew: () {},
-      expanded: true,
-    );
-    await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
-    );
+  testWidgets(
+    'the one search field and New are the bar\'s, not the sidebar\'s',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final (shell, _) = shellAt(
+        const Place.overview(),
+        onNew: () {},
+        expanded: true,
+      );
+      await tester.pumpWidget(
+        EmberApp(brightness: Brightness.light, home: shell),
+      );
 
-    expect(find.byType(SearchPopover), findsNothing);
-    expect(
-      find.descendant(
-        of: find.byType(NavPanel),
-        matching: find.byType(SearchButton),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: find.byType(Sidebar), matching: find.byType(Field)),
-      findsNothing,
-    );
-    for (final holder in [NavPanel, TopBar]) {
+      expect(find.byType(SearchPopover), findsNothing);
+      expect(find.byType(SearchButton), findsOneWidget);
       expect(
         find.descendant(
-          of: find.byType(holder),
-          matching: find.byTooltip('New'),
+          of: find.byType(StudioBar),
+          matching: find.byType(SearchButton),
         ),
         findsOneWidget,
       );
-    }
-  });
+      for (final widget in [SearchButton, Field, IconBtn]) {
+        expect(
+          find.descendant(
+            of: find.byType(Sidebar),
+            matching: widget == IconBtn
+                ? find.byTooltip('New')
+                : find.byType(widget),
+          ),
+          findsNothing,
+        );
+      }
+      expect(
+        find.descendant(of: find.byType(StudioBar), matching: find.text('New')),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets('a work item or worker found in the bar opens it', (
     tester,
@@ -1618,17 +1622,15 @@ void main() {
     );
     await tester.pump();
 
-    // One bar above the Floor, carrying the Floor's title and facts and the
-    // shell's own leading, search and status chrome.
-    final bars = tester.widgetList<TopBar>(find.byType(TopBar));
-    expect(bars, hasLength(1));
-    final bar = bars.single;
-    // The list's own header says Work; the bar does not say it again.
-    expect(bar.title, '');
-    expect(bar.leading, isNull);
-    // The search is the sidebar's field now.
-    expect(bar.search, isNull);
-    expect(bar.status, isNotNull);
+    await tester.pump();
+
+    // One bar above the whole window, and no second one over the Floor.
+    expect(find.byType(StudioBar), findsOneWidget);
+    expect(find.byType(TopBar), findsNothing);
+    final bar = tester.widget<StudioBar>(find.byType(StudioBar));
+    expect(bar.data.title, 'Work');
+    expect(tester.getTopLeft(find.byType(StudioBar)), Offset.zero);
+    expect(tester.getSize(find.byType(StudioBar)).width, 1200);
   });
 
   testWidgets('one row is filled for the open thread', (tester) async {
@@ -2183,13 +2185,21 @@ void main() {
 
     final screen = find.byType(ThreadScreen);
     expect(screen, findsOneWidget, reason: 'a session is a thread of its own');
+    // The title is the bar's, which draws it a frame after the page.
+    await tester.pump();
     expect(
-      find.descendant(of: screen, matching: find.text('Fix the login bug')),
+      find.descendant(
+        of: find.byType(StudioBar),
+        matching: find.text('Fix the login bug'),
+      ),
       findsWidgets,
       reason: 'the session is called by its own title',
     );
     expect(
-      find.descendant(of: screen, matching: find.textContaining('Session')),
+      find.descendant(
+        of: find.byType(StudioBar),
+        matching: find.textContaining('Session'),
+      ),
       findsWidgets,
       reason: 'the header names the thread\'s kind',
     );
@@ -2239,9 +2249,11 @@ void main() {
 
     final screen = find.byType(ThreadScreen);
     expect(screen, findsOneWidget, reason: 'the fleet alone names the thread');
+    // The title is the bar's, which draws it a frame after the page.
+    await tester.pump();
     expect(
       find.descendant(
-        of: screen,
+        of: find.byType(StudioBar),
         matching: find.text('Plan the login redirect'),
       ),
       findsWidgets,

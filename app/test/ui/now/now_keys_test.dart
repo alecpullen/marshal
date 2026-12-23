@@ -384,7 +384,14 @@ void main() {
     await tester.pump();
 
     // The filter's button holds the keyboard, as Tab would leave it.
-    Focus.of(tester.element(find.byIcon(Glyphs.xmark))).requestFocus();
+    Focus.of(
+      tester.element(
+        find.descendant(
+          of: find.byType(BarFilter),
+          matching: find.byIcon(Glyphs.xmark),
+        ),
+      ),
+    ).requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();

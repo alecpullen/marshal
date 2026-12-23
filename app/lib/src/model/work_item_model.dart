@@ -15,6 +15,10 @@ import 'provider_words.dart';
 import 'revision_model.dart' show PlanChangeView;
 import 'thread_ref.dart';
 
+// A stop's explain reaches its card through the model, so `ui/` reads
+// `model/` and never `client/` (test/boundary_test.dart).
+export '../client/contract.g.dart' show FactoryExplain, FactoryExplainAction;
+
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
 /// is the wait on CI between the implementer's push and the reviewer: an item
 /// is at it while its state is `checking`, and again after each repair round.

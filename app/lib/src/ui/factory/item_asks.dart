@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import '../../client/contract.g.dart';
 import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart' as model;

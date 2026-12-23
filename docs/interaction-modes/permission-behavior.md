@@ -14,7 +14,9 @@ Full Auto is Act with all operation confirmations preauthorized and no
 questions. Enabling it also grants System access in the same state change;
 configured Full Auto applies that grant when a session starts or reloads.
 Turning Auto off leaves the conversation's System grant enabled until
-`/system off`. Grants are session-scoped, never restored from history.
+`/system off`. Grants are session-scoped, never restored from history. The
+conversation's Ask or Act setting is kept across restarts and resumes
+([`docs/conversation-keeps-mode/feature-spec.md`](../conversation-keeps-mode/feature-spec.md)).
 
 Full Auto proceeds through skill/spec/plan review workflows without waiting
 for user approval. Inspected `/sdd new` candidates are accepted automatically;

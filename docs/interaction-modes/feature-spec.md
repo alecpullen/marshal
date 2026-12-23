@@ -139,8 +139,16 @@ auto = false
   lower-precedence Auto default.
 - System is not a persisted starting default. New and resumed conversations
   start with System off, regardless of a previous session's grant.
-- A new or resumed conversation uses configured mode/Auto defaults. It does
-  not restore manual interaction overrides from transcript or database state.
+- A new or resumed conversation keeps the Ask or Act mode it was last set to,
+  restored with the conversation whenever it is opened again: after a restart,
+  on a resume and on a reattach, including the mode it was started with (K1).
+  A conversation whose mode was never set opens in the configured default (K2).
+  A restore never adds Auto: Auto returns only when it was on in the
+  conversation and the configured default has it on too (K3). System is never
+  stored or restored (K4). Ask's leave to run build and test commands (`verify`)
+  is stored and restored with Ask, and never with Act (K5). Act granted by
+  approving one request is a grant, not a setting, and is not stored (K6). See
+  [`docs/conversation-keeps-mode/feature-spec.md`](../conversation-keeps-mode/feature-spec.md).
 - Manual mode/modifier changes are session-only and do not save configuration.
 - An unrelated config reload preserves the effective session override and
   System grant. An explicit change to the configured starting mode/Auto tuple
@@ -148,8 +156,9 @@ auto = false
 - A failed reload changes no effective state and does not settle a permission
   request as approved.
 
-No database schema change is required to persist grants: effective grants must
-not be persisted for restoration in the first place.
+The chosen Ask or Act setting is stored as a new key in the existing
+`session_state` table, so no schema migration is required. System and approval
+grants are still not persisted for restoration.
 
 ## Interaction contract
 
@@ -654,10 +663,13 @@ Required cases:
 13. Race tests exercise approval versus mode change, config reload, workspace
     change, cancellation, and shutdown. No old revision can grant a new
     admission, clear a newer request, or acknowledge unapplied authority.
-14. New/resumed conversations follow configured defaults without restoring a
-    manual System/Auto grant. Unrelated reloads preserve overrides. Explicit
-    changed starting defaults replace the appropriate override without
-    rebuilding managers as part of the access change itself.
+14. New conversations follow configured defaults; a resumed or reopened
+    conversation keeps the Ask or Act it was last set to, while never restoring
+    a manual System/Auto grant except Auto when it was on and the configured
+    default has it on too. Unrelated reloads preserve overrides. Explicit
+    changed starting defaults replace the appropriate override and forget the
+    stored setting without rebuilding managers as part of the access change
+    itself.
 15. Every legacy mode, conflicting canonical/legacy fields, layered overrides,
     retired shell setting, custom-agent setting, and stored web preference
     has an explicit migration case. Edit does not become auto-editing Act.

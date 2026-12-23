@@ -1135,6 +1135,7 @@ func New(cfg config.Config, workingDir string, now time.Time, p Persistence, opt
 		s.access = interaction.State{Mode: interaction.ModeAsk, Revision: 1}
 	}
 	if s.persistenceEnabled() {
+		s.restoreInteraction()
 		s.loadFromDB()
 		s.loadWorkView()
 		s.normalizeRestoredAgentWork()
@@ -1623,7 +1624,8 @@ func (s *State) ResolveAccess(choice AccessChoice, prepare AccessPrepare) (Acces
 	// and system setters are deliberately not called — they take accessMu.
 	commit.Apply()
 	if needed.MissingEditing {
-		// Editing grants normal Act with Auto off; it never grants Auto.
+		// Editing grants normal Act with Auto off; it never grants Auto. A
+		// grant is not stored: it is not a setting the conversation chose (K6).
 		s.access.Mode = interaction.ModeAct
 		s.access.Auto = false
 		ov := interaction.Defaults{Mode: s.access.Mode, Auto: s.access.Auto}

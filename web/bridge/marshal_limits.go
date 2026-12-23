@@ -55,6 +55,26 @@ const (
 // of this item inside the window count.
 func marshalMayActAlone(item FactoryItem, cmd FactoryCommand, recent []contract.MarshalAction, now time.Time) bool {
 	switch cmd.Kind {
+	case "hold":
+		// Marshal may hold an item it is about to work on, so the factory
+		// keeps off it while Marshal's own turn runs (design D20). It may not
+		// take an item another person already holds: that is theirs.
+		if item.Hold == nil {
+			return true
+		}
+		return item.Hold.Owner.Kind == contract.ActorAgent || item.Hold.Owner.Kind == contract.ActorOwner
+	case "release_hold":
+		// Marshal may release its own hold, and never anyone else's: a hold of
+		// another person is theirs to release (design D20).
+		if item.Hold == nil {
+			return false
+		}
+		return item.Hold.Owner.Kind == contract.ActorAgent || item.Hold.Owner.Kind == contract.ActorOwner ||
+			item.Hold.Owner.Kind == contract.ActorFactory
+	case "take_over":
+		// Marshal never takes a hold over from a person: that is the person's
+		// own decision (design D20).
+		return false
 	case "reconcile":
 		return !cmd.ConfirmPreviousWorkerStopped
 	case "retry":

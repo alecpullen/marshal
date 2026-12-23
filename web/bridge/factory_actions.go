@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // What a factory item admits now (factory-manager design D4, decision 1).
@@ -186,7 +188,7 @@ func factoryAdmitsActionBy(kind string, i FactoryItem, probeCopy func() FactoryI
 	// A held item admits no kind that changes it to anyone but its owner, and
 	// none that would start the factory to the owner: the one gate answers
 	// both the kinds handled before the apply and the kinds applied later.
-	if err := factoryHoldAdmits(i, FactoryCommand{Kind: kind}, p); err != nil {
+	if err := factoryHoldAdmits(i, FactoryCommand{Kind: kind}, p, now); err != nil {
 		return false
 	}
 	switch kind {
@@ -196,6 +198,14 @@ func factoryAdmitsActionBy(kind string, i FactoryItem, probeCopy func() FactoryI
 		// can report — so factoryApplyCommandFrom cannot probe them. Their
 		// admission is the rule the controller applies before it gets there.
 		return factoryActionOutsideApply(kind, i)
+	case "release_hold":
+		// A release reads the branch before its apply, so the probe asks only
+		// who may release: the owner, or anyone after a forgotten hold's day.
+		if !factoryHeld(i) {
+			return false
+		}
+		cmd := FactoryCommand{Kind: "release_hold", Hold: &FactoryHoldCommand{HoldID: i.Hold.ID, Mode: contract.FactoryReleaseContinue}}
+		return factoryHoldAdmits(i, cmd, p, now) == nil
 	}
 	cmd, ok := factoryActionProbe(kind, i, now)
 	if !ok {
@@ -301,6 +311,9 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		if kind == "extend_hold" {
 			until := now.Add(time.Hour)
 			cmd.Hold.Until = &until
+		}
+		if kind == "release_hold" {
+			cmd.Hold.Mode = contract.FactoryReleaseContinue
 		}
 	case "close":
 		// A close is the one manual end (factory pause and close D3), and it

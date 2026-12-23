@@ -1035,7 +1035,7 @@ func (l *occurrenceLedger) localRead(now time.Time) occurrenceRead {
 				})
 			}
 			if h := item.Hold; h != nil && h.AskedAt != nil && !h.AskedAt.IsZero() {
-				add(h.ID, factoryHoldOverdueWords(item, h))
+				add(fmt.Sprintf("%s:%d", h.ID, h.AskedAt.UnixNano()), factoryHoldOverdueWords(item, h))
 			}
 			var taken *FactoryEvent
 			var released *FactoryEvent
@@ -1062,15 +1062,10 @@ func (l *occurrenceLedger) localRead(now time.Time) occurrenceRead {
 				title = "this item"
 			}
 			if taken != nil {
-				id := item.ID + ":taken-over"
-				if item.Hold != nil && item.Hold.ID != "" {
-					id = item.Hold.ID + ":taken-over"
-				}
-				add(id, title+": "+taken.Message)
+				add(factoryHoldEventID(item.ID, *taken), title+": "+taken.Message)
 			}
 			if released != nil && !strings.HasPrefix(released.Message, "released the hold held by ") {
-				id := item.ID + ":released"
-				add(id, title+": "+released.Message)
+				add(factoryHoldEventID(item.ID, *released), title+": "+released.Message)
 			}
 		}
 	}

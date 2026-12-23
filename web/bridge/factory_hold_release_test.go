@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -333,6 +336,81 @@ func TestClientPersonBecomesHoldFor(t *testing.T) {
 	}
 }
 
+func callFactoryToolVerified(t *testing.T, s *Server, token, tool string, args any, verified string) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":` +
+		strconv.Quote(tool) + `,"arguments":` + string(raw) + `}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	if verified != "" {
+		req = req.WithContext(WithActor(req.Context(), Actor{Kind: ActorPerson, Name: verified}))
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	var out rpcResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("%s: decode rpc response: %v (%s)", tool, err, rec.Body)
+	}
+	if out.Error != nil {
+		t.Fatalf("%s: rpc error %d: %s", tool, out.Error.Code, out.Error.Message)
+	}
+	result, err := json.Marshal(out.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply factoryToolReply
+	if err := json.Unmarshal(result, &reply); err != nil {
+		t.Fatal(err)
+	}
+	var value map[string]any
+	if err := json.Unmarshal([]byte(reply.Content[0].Text), &value); err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func TestVerifiedPersonBeatsClientPerson(t *testing.T) {
+	grant := operateGrant(factoryAuthorityUserDirected)
+	fx := newFactoryMCPFixture(t, grant)
+	g := grant
+	g.ProjectID = fx.projectID
+	id, token := testAddClient(t, fx.srv, MCPClient{
+		ID: "c-person", Name: "laptop", Person: "sam",
+		FactoryGrants: []MCPFactoryProjectGrant{g},
+	})
+	f := &mcpFactoryToolFixture{factoryMCPFixture: fx, clientID: id, token: token}
+
+	// Both present: the person the proxy verified wins.
+	item := f.seedItem(t, "verified-hold", nil)
+	args := actArgs(fx.projectID, "hold-verified-1", "hold", actItem(item.ID, item.Version, nil))
+	args["reason"] = "fixing the UI by hand"
+	callFactoryToolVerified(t, fx.srv, token, factoryToolAct, args, "verified")
+	saved, err := fx.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Hold == nil || saved.Hold.For != "verified" {
+		t.Fatalf("hold for = %+v, want the verified person", saved.Hold)
+	}
+
+	// Only the client's person: it is the hold's For.
+	second := f.seedItem(t, "client-hold", nil)
+	args = actArgs(fx.projectID, "hold-verified-2", "hold", actItem(second.ID, second.Version, nil))
+	args["reason"] = "fixing the UI by hand"
+	callFactoryToolVerified(t, fx.srv, token, factoryToolAct, args, "")
+	saved, err = fx.store.Get(second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Hold == nil || saved.Hold.For != "sam" {
+		t.Fatalf("hold for = %+v, want the client's person sam", saved.Hold)
+	}
+}
+
 func TestMarshalCannotTakeOver(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	item := FactoryItem{ID: "i", Hold: &contract.FactoryItemHold{
@@ -340,22 +418,114 @@ func TestMarshalCannotTakeOver(t *testing.T) {
 		Owner: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}, Reason: "fixing the UI",
 	}}
 	takeOver := FactoryCommand{Kind: "take_over", Reason: "taking over", Hold: &FactoryHoldCommand{HoldID: "hold-1"}}
-	if marshalMayActAlone(item, takeOver, nil, now) {
+	if marshalMayActAlone(item, takeOver, "session-1", nil, now) {
 		t.Fatal("Marshal took a person's hold over on its own")
 	}
-	if !marshalMayActAlone(FactoryItem{ID: "i"}, FactoryCommand{Kind: "hold", Reason: "working on it"}, nil, now) {
+	if !marshalMayActAlone(FactoryItem{ID: "i"}, FactoryCommand{Kind: "hold", Reason: "working on it"}, "session-1", nil, now) {
 		t.Fatal("Marshal could not hold an unheld item")
 	}
 	own := item
 	own.Hold = &contract.FactoryItemHold{ID: "hold-2", State: contract.FactoryHoldInForce,
 		Owner: contract.Actor{Kind: contract.ActorAgent, Name: "session-1"}, Reason: "working on it"}
 	release := FactoryCommand{Kind: "release_hold", Reason: "done", Hold: &FactoryHoldCommand{HoldID: "hold-2", Mode: contract.FactoryReleaseContinue}}
-	if !marshalMayActAlone(own, release, nil, now) {
+	if !marshalMayActAlone(own, release, "session-1", nil, now) {
 		t.Fatal("Marshal could not release its own hold")
 	}
 	release.Hold.HoldID = "hold-1"
-	if marshalMayActAlone(item, release, nil, now) {
+	if marshalMayActAlone(item, release, "session-1", nil, now) {
 		t.Fatal("Marshal released another person's hold")
+	}
+}
+
+func TestMarshalReleasesOnlyItsOwnHold(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	release := FactoryCommand{Kind: "release_hold", Reason: "done", Hold: &FactoryHoldCommand{HoldID: "hold-1", Mode: contract.FactoryReleaseContinue}}
+	newHeld := func(owner contract.Actor) FactoryItem {
+		return FactoryItem{ID: "i", Hold: &contract.FactoryItemHold{
+			ID: "hold-1", State: contract.FactoryHoldInForce, Owner: owner, Reason: "working on it",
+		}}
+	}
+	if !marshalMayActAlone(newHeld(contract.Actor{Kind: contract.ActorAgent, Name: "session-1"}), release, "session-1", nil, now) {
+		t.Fatal("Marshal could not release its own session's hold")
+	}
+	refused := []struct {
+		name  string
+		owner contract.Actor
+	}{
+		{"another session", contract.Actor{Kind: contract.ActorAgent, Name: "session-2"}},
+		{"the daemon owner", contract.Actor{Kind: contract.ActorOwner}},
+		{"the factory", contract.Actor{Kind: contract.ActorFactory}},
+		{"a person", contract.Actor{Kind: contract.ActorPerson, Name: "alice"}},
+	}
+	for _, tc := range refused {
+		if marshalMayActAlone(newHeld(tc.owner), release, "session-1", nil, now) {
+			t.Errorf("Marshal released %s's hold on its own", tc.name)
+		}
+	}
+	if marshalMayActAlone(newHeld(contract.Actor{Kind: contract.ActorAgent, Name: "session-1"}), release, "", nil, now) {
+		t.Error("Marshal released a hold with an empty session")
+	}
+}
+
+func TestReleaseForwardWithoutPullRequest(t *testing.T) {
+	item, now := releaseTestItem(t, "aaaa")
+	item.PRs = nil
+	item.Effects = []FactoryEffect{{
+		ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer",
+		Round: 1, ApprovalRevision: 1, ExpectedHead: "aaaa",
+	}, {
+		ID: "publish-1", Kind: "publish", Status: "completed", WorkerRole: "implementer",
+		Round: 1, ApprovalRevision: 1, ExpectedHead: "aaaa",
+		Outcome: &FactoryOutcome{EffectID: "publish-1", Confirmed: true},
+	}}
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	ev := &factoryCompletionEvidence{HoldRelease: &factoryHoldReleaseEvidence{
+		RemoteHead: "bbbb", Proof: factoryBaseDescends,
+		Commits: []string{"first push", "second push"}, CommitCount: 2,
+	}}
+	if err := factoryApplyCommandFrom(&item, releaseCommand(contract.FactoryReleaseContinue), alice, true, ev, nil, nil, now); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if item.Hold != nil {
+		t.Fatalf("release kept the hold: %+v", item.Hold)
+	}
+	if got := item.Rounds[0].HeadSHA; got != "bbbb" {
+		t.Fatalf("round head = %q, want the adopted head", got)
+	}
+	obs := FactoryObservation{
+		RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true,
+		HeadSHA: "bbbb", RemoteHead: "bbbb", BaseSHA: "base", TargetHead: "target",
+	}
+	got, e, err := AdvanceFactory(item, obs, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if e == nil || e.Kind != "create_pr" {
+		t.Fatalf("derived %+v (state %s, decision %+v), want create_pr", e, got.State, got.Decision)
+	}
+}
+
+func TestReleaseFinishedWithoutPullRequest(t *testing.T) {
+	item, now := releaseTestItem(t, "aaaa")
+	item.PRs = nil
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	ev := &factoryCompletionEvidence{HoldRelease: &factoryHoldReleaseEvidence{
+		RemoteHead: "bbbb", Proof: factoryBaseDescends, Commits: []string{"pushed by hand"}, CommitCount: 1,
+	}}
+	if err := factoryApplyCommandFrom(&item, releaseCommand(contract.FactoryReleaseFinished), alice, true, ev, nil, nil, now); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if item.Hold != nil {
+		t.Fatalf("release kept the hold: %+v", item.Hold)
+	}
+	if got := item.Rounds[0].HeadSHA; got != "bbbb" {
+		t.Fatalf("round head = %q, want the adopted head", got)
+	}
+	if item.State != "checking" {
+		t.Fatalf("state = %q, want checking", item.State)
+	}
+	if !factoryHistoryHas(item, "held_work_finished") {
+		t.Fatalf("history %+v, want held_work_finished", item.History)
 	}
 }
 
@@ -413,6 +583,54 @@ func TestHoldOverdueAsksOnceAndStays(t *testing.T) {
 	}
 	if overdue != 1 {
 		t.Fatalf("hold_overdue events after a second pass = %d, want one", overdue)
+	}
+}
+
+func TestOverdueSkipsAHoldJustExtended(t *testing.T) {
+	store := actionStore(t)
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	until := now.Add(-time.Hour)
+	stored := statusItem(t, store, "hold-overdue-extended", func(dst *FactoryItem) error {
+		fixture := releaseTestItemNoT(t, "aaaa", now)
+		fixture.ID = dst.ID
+		fixture.Version = dst.Version
+		fixture.Draft = dst.Draft
+		fixture.Hold.Until = &until
+		*dst = fixture
+		return nil
+	})
+	// The stale read the held pass started from sees an overdue hold.
+	stale := stored
+	// The owner extends it before the overdue write lands.
+	alice := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}}
+	newUntil := now.Add(time.Hour)
+	cmd := FactoryCommand{Kind: "extend_hold", Reason: "still working", Hold: &FactoryHoldCommand{HoldID: "hold-1", Until: &newUntil}}
+	extended := stale
+	if err := factoryApplyCommandFrom(&extended, cmd, alice, true, nil, nil, nil, now); err != nil {
+		t.Fatalf("extend: %v", err)
+	}
+	if _, err := store.Update(stored.ID, "extended", stored.Version, json.RawMessage(`{"extended":true}`), func(dst *FactoryItem) error {
+		extended.ID, extended.Version, extended.Draft = dst.ID, dst.Version, dst.Draft
+		*dst = extended
+		return nil
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	controller := NewFactoryController(store, &loopEffects{store: store}, func() time.Time { return now })
+	if err := controller.scheduleHeldItem(context.Background(), stale); err != nil {
+		t.Fatalf("held pass: %v", err)
+	}
+	got, err := store.Get(stored.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Hold == nil || got.Hold.AskedAt != nil {
+		t.Fatalf("the extended hold was asked about: %+v", got.Hold)
+	}
+	for _, ev := range got.History {
+		if ev.Kind == "hold_overdue" {
+			t.Fatalf("a hold_overdue entry was written: %+v", got.History)
+		}
 	}
 }
 
@@ -520,6 +738,158 @@ func TestTakeOverNotifiesPreviousOwner(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("asks = %+v, want a notice to alice that bob took the hold over", read.Asks)
+	}
+}
+
+// releaseHeldItemForTest stores a held item and applies one release to it,
+// returning the saved item.
+func releaseHeldItemForTest(t *testing.T, store *FactoryStore, requestID string, now time.Time, owner contract.Actor, askedAt *time.Time, p *factoryPrincipal, when time.Time) FactoryItem {
+	t.Helper()
+	item := statusItem(t, store, requestID, func(dst *FactoryItem) error {
+		fixture := releaseTestItemNoT(t, "aaaa", now)
+		fixture.ID = dst.ID
+		fixture.Version = dst.Version
+		fixture.Draft = dst.Draft
+		fixture.Title = "Finishing the UI by hand"
+		fixture.Hold.Owner = owner
+		fixture.Hold.AskedAt = askedAt
+		*dst = fixture
+		return nil
+	})
+	applied := item
+	if err := factoryApplyCommandFrom(&applied, releaseCommand(contract.FactoryReleaseContinue), p, true, releaseEvidence("aaaa"), nil, nil, when); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	saved, err := store.Update(item.ID, requestID+"-release", item.Version, json.RawMessage(`{"release":true}`), func(dst *FactoryItem) error {
+		applied.ID, applied.Version, applied.Draft = dst.ID, dst.Version, dst.Draft
+		*dst = applied
+		return nil
+	}, when)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+func TestUnnamedReleaseIsNotSomeoneElse(t *testing.T) {
+	rig, store := startFactoryOccurrenceRig(t, "https://home.example/")
+	now := rig.f.now()
+	asked := now.Add(-25 * time.Hour)
+	unnamed := contract.Actor{Kind: contract.ActorUnidentified}
+	p := &factoryPrincipal{Actor: unnamed}
+	releaseHeldItemForTest(t, store, "hold-unnamed", now, unnamed, &asked, p, now)
+	read := rig.s.occurrences.localRead(now)
+	for _, ask := range factoryAsks(read) {
+		if strings.Contains(ask.Ask, "released the hold held by ") {
+			t.Fatalf("an unnamed release raised a someone-else ask: %+v", ask)
+		}
+	}
+}
+
+func TestNamedReleaseByAnotherStillTells(t *testing.T) {
+	rig, store := startFactoryOccurrenceRig(t, "https://home.example/")
+	now := rig.f.now()
+	asked := now.Add(-25 * time.Hour)
+	alice := contract.Actor{Kind: contract.ActorPerson, Name: "alice"}
+	bob := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "bob"}}
+	releaseHeldItemForTest(t, store, "hold-named", now, alice, &asked, bob, now)
+	read := rig.s.occurrences.localRead(now)
+	found := false
+	for _, ask := range factoryAsks(read) {
+		if strings.Contains(ask.Ask, "bob released the hold held by alice") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a named stranger's release raised no ask: %+v", factoryAsks(read))
+	}
+}
+
+func TestTwoReleasesAreTwoOccurrences(t *testing.T) {
+	rig, store := startFactoryOccurrenceRig(t, "https://home.example/")
+	now := rig.f.now()
+	asked := now.Add(-25 * time.Hour)
+	alice := contract.Actor{Kind: contract.ActorPerson, Name: "alice"}
+	bob := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "bob"}}
+	item := releaseHeldItemForTest(t, store, "hold-two-releases", now, alice, &asked, bob, now)
+	first := releaseAskID(t, rig, item.ID, now)
+	later := now.Add(time.Minute)
+	if _, err := store.Update(item.ID, "second-release", item.Version, json.RawMessage(`{"second":true}`), func(dst *FactoryItem) error {
+		dst.History = append(dst.History, FactoryEvent{At: later, Kind: "hold_released", Message: "bob released the hold held by alice: done"})
+		return nil
+	}, later); err != nil {
+		t.Fatal(err)
+	}
+	second := releaseAskID(t, rig, item.ID, later)
+	if first == second {
+		t.Fatalf("two releases a minute apart share the id %q", first)
+	}
+}
+
+func releaseAskID(t *testing.T, rig *occurrenceRig, thread string, now time.Time) string {
+	t.Helper()
+	read := rig.s.occurrences.localRead(now)
+	for _, ask := range factoryAsks(read) {
+		if ask.Thread == thread && strings.Contains(ask.Ref.ID, ":hold_released:") {
+			return ask.Ref.ID
+		}
+	}
+	t.Fatalf("no release ask for %s at %v: %+v", thread, now, factoryAsks(read))
+	return ""
+}
+
+func TestTakeOverKeepsItsIDAfterRelease(t *testing.T) {
+	rig, store := startFactoryOccurrenceRig(t, "https://home.example/")
+	now := rig.f.now()
+	item := statusItem(t, store, "hold-takeover-id", func(dst *FactoryItem) error {
+		fixture := releaseTestItemNoT(t, "aaaa", now)
+		fixture.ID = dst.ID
+		fixture.Version = dst.Version
+		fixture.Draft = dst.Draft
+		fixture.Title = "Finishing the UI by hand"
+		fixture.Hold.Since = now
+		*dst = fixture
+		return nil
+	})
+	applied := item
+	bob := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "bob"}}
+	takeOver := FactoryCommand{Kind: "take_over", Reason: "taking the UI over", Hold: &FactoryHoldCommand{HoldID: item.Hold.ID}}
+	if err := factoryApplyCommandFrom(&applied, takeOver, bob, true, nil, nil, nil, now); err != nil {
+		t.Fatalf("take over: %v", err)
+	}
+	stored, err := store.Update(item.ID, "take-over", item.Version, json.RawMessage(`{"taken":true}`), func(dst *FactoryItem) error {
+		applied.ID, applied.Version, applied.Draft = dst.ID, dst.Version, dst.Draft
+		*dst = applied
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	takeOverID := func(readAt time.Time) string {
+		read := rig.s.occurrences.localRead(readAt)
+		for _, ask := range factoryAsks(read) {
+			if ask.Thread == item.ID && strings.Contains(ask.Ref.ID, ":hold_taken_over:") {
+				return ask.Ref.ID
+			}
+		}
+		t.Fatalf("no take-over ask at %v: %+v", readAt, factoryAsks(read))
+		return ""
+	}
+	before := takeOverID(now)
+	released := stored
+	if err := factoryApplyCommandFrom(&released, releaseCommand(contract.FactoryReleaseContinue), bob, true, releaseEvidence("aaaa"), nil, nil, now.Add(time.Minute)); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if _, err := store.Update(stored.ID, "released-after-takeover", stored.Version, json.RawMessage(`{"released":true}`), func(dst *FactoryItem) error {
+		released.ID, released.Version, released.Draft = dst.ID, dst.Version, dst.Draft
+		*dst = released
+		return nil
+	}, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	after := takeOverID(now.Add(time.Minute))
+	if before != after {
+		t.Fatalf("take-over ask id changed after release: %q -> %q", before, after)
 	}
 }
 

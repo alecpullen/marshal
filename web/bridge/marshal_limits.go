@@ -53,24 +53,24 @@ const (
 //
 // recent is every action the bridge has recorded, newest first; only the retries
 // of this item inside the window count.
-func marshalMayActAlone(item FactoryItem, cmd FactoryCommand, recent []contract.MarshalAction, now time.Time) bool {
+//
+// A hold is Marshal's own when its owner is an agent of this session's name; an
+// empty session owns nothing, so Marshal may only release its own hold and take
+// over none (design D20).
+func marshalMayActAlone(item FactoryItem, cmd FactoryCommand, sessionID string, recent []contract.MarshalAction, now time.Time) bool {
 	switch cmd.Kind {
 	case "hold":
 		// Marshal may hold an item it is about to work on, so the factory
 		// keeps off it while Marshal's own turn runs (design D20). It may not
 		// take an item another person already holds: that is theirs.
-		if item.Hold == nil {
-			return true
-		}
-		return item.Hold.Owner.Kind == contract.ActorAgent || item.Hold.Owner.Kind == contract.ActorOwner
+		return item.Hold == nil
 	case "release_hold":
 		// Marshal may release its own hold, and never anyone else's: a hold of
 		// another person is theirs to release (design D20).
-		if item.Hold == nil {
+		if item.Hold == nil || sessionID == "" {
 			return false
 		}
-		return item.Hold.Owner.Kind == contract.ActorAgent || item.Hold.Owner.Kind == contract.ActorOwner ||
-			item.Hold.Owner.Kind == contract.ActorFactory
+		return item.Hold.Owner.Kind == contract.ActorAgent && item.Hold.Owner.Name == sessionID
 	case "take_over":
 		// Marshal never takes a hold over from a person: that is the person's
 		// own decision (design D20).
@@ -135,7 +135,7 @@ func (s *Server) marshalCallMayActAlone(binding MarshalSessionBinding, items []F
 	recent := store.RecentActions()
 	now := s.coordinatorNow()
 	for n, cmd := range commands {
-		if !marshalMayActAlone(items[n], cmd, recent, now) {
+		if !marshalMayActAlone(items[n], cmd, binding.SessionID, recent, now) {
 			return false
 		}
 	}

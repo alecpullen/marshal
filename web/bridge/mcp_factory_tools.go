@@ -3550,7 +3550,10 @@ func (s *Server) factoryToolAct(w http.ResponseWriter, r *http.Request, c MCPCli
 		if p.ClientID != "" && strings.TrimSpace(c.Person) != "" {
 			// An MCP client registered with a person shows it as the hold's
 			// For when the call names none, so a team can tell whose hold it is.
-			p.ActorFor = strings.TrimSpace(c.Person)
+			// A person the proxy verified wins over the client's registered one.
+			if actor, ok := ActorFrom(r.Context()); !ok || actor.Kind != contract.ActorPerson {
+				p.ActorFor = strings.TrimSpace(c.Person)
+			}
 		}
 		return s.factoryToolActApply(r.Context(), action, a, items, commands, p)
 	}

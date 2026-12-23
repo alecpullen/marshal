@@ -6446,7 +6446,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolGet,
-			"description": "Read one work item: its plan, spec, effective configuration, version, state, decision, latest outcome and recent history. Requires the read capability.",
+			"description": "Read one work item: its plan, spec, effective configuration, version, state, decision, latest outcome and recent history. A stopped item's explain says what happened, its cause, what was tried and the recommended action. Requires the read capability.",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{"projectId": projectID, "itemId": itemID},
@@ -6456,7 +6456,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolStatus,
-			"description": "Read why work items stopped and who has their next move: per item its state, cause, next step, who it waits on and since when, and its worker. Name one item, or none for every item of the project. Set detail to include the checkout and merge fields. Requires the read capability.",
+			"description": "Read why work items stopped and who has their next move: per item its state, cause, next step, who it waits on and since when, and its worker. A stopped item's explain says what happened, its cause, what was tried and the recommended action. Name one item, or none for every item of the project. Set detail to include the checkout and merge fields. Requires the read capability.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

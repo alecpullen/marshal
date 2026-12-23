@@ -19416,6 +19416,7 @@ class FactoryItemStatus {
     this.hostReach,
     this.blockedQueuedCount,
     this.blockedQueuedIDs,
+    this.explain,
   });
 
   /// ItemID is the item this status describes.
@@ -19554,6 +19555,11 @@ class FactoryItemStatus {
   /// sorted and bounded, so a client can say which items one stop holds
   /// without deriving the needs graph itself.
   final List<String>? blockedQueuedIDs;
+  /// Explain is the stop told plainly (factory decision cards R1): what
+  /// happened, its cause, what the factory already tried and the action the
+  /// person should most likely take. It is present only when the item holds a
+  /// decision, and it is derived on request like the rest of the status.
+  final FactoryExplain? explain;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -19621,6 +19627,10 @@ class FactoryItemStatus {
       blockedQueuedIDs: _listOrNull(
         json['blockedQueuedIds'],
         (value) => value as String,
+      ),
+      explain: _objectOrNull(
+        json['explain'],
+        FactoryExplain.fromJson,
       ),
     );
   }
@@ -19712,6 +19722,125 @@ class FactoryItemStatus {
     }
     if (blockedQueuedIDs != null) {
       json['blockedQueuedIds'] = blockedQueuedIDs!;
+    }
+    if (explain != null) {
+      json['explain'] = explain!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryExplain is a stop told plainly: what happened, its cause, what the
+/// factory already did about it, and what to do now (factory decision cards
+/// R1).
+class FactoryExplain {
+  const FactoryExplain({
+    required this.what,
+    required this.cause,
+    this.tried,
+    this.recommend,
+    this.alternatives,
+    required this.detail,
+    this.waiting,
+  });
+
+  /// What is one plain sentence saying what happened.
+  final String what;
+  /// Cause is what kind of cause the stop is, from a closed vocabulary:
+  /// environment, model, code, plan, external, conflict or unknown.
+  final String cause;
+  /// Tried is the automatic actions the factory already took about the
+  /// stop, oldest first, the newest few kept.
+  final List<String>? tried;
+  /// Recommend is the one command the person should most likely send, or
+  /// nil when there is none or the factory settles the stop itself.
+  final FactoryExplainAction? recommend;
+  /// Alternatives is every other admitted command, each with a one-line
+  /// consequence.
+  final List<FactoryExplainAction>? alternatives;
+  /// Detail is the decision's raw reason, unchanged, for a client to show
+  /// behind a disclosure rather than in the card's sentence.
+  final String detail;
+  /// Waiting is set when the factory will settle the stop itself; Recommend
+  /// is then nil.
+  final String? waiting;
+
+  factory FactoryExplain.fromJson(Map<String, dynamic> json) {
+    return FactoryExplain(
+      what: json['what'] as String,
+      cause: json['cause'] as String,
+      tried: _listOrNull(
+        json['tried'],
+        (value) => value as String,
+      ),
+      recommend: _objectOrNull(
+        json['recommend'],
+        FactoryExplainAction.fromJson,
+      ),
+      alternatives: _listOrNull(
+        json['alternatives'],
+        (value) => _object(value, FactoryExplainAction.fromJson),
+      ),
+      detail: json['detail'] as String,
+      waiting: json['waiting'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['what'] = what;
+    json['cause'] = cause;
+    if (tried != null) {
+      json['tried'] = tried!;
+    }
+    if (recommend != null) {
+      json['recommend'] = recommend!.toJson();
+    }
+    if (alternatives != null) {
+      json['alternatives'] = [
+        for (final value in alternatives!) value.toJson(),
+      ];
+    }
+    json['detail'] = detail;
+    if (waiting != null) {
+      json['waiting'] = waiting;
+    }
+    return json;
+  }
+}
+
+/// FactoryExplainAction is one command an explain offers: an admitted action
+/// kind, its label, the one line saying what it does, and the brief a retry is
+/// pre-filled with when the factory suggested one.
+class FactoryExplainAction {
+  const FactoryExplainAction({
+    required this.kind,
+    required this.label,
+    required this.consequence,
+    this.reason,
+  });
+
+  final String kind;
+  final String label;
+  final String consequence;
+  final String? reason;
+
+  factory FactoryExplainAction.fromJson(Map<String, dynamic> json) {
+    return FactoryExplainAction(
+      kind: json['kind'] as String,
+      label: json['label'] as String,
+      consequence: json['consequence'] as String,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['label'] = label;
+    json['consequence'] = consequence;
+    if (reason != null) {
+      json['reason'] = reason;
     }
     return json;
   }

@@ -1107,16 +1107,19 @@ class NewWorkModel extends ChangeNotifier {
     // option's own id, and "The agent's own" clears the choice.
     if (name == 'Model' || name == 'Effort') {
       final option = _optionForChip(name);
-      if (option == null) return;
-      if (_chipValue(name) == value) return;
-      if (!_optionsFor(name, _chipValue(name)).contains(value)) return;
-      chooseAgentOption(
-        option.id,
-        value == _agentOwn
-            ? ''
-            : option.values.firstWhere((v) => v.name == value).value,
-      );
-      return;
+      if (option != null) {
+        if (_chipValue(name) == value) return;
+        if (!_optionsFor(name, _chipValue(name)).contains(value)) return;
+        chooseAgentOption(
+          option.id,
+          value == _agentOwn
+              ? ''
+              : option.values.firstWhere((v) => v.name == value).value,
+        );
+        return;
+      }
+      // No agent option of this name: Marshal's own Model chip keeps the
+      // declared choices below.
     }
     final current = _choices[name];
     if (current == null || current == value) return;

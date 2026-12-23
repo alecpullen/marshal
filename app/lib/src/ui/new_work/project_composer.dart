@@ -32,6 +32,7 @@ class ProjectComposer extends StatefulWidget {
     this.onSetUpModel,
     this.inSheet = false,
     this.state,
+    this.initialOptionsOpen = false,
   });
 
   final NewWorkModel model;
@@ -71,6 +72,10 @@ class ProjectComposer extends StatefulWidget {
   /// a person opened, which says what its model says.
   final StateKind? state;
 
+  /// Whether the non-prompt controls start open. False for a person, who opens
+  /// them with the Options button; a fixture that shows the chips opens them.
+  final bool initialOptionsOpen;
+
   /// The label the non-prompt controls sit behind (design-system.md §5: at
   /// most one primary action, and the prompt is what a person came to write).
   static const optionsLabel = 'Options';
@@ -91,6 +96,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
   @override
   void initState() {
     super.initState();
+    _options = widget.initialOptionsOpen;
     widget.model.addListener(_syncPrompt);
     _prompt.addListener(_syncToModel);
     unawaited(widget.model.load());

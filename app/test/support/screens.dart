@@ -5284,6 +5284,22 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'composer · external agent options',
+    ready: () => _externalComposer(withOptions: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalComposer(withOptions: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · external agent without options',
+    ready: () => _externalComposer(withOptions: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalComposer(withOptions: false, state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'plan run',
     ready: () => _runScreen(),
     states: {
@@ -6668,7 +6684,7 @@ model.ThreadRef _externalAgentThread({
   lastActive: DateTime.utc(2026, 11, 17, 4, 10),
 );
 
-contract.AgentOptions _agentOptions({String current = 'sonnet'}) =>
+contract.AgentOptions _agentOptions({String current = 'opus'}) =>
     contract.AgentOptions(
       options: [
         contract.AgentOption(
@@ -10021,6 +10037,53 @@ NewWorkModel _composerModel() => NewWorkModel(
   options: const {},
   notes: const {},
 );
+
+/// A start composer whose Agent chip holds an external agent: with the model
+/// and effort it last offered ([withOptions]), or none yet, which leaves the
+/// Model chip on the agent's own and its note naming where models appear.
+NewWorkModel _externalComposerModel({required bool withOptions}) =>
+    NewWorkModel(
+      defaults: NewWorkDefaults.fromProject(
+        const contract.ProjectStatus(
+          root: '/home/u/marshal',
+          available: true,
+          trust: contract.TrustState.trustTrusted,
+          isolation: 'available',
+        ),
+      ),
+      recentPrompts: () async => const contract.RecentPrompts(prompts: []),
+      issues: (project) async => const [],
+      recipes: () async => const [],
+      spawn: (request) async => const contract.SpawnResult(agentID: 'a-9'),
+      options: const {},
+      notes: const {},
+      agents: (project) async => contract.ExternalAgents(
+        agents: {
+          'claude-agent': contract.ExternalAgent(
+            command: 'claude-agent',
+            title: 'Claude Agent',
+            options: withOptions ? _agentOptions().options : null,
+          ),
+        },
+        detected: const [],
+        projects: const [],
+        keyStore: 'keychain',
+        allowed: true,
+      ),
+      projectAgent: (project) async => 'claude-agent',
+    );
+
+/// The start composer with an external agent chosen and its overrides open,
+/// so the Model and Effort chips are what the shot shows.
+Widget _externalComposer({required bool withOptions, StateKind? state}) =>
+    ProjectComposer(
+      model: _externalComposerModel(withOptions: withOptions),
+      project: '/home/u/marshal',
+      host: 'local',
+      now: shellNow,
+      state: state,
+      initialOptionsOpen: true,
+    );
 
 /// One project's composer (agent-first Studio, task 2) with its unfinished
 /// [drafts] in the Options menu, or with none.

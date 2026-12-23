@@ -319,10 +319,12 @@ func (l *occurrenceLedger) start() {
 	tick := l.tick
 	l.mu.Unlock()
 	l.wg.Add(1)
-	go func() {
+	if !l.s.fleet.tryGoBackground(func(ctx context.Context) {
 		defer l.wg.Done()
-		l.run(tick)
-	}()
+		l.run(ctx, tick)
+	}) {
+		l.wg.Done()
+	}
 }
 
 // wait blocks until the loop has returned, for a caller that has stopped the
@@ -336,18 +338,20 @@ func (l *occurrenceLedger) wait() {
 }
 
 // run reconciles at once, then on every wake and tick, until the daemon stops.
-func (l *occurrenceLedger) run(tick time.Duration) {
-	l.reconcile(context.Background())
+// ctx is the fleet's background context: it ends when the fleet closes, which
+// cancels a pass in flight.
+func (l *occurrenceLedger) run(ctx context.Context, tick time.Duration) {
+	l.reconcile(ctx)
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-l.s.fleet.done:
+		case <-ctx.Done():
 			return
 		case <-l.wake:
-			l.reconcile(context.Background())
+			l.reconcile(ctx)
 		case <-ticker.C:
-			l.reconcile(context.Background())
+			l.reconcile(ctx)
 		}
 	}
 }

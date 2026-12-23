@@ -1711,6 +1711,9 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if v.ReserveSlotsForPriority < 0 {
 		return fmt.Errorf("host settings reserve slots for priority %d", v.ReserveSlotsForPriority)
 	}
+	if err := factoryValidateWorkerEnv(v.WorkerEnv); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -2238,6 +2241,9 @@ func validateFactoryItem(i FactoryItem) error {
 	// rather than silently read as normal when the queue schedules it.
 	if _, _, e := factoryNormalizePriority(i.Priority); e != nil {
 		return fmt.Errorf("invalid priority")
+	}
+	if e := validateFactoryHold(i.Hold); e != nil {
+		return e
 	}
 	unsettled := 0
 	for _, e := range i.Effects {
@@ -3034,6 +3040,11 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 			}
 			return fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, i.State)
 		}
+		if err := factoryHoldAdmits(*i, FactoryCommand{Kind: "edit_draft"}, &p); err != nil {
+			// A held draft is edited by its owner alone (D6), and this route
+			// reaches the store without the controller's command path.
+			return err
+		}
 		// What the work item is about, and which project and repository it
 		// belongs to, cannot move: an edit replaces the content of one draft.
 		if c.Config.RepoID != i.RepoID || c.Config.ProjectRoot != i.ProjectRoot || factoryLegacyHostID(c.Config.HostID) != i.HostID {
@@ -3112,6 +3123,12 @@ func (s *FactoryStore) RefreshDraftSources(id, requestID string, expectedVersion
 		draft := factoryStoredDraft(c)
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be refreshed", ErrFactoryConflict, i.State)
+		}
+		if err := factoryHoldAdmits(*i, FactoryCommand{Kind: "sources_refresh"}, p); err != nil {
+			// A held draft's sources are refreshed by its owner alone (D6),
+			// and this route reaches the store without the controller's
+			// command path.
+			return err
 		}
 		// Only the text and the record of where it came from move: a refresh
 		// reads the files the draft already names and changes nothing else

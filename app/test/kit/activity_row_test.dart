@@ -37,4 +37,22 @@ void main() {
       findsNothing,
     );
   });
+
+  testWidgets('an automatic action says so after its time', (tester) async {
+    await pumpKit(
+      tester,
+      const ActivityRow(
+        who: 'The factory',
+        text: 'checked again automatically',
+        age: '1m',
+        auto: true,
+      ),
+    );
+    expect(find.text('automatically'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('automatically')).dx,
+      greaterThan(tester.getTopLeft(find.text('1m')).dx),
+      reason: 'the word follows the event’s time',
+    );
+  });
 }

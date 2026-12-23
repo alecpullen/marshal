@@ -1468,9 +1468,10 @@ type FactoryEvent struct {
 	// what was unpublished (multi-host factory design H7, decision 3). It is
 	// omitted on every other event, so an earlier record keeps its bytes.
 	HostLoss *FactoryHostLoss `json:"hostLoss,omitempty"`
-	// Auto marks an entry the factory wrote on its own, without a person: an
-	// escalation grant or fallback (factory auto-settle). It is appended last
-	// and omitted when false, so every earlier record keeps its bytes.
+	// Auto marks an event the factory journalled on a person's behalf — a
+	// check, retry or settlement — or an entry the factory wrote on its own,
+	// without a person: an escalation grant or fallback (factory auto-settle).
+	// Omitted when false, so every earlier record keeps its bytes.
 	Auto bool `json:"auto,omitempty"`
 }
 
@@ -1563,6 +1564,9 @@ type FactoryItem struct {
 	// empty, so an item journalled before placement existed replays
 	// unchanged.
 	Placement *FactoryPlacement `json:"placement,omitempty"`
+	// Hold is the owner-record while one person or agent has this item. It is
+	// optional, so an item journalled before holds existed replays unchanged.
+	Hold      *FactoryItemHold  `json:"hold,omitempty"`
 	Branch    string            `json:"branch"`
 	BaseSHA   string            `json:"baseSha"`
 	Version   uint64            `json:"version"`
@@ -1765,9 +1769,11 @@ type FactoryItemSummary struct {
 	// design H5, decision 3). It is absent for an item placed on no host yet,
 	// and for a journal written before placement existed.
 	Placement *FactoryPlacement `json:"placement,omitempty"`
-	Branch    string            `json:"branch"`
-	BaseSHA   string            `json:"baseSha"`
-	Version   uint64            `json:"version"`
+	// Hold is the owner-record while one person or agent has this item.
+	Hold    *FactoryItemHold `json:"hold,omitempty"`
+	Branch  string           `json:"branch"`
+	BaseSHA string           `json:"baseSha"`
+	Version uint64           `json:"version"`
 	// Priority is the item's own tier, as FactoryItem carries it: urgent, high,
 	// normal or low, and "" for an item authored before priorities existed. A
 	// list read can arrive before the status route has answered for the item,
@@ -1888,6 +1894,9 @@ type FactoryCommand struct {
 	// other kind leaves it nil, so a command those kinds do not carry marshals
 	// as it always did.
 	Close *FactoryCloseCommand `json:"close,omitempty"`
+	// Hold is the structured payload of the hold commands. Every other
+	// kind leaves it nil, so those commands marshal as they always did.
+	Hold *FactoryHoldCommand `json:"hold,omitempty"`
 	// Queue is the structured payload of the `rank` command: the neighbour the
 	// item is placed beside, or neither for the bottom of the queue. Every
 	// other kind leaves it nil, so a command those kinds do not carry marshals
@@ -2399,6 +2408,13 @@ type FactoryHostSettings struct {
 	// Absent (0) is the default of 50 (background lanes D3). It is omitted
 	// when zero, so a host that never wrote it keeps the bytes it had.
 	ProviderSpillPercent int `json:"providerSpillPercent,omitempty"`
+
+	// WorkerEnv is the environment this host adds to its factory workers'
+	// host processes. The values are stored as plain text: put no secret here.
+	// Names the factory owns are refused (factory shared build cache D1-D3),
+	// and it is omitted when empty, so a host that never wrote it keeps the
+	// bytes it had.
+	WorkerEnv map[string]string `json:"workerEnv,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical

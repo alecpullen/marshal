@@ -585,11 +585,11 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			o.CI = &ci
 		}
 	}
-	// A round whose checks failed may be failing on the target branch's head
-	// too: read the same check there so the item waits on the target rather
-	// than starting a round (design D6). An answer that cannot be read — no
-	// target head, no reader, a failed read — leaves TargetFailed empty, and the
-	// item goes back as today.
+	// A round whose checks failed may be failing on the head of the branch its
+	// delivery pull request merges into as well: read the same check there so
+	// the item waits on that branch rather than starting a round (design D6).
+	// An answer that cannot be read — no head, no reader, a failed read — leaves
+	// TargetFailed empty, and the item goes back as today.
 	if o.CI != nil && len(item.Rounds) > 0 && len(item.Approvals) > 0 && f.fleet.git != nil {
 		r := item.Rounds[len(item.Rounds)-1]
 		if r.HeadSHA != "" && o.CI.HeadSHA == r.HeadSHA {
@@ -597,7 +597,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			state, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
 			if state == "failed" || r.TargetWait != nil {
 				o.TargetChecked = true
-				if head, e := f.targetHead(ctx, item, repo, cred); e == nil && head != "" {
+				if head, e := f.checkBaseHead(ctx, item, repo, cred); e == nil && head != "" {
 					o.TargetCheckHead = head
 					if reader, rerr := FactoryCheckReaderFor(baseForge); rerr == nil {
 						for _, c := range factoryRoundFailedChecks(FactoryRound{HeadSHA: r.HeadSHA, CI: o.CI}) {
@@ -688,6 +688,32 @@ func (f *factoryEffects) targetHead(ctx context.Context, item FactoryItem, repo 
 		repo.ID = item.RepoID
 	}
 	return f.fleet.targetHead(ctx, repo, item.Approvals[len(item.Approvals)-1].Config.TargetBranch, cred)
+}
+
+// checkBaseHead reads the head of the branch the item's delivery pull request
+// merges into, which is the commit a current run of its checks merged the
+// item's head with. For a stacked item that is its stack's base branch. It is
+// the target branch's head for an item with no stack, and also when the remote
+// has no such base branch. An error is the read's own.
+func (f *factoryEffects) checkBaseHead(ctx context.Context, item FactoryItem, repo Repo, cred Credential) (string, error) {
+	if len(item.Approvals) == 0 {
+		return f.targetHead(ctx, item, repo, cred)
+	}
+	branch := factoryPRBase(item)
+	if branch == factoryTargetBranch(item) {
+		return f.targetHead(ctx, item, repo, cred)
+	}
+	if repo.ID == "" {
+		repo.ID = item.RepoID
+	}
+	head, err := f.fleet.targetHead(ctx, repo, branch, cred)
+	if err != nil {
+		return "", err
+	}
+	if head == "" {
+		return f.targetHead(ctx, item, repo, cred)
+	}
+	return head, nil
 }
 
 // targetHead reads one branch's head from the repository's remote, through the

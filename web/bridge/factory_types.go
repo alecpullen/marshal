@@ -489,20 +489,20 @@ type FactoryObservation struct {
 	// in place a failure whose run merged an older target (design D6,
 	// fresh-ci-run). It is bridge-internal and never serialized.
 	CheckFreshRunnable bool `json:"-"`
-	// TargetFailed names the failed checks of the newest round that the target
-	// branch's current head also fails, read when the forge can say. The item
-	// waits on the target rather than starting a round (design D6). It is
-	// bridge-internal and never serialized.
+	// TargetFailed names the failed checks of the newest round that the head of
+	// the branch the item's pull request merges into also fails, read when the
+	// forge can say. The item waits on that branch rather than starting a round
+	// (design D6). It is bridge-internal and never serialized.
 	TargetFailed []FactoryCheckKey `json:"-"`
-	// TargetChecked says this observation asked the target branch's head about
-	// the round's failed checks. It is true even when the target head or the
-	// check could not be read, so an empty TargetFailed with TargetChecked true
-	// is an answer that the target does not share the failure (design D6). It
-	// is bridge-internal and never serialized.
+	// TargetChecked says this observation asked the head of the branch the
+	// item's pull request merges into about the round's failed checks. It is
+	// true even when that head or the check could not be read, so an empty
+	// TargetFailed with TargetChecked true is an answer that the branch does not
+	// share the failure (design D6). It is bridge-internal and never serialized.
 	TargetChecked bool `json:"-"`
-	// TargetCheckHead is the target branch's head read for that check, kept
-	// apart from TargetHead, which is read only for a conflict or an update.
-	// It is bridge-internal and never serialized.
+	// TargetCheckHead is the head of the branch the item's pull request merges
+	// into, read for that check, kept apart from TargetHead, which is read only
+	// for a conflict or an update. It is bridge-internal and never serialized.
 	TargetCheckHead string `json:"-"`
 }
 

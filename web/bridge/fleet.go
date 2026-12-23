@@ -440,6 +440,9 @@ type Fleet struct {
 	// done is closed by Close to signal background goroutines (the
 	// poller) to stop.
 	done chan struct{}
+	// bg tracks the loops that write in the state directory, which Close stops
+	// and waits for (fleet_background.go).
+	bg fleetBackground
 	// closeOnce guards Close against a double-close panic on done.
 	closeOnce sync.Once
 
@@ -5437,6 +5440,11 @@ func (f *Fleet) Close() {
 		}(rt)
 	}
 	wg.Wait()
+
+	// Last, with no lock held: stop the loops that write in the state directory
+	// and wait for them and for any delivery still saving its receipt, so
+	// nothing lands there after Close returns.
+	f.closeBackground()
 }
 
 // SetCloseDetaches marks this fleet's close as a re-exec or an activation: the

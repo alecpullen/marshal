@@ -85,7 +85,7 @@ func (s *Server) coordinatorStartWorker(fleet *Fleet) {
 	s.coordinator.mu.Lock()
 	s.coordinator.worker = worker
 	s.coordinator.mu.Unlock()
-	go worker.run(fleet.done)
+	fleet.goBackground(worker.run)
 }
 
 // coordinatorWake asks the home worker for one immediate pass.
@@ -138,8 +138,10 @@ func startupBarrierOpens(barrier, done <-chan struct{}) bool {
 }
 
 // run is the loop: one pass at start-up, one on every wake, and one on each
-// tick, which is the backstop for anything no signal reported.
-func (w *coordinatorWorker) run(done <-chan struct{}) {
+// tick, which is the backstop for anything no signal reported. ctx is the
+// fleet's background context, which ends when the fleet closes.
+func (w *coordinatorWorker) run(ctx context.Context) {
+	done := ctx.Done()
 	// A daemon recovering Factory work must not resume durable assignments
 	// before that recovery has admitted work. The wake channel is buffered, so
 	// a host report that arrives while held is queued for the first pass after
@@ -148,13 +150,13 @@ func (w *coordinatorWorker) run(done <-chan struct{}) {
 		return
 	}
 	observe := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*coordinatorWorkerInterval)
+		passCtx, cancel := context.WithTimeout(ctx, 3*coordinatorWorkerInterval)
 		defer cancel()
 		pass := w.observe
 		if pass == nil {
 			pass = w.srv.coordinatorSuperviseOnce
 		}
-		pass(ctx)
+		pass(passCtx)
 	}
 	observe()
 	ticker := time.NewTicker(coordinatorWorkerInterval)

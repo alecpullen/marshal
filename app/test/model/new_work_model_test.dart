@@ -1963,4 +1963,77 @@ void main() {
       hosts.model.dispose();
     },
   );
+
+  test(
+    'an earlier host\'s models read is dropped even before the new one begins',
+    () async {
+      final localGate = Completer<void>();
+      final studioAgentsGate = Completer<void>();
+      final studioModelsGate = Completer<void>();
+      final hosts = _twoHosts();
+      hosts.local.models = const ModelsConfig(
+        providers: {},
+        models: ModelSlots(default_: 'local/local-default'),
+        overrides: {},
+        discovered: {
+          'local': [
+            DiscoveredModel(id: 'local-default', thinkingLevels: ['low']),
+          ],
+        },
+        customAgents: [],
+        budgets: Budgets(
+          dailyUSD: 0,
+          perAgentUSD: 0,
+          onDailyCap: 'warn',
+          onAgentCap: 'warn',
+        ),
+      );
+      hosts.studio.models = const ModelsConfig(
+        providers: {},
+        models: ModelSlots(default_: 'studio/studio-default'),
+        overrides: {},
+        discovered: {
+          'studio': [
+            DiscoveredModel(id: 'studio-default', thinkingLevels: ['high']),
+          ],
+        },
+        customAgents: [],
+        budgets: Budgets(
+          dailyUSD: 0,
+          perAgentUSD: 0,
+          onDailyCap: 'warn',
+          onAgentCap: 'warn',
+        ),
+      );
+      // The dialog opens on local, whose models read is held open. Switching
+      // to studio stops the new host's chain at its agents read, so the new
+      // models read has not begun when the old host's answer lands.
+      hosts.local.modelsGate = localGate;
+      hosts.studio.agentGate = studioAgentsGate;
+      hosts.studio.modelsGate = studioModelsGate;
+      final loading = hosts.model.load();
+      await Future<void>.delayed(Duration.zero);
+      hosts.model.setChoice('Host', 'studio');
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      localGate.complete();
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      // The old host's models must not appear on the new host's chip while
+      // studio's own read has not answered.
+      final waiting = hosts.model.chips.firstWhere((c) => c.name == 'Model');
+      expect(waiting.options, isNot(contains('local-default')));
+
+      studioAgentsGate.complete();
+      studioModelsGate.complete();
+      await loading;
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      final chip = hosts.model.chips.firstWhere((c) => c.name == 'Model');
+      expect(chip.options, contains('studio-default'));
+      expect(chip.options, isNot(contains('local-default')));
+      hosts.model.dispose();
+    },
+  );
 }

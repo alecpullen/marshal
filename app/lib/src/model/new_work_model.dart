@@ -1335,6 +1335,11 @@ class NewWorkModel extends ChangeNotifier {
       // The old host's models no longer describe this one: a pick before the
       // new read lands must not resolve a label against them. The chips stay
       // until the answer lands, offering only the project and model defaults.
+      // The read counters bump here too, not only when the new read begins:
+      // the new host's read waits for its projects, lists and agents first,
+      // and an earlier host's slower answer can land in that window.
+      _modelRead++;
+      _agentRead++;
       _hostModels = const [];
       _defaultModelRef = '';
       _issuesFromRepo = _asksRepo(routes);

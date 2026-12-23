@@ -335,7 +335,11 @@ func (m *ConfigManager) discoveredModels(cfg config.Config) map[string][]discove
 				ContextWindow:   mi.ContextWindow,
 				MaxOutputTokens: mi.MaxOutputTokens,
 			}
-			if opts := schema.ResolveThinkingOptions(pc.Type, mi.ID, nil, entry.Models); opts != nil {
+			// Resolve with the model's override, as the daemon does when it
+			// validates an effort: a menu built from these levels must offer
+			// only what the daemon accepts.
+			override := cfg.Models.Overrides[name+"/"+mi.ID].ThinkingOptions
+			if opts := schema.ResolveThinkingOptions(pc.Type, mi.ID, override, entry.Models); opts != nil {
 				d.ThinkingLevels = opts.Levels
 			}
 			list = append(list, d)

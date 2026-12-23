@@ -1265,6 +1265,7 @@ _rowsFixture() {
         waitingOn: switch (row.$3) {
           'needs_input' => 'person',
           'queued' => 'need',
+          'closed' => '',
           _ => 'worker',
         },
         waitingSince: shellNow

@@ -352,6 +352,10 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
                 : null,
           );
     return WorkItemScreen(
+      warnings: [
+        for (final signal in widget.factory.signalsOf(host, item.id))
+          signal.text,
+      ],
       askDraft: widget.askDraft,
       desk: widget.desk,
       center: worker == null || build == null

@@ -497,10 +497,7 @@ void main() {
       height: 900,
     );
 
-    // The dropdown opens on the current grouping, and choosing one regroups.
-    await tester.tap(find.text('Waiting on \u25BE'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    // Every grouping is a tab, and one press regroups.
     await tester.tap(find.text('Programme'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -520,8 +517,13 @@ void main() {
       width: 1440,
       height: 900,
     );
-    expect(find.text('Programme \u25BE'), findsOneWidget);
-    expect(find.text('Waiting on \u25BE'), findsNothing);
+    final tabs = tester.widget<Tabs>(
+      find.descendant(
+        of: find.byType(FloorGroupingTabs),
+        matching: find.byType(Tabs),
+      ),
+    );
+    expect(tabs.tabs[tabs.index].label, 'Programme');
   });
 
   testWidgets('a folding choice is kept, and the other groups keep their '

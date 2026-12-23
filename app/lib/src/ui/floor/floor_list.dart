@@ -58,6 +58,39 @@ List<FloorListGroup> _drawnFloorOrder(List<FloorListGroup> groups) {
     ..sort((a, b) => order.indexOf(a.key).compareTo(order.indexOf(b.key)));
 }
 
+/// The grouping of Work's list as tabs: all three in sight, one press each,
+/// each saying what it groups by in its tooltip.
+class FloorGroupingTabs extends StatelessWidget {
+  const FloorGroupingTabs({
+    super.key,
+    required this.grouping,
+    required this.onChanged,
+  });
+
+  final FloorGrouping grouping;
+  final ValueChanged<FloorGrouping> onChanged;
+
+  static String _explained(FloorGrouping value) => switch (value) {
+    FloorGrouping.waitingOn => 'Who has the next move',
+    FloorGrouping.programme => 'The submission it belongs to',
+    FloorGrouping.stage => 'Where it is on the line',
+  };
+
+  @override
+  Widget build(BuildContext context) => Tabs(
+    oneLine: true,
+    index: FloorGrouping.values.indexOf(grouping),
+    tabs: [
+      for (final value in FloorGrouping.values)
+        TabItem(FloorList.groupingWords(value), tip: _explained(value)),
+    ],
+    onChanged: (index) {
+      final chosen = FloorGrouping.values[index];
+      if (chosen != grouping) onChanged(chosen);
+    },
+  );
+}
+
 /// Work's list (Studio redesign D14, over floor-attention D1, D3, D4, D10): a
 /// header with the grouping in one dropdown, a coloured label per group, and a
 /// [WorkRow] for each item — the same row Now draws.
@@ -160,7 +193,7 @@ class FloorList extends StatefulWidget {
   /// Escape on the list (R7): closes the detail pane.
   final VoidCallback? onCloseDetail;
 
-  /// The grouping's words in the dropdown and on its button.
+  /// The grouping's words, on its tab.
   static String groupingWords(FloorGrouping value) => switch (value) {
     FloorGrouping.waitingOn => 'Waiting on',
     FloorGrouping.programme => 'Programme',
@@ -497,8 +530,8 @@ class _FloorListView extends StatelessWidget {
     );
   }
 
-  /// The header: *Work* in `title`, how many items it holds in `muted`, and at
-  /// the right one dropdown for the grouping (D4) in place of three chips.
+  /// The header: *Work* in `title` and how many items it holds in `muted`,
+  /// with the grouping's tabs (D4) under it.
   Widget _header(BuildContext context) {
     final e = Ember.of(context);
     final count = groups.fold(0, (total, group) => total + group.count);
@@ -509,27 +542,18 @@ class _FloorListView extends StatelessWidget {
         Space.s12,
         Space.s8,
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Text('Work', style: e.title),
-          const SizedBox(width: Space.s8),
-          Text('$count', style: e.body.tint(e.muted)),
-          const Spacer(),
-          Menu(
-            choices: [
-              for (final value in FloorGrouping.values)
-                MenuChoice(FloorList.groupingWords(value), switch (value) {
-                  FloorGrouping.waitingOn => 'Who has the next move',
-                  FloorGrouping.programme => 'The submission it belongs to',
-                  FloorGrouping.stage => 'Where it is on the line',
-                }, onSelect: () => onGrouping(value)),
+          Row(
+            children: [
+              Text('Work', style: e.title),
+              const SizedBox(width: Space.s8),
+              Text('$count', style: e.body.tint(e.muted)),
             ],
-            anchor: (context, toggle) => Btn(
-              '${FloorList.groupingWords(grouping)} \u25BE',
-              onTap: toggle,
-            ),
           ),
+          FloorGroupingTabs(grouping: grouping, onChanged: onGrouping),
         ],
       ),
     );

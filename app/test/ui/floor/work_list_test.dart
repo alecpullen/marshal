@@ -205,7 +205,7 @@ void main() {
     expect(find.text('Waiting on you'), findsOneWidget);
   });
 
-  testWidgets('the grouping is one dropdown, and choosing programme regroups', (
+  testWidgets('the grouping is three tabs, and one press regroups', (
     tester,
   ) async {
     final chosen = <FloorGrouping>[];
@@ -235,8 +235,8 @@ void main() {
       height: 900,
     );
     expect(find.text('Group by'), findsNothing);
-    await tester.tap(find.text('Waiting on \u25BE'));
-    await settle(tester);
+    expect(find.textContaining('\u25BE'), findsNothing);
+    expect(find.text('Waiting on'), findsOneWidget);
     expect(find.text('Programme'), findsOneWidget);
     expect(find.text('Stage'), findsOneWidget);
     await tester.tap(find.text('Programme'));

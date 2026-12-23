@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
@@ -17,7 +18,8 @@ class TabItem {
   final int? count;
   final bool enabled;
 
-  /// What an unavailable tab says when it is tapped, or on hover.
+  /// What the tab is, on hover or when it is held: what a current or another
+  /// view holds, or why an unavailable one is not to be had.
   final String? tip;
 }
 
@@ -25,7 +27,11 @@ class TabItem {
 /// navigation between objects. The current tab is underlined in `accent`.
 ///
 /// Tabs that do not fit wrap onto another line rather than scroll sideways
-/// (§4: nothing scrolls sideways).
+/// (§4: nothing scrolls sideways). [oneLine] is for tabs that share their line
+/// with a control: they are closer, and where that is not enough they are
+/// drawn smaller, whole, rather than wrapped or cut.
+///
+/// With a tab focused, the left and right arrows go to the one beside it.
 class Tabs extends StatelessWidget {
   const Tabs({
     super.key,
@@ -33,7 +39,11 @@ class Tabs extends StatelessWidget {
     required this.index,
     required this.onChanged,
     this.spread = false,
+    this.oneLine = false,
   });
+
+  /// Keeps the tabs on one line.
+  final bool oneLine;
 
   /// Spaces the tabs across the whole width, closer at least than usual, so a
   /// phone's five stay on one row.
@@ -46,36 +56,92 @@ class Tabs extends StatelessWidget {
   /// The underline's thickness.
   static const double underline = Space.s2;
 
+  /// Goes [step] tabs on from the current one, past any that is not built.
+  /// False when there is none that way.
+  bool _step(int step) {
+    for (var i = index + step; i >= 0 && i < tabs.length; i += step) {
+      if (!tabs[i].enabled) continue;
+      onChanged(i);
+      return true;
+    }
+    return false;
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final step = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowLeft => -1,
+      LogicalKeyboardKey.arrowRight => 1,
+      _ => 0,
+    };
+    if (step == 0) return KeyEventResult.ignored;
+    final focused = FocusManager.instance.primaryFocus;
+    if (_step(step)) {
+      // The tabs are focus stops side by side, so the next stop is the tab.
+      if (step > 0) {
+        focused?.nextFocus();
+      } else {
+        focused?.previousFocus();
+      }
+    }
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) {
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _onKey,
+      child: _line(context),
+    );
+  }
+
+  Widget _line(BuildContext context) {
+    final children = _children(context);
+    if (!oneLine) {
+      return Wrap(
+        spacing: spread ? Space.s8 : Space.s16,
+        alignment: spread ? WrapAlignment.spaceBetween : WrapAlignment.start,
+        children: children,
+      );
+    }
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: spread ? Space.s8 : Space.s12,
+        children: children,
+      ),
+    );
+  }
+
+  List<Widget> _children(BuildContext context) {
     final e = Ember.of(context);
-    return Wrap(
-      spacing: spread ? Space.s8 : Space.s16,
-      alignment: spread ? WrapAlignment.spaceBetween : WrapAlignment.start,
-      children: [
-        for (var i = 0; i < tabs.length; i++)
-          if (!tabs[i].enabled)
-            Tip(
-              message: tabs[i].tip ?? '${tabs[i].label} is not built yet',
-              onTapOwned: false,
-              child: Container(
-                padding: const EdgeInsets.only(top: Space.s8, bottom: Space.s6),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(tabs[i].label, style: e.body.tint(e.faint)),
-                    if (tabs[i].count != null) ...[
-                      const SizedBox(width: Space.s6),
-                      Text(
-                        '${tabs[i].count}',
-                        style: e.monoSmall.tint(e.faint),
-                      ),
-                    ],
+    return [
+      for (var i = 0; i < tabs.length; i++)
+        if (!tabs[i].enabled)
+          Tip(
+            message: tabs[i].tip ?? '${tabs[i].label} is not built yet',
+            onTapOwned: false,
+            child: Container(
+              padding: const EdgeInsets.only(top: Space.s8, bottom: Space.s6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(tabs[i].label, style: e.body.tint(e.faint)),
+                  if (tabs[i].count != null) ...[
+                    const SizedBox(width: Space.s6),
+                    Text('${tabs[i].count}', style: e.monoSmall.tint(e.faint)),
                   ],
-                ),
+                ],
               ),
-            )
-          else
+            ),
+          )
+        else
+          _tipped(
+            tabs[i],
             Press(
               onTap: () => onChanged(i),
               selected: i == index,
@@ -114,7 +180,12 @@ class Tabs extends StatelessWidget {
                 );
               },
             ),
-      ],
-    );
+          ),
+    ];
+  }
+
+  static Widget _tipped(TabItem tab, Widget child) {
+    final tip = tab.tip;
+    return tip == null ? child : Tip(message: tip, child: child);
   }
 }

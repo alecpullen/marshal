@@ -18,7 +18,8 @@ The sidebar also kept parts of the old one that D5 replaced.
   (a fixed 304 px, a new layout token), and the open item's full page, `WorkItemPlace`,
   with its header, tabs, main column and property column. `NowDetail` is no longer drawn
   on Work.
-- **W2.** The list's header is *Work*, the open count, and the grouping dropdown. Its
+- **W2.** The list's header is *Work*, the open count, and the grouping as three tabs,
+  *Waiting on*, *Programme* and *Stage* (studio-work-rows, W-a). Its
   rows are the narrow form in the mockup: dot, title and age, then one sentence. They
   have no stage marker, no *where* column and no buttons: every action is on the page
   beside them. The menu a row opens today stays.

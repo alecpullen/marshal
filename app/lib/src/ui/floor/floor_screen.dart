@@ -654,6 +654,11 @@ class _FloorScreenState extends State<FloorScreen> {
         !identical(oldWidget.model, widget.model)) {
       _keepVisibleRow(oldWidget);
     }
+    if (oldWidget.grouping != widget.grouping &&
+        _columnOn &&
+        _bodyScroll.hasClients) {
+      _bodyScroll.jumpTo(0);
+    }
     if (!identical(oldWidget.model, widget.model) ||
         oldWidget.now != widget.now) {
       _publishView();
@@ -1354,16 +1359,25 @@ class _FloorScreenState extends State<FloorScreen> {
     );
     // Under the shell's bar the name, the count and *New* are the bar's.
     if (underBar) {
-      return ListHeader(leading: _groupingMenu(), actions: [more]);
+      return ListHeader(leading: _groupingTabs(), actions: [more]);
     }
-    return ListHeader(
-      title: 'Work',
-      count: count,
-      actions: [
-        _groupingMenu(),
-        if (newWork != null)
-          IconBtn(Glyphs.plus, tooltip: 'New work item', onTap: newWork),
-        more,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListHeader(
+          title: 'Work',
+          count: count,
+          actions: [
+            if (newWork != null)
+              IconBtn(Glyphs.plus, tooltip: 'New work item', onTap: newWork),
+            more,
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+          child: _groupingTabs(),
+        ),
       ],
     );
   }
@@ -1673,6 +1687,12 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
+  Widget _groupingTabs() => FloorGroupingTabs(
+    grouping: widget.grouping,
+    onChanged: (value) => widget.onGrouping?.call(value),
+  );
+
+  /// A phone's grouping: one button, which leaves the line to the filters.
   Widget _groupingMenu() => Menu(
     choices: [
       for (final value in FloorGrouping.values)

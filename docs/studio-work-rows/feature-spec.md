@@ -47,3 +47,14 @@ version called "B. Labelled" from a picture of three.
    nine is not either, being under twice; one that is usually five is.
 4. Every fact a pill carried can still be read: in the row, its tooltip or the item's page.
 5. The row says all of it to assistive technology.
+
+## The list around the rows
+
+- **W-a. Tabs, not a dropdown.** The grouping at the head of Work's list is the kit's
+  `Tabs`: *Waiting on*, *Programme*, *Stage*, always in sight, one press each, the current
+  one underlined. Each says what it groups by in its tooltip. The choice is remembered and
+  the palette's entries work as before. They keep one line: at large text they are drawn
+  smaller and whole, never wrapped or cut. Another tab puts the list at its top and keeps
+  the open item open and highlighted. With a tab focused, left and right move between
+  them; `j` and `k` stay with the list. Between `Layout.narrow` and `Layout.medium` the
+  list alone has the same tabs. The phone keeps its button.

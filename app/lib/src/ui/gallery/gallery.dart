@@ -939,6 +939,7 @@ class _GalleryState extends State<Gallery> {
         onTap: _noop,
         selected: true,
         form: WorkRowForm.list,
+        marks: const [Pill('High'), Pill('Moved', mono: true)],
       ),
     ),
     LayoutBuilder(
@@ -1000,6 +1001,7 @@ class _GalleryState extends State<Gallery> {
               ),
               where: 'marshal · mac-mini',
               age: '12m',
+              marks: const [Pill('High'), Pill('Moved', mono: true)],
               selected: true,
               onTap: _noop,
               form: form,

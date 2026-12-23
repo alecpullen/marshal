@@ -71,6 +71,10 @@ void main() {
     await tester.pump();
   }
 
+  /// The `New` of one holder: a desktop page has the sidebar's beside its own.
+  Finder newIn(Type holder) =>
+      find.descendant(of: find.byType(holder), matching: find.byTooltip('New'));
+
   Future<void> tap(WidgetTester tester, Finder finder) async {
     await tester.tap(finder);
     await tester.pump();
@@ -100,7 +104,7 @@ void main() {
 
   testWidgets("the New menu's New work item opens the sheet", (tester) async {
     await open(tester, place: const Place(PlaceKind.chats));
-    await tap(tester, find.byTooltip('New'));
+    await tap(tester, newIn(ListHeader));
     expect(find.text('Start an agent and talk to it'), findsOneWidget);
     expect(find.text('Hand a plan to the factory'), findsOneWidget);
     await tap(tester, find.text('Hand a plan to the factory'));
@@ -111,7 +115,7 @@ void main() {
     tester,
   ) async {
     await open(tester, place: const Place(PlaceKind.chats));
-    await tap(tester, find.byTooltip('New'));
+    await tap(tester, newIn(ListHeader));
     await tap(tester, find.text('New conversation'));
     expect(find.byType(Sheet), findsNothing);
     expect(find.text('New conversation'), findsOneWidget);
@@ -120,7 +124,38 @@ void main() {
 
   testWidgets("the bar's plus offers the same menu", (tester) async {
     await open(tester, place: const Place(PlaceKind.pulls));
-    await tap(tester, find.byTooltip('New'));
+    await tap(tester, newIn(TopBar));
+    expect(find.text('Hand a plan to the factory'), findsOneWidget);
+  });
+
+  testWidgets('the sidebar has a New at its title row and in the rail', (
+    tester,
+  ) async {
+    await open(tester, size: const Size(1440, 900));
+    final plus = newIn(NavPanel);
+    expect(plus, findsOneWidget);
+    expect(
+      tester.getCenter(plus).dy,
+      moreOrLessEquals(
+        tester.getCenter(find.text('Marshal').first).dy,
+        epsilon: 2,
+      ),
+    );
+    await tap(tester, plus);
+    expect(find.text('Start an agent and talk to it'), findsOneWidget);
+    expect(find.text('Hand a plan to the factory'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+
+    await tap(tester, find.byTooltip('Collapse the navigation'));
+    expect(plus, findsOneWidget);
+    final mark = tester.getRect(find.byTooltip('Expand the navigation'));
+    expect(tester.getRect(plus).top, greaterThanOrEqualTo(mark.bottom));
+    expect(
+      tester.getCenter(plus).dx,
+      moreOrLessEquals(mark.center.dx, epsilon: 1),
+    );
+    await tap(tester, plus);
     expect(find.text('Hand a plan to the factory'), findsOneWidget);
   });
 

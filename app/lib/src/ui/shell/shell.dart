@@ -797,6 +797,8 @@ class _ShellState extends State<Shell> {
     onHost: _setHost,
     onSelect: (place) => _leave(() => _select(place)),
     onAddProject: widget.onAddProject,
+    onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
+    onNewWorkItem: _newWorkItem,
     onOpenFleetInTui: _openFleetInTui,
     // Settings' Back row is a way out of a place like any other, so it asks
     // the one guard through [_leave] as the rows do (design-system.md §9).

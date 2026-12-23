@@ -1453,7 +1453,15 @@ void main() {
       find.descendant(of: find.byType(Sidebar), matching: find.byType(Field)),
       findsNothing,
     );
-    expect(find.byTooltip('New'), findsOneWidget);
+    for (final holder in [NavPanel, TopBar]) {
+      expect(
+        find.descendant(
+          of: find.byType(holder),
+          matching: find.byTooltip('New'),
+        ),
+        findsOneWidget,
+      );
+    }
   });
 
   testWidgets('a work item or worker found in the bar opens it', (

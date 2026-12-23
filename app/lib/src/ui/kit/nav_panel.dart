@@ -82,6 +82,7 @@ class NavPanel extends StatelessWidget {
     this.footer = const [],
     this.docked = true,
     this.brand,
+    this.brandAction,
     this.onSearch,
     this.searchLabel = 'Search or run a command',
     this.searchShortcut = '',
@@ -90,6 +91,11 @@ class NavPanel extends StatelessWidget {
   /// The workspace's name beside the mark, when expanded. With a [brand] the
   /// mark is the toggle.
   final String? brand;
+
+  /// A small control that belongs to the [brand]: at the right of its row
+  /// when expanded, directly under the mark when slim. An icon button, or the
+  /// menu one opens.
+  final Widget? brandAction;
 
   /// Opens the command palette: a search field under the name when expanded,
   /// a search icon when slim. Null draws neither.
@@ -209,6 +215,20 @@ class NavPanel extends StatelessWidget {
       mark: brand != null,
     );
     // Alone, the mark is held to the slim panel's width, touch target and all.
+    final action = brandAction;
+    if (!expanded && action != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          mark,
+          const SizedBox(height: Space.s2),
+          SizedBox(
+            width: Layout.rail - 2 * Space.s8 - Sizes.border,
+            child: Center(child: action),
+          ),
+        ],
+      );
+    }
     if (!expanded || brand == null) {
       return Align(alignment: Alignment.centerLeft, child: mark);
     }
@@ -226,6 +246,7 @@ class NavPanel extends StatelessWidget {
             ),
           ),
         ],
+        ?action,
       ],
     );
   }

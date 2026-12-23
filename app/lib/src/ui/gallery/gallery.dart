@@ -1879,10 +1879,20 @@ class _GalleryState extends State<Gallery> {
     Widget panel(NavPanel panel) => SizedBox(height: 360, child: panel);
     return [
       _row([
-        panel(NavPanel(expanded: false, onToggle: () {}, items: places)),
+        panel(
+          NavPanel(
+            expanded: false,
+            onToggle: () {},
+            brand: 'Marshal',
+            brandAction: IconBtn(Glyphs.plus, tooltip: 'New', onTap: () {}),
+            items: places,
+          ),
+        ),
         panel(
           NavPanel(
             onToggle: () {},
+            brand: 'Marshal',
+            brandAction: IconBtn(Glyphs.plus, tooltip: 'New', onTap: () {}),
             items: places,
             header: const Padding(
               padding: EdgeInsets.symmetric(horizontal: Space.s8),

@@ -72,6 +72,11 @@ The sidebar also kept parts of the old one that D5 replaced.
   width beside the open conversation, the same shape as Work. Opening a thread from
   anywhere shows it there. Its address is the *Chats* place that exists.
 
+- **S6.** A *New* plus sits at the right of the sidebar's *Marshal* title row, and
+  directly under the mark in the rail. It opens the menu with *New conversation* and
+  *New work item*. The mockup has no such control: it is added on purpose, so that a
+  conversation can be started from any desktop page.
+
 ## Now
 
 - **N1.** Now keeps its wide list and its pane. The one change is that *Open full page*

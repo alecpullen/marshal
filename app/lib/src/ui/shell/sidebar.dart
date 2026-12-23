@@ -193,6 +193,15 @@ class _SidebarState extends State<Sidebar> {
       onToggle: widget.onToggle,
       docked: widget.docked,
       brand: 'Marshal',
+      brandAction: switch (widget.onNew) {
+        null => null,
+        final conversation => newMenu(
+          onConversation: conversation,
+          onWorkItem: widget.onNewWorkItem,
+          anchor: (context, toggle) =>
+              IconBtn(Glyphs.plus, tooltip: 'New', onTap: toggle),
+        ),
+      },
       onSearch: widget.onSearch,
       searchShortcut: defaultTargetPlatform == TargetPlatform.macOS
           ? '\u2318K'

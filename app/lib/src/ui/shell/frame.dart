@@ -60,6 +60,8 @@ class ShellSidebar extends StatelessWidget {
     required this.onOpenFleetInTui,
     this.host,
     this.onAddProject,
+    this.onNew,
+    this.onNewWorkItem,
     this.onLeaveSettings,
     this.now,
     this.onToggle,
@@ -86,6 +88,8 @@ class ShellSidebar extends StatelessWidget {
   final VoidCallback onOpenFleetInTui;
   final String? host;
   final VoidCallback? onAddProject;
+  final VoidCallback? onNew;
+  final VoidCallback? onNewWorkItem;
   final VoidCallback? onLeaveSettings;
   final DateTime? now;
   final VoidCallback? onToggle;
@@ -99,6 +103,8 @@ class ShellSidebar extends StatelessWidget {
     onHost: onHost,
     onSelect: onSelect,
     onAddProject: onAddProject,
+    onNew: onNew,
+    onNewWorkItem: onNewWorkItem,
     onOpenFleetInTui: onOpenFleetInTui,
     // Settings' Back row is a way out of a place like any other, so it asks
     // the one guard through [_leave] as the rows do (design-system.md §9).

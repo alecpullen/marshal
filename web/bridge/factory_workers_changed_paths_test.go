@@ -61,6 +61,15 @@ func newReviewPathsFixture(t *testing.T) *reviewPathsFixture {
 	write("café.go", "package cafe\n")
 	head := commit("repair")
 
+	return newReviewPathsFixtureAt(t, repo, base, previous, head, "")
+}
+
+// newReviewPathsFixtureAt builds the fleet, the worker and the item state a
+// review turn needs around an existing checkout and the three commits it is
+// measured between. prBase is the newest pull request's base, or "" when the
+// item has no pull request yet.
+func newReviewPathsFixtureAt(t *testing.T, repo, base, previous, head, prBase string) *reviewPathsFixture {
+	t.Helper()
 	worker := FactoryWorker{AgentID: "agent-reviewer", SessionID: "s-reviewer", Role: "reviewer", SpawnEffectID: "spawn-reviewer", ApprovalRevision: 1}
 	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
 	agent := Agent{ID: worker.AgentID, Project: repo, SessionID: worker.SessionID, FactoryItemID: "i1", FactoryRole: worker.Role, FactorySpawnEffectID: worker.SpawnEffectID}
@@ -82,21 +91,63 @@ func newReviewPathsFixture(t *testing.T) *reviewPathsFixture {
 	fleet.runtimes[worker.AgentID] = &agentRuntime{id: worker.AgentID, root: repo, sessionID: worker.SessionID, child: c, reg: r}
 	fleet.sessionAgent[worker.SessionID] = worker.AgentID
 
+	item := FactoryItem{
+		ID:        "i1",
+		BaseSHA:   base,
+		Approvals: []FactoryApproval{{Revision: 1, Plan: "plan", Spec: "spec"}},
+		Rounds: []FactoryRound{{
+			Number: 1, ApprovalRevision: 1, BaseSHA: base, HeadSHA: previous,
+			Review: &FactoryReport{OperationID: "review-0", Outcome: "complete", Summary: "reviewed", InputsAccessible: true, BaseSHA: base, HeadSHA: previous, Findings: []ReviewFinding{{Severity: "should-fix", Title: "tidy up"}}},
+		}},
+		Workers: []FactoryWorker{worker},
+	}
+	if prBase != "" {
+		item.PRs = []FactoryPR{{BaseSHA: prBase}}
+	}
 	return &reviewPathsFixture{
 		fleet: fleet, worker: worker, transport: tr,
 		base: base, previous: previous, head: head,
-		item: FactoryItem{
-			ID:        "i1",
-			BaseSHA:   base,
-			Approvals: []FactoryApproval{{Revision: 1, Plan: "plan", Spec: "spec"}},
-			Rounds: []FactoryRound{{
-				Number: 1, ApprovalRevision: 1, BaseSHA: base, HeadSHA: previous,
-				Review: &FactoryReport{OperationID: "review-0", Outcome: "complete", Summary: "reviewed", InputsAccessible: true, BaseSHA: base, HeadSHA: previous, Findings: []ReviewFinding{{Severity: "should-fix", Title: "tidy up"}}},
-			}},
-			Workers: []FactoryWorker{worker},
-		},
+		item:   item,
 		effect: FactoryEffect{ID: "review-1", Kind: "review", WorkerRole: "reviewer", Round: 2, ApprovalRevision: 1, Worker: &worker, ExpectedBase: base, ExpectedHead: head},
 	}
+}
+
+// newMergedTargetPathsRepo builds the checkout a repair sees when its branch
+// merged the target branch after the previous review: the target's own commit
+// changes target.txt, the merge carries it, and the repair changes head.txt.
+func newMergedTargetPathsRepo(t *testing.T) (repo, base, previous, head, target string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo = t.TempDir()
+	mustGit(t, repo, "init", "--initial-branch=main")
+	mustGit(t, repo, "config", "user.email", "test@example.com")
+	mustGit(t, repo, "config", "user.name", "Test")
+	write := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(message string) string {
+		mustGit(t, repo, "add", "-A")
+		mustGit(t, repo, "commit", "-m", message)
+		return gitText(t, repo, "rev-parse", "HEAD")
+	}
+	write("README.md", "seed\n")
+	base = commit("seed")
+	write("app.go", "package app\n")
+	previous = commit("implement")
+	// The target branch advances after the previous review, and the item's
+	// branch merges it before the repair.
+	mustGit(t, repo, "checkout", "-b", "target", previous)
+	write("target.txt", "target\n")
+	target = commit("target work")
+	mustGit(t, repo, "checkout", "main")
+	mustGit(t, repo, "merge", "--no-ff", "target", "-m", "merge target")
+	write("head.txt", "head\n")
+	head = commit("repair")
+	return repo, base, previous, head, target
 }
 
 // execute runs the review turn the fixture describes, with the reviewer's
@@ -142,6 +193,33 @@ func (f *reviewPathsFixture) execute(t *testing.T) FactoryOutcome {
 // this one read, read from the reviewer's own checkout.
 func TestReviewCarriesThePathsItsRepairChanged(t *testing.T) {
 	f := newReviewPathsFixture(t)
+	out := f.execute(t)
+	want := []string{"app.go", "café.go", "web.go"}
+	if !reflect.DeepEqual(out.ChangedPaths, want) {
+		t.Fatalf("changed paths = %v, want %v", out.ChangedPaths, want)
+	}
+}
+
+// TestReviewPathsLeaveOutTheMergedTarget pins the repair cap against a branch
+// that merged the target after the previous review: the target's own work is
+// inside previous..head, and only the paths the item's own change touched are
+// listed (D6).
+func TestReviewPathsLeaveOutTheMergedTarget(t *testing.T) {
+	repo, base, previous, head, target := newMergedTargetPathsRepo(t)
+	f := newReviewPathsFixtureAt(t, repo, base, previous, head, target)
+	out := f.execute(t)
+	want := []string{"head.txt"}
+	if !reflect.DeepEqual(out.ChangedPaths, want) {
+		t.Fatalf("changed paths = %v, want %v", out.ChangedPaths, want)
+	}
+}
+
+// TestReviewPathsWithoutAMergeAreUnchanged pins that a repair with no merge,
+// and a pull request base equal to the round's base, lists the same paths as
+// before: nothing is narrowed when the own base did not move.
+func TestReviewPathsWithoutAMergeAreUnchanged(t *testing.T) {
+	f := newReviewPathsFixture(t)
+	f.item.PRs = []FactoryPR{{BaseSHA: f.base}}
 	out := f.execute(t)
 	want := []string{"app.go", "café.go", "web.go"}
 	if !reflect.DeepEqual(out.ChangedPaths, want) {

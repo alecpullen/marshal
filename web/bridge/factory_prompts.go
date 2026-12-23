@@ -2660,13 +2660,18 @@ func factoryRoundCausesSection(item FactoryItem, c factoryRoundCauses) string {
 			continue
 		}
 		// A run that merged an older target is not the target as it is now, so
-		// the repair merges the target and reproduces on the merge before it
-		// changes any code (design D6, fresh-ci-run).
+		// the repair merges the branch the work delivers into and reproduces on
+		// the merge before it changes any code (design D6, fresh-ci-run).
+		base := factoryPRBase(item)
 		mergeTarget := c.ChecksTarget
 		if mergeTarget == "" {
-			mergeTarget = "origin/" + factoryTargetBranch(item)
+			mergeTarget = "origin/" + base
 		}
-		fmt.Fprintf(&b, "That check ran on your head merged with the target commit %s, which is an older target: the target branch's head is now %s. Merge the target branch into your branch and reproduce the failure on the merge before you change any code: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Do not push; the factory publishes your commit.\n", check.RunBase, c.ChecksTarget, factoryTargetBranch(item), mergeTarget)
+		buildsOn := "the target branch"
+		if base != factoryTargetBranch(item) {
+			buildsOn = "the branch this work builds on"
+		}
+		fmt.Fprintf(&b, "That check ran on your head merged with the target commit %s, which is an older target: the target branch's head is now %s. Merge %s into your branch and reproduce the failure on the merge before you change any code: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Do not push; the factory publishes your commit.\n", check.RunBase, c.ChecksTarget, buildsOn, base, mergeTarget)
 	}
 	if c.Findings != nil || len(c.UnfixedEarlier) > 0 {
 		b.WriteString(factoryRepairFindingsSection(c))

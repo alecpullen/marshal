@@ -95,7 +95,9 @@ class WorkRow extends StatelessWidget {
   /// it, its actions drawn as pills and [where] on a line of its own.
   final bool flush;
 
-  /// Chips under a flush row's sentence: a priority, a *Moved* mark.
+  /// Chips about the item: a priority, a *Moved* mark. Every form draws them
+  /// inside the row, under the sentence from the title's edge, so they are
+  /// part of its fill and its tap target.
   final List<Widget> marks;
 
   /// The row's menu, behind `⋯` at its end. An empty list keeps the column
@@ -155,10 +157,7 @@ class WorkRow extends StatelessWidget {
             style: e.caption.tint(e.muted),
           ),
         ],
-        if (flush && marks.isNotEmpty) ...[
-          const SizedBox(height: Space.s4),
-          Wrap(spacing: Space.s8, runSpacing: Space.s4, children: marks),
-        ],
+        if (marks.isNotEmpty) ...[const SizedBox(height: Space.s4), _marks()],
         // On a phone the actions sit under the sentence, in thumb reach
         // (Studio redesign D16); on desktop they sit inline at the row's right
         // (desktop-now.html), below.
@@ -354,6 +353,10 @@ class WorkRow extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: e.small.tint(e.muted),
                       ),
+                      if (marks.isNotEmpty) ...[
+                        const SizedBox(height: Space.s4),
+                        _marks(),
+                      ],
                     ],
                   ),
                 ),
@@ -364,6 +367,9 @@ class WorkRow extends StatelessWidget {
       ),
     );
   }
+
+  Widget _marks() =>
+      Wrap(spacing: Space.s8, runSpacing: Space.s4, children: marks);
 
   Widget _actionRow() => Wrap(
     spacing: Space.s8,

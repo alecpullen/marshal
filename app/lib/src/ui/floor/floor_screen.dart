@@ -22,6 +22,7 @@ import '../factory/route_change_sheet.dart';
 import '../kit/kit.dart';
 import '../shared/phone_back.dart';
 import '../shared/phone_filters_sheet.dart';
+import '../shell/plan_usage.dart';
 import 'floor_item_view.dart';
 import 'floor_list.dart';
 import 'floor_plan_changes.dart';
@@ -506,62 +507,6 @@ class _FloorScreenState extends State<FloorScreen> {
     } else {
       _usageMenu.open();
     }
-  }
-
-  /// The plan-usage popover's rows: one per provider that reports, with each
-  /// window's reset time, the reading's age and the provider's failure.
-  List<UsageMenuRow> _usageRows(ProviderUsageModel model) {
-    final now = model.now;
-    final rows = <UsageMenuRow>[];
-    for (final host in model.hosts) {
-      final answer = host.answer;
-      final hostError = host.error ?? '';
-      if (answer == null) {
-        if (hostError.isNotEmpty) {
-          rows.add(
-            UsageMenuRow(
-              provider: host.host,
-              windows: const [],
-              error: hostError,
-            ),
-          );
-        }
-        continue;
-      }
-      final age = model.ageOf(host.host);
-      for (final provider in answer.providers) {
-        final error = [
-          if ((provider.error ?? '').isNotEmpty) provider.error!,
-          if (hostError.isNotEmpty) hostError,
-        ].join(' · ');
-        rows.add(
-          UsageMenuRow(
-            provider: provider.provider,
-            plan: provider.plan,
-            age: age,
-            windows: [
-              for (final window in provider.windows ?? const <UsageWindow>[])
-                UsageMenuWindow(
-                  label: window.label,
-                  fraction: window.used,
-                  resetAt: planWindowReset(window, now),
-                  limited: window.limited ?? false,
-                ),
-            ],
-            balances: [
-              for (final balance in provider.balances ?? const <UsageBalance>[])
-                UsageMenuBalance(
-                  label: balance.label,
-                  remaining: balance.remaining,
-                  currency: balance.currency,
-                ),
-            ],
-            error: error.isEmpty ? null : error,
-          ),
-        );
-      }
-    }
-    return rows;
   }
 
   /// The seen model changed: a mark appeared or cleared, or the document
@@ -1233,15 +1178,50 @@ class _FloorScreenState extends State<FloorScreen> {
     final page = target == null
         ? null
         : widget.itemPageFor!(target.$1, target.$2);
-    // Between the two widths an opened item takes the page; its breadcrumb is
-    // the way back.
-    if (!split && page != null) return page;
     final open = groups.fold(
       0,
       (total, group) =>
           total +
           group.rows.where((row) => row.group != FloorWaitGroup.merged).length,
     );
+    final scope = TopBarScope.maybeOf(context);
+    // The bar says where this is: Work, and the item whose page is drawn.
+    final shown = page == null
+        ? null
+        : model.allOrders
+              .followedBy(model.pausedOrders)
+              .where((o) => (o.host, o.item.id) == target)
+              .firstOrNull;
+    final place = scope?.bar(
+      title: shown == null ? 'Work' : shown.item.title,
+      parentLabel: shown == null ? null : 'Work',
+      onParent: () {
+        setState(() => _detailTarget = null);
+        widget.onCloseOrder?.call();
+      },
+      // A place's facts say something of the place: with an item open the
+      // path names the item, and the count would read as the item's.
+      facts: [
+        if (state == null && shown == null)
+          Text(
+            '$open open',
+            style: Ember.of(context).small.tint(Ember.of(context).muted),
+          ),
+      ],
+    );
+    // The page's own bar entries would take the place of the path.
+    Widget quiet(Widget child) => PageBarScope.muted(child: child);
+    // Between the two widths an opened item takes the page; the bar's *Work*
+    // is the way back.
+    if (!split && page != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ?place,
+          Expanded(child: quiet(page)),
+        ],
+      );
+    }
     final list = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1313,13 +1293,25 @@ class _FloorScreenState extends State<FloorScreen> {
         ),
       ],
     );
-    if (!split) return list;
     final blank = state ?? empty;
-    return SplitFrame(
-      list: list,
-      page: blank != null
-          ? _centeredState(blank)
-          : (page ?? _centeredState(_stateMessage(StateKind.empty, model))),
+    final body = !split
+        ? list
+        : SplitFrame(
+            list: list,
+            page: blank != null
+                ? _centeredState(blank)
+                : quiet(
+                    page ??
+                        _centeredState(_stateMessage(StateKind.empty, model)),
+                  ),
+          );
+    if (place == null) return body;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        place,
+        Expanded(child: body),
+      ],
     );
   }
 
@@ -1328,7 +1320,6 @@ class _FloorScreenState extends State<FloorScreen> {
   /// controls.
   Widget _columnHeader(BuildContext context, FloorModel model, {int? count}) {
     final newWork = widget.onNewWorkOrder;
-    final filterHost = widget.onSelectHost;
     final filterProject = widget.onSelectProject;
     final choices = <MenuChoice>[
       MenuChoice(
@@ -1342,18 +1333,7 @@ class _FloorScreenState extends State<FloorScreen> {
         onSelect: () => _showView(2),
       ),
       ..._floorChoices(model),
-      if (filterHost != null && model.hosts.length > 1)
-        for (final host in model.hosts)
-          if (host.host != widget.hostFilter)
-            MenuChoice(
-              'Only host ${host.host}',
-              _hostTooltip(
-                host,
-                lanes: host.host == model.queueHost ? model.lanes.length : null,
-                held: host.host == model.queueHost ? model.held : null,
-              ),
-              onSelect: () => filterHost(host.host),
-            ),
+      ..._hostChoices(model),
       if (filterProject != null && model.projects.length > 1)
         for (final project in model.projects)
           if (project != model.projectFilter)
@@ -1363,6 +1343,19 @@ class _FloorScreenState extends State<FloorScreen> {
               onSelect: () => filterProject(project),
             ),
     ];
+    final underBar = _underBar(context);
+    final more = Menu(
+      choices: choices,
+      anchor: (context, toggle) => IconBtn(
+        Glyphs.ellipsis,
+        tooltip: 'More floor actions',
+        onTap: toggle,
+      ),
+    );
+    // Under the shell's bar the name, the count and *New* are the bar's.
+    if (underBar) {
+      return ListHeader(leading: _groupingMenu(), actions: [more]);
+    }
     return ListHeader(
       title: 'Work',
       count: count,
@@ -1370,16 +1363,32 @@ class _FloorScreenState extends State<FloorScreen> {
         _groupingMenu(),
         if (newWork != null)
           IconBtn(Glyphs.plus, tooltip: 'New work item', onTap: newWork),
-        Menu(
-          choices: choices,
-          anchor: (context, toggle) => IconBtn(
-            Glyphs.ellipsis,
-            tooltip: 'More floor actions',
-            onTap: toggle,
-          ),
-        ),
+        more,
       ],
     );
+  }
+
+  bool _underBar(BuildContext context) =>
+      TopBarScope.maybeOf(context) != null &&
+      MediaQuery.sizeOf(context).width >= Layout.narrow;
+
+  /// *Only host* for each host the floor is not narrowed to.
+  List<MenuChoice> _hostChoices(FloorModel model) {
+    final filterHost = widget.onSelectHost;
+    if (filterHost == null || model.hosts.length <= 1) return const [];
+    return [
+      for (final host in model.hosts)
+        if (host.host != widget.hostFilter)
+          MenuChoice(
+            'Only host ${host.host}',
+            _hostTooltip(
+              host,
+              lanes: host.host == model.queueHost ? model.lanes.length : null,
+              held: host.host == model.queueHost ? model.held : null,
+            ),
+            onSelect: () => filterHost(host.host),
+          ),
+    ];
   }
 
   /// The factory's state under the list's head (W7): whether it runs, its
@@ -1400,11 +1409,12 @@ class _FloorScreenState extends State<FloorScreen> {
     );
     final usageModel = widget.usage;
     final figure = usageModel?.fullest;
+    final underBar = _underBar(context);
     final facts = <Widget>[
       FloorHealthBar(health: widget.health),
-      if (usageModel != null && figure != null)
+      if (!underBar && usageModel != null && figure != null)
         _usageFact(usageModel, figure.fraction, figure.fault),
-      if (spend != null)
+      if (!underBar && spend != null)
         Text(
           '\$${spend.spentUSD.toStringAsFixed(2)} today',
           style: e.monoSmall.tint(e.muted),
@@ -1947,6 +1957,29 @@ class _FloorScreenState extends State<FloorScreen> {
     final facts = <Widget>[?_spendMeter(model), ?_filterMenu(model)];
     final actions = <Widget>[if (showPrimaryAction) ?_workOrderAction(model)];
     final scope = TopBarScope.maybeOf(context);
+    // Under the shell's one bar, *New* is the bar's, as are the spend and the
+    // plan usage. The filter is an action there, because facts give way, and
+    // so is every host and project filter, which the chips also carry.
+    if (scope != null && !compact) {
+      return scope.bar(
+        title: 'Work',
+        subtitle: subtitle,
+        extras: extras,
+        actions: [
+          ?_filterMenu(model),
+          if (_floorChoices(model, usage: false, filters: true)
+              case final choices when choices.isNotEmpty)
+            Menu(
+              choices: choices,
+              anchor: (context, toggle) => IconBtn(
+                Glyphs.chevron_down,
+                tooltip: 'More floor actions',
+                onTap: toggle,
+              ),
+            ),
+        ],
+      );
+    }
     final bar = scope != null
         ? scope.bar(
             title: title,
@@ -1992,7 +2025,7 @@ class _FloorScreenState extends State<FloorScreen> {
               builder: (context, _) => UsageMenu(
                 maxHeight: (info.overlaySize.height - below.dy - Space.s16)
                     .clamp(0.0, double.infinity),
-                rows: _usageRows(usageModel),
+                rows: planUsageRows(usageModel),
                 loading: !usageModel.loaded && usageModel.error == null,
                 error: usageModel.error,
                 onRetry: () => unawaited(usageModel.read()),
@@ -2057,7 +2090,11 @@ class _FloorScreenState extends State<FloorScreen> {
 
   /// The floor's actions that are not the one primary. [usage] adds the plan
   /// usage, which a phone has no bar indicator for.
-  List<MenuChoice> _floorChoices(FloorModel model, {bool usage = true}) {
+  List<MenuChoice> _floorChoices(
+    FloorModel model, {
+    bool usage = true,
+    bool filters = false,
+  }) {
     final usageModel = widget.usage;
     final figure = usageModel?.fullest;
     final approve = widget.onApproveTogether;
@@ -2093,6 +2130,7 @@ class _FloorScreenState extends State<FloorScreen> {
           'Start no new step until a person resumes it; running turns settle',
           onSelect: () => unawaited(_openPauseSheet(model)),
         ),
+      if (filters) ..._hostChoices(model),
       if (usage && usageModel != null && figure != null)
         MenuChoice(
           'Plan usage',
@@ -2112,7 +2150,7 @@ class _FloorScreenState extends State<FloorScreen> {
         title: 'Plan usage',
         child: UsageMenu(
           maxHeight: MediaQuery.sizeOf(context).height / 2,
-          rows: _usageRows(model),
+          rows: planUsageRows(model),
           loading: !model.loaded && model.error == null,
           error: model.error,
           onRetry: () => unawaited(model.read()),

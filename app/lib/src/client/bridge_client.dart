@@ -1806,6 +1806,44 @@ class BridgeClient {
     body: RecallQuoteRequest(refs: refs, existingDraft: existingDraft),
   );
 
+  /// POST /api/projects/recall: searches this client's host and project for
+  /// one literal phrase over its stored history, open or closed. Throws on a
+  /// refused scope or a host without the capability.
+  Future<RecallResponse> searchProjectRecall({
+    required String project,
+    required String query,
+    String? cursor,
+  }) => _objectOf(
+    '/api/projects/recall',
+    RecallResponse.fromJson,
+    method: 'POST',
+    body: {
+      'project': project,
+      'query': query,
+      'cursor': ?(cursor == null || cursor.isEmpty ? null : cursor),
+    },
+  );
+
+  /// POST /api/projects/recall/context: opens one exact project turn by its
+  /// canonical ref, or expands the shown range with [edge] and [loadMore]
+  /// ("before" or "after"). Throws on a failed or unavailable read.
+  Future<RecallContextResponse> projectRecallContext({
+    required String project,
+    required RecallRef ref,
+    RecallRef? edge,
+    String? loadMore,
+  }) => _objectOf(
+    '/api/projects/recall/context',
+    RecallContextResponse.fromJson,
+    method: 'POST',
+    body: {
+      'project': project,
+      'ref': ref,
+      'edge': ?edge,
+      'loadMore': ?(loadMore == null || loadMore.isEmpty ? null : loadMore),
+    },
+  );
+
   /// GET /api/events?sessionId=: one session's stream, whose `session/update`
   /// notifications carry its stack patches. The caller starts it.
   EventStream sessionEvents(String sessionId) =>

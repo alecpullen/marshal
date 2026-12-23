@@ -1,10 +1,13 @@
 package session
 
 import (
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
 	"marshal/internal/app/config"
+	"marshal/internal/db"
 	"marshal/internal/interaction"
 )
 
@@ -152,6 +155,234 @@ func TestInteractionWorkspaceInvalidatesRevision(t *testing.T) {
 	if got := s.InteractionState().Revision; got != r2 {
 		t.Fatalf("unchanged workspace revision = %d, want %d", got, r2)
 	}
+}
+
+// interactionStore is a temporary database with one session row. Opening it
+// again calls New on the same row, standing in for a restart.
+type interactionStore struct {
+	t         *testing.T
+	db        *db.DB
+	sessionID string
+	logger    *slog.Logger
+}
+
+func newInteractionStore(t *testing.T) *interactionStore {
+	t.Helper()
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	projectID, err := conn.GetOrCreateProject("/repo", "repo")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject: %v", err)
+	}
+	sessionID := "interaction-session"
+	if err := conn.CreateSession(sessionID, projectID, "test", time.Now().UTC()); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	return &interactionStore{
+		t:         t,
+		db:        conn,
+		sessionID: sessionID,
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+}
+
+func (f *interactionStore) open(cfg config.Config) *State {
+	f.t.Helper()
+	return New(cfg, "/repo", time.Unix(100, 0), Persistence{DB: f.db, SessionID: f.sessionID, Logger: f.logger})
+}
+
+func actDefaults() config.Config { return config.Default() }
+
+func askDefaults() config.Config {
+	cfg := config.Default()
+	cfg.Agent.Mode = interaction.ModeAsk
+	cfg.Agent.Auto = false
+	return cfg
+}
+
+func autoDefaults() config.Config {
+	cfg := config.Default()
+	cfg.Agent.Mode = interaction.ModeAct
+	cfg.Agent.Auto = true
+	return cfg
+}
+
+func TestInteractionRestoresAsk(t *testing.T) {
+	store := newInteractionStore(t)
+	s := store.open(actDefaults())
+	ask := interaction.ModeAsk
+	if _, err := s.ApplyInteraction(interaction.Patch{Mode: &ask}); err != nil {
+		t.Fatal(err)
+	}
+	re := store.open(actDefaults())
+	if got := re.InteractionState(); got.Mode != interaction.ModeAsk || got.Auto || got.Verify || got.System {
+		t.Fatalf("reopened state = %+v, want ask with no modifiers", got)
+	}
+}
+
+func TestInteractionRestoresAct(t *testing.T) {
+	store := newInteractionStore(t)
+	s := store.open(askDefaults())
+	act := interaction.ModeAct
+	if _, err := s.ApplyInteraction(interaction.Patch{Mode: &act}); err != nil {
+		t.Fatal(err)
+	}
+	re := store.open(askDefaults())
+	if got := re.InteractionState(); got.Mode != interaction.ModeAct || got.Auto || got.System {
+		t.Fatalf("reopened state = %+v, want act with Auto and System off", got)
+	}
+}
+
+func TestInteractionRestoreKeepsAChosenDefault(t *testing.T) {
+	store := newInteractionStore(t)
+	s := store.open(actDefaults())
+	act := interaction.ModeAct
+	if _, err := s.ApplyInteraction(interaction.Patch{Mode: &act}); err != nil {
+		t.Fatal(err)
+	}
+	re := store.open(askDefaults())
+	if got := re.InteractionState(); got.Mode != interaction.ModeAct {
+		t.Fatalf("reopened state = %+v, want act kept over the new Ask default", got)
+	}
+}
+
+func TestInteractionRestoreNeverAddsAuto(t *testing.T) {
+	t.Run("act with auto on restores auto off", func(t *testing.T) {
+		store := newInteractionStore(t)
+		s := store.open(actDefaults())
+		on := true
+		if _, err := s.ApplyInteraction(interaction.Patch{Auto: &on}); err != nil {
+			t.Fatal(err)
+		}
+		re := store.open(actDefaults())
+		if got := re.InteractionState(); got.Mode != interaction.ModeAct || got.Auto || got.System {
+			t.Fatalf("reopened state = %+v, want act with Auto off", got)
+		}
+	})
+	t.Run("chosen auto off stays off under auto default", func(t *testing.T) {
+		store := newInteractionStore(t)
+		s := store.open(autoDefaults())
+		off := false
+		if _, err := s.ApplyInteraction(interaction.Patch{Auto: &off}); err != nil {
+			t.Fatal(err)
+		}
+		re := store.open(autoDefaults())
+		if got := re.InteractionState(); got.Mode != interaction.ModeAct || got.Auto || got.System {
+			t.Fatalf("reopened state = %+v, want Auto off", got)
+		}
+	})
+	t.Run("auto on and default on restores on", func(t *testing.T) {
+		store := newInteractionStore(t)
+		s := store.open(autoDefaults())
+		on := true
+		if _, err := s.ApplyInteraction(interaction.Patch{Auto: &on}); err != nil {
+			t.Fatal(err)
+		}
+		re := store.open(autoDefaults())
+		if got := re.InteractionState(); got.Mode != interaction.ModeAct || !got.Auto || !got.System {
+			t.Fatalf("reopened state = %+v, want act with Auto and System on", got)
+		}
+	})
+}
+
+func TestInteractionRestoreDropsSystem(t *testing.T) {
+	store := newInteractionStore(t)
+	s := store.open(actDefaults())
+	ask := interaction.ModeAsk
+	if _, err := s.ApplyInteraction(interaction.Patch{Mode: &ask}); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if _, err := s.ApplyInteraction(interaction.Patch{System: &on}); err != nil {
+		t.Fatal(err)
+	}
+	re := store.open(actDefaults())
+	if got := re.InteractionState(); got.Mode != interaction.ModeAsk || got.System {
+		t.Fatalf("reopened state = %+v, want ask with System off", got)
+	}
+}
+
+func TestInteractionRestoresVerifyWithAsk(t *testing.T) {
+	store := newInteractionStore(t)
+	s := store.open(actDefaults())
+	ask := interaction.ModeAsk
+	if _, err := s.ApplyInteraction(interaction.Patch{Mode: &ask}); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if _, err := s.ApplyInteraction(interaction.Patch{Verify: &on}); err != nil {
+		t.Fatal(err)
+	}
+	re := store.open(actDefaults())
+	if got := re.InteractionState(); got.Mode != interaction.ModeAsk || !got.Verify {
+		t.Fatalf("reopened state = %+v, want ask with Verify on", got)
+	}
+	act := interaction.ModeAct
+	if _, err := re.ApplyInteraction(interaction.Patch{Mode: &act}); err != nil {
+		t.Fatal(err)
+	}
+	re2 := store.open(actDefaults())
+	if got := re2.InteractionState(); got.Mode != interaction.ModeAct || got.Verify {
+		t.Fatalf("reopened state after Act = %+v, want act with Verify off", got)
+	}
+}
+
+func TestInteractionRestoreUnset(t *testing.T) {
+	store := newInteractionStore(t)
+	_ = store.open(actDefaults())
+	re := store.open(askDefaults())
+	if got := re.InteractionState(); got.Mode != interaction.ModeAsk || got.Auto || got.Verify || got.System {
+		t.Fatalf("unset reopened state = %+v, want the Ask default", got)
+	}
+}
+
+func TestInteractionConfigChangeForgetsTheStoredMode(t *testing.T) {
+	store := newInteractionStore(t)
+	s := store.open(actDefaults())
+	ask := interaction.ModeAsk
+	if _, err := s.ApplyInteraction(interaction.Patch{Mode: &ask}); err != nil {
+		t.Fatal(err)
+	}
+	changed := autoDefaults() // act/true differs from the act/false baseline
+	if _, err := s.RebaseInteractionConfig(changed); err != nil {
+		t.Fatal(err)
+	}
+	re := store.open(changed)
+	if got := re.InteractionState(); got.Mode != interaction.ModeAct || !got.Auto {
+		t.Fatalf("reopened state = %+v, want the configured act/true", got)
+	}
+}
+
+func TestInteractionDamagedStoredModeOpensInAsk(t *testing.T) {
+	t.Run("not json", func(t *testing.T) {
+		store := newInteractionStore(t)
+		if _, err := store.db.SQLDB().Exec(
+			`INSERT INTO session_state (session_id, key, value) VALUES (?, 'session_interaction', ?)`,
+			store.sessionID, "not json",
+		); err != nil {
+			t.Fatal(err)
+		}
+		re := store.open(actDefaults())
+		if got := re.InteractionState(); got.Mode != interaction.ModeAsk || got.Auto || got.Verify || got.System {
+			t.Fatalf("reopened state = %+v, want ask with no modifiers", got)
+		}
+	})
+	t.Run("unknown mode", func(t *testing.T) {
+		store := newInteractionStore(t)
+		if err := store.db.SaveSessionInteraction(store.sessionID, db.SessionInteraction{Mode: "banana", Auto: true, Verify: true}); err != nil {
+			t.Fatal(err)
+		}
+		re := store.open(actDefaults())
+		if got := re.InteractionState(); got.Mode != interaction.ModeAsk || got.Auto || got.Verify || got.System {
+			t.Fatalf("reopened state = %+v, want ask with no modifiers", got)
+		}
+	})
 }
 
 func TestSessionRuleChangeInvalidatesAccessRevision(t *testing.T) {

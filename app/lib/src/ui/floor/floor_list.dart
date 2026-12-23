@@ -825,7 +825,7 @@ class _FloorListView extends StatelessWidget {
     final form = column
         ? WorkRowForm.list
         : (narrow ? WorkRowForm.narrow : WorkRowForm.wide);
-    final workRow = LayoutBuilder(
+    return LayoutBuilder(
       builder: (context, constraints) => WorkRow(
         status: status,
         title: title,
@@ -848,24 +848,8 @@ class _FloorListView extends StatelessWidget {
         onTap: () => onOpen(row),
         form: form,
         statusTip: row.stopped ? null : waitWord(row.group),
+        marks: pills,
       ),
-    );
-    if (pills.isEmpty) return workRow;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        workRow,
-        // The priority and the `Moved` mark sit under the row, aligned with
-        // its title (the dot's cell and the row's padding).
-        Padding(
-          padding: const EdgeInsets.only(
-            left: Space.s12 + Space.s16,
-            bottom: Space.s4,
-          ),
-          child: Wrap(spacing: Space.s8, runSpacing: Space.s4, children: pills),
-        ),
-      ],
     );
   }
 

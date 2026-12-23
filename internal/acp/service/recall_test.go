@@ -835,3 +835,178 @@ func TestRecallPreservesIndependentlyRepeatedGoals(t *testing.T) {
 		t.Errorf("near-match generation goal is not searchable: %v", hitContents(res.Hits))
 	}
 }
+
+func TestProjectRecallReadsClosedSessions(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	otherProject, err := database.GetOrCreateProject("/other-repo", "other-repo")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject other: %v", err)
+	}
+	now := time.Now().UTC()
+	// A closed conversation: a session row and stored messages, with no
+	// runtime or live state in this process.
+	if err := database.CreateSession("closed", projectID, "closed session", now); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := database.CreateSession("other-closed", otherProject, "other session", now); err != nil {
+		t.Fatalf("CreateSession other: %v", err)
+	}
+	if _, err := database.SaveMessage("closed", "user", "closed decision ruby", "plain", now, "", 0, false, 0); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	if _, err := database.SaveMessage("closed", "assistant", "closed answer ruby", "plain", now, "", 0, true, 0); err != nil {
+		t.Fatalf("SaveMessage answer: %v", err)
+	}
+	if _, err := database.SaveMessage("other-closed", "user", "other decision ruby", "plain", now, "", 0, false, 0); err != nil {
+		t.Fatalf("SaveMessage other: %v", err)
+	}
+	// Rollover duplicate: the same submitted turn replayed into generation 1.
+	recallArchive(t, database, "gen-closed-0", "closed", 0, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "closed decision ruby", CreatedAt: now},
+	})
+	recallArchive(t, database, "gen-closed-1", "closed", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "system", Content: "system prompt", CreatedAt: now},
+		{TurnSeq: 2, Role: "user", Content: "closed decision ruby", CreatedAt: now, CompactionScaffold: true},
+		{TurnSeq: 3, Role: "assistant", Content: compactionSummaryPrefix + "progress", CreatedAt: now, CompactionScaffold: true},
+		{TurnSeq: 4, Role: "user", Content: legacyContinuePlain, CreatedAt: now, CompactionScaffold: true},
+		{TurnSeq: 5, Role: "assistant", Content: "fresh answer after rollover", CreatedAt: now},
+	})
+	// The archived copy dedupes with the live message into one hit.
+	if _, err := database.SQLDB().Exec(`DELETE FROM messages WHERE session_id = 'closed' AND role = 'user'`); err != nil {
+		t.Fatalf("delete live duplicate: %v", err)
+	}
+	if _, err := database.SaveMessage("closed", "user", "closed decision ruby", "plain", now.Add(time.Second), "", 0, false, 0); err != nil {
+		t.Fatalf("SaveMessage duplicate: %v", err)
+	}
+
+	res, err := SearchProjectRecall(context.Background(), database, projectID, "  closed decision ruby  ", "")
+	if err != nil {
+		t.Fatalf("SearchProjectRecall: %v", err)
+	}
+	if len(res.Unavailable) != 0 {
+		t.Errorf("Unavailable = %v, want none", res.Unavailable)
+	}
+	// One submitted turn (live + generation 0 replay) and the distinct answer
+	// containing the phrase? Only user/assistant rows containing the phrase:
+	// the live user message and its archived copy are one turn.
+	if res.Total != 1 || len(res.Hits) != 1 {
+		t.Fatalf("Total = %d, hits = %d, want 1: %v", res.Total, len(res.Hits), hitContents(res.Hits))
+	}
+	hit := res.Hits[0]
+	if hit.Ref.SessionID != "closed" {
+		t.Errorf("hit session = %q, want closed", hit.Ref.SessionID)
+	}
+	if hit.Ref.GenerationID != "gen-closed-0" {
+		t.Errorf("rolled-over duplicate hit = %+v, want the original gen-closed-0 identity", hit.Ref)
+	}
+	if !strings.Contains(hit.Snippet.Match, "closed decision ruby") {
+		t.Errorf("snippet match = %q", hit.Snippet.Match)
+	}
+
+	// Project isolation: the other project's matching turn never appears.
+	otherRes, err := SearchProjectRecall(context.Background(), database, otherProject, "closed decision ruby", "")
+	if err != nil {
+		t.Fatalf("SearchProjectRecall other: %v", err)
+	}
+	if len(otherRes.Hits) != 0 || otherRes.Total != 0 {
+		t.Errorf("other project returned hits: %+v", otherRes)
+	}
+
+	// Exact context resolves the closed source and its bounded neighbours.
+	ctxRes, err := ReadProjectRecallContext(context.Background(), database, projectID, hit.Ref, "")
+	if err != nil {
+		t.Fatalf("ReadProjectRecallContext: %v", err)
+	}
+	if len(ctxRes.Turns) == 0 || !ctxRes.Turns[0].Matched && (len(ctxRes.Turns) < 2 || !ctxRes.Turns[1].Matched) {
+		found := false
+		for _, turn := range ctxRes.Turns {
+			if turn.Matched && turn.Content == "closed decision ruby" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("context did not resolve the closed matched turn: %+v", ctxRes.Turns)
+		}
+	}
+
+	// A blank phrase makes no read at all.
+	if _, err := SearchProjectRecall(context.Background(), database, projectID, "   ", ""); !errors.Is(err, recall.ErrEmptyQuery) {
+		t.Errorf("blank query err = %v, want ErrEmptyQuery", err)
+	}
+}
+
+func TestProjectRecallContextSeparatesMissingFromReadError(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	now := time.Now().UTC()
+	if err := database.CreateSession("s1", projectID, "recall", now); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	msg, err := database.SaveMessage("s1", "user", "context source phrase", "plain", now, "", 0, false, 0)
+	if err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	recallArchive(t, database, "gen-1", "s1", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "archived source phrase", CreatedAt: now},
+	})
+
+	otherProject, err := database.GetOrCreateProject("/other-repo", "other-repo")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject other: %v", err)
+	}
+	if err := database.CreateSession("s2", otherProject, "other", now); err != nil {
+		t.Fatalf("CreateSession other: %v", err)
+	}
+	otherMsg, err := database.SaveMessage("s2", "user", "other live", "plain", now, "", 0, false, 0)
+	if err != nil {
+		t.Fatalf("SaveMessage other: %v", err)
+	}
+	recallArchive(t, database, "gen-other", "s2", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "other archived", CreatedAt: now},
+	})
+
+	// Missing identities: cross-project, wrong generation, deleted, guessed.
+	missing := []acpwire.RecallRef{
+		{SessionID: "s2", MessageID: otherMsg, Role: "user", Live: true},
+		{SessionID: "s2", GenerationID: "gen-other", GenerationSeq: 1, TurnSeq: 1, Role: "user"},
+		{SessionID: "s1", GenerationID: "gen-1", GenerationSeq: 2, TurnSeq: 1, Role: "user"},
+		{SessionID: "s1", GenerationID: "gen-1", GenerationSeq: 1, TurnSeq: 99, Role: "user"},
+		{SessionID: "s1", MessageID: msg + 999, Role: "user", Live: true},
+	}
+	for _, ref := range missing {
+		if _, err := ReadProjectRecallContext(context.Background(), database, projectID, ref, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+			t.Errorf("ref %+v err = %v, want ErrSourceUnavailable", ref, err)
+		}
+	}
+
+	// A deleted session's ref is unavailable too.
+	if _, err := database.SQLDB().Exec(`DELETE FROM agent_sessions WHERE id = ?`, "s1"); err != nil {
+		t.Fatalf("delete session: %v", err)
+	}
+	if _, err := ReadProjectRecallContext(context.Background(), database, projectID, acpwire.RecallRef{
+		SessionID: "s1", MessageID: msg, Role: "user", Live: true,
+	}, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+		t.Errorf("deleted session err = %v, want ErrSourceUnavailable", err)
+	}
+
+	// Storage failure: a read error travels as an error, never as a missing
+	// source. Rename the messages table so the live corpus read fails.
+	if err := database.CreateSession("s3", projectID, "recall", now); err != nil {
+		t.Fatalf("CreateSession s3: %v", err)
+	}
+	msg3, err := database.SaveMessage("s3", "user", "storage failure phrase", "plain", now, "", 0, false, 0)
+	if err != nil {
+		t.Fatalf("SaveMessage s3: %v", err)
+	}
+	if _, err := database.SQLDB().Exec(`ALTER TABLE messages RENAME TO messages_recall_off`); err != nil {
+		t.Fatalf("rename messages: %v", err)
+	}
+	_, err = ReadProjectRecallContext(context.Background(), database, projectID, acpwire.RecallRef{
+		SessionID: "s3", MessageID: msg3, Role: "user", Live: true,
+	}, "")
+	if err == nil {
+		t.Fatal("storage failure returned no error")
+	}
+	if errors.Is(err, recall.ErrSourceUnavailable) {
+		t.Errorf("storage failure = %v, must not read as ErrSourceUnavailable", err)
+	}
+}

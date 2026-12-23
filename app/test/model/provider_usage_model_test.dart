@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/transport.dart';
@@ -95,6 +96,51 @@ void main() {
     // The reading is fresh until ten minutes have passed.
     expect(model.stale, isFalse);
   });
+
+  test(
+    'a host listed after construction is read at once, and only once',
+    () async {
+      final transport = Scripted(
+        usageBody([
+          providerBody(
+            windows: [
+              {'label': 'week', 'used': 0.38},
+            ],
+          ),
+        ]),
+      );
+      final hosts = <String>[];
+      final listed = ValueNotifier(0);
+      addTearDown(listed.dispose);
+      final model = ProviderUsageModel(
+        clientFor: (_) => BridgeClient(transport),
+        allHosts: () => hosts,
+        hostsChanged: listed,
+        now: () => at,
+        timer: (every, tick) => Timer(every, () {}),
+      );
+      await pumpEventQueue();
+      expect(transport.requests, isEmpty);
+      expect(model.fullest, isNull);
+
+      hosts.add('local');
+      listed.value++;
+      await pumpEventQueue();
+      expect(model.fullest!.fraction, 0.38);
+      expect(transport.requests, hasLength(1));
+
+      // The list notifies for a host's state too; that asks nothing.
+      listed.value++;
+      await pumpEventQueue();
+      expect(transport.requests, hasLength(1));
+
+      model.dispose();
+      hosts.add('studio');
+      listed.value++;
+      await pumpEventQueue();
+      expect(transport.requests, hasLength(1));
+    },
+  );
 
   test('the fullest window is the largest across hosts, and a limited one '
       'is a fault', () async {

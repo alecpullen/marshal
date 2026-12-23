@@ -30305,6 +30305,7 @@ class RecallRef {
     required this.role,
     required this.createdAt,
     this.live,
+    this.scope,
   });
 
   final String sessionID;
@@ -30315,6 +30316,10 @@ class RecallRef {
   final String role;
   final String createdAt;
   final bool? live;
+  /// Scope names the receiving host and canonical project of a project Recall
+  /// HTTP answer (ML-08). It is not a permission grant: the serving child
+  /// still checks membership, and the old session endpoints ignore it.
+  final String? scope;
 
   factory RecallRef.fromJson(Map<String, dynamic> json) {
     return RecallRef(
@@ -30326,6 +30331,7 @@ class RecallRef {
       role: json['role'] as String,
       createdAt: json['createdAt'] as String,
       live: json['live'] as bool?,
+      scope: json['scope'] as String?,
     );
   }
 
@@ -30346,6 +30352,9 @@ class RecallRef {
     json['createdAt'] = createdAt;
     if (live != null) {
       json['live'] = live;
+    }
+    if (scope != null) {
+      json['scope'] = scope;
     }
     return json;
   }

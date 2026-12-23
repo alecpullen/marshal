@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import '../thread/link_scope.dart';
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
+import '../../model/project_recall_model.dart';
 import '../../model/child_thread_model.dart';
 import '../../model/drafts_model.dart';
 import '../../model/factory_priority.dart';
@@ -34,13 +35,14 @@ import '../../model/fleet_store.dart';
 import '../../model/inspector_state.dart';
 import '../../model/nav_model.dart';
 import '../../model/overview_model.dart'
-    show FleetAudit, FleetUsage, buildOverview;
+    show FleetAudit, FleetUsage, SpendSummary, buildOverview;
 import '../../model/phone_tabs.dart';
 import '../../model/place.dart';
 import '../../model/place_host.dart' show placeHost;
 import '../../model/per_host.dart';
 import '../../model/plan_handoff_model.dart';
 import '../../model/plan_snapshot.dart';
+import '../../model/provider_usage_model.dart';
 import '../../model/project_model.dart';
 import '../../model/rack_model.dart' show RackSlot;
 import '../../model/queue_model.dart';
@@ -88,6 +90,7 @@ import '../shared/phone_back.dart';
 import '../new_work/project_composer.dart';
 import 'new_project_sheet.dart';
 import 'conversations.dart';
+import 'bar_fixed.dart';
 import 'frame.dart';
 import 'host_switcher.dart';
 import 'keys.dart';
@@ -229,7 +232,9 @@ class Shell extends StatefulWidget {
     this.onNavigation,
     this.subagentStore,
     this.childThreadFor,
-    this.usage,
+    this.planUsage,
+    this.spendToday,
+    this.spendTooltip,
     this.workItems = const [],
     this.workers = const [],
     this.onOpenWorkItem,
@@ -390,9 +395,13 @@ class Shell extends StatefulWidget {
   /// 1). Null leaves a child place drawn as its parent's thread.
   final ChildThreadBuilder? childThreadFor;
 
-  /// The usage indicator the bar's `status` slot shows (design-system.md §5).
-  /// Null leaves the slot to the needs-you tray alone.
-  final Widget? usage;
+  /// The plan usage the bar's tracker reads; null draws none.
+  final ProviderUsageModel? planUsage;
+
+  /// Today's spend across the hosts in scope ("$4.20 today"), with its cap in
+  /// [spendTooltip]; null when nothing was read.
+  final String? spendToday;
+  final String? spendTooltip;
 
   /// The work orders the bar's search finds. The composition root already
   /// holds the Floor's model, so it passes these too.
@@ -445,6 +454,14 @@ class _ShellState extends State<Shell> {
 
   DateTime get _now => widget.now ?? DateTime.now();
 
+  /// What the pages on screen put in the bar.
+  final _pageBar = PageBarController();
+
+  /// The bar's fixed group, rebuilt only when what it says changes, so going
+  /// from place to place leaves it, and its focus, alone.
+  Widget? _fixed;
+  Object? _fixedKey;
+
   late final PhoneTabs _ownTabs = PhoneTabs();
   PhoneTabs get _tabs => widget.tabs ?? _ownTabs;
 
@@ -459,6 +476,7 @@ class _ShellState extends State<Shell> {
   void dispose() {
     _sheetSearchFocus.dispose();
     _search.dispose();
+    _pageBar.dispose();
     super.dispose();
   }
 
@@ -655,11 +673,8 @@ class _ShellState extends State<Shell> {
       final labelled = _open && _wide;
       layout = ShellDesktop(
         panel: labelled,
-        sidebar: _shellSidebar(
-          expanded: labelled,
-          docked: true,
-          onToggle: _wide ? _togglePanel : null,
-        ),
+        bar: _desktopBar(labelled),
+        sidebar: _shellSidebar(expanded: labelled),
         content: TopBarScope(bar: _bar, child: _content()),
       );
     }
@@ -786,11 +801,7 @@ class _ShellState extends State<Shell> {
     }
   }
 
-  Widget _shellSidebar({
-    required bool expanded,
-    required bool docked,
-    VoidCallback? onToggle,
-  }) => ShellSidebar(
+  Widget _shellSidebar({required bool expanded}) => ShellSidebar(
     nav: widget.nav,
     hosts: widget.hosts,
     place: widget.place,
@@ -798,8 +809,6 @@ class _ShellState extends State<Shell> {
     onHost: _setHost,
     onSelect: (place) => _leave(() => _select(place)),
     onAddProject: widget.onAddProject,
-    onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
-    onNewWorkItem: _newWorkItem,
     onOpenFleetInTui: _openFleetInTui,
     // Settings' Back row is a way out of a place like any other, so it asks
     // the one guard through [_leave] as the rows do (design-system.md §9).
@@ -808,9 +817,6 @@ class _ShellState extends State<Shell> {
         : () => _leave(widget.onLeaveSettings!),
     now: widget.now,
     expanded: expanded,
-    docked: docked,
-    onToggle: onToggle,
-    onSearch: _openPalette,
     projectFilter: widget.projectFilter,
     onProjectFilter: widget.onProjectFilter == null
         ? null
@@ -929,35 +935,173 @@ class _ShellState extends State<Shell> {
     go();
   }
 
-  /// The one bar above the page, with the shell's own chrome filled in
-  /// (design-system.md §5): Back on a phone's pushed page, the search field
-  /// (wide) or its icon (narrow), the usage indicator, the needs-you tray on a
-  /// wide window (a phone has the Now tab), and the place-level New.
-  ///
-  /// A page that draws a `PageBody`, the `FloorScreen` or a `ThreadHeader`
-  /// calls it through the scope it reads from [TopBarScope].
-  TopBar _bar({
+  /// The one bar of a wide window (design-system.md §10): drawn once, above
+  /// the navigation as well as the page, with the page's own parts taken from
+  /// what the page on screen put in it.
+  Widget _desktopBar(bool labelled) {
+    final page = _page;
+    return ListenableBuilder(
+      listenable: _pageBar,
+      builder: (context, _) => StudioBar(
+        data: _barData(_pageBar.dataFor(page)),
+        expanded: labelled,
+        onToggle: _wide ? _togglePanel : null,
+        brandWidth: labelled ? Layout.sidebarLabelled : Layout.rail,
+        onSearch: _openPalette,
+        searchShortcut: defaultTargetPlatform == TargetPlatform.macOS
+            ? '\u2318K'
+            : 'Ctrl K',
+        fixed: _fixedGroup(context),
+      ),
+    );
+  }
+
+  /// The path, facts and actions the bar shows: the place's own name, and what
+  /// its page added to it.
+  PageBarData _barData(PageBarData? page) {
+    final place = widget.place;
+    final facts = page?.facts ?? const <Widget>[];
+    final actions = page?.actions ?? const <Widget>[];
+    switch (place.kind) {
+      case PlaceKind.settings:
+        final leave = widget.onLeaveSettings;
+        return PageBarData(
+          parentLabel: 'Settings',
+          onParent: leave == null ? null : () => _leave(leave),
+          title: SettingsSectionKind.values[sectionIndex(place)].label,
+          facts: facts,
+          actions: [...actions, ?_hostAction()],
+        );
+      case PlaceKind.library:
+      case PlaceKind.automations:
+        return PageBarData(
+          title: placeTitle(place, widget.nav),
+          facts: facts,
+          actions: [...actions, ?_hostAction()],
+        );
+      case PlaceKind.chats:
+      case PlaceKind.thread:
+        // A conversation is read inside Conversations (S5), which the first
+        // part of its path goes back to.
+        return PageBarData(
+          parentLabel: page == null || place.kind == PlaceKind.chats
+              ? null
+              : 'Conversations',
+          onParent: () =>
+              _leave(() => widget.onSelect(const Place(PlaceKind.chats))),
+          title: page?.title ?? 'Conversations',
+          facts: facts,
+          actions: actions,
+        );
+      case _:
+        return PageBarData(
+          parentLabel: page?.parentLabel,
+          onParent: page?.onParent,
+          title: page?.title ?? placeTitle(place, widget.nav),
+          facts: facts,
+          actions: actions,
+        );
+    }
+  }
+
+  /// The host switcher of a place built per host, as one of its actions.
+  Widget? _hostAction() {
+    final host = placeHost(widget.hosts, widget.place.host ?? _host);
+    if (host == null) return null;
+    return HostSwitcher(
+      hosts: widget.hosts,
+      selected: host,
+      onSelect: _setHost,
+      now: _now,
+    );
+  }
+
+  /// The number the navigation's *Now* row badges, which is how many Now's
+  /// *Needs you* holds: the bar's tray says the same one.
+  int get _needs =>
+      widget.nav.fixed
+          .where((place) => place.kind == PlaceKind.now)
+          .firstOrNull
+          ?.count ??
+      0;
+
+  void _openNeeds() =>
+      _leave(() => widget.onSelect(const Place(PlaceKind.inbox)));
+
+  void _barNewConversation() {
+    final open = widget.onNew;
+    if (open != null) _leave(open);
+  }
+
+  void _barNewWorkItem() => _newWorkItem?.call();
+
+  Widget _fixedGroup(BuildContext context) {
+    final spend = StudioBar.showsSpend(context) ? widget.spendToday : null;
+    final newLabel = StudioBar.showsNewLabel(context);
+    final key = (
+      widget.planUsage,
+      spend,
+      widget.spendTooltip,
+      _needs,
+      widget.onNew != null,
+      widget.onNewWorkItem != null,
+      newLabel,
+    );
+    if (key != _fixedKey) {
+      _fixedKey = key;
+      _fixed = BarFixedGroup(
+        usage: widget.planUsage,
+        spend: spend,
+        spendTooltip: widget.spendTooltip,
+        needsYou: _needs,
+        onNeedsYou: _openNeeds,
+        onNewConversation: widget.onNew == null ? null : _barNewConversation,
+        onNewWorkItem: widget.onNewWorkItem == null ? null : _barNewWorkItem,
+        newLabel: newLabel,
+      );
+    }
+    return _fixed!;
+  }
+
+  /// What a page calls through [TopBarScope]. A wide window takes it into the
+  /// shell's one bar. A phone's page draws its own, with the shell's chrome
+  /// filled in: Back on a pushed page, the search icon and the place-level New.
+  Widget _bar({
     required String title,
+    String? parentLabel,
+    VoidCallback? onParent,
     String? subtitle,
     List<Widget> extras = const [],
     List<Widget> facts = const [],
     List<Widget> actions = const [],
     TelemetryUsage? usage,
   }) {
-    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
-    final tray = IconBtn(
-      Glyphs.tray,
-      tooltip: 'Needs you',
-      onTap: () => _leave(() => widget.onSelect(const Place(PlaceKind.inbox))),
-    );
-    // A page that already supplies a primary "New" action of its own — the
-    // Overview's New, the Project page's New, a PageBody page passing
-    // `Btn.primary('New', …)` — keeps its own actions; the shell adds the
-    // place-level New only where the bar has none. A window that shows the
-    // sidebar or the rail has its plus there (Work layout S6), so the top bar
-    // adds none; a phone keeps the bar's, and Settings, whose sidebar has no
-    // New, keeps the bar's too. The Floor's "New work item" is a different
-    // action, so the place-level New stays beside it.
+    if (MediaQuery.sizeOf(context).width >= Layout.narrow) {
+      return Builder(
+        builder: (context) => PageBarEntry(
+          PageBarData(
+            title: title,
+            parentLabel: parentLabel,
+            onParent: onParent,
+            facts: [
+              ...extras,
+              if (subtitle != null)
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  style: Ember.of(context).small.tint(Ember.of(context).muted),
+                ),
+              ...facts,
+            ],
+            actions: actions,
+          ),
+        ),
+      );
+    }
+    // A page that already supplies a primary "New" action of its own keeps its
+    // own actions; the shell adds the place-level New only where the bar has
+    // none. The Floor's "New work item" is a different action, so the
+    // place-level New stays beside it.
     bool hasOwnNew(List<Widget> supplied) => supplied.any(
       (action) =>
           (action is Btn && action.primary && action.label == 'New') ||
@@ -967,10 +1111,8 @@ class _ShellState extends State<Shell> {
               )),
     );
     return TopBar(
-      compact: narrow,
-      leading: switch (narrow && !PhoneTabs.isRoot(widget.place)
-          ? _tabs.back
-          : null) {
+      compact: true,
+      leading: switch (!PhoneTabs.isRoot(widget.place) ? _tabs.back : null) {
         final back? => IconBtn(
           Glyphs.chevron_left,
           tooltip: 'Back',
@@ -978,15 +1120,8 @@ class _ShellState extends State<Shell> {
         ),
         null => null,
       },
-      // A wide window searches from the navigation's own field (S2); a
-      // phone keeps the icon, which opens the palette full screen (R7).
-      search: narrow
-          ? IconBtn(Glyphs.search, tooltip: 'Search', onTap: _openPalette)
-          : null,
-      status: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [if (!narrow) tray, ?widget.usage],
-      ),
+      search: IconBtn(Glyphs.search, tooltip: 'Search', onTap: _openPalette),
+      status: const Row(mainAxisSize: MainAxisSize.min),
       title: title,
       subtitle: subtitle,
       extras: extras,
@@ -994,9 +1129,7 @@ class _ShellState extends State<Shell> {
       usage: usage,
       actions: [
         ...actions,
-        if (widget.onNew != null &&
-            !hasOwnNew(actions) &&
-            (narrow || widget.place.kind == PlaceKind.settings))
+        if (widget.onNew != null && !hasOwnNew(actions))
           newMenu(
             onConversation: () => _leave(widget.onNew!),
             onWorkItem: _newWorkItem,
@@ -1073,7 +1206,7 @@ class _ShellState extends State<Shell> {
     return PlaceSlide(
       placeKey: widget.place.kind,
       rank: placeRank(widget.place.kind),
-      child: child,
+      child: PageBarScope(controller: _pageBar, page: page, child: child),
     );
   }
 
@@ -1134,6 +1267,8 @@ class _ShellState extends State<Shell> {
     // content builder, which is what drew it before the scope reached it.
     final place =
         build(host, sectionIndex(widget.place), widget.state) ?? _place();
+    // A wide window's switcher is one of the bar's actions.
+    if (_docked) return place;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1161,7 +1296,7 @@ class _ShellState extends State<Shell> {
                   now: _now,
                 ),
                 // The sidebar lists Settings' sections; a phone has none.
-                if (kind == PlaceKind.settings && !_docked) _sectionMenu(),
+                if (kind == PlaceKind.settings) _sectionMenu(),
               ],
             ),
           ),
@@ -2278,6 +2413,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             notice: activeNotice,
             onDismissNotice: activeNotice == null ? null : _dismissNotice,
             onAttachTui: _copyTuiCommand,
+            planUsage: widget.services.attention.plans,
+            spendToday: _spendTodayLabel(),
+            spendTooltip: _spendTooltip(),
             automationsFor: widget.services.places.automationsFor,
             libraryFor: widget.services.places.libraryFor,
             settingsFor: widget.services.places.settingsFor,
@@ -2297,7 +2435,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             // would do nothing while one held it.
             onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
             onNewWorkItem: _canNewWorkItem
-                ? (navigation) => unawaited(_openNewWorkItemSheet(navigation))
+                ? (navigation) => unawaited(
+                    _openNewWorkItemSheet(navigation, selected: _openOrder()),
+                  )
                 : null,
             // A project row is a project *selection*, so it opens the project's
             // conversation (agent-first Studio, task 2); a board link — the
@@ -2536,6 +2676,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     readyPullCount: 0,
     now: widget.services.fleet.store.now,
   ).allOrders;
+
+  /// The item Work shows, which the bar's *New work item* starts from.
+  FloorOrderSummary? _openOrder() {
+    final open = _floorSelection;
+    if (_place.kind != PlaceKind.floor || open == null) return null;
+    for (final order in _searchOrders()) {
+      if (order.host == open.host && order.item.id == open.id) return order;
+    }
+    return null;
+  }
 
   /// The worker agents the bar's search finds: the store's agents whose host's
   /// factory says they work an item, from the rack the Floor's model builds,
@@ -3155,6 +3305,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         build: build,
         marshalAccess: widget.services.marshal.marshalAccessFor,
         backlog: widget.services.factory.backlogFor,
+        recallFor: widget.services.factory.recallFor,
         factory: widget.services.factory.factory,
         store: widget.services.fleet.store,
         guard: navigation.unsaved,
@@ -3372,6 +3523,31 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         )
         .where((g) => g.kind == NowGroupKind.needsYou)
         .fold(0, (total, group) => total + group.entries.length);
+  }
+
+  /// Today's spend, from the figures Now's and Work's pages read.
+  SpendSummary? _spendToday() => buildOverview(
+    widget.services.fleet.store,
+    widget.services.attention.inbox,
+    audit: _audit,
+    pulls: widget.services.attention.pulls?.views ?? const [],
+    usageByProject: _spendByProject,
+    usageByDay: _spendByDay,
+    usageByRole: _spendByRole,
+  ).spend;
+
+  String? _spendTodayLabel() => switch (_spendToday()) {
+    final spend? => '\$${spend.spentUSD.toStringAsFixed(2)} today',
+    null => null,
+  };
+
+  String? _spendTooltip() {
+    final spend = _spendToday();
+    if (spend == null) return null;
+    final spent = '\$${spend.spentUSD.toStringAsFixed(2)}';
+    return spend.capUSD > 0
+        ? 'Daily spend: $spent of \$${spend.capUSD.toStringAsFixed(2)}'
+        : 'Daily spend: $spent';
   }
 
   /// Whether the window is a phone's.
@@ -3966,6 +4142,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final open = selected == null ? _threadRef(_place) : null;
     String? host = selected?.host ?? open?.host;
     String? project = selected?.item.projectRoot ?? open?.project;
+    // A project's own page names the project its New starts in.
+    if (selected == null && _place.kind == PlaceKind.project) {
+      final root = _place.id;
+      if (root != null) {
+        host = _place.host ?? _hostOfProject(root);
+        project = root;
+      }
+    }
     if (host == null || project == null || project.isEmpty) {
       final last = _memory.lastProject;
       if (last != null) {
@@ -4131,6 +4315,7 @@ class _ProjectPlace extends StatefulWidget {
     required this.store,
     this.marshalAccess,
     this.backlog,
+    this.recallFor,
     this.factory,
     this.guard,
     this.now,
@@ -4154,6 +4339,10 @@ class _ProjectPlace extends StatefulWidget {
   /// Builds the project's backlog (queue spec §8). Null leaves the Backlog tab
   /// saying the bridge holds none.
   final BacklogModel Function(String host, String root)? backlog;
+
+  /// Builds the project's read-only Recall model (ML-08). Null leaves
+  /// "Search past conversations" off the page.
+  final ProjectRecallModel Function(String host, String root)? recallFor;
 
   final FleetStore store;
   final FactoryStore? factory;
@@ -4279,6 +4468,8 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     ];
     return ProjectPage(
       model: _model,
+      hostLabel: widget.host,
+      recallFor: widget.recallFor,
       items: items,
       agents: agents,
       sessions: _sessions(),

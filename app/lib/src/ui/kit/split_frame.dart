@@ -56,12 +56,16 @@ class SplitFrame extends StatelessWidget {
 class ListHeader extends StatelessWidget {
   const ListHeader({
     super.key,
-    required this.title,
+    this.title,
+    this.leading,
     this.count,
     this.actions = const [],
-  });
+  }) : assert((title == null) != (leading == null), 'a name or a control');
 
-  final String title;
+  /// The list's name. A list under the shell's bar, which names the page, has
+  /// a [leading] control or label in its place.
+  final String? title;
+  final Widget? leading;
   final int? count;
   final List<Widget> actions;
 
@@ -77,26 +81,31 @@ class ListHeader extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Flexible(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.title,
+          if (leading case final leading?)
+            Expanded(
+              child: Align(alignment: Alignment.centerLeft, child: leading),
+            )
+          else
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Flexible(
+                    child: Text(
+                      title!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: e.title,
+                    ),
                   ),
-                ),
-                if (count != null) ...[
-                  const SizedBox(width: Space.s8),
-                  Text('$count', style: e.monoSmall.tint(e.muted)),
+                  if (count != null) ...[
+                    const SizedBox(width: Space.s8),
+                    Text('$count', style: e.monoSmall.tint(e.muted)),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
           for (final action in actions) ...[
             const SizedBox(width: Space.s4),
             action,

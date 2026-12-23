@@ -26,6 +26,10 @@ const (
 // A var so a test can shorten it, as restartBackoff is.
 var recycleTimeout = 60 * time.Second
 
+// reasonNewBuild is the reason a project child on an older build is restarted
+// for. It is the text the child itself gives (internal/acp/record.go).
+const reasonNewBuild = "a new marshal build"
+
 // projectState is project/state's answer as the bridge reads it.
 type projectState struct {
 	Stale   []string `json:"stale"`
@@ -52,7 +56,9 @@ func (f *Fleet) RunRestartSweep(ctx context.Context) {
 
 // SweepRestarts checks every ready project child once, restarts each stale
 // one that is idle at now, and returns when those restarts are done
-// (decision 6).
+// (decision 6). The daemon checks the build itself as well as the child,
+// because a child runs from a private copy of its build that an update never
+// touches, so its own answer cannot see the update.
 func (f *Fleet) SweepRestarts(ctx context.Context, now time.Time) {
 	// One sweep at a time: a restart's own wait must not be walked over by a
 	// second sweep that saw the same child stale.
@@ -81,6 +87,7 @@ func (f *Fleet) SweepRestarts(ctx context.Context, now time.Time) {
 				slog.Default().Warn("webbridge: project state failed", "root", pc.root, "err", err)
 				continue
 			}
+			state.Stale = staleReasons(state.Stale, f.childOnOlderBuild(child))
 			if len(state.Stale) == 0 {
 				pc.mu.Lock()
 				pc.restart = nil
@@ -186,6 +193,62 @@ func (f *Fleet) SweepRestarts(ctx context.Context, now time.Time) {
 	// child has been walked, so a child that is mid-restart holds this back
 	// rather than being restarted under (decisions 3 and 4).
 	f.sweepOwnRestart(ctx, now)
+}
+
+// childOnOlderBuild reports whether child's process was started from another
+// marshal binary than the one a recycle would spawn. The digests decide, never
+// the versions: the record is rewritten at each spawn, so a restart always ends
+// the difference. It is false when either digest is unknown, which leaves the
+// child's own answer to decide.
+func (f *Fleet) childOnOlderBuild(child *Child) bool {
+	if f == nil || child == nil || f.stateDir == "" || child.Socket == nil || child.MarshalBin == "" {
+		return false
+	}
+	rec, err := readAgentRecord(agentRecordPath(f.stateDir, child.Socket.Key))
+	if err != nil {
+		return false
+	}
+	digest := digestOrEmpty(child.MarshalBin)
+	if rec.MarshalDigest == "" || digest == "" {
+		return false
+	}
+	return rec.MarshalDigest != digest
+}
+
+// staleReasons is what a project child answered, with reasonNewBuild first when
+// the daemon knows its build is older. The reason is never given twice, and
+// answered is not modified.
+func staleReasons(answered []string, olderBuild bool) []string {
+	if !olderBuild {
+		if answered == nil {
+			return nil
+		}
+		out := make([]string, 0, len(answered))
+		for _, r := range answered {
+			if !hasReason(out, r) {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	out := make([]string, 0, len(answered)+1)
+	out = append(out, reasonNewBuild)
+	for _, r := range answered {
+		if !hasReason(out, r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// hasReason reports whether reasons already names r.
+func hasReason(reasons []string, r string) bool {
+	for _, have := range reasons {
+		if have == r {
+			return true
+		}
+	}
+	return false
 }
 
 // askProjectState asks pc's child for its project/state, bounded by

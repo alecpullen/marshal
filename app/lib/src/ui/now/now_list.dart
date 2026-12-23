@@ -25,11 +25,9 @@ class NowList extends StatefulWidget {
     this.showNeeds = false,
     this.empty = false,
     this.staleAge,
-    this.spendToday,
     this.onSelect,
     this.actionsFor,
     this.menuFor,
-    this.onNewWork,
     this.onOpenFullPage,
     this.onCloseDetail,
     this.beside,
@@ -66,10 +64,6 @@ class NowList extends StatefulWidget {
   /// The age of the last data, when the screen is stale; null otherwise.
   final String? staleAge;
 
-  /// Today's spend, formatted ("$4.20 today"), or null when no host reported
-  /// one.
-  final String? spendToday;
-
   /// Opens a row's place: `/now/<host>/<id>`.
   final ValueChanged<NowEntry>? onSelect;
 
@@ -82,9 +76,6 @@ class NowList extends StatefulWidget {
   /// never offers something the pane or the page would not do; null draws none.
   final List<AskAction> Function(BuildContext context, NowEntry entry)?
   actionsFor;
-
-  /// Opens today's composer, for the header's primary action.
-  final VoidCallback? onNewWork;
 
   /// Enter on a selected row (R7): opens its full page.
   final ValueChanged<NowEntry>? onOpenFullPage;
@@ -310,7 +301,6 @@ class _NowListState extends State<NowList> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _header(context),
-          const Hairline(),
           Expanded(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -411,87 +401,30 @@ class _NowListState extends State<NowList> {
     );
   }
 
-  /// The header (D8): the title, the summary sentence, today's spend and the
-  /// primary *New work item*.
+  /// What Now puts in the bar (D8): the summary sentence as its fact, and the
+  /// project filter in force as its one action.
   Widget _header(BuildContext context) {
-    final e = Ember.of(context);
-    final title = Text('Now', style: e.heading);
-    final summary = _summary(context);
-    final spend = widget.spendToday;
-    final action = Btn.primary('New work item', onTap: widget.onNewWork);
     final project = widget.projectFilter;
-    final filter = project == null
-        ? null
-        : Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(child: Pill('Project: $project')),
-              IconBtn(
-                Glyphs.xmark,
-                tooltip: 'Show every project',
-                onTap: widget.onClearProject,
-              ),
-            ],
-          );
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: Space.s20,
-        vertical: Space.s12,
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (constraints.maxWidth < Layout.narrow) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Wrap(
-                  spacing: Space.s12,
-                  runSpacing: Space.s4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    title,
-                    if (spend != null) Text(spend, style: e.mono.tint(e.muted)),
-                  ],
-                ),
-                const SizedBox(height: Space.s4),
-                summary,
-                ?filter,
-                const SizedBox(height: Space.s12),
-                Align(alignment: Alignment.centerLeft, child: action),
-              ],
-            );
-          }
-          return Row(
-            children: [
-              title,
-              const SizedBox(width: Space.s20),
-              Expanded(
-                child: Wrap(
-                  spacing: Space.s12,
-                  runSpacing: Space.s4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [summary, ?filter],
-                ),
-              ),
-              if (spend != null) ...[
-                const SizedBox(width: Space.s16),
-                Text(spend, style: e.mono.tint(e.muted)),
-              ],
-              const SizedBox(width: Space.s12),
-              action,
-            ],
-          );
-        },
-      ),
-    );
+    final facts = _summary(context);
+    final actions = <Widget>[
+      if (project != null)
+        BarFilter(
+          label: 'Project: $project',
+          clearLabel: 'Show every project',
+          onClear: widget.onClearProject,
+        ),
+    ];
+    return TopBarScope.maybeOf(context)
+            ?.bar(title: 'Now', facts: facts, actions: actions) ??
+        TopBar(title: 'Now', facts: facts, actions: actions);
   }
 
-  /// `nowSummary` in `small`: the needs-you and stopped counts are
+  /// `nowSummary`'s parts in `small`: the needs-you and stopped counts are
   /// `bodyStrong` and links that scroll to their group.
-  Widget _summary(BuildContext context) {
+  List<Widget> _summary(BuildContext context) {
     final e = Ember.of(context);
     final summary = nowSummary(widget.groups);
-    if (summary.isEmpty) return const SizedBox.shrink();
+    if (summary.isEmpty) return const [];
     final parts = summary.split(' · ');
     final needs = _count(NowGroupKind.needsYou);
     final stopped = _count(NowGroupKind.stopped);
@@ -499,37 +432,39 @@ class _NowListState extends State<NowList> {
     final stoppedIndex = stopped > 0 ? (needs > 0 ? 1 : 0) : -1;
     final children = <Widget>[];
     for (var i = 0; i < parts.length; i++) {
-      if (i > 0) {
-        children.add(Text('·', style: e.small.tint(e.muted)));
-      }
       final part = parts[i];
       final kind = i == needsIndex
           ? NowGroupKind.needsYou
           : i == stoppedIndex
           ? NowGroupKind.stopped
           : null;
-      if (kind == null) {
-        children.add(Text(part, style: e.small.tint(e.muted)));
-      } else {
-        children.add(
-          Press(
-            onTap: () => _scrollTo(kind),
-            builder: (context, state) => Text(
-              part,
-              style: e.bodyStrong.tint(
-                state.hovered ? e.accent : nowGroupColour(e, kind),
+      final words = kind == null
+          ? Text(part, style: e.small.tint(e.muted))
+          : Press(
+              onTap: () => _scrollTo(kind),
+              builder: (context, state) => Text(
+                part,
+                style: e.bodyStrong.tint(
+                  state.hovered ? e.accent : nowGroupColour(e, kind),
+                ),
               ),
-            ),
-          ),
-        );
-      }
+            );
+      // Each part is a fact of its own, with the point before it, so the bar
+      // drops the last ones first.
+      children.add(
+        i == 0
+            ? words
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('·', style: e.small.tint(e.muted)),
+                  const SizedBox(width: Space.s8),
+                  words,
+                ],
+              ),
+      );
     }
-    return Wrap(
-      spacing: Space.s6,
-      runSpacing: Space.s4,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: children,
-    );
+    return children;
   }
 
   /// A group's heading: its label in its status colour, and its count.

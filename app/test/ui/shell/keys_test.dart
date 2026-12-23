@@ -119,7 +119,9 @@ void main() {
     await sendMeta(tester, LogicalKeyboardKey.keyN);
 
     // The dialog starts in the first project the fleet lists, and its Project
-    // chip offers the rest.
+    // chip offers the rest. The page hands the bar its title, which the bar
+    // draws a frame later.
+    await tester.pump();
     expect(find.text('New conversation'), findsOneWidget);
   });
 

@@ -40,6 +40,9 @@ class SuggestionsModel extends ChangeNotifier {
     SuggestionEvidence? evidence,
     bool evidenceLoading = false,
     String? evidenceError,
+    int? evidenceID,
+    int? evidenceSourceIndex,
+    int? evidenceCitationIndex,
   }) : client = null,
        _fixture = true,
        _loaded = true,
@@ -57,7 +60,13 @@ class SuggestionsModel extends ChangeNotifier {
        // ignore: prefer_initializing_formals
        _evidenceLoading = evidenceLoading,
        // ignore: prefer_initializing_formals
-       _evidenceError = evidenceError;
+       _evidenceError = evidenceError,
+       // ignore: prefer_initializing_formals
+       _evidenceID = evidenceID,
+       // ignore: prefer_initializing_formals
+       _evidenceSourceIndex = evidenceSourceIndex,
+       // ignore: prefer_initializing_formals
+       _evidenceCitationIndex = evidenceCitationIndex;
 
   final BridgeClient? client;
 
@@ -79,9 +88,21 @@ class SuggestionsModel extends ChangeNotifier {
   int _scopeGen = 0;
   int _evidenceGen = 0;
 
+  /// Ownership tokens for the flags a request sets. A request releases a flag
+  /// only while it still owns it, and always releases it when its answer
+  /// settles — even a superseded answer — so overlapping requests cannot leave
+  /// a flag set forever.
+  int _loadingGen = 0;
+  int _busyGen = 0;
+
   SuggestionEvidence? _evidence;
   bool _evidenceLoading = false;
   String? _evidenceError;
+
+  /// The exact citation the visible evidence belongs to.
+  int? _evidenceID;
+  int? _evidenceSourceIndex;
+  int? _evidenceCitationIndex;
 
   /// The pending suggestions, in the order the bridge sent them.
   List<SuggestionEntry> get pending => _pending;
@@ -113,6 +134,12 @@ class SuggestionsModel extends ChangeNotifier {
   /// Current citation read failure, or null if there is none.
   String? get evidenceError => _evidenceError;
 
+  /// Whether the current evidence or request belongs to this exact citation.
+  bool citationActive(int id, int sourceIndex, int citationIndex) =>
+      _evidenceID == id &&
+      _evidenceSourceIndex == sourceIndex &&
+      _evidenceCitationIndex == citationIndex;
+
   @override
   void notifyListeners() {
     if (_disposed) return;
@@ -125,6 +152,8 @@ class SuggestionsModel extends ChangeNotifier {
     _listGen++;
     _scopeGen++;
     _evidenceGen++;
+    _loadingGen++;
+    _busyGen++;
     super.dispose();
   }
 
@@ -142,6 +171,7 @@ class SuggestionsModel extends ChangeNotifier {
     if (bridge == null) return;
     final scope = _scopeGen;
     final gen = ++_listGen;
+    final loadingGen = ++_loadingGen;
     _loading = true;
     _fresh = false;
     _error = null;
@@ -166,10 +196,14 @@ class SuggestionsModel extends ChangeNotifier {
       }
       _fresh = false;
       _error = message;
-    }
-    if (current()) {
-      _loading = false;
-      notifyListeners();
+    } finally {
+      // Release the loading flag whenever this request settles — even when a
+      // later request (a mutation or another read) superseded it — so an
+      // overlapping mutation cannot leave `loading` set forever.
+      if (loadingGen == _loadingGen) {
+        _loading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -214,17 +248,31 @@ class SuggestionsModel extends ChangeNotifier {
   /// Reads a citation and applies it only to the current detail and scope.
   Future<void> openCitation(int id, int sourceIndex, int citationIndex) async {
     final bridge = client;
+    final same = citationActive(id, sourceIndex, citationIndex);
+    if (_fixture || bridge == null) {
+      // In a fixture, opening the citation a seeded answer describes keeps
+      // that answer (evidence, loading or error); any other citation has no
+      // source to show.
+      _evidenceID = id;
+      _evidenceSourceIndex = sourceIndex;
+      _evidenceCitationIndex = citationIndex;
+      if (!same) {
+        _evidence = const SuggestionEvidence(available: false);
+        _evidenceError = null;
+        _evidenceLoading = false;
+      }
+      notifyListeners();
+      return;
+    }
     final scope = _scopeGen;
     final gen = ++_evidenceGen;
     _evidence = null;
     _evidenceError = null;
+    _evidenceID = id;
+    _evidenceSourceIndex = sourceIndex;
+    _evidenceCitationIndex = citationIndex;
     _evidenceLoading = true;
     notifyListeners();
-    if (_fixture || bridge == null) {
-      _evidenceLoading = false;
-      notifyListeners();
-      return;
-    }
     bool current() => !_disposed && scope == _scopeGen && gen == _evidenceGen;
     try {
       final result = await bridge.suggestionEvidence(
@@ -262,14 +310,18 @@ class SuggestionsModel extends ChangeNotifier {
   void invalidate({required bool clearDecisions}) {
     _dropCitation();
     _fresh = false;
+    // Withdrawing freshness also supersedes a list read already in flight: its
+    // answer would otherwise re-assert the freshness this call withdrew.
+    _listGen++;
+    _loadingGen++;
+    _loading = false;
     if (clearDecisions) {
       _scopeGen++;
-      _listGen++;
+      _busyGen++;
+      _busy = false;
       _pending = const [];
       _resolved = const [];
       _loaded = false;
-      _busy = false;
-      _loading = false;
       _error = null;
     }
     notifyListeners();
@@ -280,12 +332,17 @@ class SuggestionsModel extends ChangeNotifier {
     _evidence = null;
     _evidenceLoading = false;
     _evidenceError = null;
+    _evidenceID = null;
+    _evidenceSourceIndex = null;
+    _evidenceCitationIndex = null;
   }
 
   /// Clears every decision and any visible source after access is lost.
   void _clearAfterUnauthorized(String message) {
     _scopeGen++;
     _listGen++;
+    _loadingGen++;
+    _busyGen++;
     _dropCitation();
     _pending = const [];
     _resolved = const [];
@@ -307,50 +364,64 @@ class SuggestionsModel extends ChangeNotifier {
     final bridge = client;
     if (bridge == null) return;
     final scope = _scopeGen;
+    final busyGen = ++_busyGen;
+    // A mutation supersedes any list read already in flight: its pre-mutation
+    // answer must not land, and it hands the loading flag over to this
+    // request. The mutation's post-write reload claims the newest list
+    // generation.
+    _listGen++;
+    _loadingGen++;
+    _loading = false;
     _busy = true;
     _error = null;
     _fresh = false;
     _dropCitation();
     notifyListeners();
     bool alive() => !_disposed && scope == _scopeGen;
-    String? refusal;
     try {
-      await call(bridge);
-    } catch (error) {
+      String? refusal;
+      try {
+        await call(bridge);
+      } catch (error) {
+        if (!alive()) return;
+        final message = describeFailure(error);
+        if (_isUnauthorized(error)) {
+          _clearAfterUnauthorized(message);
+          return;
+        }
+        refusal = message;
+        _fresh = false;
+      }
       if (!alive()) return;
-      final message = describeFailure(error);
-      if (_isUnauthorized(error)) {
-        _clearAfterUnauthorized(message);
-        return;
-      }
-      refusal = message;
-      _fresh = false;
-    }
-    if (!alive()) return;
 
-    final gen = ++_listGen;
-    bool current() => alive() && gen == _listGen;
-    try {
-      final result = await bridge.suggestions(project: project);
-      if (!current()) return;
-      _pending = List.unmodifiable(result.pending);
-      _resolved = List.unmodifiable(result.resolved);
-      _loaded = true;
-      _fresh = true;
-      _error = refusal;
-    } catch (error) {
-      if (!current()) return;
-      final message = describeFailure(error);
-      if (_isUnauthorized(error)) {
-        _clearAfterUnauthorized(refusal ?? message);
-        return;
+      final gen = ++_listGen;
+      bool current() => alive() && gen == _listGen;
+      try {
+        final result = await bridge.suggestions(project: project);
+        if (!current()) return;
+        _pending = List.unmodifiable(result.pending);
+        _resolved = List.unmodifiable(result.resolved);
+        _loaded = true;
+        _fresh = true;
+        _error = refusal;
+      } catch (error) {
+        if (!current()) return;
+        final message = describeFailure(error);
+        if (_isUnauthorized(error)) {
+          _clearAfterUnauthorized(message);
+          return;
+        }
+        _fresh = false;
+        _error = refusal ?? message;
       }
-      _fresh = false;
-      _error = refusal ?? message;
-    }
-    if (current()) {
-      _busy = false;
-      notifyListeners();
+    } finally {
+      // Release busy whenever this mutation settles — even when its reload was
+      // superseded by a refresh — so a reconnect during the reload cannot
+      // leave every action disabled forever.
+      if (busyGen == _busyGen) {
+        _busy = false;
+        notifyListeners();
+      }
     }
   }
 

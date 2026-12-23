@@ -69,6 +69,7 @@ SuggestionEntry _resolved(
   String lesson = 'use the shared cache',
   String? memoryStatus,
   List<SuggestionSource> sources = const [],
+  String? resolvedAt = '2026-11-17T03:06:00Z',
 }) => SuggestionEntry(
   id: id,
   kind: 'decision',
@@ -82,7 +83,7 @@ SuggestionEntry _resolved(
   sourceAvailable: true,
   createdAt: '2026-11-17T03:00:00Z',
   updatedAt: '2026-11-17T03:05:00Z',
-  resolvedAt: '2026-11-17T03:06:00Z',
+  resolvedAt: resolvedAt,
 );
 
 Future<void> _pump(
@@ -179,6 +180,7 @@ Map<String, Object?> _entryJson({
   int id = 3,
   String state = 'approved',
   String? memoryStatus = 'as_approved',
+  bool resolvedAt = true,
 }) => {
   'id': id,
   'kind': 'decision',
@@ -191,11 +193,16 @@ Map<String, Object?> _entryJson({
   'sourceAvailable': true,
   'createdAt': '2026-11-17T03:00:00Z',
   'updatedAt': '2026-11-17T03:05:00Z',
-  'resolvedAt': '2026-11-17T03:06:00Z',
+  if (resolvedAt) 'resolvedAt': '2026-11-17T03:06:00Z',
 };
 
 String _listBody(List<Map<String, Object?>> resolved) =>
     jsonEncode({'pending': const [], 'resolved': resolved});
+
+String _listsBody({
+  List<Map<String, Object?>> pending = const [],
+  List<Map<String, Object?>> resolved = const [],
+}) => jsonEncode({'pending': pending, 'resolved': resolved});
 
 void main() {
   testWidgets('a pending suggestion shows its actions and evidence', (
@@ -539,5 +546,240 @@ void main() {
     expect(model.loaded, isFalse);
     expect(model.fresh, isFalse);
     expect(model.error, contains('signed out'));
+  });
+
+  test('a refresh overlapping a mutation releases both flags', () async {
+    final transport = _Deferred();
+    final model = SuggestionsModel(
+      client: BridgeClient(transport),
+      project: '/home/u/marshal',
+    );
+    addTearDown(model.dispose);
+
+    final initial = transport.expect('GET /api/library/suggestions');
+    final firstLoad = model.load();
+    initial.complete(
+      Response(
+        status: 200,
+        body: _listsBody(
+          pending: [_entryJson(state: 'pending', memoryStatus: null)],
+        ),
+      ),
+    );
+    await firstLoad;
+    expect(model.fresh, isTrue);
+    expect(model.pending, hasLength(1));
+
+    // A refresh is in flight when the reviewer approves the row.
+    final preMutation = transport.expect('GET /api/library/suggestions');
+    final refresh = model.load();
+    expect(model.loading, isTrue);
+
+    final approvePost = transport.expect(
+      'POST /api/library/suggestions/3/approve',
+    );
+    final approve = model.approve(model.pending.single);
+    expect(model.loading, isFalse);
+    expect(model.busy, isTrue);
+
+    approvePost.complete(
+      Response(status: 200, body: jsonEncode({'entry': _entryJson()})),
+    );
+    final reload = transport.expect('GET /api/library/suggestions');
+    await Future<void>.delayed(Duration.zero);
+    reload.complete(
+      Response(status: 200, body: _listsBody(resolved: [_entryJson()])),
+    );
+    await approve;
+    expect(model.busy, isFalse);
+    expect(model.fresh, isTrue);
+    expect(model.resolved, hasLength(1));
+    expect(model.resolved.single.state, 'approved');
+
+    // The superseded pre-mutation answer lands nowhere and leaves no flag set.
+    preMutation.complete(
+      Response(
+        status: 200,
+        body: _listsBody(resolved: [_entryJson(memoryStatus: 'changed')]),
+      ),
+    );
+    await refresh;
+    expect(model.loading, isFalse);
+    expect(model.busy, isFalse);
+    expect(model.fresh, isTrue);
+    expect(model.resolved.single.memoryStatus, 'as_approved');
+  });
+
+  test('a refresh during a mutation reload releases busy', () async {
+    final transport = _Deferred();
+    final model = SuggestionsModel(
+      client: BridgeClient(transport),
+      project: '/home/u/marshal',
+    );
+    addTearDown(model.dispose);
+
+    final initial = transport.expect('GET /api/library/suggestions');
+    final firstLoad = model.load();
+    initial.complete(
+      Response(status: 200, body: _listsBody(resolved: [_entryJson()])),
+    );
+    await firstLoad;
+    expect(model.resolved, hasLength(1));
+
+    final undoPost = transport.expect('POST /api/library/suggestions/3/undo');
+    final undo = model.undo(model.resolved.single);
+    expect(model.busy, isTrue);
+
+    undoPost.complete(
+      Response(status: 200, body: jsonEncode({'entry': _entryJson()})),
+    );
+    final reload = transport.expect('GET /api/library/suggestions');
+    await Future<void>.delayed(Duration.zero);
+
+    // A reconnect refresh starts while the post-mutation reload is in flight.
+    final refresh = transport.expect('GET /api/library/suggestions');
+    final reloadFromRefresh = model.load();
+    expect(model.loading, isTrue);
+    refresh.complete(
+      Response(
+        status: 200,
+        body: _listsBody(
+          resolved: [_entryJson(state: 'undone', memoryStatus: null)],
+        ),
+      ),
+    );
+    await reloadFromRefresh;
+
+    // The superseded mutation reload lands late; busy is still released.
+    reload.complete(
+      Response(status: 200, body: _listsBody(resolved: [_entryJson()])),
+    );
+    await undo;
+    expect(model.busy, isFalse);
+    expect(model.loading, isFalse);
+    expect(model.fresh, isTrue);
+    expect(model.resolved.single.state, 'undone');
+  });
+
+  test('citation read failures and unavailable answers are distinct', () async {
+    final failing = _Replies({
+      'GET /api/library/suggestions': () =>
+          Response(status: 200, body: _listBody([_entryJson()])),
+      'GET /api/library/suggestions/3/evidence': () =>
+          Response(status: 500, body: jsonEncode({'error': 'boom'})),
+    });
+    final model = SuggestionsModel(
+      client: BridgeClient(failing),
+      project: '/home/u/marshal',
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    await model.openCitation(3, 0, 0);
+    expect(model.evidence, isNull);
+    expect(model.evidenceError, isNotNull);
+    expect(model.evidenceLoading, isFalse);
+    expect(model.citationActive(3, 0, 0), isTrue);
+    expect(model.citationActive(3, 0, 1), isFalse);
+
+    final unavailable = _Replies({
+      'GET /api/library/suggestions': () =>
+          Response(status: 200, body: _listBody([_entryJson()])),
+      'GET /api/library/suggestions/3/evidence': () =>
+          Response(status: 200, body: jsonEncode({'available': false})),
+    });
+    final other = SuggestionsModel(
+      client: BridgeClient(unavailable),
+      project: '/home/u/marshal',
+    );
+    addTearDown(other.dispose);
+    await other.load();
+    await other.openCitation(3, 0, 0);
+    expect(other.evidence?.available, isFalse);
+    expect(other.evidenceError, isNull);
+    expect(other.evidenceLoading, isFalse);
+  });
+
+  testWidgets('an open detail follows the ledger and clears when it leaves', (
+    tester,
+  ) async {
+    final model = SuggestionsModel.fixture(const [], [
+      _resolved(3, 'approved', lesson: 'gone soon'),
+    ], project: '/home/u/marshal');
+    await _pump(tester, SuggestionsSection(model: model));
+    await tester.tap(find.text('gone soon'));
+    await tester.pumpAndSettle();
+    expect(find.text('Original lesson'), findsOneWidget);
+
+    model.invalidate(clearDecisions: true);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('This suggestion is no longer in the list.'),
+      findsOneWidget,
+    );
+    expect(find.text('Original lesson'), findsNothing);
+  });
+
+  testWidgets('citation text belongs to its exact suggestion and citation', (
+    tester,
+  ) async {
+    const evidence = SuggestionEvidence(
+      available: true,
+      role: 'user',
+      text: 'exact cited turn',
+    );
+    final model = SuggestionsModel.fixture(
+      const [],
+      [
+        _resolved(
+          3,
+          'dismissed',
+          lesson: 'first lesson',
+          sources: const [_verifiedSource],
+        ),
+        _resolved(
+          4,
+          'dismissed',
+          lesson: 'second lesson',
+          sources: const [_verifiedSource],
+        ),
+      ],
+      project: '/home/u/marshal',
+      evidence: evidence,
+      evidenceID: 3,
+      evidenceSourceIndex: 0,
+      evidenceCitationIndex: 0,
+    );
+    await _pump(tester, SuggestionsSection(model: model));
+
+    // Evidence owned by suggestion 3 is shown only under that suggestion and
+    // citation.
+    await tester.tap(find.text('first lesson'));
+    await tester.pumpAndSettle();
+    expect(find.text('exact cited turn'), findsOneWidget);
+    expect(find.text('Turns 1 · user'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Original lesson'))).pop();
+    await tester.pumpAndSettle();
+    expect(find.text('exact cited turn'), findsNothing);
+
+    await tester.tap(find.text('second lesson'));
+    await tester.pumpAndSettle();
+    expect(find.text('exact cited turn'), findsNothing);
+  });
+
+  testWidgets('a resolved row without a timestamp says unavailable', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      _section(
+        pending: const [],
+        resolved: [
+          _resolved(3, 'approved', lesson: 'no time', resolvedAt: null),
+        ],
+      ),
+    );
+    await tester.tap(find.text('no time'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unavailable'), findsOneWidget);
   });
 }

@@ -53,6 +53,43 @@ class SuggestionsSection extends StatefulWidget {
   State<SuggestionsSection> createState() => _SuggestionsSectionState();
 }
 
+/// Opens one resolved suggestion's detail, live against [model]. Closing the
+/// sheet invalidates any citation read and removes visible source text, even
+/// when the section that opened it has unmounted in the meantime.
+Future<void> showSuggestionDetail(
+  BuildContext context,
+  SuggestionsModel model,
+  int id,
+) async {
+  try {
+    await Sheet.showLive<void>(
+      context,
+      listenable: model,
+      build: (context) {
+        final current = _current(model, id);
+        return Sheet(
+          title: 'Suggestion',
+          child: current == null
+              ? const StateMessage.empty(
+                  message: 'This suggestion is no longer in the list.',
+                )
+              : _ResolvedDetail(model: model, entry: current),
+        );
+      },
+    );
+  } finally {
+    model.closeCitation();
+  }
+}
+
+/// The current version of a resolved row in [model], when it is still there.
+SuggestionEntry? _current(SuggestionsModel model, int id) {
+  for (final candidate in model.resolved) {
+    if (candidate.id == id) return candidate;
+  }
+  return null;
+}
+
 class _SuggestionsSectionState extends State<SuggestionsSection> {
   @override
   void initState() {
@@ -95,35 +132,8 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
     await widget.model.edit(entry, lesson: answer.$1, kind: answer.$2);
   }
 
-  Future<void> _openResolved(SuggestionEntry entry) async {
-    final model = widget.model;
-    await Sheet.showLive<void>(
-      context,
-      listenable: model,
-      build: (context) {
-        final current = _current(model, entry);
-        return Sheet(
-          title: 'Suggestion',
-          child: _ResolvedDetail(model: model, entry: current ?? entry),
-        );
-      },
-    );
-    if (!mounted) return;
-    // Closing the detail removes visible source content.
-    model.closeCitation();
-  }
-
-  /// The current version of a resolved row in the model, when it is still
-  /// there.
-  static SuggestionEntry? _current(
-    SuggestionsModel model,
-    SuggestionEntry entry,
-  ) {
-    for (final candidate in model.resolved) {
-      if (candidate.id == entry.id) return candidate;
-    }
-    return null;
-  }
+  Future<void> _openResolved(SuggestionEntry entry) =>
+      showSuggestionDetail(context, widget.model, entry.id);
 
   @override
   Widget build(BuildContext context) {
@@ -408,20 +418,10 @@ class _ResolvedDetail extends StatelessWidget {
             label: 'Project memory',
             value: model.fresh
                 ? _memoryStatus(entry.memoryStatus)
-                : 'Not verified — refresh to check',
+                : "Couldn't verify",
           ),
         for (var s = 0; s < sources.length; s++)
           _resolvedSource(context, sources[s], s),
-        if (model.evidenceLoading) ...[
-          const SizedBox(height: Space.s12),
-          const StateMessage.loading(lines: 1),
-        ] else if (model.evidenceError != null) ...[
-          const SizedBox(height: Space.s12),
-          Text(model.evidenceError!, style: e.small.tint(e.err)),
-        ] else if (model.evidence != null) ...[
-          const SizedBox(height: Space.s12),
-          _evidence(context, model.evidence!),
-        ],
         const SizedBox(height: Space.s8),
         Text(
           'The rationale is a source summary, not proof.',
@@ -475,27 +475,46 @@ class _ResolvedDetail extends StatelessWidget {
     int citationIndex,
   ) {
     final e = Ember.of(context);
+    final active = model.citationActive(entry.id, sourceIndex, citationIndex);
     return Padding(
       padding: const EdgeInsets.only(bottom: Space.s4),
-      child: Wrap(
-        spacing: Space.s8,
-        runSpacing: Space.s4,
-        crossAxisAlignment: WrapCrossAlignment.center,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(citation.turn, style: e.small.tint(e.muted)),
-          Btn(
-            'Open ${citation.turn}',
-            onTap: () =>
-                model.openCitation(entry.id, sourceIndex, citationIndex),
+          Wrap(
+            spacing: Space.s8,
+            runSpacing: Space.s4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(citation.turn, style: e.small.tint(e.muted)),
+              Btn(
+                'Open ${citation.turn}',
+                onTap: () =>
+                    model.openCitation(entry.id, sourceIndex, citationIndex),
+              ),
+              if (!citation.accessible)
+                Text('Source unavailable', style: e.small.tint(e.err)),
+            ],
           ),
-          if (!citation.accessible)
-            Text('Source unavailable', style: e.small.tint(e.err)),
+          if (active) ...[
+            const SizedBox(height: Space.s4),
+            if (model.evidenceLoading)
+              const StateMessage.loading(lines: 1)
+            else if (model.evidenceError != null)
+              Text(model.evidenceError!, style: e.small.tint(e.err))
+            else if (model.evidence != null)
+              _evidence(context, model.evidence!, citation.turn),
+          ],
         ],
       ),
     );
   }
 
-  Widget _evidence(BuildContext context, SuggestionEvidence evidence) {
+  Widget _evidence(
+    BuildContext context,
+    SuggestionEvidence evidence,
+    String turn,
+  ) {
     final e = Ember.of(context);
     if (!evidence.available || (evidence.text ?? '').isEmpty) {
       return Text('Source unavailable', style: e.small.tint(e.err));
@@ -503,8 +522,13 @@ class _ResolvedDetail extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if ((evidence.role ?? '').isNotEmpty)
-          Text(evidence.role!, style: e.small.tint(e.muted)),
+        Text(
+          [
+            turn,
+            if ((evidence.role ?? '').isNotEmpty) evidence.role!,
+          ].join(' · '),
+          style: e.small.tint(e.muted),
+        ),
         const SizedBox(height: Space.s4),
         Text(evidence.text!, style: e.body),
       ],

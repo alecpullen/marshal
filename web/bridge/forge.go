@@ -179,8 +179,13 @@ var errForgeEntry = errors.New("bridge: repository forge entry unusable")
 
 // forgeHTTPClient is the shared HTTP client for all forge API calls.
 // It has a timeout so a hung forge endpoint cannot block the poller or
-// the exit path indefinitely.
-var forgeHTTPClient = &http.Client{Timeout: 30 * time.Second}
+// the exit path indefinitely, and it health-checks its HTTP/2 connection so
+// a connection the network dropped is replaced within seconds rather than
+// being reused until the kernel gives up on it.
+var forgeHTTPClient = &http.Client{
+	Timeout:   30 * time.Second,
+	Transport: forgeTransport(http2QuietCheck, http2PingWait, http2WriteStall),
+}
 
 // ForgeFor builds the client for a repo, or reports why none applies.
 //

@@ -444,7 +444,7 @@ class _TranscriptState extends State<Transcript> {
     if (open == null) return null;
     var home = widget.home;
     final item = _item;
-    if (home == null && item != null) {
+    if ((home == null || home.project == '') && item != null) {
       final root = _factory?.byId(item.host, item.id)?.projectRoot ?? '';
       if (root.isNotEmpty) home = (host: item.host, project: root);
     }

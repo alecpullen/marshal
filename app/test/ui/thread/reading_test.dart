@@ -315,10 +315,12 @@ void main() {
           open: opened.add,
           factory: factory,
           child: Transcript(
+            factory: factory,
             store: store,
             view: view,
             running: false,
-            home: (host: 'local', project: item.projectRoot),
+            // A thread that names no project: the worker's work item does.
+            home: (host: 'local', project: ''),
           ),
         ),
       ),

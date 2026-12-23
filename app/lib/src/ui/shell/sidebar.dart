@@ -1,6 +1,3 @@
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
-
 import '../../model/fleet_store.dart' show HostView;
 import '../../model/nav_model.dart';
 import '../../model/place.dart';
@@ -33,13 +30,11 @@ class Sidebar extends StatefulWidget {
     this.onLeaveSettings,
     this.now,
     this.expanded = true,
-    this.onToggle,
     this.docked = true,
     this.projectsOnly = false,
     this.onNew,
     this.onNewWorkItem,
     this.stateMessage,
-    this.onSearch,
     this.projectFilter,
     this.onProjectFilter,
     this.onOpenProjectPage,
@@ -48,9 +43,6 @@ class Sidebar extends StatefulWidget {
     this.closed,
     this.openEarlier,
   });
-
-  /// Opens the command palette, from the search field at the head.
-  final VoidCallback? onSearch;
 
   /// The project Now and Work show alone, by name, or null for every one.
   final String? projectFilter;
@@ -113,10 +105,6 @@ class Sidebar extends StatefulWidget {
   /// Drawn with labels, the workspace name and tree; false draws the slim,
   /// icons-only panel.
   final bool expanded;
-
-  /// Collapses or expands the panel. Null leaves the toggle out: the narrow
-  /// layout's panel is opened and closed by the app bar.
-  final VoidCallback? onToggle;
 
   /// Takes the panel's own width. False fills the parent, which is the narrow
   /// layout's panel.
@@ -190,22 +178,7 @@ class _SidebarState extends State<Sidebar> {
 
     return NavPanel(
       expanded: widget.expanded,
-      onToggle: widget.onToggle,
       docked: widget.docked,
-      brand: 'Marshal',
-      brandAction: switch (widget.onNew) {
-        null => null,
-        final conversation => newMenu(
-          onConversation: conversation,
-          onWorkItem: widget.onNewWorkItem,
-          anchor: (context, toggle) =>
-              IconBtn(Glyphs.plus, tooltip: 'New', onTap: toggle),
-        ),
-      },
-      onSearch: widget.onSearch,
-      searchShortcut: defaultTargetPlatform == TargetPlatform.macOS
-          ? '\u2318K'
-          : 'Ctrl K',
       items: [
         for (final place
             in widget.expanded ? fixed.take(navAboveProjects) : fixed)
@@ -285,20 +258,13 @@ class _SidebarState extends State<Sidebar> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       ListHeader(
-        title: 'Conversations',
+        leading: const Label('Projects'),
         actions: [
           if (widget.onAddProject != null)
             IconBtn(
               Glyphs.folder,
               tooltip: 'Add a project',
               onTap: widget.onAddProject,
-            ),
-          if (widget.onNew case final conversation?)
-            newMenu(
-              onConversation: conversation,
-              onWorkItem: widget.onNewWorkItem,
-              anchor: (context, toggle) =>
-                  IconBtn(Glyphs.plus, tooltip: 'New', onTap: toggle),
             ),
         ],
       ),
@@ -418,7 +384,6 @@ class _SidebarState extends State<Sidebar> {
     final open = sectionIndex(widget.place);
     return NavPanel(
       expanded: widget.expanded,
-      onToggle: widget.onToggle,
       docked: widget.docked,
       back: widget.onLeaveSettings == null
           ? null

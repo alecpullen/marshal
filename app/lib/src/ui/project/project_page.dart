@@ -314,7 +314,11 @@ class _ProjectPageState extends State<ProjectPage> {
     final newWork = widget.onNewWork;
     final saving = model.saveState == SaveState.saving;
     return [
-      if (newWork != null)
+      // A wide window's bar has the one New, which starts work in this
+      // project too.
+      if (newWork != null &&
+          (TopBarScope.maybeOf(context) == null ||
+              MediaQuery.sizeOf(context).width < Layout.narrow))
         Btn.primary('New', icon: Glyphs.plus, onTap: newWork),
       if (widget.recallFor != null)
         Btn(

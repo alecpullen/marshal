@@ -343,9 +343,13 @@ class TopBar extends StatelessWidget {
   }
 }
 
-/// Builds the bar a page contributes, with the shell's own chrome filled in.
-typedef TopBarBuilder = TopBar Function({
+/// Takes what a page puts in the shell's bar. On a phone it answers the page's
+/// own [TopBar]; on a wide window the shell draws the one bar, and what comes
+/// back draws nothing where the page stands.
+typedef TopBarBuilder = Widget Function({
   required String title,
+  String? parentLabel,
+  VoidCallback? onParent,
   String? subtitle,
   List<Widget> extras,
   List<Widget> facts,
@@ -353,9 +357,8 @@ typedef TopBarBuilder = TopBar Function({
   TelemetryUsage? usage,
 });
 
-/// Carries the shell's chrome into every page's [TopBar] (design-system.md
-/// §5): the shell provides it, and a page above it calls [bar] instead of
-/// drawing a heading of its own.
+/// Carries the shell's bar to every page (design-system.md §5): the shell
+/// provides it, and a page calls [bar] instead of drawing a heading of its own.
 class TopBarScope extends InheritedWidget {
   const TopBarScope({super.key, required this.bar, required super.child});
 

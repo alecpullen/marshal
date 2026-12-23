@@ -313,11 +313,9 @@ class _NowPlaceState extends State<NowPlace> {
       staleAge: state == StateKind.stale
           ? (widget.staleAge ?? 'a while')
           : null,
-      spendToday: widget.spendToday,
       onSelect: widget.onSelect,
       actionsFor: _rowActions,
       menuFor: _desk.menu,
-      onNewWork: widget.onNewWork,
       onOpenFullPage: widget.onOpenFullPage,
       onCloseDetail: widget.onClose,
       projectFilter: widget.projectFilter,
@@ -354,11 +352,9 @@ class _NowPlaceState extends State<NowPlace> {
             showNeeds: widget.showNeeds,
             empty: state == StateKind.empty,
             staleAge: list.staleAge,
-            spendToday: widget.spendToday,
             onSelect: widget.onSelect,
             actionsFor: _rowActions,
             menuFor: _desk.menu,
-            onNewWork: widget.onNewWork,
             onOpenFullPage: widget.onOpenFullPage,
             onCloseDetail: widget.onClose,
             projectFilter: widget.projectFilter,

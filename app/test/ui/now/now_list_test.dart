@@ -80,10 +80,8 @@ void main() {
           showNeeds: list.showNeeds,
           empty: list.empty,
           staleAge: list.staleAge,
-          spendToday: list.spendToday,
           onSelect: list.onSelect,
           actionsFor: list.actionsFor,
-          onNewWork: list.onNewWork,
         ),
       ),
     );

@@ -122,6 +122,7 @@ import 'package:marshal_app/src/model/recall_model.dart';
 import 'package:marshal_app/src/model/terminal_session.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/now_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
@@ -420,12 +421,12 @@ model.ThreadRef _shellThread(
 );
 
 /// The sidebar the shell's fixture draws, at [place].
-NavModel shellNavFor(Place place) => NavModel(
+NavModel shellNavFor(Place place, {int needsYou = 3}) => NavModel(
   fixed: [
     NavPlace(
       kind: PlaceKind.now,
       label: 'Now',
-      count: 3,
+      count: needsYou,
       active: place.kind == PlaceKind.now,
     ),
     NavPlace(
@@ -1071,6 +1072,99 @@ Widget _shellWork({
     hostLanes: const {'local': '1/3'},
     content: (_) =>
         _work(state: state, host: host, id: id, paused: paused, pages: true),
+  );
+}
+
+/// How many entries the Now fixture's *Needs you* holds.
+int _nowNeedsYou() {
+  final (:asks, :floor, :statuses) = _nowFixture();
+  return nowGroups(
+        asks: asks,
+        orders: floor.allOrders,
+        statuses: statuses,
+        now: shellNow,
+      )
+      .where((group) => group.kind == NowGroupKind.needsYou)
+      .fold(0, (total, group) => total + group.entries.length);
+}
+
+/// Every desktop place the one bar is drawn on, in the order the navigation
+/// lists them.
+const barPlaceNames = [
+  'now',
+  'work',
+  'conversations',
+  'conversation',
+  'pulls',
+  'marshal',
+  'library',
+  'automations',
+  'project',
+  'settings',
+];
+
+/// The Studio's whole frame at the place [name], one of [barPlaceNames], with
+/// that place's own fixture page in it, a plan usage reading and today's
+/// spend. Pumping one after another keeps the same shell, as going from place
+/// to place does.
+Widget barPlace(String name, {bool usage = true}) {
+  final place = switch (name) {
+    'now' => const Place.now(),
+    'work' => Place.work(host: 'local', id: 'wo-rebase'),
+    'conversations' => const Place(PlaceKind.chats),
+    'conversation' => const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
+    'pulls' => const Place(PlaceKind.pulls),
+    'marshal' => const Place.marshal(),
+    'library' => const Place(PlaceKind.library),
+    'automations' => const Place(PlaceKind.automations),
+    'project' => const Place.project(id: '/home/u/marshal'),
+    _ => const Place(PlaceKind.settings, section: 'general'),
+  };
+  // The navigation's Now row badges what Now's own fixture says needs you.
+  final nav = shellNavFor(place, needsYou: _nowNeedsYou());
+  Widget content() => switch (name) {
+    'now' => _now(),
+    'work' => _work(host: 'local', id: 'wo-rebase', pages: true),
+    'conversations' || 'conversation' => ConversationsFrame(
+      list: Sidebar(
+        nav: nav,
+        hosts: shellHosts,
+        place: place,
+        column: true,
+        onSelect: (_) {},
+        onAddProject: () {},
+        onNew: () {},
+      ),
+      page: name == 'conversation'
+          ? screens.firstWhere((s) => s.name == 'thread').ready()
+          : null,
+    ),
+    'pulls' => _pullsPlace(),
+    'marshal' => marshalPage(framed: false),
+    'library' => _library(tab: 0),
+    'automations' => _automations(tab: 0),
+    'project' => _projectScreen(),
+    _ => _settings(section: 10),
+  };
+  return Shell(
+    nav: nav,
+    hosts: shellHosts,
+    place: place,
+    now: shellNow,
+    planUsage: usage ? _plans() : null,
+    spendToday: r'$4.20 today',
+    spendTooltip: r'Daily spend: $4.20 of $20.00',
+    onRetry: () {},
+    onSelect: (_) {},
+    onLeaveSettings: () {},
+    onAddProject: () {},
+    onNew: () {},
+    onNewWorkItem: (_) {},
+    hostLanes: const {'local': '1/3'},
+    automationsFor: (_, _, _) => content(),
+    libraryFor: (_, _, _) => content(),
+    settingsFor: (_, _, _) => content(),
+    content: (_) => content(),
   );
 }
 

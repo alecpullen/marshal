@@ -83,26 +83,89 @@ class Meter extends StatelessWidget {
           message: tip,
           child: Semantics(
             label: tip,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(Radii.bar),
-              child: SizedBox(
-                height: thickness,
-                width: double.infinity,
-                child: Stack(
-                  children: [
-                    Positioned.fill(child: ColoredBox(color: e.border)),
-                    FractionallySizedBox(
-                      widthFactor: share,
-                      heightFactor: 1,
-                      child: ColoredBox(color: fault ? e.err : e.muted),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            child: _Bar(fraction: share, fault: fault),
           ),
         ),
       ],
+    );
+  }
+}
+
+/// A meter's bar alone.
+class _Bar extends StatelessWidget {
+  const _Bar({required this.fraction, required this.fault});
+
+  final double fraction;
+  final bool fault;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(Radii.bar),
+      child: SizedBox(
+        height: Meter.thickness,
+        width: double.infinity,
+        child: Stack(
+          children: [
+            Positioned.fill(child: ColoredBox(color: e.border)),
+            FractionallySizedBox(
+              widthFactor: fraction,
+              heightFactor: 1,
+              child: ColoredBox(color: fault ? e.err : e.muted),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A meter on one line, for a bar: the icon, a short bar and the reading. The
+/// whole of it opens what it summarises, and its tooltip says it in words.
+class LineMeter extends StatelessWidget {
+  const LineMeter({
+    super.key,
+    required this.icon,
+    required this.value,
+    required this.fraction,
+    required this.tooltip,
+    required this.onTap,
+    this.fault = false,
+  });
+
+  final String icon;
+  final String value;
+  final double fraction;
+  final String tooltip;
+  final VoidCallback onTap;
+  final bool fault;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Tip(
+      message: tooltip,
+      child: Press(
+        onTap: onTap,
+        semanticLabel: tooltip,
+        builder: (context, state) => SizedBox(
+          height: Sizes.control,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(icon, style: e.small.tint(e.muted)),
+              const SizedBox(width: Space.s6),
+              SizedBox(
+                width: Space.s32,
+                child: _Bar(fraction: fraction.clamp(0.0, 1.0), fault: fault),
+              ),
+              const SizedBox(width: Space.s6),
+              Text(value, style: e.monoSmall.tint(fault ? e.err : e.muted)),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

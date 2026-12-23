@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -150,5 +151,80 @@ void main() {
     expect(label, contains('Done'));
     expect(label, isNot(contains('Ready')));
     handle.dispose();
+  });
+
+  for (final form in [WorkRowForm.list, WorkRowForm.wide, WorkRowForm.narrow]) {
+    for (final selected in [false, true]) {
+      testWidgets('marks sit inside the ${form.name} row, '
+          '${selected ? 'selected' : 'not selected'}', (tester) async {
+        var opened = 0;
+        await pumpKit(
+          tester,
+          SizedBox(
+            width: 360,
+            child: WorkRow(
+              status: Status.running,
+              title: 'Model and effort menus',
+              sentence: 'Resolving a conflict',
+              age: '3m',
+              selected: selected,
+              form: form,
+              onTap: () => opened++,
+              marks: const [Pill('Moved')],
+            ),
+          ),
+        );
+        // The row's filled rectangle, which holds the title and the pill.
+        final fill = find.byWidgetPredicate(
+          (widget) =>
+              widget is Container &&
+              widget.decoration is BoxDecoration &&
+              (widget.decoration! as BoxDecoration).borderRadius ==
+                  BorderRadius.circular(Radii.control),
+        );
+        final row = tester.getRect(fill);
+        final pill = tester.getRect(find.byType(Pill));
+        expect(row.contains(pill.topLeft), isTrue);
+        expect(row.contains(pill.bottomRight), isTrue);
+        expect(
+          pill.left,
+          tester.getTopLeft(find.text('Model and effort menus')).dx,
+        );
+        expect(
+          pill.top - tester.getBottomLeft(find.text('Resolving a conflict')).dy,
+          Space.s4,
+        );
+
+        await tester.tapAt(Offset(row.right - Space.s16, pill.center.dy));
+        expect(opened, 1, reason: 'beside a pill is still the row');
+      });
+    }
+  }
+
+  testWidgets('a mark too wide shortens inside the row at 130% text', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      MediaQuery(
+        data: const MediaQueryData(textScaler: TextScaler.linear(1.3)),
+        child: SizedBox(
+          width: 240,
+          child: WorkRow(
+            status: Status.running,
+            title: 'Model and effort menus',
+            sentence: 'Resolving a conflict',
+            age: '3m',
+            form: WorkRowForm.list,
+            marks: [Pill('implementer turn running 9m (usual 1m) and more')],
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getRect(find.byType(Pill)).right,
+      lessThanOrEqualTo(tester.getRect(find.byType(WorkRow)).right),
+    );
   });
 }

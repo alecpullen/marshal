@@ -203,6 +203,12 @@ func TestFactoryOCRRun(t *testing.T) {
 		if !factoryOCRRunReusable(&unavailable, key) {
 			t.Fatal("a settled unavailable run was not reusable on resume")
 		}
+		cancelledRun := key
+		cancelledRun.State = factoryOCRStateUnavailable
+		cancelledRun.ReasonCode = "cancelled"
+		if factoryOCRRunReusable(&cancelledRun, key) {
+			t.Fatal("a cancelled run was offered as reusable evidence")
+		}
 		running := key
 		running.State = factoryOCRStateRunning
 		if factoryOCRRunReusable(&running, key) {
@@ -505,6 +511,54 @@ func TestFactoryOCRRun(t *testing.T) {
 		}
 		if string(raw) != legacy {
 			t.Fatalf("legacy round replay changed bytes:\n got %s\nwant %s", raw, legacy)
+		}
+	})
+
+	t.Run("a start and a set-aside replace a cancelled run of the same key", func(t *testing.T) {
+		seed := func(t *testing.T, run *FactoryOCRRun) (*FactoryStore, FactoryItem, *FactoryController) {
+			t.Helper()
+			store, item, controller, now := factoryOCRRunFixture(t)
+			current, err := store.Get(item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			copied := *run
+			updated, err := store.Update(item.ID, "seed-ocr-run", current.Version, json.RawMessage(`{"seed":"ocr-run"}`), func(dst *FactoryItem) error {
+				dst.Rounds[0].OCRRun = &copied
+				return nil
+			}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return store, updated, controller
+		}
+		cancelled := factoryOCRTestKey("review-1")
+		cancelled.State = factoryOCRStateUnavailable
+		cancelled.ReasonCode = "cancelled"
+
+		store, item, controller := seed(t, &cancelled)
+		if _, err := controller.factoryOCRRunStart(item.ID, "review-1", factoryOCRTestKey("review-1")); err != nil {
+			t.Fatalf("start over a cancelled run: %v", err)
+		}
+		if got := roundOCRRun(t, store, item.ID); got == nil || got.State != factoryOCRStateRunning || got.ReasonCode != "" {
+			t.Fatalf("run started over a cancelled one = %+v", got)
+		}
+
+		complete := factoryOCRTestComplete("review-1")
+		store2, item2, controller2 := seed(t, &complete)
+		if _, err := controller2.factoryOCRRunStart(item2.ID, "review-1", factoryOCRTestKey("review-1")); !errors.Is(err, ErrFactoryConflict) {
+			t.Fatalf("start over a complete run = %v, want ErrFactoryConflict", err)
+		}
+		if got := roundOCRRun(t, store2, item2.ID); got == nil || got.State != factoryOCRStateComplete || got.RunID != complete.RunID {
+			t.Fatalf("a refused start changed the complete run: %+v", got)
+		}
+
+		store3, item3, controller3 := seed(t, &cancelled)
+		if err := controller3.factoryOCRSetAside(item3.ID, "review-1", factoryOCRTestKey("review-1"), factoryOCRStateSkipped, "empty_delta"); err != nil {
+			t.Fatalf("set-aside over a cancelled run: %v", err)
+		}
+		if got := roundOCRRun(t, store3, item3.ID); got == nil || got.State != factoryOCRStateSkipped || got.ReasonCode != "empty_delta" {
+			t.Fatalf("set-aside run over a cancelled one = %+v", got)
 		}
 	})
 }
@@ -1098,6 +1152,9 @@ func TestFactoryOCRRunAdopt(t *testing.T) {
 	t.Run("a run that may not move changes nothing", func(t *testing.T) {
 		running := factoryOCRTestKey("review-1")
 		running.State = factoryOCRStateRunning
+		cancelled := factoryOCRTestKey("review-1")
+		cancelled.State = factoryOCRStateUnavailable
+		cancelled.ReasonCode = "cancelled"
 		otherHead := factoryOCRTestComplete("review-1")
 		otherHead.HeadSHA = "other"
 		otherDigest := factoryOCRTestComplete("review-1")
@@ -1109,6 +1166,7 @@ func TestFactoryOCRRunAdopt(t *testing.T) {
 		}{
 			"no run":       {nil, factoryOCRTestKey("review-2")},
 			"running":      {&running, factoryOCRTestKey("review-2")},
+			"cancelled":    {&cancelled, factoryOCRTestKey("review-2")},
 			"other head":   {&otherHead, factoryOCRTestKey("review-2")},
 			"other digest": {&otherDigest, factoryOCRTestKey("review-2")},
 			"same effect":  {&sameEffect, factoryOCRTestKey("review-2")},

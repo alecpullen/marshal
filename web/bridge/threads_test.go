@@ -199,14 +199,14 @@ func TestThreadChildIsNotAProject(t *testing.T) {
 			t.Fatalf("SessionIndex() names the thread's folder: %+v", group)
 		}
 	}
-	// The child carries --coordinator like a coordinator conversation's.
+	// The child carries --thread: the planning role, not the project role.
 	fx.f.newProjectChild = nil
 	built, err := fx.f.projectChildForRoot(workDir, "/state/v/t.sock")
 	if err != nil {
 		t.Fatalf("projectChildForRoot(thread): %v", err)
 	}
-	if !strings.Contains(strings.Join(built.Args, " "), "--coordinator") {
-		t.Errorf("thread child args = %v, want --coordinator", built.Args)
+	if !strings.Contains(strings.Join(built.Args, " "), "--thread") {
+		t.Errorf("thread child args = %v, want --thread", built.Args)
 	}
 	if pc, _ := fx.f.projectChildFor(t.Context(), workDir); pc != nil && pc.reg != nil && pc.reg.ClientTrust {
 		t.Error("thread child has ClientTrust true; the daemon opens its session with nobody to answer trust")

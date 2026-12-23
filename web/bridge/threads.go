@@ -42,12 +42,15 @@ const threadRestartNotice = "This conversation was started again and its earlier
 
 // composeThreadNotice builds the body of the first message after a session
 // restart: the notice, the person's recent messages and the message itself.
-func composeThreadNotice(recent []string, text string) string {
+func composeThreadNotice(recent []string, text string, hasDocuments bool) string {
 	var b strings.Builder
 	b.WriteString(threadRestartNotice)
 	for _, line := range recent {
 		b.WriteString("\n- ")
 		b.WriteString(line)
+	}
+	if hasDocuments {
+		b.WriteString("\nIts documents are saved. Read them with thread_documents and thread_read_document.")
 	}
 	b.WriteString("\n\n")
 	b.WriteString(text)
@@ -469,7 +472,11 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 			s.threadUpdated()
 			return
 		}
-		body.Text = composeThreadNotice(recent, msg.Text)
+		hasDocuments := false
+		if docs, derr := svc.store.Documents(id); derr == nil && len(docs) > 0 {
+			hasDocuments = true
+		}
+		body.Text = composeThreadNotice(recent, msg.Text, hasDocuments)
 		text := body.Text
 		// Store the whole composed text and the person's own fingerprint before
 		// the send, and never rewrite them for this request ID. If the write
@@ -669,6 +676,11 @@ func (s *Server) threadView(rec threadRecord) contract.Thread {
 	if view.ProjectIDs == nil {
 		view.ProjectIDs = []string{}
 	}
+	if svc, err := s.threadAvailable(); err == nil {
+		if docs, derr := svc.store.Documents(rec.ID); derr == nil {
+			view.Documents = len(docs)
+		}
+	}
 	view.State, view.Line = s.threadState(rec)
 	return view
 }
@@ -751,6 +763,8 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("POST /api/threads", s.threadCreate)
 	s.mux.HandleFunc("GET /api/threads/{id}", s.threadGet)
 	s.mux.HandleFunc("PATCH /api/threads/{id}", s.threadRename)
+	s.mux.HandleFunc("GET /api/threads/{id}/documents", s.threadDocumentsList)
+	s.mux.HandleFunc("GET /api/threads/{id}/documents/{document}", s.threadDocumentGet)
 	s.mux.HandleFunc("POST /api/threads/{id}/messages", s.threadMessage)
 	s.mux.HandleFunc("POST /api/threads/{id}/open", s.threadOpen)
 	s.mux.HandleFunc("POST /api/threads/{id}/close", s.threadClose)
@@ -773,6 +787,12 @@ func writeThreadError(w http.ResponseWriter, err error) {
 		status, code = http.StatusBadRequest, "unknown_project"
 	case errors.Is(err, errThreadUnsupportedRunner):
 		status, code = http.StatusBadRequest, "unsupported_runner"
+	case errors.Is(err, errThreadDocumentUnknown):
+		status, code = http.StatusNotFound, "not_found"
+	case errors.Is(err, errThreadDocumentStale):
+		status, code = http.StatusConflict, "stale"
+	case errors.Is(err, errThreadDocument):
+		status, code = http.StatusBadRequest, "invalid_document"
 	case errors.Is(err, ErrCoordinatorUnavailable):
 		status, code = http.StatusServiceUnavailable, "unavailable"
 	}

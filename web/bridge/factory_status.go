@@ -720,7 +720,12 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 			ownerActor = contract.Actor{Kind: contract.ActorUnidentified}
 		}
 		owner := &factoryPrincipal{Actor: ownerActor}
-		st.Actions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, nil)
+		// A signed-in caller who is not the owner: no caller at all is refused
+		// every hold command; an unidentified caller may release a hold with no
+		// name, which a named caller may not; and a client with no name owns no
+		// hold.
+		stranger := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorClient}}
+		st.Actions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, stranger)
 		st.OwnerActions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, owner)
 		st.Handover = factoryHoldHandover(item)
 	}

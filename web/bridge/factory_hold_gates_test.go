@@ -419,6 +419,91 @@ func TestNamelessOwnerStatusListsReleaseAndExtend(t *testing.T) {
 	}
 }
 
+func TestHeldStatusListsWhatAStrangerMayDo(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	asked := now.Add(-25 * time.Hour)
+	cases := []struct {
+		name   string
+		hold   contract.FactoryItemHold
+		has    []string
+		hasNot []string
+	}{
+		{
+			name: "owned by a person named alice",
+			hold: contract.FactoryItemHold{
+				ID: "hold-1", State: contract.FactoryHoldInForce,
+				Owner:  contract.Actor{Kind: contract.ActorPerson, Name: "alice"},
+				Reason: "fixing the UI by hand", Since: now,
+			},
+			has:    []string{"take_over"},
+			hasNot: []string{"release_hold", "extend_hold", "stop", "close"},
+		},
+		{
+			name: "owned by a client named laptop",
+			hold: contract.FactoryItemHold{
+				ID: "hold-1", State: contract.FactoryHoldInForce,
+				Owner:  contract.Actor{Kind: contract.ActorClient, Name: "laptop"},
+				Reason: "fixing the UI by hand", Since: now,
+			},
+			has:    []string{"take_over"},
+			hasNot: []string{"release_hold", "extend_hold", "stop", "close"},
+		},
+		{
+			name: "no name",
+			hold: contract.FactoryItemHold{
+				ID: "hold-1", State: contract.FactoryHoldInForce,
+				Owner:  contract.Actor{Kind: contract.ActorUnidentified},
+				Reason: "fixing the UI by hand", Since: now,
+			},
+			has:    []string{"take_over"},
+			hasNot: []string{"release_hold", "extend_hold", "stop", "close"},
+		},
+		{
+			name: "alice's, its owner asked 25 hours ago",
+			hold: contract.FactoryItemHold{
+				ID: "hold-1", State: contract.FactoryHoldInForce,
+				Owner:  contract.Actor{Kind: contract.ActorPerson, Name: "alice"},
+				Reason: "fixing the UI by hand", Since: now, AskedAt: &asked,
+			},
+			has:    []string{"release_hold", "take_over"},
+			hasNot: []string{"extend_hold", "stop", "close"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := actionStore(t)
+			item := statusItem(t, store, "hold-status-"+strings.ReplaceAll(tc.name, " ", "-"), func(dst *FactoryItem) error {
+				dst.State = "implementing"
+				h := tc.hold
+				dst.Hold = &h
+				return nil
+			})
+			api := &factoryAPI{store: store, controller: nil}
+			// The status route derives at the wall clock when there is no
+			// controller, so pin the asked time relative to this test's now.
+			st, ok := api.Statuses(ctx).Statuses[item.ID]
+			if !ok {
+				t.Fatal("the status route serves no status for the held item")
+			}
+			listed := map[string]bool{}
+			for _, kind := range st.Actions {
+				listed[kind] = true
+			}
+			for _, kind := range tc.has {
+				if !listed[kind] {
+					t.Errorf("actions = %v, want %s listed", st.Actions, kind)
+				}
+			}
+			for _, kind := range tc.hasNot {
+				if listed[kind] {
+					t.Errorf("actions = %v, want %s not listed", st.Actions, kind)
+				}
+			}
+		})
+	}
+}
+
 func TestNamedHoldRefusesUnidentifiedCaller(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	item := FactoryItem{ID: "i1", State: "implementing", Hold: heldFact()}

@@ -4,9 +4,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -45,11 +45,11 @@ func TestFleetRouteTableCoversTheInterface(t *testing.T) {
 // TestFleetDocsNameTheirRoutes keeps every "Routes: " doc line in fleet.go in
 // step with the corresponding row of FleetRoutes (P5 decision 3).
 func TestFleetDocsNameTheirRoutes(t *testing.T) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed to locate the test file")
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
 	}
-	seamFile := filepath.Join(filepath.Dir(thisFile), "fleet.go")
+	seamFile := filepath.Join(dir, "fleet.go")
 
 	fset := token.NewFileSet()
 	parsed, err := parser.ParseFile(fset, seamFile, nil, parser.ParseComments)

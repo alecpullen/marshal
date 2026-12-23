@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"marshal/internal/acpwire"
+	"marshal/internal/app/session"
 	"marshal/internal/db"
 )
 
@@ -23,6 +25,7 @@ type SuggestionStore interface {
 	UndoSuggestion(ctx context.Context, projectID, id int64, now time.Time) (db.Suggestion, error)
 	ReviewedLesson(ctx context.Context, projectID, suggestionID int64) (string, error)
 	GenerationTurnExists(generationID string, turnSeq int) (bool, error)
+	SuggestionMemoryStatus(ctx context.Context, row db.Suggestion) (db.SuggestionMemoryStatus, error)
 }
 
 var _ SuggestionStore = (*db.DB)(nil)
@@ -101,9 +104,164 @@ func (s *Session) sourceAvailable(store SuggestionStore, row db.Suggestion) bool
 	return false
 }
 
+// suggestionDB is the project database that owns the session's durable
+// transcript records, or nil when none is attached.
+func (s *Session) suggestionDB() *db.DB {
+	if s.state == nil {
+		return nil
+	}
+	return s.state.DB()
+}
+
+// turnBoundaryType mirrors reflection's submitted-user-message types: a turn
+// citation always names one of these.
+func turnBoundaryType(contentType string) bool {
+	switch contentType {
+	case "", "plain", "markdown":
+		return true
+	}
+	return false
+}
+
+// candidateCites reports whether the stored reflection candidate cites turn in
+// one of its lessons.
+func candidateCites(c session.ReflectionCandidate, turn string) bool {
+	for _, l := range c.Lessons {
+		for _, t := range l.Turns {
+			if t == turn {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resolvedCitation verifies stored provenance and opens the exact source;
+// lack of proof yields an unavailable answer, not a fallback lookup.
+func (s *Session) resolvedCitation(src db.SuggestionSource, turn string) (acpwire.SuggestionEvidence, error) {
+	unavailable := acpwire.SuggestionEvidence{}
+	database := s.suggestionDB()
+	if database == nil || src.SessionID == "" || src.ReflectionID <= 0 || src.Generation == "" {
+		return unavailable, nil
+	}
+	sessionIDs, err := database.RecallProjectSessionIDs(s.projectID)
+	if err != nil {
+		return unavailable, err
+	}
+	member := false
+	for _, id := range sessionIDs {
+		if id == src.SessionID {
+			member = true
+			break
+		}
+	}
+	if !member {
+		return unavailable, nil
+	}
+	sess, err := database.GetSession(src.SessionID)
+	if err != nil {
+		return unavailable, err
+	}
+	if sess.ProjectID != s.projectID {
+		return unavailable, nil
+	}
+	generations, err := database.GenerationsForSession(src.SessionID)
+	if err != nil {
+		return unavailable, err
+	}
+	owner := false
+	for _, g := range generations {
+		if g.ID == src.Generation && g.SessionID == src.SessionID {
+			owner = true
+			break
+		}
+	}
+	if !owner {
+		return unavailable, nil
+	}
+	durableID, ok := src.MessageIDs[turn]
+	if !ok || durableID <= 0 {
+		return unavailable, nil
+	}
+	msgs, err := database.GetMessages(src.SessionID)
+	if err != nil {
+		return unavailable, err
+	}
+	var cited, reflection *db.Message
+	for i := range msgs {
+		switch msgs[i].ID {
+		case durableID:
+			cited = &msgs[i]
+		case src.ReflectionID:
+			reflection = &msgs[i]
+		}
+	}
+	if cited == nil || reflection == nil {
+		return unavailable, nil
+	}
+	if cited.Role != "user" || !turnBoundaryType(cited.ContentType) {
+		return unavailable, nil
+	}
+	if reflection.Role != "system" || reflection.ContentType != "reflection" || reflection.ReflectionJSON == "" {
+		return unavailable, nil
+	}
+	var candidate session.ReflectionCandidate
+	if err := json.Unmarshal([]byte(reflection.ReflectionJSON), &candidate); err != nil {
+		return unavailable, nil
+	}
+	if candidate.Generation != src.Generation || !candidateCites(candidate, turn) {
+		return unavailable, nil
+	}
+	branch, err := database.MessagesOnBranch(src.SessionID, src.ReflectionID)
+	if err != nil {
+		return unavailable, err
+	}
+	onBranch := false
+	for _, m := range branch {
+		if m.ID == durableID {
+			onBranch = true
+			break
+		}
+	}
+	if !onBranch {
+		return unavailable, nil
+	}
+	return acpwire.SuggestionEvidence{Available: true, Role: cited.Role, Text: cited.Content}, nil
+}
+
+// SuggestionEvidence resolves a stored citation in this project's ledger or
+// returns an unavailable answer; read failures return an error without text.
+func (s *Session) SuggestionEvidence(ctx context.Context, id int64, sourceIndex, citationIndex int) (acpwire.SuggestionEvidence, error) {
+	unavailable := acpwire.SuggestionEvidence{}
+	store := s.suggestionStore()
+	if store == nil {
+		return unavailable, errNoDatabase
+	}
+	row, err := store.GetSuggestion(ctx, s.projectID, id)
+	if errors.Is(err, db.ErrSuggestionNotFound) {
+		return unavailable, nil
+	}
+	if err != nil {
+		return unavailable, suggestionError(err)
+	}
+	if row.State == db.SuggestionStatePending {
+		return unavailable, nil
+	}
+	if sourceIndex < 0 || sourceIndex >= len(row.Sources) {
+		return unavailable, nil
+	}
+	src := row.Sources[sourceIndex]
+	if citationIndex < 0 || citationIndex >= len(src.Turns) {
+		return unavailable, nil
+	}
+	return s.resolvedCitation(src, src.Turns[citationIndex])
+}
+
 // entryOf maps one ledger row to its wire entry, rechecking every citation and
-// setting SourceAvailable from that recheck.
-func (s *Session) entryOf(store SuggestionStore, row db.Suggestion) acpwire.SuggestionEntry {
+// setting SourceAvailable from that recheck. Resolved rows also report their
+// linked-memory status and only expose verified evidence and rationale;
+// pending rows keep the earlier path.
+func (s *Session) entryOf(ctx context.Context, store SuggestionStore, row db.Suggestion) acpwire.SuggestionEntry {
 	entry := acpwire.SuggestionEntry{
 		ID:             row.ID,
 		Kind:           row.Kind,
@@ -118,24 +276,49 @@ func (s *Session) entryOf(store SuggestionStore, row db.Suggestion) acpwire.Sugg
 	if row.ResolvedAt != nil {
 		entry.ResolvedAt = acpwire.Millis(*row.ResolvedAt)
 	}
+	resolved := row.State != db.SuggestionStatePending
+	if row.State == db.SuggestionStateApproved {
+		status, err := store.SuggestionMemoryStatus(ctx, row)
+		if err != nil || status == "" {
+			entry.MemoryStatus = string(db.SuggestionMemoryUnknown)
+		} else {
+			entry.MemoryStatus = string(status)
+		}
+	}
 	available := false
 	for _, src := range row.Sources {
 		wireSource := acpwire.SuggestionSource{
 			ReflectionID: src.ReflectionID,
 			SessionID:    src.SessionID,
 			Generation:   src.Generation,
-			Rationale:    src.Rationale,
 		}
+		allVerified := len(src.Turns) > 0
 		for _, turn := range src.Turns {
-			ok := s.citationAccessible(store, src, turn)
+			var ok bool
+			if resolved {
+				ev, err := s.resolvedCitation(src, turn)
+				ok = err == nil && ev.Available
+			} else {
+				ok = s.citationAccessible(store, src, turn)
+			}
 			if ok {
 				available = true
+			} else {
+				allVerified = false
 			}
 			wireSource.Citations = append(wireSource.Citations, acpwire.SuggestionCitation{
 				Generation: src.Generation,
 				Turn:       turn,
 				Accessible: ok,
 			})
+		}
+		if resolved {
+			wireSource.EvidenceVerified = allVerified
+			if allVerified {
+				wireSource.Rationale = src.Rationale
+			}
+		} else {
+			wireSource.Rationale = src.Rationale
 		}
 		entry.Sources = append(entry.Sources, wireSource)
 	}
@@ -182,7 +365,7 @@ func (s *Session) Suggestions(ctx context.Context) (acpwire.SuggestionsResult, e
 		Resolved: []acpwire.SuggestionEntry{},
 	}
 	for _, row := range rows {
-		entry := s.entryOf(store, row)
+		entry := s.entryOf(ctx, store, row)
 		if row.State == db.SuggestionStatePending {
 			out.Pending = append(out.Pending, entry)
 		} else {
@@ -204,7 +387,7 @@ func (s *Session) EditSuggestion(ctx context.Context, id, revision int64, lesson
 	if err != nil {
 		return acpwire.SuggestionResult{}, suggestionError(err)
 	}
-	return acpwire.SuggestionResult{Entry: s.entryOf(store, row)}, nil
+	return acpwire.SuggestionResult{Entry: s.entryOf(ctx, store, row)}, nil
 }
 
 // ApproveSuggestion applies a pending suggestion to project memory. It first
@@ -229,7 +412,7 @@ func (s *Session) ApproveSuggestion(ctx context.Context, id, revision int64) (ac
 	if err != nil {
 		return acpwire.SuggestionResult{}, suggestionError(err)
 	}
-	return acpwire.SuggestionResult{Entry: s.entryOf(store, updated)}, nil
+	return acpwire.SuggestionResult{Entry: s.entryOf(ctx, store, updated)}, nil
 }
 
 // DismissSuggestion resolves a pending suggestion as dismissed.
@@ -242,7 +425,7 @@ func (s *Session) DismissSuggestion(ctx context.Context, id, revision int64) (ac
 	if err != nil {
 		return acpwire.SuggestionResult{}, suggestionError(err)
 	}
-	return acpwire.SuggestionResult{Entry: s.entryOf(store, row)}, nil
+	return acpwire.SuggestionResult{Entry: s.entryOf(ctx, store, row)}, nil
 }
 
 // UndoSuggestion undoes an approved suggestion when its linked project memory
@@ -257,7 +440,7 @@ func (s *Session) UndoSuggestion(ctx context.Context, id int64) (acpwire.Suggest
 	if err != nil {
 		return acpwire.SuggestionResult{}, suggestionError(err)
 	}
-	return acpwire.SuggestionResult{Entry: s.entryOf(store, row)}, nil
+	return acpwire.SuggestionResult{Entry: s.entryOf(ctx, store, row)}, nil
 }
 
 // ReviewedLesson returns a suggestion's current reviewed lesson text, scoped to

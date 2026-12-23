@@ -213,3 +213,100 @@ func TestRecallProjectSessions(t *testing.T) {
 		}
 	}
 }
+
+func TestRecallArchiveCompactionScaffold(t *testing.T) {
+	database := newTestDB(t)
+	defer database.Close()
+
+	sessionID := seedSession(t, database)
+	projectID, err := database.GetOrCreateProject("/test/repo", "test-repo")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject: %v", err)
+	}
+	now := time.Now().UTC()
+
+	if err := database.BeginGeneration(Generation{
+		ID: "gen-scaffold", SessionID: sessionID, Seq: 1, StartedAt: now,
+	}); err != nil {
+		t.Fatalf("BeginGeneration: %v", err)
+	}
+	blobBacked := "scaffoldPhrase blob " + strings.Repeat("padding ", 400)
+	turns := []ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "scaffoldPhrase inline marked", CreatedAt: now, CompactionScaffold: true},
+		{TurnSeq: 2, Role: "assistant", Content: blobBacked, CreatedAt: now, CompactionScaffold: true},
+		{TurnSeq: 3, Role: "user", Content: "scaffoldPhrase real unmarked", CreatedAt: now},
+	}
+	if err := database.ArchiveTurns("gen-scaffold", turns, 128, now); err != nil {
+		t.Fatalf("ArchiveTurns: %v", err)
+	}
+
+	got, err := database.TurnsForGeneration("gen-scaffold")
+	if err != nil {
+		t.Fatalf("TurnsForGeneration: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("TurnsForGeneration rows = %d, want 3", len(got))
+	}
+	for i, want := range turns {
+		if got[i].TurnSeq != want.TurnSeq || got[i].Role != want.Role ||
+			got[i].Content != want.Content || got[i].CompactionScaffold != want.CompactionScaffold {
+			t.Errorf("row %d = %+v, want %+v", i, got[i], want)
+		}
+	}
+
+	// Limit 1: the unmarked match at seq 3 must fill the slot even though the
+	// two marked matches sort ahead of it.
+	hits, err := database.RecallArchivedPhrase(projectID, "scaffoldPhrase", 1)
+	if err != nil {
+		t.Fatalf("RecallArchivedPhrase: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Content != "scaffoldPhrase real unmarked" || hits[0].TurnSeq != 3 {
+		t.Fatalf("scaffold-filtered hits = %+v, want the unmarked seq 3 turn", hits)
+	}
+}
+
+func TestRecallArchiveMigratesWithoutScaffold(t *testing.T) {
+	database := newTestDB(t)
+	defer database.Close()
+
+	sessionID := seedSession(t, database)
+	now := time.Now().UTC()
+	if err := database.BeginGeneration(Generation{
+		ID: "gen-legacy-schema", SessionID: sessionID, Seq: 1, StartedAt: now,
+	}); err != nil {
+		t.Fatalf("BeginGeneration: %v", err)
+	}
+
+	if _, err := database.sqlDB.Exec(`ALTER TABLE generation_turns DROP COLUMN compaction_scaffold`); err != nil {
+		t.Fatalf("drop column: %v", err)
+	}
+	if _, err := database.sqlDB.Exec(
+		`INSERT INTO generation_turns
+		 (generation_id, turn_seq, role, content, content_blob_hash, tool_calls, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		"gen-legacy-schema", 7, "user", "legacy body kept", nil, nil, now.UTC().Format(time.RFC3339),
+	); err != nil {
+		t.Fatalf("insert legacy row: %v", err)
+	}
+
+	if err := database.Migrate(); err != nil {
+		t.Fatalf("first Migrate: %v", err)
+	}
+	if err := database.Migrate(); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+
+	got, err := database.TurnsForGeneration("gen-legacy-schema")
+	if err != nil {
+		t.Fatalf("TurnsForGeneration: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("legacy rows = %d, want 1", len(got))
+	}
+	if got[0].Role != "user" || got[0].Content != "legacy body kept" || got[0].TurnSeq != 7 {
+		t.Errorf("legacy row = %+v", got[0])
+	}
+	if got[0].CompactionScaffold {
+		t.Errorf("legacy row scaffold flag = true, want false")
+	}
+}

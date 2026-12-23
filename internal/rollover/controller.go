@@ -136,10 +136,11 @@ func (c *Controller) Archive(ctx context.Context, msgs []schema.ChatMessage) err
 	now := c.Now()
 	for i, msg := range msgs {
 		turns[i] = db.ArchivedTurn{
-			TurnSeq:   startSeq + i,
-			Role:      string(msg.Role),
-			Content:   msg.Content,
-			CreatedAt: now,
+			TurnSeq:            startSeq + i,
+			Role:               string(msg.Role),
+			Content:            msg.Content,
+			CreatedAt:          now,
+			CompactionScaffold: msg.CompactionScaffold,
 		}
 	}
 

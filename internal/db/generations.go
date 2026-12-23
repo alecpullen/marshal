@@ -20,12 +20,13 @@ type Generation struct {
 
 // ArchivedTurn represents a single turn archived for a generation.
 type ArchivedTurn struct {
-	ID        int64
-	TurnSeq   int
-	Role      string
-	Content   string
-	ToolCalls string
-	CreatedAt time.Time
+	ID                 int64
+	TurnSeq            int
+	Role               string
+	Content            string
+	ToolCalls          string
+	CreatedAt          time.Time
+	CompactionScaffold bool
 }
 
 // BeginGeneration inserts a live generation row.
@@ -100,12 +101,13 @@ func (db *DB) ArchiveTurns(generationID string, turns []ArchivedTurn, blobThresh
 
 		res, err := tx.Exec(
 			`INSERT INTO generation_turns
-			 (generation_id, turn_seq, role, content, content_blob_hash, tool_calls, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			 (generation_id, turn_seq, role, content, content_blob_hash, tool_calls, created_at, compaction_scaffold)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			generationID, t.TurnSeq, t.Role,
 			contentArg, blobHashArg,
 			nullString(t.ToolCalls),
 			at.UTC().Format(time.RFC3339),
+			t.CompactionScaffold,
 		)
 		if err != nil {
 			return fmt.Errorf("archive turn %d: %w", t.TurnSeq, err)
@@ -156,7 +158,7 @@ func (db *DB) NextArchivedTurnSeq(generationID string) (int, error) {
 // refs transparently.
 func (db *DB) TurnsForGeneration(generationID string) ([]ArchivedTurn, error) {
 	rows, err := db.sqlDB.Query(
-		`SELECT id, turn_seq, role, content, content_blob_hash, tool_calls, created_at
+		`SELECT id, turn_seq, role, content, content_blob_hash, tool_calls, created_at, compaction_scaffold
 		 FROM generation_turns
 		 WHERE generation_id = ?
 		 ORDER BY turn_seq ASC`,
@@ -177,11 +179,12 @@ func (db *DB) TurnsForGeneration(generationID string) ([]ArchivedTurn, error) {
 		BlobHash  sql.NullString
 		ToolCalls sql.NullString
 		Created   string
+		Scaffold  bool
 	}
 	var raw []rawTurn
 	for rows.Next() {
 		var r rawTurn
-		if err := rows.Scan(&r.ID, &r.TurnSeq, &r.Role, &r.Content, &r.BlobHash, &r.ToolCalls, &r.Created); err != nil {
+		if err := rows.Scan(&r.ID, &r.TurnSeq, &r.Role, &r.Content, &r.BlobHash, &r.ToolCalls, &r.Created, &r.Scaffold); err != nil {
 			return nil, fmt.Errorf("scan turn: %w", err)
 		}
 		raw = append(raw, r)
@@ -194,9 +197,10 @@ func (db *DB) TurnsForGeneration(generationID string) ([]ArchivedTurn, error) {
 	out := make([]ArchivedTurn, len(raw))
 	for i, r := range raw {
 		t := ArchivedTurn{
-			ID:      r.ID,
-			TurnSeq: r.TurnSeq,
-			Role:    r.Role,
+			ID:                 r.ID,
+			TurnSeq:            r.TurnSeq,
+			Role:               r.Role,
+			CompactionScaffold: r.Scaffold,
 		}
 		if r.BlobHash.Valid {
 			resolved, err := db.GetBlob(r.BlobHash.String)

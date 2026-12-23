@@ -162,9 +162,9 @@ func rolloverAndContinue(ctx context.Context, r *Runner, p provider.Provider, mo
 	fresh = r.appendSkillBodies(fresh)
 	markCacheAnchor(fresh)
 	fresh = append(fresh,
-		schema.ChatMessage{Role: schema.RoleUser, Content: goal},
-		schema.ChatMessage{Role: schema.RoleAssistant, Content: "Progress summary (earlier transcript was compacted to fit the context budget):\n\n" + seedDigest},
-		schema.ChatMessage{Role: schema.RoleUser, Content: continueInstruction(r.hasTool("transcript_read"))},
+		schema.ChatMessage{Role: schema.RoleUser, Content: goal, CompactionScaffold: true},
+		schema.ChatMessage{Role: schema.RoleAssistant, Content: "Progress summary (earlier transcript was compacted to fit the context budget):\n\n" + seedDigest, CompactionScaffold: true},
+		schema.ChatMessage{Role: schema.RoleUser, Content: continueInstruction(r.hasTool("transcript_read")), CompactionScaffold: true},
 	)
 	// The slice above REPLACES the wire the cursor indexes into, so a cursor
 	// carried over from the discarded window would be past the end of the new

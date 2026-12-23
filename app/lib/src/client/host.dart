@@ -200,28 +200,34 @@ class HostRegistry extends ChangeNotifier {
   /// known is left alone: its stream is the fresher truth, and a host being
   /// down is not a reason to forget it.
   Future<void> discover() async {
-    final specs = await discovery();
-    _discovered = true;
     var added = false;
-    for (final spec in specs) {
-      final known = _hosts.any(
-        (host) => host.name == spec.name && host.kind == spec.kind,
-      );
-      if (known) continue;
-      final host = Host(
-        name: spec.name,
-        kind: spec.kind,
-        client: spec.client,
-        fleet: _fleetFor(spec.client),
-        via: spec.via,
-        destination: spec.destination,
-        url: spec.url,
-      );
-      host.start();
-      _hosts.add(host);
-      added = true;
+    try {
+      final specs = await discovery();
+      for (final spec in specs) {
+        final known = _hosts.any(
+          (host) => host.name == spec.name && host.kind == spec.kind,
+        );
+        if (known) continue;
+        final host = Host(
+          name: spec.name,
+          kind: spec.kind,
+          client: spec.client,
+          fleet: _fleetFor(spec.client),
+          via: spec.via,
+          destination: spec.destination,
+          url: spec.url,
+        );
+        host.start();
+        _hosts.add(host);
+        added = true;
+      }
+    } finally {
+      // The pass is over either way: a discovery that failed has still
+      // answered, so a page waiting on it must not keep waiting.
+      final first = !_discovered;
+      _discovered = true;
+      if (added || first) notifyListeners();
     }
-    if (added) notifyListeners();
   }
 
   /// Stops, disposes and drops [name], and notifies (spec D9).

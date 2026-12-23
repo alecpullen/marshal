@@ -59,6 +59,7 @@ class FleetStore extends ChangeNotifier {
   final _states = <String, _HostState>{};
   final _wiring = <String, _HostWiring>{};
   final _read = <String>{};
+  bool _sawDiscovery = false;
   bool _disposed = false;
 
   /// The clock a relative age is read against. Injected so a test (and
@@ -605,6 +606,12 @@ class FleetStore extends ChangeNotifier {
   void _hostsChanged() {
     if (_disposed) return;
     var changed = false;
+    // Discovery coming back changes what a page waits for even when the list
+    // of hosts does not change, so that flip is a change of its own.
+    if (_registry.discovered != _sawDiscovery) {
+      _sawDiscovery = _registry.discovered;
+      changed = true;
+    }
     final listed = {for (final owner in _registry.hosts) owner.name};
     for (final name in _states.keys.toList(growable: false)) {
       if (listed.contains(name)) continue;

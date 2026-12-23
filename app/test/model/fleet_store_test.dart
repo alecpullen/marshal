@@ -197,6 +197,33 @@ void main() {
     );
   });
 
+  test('a discovery that fails stops the wait and tells listeners', () async {
+    final registry = HostRegistry(
+      discovery: () async => throw StateError('marshal is not executable'),
+    );
+    final store = FleetStore(registry);
+    addTearDown(() {
+      store.dispose();
+      registry.dispose();
+    });
+    var told = 0;
+    store.addListener(() => told++);
+    expect(
+      store.awaitsRead('local'),
+      isTrue,
+      reason: 'before discovery answers, the host may still be listed',
+    );
+
+    await expectLater(registry.discover(), throwsStateError);
+    expect(registry.discovered, isTrue);
+    expect(
+      store.awaitsRead('local'),
+      isFalse,
+      reason: 'a failed discovery has answered: nothing more will read it',
+    );
+    expect(told, greaterThan(0), reason: 'the page listening is rebuilt');
+  });
+
   test('a refresh reads the models beside the snapshot', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

@@ -2025,6 +2025,26 @@ class BridgeClient {
   Future<void> setMode(String sessionId, ModeRequest request) =>
       _post('/api/sessions/${Uri.encodeComponent(sessionId)}/mode', request);
 
+  /// GET /api/sessions/{id}/agent-options: the model and effort an external
+  /// agent offers for this session. Options is empty when the agent has not
+  /// said what it offers, and an older daemon answers 404.
+  Future<AgentOptions> agentOptions(String sessionId) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/agent-options',
+    AgentOptions.fromJson,
+  );
+
+  /// POST /api/sessions/{id}/agent-options: chooses one of the session's
+  /// external agent options, and answers the options with the choice made.
+  Future<AgentOptions> setAgentOption(
+    String sessionId,
+    AgentOptionRequest request,
+  ) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/agent-options',
+    AgentOptions.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
   /// GET /api/sessions/{id}/access: the session's committed access tuple.
   /// A mode without editing is a session the user can only read.
   Future<AccessState> access(String sessionId) => _objectOf(

@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
+import 'agent_options_model.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'setup_model.dart';
 
@@ -103,6 +104,7 @@ class NewWorkChip {
     this.name,
     this.value, {
     this.options = const [],
+    this.details = const {},
     this.note,
   });
 
@@ -114,6 +116,10 @@ class NewWorkChip {
 
   /// Every value a menu offers, the current one included.
   final List<String> options;
+
+  /// What a menu says about a value, in the agent's own words where it has
+  /// them: the option's description, by its label.
+  final Map<String, String> details;
 
   /// What a pill's tooltip says when there is nothing to choose: either why
   /// the value is what it is, or the phase that brings the choice.
@@ -494,6 +500,11 @@ class NewWorkModel extends ChangeNotifier {
   /// null is Marshal's own.
   String? _projectAgent;
 
+  /// The person's chosen value per option id of the external agent the Agent
+  /// chip holds. An option with no entry is the agent's own setting, which
+  /// sends nothing.
+  final Map<String, String> _optionChoices = {};
+
   /// Whether the person picked the Agent chip themselves. Until they do, it
   /// follows the project's default, and the request leaves the agent out so
   /// the bridge resolves that same default.
@@ -610,18 +621,134 @@ class NewWorkModel extends ChangeNotifier {
   /// The chips the dialog draws, in order: each with its value, the values a
   /// menu offers, and — where nothing can be chosen — the line its pill's
   /// tooltip gives.
-  List<NewWorkChip> get chips => [
-    for (final entry in _choices.entries)
+  List<NewWorkChip> get chips {
+    final result = <NewWorkChip>[];
+    for (final name in _choices.keys) {
       // A host that cannot answer for agents draws no Agent chip at all: it
       // would offer only the value already set.
-      if (entry.key != agentChip || _current.agents != null)
+      if (name == agentChip && _current.agents == null) continue;
+      result.add(
         NewWorkChip(
-          entry.key,
-          _chipValue(entry.key),
-          options: _optionsFor(entry.key, _chipValue(entry.key)),
-          note: _chipNote(entry.key),
+          name,
+          _chipValue(name),
+          options: _optionsFor(name, _chipValue(name)),
+          details: _chipDetails(name),
+          note: _chipNote(name),
         ),
-  ];
+      );
+      if (name == 'Model' && _optionForChip('Effort') != null) {
+        result.add(
+          NewWorkChip(
+            'Effort',
+            _chipValue('Effort'),
+            options: _optionsFor('Effort', _chipValue('Effort')),
+            details: _chipDetails('Effort'),
+            note: _chipNote('Effort'),
+          ),
+        );
+      }
+    }
+    return result;
+  }
+
+  /// The model and effort the external agent the Agent chip holds offers, as
+  /// the start composer draws them. Empty for Marshal's own agent.
+  List<AgentOptionView> get agentOptions {
+    final entry = _chosenEntry;
+    if (entry == null) return const [];
+    return List.unmodifiable([
+      for (final option in entry.options ?? const <AgentOption>[])
+        _optionView(option),
+    ]);
+  }
+
+  /// Chooses one value of the Agent chip's external agent options; an empty
+  /// [value] returns that option to the agent's own setting.
+  void chooseAgentOption(String id, String value) {
+    final entry = _chosenEntry;
+    if (entry == null) return;
+    AgentOption? option;
+    for (final candidate in entry.options ?? const <AgentOption>[]) {
+      if (candidate.id == id) {
+        option = candidate;
+        break;
+      }
+    }
+    if (option == null) return;
+    if (value.isEmpty) {
+      if (_optionChoices.remove(id) == null) return;
+    } else {
+      if (!option.values.any((v) => v.value == value)) return;
+      if (_optionChoices[id] == value) return;
+      _optionChoices[id] = value;
+    }
+    notifyListeners();
+  }
+
+  /// The entry the Agent chip holds, or null for Marshal's own.
+  ExternalAgent? get _chosenEntry {
+    final name = _agentChoice;
+    return name == null ? null : _agentList[name];
+  }
+
+  /// The option a chip names: the model or the effort of the chosen external
+  /// agent, when it offered one.
+  AgentOption? _optionForChip(String name) {
+    final entry = _chosenEntry;
+    if (entry == null) return null;
+    final category = switch (name) {
+      'Model' => 'model',
+      'Effort' => 'thought_level',
+      _ => null,
+    };
+    if (category == null) return null;
+    for (final option in entry.options ?? const <AgentOption>[]) {
+      if (option.category == category) return option;
+    }
+    return null;
+  }
+
+  AgentOptionView _optionView(AgentOption option) {
+    final chosen = _optionChoices[option.id] ?? '';
+    String? currentName;
+    if (chosen.isNotEmpty) {
+      for (final value in option.values) {
+        if (value.value == chosen) {
+          currentName = value.name;
+          break;
+        }
+      }
+    }
+    return AgentOptionView(
+      id: option.id,
+      isModel: option.category == 'model',
+      name: option.name,
+      currentName: currentName,
+      values: List.unmodifiable([
+        for (final value in option.values)
+          (
+            value: value.value,
+            name: value.name,
+            description: (value.description ?? '').trim().isEmpty
+                ? null
+                : value.description,
+          ),
+      ]),
+    );
+  }
+
+  /// The label an option's chip shows: the value the person chose by its name,
+  /// or the agent's own setting.
+  static const _agentOwn = "The agent's own";
+
+  /// The label of [value] among [option]'s values, or null when it is not one.
+  static String? _valueName(AgentOption option, String value) {
+    if (value.isEmpty) return null;
+    for (final candidate in option.values) {
+      if (candidate.value == value) return candidate.name;
+    }
+    return null;
+  }
 
   /// The value a chip holds, with the ones the dialog speaks for: the Agent
   /// chip follows the project's default, the Model chip is the agent's own once
@@ -629,16 +756,44 @@ class NewWorkModel extends ChangeNotifier {
   /// project's defaults are.
   String _chipValue(String name) => switch (name) {
     agentChip => _choices[agentChip]!,
-    'Model' when agentChosen => "The agent's own",
+    'Model' when _optionForChip('Model') != null =>
+      _valueName(
+            _optionForChip('Model')!,
+            _optionChoices[_optionForChip('Model')!.id] ?? '',
+          ) ??
+          _agentOwn,
+    'Effort' when _optionForChip('Effort') != null =>
+      _valueName(
+            _optionForChip('Effort')!,
+            _optionChoices[_optionForChip('Effort')!.id] ?? '',
+          ) ??
+          _agentOwn,
+    'Model' when agentChosen => _agentOwn,
     'Permission mode' when _kind == NewWorkKind.planFirst => 'Ask',
     _ => _choices[name]!,
   };
+
+  /// What the menu says about each value of an agent option chip, in the
+  /// agent's own words.
+  Map<String, String> _chipDetails(String name) {
+    final option = _optionForChip(name);
+    if (option == null) return const {};
+    return {
+      _agentOwn: 'The agent runs its own ${name.toLowerCase()}',
+      for (final value in option.values)
+        value.name: (value.description ?? '').trim(),
+    };
+  }
 
   /// What a pill's tooltip says, where a chip has nothing to choose.
   String? _chipNote(String name) => switch (name) {
     agentChip when _agentsUnreadable => agentsUnreadable,
     agentChip => _notes[name],
-    'Model' when agentChosen => 'The agent runs its own model and effort',
+    'Model' when _optionForChip('Model') != null => null,
+    'Effort' => null,
+    'Model' when agentChosen =>
+      'Its models appear here after its first conversation or a test in '
+          'Settings › Agents',
     'Permission mode' when _kind == NewWorkKind.planFirst => planModeNote,
     _ => _notes[name],
   };
@@ -650,6 +805,21 @@ class NewWorkModel extends ChangeNotifier {
     // and offers no menu, and the mode changes in the thread.
     if (name == 'Permission mode' && _kind == NewWorkKind.planFirst) {
       return [value];
+    }
+    // An external agent's own model and effort: what it offers, plus the
+    // agent's own setting that sends nothing.
+    if (name == 'Model' || name == 'Effort') {
+      final option = _optionForChip(name);
+      if (option != null) {
+        return [
+          _agentOwn,
+          if (value != _agentOwn) value,
+          for (final candidate in option.values)
+            if (candidate.name != _agentOwn && candidate.name != value)
+              candidate.name,
+        ];
+      }
+      if (name == 'Model' && agentChosen) return [value];
     }
     final seen = <String>{};
     return [
@@ -673,6 +843,19 @@ class NewWorkModel extends ChangeNotifier {
 
   /// Whether a start would run on an agent other than Marshal's own.
   bool get agentChosen => _agentChoice != null;
+
+  /// The option choices to send with a start, in the agent's own option order.
+  /// Null when the Agent chip is Marshal's own or nothing was chosen.
+  Map<String, String>? get _chosenOptions {
+    final entry = _chosenEntry;
+    if (entry == null) return null;
+    final chosen = <String, String>{
+      for (final option in entry.options ?? const <AgentOption>[])
+        if ((_optionChoices[option.id] ?? '').isNotEmpty)
+          option.id: _optionChoices[option.id]!,
+    };
+    return chosen.isEmpty ? null : chosen;
+  }
 
   /// The entry the Agent chip holds, or null for Marshal's own. It is the
   /// name an entry is stored under, not the title the chip draws.
@@ -785,7 +968,9 @@ class NewWorkModel extends ChangeNotifier {
   /// on the project's default while they have not made one.
   void _settleAgentChip() {
     final chosen = _agentChosen ? _agentChoice : _projectAgent;
-    _choices[agentChip] = chosen == null ? marshalAgent : _agentValue(chosen);
+    final next = chosen == null ? marshalAgent : _agentValue(chosen);
+    if (_choices[agentChip] != next) _optionChoices.clear();
+    _choices[agentChip] = next;
   }
 
   List<String> get chipNames => List.unmodifiable(_choices.keys);
@@ -918,6 +1103,24 @@ class NewWorkModel extends ChangeNotifier {
   /// the project is kept when that host lists it, and the lists are read again
   /// (decision 7) while the prompt and the kind stay as they are.
   void setChoice(String name, String value) {
+    // An external agent's model and effort are chosen by value, under the
+    // option's own id, and "The agent's own" clears the choice.
+    if (name == 'Model' || name == 'Effort') {
+      final option = _optionForChip(name);
+      if (option != null) {
+        if (_chipValue(name) == value) return;
+        if (!_optionsFor(name, _chipValue(name)).contains(value)) return;
+        chooseAgentOption(
+          option.id,
+          value == _agentOwn
+              ? ''
+              : option.values.firstWhere((v) => v.name == value).value,
+        );
+        return;
+      }
+      // No agent option of this name: Marshal's own Model chip keeps the
+      // declared choices below.
+    }
     final current = _choices[name];
     if (current == null || current == value) return;
     if (!_optionsFor(name, current).contains(value)) return;
@@ -931,6 +1134,7 @@ class NewWorkModel extends ChangeNotifier {
       // The person's own choice stands until they make another one: only a
       // chip nobody touched follows the project's default.
       _agentChosen = true;
+      if (_choices[name] != value) _optionChoices.clear();
       _choices[name] = value;
       notifyListeners();
       return;
@@ -1085,6 +1289,7 @@ class NewWorkModel extends ChangeNotifier {
     // themselves; the bridge decides otherwise.
     final isolated = planning && !_workspaceChosen ? null : workspace;
     final agent = _agentForRequest;
+    final agentOptions = _chosenOptions;
     final SpawnRequest request;
     try {
       request = SpawnRequest(
@@ -1097,6 +1302,7 @@ class NewWorkModel extends ChangeNotifier {
           baseBranch,
           isolated,
           agent,
+          agentOptions,
         ),
         // An agent started with nothing to do carries no first turn at all:
         // the route spawns it idle and its thread takes the first prompt,
@@ -1115,6 +1321,11 @@ class NewWorkModel extends ChangeNotifier {
         // so one project's setting decides what a start runs on wherever it is
         // started from.
         agent: agent,
+        // Only the options a person chose on this agent: an unset option runs
+        // on the agent's own setting.
+        agentOptions: agentOptions == null || agentOptions.isEmpty
+            ? null
+            : agentOptions,
       );
     } catch (error) {
       // Building the request can fail by itself — a range the platform refuses
@@ -1234,6 +1445,7 @@ class NewWorkModel extends ChangeNotifier {
     String? baseBranch,
     bool? isolated,
     String? agent,
+    Map<String, String>? agentOptions,
   ) {
     final content = [
       // The kind is part of the content: the same draft started as an agent
@@ -1252,6 +1464,10 @@ class NewWorkModel extends ChangeNotifier {
       // The agent is part of the content: the same draft started on Marshal
       // and on an entry is different work, so it is a different request.
       agent ?? '',
+      // The agent's options are part of the content too: the same draft on
+      // the same agent with another model is different work.
+      if (agentOptions != null)
+        for (final entry in agentOptions.entries) '${entry.key}=${entry.value}',
     ].join('\u0000');
     if (_requestId == null || _requestIdContent != content) {
       _requestIdContent = content;

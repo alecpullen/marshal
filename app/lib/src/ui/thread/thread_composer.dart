@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../model/agent_options_model.dart';
 import '../../model/child_thread_model.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/composer_model.dart';
@@ -60,6 +61,8 @@ class ThreadComposer extends StatefulWidget {
     required this.model,
     required this.view,
     this.recipient,
+    this.agentOptions,
+    this.agentTitle,
     this.onMode,
     this.onModel,
     this.onOpenHost,
@@ -72,6 +75,15 @@ class ThreadComposer extends StatefulWidget {
 
   final ComposerModel model;
   final ThreadViewState view;
+
+  /// The external agent's model and effort options, when this thread runs on
+  /// one: the composer draws its chips from what the agent offers, and shows a
+  /// refused change under the field.
+  final AgentOptionsModel? agentOptions;
+
+  /// The external agent's title, as its tooltips name it. Null on Marshal's
+  /// own agent, whose model chip stays as it was.
+  final String? agentTitle;
 
   /// The reference slot above the field: removable chips and the exact block
   /// a send carries (supervisor design D3). Null leaves the composer as it
@@ -237,11 +249,25 @@ class _ThreadComposerState extends State<ThreadComposer> {
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: AnimatedBuilder(
-        animation: Listenable.merge([widget.model, widget.view]),
+        animation: Listenable.merge([
+          widget.model,
+          widget.view,
+          if (widget.agentOptions != null) widget.agentOptions!,
+        ]),
         builder: (context, _) {
           final e = Ember.of(context);
           final model = widget.model;
           final failure = model.failure;
+          final options = widget.agentOptions;
+          final agentTitle = widget.agentTitle;
+          final external = agentTitle != null;
+          final modelOption = options?.options
+              .where((option) => option.isModel)
+              .firstOrNull;
+          final effortOption = options?.options
+              .where((option) => !option.isModel)
+              .firstOrNull;
+          final optionsFailure = options?.failure;
           final recipient = widget.recipient;
           final pending = widget.view.pendingSend;
           final receipt = model.draftReceipt;
@@ -283,7 +309,15 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 readOnly: model.readOnly,
                 readOnlyReason: model.readOnlyReason,
                 mode: model.permissionMode,
-                model: model.model,
+                model: external ? modelOption?.currentName : model.model,
+                modelTooltip: external ? "$agentTitle's model" : 'Model',
+                modelChoices: _choicesFor(options, modelOption),
+                effort: external ? effortOption?.currentName : null,
+                effortTooltip: external ? "$agentTitle's effort" : 'Effort',
+                effortChoices: _choicesFor(options, effortOption),
+                menuFooter: model.running
+                    ? 'Applies from your next message'
+                    : null,
                 onSend: model.readOnly ? null : () => unawaited(_send()),
                 onStop: model.running ? model.stop : null,
                 onMode: widget.onMode,
@@ -423,6 +457,11 @@ class _ThreadComposerState extends State<ThreadComposer> {
                   padding: const EdgeInsets.only(top: Space.s4),
                   child: Text(failure, style: e.small.tint(e.err)),
                 ),
+              if (optionsFailure != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: Space.s4),
+                  child: Text(optionsFailure, style: e.small.tint(e.err)),
+                ),
             ],
           );
         },
@@ -458,6 +497,24 @@ class _ThreadComposerState extends State<ThreadComposer> {
         ],
       ),
     );
+  }
+
+  /// The choices an option's menu offers, in the agent's order, with the value
+  /// in use marked. Null when there is no option to choose from.
+  List<MenuChoice>? _choicesFor(
+    AgentOptionsModel? options,
+    AgentOptionView? option,
+  ) {
+    if (options == null || option == null) return null;
+    return [
+      for (final value in option.values)
+        MenuChoice(
+          value.name,
+          value.description ?? '',
+          selected: value.name == option.currentName,
+          onSelect: () => unawaited(options.choose(option.id, value.value)),
+        ),
+    ];
   }
 
   /// The open suggestion menu, as the kit draws it, or null when none is open.

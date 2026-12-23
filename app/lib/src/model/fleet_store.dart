@@ -771,6 +771,7 @@ class FleetStore extends ChangeNotifier {
       'model': model,
       'provider': delta.provider ?? '',
       'preset': delta.preset ?? '',
+      'effort': delta.effort ?? '',
     };
   }
 

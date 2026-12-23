@@ -138,6 +138,7 @@ import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
 import 'package:marshal_app/src/model/agents_model.dart';
+import 'package:marshal_app/src/model/agent_options_model.dart';
 import 'package:marshal_app/src/model/agent_registry_model.dart';
 import 'package:marshal_app/src/model/watches_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' as wmodel;
@@ -5452,6 +5453,22 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'composer · external agent options',
+    ready: () => _externalComposer(withOptions: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalComposer(withOptions: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · external agent without options',
+    ready: () => _externalComposer(withOptions: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalComposer(withOptions: false, state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'plan run',
     ready: () => _runScreen(),
     states: {
@@ -6220,6 +6237,34 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · external agent options',
+    ready: () => _externalThreadScreen(withOptions: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalThreadScreen(withOptions: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · external agent without options',
+    ready: () => _externalThreadScreen(withOptions: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalThreadScreen(withOptions: false, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · external agent refused change',
+    ready: () => _externalThreadScreen(withOptions: true, refused: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalThreadScreen(
+          withOptions: true,
+          refused: true,
+          state: kind,
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'thread with inspector',
     ready: () => _threadScreen(inspector: _inspectorState()),
     states: {
@@ -6789,6 +6834,114 @@ const requiredStates = {
   StateKind.unavailable,
   StateKind.unauthorized,
 };
+
+/// A thread on an external agent, with the model and effort it answers on.
+model.ThreadRef _externalAgentThread({
+  String? modelName = 'Opus 5.6',
+  String? effort = 'High',
+}) => model.ThreadRef(
+  host: 'local',
+  id: 'a-ext',
+  project: '/home/u/marshal',
+  title: 'Fix the login bug',
+  kind: model.ThreadKind.agent,
+  status: model.ThreadStatus.idle,
+  headline: 'Waiting for your next message',
+  agent: 'Claude Agent',
+  model: modelName,
+  effort: effort,
+  lastActive: DateTime.utc(2026, 11, 17, 4, 10),
+);
+
+contract.AgentOptions _agentOptions({String current = 'opus'}) =>
+    contract.AgentOptions(
+      options: [
+        contract.AgentOption(
+          id: 'model',
+          category: 'model',
+          name: 'Model',
+          current: current,
+          values: const [
+            contract.AgentOptionValue(
+              value: 'sonnet',
+              name: 'Sonnet 5',
+              description: 'Balanced',
+            ),
+            contract.AgentOptionValue(
+              value: 'opus',
+              name: 'Opus 5.6',
+              description: 'Most capable',
+            ),
+          ],
+        ),
+        const contract.AgentOption(
+          id: 'effort',
+          category: 'thought_level',
+          name: 'Effort',
+          current: 'high',
+          values: [
+            contract.AgentOptionValue(
+              value: 'low',
+              name: 'Low',
+              description: 'Answers quickly',
+            ),
+            contract.AgentOptionValue(
+              value: 'high',
+              name: 'High',
+              description: 'Thinks more',
+            ),
+          ],
+        ),
+      ],
+    );
+
+/// An external agent's options for a fixture, read once it is built. A
+/// [refused] fixture tries one change the daemon refuses, so the composer draws
+/// the refusal under the field.
+AgentOptionsModel _externalOptions({
+  bool withOptions = true,
+  bool refused = false,
+}) {
+  final model = AgentOptionsModel(
+    read: () async => withOptions
+        ? _agentOptions()
+        : const contract.AgentOptions(options: []),
+    set: (id, value) async => refused
+        ? throw BridgeFailure(409, '{"error":"the agent no longer offers it"}')
+        : _agentOptions(current: 'opus'),
+  );
+  if (refused) {
+    unawaited(model.refresh().then((_) => model.choose('model', 'opus')));
+  } else {
+    unawaited(model.refresh());
+  }
+  return model;
+}
+
+Widget _externalThreadScreen({
+  required bool withOptions,
+  bool refused = false,
+  StateKind? state,
+}) {
+  final view = ThreadViewState();
+  final composer = ComposerModel.fixture(view: view);
+  final options = _externalOptions(withOptions: withOptions, refused: refused);
+  return _threadScreen(
+    thread: _externalAgentThread(
+      modelName: withOptions ? 'Opus 5.6' : null,
+      effort: withOptions ? 'High' : null,
+    ),
+    view: view,
+    state: state,
+    composer: ThreadComposer(
+      model: composer,
+      view: view,
+      agentOptions: options,
+      agentTitle: 'Claude Agent',
+    ),
+    inspector: _inspectorState(tab: InspectorTab.overview),
+  );
+}
 
 /// The thread the screen cases show.
 model.ThreadRef get _threadRef => model.ThreadRef(
@@ -10101,6 +10254,53 @@ NewWorkModel _composerModel() => NewWorkModel(
   options: const {},
   notes: const {},
 );
+
+/// A start composer whose Agent chip holds an external agent: with the model
+/// and effort it last offered ([withOptions]), or none yet, which leaves the
+/// Model chip on the agent's own and its note naming where models appear.
+NewWorkModel _externalComposerModel({required bool withOptions}) =>
+    NewWorkModel(
+      defaults: NewWorkDefaults.fromProject(
+        const contract.ProjectStatus(
+          root: '/home/u/marshal',
+          available: true,
+          trust: contract.TrustState.trustTrusted,
+          isolation: 'available',
+        ),
+      ),
+      recentPrompts: () async => const contract.RecentPrompts(prompts: []),
+      issues: (project) async => const [],
+      recipes: () async => const [],
+      spawn: (request) async => const contract.SpawnResult(agentID: 'a-9'),
+      options: const {},
+      notes: const {},
+      agents: (project) async => contract.ExternalAgents(
+        agents: {
+          'claude-agent': contract.ExternalAgent(
+            command: 'claude-agent',
+            title: 'Claude Agent',
+            options: withOptions ? _agentOptions().options : null,
+          ),
+        },
+        detected: const [],
+        projects: const [],
+        keyStore: 'keychain',
+        allowed: true,
+      ),
+      projectAgent: (project) async => 'claude-agent',
+    );
+
+/// The start composer with an external agent chosen and its overrides open,
+/// so the Model and Effort chips are what the shot shows.
+Widget _externalComposer({required bool withOptions, StateKind? state}) =>
+    ProjectComposer(
+      model: _externalComposerModel(withOptions: withOptions),
+      project: '/home/u/marshal',
+      host: 'local',
+      now: shellNow,
+      state: state,
+      initialOptionsOpen: true,
+    );
 
 /// One project's composer (agent-first Studio, task 2) with its unfinished
 /// [drafts] in the Options menu, or with none.

@@ -397,7 +397,11 @@ func (s *Server) factoryToolProjects(w http.ResponseWriter, c MCPClient, id json
 				capabilities = append(capabilities, factoryCapabilityDelegatedAnswer)
 			}
 		}
-		entry := map[string]any{"projectId": grant.ProjectID, "capabilities": capabilities}
+		identity := s.factoryProjectIdentityOf(context.Background(), root)
+		entry := map[string]any{"projectId": grant.ProjectID, "capabilities": capabilities, "name": identity.Name}
+		if identity.Repository != "" {
+			entry["repository"] = identity.Repository
+		}
 		if s.factoryAuth.grantAllows(grant, factoryCapabilityApproveAndQueue) {
 			// The authority an approve call must claim, so the assertion can
 			// match the configuration instead of guessing.
@@ -6406,7 +6410,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        factoryToolProjects,
-			"description": "List the opaque project ids this client holds factory authority on, with the capabilities it holds on each. Call factory_defaults on a project for what a draft there inherits and which fields a draft must send itself.",
+			"description": "List the opaque project ids this client holds factory authority on, with the capabilities it holds on each. Call factory_defaults on a project for what a draft there inherits and which fields a draft must send itself. Each entry also carries the project's name and, when its origin remote is known, its repository as host/owner/repo, to match against a checkout's own remote.",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{},

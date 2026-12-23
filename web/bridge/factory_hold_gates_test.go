@@ -308,6 +308,65 @@ func TestHeldActionsGateEveryKind(t *testing.T) {
 	}
 }
 
+func TestUnnamedHoldAdmitsReleaseAndExtend(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	item := FactoryItem{ID: "i1", State: "implementing", Hold: &contract.FactoryItemHold{
+		ID: "hold-1", State: contract.FactoryHoldInForce,
+		Owner: contract.Actor{Kind: contract.ActorUnidentified}, Reason: "fixing the UI by hand",
+	}}
+	p := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorUnidentified}}
+	open := map[string]bool{"set_priority": true, "rank": true, "take_over": true, "link_pr": true, "refresh_pr_evidence": true, "assess_completion": true}
+	unnamed := map[string]bool{"release_hold": true, "extend_hold": true}
+	for _, kind := range factoryActionKinds {
+		err := factoryHoldAdmits(item, FactoryCommand{Kind: kind}, p, now)
+		if open[kind] || unnamed[kind] {
+			if err != nil {
+				t.Errorf("unidentified %s = %v, want it allowed", kind, err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "unidentified holds this item") {
+			t.Errorf("unidentified %s = %v, want the owner conflict", kind, err)
+		}
+	}
+	if err := factoryHoldAdmits(item, FactoryCommand{Kind: "release_hold"}, nil, now); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "authenticated principal required") {
+		t.Errorf("release with no principal = %v, want the authenticated principal refusal", err)
+	}
+}
+
+func TestUnnamedHoldRefusesNamedCallers(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	item := FactoryItem{ID: "i1", State: "implementing", Hold: &contract.FactoryItemHold{
+		ID: "hold-1", State: contract.FactoryHoldInForce,
+		Owner: contract.Actor{Kind: contract.ActorUnidentified}, Reason: "fixing the UI by hand",
+	}}
+	callers := map[string]*factoryPrincipal{
+		"agent":  {Actor: contract.Actor{Kind: contract.ActorAgent, Name: "agent-1"}},
+		"client": {Actor: contract.Actor{Kind: contract.ActorClient, Name: "laptop"}},
+		"person": {Actor: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}},
+	}
+	for name, p := range callers {
+		for _, kind := range []string{"release_hold", "extend_hold"} {
+			err := factoryHoldAdmits(item, FactoryCommand{Kind: kind}, p, now)
+			if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "unidentified holds this item") {
+				t.Errorf("%s %s = %v, want the owner conflict", name, kind, err)
+			}
+		}
+	}
+}
+
+func TestNamedHoldRefusesUnidentifiedCaller(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	item := FactoryItem{ID: "i1", State: "implementing", Hold: heldFact()}
+	p := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorUnidentified}}
+	for _, kind := range []string{"release_hold", "extend_hold"} {
+		err := factoryHoldAdmits(item, FactoryCommand{Kind: kind}, p, now)
+		if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "alice holds this item") {
+			t.Errorf("unidentified %s = %v, want the owner conflict", kind, err)
+		}
+	}
+}
+
 func TestUnnamedStudioHoldIsUnidentified(t *testing.T) {
 	item := holdTestItem(t)
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)

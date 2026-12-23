@@ -82,6 +82,23 @@ func factoryHoldOwnedBy(h contract.FactoryItemHold, a contract.Actor) bool {
 	return h.Owner.Name == a.Name
 }
 
+// factoryHoldUnnamedPair reports whether neither the hold's owner nor the
+// caller can be told apart from anyone else: the owner is unidentified or has
+// no name, and the caller is unidentified. The daemon's own owner is named by
+// its kind, so it is never unnamed.
+func factoryHoldUnnamedPair(h contract.FactoryItemHold, a contract.Actor) bool {
+	if a.Kind != contract.ActorUnidentified {
+		return false
+	}
+	switch h.Owner.Kind {
+	case contract.ActorUnidentified:
+		return true
+	case contract.ActorOwner, contract.ActorFactory:
+		return false
+	}
+	return strings.TrimSpace(h.Owner.Name) == ""
+}
+
 func factoryActorLabel(a contract.Actor) string {
 	switch a.Kind {
 	case contract.ActorOwner:
@@ -538,6 +555,15 @@ func factoryHoldAdmits(i FactoryItem, cmd FactoryCommand, p *factoryPrincipal, n
 		}
 		return nil
 	}
+	if factoryHoldUnnamedPair(*i.Hold, factoryPrincipalActor(p)) {
+		// Neither the owner nor the caller can be told apart from anyone else,
+		// so the caller may let the hold go or extend it; every other kind is
+		// refused until the hold is released (design D1, D2).
+		switch cmd.Kind {
+		case "release_hold", "extend_hold":
+			return nil
+		}
+	}
 	return fmt.Errorf("%w: %s holds this item: %s. Take it over to act on it", ErrFactoryConflict, factoryHoldHolder(i.Hold), i.Hold.Reason)
 }
 
@@ -762,7 +788,7 @@ func factoryHoldReleaseRecorded(i *FactoryItem, hold contract.FactoryItemHold, o
 	}
 	// An unnamed owner's hold let go by an unnamed caller cannot be told apart
 	// from the owner's own release, so it is worded as the owner's.
-	bothUnidentified := hold.Owner.Kind == contract.ActorUnidentified && caller.Kind == contract.ActorUnidentified
+	bothUnidentified := factoryHoldUnnamedPair(hold, caller)
 	if p != nil && p.Actor.Kind != "" && !bothUnidentified && !factoryHoldOwnedBy(hold, caller) {
 		// The release was someone else's rather than the owner's: the words
 		// name them too, so the previous owner can read who let it go.

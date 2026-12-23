@@ -1528,6 +1528,27 @@ const (
 	factoryClosureFinishes
 )
 
+// factoryMergedWhenReady reports whether p merged the work the factory had just
+// said was ready: the item's last effect is a set_ready that completed for p's
+// head, and no decision is open. The item's state may still be the one before
+// ready, because a later pass records it.
+func factoryMergedWhenReady(i FactoryItem, p FactoryPR) bool {
+	head := strings.TrimSpace(p.HeadSHA)
+	if head == "" || p.Draft || i.Decision != nil {
+		return false
+	}
+	last := factoryLastEffect(i)
+	if last == nil || last.Kind != "set_ready" || last.Status != "completed" {
+		return false
+	}
+	if expected := strings.TrimSpace(last.ExpectedHead); expected == "" || expected != head {
+		return false
+	}
+	// Any effect still in flight means a step did not finish, so today's rule
+	// applies even when a set_ready also completed.
+	return !factoryEffectInFlight(i)
+}
+
 // factoryClosureModeOf answers what the merge or closure p does to the item's
 // run.
 //
@@ -1537,7 +1558,10 @@ const (
 // from silently cancelling work in flight and dropping a checkout the person
 // may still want. The person's own Complete and merge is the answer already
 // given: the factory made the merge itself, so the run is finished and nothing
-// is asked (design D3).
+// is asked (design D3). A merge of the very head a completed set_ready made
+// ready asks nothing either: the factory had already said the work was done and
+// the run has no step left to decide about, so it closes as a ready item's
+// merge does.
 func factoryClosureModeOf(i FactoryItem, p FactoryPR) factoryClosureMode {
 	if p.State != "merged" {
 		// A pull request closed without merging lands no work, so there is
@@ -1546,6 +1570,9 @@ func factoryClosureModeOf(i FactoryItem, p FactoryPR) factoryClosureMode {
 	}
 	if factoryDeliveryMergeFinishes(i, p) {
 		return factoryClosureFinishes
+	}
+	if factoryMergedWhenReady(i, p) {
+		return factoryClosureCloses
 	}
 	if factoryRunGoing(i) {
 		return factoryClosureAsks

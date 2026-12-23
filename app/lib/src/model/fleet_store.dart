@@ -299,6 +299,11 @@ class FleetStore extends ChangeNotifier {
   /// to empty them, and it is not a claim that the host is gone.
   String? failure(String host) => _state(host).failure;
 
+  /// Whether a snapshot read of [host] has come back since this store started,
+  /// answered or failed. It never goes back to false. False means nothing is
+  /// known of the host yet, which is loading and not a host that is silent.
+  bool hasRead(String host) => _state(host).read;
+
   /// The newest coordinator delta [host] sent, or null when it has sent none:
   /// one coordinated task's assignments and the result it reported back
   /// (agent-first Studio, task 7).
@@ -397,6 +402,7 @@ class FleetStore extends ChangeNotifier {
       if (sessionsRead == state.sessionsReads) {
         state.sessions = _sessionsFrom(sessions, state, null);
       }
+      state.read = true;
       notifyListeners();
     } catch (error) {
       if (_disposed || generation != state.generation) return;
@@ -417,6 +423,7 @@ class FleetStore extends ChangeNotifier {
         cause = (errors.$1 ?? errors.$2 ?? errors.$3)?.error ?? error;
       }
       state.failure = describeFailure(cause);
+      state.read = true;
       notifyListeners();
     }
   }
@@ -1171,6 +1178,10 @@ class _HostState {
   bool externalAgent = false;
 
   String? failure;
+
+  /// Whether a snapshot read of this host has come back since the store
+  /// started, answered or failed. It never goes back to false.
+  bool read = false;
 
   /// Who holds each agent, by agent id: what the host's last hold delta said
   /// (agent control, decision 6).

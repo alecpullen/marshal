@@ -24,7 +24,13 @@ version called "B. Labelled" from a picture of three.
     ink;
   - a repeated finding: "same finding in 3 reviews";
   - one round left: "last repair round".
-  The item's page shows all of them in full. A row that needs a person or has stopped keeps
+  Where a long turn does not fit the width the row has, it is said without who is doing
+  what ("21m, usually 9m"), and where even that does not fit, as the usual time alone, so
+  "usually 9m" is the last thing lost; the whole phrase stays in the tooltip and the label.
+  The width is measured, in every grouping.
+  The item's page says all of them in sentences: "Reviewing for 21m. This usually takes
+  9m.", "The same finding has come back in 3 reviews.", "This is the last repair round."
+  A row that needs a person or has stopped keeps
   its own sentence and shows no warning: what it asks comes first.
 - **R5. A long turn is really long.** It is reported when it has run for more than twice the
   usual time **and** for ten minutes or more. The usual time counts only turns in which the

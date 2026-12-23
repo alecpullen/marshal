@@ -76,14 +76,23 @@ class RowTail {
 @immutable
 class RowWarning {
   /// Said after the sentence: "same finding in 3 reviews".
-  const RowWarning(this.words) : usual = null;
+  const RowWarning(this.words) : usual = null, time = null;
 
   /// A turn running long, said before whatever else the sentence holds, with
-  /// the usual time in needs-you ink: "Reviewing for 21m, usually 9m".
-  const RowWarning.longTurn(this.words, {required String this.usual});
+  /// the usual time in needs-you ink: "Reviewing for 21m, usually 9m". A row
+  /// with no room for that says "21m, usually 9m", and with less still the
+  /// usual time alone, so that it is the last thing cut.
+  const RowWarning.longTurn(
+    this.words, {
+    required String this.time,
+    required String this.usual,
+  });
 
   final String words;
   final String? usual;
+
+  /// How long the turn has run, without saying what it is doing.
+  final String? time;
 
   /// The warning as one phrase.
   String get said => usual == null ? words : '$words, $usual';
@@ -222,21 +231,23 @@ class WorkRow extends StatelessWidget {
       if (sentence.isNotEmpty) sentence,
       if (warning != null && usual == null) warning.words,
     ].join(' \u00B7 ');
-    return _CutText(
-      TextSpan(
-        style: e.small.tint(ink),
-        children: [
-          if (usual != null) ...[
-            TextSpan(text: '${warning!.words}, '),
-            TextSpan(
-              text: usual,
-              style: e.small.tint(Status.needsYou.color(e)),
-            ),
-            if (rest.isNotEmpty) const TextSpan(text: ' \u00B7 '),
-          ],
-          TextSpan(text: rest),
+    TextSpan line(String? lead) => TextSpan(
+      style: e.small.tint(ink),
+      children: [
+        if (usual != null) ...[
+          if (lead != null) TextSpan(text: '$lead, '),
+          TextSpan(text: usual, style: e.small.tint(Status.needsYou.color(e))),
+          if (rest.isNotEmpty) const TextSpan(text: ' \u00B7 '),
         ],
-      ),
+        TextSpan(text: rest),
+      ],
+    );
+    return _CutText(
+      [
+        line(warning?.words),
+        // Shorter ways to say a long turn, tried in turn.
+        if (usual != null) ...[line(warning!.time), line(null)],
+      ],
       maxLines: maxLines,
       strut: _sentenceStrut(e),
       tip: !flush,
@@ -584,48 +595,62 @@ class WorkRow extends StatelessWidget {
       : Btn(action.label, onTap: action.onTap, pill: flush);
 }
 
-/// [span] on at most [maxLines] lines. Where [tip] is set and it is cut, a
-/// tooltip says it in full.
+/// The first of [spans] that fits on at most [maxLines] lines, or the last,
+/// cut. Where [tip] is set and that is not the first one whole, a tooltip says
+/// the first in full.
 class _CutText extends StatelessWidget {
   const _CutText(
-    this.span, {
+    this.spans, {
     required this.maxLines,
     required this.strut,
     required this.tip,
   });
 
-  final TextSpan span;
+  final List<TextSpan> spans;
   final int maxLines;
   final StrutStyle strut;
   final bool tip;
 
+  bool _fits(BuildContext context, TextSpan span, double width) {
+    final painter = TextPainter(
+      text: TextSpan(
+        style: DefaultTextStyle.of(context).style.merge(span.style),
+        children: span.children,
+      ),
+      maxLines: maxLines,
+      strutStyle: strut,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: width);
+    final fits = !painter.didExceedMaxLines;
+    painter.dispose();
+    return fits;
+  }
+
+  // The span's style goes on the Text itself, where the default style is
+  // merged under it as for any other line.
+  Widget _text(TextSpan span) => Text.rich(
+    TextSpan(children: span.children),
+    style: span.style,
+    maxLines: maxLines,
+    overflow: TextOverflow.ellipsis,
+    strutStyle: strut,
+  );
+
   @override
   Widget build(BuildContext context) {
-    // The span's style goes on the Text itself, where the default style is
-    // merged under it as for any other line.
-    final text = Text.rich(
-      TextSpan(children: span.children),
-      style: span.style,
-      maxLines: maxLines,
-      overflow: TextOverflow.ellipsis,
-      strutStyle: strut,
-    );
-    if (!tip) return text;
+    if (!tip && spans.length == 1) return _text(spans.single);
     return LayoutBuilder(
       builder: (context, box) {
-        final painter = TextPainter(
-          text: TextSpan(
-            style: DefaultTextStyle.of(context).style.merge(span.style),
-            children: span.children,
-          ),
-          maxLines: maxLines,
-          strutStyle: strut,
-          textDirection: Directionality.of(context),
-          textScaler: MediaQuery.textScalerOf(context),
-        )..layout(maxWidth: box.maxWidth);
-        final cut = painter.didExceedMaxLines;
-        painter.dispose();
-        return cut ? Tip(message: span.toPlainText(), child: text) : text;
+        var at = 0;
+        var fits = _fits(context, spans.first, box.maxWidth);
+        while (!fits && at < spans.length - 1) {
+          fits = _fits(context, spans[++at], box.maxWidth);
+        }
+        final text = _text(spans[at]);
+        return tip && (at > 0 || !fits)
+            ? Tip(message: spans.first.toPlainText(), child: text)
+            : text;
       },
     );
   }

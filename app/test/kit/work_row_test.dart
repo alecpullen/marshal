@@ -292,6 +292,7 @@ void main() {
         sentence: 'on studio',
         warning: const RowWarning.longTurn(
           'Reviewing for 21m',
+          time: '21m',
           usual: 'usually 9m',
         ),
       ),
@@ -307,6 +308,51 @@ void main() {
     });
     expect(inks['usually 9m'], e.warn);
     expect(inks['Reviewing for 21m, '], isNull);
+  });
+
+  testWidgets('a long turn too long for its row drops who is doing what, '
+      'and keeps it in the tooltip and the label', (tester) async {
+    const full = 'Implementing for 1h 22m, usually 19m';
+    Finder line(String words) => find.text(words, findRichText: true);
+    final handle = tester.ensureSemantics();
+    Future<void> pump(double width, {WorkRowForm form = WorkRowForm.list}) =>
+        pumpKit(
+          tester,
+          tailed(
+            width: width,
+            form: form,
+            flush: form == WorkRowForm.narrow,
+            sentence: '',
+            warning: const RowWarning.longTurn(
+              'Implementing for 1h 22m',
+              time: '1h 22m',
+              usual: 'usually 19m',
+            ),
+          ),
+        );
+    Iterable<String?> tips() =>
+        tester.widgetList<Tip>(find.byType(Tip)).map((tip) => tip.message);
+
+    await pump(600);
+    expect(line(full), findsOneWidget);
+    expect(tips(), isNot(contains(full)));
+
+    await pump(304);
+    expect(line('1h 22m, usually 19m'), findsOneWidget);
+    expect(line(full), findsNothing);
+    expect(tips(), contains(full));
+    expect(tester.getSemantics(find.byType(WorkRow)).label, contains(full));
+
+    // With less room still, the usual time is what is left.
+    await pump(160);
+    expect(line('usually 19m'), findsOneWidget);
+    expect(tips(), contains(full));
+
+    // A phone's row has two lines, and keeps the whole phrase.
+    await pump(304, form: WorkRowForm.narrow);
+    expect(tester.takeException(), isNull);
+    expect(line(full), findsOneWidget);
+    handle.dispose();
   });
 
   testWidgets('a warning follows the sentence', (tester) async {
@@ -363,6 +409,7 @@ void main() {
         scale: 1.3,
         warning: const RowWarning.longTurn(
           'Implementing for 1h 21m',
+          time: '1h 21m',
           usual: 'usually 19m',
         ),
       ),

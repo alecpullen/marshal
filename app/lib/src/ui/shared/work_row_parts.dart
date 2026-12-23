@@ -39,7 +39,7 @@ RowWarning? rowWarning(List<FactorySignalInfo> signals, {required bool asks}) {
   final usual = said.usual;
   return usual == null
       ? RowWarning(said.words)
-      : RowWarning.longTurn(said.words, usual: usual);
+      : RowWarning.longTurn(said.words, time: said.time!, usual: usual);
 }
 
 /// What a Now row about [entry] says at the end of its line and, as a

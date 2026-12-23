@@ -948,6 +948,7 @@ class _GalleryState extends State<Gallery> {
         tail: const RowTail(priority: _high, moved: _moved),
         warning: const RowWarning.longTurn(
           'Reviewing for 21m',
+          time: '21m',
           usual: 'usually 9m',
         ),
       ),

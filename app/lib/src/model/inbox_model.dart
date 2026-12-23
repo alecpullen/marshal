@@ -1356,6 +1356,9 @@ class InboxModel extends ChangeNotifier {
     List<FactoryItem> items = const [],
     FactoryItemStatus? status,
   }) {
+    // A held item's questions stay on its page, and nobody is asked for them in
+    // a list (factory hold D8).
+    if (item.hold != null) return const [];
     final ready = isListedReady(item, status);
     final asks = [
       for (final ask in asksOf(host, item, items: items, status: status))

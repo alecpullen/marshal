@@ -4,6 +4,7 @@ import '../../model/floor_model.dart' show FloorOrderSummary;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
 import '../../model/work_item_model.dart' show WorkItemView;
+import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../kit/kit.dart';
 import '../shared/phone_back.dart';
@@ -48,6 +49,7 @@ class NowPlace extends StatefulWidget {
     this.spendFor,
     this.itemPageFor,
     this.draftFor,
+    this.holdFor,
     this.downHosts = const [],
   });
 
@@ -124,6 +126,9 @@ class NowPlace extends StatefulWidget {
   /// entry that is that item's (D18). Null, or null for an item, shows the
   /// detail pane across the screen.
   final Widget? Function(String host, String itemID)? itemPageFor;
+
+  /// An item's hold commands, for *Hold…* on its row. Null draws none.
+  final HoldCommands? Function(String host, String itemID)? holdFor;
 
   /// What a person has typed on an item's asks, kept with the screen that
   /// outlives this one, so the item's page and this pane hold one answer.
@@ -240,6 +245,7 @@ class _NowPlaceState extends State<NowPlace> {
       phone: phone ? context : null,
       pageOpen: widget.id != null,
       draftFor: widget.draftFor,
+      holdFor: widget.holdFor,
       itemAsksFor: widget.itemAsksFor,
       orders: widget.orders,
       statuses: widget.statuses,
@@ -273,6 +279,7 @@ class _NowPlaceState extends State<NowPlace> {
       spendToday: widget.spendToday,
       onSelect: widget.onSelect,
       actionsFor: _rowActions,
+      menuFor: _desk.menu,
       onNewWork: widget.onNewWork,
       onOpenFullPage: widget.onOpenFullPage,
       onCloseDetail: widget.onClose,

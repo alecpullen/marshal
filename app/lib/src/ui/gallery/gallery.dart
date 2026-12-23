@@ -948,6 +948,7 @@ class _GalleryState extends State<Gallery> {
               where: 'marshal · studio-box',
               age: '1h',
               actions: [AskAction('Merge', primary: true, onTap: _noop)],
+              menu: [MenuChoice('Hold\u2026', 'You have it', onSelect: _noop)],
               onTap: _noop,
               form: form,
             ),
@@ -1061,6 +1062,15 @@ class _GalleryState extends State<Gallery> {
   ];
 
   List<Widget> _asks() => [
+    AskCard(
+      kind: AskKind.decision,
+      title: 'The work is ready to finish',
+      waiting: '7m',
+      quiet: true,
+      actions: const [
+        AskAction('Complete', onTap: null, note: 'sam holds this item'),
+      ],
+    ),
     AskCard(
       kind: AskKind.decision,
       title: 'Should recovery survive a daemon restart?',
@@ -1874,6 +1884,11 @@ class _GalleryState extends State<Gallery> {
             'Local daemon',
             'This Mac · 1 of 2 slots',
             onSelect: () {},
+          ),
+          const MenuChoice(
+            'mac-mini',
+            'Unreachable since 4:05',
+            onSelect: null,
           ),
         ],
         anchor: (context, toggle) =>

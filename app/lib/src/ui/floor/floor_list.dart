@@ -87,6 +87,7 @@ class FloorList extends StatefulWidget {
     this.actionsFor,
     this.phone = false,
     this.allActionsFor,
+    this.menuFor,
     this.onOpenFullPage,
     this.onCloseDetail,
   });
@@ -131,6 +132,10 @@ class FloorList extends StatefulWidget {
   /// [FloorListRow.action] as one button that opens the item.
   final List<AskAction> Function(BuildContext context, FloorListRow row)?
   actionsFor;
+
+  /// A row's menu, behind `⋯` on a wide row.
+  final List<MenuChoice> Function(BuildContext context, FloorListRow row)?
+  menuFor;
 
   final ValueChanged<FloorGrouping> onGrouping;
 
@@ -345,6 +350,7 @@ class _FloorListState extends State<FloorList> {
             actionsFor: widget.actionsFor,
             phone: widget.phone,
             allActionsFor: widget.allActionsFor,
+            menuFor: widget.menuFor,
           ),
         ],
       ),
@@ -368,6 +374,7 @@ class _FloorListView extends StatelessWidget {
     this.moved,
     this.selected,
     this.actionsFor,
+    this.menuFor,
     this.phone = false,
     this.allActionsFor,
   });
@@ -423,6 +430,10 @@ class _FloorListView extends StatelessWidget {
   /// [FloorListRow.action] as one button that opens the item.
   final List<AskAction> Function(BuildContext context, FloorListRow row)?
   actionsFor;
+
+  /// A row's menu, behind `⋯` on a wide row.
+  final List<MenuChoice> Function(BuildContext context, FloorListRow row)?
+  menuFor;
 
   final ValueChanged<FloorGrouping> onGrouping;
 
@@ -641,6 +652,7 @@ class _FloorListView extends StatelessWidget {
       FloorWaitGroup.ready => e.ok,
       FloorWaitGroup.checks ||
       FloorWaitGroup.queued ||
+      FloorWaitGroup.held ||
       FloorWaitGroup.paused ||
       FloorWaitGroup.merged => e.muted,
     };
@@ -777,23 +789,29 @@ class _FloorListView extends StatelessWidget {
         marks: pills,
       );
     }
-    final workRow = WorkRow(
-      status: status,
-      title: title,
-      sentence: sentence,
-      stage: StageMarker(
-        stages: floorStageLabels.length,
-        current: stage,
+    final form = narrow ? WorkRowForm.narrow : WorkRowForm.wide;
+    final workRow = LayoutBuilder(
+      builder: (context, constraints) => WorkRow(
         status: status,
-        tooltip: stageWordOf(order.stage),
+        title: title,
+        sentence: sentence,
+        stage: StageMarker(
+          stages: floorStageLabels.length,
+          current: stage,
+          status: status,
+          tooltip: stageWordOf(order.stage),
+        ),
+        where: showHosts ? order.host : null,
+        age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
+        actions: actions.length > 2 ? actions.take(2).toList() : actions,
+        menu: WorkRow.fitsMenu(context, constraints.maxWidth, form)
+            ? menuFor?.call(context, row)
+            : null,
+        selected: isSelected,
+        onTap: () => onOpen(row),
+        form: form,
+        statusTip: row.stopped ? null : waitWord(row.group),
       ),
-      where: showHosts ? order.host : null,
-      age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
-      actions: actions.length > 2 ? actions.take(2).toList() : actions,
-      selected: isSelected,
-      onTap: () => onOpen(row),
-      form: narrow ? WorkRowForm.narrow : WorkRowForm.wide,
-      statusTip: row.stopped ? null : waitWord(row.group),
     );
     if (pills.isEmpty) return workRow;
     return Column(

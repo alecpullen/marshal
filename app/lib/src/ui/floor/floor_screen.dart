@@ -62,6 +62,7 @@ class FloorScreen extends StatefulWidget {
     this.linkedItem,
     this.rowActions,
     this.allActions,
+    this.rowMenu,
     this.detailBuilder,
     this.itemPageFor,
     this.showQueue = false,
@@ -210,6 +211,10 @@ class FloorScreen extends StatefulWidget {
   /// Every action a row admits, for a phone's long press.
   final List<AskAction> Function(BuildContext context, FloorListRow row)?
   allActions;
+
+  /// A list row's menu.
+  final List<MenuChoice> Function(BuildContext context, FloorListRow row)?
+  rowMenu;
 
   /// A work item's own page, which a phone shows for the selected item (D18).
   /// Null, or null for an item, covers the list with the detail pane.
@@ -2223,6 +2228,7 @@ class _FloorScreenState extends State<FloorScreen> {
       actionsFor: widget.rowActions,
       phone: phone,
       allActionsFor: widget.allActions,
+      menuFor: widget.rowMenu,
       groups: groups,
       rowKey: _rowKey,
       grouping: widget.grouping,

@@ -2,6 +2,7 @@ import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart' show FloorOrderSummary;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
+import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../kit/kit.dart';
 import '../now/now_asks.dart';
@@ -13,12 +14,14 @@ class WorkDeskTools {
   const WorkDeskTools({
     required this.rowActions,
     required this.allActions,
+    required this.menu,
     required this.detail,
   });
 
   /// Every action a row admits, for a phone's long press.
   final List<AskAction> Function(BuildContext context, FloorListRow row)
   allActions;
+  final List<MenuChoice> Function(BuildContext context, FloorListRow row) menu;
 
   /// A row's inline actions, from the ask rules Now and the item's page use.
   final List<AskAction> Function(BuildContext context, FloorListRow row)
@@ -59,12 +62,16 @@ class WorkDesk extends StatefulWidget {
     this.modelFor,
     this.spendFor,
     this.draftFor,
+    this.holdFor,
     this.selected = false,
     this.desk,
   });
 
   /// What a person has typed on an item's asks, kept by the Studio.
   final WorkItemAskDraft Function(String host, String itemID)? draftFor;
+
+  /// An item's hold commands, for *Hold…* on its row. Null draws none.
+  final HoldCommands? Function(String host, String itemID)? holdFor;
 
   /// Whether an item is selected, whose page a phone shows over the list.
   final bool selected;
@@ -141,6 +148,7 @@ class _WorkDeskState extends State<WorkDesk> {
             FloorWaitGroup.paused ||
             FloorWaitGroup.queued => NowGroupKind.running,
             FloorWaitGroup.ready => NowGroupKind.ready,
+            FloorWaitGroup.held => NowGroupKind.held,
             FloorWaitGroup.merged => NowGroupKind.doneToday,
           };
     inbox.Ask? ask;
@@ -164,7 +172,10 @@ class _WorkDeskState extends State<WorkDesk> {
 
   List<AskAction> _rowActions(BuildContext context, FloorListRow row) {
     // A merged item has nothing left to do from a row.
-    if (row.group == FloorWaitGroup.merged) return const [];
+    if (row.group == FloorWaitGroup.merged ||
+        row.group == FloorWaitGroup.held) {
+      return const [];
+    }
     _configure();
     final entry = _entryOf(row);
     final built = _desk.rowActions(context, entry);
@@ -220,10 +231,17 @@ class _WorkDeskState extends State<WorkDesk> {
     return _desk.allActions(context, _entryOf(row));
   }
 
+  List<MenuChoice> _menu(BuildContext context, FloorListRow row) {
+    if (row.group == FloorWaitGroup.merged) return const [];
+    _configure();
+    return _desk.menu(context, _entryOf(row));
+  }
+
   void _configure() => _desk.configure(
     phone: MediaQuery.sizeOf(context).width < Layout.narrow ? context : null,
     pageOpen: widget.selected,
     draftFor: widget.draftFor,
+    holdFor: widget.holdFor,
     itemAsksFor: widget.itemAsksFor,
     orders: widget.orders,
     statuses: widget.statuses,
@@ -244,6 +262,7 @@ class _WorkDeskState extends State<WorkDesk> {
       WorkDeskTools(
         rowActions: _rowActions,
         allActions: _allActions,
+        menu: _menu,
         detail: _detail,
       ),
     );

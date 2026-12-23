@@ -116,7 +116,12 @@ class AskCard extends StatelessWidget {
     required this.actions,
     this.placement = AskPlacement.inbox,
     this.showHeader = true,
+    this.quiet = false,
   });
+
+  /// Drawn without the needs-you tone: the ask is on a held item, which is not
+  /// waiting on this person (§6).
+  final bool quiet;
 
   final AskKind kind;
 
@@ -159,7 +164,7 @@ class AskCard extends StatelessWidget {
       'At most one action of a card is primary, and it is the first.',
     );
     final e = Ember.of(context);
-    final ink = kind.blocking ? e.warn : e.muted;
+    final ink = kind.blocking && !quiet ? e.warn : e.muted;
     final source = placement == AskPlacement.thread ? null : this.source;
     final inDetail = placement == AskPlacement.detail;
     final inDeck = placement == AskPlacement.deck;
@@ -239,7 +244,7 @@ class AskCard extends StatelessWidget {
 
     if (inDetail) return content;
     return Box(
-      tone: kind.blocking ? BoxTone.attention : BoxTone.plain,
+      tone: kind.blocking && !quiet ? BoxTone.attention : BoxTone.plain,
       // Stretched so the meta row below takes the card's width: its wait sits
       // at the right end rather than reading as part of the source (§5).
       child: content,

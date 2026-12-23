@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
 import 'factory_priority.dart';
+import 'factory_hold.dart';
 import 'floor_model.dart'
     show FloorOrderSummary, FloorUnreadableRow, workerAskReason;
 import 'merge_order.dart' show shortItemID;
@@ -38,7 +39,16 @@ enum FloorGrouping { waitingOn, programme, stage }
 /// [paused] is an item a person paused (state `stopped`): it is not running,
 /// does not need the person and holds no lane, so it has its own muted group
 /// after the queue, with Resume and Close as its moves.
-enum FloorWaitGroup { ready, you, working, checks, queued, paused, merged }
+enum FloorWaitGroup {
+  ready,
+  you,
+  working,
+  checks,
+  queued,
+  held,
+  paused,
+  merged,
+}
 
 /// One row of the attention list: a work item, the group it belongs to, and
 /// the three lines the row draws.
@@ -316,6 +326,7 @@ const floorChecksGroupKey = 'checks';
 const floorQueuedGroupKey = 'queued';
 const floorMergedGroupKey = 'merged';
 const floorPausedGroupKey = 'paused';
+const floorHeldGroupKey = 'held';
 const programmeKeyPrefix = 'programme:';
 const otherWorkGroupKey = 'other';
 const stageKeyPrefix = 'stage:';
@@ -435,6 +446,8 @@ List<FloorListRow> _rows(
     if (group == null) continue;
     final since = group == FloorWaitGroup.merged
         ? mergedAt
+        : group == FloorWaitGroup.held
+        ? holdTime(order.item.hold?.since)
         : group == FloorWaitGroup.paused
         ? (_sinceOf(status) ?? lastActiveOfItem(order.item))
         : _sinceOf(status);
@@ -444,7 +457,7 @@ List<FloorListRow> _rows(
         order: order,
         group: group,
         forLabel: _forLabel(group, since, now),
-        nowLine: _nowLine(order, status, group, titles),
+        nowLine: _nowLine(order, status, group, titles, now),
         programmeLine: _programmeLine(order),
         action: switch (group) {
           FloorWaitGroup.you => _actionOf(order),
@@ -459,7 +472,9 @@ List<FloorListRow> _rows(
           inheritedFromTitle: donor.isEmpty ? null : (titles[donor] ?? donor),
         ),
         blockedQueuedCount: status?.blockedQueuedCount ?? 0,
-        stopped: (status?.cause ?? '').trim().isNotEmpty,
+        stopped:
+            group != FloorWaitGroup.held &&
+            (status?.cause ?? '').trim().isNotEmpty,
       ),
     );
   }
@@ -515,7 +530,7 @@ String floorNowLine(
     mergedToday: merged && mergedAt != null && _isToday(mergedAt, now),
   );
   final titles = <String, String>{order.item.id: _titleOf(order)};
-  return _nowLine(order, status, group ?? FloorWaitGroup.queued, titles);
+  return _nowLine(order, status, group ?? FloorWaitGroup.queued, titles, now);
 }
 
 /// Who has [order]'s next move, as a group, or null when the list leaves it
@@ -531,6 +546,13 @@ FloorWaitGroup? _waitGroupOf(
   bool includeEarlierMerges = false,
 }) {
   bool finishedRow() => mergedToday || includeEarlierMerges;
+  // A held item is someone's: it is its own group whatever it was doing (D8).
+  if (!merged &&
+      order.item.hold != null &&
+      order.item.state != 'closed' &&
+      order.item.state != 'discarded') {
+    return FloorWaitGroup.held;
+  }
   // A paused item is its own group, whatever the status says: it is not
   // running, does not need the person and holds no lane.
   if (order.item.state == 'stopped') return FloorWaitGroup.paused;
@@ -679,8 +701,10 @@ String _nowLine(
   FactoryItemStatus? status,
   FloorWaitGroup group,
   Map<String, String> titles,
+  DateTime now,
 ) {
   final item = order.item;
+  if (group == FloorWaitGroup.held) return holdRowWords(item.hold!, now);
   // A pause holds the item's next step, and the bridge's words say who paused
   // it and why. That replaces what the item was doing, but a decision or a
   // worker's request the person must answer keeps its own question.
@@ -689,6 +713,8 @@ String _nowLine(
     return paused;
   }
   switch (group) {
+    case FloorWaitGroup.held:
+      return holdRowWords(item.hold!, now);
     case FloorWaitGroup.paused:
       return pausedWordsOf(item);
     case FloorWaitGroup.ready:
@@ -810,6 +836,9 @@ String _queuedNowLine(
       final more = rest > 0 ? ' and $rest more' : '';
       return 'Waiting for ${_lower(title)}$more to finish';
     case 'need':
+      // The bridge names the holder of a held need (D9).
+      final held = waitingOnHeldWords(status);
+      if (held.isNotEmpty) return held;
       if (needs.isEmpty) return 'Waits for a need';
       final title = titles[needs.first];
       return title == null ? 'Waits for a need' : 'Waits for ${_lower(title)}';
@@ -916,6 +945,7 @@ List<FloorListGroup> _byWaitingOn(
     (FloorWaitGroup.working, floorWorkingGroupKey, 'Agents working'),
     (FloorWaitGroup.checks, floorChecksGroupKey, 'Waiting on checks'),
     (FloorWaitGroup.queued, floorQueuedGroupKey, 'Queued'),
+    (FloorWaitGroup.held, floorHeldGroupKey, heldGroupTitle),
     (FloorWaitGroup.paused, floorPausedGroupKey, 'Paused'),
     (FloorWaitGroup.merged, floorMergedGroupKey, 'Merged today'),
   ];
@@ -962,6 +992,9 @@ List<FloorListRow> _ordered(Iterable<FloorListRow> rows) {
     case FloorWaitGroup.ready:
       list.sort(_byOldestWait);
       return _afterNeeds(list);
+    // Held items read longest held first.
+    case FloorWaitGroup.held:
+      list.sort(_byOldestWait);
     case FloorWaitGroup.queued:
       list.sort((a, b) {
         final byRank = compareQueueRank(a.order, b.order);

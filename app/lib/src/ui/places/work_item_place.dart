@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/composer_model.dart';
+import '../../model/factory_hold.dart';
 import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/factory_usage_model.dart';
@@ -15,6 +16,7 @@ import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/work_item_model.dart';
+import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../factory/revision_sheet.dart';
 import '../factory/work_item_screen.dart';
@@ -314,7 +316,13 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       // (factory-legibility D1, D3).
       status: store.statusOf(host, item.id),
       progress: store.progressOf(host, item.id),
+      caller: store.callerOf(host),
+      callerState: store.callerStateOf(host),
     );
+    // Who is asking decides what a held item offers (factory hold D18).
+    if (item.hold != null && store.callerStateOf(host) == CallerState.loading) {
+      unawaited(store.readCaller(host));
+    }
     final worker = _worker;
     final build = widget.threadStore;
     final usageData = store.usageOf(host, item.id);
@@ -437,6 +445,8 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       },
 
       item: view,
+      holds: HoldCommands.of(store, host, item.id),
+      onRetryCaller: () => unawaited(store.readCaller(host)),
       density: widget.density,
       parkedTranscriptFor: widget.parkedTranscriptFor,
       // A worker's request is answered where the item is shown: the bridge's

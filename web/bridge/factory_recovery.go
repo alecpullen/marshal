@@ -339,7 +339,7 @@ func (c *FactoryController) settleRestackRefusedOnBase(item FactoryItem, e Facto
 		if dst.State == "needs_input" || dst.State == "recovering" {
 			dst.State = factoryStateAfterRecovery(*last)
 		}
-		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "restack_refused_cleared", EffectID: e.ID, Message: msg})
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "restack_refused_cleared", EffectID: e.ID, Message: msg, Auto: true})
 		return nil
 	})
 }
@@ -373,7 +373,7 @@ func (c *FactoryController) settleRestackRefusedUnclean(item FactoryItem, e Fact
 		if dst.State == "needs_input" || dst.State == "recovering" {
 			dst.State = factoryStateAfterRecovery(*last)
 		}
-		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "restack_refused_cleared", EffectID: e.ID, Message: msg})
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "restack_refused_cleared", EffectID: e.ID, Message: msg, Auto: true})
 		return nil
 	})
 }
@@ -1436,6 +1436,13 @@ func factoryNoEffectInFlight(item FactoryItem) bool {
 }
 
 func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, attest bool, reason string) (FactoryItem, error) {
+	if factoryHeld(item) && item.State != "stopping" {
+		// A held item starts nothing and raises no recovery decision: an
+		// effect in flight stays recorded as the hold leaves it, and is
+		// settled when the hold is released (H2). A stop already recorded
+		// still settles below, so a held stopping item is never wedged.
+		return item, nil
+	}
 	for _, w := range item.Workers {
 		if w.Parked {
 			continue

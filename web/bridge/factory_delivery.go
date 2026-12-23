@@ -225,6 +225,10 @@ func factoryApplyDeliveryChoice(i *FactoryItem, c FactoryCommand, p *factoryPrin
 func factorySettleClosedRun(i *FactoryItem, preparedError string, now time.Time) {
 	i.State = "closed"
 	i.Decision = nil
+	// A manual close ends the hold as a forge merge does: a terminal item is
+	// not held, and a dependent is not left waiting for an owner of an item
+	// that has ended.
+	i.Hold = nil
 	for n := range i.Effects {
 		e := &i.Effects[n]
 		if e.Status == "prepared" {

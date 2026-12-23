@@ -809,6 +809,90 @@ Widget _now({StateKind? state, String? host, String? id}) {
   );
 }
 
+/// The command palette (R7) over Now with a stopped item selected: the
+/// selected item's actions first, then the items on Now and the places.
+Widget _paletteScreen({StateKind? state}) {
+  void noop() {}
+  return Stack(
+    fit: StackFit.expand,
+    children: [
+      _shellNow(state: state, host: 'local', id: 'wo-rebase'),
+      Positioned.fill(
+        child: CommandPalette(
+          entries: [
+            PaletteEntry(
+              'Retry',
+              subtitle: 'Restack after the rebase',
+              group: 'Actions',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Change rounds or profile',
+              subtitle: 'Restack after the rebase',
+              group: 'Actions',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Close',
+              subtitle: 'Restack after the rebase',
+              group: 'Actions',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Restack after the rebase',
+              subtitle:
+                  'Stopped · main moved 3 commits since the plan was approved',
+              group: 'Items',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Now',
+              subtitle: '/now',
+              group: 'Places',
+              shortcut: '⌘1',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Work',
+              subtitle: '/work',
+              group: 'Places',
+              shortcut: '⌘2',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Pull requests',
+              subtitle: '/pulls',
+              group: 'Places',
+              shortcut: '⌘3',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Settings › Models and routing',
+              subtitle: '/settings/models',
+              group: 'Places',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'New work item',
+              subtitle: 'Start an agent',
+              group: 'Commands',
+              shortcut: '⌘N',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'Search conversations for …',
+              subtitle: 'Find a thread, project, work item or worker',
+              group: 'Commands',
+              onRun: noop,
+            ),
+          ],
+          onClose: noop,
+        ),
+      ),
+    ],
+  );
+}
+
 /// Work (Studio redesign D14): the Floor's list drawn as `WorkRow`s over the
 /// Now fixture's items, with one queued item, and [host] and [id] selecting one
 /// item's detail pane. [grouping] is how the list is grouped.
@@ -3634,6 +3718,16 @@ final screens = <ScreenCase>[
           kind: () => _now(state: kind, host: host, id: id),
       },
     ),
+  // The command palette (R7) over Now with an item selected: centred over a
+  // dimmed page at 1440, full screen at 390, the selected item's actions first.
+  ScreenCase(
+    name: 'palette · an item selected',
+    ready: () => _paletteScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _paletteScreen(state: kind),
+    },
+  ),
   // A plan change proposed for an item whose assessment never ran (revision
   // visibility D1, D2): the ask the bridge reports, which blocks the work
   // until the person decides the change.
@@ -4483,6 +4577,19 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _workItemScreen(state: kind, named: true),
+    },
+  ),
+  // The item's whole history as the sheet the page opens behind "All
+  // activity", over the legible-history item: the one surface a shot sees that
+  // draws the timeline rows, the automatic mark included (factory auto-settle
+  // R3). Its state cases are the page it is opened from, as the discard
+  // confirmation's are.
+  ScreenCase(
+    name: 'work item · the activity sheet',
+    ready: _activitySheet,
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, legible: true),
     },
   ),
   // The confirmation that action opens, with the drafts that go with it: a
@@ -8061,6 +8168,14 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
     'message': _legibilityReason(decisionKind),
     'effectId': 'effect-implementer',
   },
+  {
+    'sequence': 8,
+    'at': '2026-11-17T04:10:00Z',
+    'kind': 'auto_reconcile',
+    'message': 'checked again automatically',
+    'effectId': 'effect-implementer',
+    'auto': true,
+  },
 ];
 
 /// Where the sourced-spec fixture's text was read from (factory-authoring 4
@@ -8082,6 +8197,14 @@ Widget _discardSheet() => discardSheetFor(
     (id: 'item-9', title: 'Plan nine', isDraft: true),
     (id: 'item-10', title: 'Plan ten', isDraft: true),
   ],
+);
+
+/// The item's whole history in the sheet the page opens behind "All
+/// activity": the legible-history item's timeline rows, the automatic mark
+/// included, in the one surface every entry is drawn in.
+Widget _activitySheet() => activitySheetFor(
+  entries: wmodel.activityOf(_workItem(legible: true)),
+  now: shellNow,
 );
 
 /// The work item's Checks tab with an Open Code Review shadow run (factory OCR

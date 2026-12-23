@@ -29,8 +29,21 @@ typedef NowItemAsks = ItemAsks Function(
   String? error,
 });
 
+/// An item's own page while it is mounted: the place its controller draws a
+/// confirmation, a form or a refusal when the page is what the person sees.
+class ItemPageHold {
+  const ItemPageHold({required this.onScreen, required this.show});
+
+  /// Whether the page is on screen, not kept offstage behind another.
+  final bool Function() onScreen;
+
+  /// Scrolls to the page's card.
+  final VoidCallback show;
+}
+
 /// The ask rules behind a row's actions and a detail pane's card, shared by
-/// Now and Work so that neither draws a second implementation of them.
+/// Now, Work, the palette and an item's page, so that none draws a second
+/// implementation of them.
 ///
 /// It holds one [ItemAskController] per work item whose asks it answers, so a
 /// typed answer, a form, a confirmation, a command in flight or a refusal
@@ -48,7 +61,11 @@ class NowAskDesk {
   /// Tells the owner to draw again: a controller changed, or a command ended.
   final VoidCallback onChanged;
 
+  /// One controller per work item, by host and item.
   final _controllers = <String, ItemAskController>{};
+
+  /// The pages showing each item.
+  final _pages = <String, Set<ItemPageHold>>{};
 
   /// The bridge's refusal of the last command, per item.
   final _errors = <String, String>{};
@@ -72,6 +89,57 @@ class NowAskDesk {
   ValueChanged<NowEntry>? _onSelect;
   ValueChanged<NowEntry>? _onOpenFullPage;
   void Function(String host, String itemID)? _onOpenItem;
+
+  /// The controller of [itemID] for its own page, which binds it while it is
+  /// on screen: what a row or the palette starts, the page shows. The page
+  /// calls [detach] when it goes, and never disposes the controller.
+  ItemAskController attach(
+    String host,
+    String itemID,
+    ItemPageHold page, {
+    WorkItemAskDraft? draft,
+  }) {
+    final key = _key(host, itemID);
+    (_pages[key] ??= {}).add(page);
+    return _controllerOf(host, itemID, draft: draft);
+  }
+
+  void detach(String host, String itemID, ItemPageHold page) =>
+      _pages[_key(host, itemID)]?.remove(page);
+
+  ItemPageHold? _shownPage(String key) =>
+      _pages[key]?.where((page) => page.onScreen()).firstOrNull;
+
+  ItemAskController _controllerOf(
+    String host,
+    String itemID, {
+    WorkItemAskDraft? draft,
+  }) {
+    final key = _key(host, itemID);
+    return _controllers.putIfAbsent(key, () {
+      final made = ItemAskController(
+        draft: draft ?? _draftFor?.call(host, itemID),
+      );
+      made.addListener(onChanged);
+      made.onNeedsCard = () => _needsCard(key);
+      return made;
+    });
+  }
+
+  /// The page on screen draws what an action left to read. Without one, the
+  /// pane does, so the row is selected, or on a phone the card opens over the
+  /// list.
+  void _needsCard(String key) {
+    final page = _shownPage(key);
+    if (page != null) return page.show();
+    final entry = _entries[key];
+    if (entry == null) return;
+    if (_phone == null) {
+      _onSelect?.call(entry);
+    } else {
+      unawaited(_showCard(entry));
+    }
+  }
 
   /// Gives the desk what the screen has now. [onSelect] is what *Answer* does
   /// on a row whose pane collects the answer: it selects the row.
@@ -136,7 +204,7 @@ class NowAskDesk {
     _cardOpen = false;
   }
 
-  static String _key(NowEntry entry) => '${entry.host}/${entry.id}';
+  static String _key(String host, String itemID) => '$host/$itemID';
 
   /// The item's data, as `WorkItemView.of` builds it for the work-item
   /// screen: from the stopped or running order, or the order an ask's thread
@@ -172,25 +240,14 @@ class NowAskDesk {
     final build = _itemAsksFor;
     final view = viewFor(entry);
     if (build == null || view == null || view.asks.isEmpty) return null;
-    final key = _key(entry);
+    final key = _key(entry.host, view.id);
     _entries[key] = entry;
-    final controller = _controllers.putIfAbsent(key, () {
-      final made = ItemAskController(
-        draft: _draftFor?.call(entry.host, view.id),
-      );
-      made.addListener(onChanged);
-      return made;
-    });
-    // The pane is where a confirmation, a form or a refusal is drawn: an
-    // action pressed on a row selects it, or on a phone opens the card over
-    // the list.
-    controller.onNeedsCard = () {
-      if (_phone == null) {
-        _onSelect?.call(entry);
-      } else {
-        unawaited(_showCard(entry));
-      }
-    };
+    final controller = _controllerOf(entry.host, view.id);
+    // The page on screen has bound it to what it holds: a second binding
+    // would take its callbacks away.
+    if (controller.isBound && _shownPage(key) != null) {
+      return controller.item.asks.isEmpty ? null : controller;
+    }
     final config = build(
       view,
       command: (action) => _command(key, action),
@@ -300,6 +357,14 @@ class NowAskDesk {
     return [for (final action in actions) _posted(ask, action)];
   }
 
+  /// Only answering a question, asking again or opening can be swiped
+  /// through: allowing, declining or spending needs a tap (D17).
+  static bool _needsTap(inbox.Ask ask, inbox.AskAction action) =>
+      !(action.kind == inbox.AskActionKind.retry ||
+          action.kind == inbox.AskActionKind.open ||
+          (ask.kind == inbox.AskKind.question &&
+              action.kind == inbox.AskActionKind.option));
+
   /// An inbox ask's action, posted as its card posts it.
   AskAction _posted(inbox.Ask ask, inbox.AskAction action) {
     final post = _onAnswer;
@@ -307,43 +372,83 @@ class NowAskDesk {
       action.label,
       primary: action.primary,
       note: action.note,
-      // Only answering a question, asking again or opening can be swiped
-      // through: allowing, declining or spending needs a tap (D17).
-      destructive:
-          !(action.kind == inbox.AskActionKind.retry ||
-              action.kind == inbox.AskActionKind.open ||
-              (ask.kind == inbox.AskKind.question &&
-                  action.kind == inbox.AskActionKind.option)),
+      needsTap: _needsTap(ask, action),
       onTap: post == null || ask.state == inbox.AskState.sending
           ? null
           : () => unawaited(post(ask, action)),
     );
   }
 
-  /// Every action [entry] admits, for a row's long press on a phone: its row
-  /// actions, with every choice of its ask.
+  /// Every action [entry] admits right now, for the palette (R7) and a phone
+  /// row's long press: the item's own asks through its [ItemAskController] (every action, not only the two
+  /// a row draws), or the inbox ask's own actions as its card offers them —
+  /// all of them, not only the one or two a row has room for.
+  ///
+  /// An action that needs words or collected fields (a reply, a multi-question
+  /// answer) selects the row, where the pane's card collects them, rather than
+  /// posting an empty answer. Everything else presses the same answer path the
+  /// card does.
   List<AskAction> allActions(BuildContext context, NowEntry entry) {
     final controller = controllerFor(entry);
     if (controller != null) {
-      final first = controller.item.asks.first;
-      final all = controller.allActions(context, first);
+      final all = controller.allActions(context);
       return all.isEmpty ? [answerAction(entry)] : all;
     }
     final ask = entry.ask;
-    final row = rowActions(context, entry);
-    if (ask == null || row.length != 1 || ask.actions.length < 2) return row;
-    // More choices than a row holds: each plain one is posted, and the rest
-    // is answered on the entry's page.
+    if (ask == null || entry.kind != NowGroupKind.needsYou) {
+      return rowActions(context, entry);
+    }
+    final sending = ask.state == inbox.AskState.sending;
+    final offered = ask.answeredInThread
+        ? [
+            for (final action in ask.actions)
+              if (action.kind == inbox.AskActionKind.open) action,
+          ]
+        : ask.actions;
+    if (offered.isEmpty) return [answerAction(entry)];
     return [
-      for (final action in ask.actions)
-        if (!ask.answeredInThread &&
-            ask.questions.length < 2 &&
-            (action.kind == inbox.AskActionKind.option ||
-                action.kind == inbox.AskActionKind.decline ||
-                action.kind == inbox.AskActionKind.dismiss))
-          _posted(ask, action),
-      ...row,
+      for (final action in offered)
+        AskAction(
+          action.label,
+          primary: action.primary,
+          note: action.note,
+          needsTap: _needsTap(ask, action),
+          onTap: sending ? null : _allActionTap(entry, ask, action),
+        ),
     ];
+  }
+
+  /// What one inbox ask action does when the palette runs it: an `open` opens
+  /// what it names, a reply or a multi-question answer selects the row so the
+  /// pane collects it, and every other action posts through the one answer
+  /// path the card uses.
+  VoidCallback? _allActionTap(
+    NowEntry entry,
+    inbox.Ask ask,
+    inbox.AskAction action,
+  ) {
+    switch (action.kind) {
+      case inbox.AskActionKind.open:
+        final opens = action.opens;
+        if (opens != null && opens.isNotEmpty) {
+          final openItem = _onOpenItem;
+          return openItem == null ? null : () => openItem(entry.host, opens);
+        }
+        final openPage = _onOpenFullPage;
+        return openPage == null ? null : () => openPage(entry);
+      case inbox.AskActionKind.reply:
+      case inbox.AskActionKind.answer:
+        final select = _onSelect;
+        return select == null ? null : () => select(entry);
+      case inbox.AskActionKind.option:
+      case inbox.AskActionKind.decline:
+      case inbox.AskActionKind.retry:
+      case inbox.AskActionKind.dismiss:
+      case inbox.AskActionKind.overrideBudget:
+        final post = _onAnswer;
+        if (post == null) return null;
+        return () => unawaited(post(ask, action));
+    }
   }
 
   /// *Answer*: it selects the row, where the pane collects the answer.

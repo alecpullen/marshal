@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,11 +15,10 @@ import (
 // wire side of the seam (C1): the standard library, acpwire, acpclient and the
 // data packages acpclient allows in signatures. Subdirectories are not walked.
 func TestRPCImportsStayOnTheWireSide(t *testing.T) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed to locate the test file")
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
 	}
-	dir := filepath.Dir(thisFile)
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -74,13 +72,13 @@ func allowedOnTheWireSide(path string) bool {
 // dialing Marshal's own agent. internal/extagent/extagenttest is its scripted
 // peer, the counterpart of acptest.
 func TestOnlyTheEmbeddingDials(t *testing.T) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed to locate the test file")
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
 	}
-	// This file is internal/acpclient/rpc/imports_test.go: four levels up is
-	// the module root.
-	root := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(thisFile))))
+	// dir is this file's package directory, internal/acpclient/rpc: three
+	// levels up is the module root.
+	root := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
 
 	const (
 		dialed    = "marshal/internal/acpclient/rpc"
@@ -103,7 +101,7 @@ func TestOnlyTheEmbeddingDials(t *testing.T) {
 	}
 
 	fset := token.NewFileSet()
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}

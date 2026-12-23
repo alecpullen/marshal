@@ -990,6 +990,33 @@ func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirectionList(binding Ma
 	return fn(principal)
 }
 
+// WithAuthorizedMarshalReceiptList admits a built-in call that needs a
+// user-direction receipt even when the stored access would let Marshal act on
+// its own (factory hold D19): taking over a person's hold always needs that
+// person's confirmation.
+func (a *factoryMCPAuthorizer) WithAuthorizedMarshalReceiptList(binding MarshalSessionBinding, capability, receiptID, target, requestID, summary string, fn func(factoryPrincipal) ([]FactoryItem, error)) ([]FactoryItem, error) {
+	if fn == nil {
+		return nil, fmt.Errorf("%w: no mutation to authorize", errFactoryDenied)
+	}
+	if a == nil {
+		return nil, fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	principal, err := a.admitMarshalLocked(binding, capability)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(receiptID) == "" {
+		return nil, a.challengeUserDirectionsLocked(binding, capability, target, requestID, summary)
+	}
+	if !a.consumeUserDirectionLocked(receiptID, binding, capability, target, requestID) {
+		return nil, errFactoryDenied
+	}
+	principal.AuthorityOrigin = factoryAuthorityOriginVerifiedUserDirected
+	return fn(principal)
+}
+
 // WithAuthorizedMarshalLimitsList admits one built-in call the bridge's own
 // limits allow Marshal to run with no person behind it, and runs fn while still
 // holding the policy lock (marshal-always-on D10, MA-2).

@@ -13820,9 +13820,10 @@ class FactoryEvent {
   /// what was unpublished (multi-host factory design H7, decision 3). It is
   /// omitted on every other event, so an earlier record keeps its bytes.
   final FactoryHostLoss? hostLoss;
-  /// Auto marks an entry the factory wrote on its own, without a person: an
-  /// escalation grant or fallback (factory auto-settle). It is appended last
-  /// and omitted when false, so every earlier record keeps its bytes.
+  /// Auto marks an event the factory journalled on a person's behalf — a
+  /// check, retry or settlement — or an entry the factory wrote on its own,
+  /// without a person: an escalation grant or fallback (factory auto-settle).
+  /// Omitted when false, so every earlier record keeps its bytes.
   final bool? auto;
 
   factory FactoryEvent.fromJson(Map<String, dynamic> json) {
@@ -14117,6 +14118,7 @@ class FactoryItem {
     required this.projectRoot,
     required this.hostID,
     this.placement,
+    this.hold,
     required this.branch,
     required this.baseSHA,
     required this.version,
@@ -14167,6 +14169,9 @@ class FactoryItem {
   /// empty, so an item journalled before placement existed replays
   /// unchanged.
   final FactoryPlacement? placement;
+  /// Hold is the owner-record while one person or agent has this item. It is
+  /// optional, so an item journalled before holds existed replays unchanged.
+  final FactoryItemHold? hold;
   final String branch;
   final String baseSHA;
   final int version;
@@ -14261,6 +14266,10 @@ class FactoryItem {
       placement: _objectOrNull(
         json['placement'],
         FactoryPlacement.fromJson,
+      ),
+      hold: _objectOrNull(
+        json['hold'],
+        FactoryItemHold.fromJson,
       ),
       branch: json['branch'] as String,
       baseSHA: json['baseSha'] as String,
@@ -14361,6 +14370,9 @@ class FactoryItem {
     json['hostId'] = hostID;
     if (placement != null) {
       json['placement'] = placement!.toJson();
+    }
+    if (hold != null) {
+      json['hold'] = hold!.toJson();
     }
     json['branch'] = branch;
     json['baseSha'] = baseSHA;
@@ -14607,6 +14619,7 @@ class FactoryItemSummary {
     required this.projectRoot,
     required this.hostID,
     this.placement,
+    this.hold,
     required this.branch,
     required this.baseSHA,
     required this.version,
@@ -14655,6 +14668,8 @@ class FactoryItemSummary {
   /// design H5, decision 3). It is absent for an item placed on no host yet,
   /// and for a journal written before placement existed.
   final FactoryPlacement? placement;
+  /// Hold is the owner-record while one person or agent has this item.
+  final FactoryItemHold? hold;
   final String branch;
   final String baseSHA;
   final int version;
@@ -14726,6 +14741,10 @@ class FactoryItemSummary {
       placement: _objectOrNull(
         json['placement'],
         FactoryPlacement.fromJson,
+      ),
+      hold: _objectOrNull(
+        json['hold'],
+        FactoryItemHold.fromJson,
       ),
       branch: json['branch'] as String,
       baseSHA: json['baseSha'] as String,
@@ -14825,6 +14844,9 @@ class FactoryItemSummary {
     json['hostId'] = hostID;
     if (placement != null) {
       json['placement'] = placement!.toJson();
+    }
+    if (hold != null) {
+      json['hold'] = hold!.toJson();
     }
     json['branch'] = branch;
     json['baseSha'] = baseSHA;
@@ -14992,6 +15014,7 @@ class FactoryCommand {
     this.completion,
     this.delivery,
     this.close,
+    this.hold,
     this.queue,
     this.settingsVersion,
     this.head,
@@ -15038,6 +15061,9 @@ class FactoryCommand {
   /// other kind leaves it nil, so a command those kinds do not carry marshals
   /// as it always did.
   final FactoryCloseCommand? close;
+  /// Hold is the structured payload of the hold commands. Every other
+  /// kind leaves it nil, so those commands marshal as they always did.
+  final FactoryHoldCommand? hold;
   /// Queue is the structured payload of the `rank` command: the neighbour the
   /// item is placed beside, or neither for the bottom of the queue. Every
   /// other kind leaves it nil, so a command those kinds do not carry marshals
@@ -15099,6 +15125,10 @@ class FactoryCommand {
         json['close'],
         FactoryCloseCommand.fromJson,
       ),
+      hold: _objectOrNull(
+        json['hold'],
+        FactoryHoldCommand.fromJson,
+      ),
       queue: _objectOrNull(
         json['queue'],
         FactoryQueueCommand.fromJson,
@@ -15140,6 +15170,9 @@ class FactoryCommand {
     }
     if (close != null) {
       json['close'] = close!.toJson();
+    }
+    if (hold != null) {
+      json['hold'] = hold!.toJson();
     }
     if (queue != null) {
       json['queue'] = queue!.toJson();
@@ -16351,6 +16384,7 @@ class FactoryHostSettings {
     this.pausedBy,
     this.pausedReason,
     this.providerSpillPercent,
+    this.workerEnv,
   });
 
   final int lanes;
@@ -16435,6 +16469,12 @@ class FactoryHostSettings {
   /// Absent (0) is the default of 50 (background lanes D3). It is omitted
   /// when zero, so a host that never wrote it keeps the bytes it had.
   final int? providerSpillPercent;
+  /// WorkerEnv is the environment this host adds to its factory workers'
+  /// host processes. The values are stored as plain text: put no secret here.
+  /// Names the factory owns are refused (factory shared build cache D1-D3),
+  /// and it is omitted when empty, so a host that never wrote it keeps the
+  /// bytes it had.
+  final Map<String, String>? workerEnv;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -16464,6 +16504,10 @@ class FactoryHostSettings {
       pausedBy: json['pausedBy'] as String?,
       pausedReason: json['pausedReason'] as String?,
       providerSpillPercent: (json['providerSpillPercent'] as num?)?.toInt(),
+      workerEnv: _mapOrNull(
+        json['workerEnv'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -16519,6 +16563,9 @@ class FactoryHostSettings {
     }
     if (providerSpillPercent != null) {
       json['providerSpillPercent'] = providerSpillPercent;
+    }
+    if (workerEnv != null) {
+      json['workerEnv'] = workerEnv!;
     }
     return json;
   }
@@ -18522,6 +18569,213 @@ class FactoryUsageReport {
   }
 }
 
+/// FactoryHoldState is where a hold stands.
+enum FactoryHoldState {
+  factoryHoldTaking('taking'),
+  factoryHoldInForce('in_force'),
+  unknown('unknown');
+
+  const FactoryHoldState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static FactoryHoldState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// FactoryItemHold says that one person or agent has this item. While it stands
+/// the factory starts nothing on the item, and only its owner may change it.
+/// It is named FactoryItemHold to sit beside the derived FactoryHold reason
+/// in factory_status.go, which is a different thing: why a step waits.
+class FactoryItemHold {
+  const FactoryItemHold({
+    required this.id,
+    required this.state,
+    required this.owner,
+    this.for_,
+    required this.reason,
+    required this.since,
+    this.until,
+    this.head,
+    this.pushedAt,
+    this.pushedHead,
+    this.askedAt,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  final FactoryHoldState state;
+  final Actor owner;
+  /// For is the person an agent's hold acts for, when that is known.
+  final String? for_;
+  final String reason;
+  final String since;
+  /// Until is when the owner is asked about it. Nil asks nothing.
+  final String? until;
+  /// Head is the branch's commit when the hold was taken. Empty before the
+  /// item has a branch.
+  final String? head;
+  /// PushedAt is when the branch was last seen to move under this hold.
+  final String? pushedAt;
+  /// PushedHead is the head last recorded in PushedAt, so one moved head is
+  /// journalled once rather than on every observation tick.
+  final String? pushedHead;
+  /// AskedAt is when the owner was asked about an end time that passed.
+  final String? askedAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory FactoryItemHold.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = FactoryHoldState.fromWire(stateWire);
+    if (state == FactoryHoldState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return FactoryItemHold(
+      id: json['id'] as String,
+      state: state,
+      owner: _object(
+        json['owner'],
+        Actor.fromJson,
+      ),
+      for_: json['for'] as String?,
+      reason: json['reason'] as String,
+      since: json['since'] as String,
+      until: json['until'] as String?,
+      head: json['head'] as String?,
+      pushedAt: json['pushedAt'] as String?,
+      pushedHead: json['pushedHead'] as String?,
+      askedAt: json['askedAt'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['state'] = rawEnums['state'] ?? state.wire;
+    json['owner'] = owner.toJson();
+    if (for_ != null) {
+      json['for'] = for_;
+    }
+    json['reason'] = reason;
+    json['since'] = since;
+    if (until != null) {
+      json['until'] = until;
+    }
+    if (head != null) {
+      json['head'] = head;
+    }
+    if (pushedAt != null) {
+      json['pushedAt'] = pushedAt;
+    }
+    if (pushedHead != null) {
+      json['pushedHead'] = pushedHead;
+    }
+    if (askedAt != null) {
+      json['askedAt'] = askedAt;
+    }
+    return json;
+  }
+}
+
+/// FactoryReleaseMode is what the owner says when handing an item back.
+enum FactoryReleaseMode {
+  factoryReleaseContinue('continue'),
+  factoryReleaseFinished('finished'),
+  unknown('unknown');
+
+  const FactoryReleaseMode(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static FactoryReleaseMode fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// FactoryHoldCommand is the argument of the hold commands.
+class FactoryHoldCommand {
+  const FactoryHoldCommand({
+    this.holdID,
+    this.until,
+    this.for_,
+    this.mode,
+    this.stopStep,
+    this.rawEnums = const {},
+  });
+
+  /// HoldID names the hold the caller read. Release, extend and take over
+  /// require it, so a hold that changed hands is never changed by mistake.
+  final String? holdID;
+  final String? until;
+  final String? for_;
+  final FactoryReleaseMode? mode;
+  /// StopStep ends the running step now instead of waiting for it.
+  final bool? stopStep;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory FactoryHoldCommand.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final modeWire = json['mode'] as String?;
+    final mode = _enumOrNull(modeWire, FactoryReleaseMode.fromWire);
+    if (mode == FactoryReleaseMode.unknown) {
+      rawEnums['mode'] = modeWire!;
+    }
+    return FactoryHoldCommand(
+      holdID: json['holdId'] as String?,
+      until: json['until'] as String?,
+      for_: json['for'] as String?,
+      mode: mode,
+      stopStep: json['stopStep'] as bool?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (holdID != null) {
+      json['holdId'] = holdID;
+    }
+    if (until != null) {
+      json['until'] = until;
+    }
+    if (for_ != null) {
+      json['for'] = for_;
+    }
+    if (mode != null) {
+      json['mode'] = rawEnums['mode'] ?? mode!.wire;
+    }
+    if (stopStep != null) {
+      json['stopStep'] = stopStep;
+    }
+    return json;
+  }
+}
+
 /// FactoryPause is a person's halt of a host's factory: whether it is set, when
 /// it was set, who set it and why. It is nil on a health read when the factory
 /// is not paused.
@@ -18980,6 +19234,7 @@ class FactoryItemStatus {
     this.asks,
     this.pendingRevision,
     this.actions,
+    this.ownerActions,
     this.priority,
     this.effectivePriority,
     this.inheritedFrom,
@@ -19094,6 +19349,9 @@ class FactoryItemStatus {
   /// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
   /// accept.
   final List<String>? actions;
+  /// OwnerActions is what the hold's owner may do now, probed as the owner.
+  /// It is present only while the item is held, and absent from Actions.
+  final List<String>? ownerActions;
   /// Priority is the item's own tier, EffectivePriority the tier the scheduler
   /// uses — the better of its own and every live item that needs it — and
   /// InheritedFrom the item whose priority raised it, or "" when nothing did
@@ -19162,6 +19420,10 @@ class FactoryItemStatus {
       ),
       actions: _listOrNull(
         json['actions'],
+        (value) => value as String,
+      ),
+      ownerActions: _listOrNull(
+        json['ownerActions'],
         (value) => value as String,
       ),
       priority: json['priority'] as String?,
@@ -19242,6 +19504,9 @@ class FactoryItemStatus {
     }
     if (actions != null) {
       json['actions'] = actions!;
+    }
+    if (ownerActions != null) {
+      json['ownerActions'] = ownerActions!;
     }
     if (priority != null) {
       json['priority'] = priority;
@@ -27663,6 +27928,7 @@ class FactoryDefaults {
     this.prePublishProfile,
     this.ocr,
     this.scheduleConcurrency,
+    this.autoSettle,
     this.escalation,
   });
 
@@ -27701,6 +27967,9 @@ class FactoryDefaults {
   /// scheduler always ran; zero is the documented default of six. A value
   /// outside 1..32 is refused by validation rather than clamped.
   final int? scheduleConcurrency;
+  /// AutoSettle turns off the automatic "Check again" before a recovery waits
+  /// on a person when it is false. nil means on.
+  final bool? autoSettle;
   /// Escalation is the budget the factory spends before a convergence or
   /// allowance stop reaches a person. It is optional and omitted when unset,
   /// so an existing settings record keeps its bytes.
@@ -27738,6 +28007,7 @@ class FactoryDefaults {
         FactoryOCRConfig.fromJson,
       ),
       scheduleConcurrency: (json['scheduleConcurrency'] as num?)?.toInt(),
+      autoSettle: json['autoSettle'] as bool?,
       escalation: _objectOrNull(
         json['escalation'],
         FactoryEscalation.fromJson,
@@ -27802,6 +28072,9 @@ class FactoryDefaults {
     }
     if (scheduleConcurrency != null) {
       json['scheduleConcurrency'] = scheduleConcurrency;
+    }
+    if (autoSettle != null) {
+      json['autoSettle'] = autoSettle;
     }
     if (escalation != null) {
       json['escalation'] = escalation!.toJson();

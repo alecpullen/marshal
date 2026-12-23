@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart' show HostReach;
@@ -7,6 +8,8 @@ import 'package:marshal_app/src/model/marshal_watch_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/shell/search_popover.dart';
+import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../model/support.dart';
 import '../support/fake_services.dart';
@@ -297,6 +300,152 @@ void main() {
       });
     });
   }
+
+  Future<void> openPalette(WidgetTester tester) async {
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await settle(tester);
+    expect(find.byType(CommandPalette), findsOneWidget);
+  }
+
+  Finder inPalette(Finder matching) =>
+      find.descendant(of: find.byType(CommandPalette), matching: matching);
+
+  /// The subtitle under each palette row titled [title].
+  List<String> listed(WidgetTester tester, String title) {
+    final palette = tester.widget<CommandPalette>(find.byType(CommandPalette));
+    return [
+      for (final entry in palette.entries)
+        if (entry.group == 'Items' && entry.title == title)
+          entry.subtitle ?? '',
+    ];
+  }
+
+  for (final width in [1440.0, 390.0]) {
+    testWidgets('at $width the palette lists a paused and a ready item once, '
+        'by name', (tester) async {
+      await pump(tester, width: width);
+      await openPalette(tester);
+
+      expect(listed(tester, 'Paused for the freeze'), [startsWith('Paused')]);
+      expect(listed(tester, 'Worker rack handoff'), [
+        startsWith('Ready to merge'),
+      ]);
+      expect(listed(tester, 'Restack the capture branch'), [
+        startsWith('Needs you'),
+      ]);
+      expect(listed(tester, 'The work is paused'), isEmpty);
+      expect(listed(tester, 'The work is ready to finish'), isEmpty);
+      // A phone has no keys to name.
+      expect(
+        inPalette(find.text('\u23181')),
+        width < Layout.narrow ? findsNothing : findsOneWidget,
+      );
+    });
+  }
+
+  testWidgets('a question picked away from Now opens its item on Work', (
+    tester,
+  ) async {
+    await pump(tester, width: 1440, place: const Place.marshal());
+    await openPalette(tester);
+    await tester.tap(inPalette(find.text('Restack the capture branch')));
+    await settle(tester);
+    final place = tester.widget<Shell>(find.byType(Shell)).place;
+    expect(place.floorItem, (host: 'local', id: 'wo-shim'));
+  });
+
+  testWidgets('a phone reaches conversation search through the palette', (
+    tester,
+  ) async {
+    await pump(tester, width: 390, place: const Place(PlaceKind.more));
+    await tester.tap(find.text('Search'));
+    await settle(tester);
+    await tester.ensureVisible(
+      inPalette(find.text('Search conversations for \u2026')),
+    );
+    await tester.pump();
+    await tester.tap(inPalette(find.text('Search conversations for \u2026')));
+    await settle(tester);
+    expect(find.byType(CommandPalette), findsNothing);
+    expect(find.byType(SearchPopover), findsOneWidget);
+  });
+
+  Future<void> openPausedGroup(WidgetTester tester) async {
+    await tester.tap(find.text('Paused').first);
+    await settle(tester);
+    await tester.ensureVisible(find.text('Paused for the freeze'));
+    await tester.pump();
+  }
+
+  testWidgets('a form a phone row opens is the form on the item\'s page', (
+    tester,
+  ) async {
+    final wired = await pump(tester, width: 390, place: Place.work());
+    await openPausedGroup(tester);
+    await tester.longPress(find.text('Paused for the freeze'));
+    await settle(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(Sheet),
+        matching: find.widgetWithText(Btn, 'Close'),
+      ),
+    );
+    await settle(tester);
+    // The card opens over the list, with the reason to give.
+    await tester.enterText(find.byType(EditableText), 'Superseded');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Close').first);
+    await settle(tester);
+
+    await tester.tap(find.text('Paused for the freeze'));
+    await settle(tester);
+    expect(find.byType(WorkItemScreen), findsOneWidget);
+    expect(find.widgetWithText(Field, 'Superseded'), findsOneWidget);
+    expect(
+      wired.fixture.requests('local').where((r) => r.method == 'POST'),
+      isEmpty,
+    );
+  });
+
+  testWidgets('a palette action draws on the phone page\'s own card, and the '
+      'row knows', (tester) async {
+    await pump(
+      tester,
+      width: 390,
+      place: Place.work(host: 'local', id: 'wo-paused'),
+    );
+    await openPalette(tester);
+    await tester.tap(inPalette(find.text('Close')));
+    await settle(tester);
+    expect(find.byType(CommandPalette), findsNothing);
+    // One form, on the page: no sheet over it.
+    expect(find.byType(Field), findsOneWidget);
+    expect(find.byType(Sheet), findsNothing);
+
+    await tester.tap(find.byType(BackLink));
+    await settle(tester);
+    await openPausedGroup(tester);
+    await tester.longPress(find.text('Paused for the freeze'));
+    await settle(tester);
+    // Close is already being filled in, so the row does not offer to start it
+    // again, as the card does not.
+    expect(
+      find.descendant(
+        of: find.byType(Sheet),
+        matching: find.widgetWithText(Btn, 'Close'),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(Sheet),
+        matching: find.widgetWithText(Btn, 'Resume'),
+      ),
+      findsOneWidget,
+    );
+  });
 
   testWidgets('a phone\'s item page says what the row says, and leaves out a '
       'cost nobody reports', (tester) async {

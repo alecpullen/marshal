@@ -47,6 +47,7 @@ class AskAction {
     this.note,
     this.primary = false,
     this.destructive = false,
+    this.needsTap = false,
   });
 
   final String label;
@@ -56,9 +57,16 @@ class AskAction {
   /// is the first; a card may have none.
   final bool primary;
 
-  /// Whether taking it cannot be undone, so a swipe never runs it: it needs
-  /// its button tapped (Studio redesign D17).
+  /// Irreversible or costly to undo (R7): the palette and the `a` key never
+  /// run one without the confirmation its own surface gives it.
   final bool destructive;
+
+  /// Whether a phone's full swipe must not run it: it cannot be undone and
+  /// opens no form or confirmation first, so it needs its button tapped
+  /// (Studio redesign D17). [destructive] is a different question: a stop
+  /// opens its confirmation, so a swipe may start it, and the palette still
+  /// ranks it last.
+  final bool needsTap;
 
   /// Why an action with no [onTap] cannot be taken, drawn as its tooltip
   /// (§9). An action the app cannot perform says so rather than offering a

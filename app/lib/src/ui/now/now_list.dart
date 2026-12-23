@@ -3,6 +3,7 @@ import '../../model/inbox_model.dart' show AskState;
 import '../../model/now_model.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';
+import '../shell/keys.dart';
 
 /// The Now list (Studio redesign D8, D9): the header's sentence, the groups
 /// and their [WorkRow]s, with the selection named by the caller.
@@ -27,6 +28,8 @@ class NowList extends StatefulWidget {
     this.onSelect,
     this.actionsFor,
     this.onNewWork,
+    this.onOpenFullPage,
+    this.onCloseDetail,
   });
 
   final List<NowGroup> groups;
@@ -65,6 +68,12 @@ class NowList extends StatefulWidget {
   /// Opens today's composer, for the header's primary action.
   final VoidCallback? onNewWork;
 
+  /// Enter on a selected row (R7): opens its full page.
+  final ValueChanged<NowEntry>? onOpenFullPage;
+
+  /// Escape on the list (R7): closes the detail pane.
+  final VoidCallback? onCloseDetail;
+
   @override
   State<NowList> createState() => _NowListState();
 }
@@ -73,13 +82,121 @@ class _NowListState extends State<NowList> {
   /// One key per group, so a header link can scroll to it.
   final _keys = {for (final kind in NowGroupKind.values) kind: GlobalKey()};
 
+  /// One key per row, so moving the selection scrolls it into view (R7).
+  final _rowKeys = <(String, String), GlobalKey>{};
+
+  /// The list's own focus node: the keys fire only while it holds the primary
+  /// focus, so a text field keeps its letters (R7).
+  final _focus = FocusNode(debugLabel: 'Now list');
+
+  /// One line shown after `a` declines a destructive or multi-choice row.
+  String? _notice;
+
   /// The groups whose rows are hidden.
   final _collapsed = <NowGroupKind>{};
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  /// The entries the list draws now, in drawing order (collapsed groups and
+  /// their rows left out).
+  List<NowEntry> _visible() => [
+    for (final group in widget.groups)
+      if (!_collapsed.contains(group.kind))
+        for (final entry in group.entries) entry,
+  ];
+
+  NowEntry? _selectedEntry() {
+    final host = widget.selectedHost;
+    final id = widget.selectedId;
+    if (host == null || id == null) return null;
+    for (final entry in _visible()) {
+      if (entry.host == host && entry.id == id) return entry;
+    }
+    return null;
+  }
+
+  void _move(int step) {
+    if (!_focus.hasPrimaryFocus) return;
+    final entries = _visible();
+    if (entries.isEmpty) return;
+    final selected = _selectedEntry();
+    final index = selected == null
+        ? -1
+        : entries.indexWhere(
+            (each) => each.host == selected.host && each.id == selected.id,
+          );
+    var next = index < 0
+        ? (step > 0 ? 0 : -1)
+        : (index + step).clamp(0, entries.length - 1);
+    if (next < 0 || next == index) return;
+    final target = entries[next];
+    setState(() => _notice = null);
+    widget.onSelect?.call(target);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final context = _rowKeys[(target.host, target.id)]?.currentContext;
+      if (context == null) return;
+      Scrollable.ensureVisible(
+        context,
+        duration: Motion.of(context, Motion.fast),
+        curve: Motion.curve,
+      );
+    });
+  }
+
+  void _openRow() {
+    if (!_focus.hasPrimaryFocus) return;
+    final selected = _selectedEntry();
+    if (selected == null) return;
+    widget.onOpenFullPage?.call(selected);
+  }
+
+  void _closeDetail() {
+    if (!_focus.hasPrimaryFocus) return;
+    widget.onCloseDetail?.call();
+  }
+
+  void _primaryAction() {
+    if (!_focus.hasPrimaryFocus) return;
+    final selected = _selectedEntry();
+    if (selected == null) return;
+    final actions = widget.actionsFor?.call(context, selected) ?? const [];
+    if (actions.isEmpty) return;
+    final destructive =
+        actions.length > 1 || actions.any((action) => action.destructive);
+    if (destructive) {
+      setState(() => _notice = 'Choose in the detail pane');
+      return;
+    }
+    final action = actions.first;
+    final tap = action.onTap;
+    if (tap == null) {
+      setState(() => _notice = 'Choose in the detail pane');
+      return;
+    }
+    setState(() => _notice = null);
+    tap();
+  }
 
   @override
   void initState() {
     super.initState();
     _collapsed.add(NowGroupKind.doneToday);
+    // The list takes the keyboard on open unless a text field already holds
+    // it, so `j`/`k` and `a` work as soon as Now is shown (R7).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _focus.hasFocus) return;
+      final focused = FocusManager.instance.primaryFocus?.context;
+      if (focused != null &&
+          focused.findAncestorWidgetOfExactType<EditableText>() != null) {
+        return;
+      }
+      _focus.requestFocus();
+    });
     if (widget.showNeeds) {
       for (final group in widget.groups) {
         if (group.kind != NowGroupKind.needsYou) _collapsed.add(group.kind);
@@ -129,6 +246,29 @@ class _NowListState extends State<NowList> {
     return total;
   }
 
+  /// Handles the list keys only while the list itself holds the primary focus,
+  /// and ignores them otherwise — a focused row button keeps Enter, the arrows
+  /// and Escape (R7).
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (!_focus.hasPrimaryFocus) return KeyEventResult.ignored;
+    final intent = listIntentFor(event);
+    switch (intent) {
+      case NextRowIntent():
+        _move(1);
+      case PreviousRowIntent():
+        _move(-1);
+      case OpenRowIntent():
+        _openRow();
+      case CloseDetailIntent():
+        _closeDetail();
+      case PrimaryActionIntent():
+        _primaryAction();
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) {
     final groups = widget.groups;
@@ -139,61 +279,79 @@ class _NowListState extends State<NowList> {
               group.kind == NowGroupKind.needsYou ||
               group.kind == NowGroupKind.stopped,
         );
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: Layout.pageList),
-        child: SingleChildScrollView(
-          key: const PageStorageKey<String>('now-list'),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _header(context),
-              if (widget.staleAge case final age?)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    Space.s20,
-                    0,
-                    Space.s20,
-                    Space.s16,
-                  ),
-                  child: StateMessage.stale(
-                    age: age,
-                    detail:
-                        'The fleet has not answered; this is what it last '
-                        'said.',
-                  ),
-                ),
-              if (showEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    Space.s20,
-                    0,
-                    Space.s20,
-                    Space.s16,
-                  ),
-                  child: StateMessage.empty(message: 'Nothing needs you'),
-                ),
-              for (final (index, group) in groups.indexed) ...[
-                if (index > 0) const SizedBox(height: Space.s20),
-                KeyedSubtree(
-                  key: _keys[group.kind],
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _heading(context, group),
-                      _groupBody(context, group),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: Space.s32),
-            ],
-          ),
-        ),
-      ),
+    return Focus(
+      focusNode: _focus,
+      autofocus: true,
+      onKeyEvent: _onKey,
+      child: _list(context, groups, showEmpty),
     );
   }
+
+  Widget _list(BuildContext context, List<NowGroup> groups, bool showEmpty) =>
+      Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: Layout.pageList),
+          child: SingleChildScrollView(
+            key: const PageStorageKey<String>('now-list'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _header(context),
+                if (_notice case final notice?)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      Space.s20,
+                      0,
+                      Space.s20,
+                      Space.s16,
+                    ),
+                    child: Notice(text: notice),
+                  ),
+                if (widget.staleAge case final age?)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      Space.s20,
+                      0,
+                      Space.s20,
+                      Space.s16,
+                    ),
+                    child: StateMessage.stale(
+                      age: age,
+                      detail:
+                          'The fleet has not answered; this is what it last '
+                          'said.',
+                    ),
+                  ),
+                if (showEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      Space.s20,
+                      0,
+                      Space.s20,
+                      Space.s16,
+                    ),
+                    child: StateMessage.empty(message: 'Nothing needs you'),
+                  ),
+                for (final (index, group) in groups.indexed) ...[
+                  if (index > 0) const SizedBox(height: Space.s20),
+                  KeyedSubtree(
+                    key: _keys[group.kind],
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _heading(context, group),
+                        _groupBody(context, group),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: Space.s32),
+              ],
+            ),
+          ),
+        ),
+      );
 
   /// A group's rows: collapsed to nothing when [NowList] hides it, expanding
   /// with a size transition at [Motion.base]. Under Reduce Motion the change
@@ -379,27 +537,34 @@ class _NowListState extends State<NowList> {
         : 'Stage';
     final selected =
         widget.selectedHost == entry.host && widget.selectedId == entry.id;
-    return LayoutBuilder(
-      builder: (context, constraints) => WorkRow(
-        status: status,
-        title: entry.title,
-        sentence: nowSentenceOf(entry),
-        stage: stage == null
-            ? null
-            : StageMarker(
-                stages: entry.stages,
-                current: stage,
-                status: status,
-                tooltip: tooltip,
-              ),
-        where: entry.where,
-        age: since == null ? '' : relativeAge(since, widget.now),
-        actions: widget.actionsFor?.call(context, entry) ?? const [],
-        selected: selected,
-        onTap: () => widget.onSelect?.call(entry),
-        form: constraints.maxWidth < Layout.narrow
-            ? WorkRowForm.narrow
-            : WorkRowForm.wide,
+    final rowKey = _rowKeys.putIfAbsent((entry.host, entry.id), GlobalKey.new);
+    return KeyedSubtree(
+      key: rowKey,
+      child: LayoutBuilder(
+        builder: (context, constraints) => WorkRow(
+          status: status,
+          title: entry.title,
+          sentence: nowSentenceOf(entry),
+          stage: stage == null
+              ? null
+              : StageMarker(
+                  stages: entry.stages,
+                  current: stage,
+                  status: status,
+                  tooltip: tooltip,
+                ),
+          where: entry.where,
+          age: since == null ? '' : relativeAge(since, widget.now),
+          actions: widget.actionsFor?.call(context, entry) ?? const [],
+          selected: selected,
+          onTap: () {
+            _focus.requestFocus();
+            widget.onSelect?.call(entry);
+          },
+          form: constraints.maxWidth < Layout.narrow
+              ? WorkRowForm.narrow
+              : WorkRowForm.wide,
+        ),
       ),
     );
   }

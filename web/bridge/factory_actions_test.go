@@ -168,7 +168,7 @@ func TestActionsForARecoveryDecision(t *testing.T) {
 	// to accept), answered (nothing asked) or discarded (it ran). It can be
 	// completed — declaring the outcome changes no run — and it has nothing to
 	// merge, since it links no pull request.
-	want := []string{"retry", "stop", "reconcile", "recover", "complete"}
+	want := []string{"retry", "stop", "reconcile", "recover", "hold", "complete"}
 	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}
@@ -177,7 +177,7 @@ func TestActionsForARecoveryDecision(t *testing.T) {
 func TestActionsForAConflictWithAPullRequest(t *testing.T) {
 	store := actionStore(t)
 	item := conflictItem(t, store, "conflict")
-	want := []string{"retry", "stop", "close", "reconcile", "adopt_head", "set_route", "complete"}
+	want := []string{"retry", "stop", "close", "reconcile", "adopt_head", "set_route", "hold", "complete"}
 	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}
@@ -200,7 +200,7 @@ func TestActionsForAConflictWithAPullRequest(t *testing.T) {
 func TestActionsForAQuestion(t *testing.T) {
 	store := actionStore(t)
 	item := questionItem(t, store, "question")
-	want := []string{"retry", "stop", "close", "reconcile", "answer", "complete"}
+	want := []string{"retry", "stop", "close", "reconcile", "hold", "answer", "complete"}
 	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}
@@ -232,7 +232,7 @@ func TestActionsForADraft(t *testing.T) {
 	item := draftItem(t, store, "draft")
 	// A draft may be thrown away, approved, or completed on the person's
 	// decision.
-	want := []string{"discard", "approve", "complete"}
+	want := []string{"discard", "hold", "approve", "complete"}
 	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}
@@ -243,7 +243,7 @@ func TestActionsForARunningItem(t *testing.T) {
 	item := runningItem(t, store, "running")
 	// A running item can be stopped, and its outcome declared complete without
 	// touching the run.
-	want := []string{"stop", "complete"}
+	want := []string{"stop", "hold", "complete"}
 	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}

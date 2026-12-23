@@ -18,6 +18,7 @@ import '../kit/kit.dart';
 import '../shared/phone_back.dart';
 import 'activity_block.dart';
 import 'agents_tab.dart';
+import '../now/now_asks.dart' show ItemPageHold, NowAskDesk;
 import 'item_asks.dart';
 import 'checks_tab.dart';
 import 'plan_change_card.dart';
@@ -118,6 +119,16 @@ String? discardDetailOf(
   return lines.isEmpty ? null : lines.join('\n');
 }
 
+/// The item's whole history as the sheet the page opens behind "All activity":
+/// one named builder, so the screen and the gallery fixture open the same sheet.
+Sheet activitySheetFor({
+  required List<ActivityEntry> entries,
+  required DateTime now,
+}) => Sheet(
+  title: 'Activity',
+  child: ActivityBlock(entries: entries, now: now),
+);
+
 /// A work item's thread (F6 decisions 4–6): its stage, what it waits on, the
 /// pull request it reached, its activity, and its five inspector tabs.
 ///
@@ -139,6 +150,7 @@ String? discardDetailOf(
 class WorkItemScreen extends StatefulWidget {
   const WorkItemScreen({
     super.key,
+    this.desk,
     required this.item,
     this.state,
     this.now,
@@ -190,6 +202,10 @@ class WorkItemScreen extends StatefulWidget {
     this.density = Density.comfortable,
     this.askDraft,
   });
+
+  /// The Studio's ask rules, which hold this item's one controller. Null keeps
+  /// one of the page's own.
+  final NowAskDesk? desk;
 
   final WorkItemView item;
 
@@ -414,10 +430,38 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// draw, and the state that must outlive the card (a typed answer, a form, a
   /// confirmation, a refusal, a command in flight). It lives here so a tab
   /// change or a store refresh loses none of it.
-  late final ItemAskController _asks = ItemAskController(
-    draft: widget.askDraft,
-    onNeedsCard: _showCard,
+  ///
+  /// With a [WorkItemScreen.desk] it is the desk's one controller for this
+  /// item, so a row's swipe, the palette and this page act as one.
+  late final ItemAskController _asks =
+      widget.desk?.attach(
+        widget.item.host,
+        widget.item.id,
+        _hold,
+        draft: widget.askDraft,
+      ) ??
+      ItemAskController(draft: widget.askDraft, onNeedsCard: _showCard);
+
+  late final _hold = ItemPageHold(
+    onScreen: () => mounted && _onScreen,
+    show: _showCard,
   );
+
+  /// Whether the page is the one being looked at: false while it is kept
+  /// offstage behind another, or on its way out.
+  bool _onScreen = true;
+
+  @override
+  void activate() {
+    super.activate();
+    _onScreen = true;
+  }
+
+  @override
+  void deactivate() {
+    _onScreen = false;
+    super.deactivate();
+  }
 
   /// Shows the Overview, where the card keeps the confirmation, the form or
   /// the refusal a header action leaves.
@@ -464,7 +508,12 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   @override
   void dispose() {
     _asks.removeListener(_typed);
-    _asks.dispose();
+    final desk = widget.desk;
+    if (desk == null) {
+      _asks.dispose();
+    } else {
+      desk.detach(widget.item.host, widget.item.id, _hold);
+    }
     super.dispose();
   }
 
@@ -475,6 +524,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final item = widget.item;
     final state = widget.state;
     final center = widget.center;
+    _onScreen = TickerMode.valuesOf(context).enabled;
     final asks = _asksCard(item);
     if (center != null) {
       return Column(
@@ -722,7 +772,13 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       onResume: widget.onResume,
       onClose: widget.onClose,
     );
-    _asks.bind(card);
+    // A page kept offstage holds what it last saw, so it leaves the binding
+    // to whoever is on screen.
+    if (widget.desk == null ||
+        !_asks.isBound ||
+        TickerMode.valuesOf(context).enabled) {
+      _asks.bind(card);
+    }
     return card;
   }
 
@@ -1460,23 +1516,11 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     );
   }
 
-  /// The item's history (factory-legibility D6): with [latest] the newest few
-  /// entries, newest first, and the whole list behind [showAllActivityLabel]
-  /// when there are more; without it, every entry, which is what the sheet
-  /// shows.
-  ///
-  /// It is [ActivityBlock], the same widget the Floor's item view draws, so the
-  /// two surfaces cannot word or space a history differently.
-  Widget _activity({bool latest = false}) => ActivityBlock(
-    entries: widget.item.activity,
-    now: _now,
-    latest: latest,
-    onShowAll: latest ? () => unawaited(_showAllActivity()) : null,
-  );
-
   /// Opens the whole history: the list the page used to end with.
-  Future<void> _showAllActivity() =>
-      Sheet.show<void>(context, Sheet(title: 'Activity', child: _activity()));
+  Future<void> _showAllActivity() => Sheet.show<void>(
+    context,
+    activitySheetFor(entries: widget.item.activity, now: _now),
+  );
 
   /// The item's priority (factory queue priority D8): its own and effective
   /// tier in the shared picker, a read-only fact when the item is terminal,

@@ -43,6 +43,7 @@ class NowPlace extends StatefulWidget {
     this.onOpenActivity,
     this.onOpenItem,
     this.onClose,
+    this.desk,
     this.modelFor,
     this.spendFor,
     this.itemPageFor,
@@ -104,8 +105,14 @@ class NowPlace extends StatefulWidget {
   /// names an item does.
   final void Function(String host, String itemID)? onOpenItem;
 
-  /// Closes the pane when it covers the list (below `Layout.medium`).
+  /// Closes the pane when it covers the list (below `Layout.medium`), and on
+  /// any width for Escape (R7).
   final VoidCallback? onClose;
+
+  /// The screen's one `NowAskDesk` (R7): the shell's palette reads the selected
+  /// item's actions from the same controllers. Null creates one of this place's
+  /// own, as before.
+  final NowAskDesk? desk;
 
   /// The model to show in the detail pane's properties, when known.
   final String? Function(NowEntry entry)? modelFor;
@@ -130,10 +137,13 @@ class NowPlace extends StatefulWidget {
 }
 
 class _NowPlaceState extends State<NowPlace> {
-  /// The ask rules, shared with Work: one controller per work item whose asks
-  /// Now answers, so a typed answer, a form, a confirmation, a command in
-  /// flight or a refusal outlives a poll and the pane swapping to another row.
-  late final _desk = NowAskDesk(onChanged: _changed);
+  /// The ask rules, shared with Work and the palette: one controller per work
+  /// item whose asks Now answers, so a typed answer, a form, a confirmation, a
+  /// command in flight or a refusal outlives a poll and the pane swapping to
+  /// another row. When the shell hands one in, it owns it.
+  NowAskDesk? _ownDesk;
+  NowAskDesk get _desk =>
+      widget.desk ?? (_ownDesk ??= NowAskDesk(onChanged: _changed));
 
   /// What a phone's list is narrowed to. It lives here, with the page, so it
   /// stays across tabs.
@@ -150,7 +160,7 @@ class _NowPlaceState extends State<NowPlace> {
 
   @override
   void dispose() {
-    _desk.dispose();
+    _ownDesk?.dispose();
     super.dispose();
   }
 
@@ -264,6 +274,8 @@ class _NowPlaceState extends State<NowPlace> {
       onSelect: widget.onSelect,
       actionsFor: _rowActions,
       onNewWork: widget.onNewWork,
+      onOpenFullPage: widget.onOpenFullPage,
+      onCloseDetail: widget.onClose,
     );
     final selected = _selected(groups);
     if (selected == null) return list;

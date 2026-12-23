@@ -267,7 +267,7 @@ class _SearchPopoverState extends State<SearchPopover> {
         );
       },
       builder: (context, controller, child) => Tip(
-        message: 'Find a thread, project, work item or worker (⌘K)',
+        message: 'Find a thread, project, work item or worker',
         child: CallbackShortcuts(
           // Escape empties the search and lets the keyboard go, so the place's
           // own shortcuts work again.

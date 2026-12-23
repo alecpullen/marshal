@@ -27,7 +27,7 @@ import (
 // raises, and is offered for that decision alone.
 var factoryRunControls = []string{
 	"retry", "stop", "resume", "close", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
-	"set_route",
+	"set_route", "hold", "extend_hold", "release_hold", "take_over",
 }
 
 // factoryActionKinds is every kind a status may offer, in the fixed order it
@@ -37,7 +37,7 @@ var factoryRunControls = []string{
 // rediscovering one.
 var factoryActionKinds = []string{
 	"retry", "stop", "resume", "close", "reconcile", "drop_need", "adopt_head", "soft_start", "delivery_choice", "recover", "stop_worker", "discard",
-	"set_route", "approve", "answer", "accept",
+	"set_route", "hold", "extend_hold", "release_hold", "take_over", "approve", "answer", "accept",
 	"merge_pr", "merge_and_complete", "complete", "reopen",
 }
 
@@ -129,6 +129,13 @@ func factoryActionToolOf(kind string) string {
 // the instant the served `next` was derived at, so a retry is probed against
 // the same step the status describes.
 func factoryAdmittedActions(i FactoryItem, view factoryItemView, items factoryItems, now time.Time) []string {
+	return factoryAdmittedActionsBy(i, view, items, now, nil)
+}
+
+// factoryAdmittedActionsBy is factoryAdmittedActions probed as one principal:
+// nil reports what anyone else may do, and a principal carrying the hold's
+// owner reports what the owner may do.
+func factoryAdmittedActionsBy(i FactoryItem, view factoryItemView, items factoryItems, now time.Time, p *factoryPrincipal) []string {
 	out := make([]string, 0, len(factoryActionKinds))
 	// Every probe applies its command to a deep copy of the item, so a probe
 	// that mutates cannot reach the item being served. One encoding of the item
@@ -137,7 +144,7 @@ func factoryAdmittedActions(i FactoryItem, view factoryItemView, items factoryIt
 	// real items, where the text is a page long and an approval duplicates it.
 	probeCopy := factoryProbeCopies(i)
 	for _, kind := range factoryActionKinds {
-		if factoryAdmitsAction(kind, i, probeCopy, view, items, now) {
+		if factoryAdmitsActionBy(kind, i, probeCopy, view, items, now, p) {
 			out = append(out, kind)
 		}
 	}
@@ -167,9 +174,21 @@ func factoryProbeCopies(i FactoryItem) func() FactoryItem {
 	}
 }
 
-// factoryAdmitsAction reports whether one kind is admitted by this item now.
-// probeCopy answers the copy the kind is applied to.
+// factoryAdmitsAction reports whether one kind is admitted by this item now,
+// probed as no principal.
 func factoryAdmitsAction(kind string, i FactoryItem, probeCopy func() FactoryItem, view factoryItemView, items factoryItems, now time.Time) bool {
+	return factoryAdmitsActionBy(kind, i, probeCopy, view, items, now, nil)
+}
+
+// factoryAdmitsActionBy reports whether one kind is admitted by this item now.
+// probeCopy answers the copy the kind is applied to.
+func factoryAdmitsActionBy(kind string, i FactoryItem, probeCopy func() FactoryItem, view factoryItemView, items factoryItems, now time.Time, p *factoryPrincipal) bool {
+	// A held item admits no kind that changes it to anyone but its owner, and
+	// none that would start the factory to the owner: the one gate answers
+	// both the kinds handled before the apply and the kinds applied later.
+	if err := factoryHoldAdmits(i, FactoryCommand{Kind: kind}, p); err != nil {
+		return false
+	}
 	switch kind {
 	case "reconcile", "recover", "stop_worker", "adopt_head":
 		// These four are settled before the journal's apply — the first two by
@@ -186,7 +205,7 @@ func factoryAdmitsAction(kind string, i FactoryItem, probeCopy func() FactoryIte
 		return false
 	}
 	probe := probeCopy()
-	if factoryApplyCommandFrom(&probe, cmd, nil, true, nil, view, items, now) != nil {
+	if factoryApplyCommandFrom(&probe, cmd, p, true, nil, view, items, now) != nil {
 		return false
 	}
 	if kind == "approve" {
@@ -271,6 +290,18 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		// journalled: the probe runs on a copy of the item.
 		cmd.ReviewerRouting = json.RawMessage(`{"model":"probe/probe"}`)
 		cmd.Reason = factoryActionProbeText
+	case "hold":
+		cmd.Reason = factoryActionProbeText
+	case "take_over", "extend_hold", "release_hold":
+		if i.Hold == nil {
+			return FactoryCommand{}, false
+		}
+		cmd.Reason = factoryActionProbeText
+		cmd.Hold = &FactoryHoldCommand{HoldID: i.Hold.ID}
+		if kind == "extend_hold" {
+			until := now.Add(time.Hour)
+			cmd.Hold.Until = &until
+		}
 	case "close":
 		// A close is the one manual end (factory pause and close D3), and it
 		// demands the person's reason: the probe supplies one of its own, as
@@ -571,6 +602,14 @@ func factoryActionWords(action string) (verb, noun string) {
 		return "Discard", "drafts"
 	case "set_route":
 		return "Change the model route of", "work items"
+	case "hold":
+		return "Hold", "work items"
+	case "extend_hold":
+		return "Extend the hold on", "work items"
+	case "release_hold":
+		return "Release the hold on", "work items"
+	case "take_over":
+		return "Take over the hold on", "work items"
 	case "approve":
 		return "Approve and queue", "drafts"
 	case "answer":

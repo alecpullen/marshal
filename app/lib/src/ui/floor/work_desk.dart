@@ -60,6 +60,7 @@ class WorkDesk extends StatefulWidget {
     this.spendFor,
     this.draftFor,
     this.selected = false,
+    this.desk,
   });
 
   /// What a person has typed on an item's asks, kept by the Studio.
@@ -101,6 +102,10 @@ class WorkDesk extends StatefulWidget {
   /// Today's spend for one item, formatted, when known.
   final String? Function(NowEntry entry)? spendFor;
 
+  /// The screen's one `NowAskDesk` (R7): the shell's palette reads the selected
+  /// item's actions from the same controllers. Null creates one of Work's own.
+  final NowAskDesk? desk;
+
   final Widget Function(BuildContext context, WorkDeskTools tools) builder;
 
   @override
@@ -108,11 +113,13 @@ class WorkDesk extends StatefulWidget {
 }
 
 class _WorkDeskState extends State<WorkDesk> {
-  late final _desk = NowAskDesk(onChanged: _changed);
+  NowAskDesk? _ownDesk;
+  NowAskDesk get _desk =>
+      widget.desk ?? (_ownDesk ??= NowAskDesk(onChanged: _changed));
 
   @override
   void dispose() {
-    _desk.dispose();
+    _ownDesk?.dispose();
     super.dispose();
   }
 

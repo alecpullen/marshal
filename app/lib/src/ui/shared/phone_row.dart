@@ -49,7 +49,7 @@ class PhoneRow extends StatelessWidget {
   SwipeAction _swipe(AskAction action) => SwipeAction(
     action.label,
     primary: action.primary,
-    destructive: action.destructive,
+    destructive: action.needsTap,
     onTap: action.onTap!,
   );
 

@@ -106,6 +106,7 @@ class FloorScreen extends StatefulWidget {
     this.readModels,
     this.onPause,
     this.onResume,
+    this.onOpenFullPage,
   });
 
   /// The shell's plan-usage readings, for the top bar's indicator and the
@@ -169,6 +170,10 @@ class FloorScreen extends StatefulWidget {
 
   /// Clears the Floor's selection: the sheet closed, or the panel's own Close.
   final VoidCallback? onCloseOrder;
+
+  /// Opens an item's full page (R7: Enter on the selected row). Null leaves
+  /// Enter doing nothing on Work.
+  final void Function(String host, String itemId)? onOpenFullPage;
 
   /// A one-line notice about the item a link named, drawn above the list
   /// (floor-attention D10): "That work item is no longer on this host". Null
@@ -2237,6 +2242,13 @@ class _FloorScreenState extends State<FloorScreen> {
       moved: widget.seen == null
           ? null
           : (row) => widget.seen!.movedFor(row.order.host, row.order.item.id),
+      onOpenFullPage: widget.onOpenFullPage == null
+          ? null
+          : (row) => widget.onOpenFullPage!(row.order.host, row.order.item.id),
+      onCloseDetail: () {
+        if (_detailOn) setState(() => _detailTarget = null);
+        widget.onCloseOrder?.call();
+      },
     );
   }
 

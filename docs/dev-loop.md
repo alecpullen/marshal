@@ -430,6 +430,28 @@ stream uses, journalled as `stall_retry` with the cause `disk full: <text>`.
 Past the budget the item is a `worker_failed` decision whose reason names the
 full filesystem and how much space is free on it.
 
+## Factory shared build cache
+
+Every worker builds in its own checkout, and Go keys a compiled package by the
+directory it is built in, so each checkout stores its own copy of every package
+although the source is the same. On one host measured on `main` with two
+checkouts of the same commit, compiling the tests of `web`, `internal/agent`,
+`internal/tools` and `internal/app`, a second checkout added 539 MB and took
+22 s; with `GOFLAGS=-trimpath` it added 2 MB and took under 1 s.
+
+So a host may set `workerEnv` in its factory host settings: a map of
+environment variable names to plain-text values, which every host process of
+its factory workers starts with. `{"GOFLAGS": "-trimpath"}` gives them the
+shared cache. It is off until the operator sets it, because `-trimpath` can
+break a project's own tests, and the factory does not choose it for a project
+it does not know. Names the factory owns — `TMPDIR`, `GOTMPDIR`, `HOME`,
+`PATH`, and any name starting with `MARSHAL_` or `WEBBRIDGE_` — are refused, so
+the worker's own `TMPDIR` and `GOTMPDIR` always win. Values are stored in the
+settings file as plain text: put no secret there.
+
+A change applies to workers started after it; a running worker keeps its
+environment.
+
 ## Reaching a host from the TUI fleet screen
 
 The studio is not something the fleet screen reaches: the profile shape that

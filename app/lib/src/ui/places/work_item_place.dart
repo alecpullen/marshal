@@ -20,6 +20,7 @@ import '../factory/revision_sheet.dart';
 import '../factory/work_item_screen.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
+import '../now/now_asks.dart' show NowAskDesk;
 import '../pulls/fix_control.dart' show pullCardActions;
 
 /// One work item's place: the item as the factory store holds it, with the
@@ -50,12 +51,16 @@ class WorkItemPlace extends StatefulWidget {
     this.threadPlaceFor,
     this.parkedTranscriptFor,
     this.askDraft,
+    this.desk,
   });
 
   final model.ThreadRef thread;
 
   /// What the person has typed on this item's asks, kept by the Studio.
   final WorkItemAskDraft? askDraft;
+
+  /// The Studio's ask rules, shared with Now, Work and the palette.
+  final NowAskDesk? desk;
   final FactoryStore factory;
   final PullsModel? pulls;
 
@@ -331,6 +336,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
           );
     return WorkItemScreen(
       askDraft: widget.askDraft,
+      desk: widget.desk,
       center: worker == null || build == null
           ? null
           : widget.threadPlaceFor?.call(

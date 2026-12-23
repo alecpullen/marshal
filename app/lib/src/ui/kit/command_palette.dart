@@ -18,6 +18,8 @@ class PaletteEntry {
     this.group,
     this.shortcut,
     required this.onRun,
+    this.titleFor,
+    this.onRunQuery,
   });
 
   final String title;
@@ -27,6 +29,17 @@ class PaletteEntry {
   final String? group;
   final String? shortcut;
   final VoidCallback onRun;
+
+  /// The entry's words for the query typed so far, when they follow it: the
+  /// "Search conversations for …" entry names the words the palette holds.
+  final String Function(String query)? titleFor;
+
+  /// What running the entry does with the query typed so far. Null leaves
+  /// [onRun] to run it.
+  final void Function(String query)? onRunQuery;
+
+  /// The title as the palette draws and matches it under [query].
+  String titleUnder(String query) => titleFor?.call(query) ?? title;
 }
 
 /// The searchable list of places, items and actions (design-system.md §5,
@@ -38,6 +51,9 @@ class PaletteEntry {
 /// is a case-insensitive substring of an entry's title and subtitle.
 /// Arrow keys move the selection, Enter runs it and closes the palette, and
 /// Escape closes it.
+///
+/// Below `Layout.narrow` (the phone) it fills the screen instead of floating
+/// over a dimmed page: the same field and list, without the scrim (R7).
 class CommandPalette extends StatefulWidget {
   const CommandPalette({
     super.key,
@@ -65,7 +81,8 @@ class _CommandPaletteState extends State<CommandPalette> {
   }
 
   List<PaletteEntry> get _matches {
-    final query = _query.text.toLowerCase();
+    final raw = _query.text;
+    final query = raw.toLowerCase();
     final words = [
       for (final word in query.split(RegExp(r'\s+')))
         if (word.isNotEmpty) word,
@@ -74,7 +91,7 @@ class _CommandPaletteState extends State<CommandPalette> {
     return [
       for (final entry in widget.entries)
         if (words.every(
-          (word) => '${entry.title} ${entry.subtitle ?? ''}'
+          (word) => '${entry.titleUnder(raw)} ${entry.subtitle ?? ''}'
               .toLowerCase()
               .contains(word),
         ))
@@ -94,23 +111,86 @@ class _CommandPaletteState extends State<CommandPalette> {
     setState(() => _selected = (_index + step) % count);
   }
 
+  void _invoke(PaletteEntry entry) {
+    final run = entry.onRunQuery;
+    if (run != null) {
+      run(_query.text.trim());
+    } else {
+      entry.onRun();
+    }
+  }
+
   void _run() {
     final matches = _matches;
     if (matches.isEmpty) return;
-    matches[_index].onRun();
-    widget.onClose();
+    _closeThenRun(matches[_index]);
   }
 
-  void _choose(PaletteEntry entry) {
-    entry.onRun();
+  void _choose(PaletteEntry entry) => _closeThenRun(entry);
+
+  /// Closes the palette before running the entry, so the route that closes is
+  /// the palette itself: an entry that confirms or opens a sheet pushes its
+  /// own route on top, and closing afterwards would pop that instead (R7).
+  void _closeThenRun(PaletteEntry entry) {
     widget.onClose();
+    _invoke(entry);
   }
+
+  Widget _body(BuildContext context, Ember e, List<PaletteEntry> matches) =>
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CallbackShortcuts(
+            bindings: <ShortcutActivator, VoidCallback>{
+              const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+                  _move(1),
+              const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+                  _move(-1),
+              const SingleActivator(LogicalKeyboardKey.enter): _run,
+              const SingleActivator(LogicalKeyboardKey.numpadEnter): _run,
+              const SingleActivator(LogicalKeyboardKey.escape): widget.onClose,
+            },
+            child: Field.search(
+              controller: _query,
+              hint: widget.hint,
+              autofocus: true,
+              onChanged: (_) => setState(() => _selected = 0),
+            ),
+          ),
+          const SizedBox(height: Space.s8),
+          Flexible(
+            child: SingleChildScrollView(
+              child: Builder(
+                builder: (context) => _results(
+                  e,
+                  matches,
+                  _query.text,
+                  narrow: MediaQuery.sizeOf(context).width < Layout.narrow,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    final height = MediaQuery.sizeOf(context).height * 0.6;
     final matches = _matches;
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    if (narrow) {
+      return ColoredBox(
+        color: e.bg,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(Space.s12),
+            child: _body(context, e, matches),
+          ),
+        ),
+      );
+    }
+    final height = MediaQuery.sizeOf(context).height * 0.6;
     final panel = SizedBox(
       width: Layout.palette,
       child: ConstrainedBox(
@@ -119,34 +199,7 @@ class _CommandPaletteState extends State<CommandPalette> {
           level: SurfaceLevel.card,
           radius: Radii.panel,
           padding: const EdgeInsets.all(Space.s12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              CallbackShortcuts(
-                bindings: <ShortcutActivator, VoidCallback>{
-                  const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
-                      _move(1),
-                  const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
-                      _move(-1),
-                  const SingleActivator(LogicalKeyboardKey.enter): _run,
-                  const SingleActivator(LogicalKeyboardKey.numpadEnter): _run,
-                  const SingleActivator(LogicalKeyboardKey.escape):
-                      widget.onClose,
-                },
-                child: Field.search(
-                  controller: _query,
-                  hint: widget.hint,
-                  autofocus: true,
-                  onChanged: (_) => setState(() => _selected = 0),
-                ),
-              ),
-              const SizedBox(height: Space.s8),
-              Flexible(
-                child: SingleChildScrollView(child: _results(e, matches)),
-              ),
-            ],
-          ),
+          child: _body(context, e, matches),
         ),
       ),
     );
@@ -165,7 +218,12 @@ class _CommandPaletteState extends State<CommandPalette> {
     );
   }
 
-  Widget _results(Ember e, List<PaletteEntry> matches) {
+  Widget _results(
+    Ember e,
+    List<PaletteEntry> matches,
+    String query, {
+    required bool narrow,
+  }) {
     if (matches.isEmpty) {
       return const StateMessage.empty(message: 'Nothing matches');
     }
@@ -188,7 +246,14 @@ class _CommandPaletteState extends State<CommandPalette> {
       }
       previousGroup = group;
       children.add(
-        _Row(entry, selected: index == _index, onTap: () => _choose(entry)),
+        _Row(
+          entry,
+          query: query,
+          selected: index == _index,
+          // A phone has no keys to name.
+          shortcut: narrow ? null : entry.shortcut,
+          onTap: () => _choose(entry),
+        ),
       );
     }
     return Column(
@@ -200,9 +265,19 @@ class _CommandPaletteState extends State<CommandPalette> {
 }
 
 class _Row extends StatelessWidget {
-  const _Row(this.entry, {required this.selected, required this.onTap});
+  const _Row(
+    this.entry, {
+    required this.query,
+    required this.selected,
+    required this.onTap,
+    this.shortcut,
+  });
 
   final PaletteEntry entry;
+
+  /// The key named beside the entry, when the window has a keyboard to name.
+  final String? shortcut;
+  final String query;
   final bool selected;
   final VoidCallback onTap;
 
@@ -210,7 +285,6 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final subtitle = entry.subtitle;
-    final shortcut = entry.shortcut;
     return Press(
       onTap: onTap,
       selected: selected,
@@ -231,7 +305,7 @@ class _Row extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    entry.title,
+                    entry.titleUnder(query),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: e.body,
@@ -246,7 +320,7 @@ class _Row extends StatelessWidget {
                 ],
               ),
             ),
-            if (shortcut != null) ...[
+            if (shortcut case final shortcut?) ...[
               const SizedBox(width: Space.s8),
               Text(shortcut, style: e.mono.tint(e.muted)),
             ],

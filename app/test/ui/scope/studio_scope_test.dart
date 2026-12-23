@@ -74,6 +74,7 @@ void main() {
       'deleteSessionFor',
       'parkedTranscriptFor',
       'composerFor',
+      'agentOptionsFor',
       'newWorkFor',
       'marshalFor',
       'canAskMarshal',

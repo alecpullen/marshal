@@ -379,16 +379,28 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
         ),
       );
     }
-    final route = _route(overview.model, overview.provider, overview.preset);
-    if (route != null) {
+    final agent = overview.agent?.trim() ?? '';
+    if (agent.isNotEmpty) {
       rows.add(
         RowItem(
-          name: 'Route',
-          description: 'The model and provider it answers on',
-          value: route,
+          name: 'Agent',
+          description: 'The agent that answers, and its model',
+          value: [agent, ?overview.model, ?overview.effort].join(' · '),
           mono: true,
         ),
       );
+    } else {
+      final route = _route(overview.model, overview.provider, overview.preset);
+      if (route != null) {
+        rows.add(
+          RowItem(
+            name: 'Route',
+            description: 'The model and provider it answers on',
+            value: route,
+            mono: true,
+          ),
+        );
+      }
     }
     final terminal = widget.terminal?.trim() ?? '';
     if (terminal.isNotEmpty) {

@@ -556,9 +556,15 @@ const _delegatedWaiting = 'waiting';
 /// The route line for [agent]: its preset id when it reported one — a preset
 /// such as "ollama-cloud/deepseek-v4.1-flash:1017" names more than the bare
 /// model does — else the model and, when known, its provider. Empty when no
-/// model was reported.
+/// model was reported. A session on an external agent names the agent and its
+/// own model, never Marshal's provider or preset.
 String routeLineOf(ThreadRef? agent) {
+  final external = agent?.agent?.trim() ?? '';
   final model = agent?.model ?? '';
+  if (external.isNotEmpty) {
+    if (model.isEmpty) return external;
+    return '$external · $model';
+  }
   if (model.isEmpty) return '';
   final preset = agent?.preset ?? '';
   if (preset.isNotEmpty) return preset;

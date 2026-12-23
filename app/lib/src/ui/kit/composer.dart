@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart'
 import '../tokens.dart';
 import 'btn.dart';
 import 'icon_btn.dart';
+import 'menu.dart';
 import 'pill.dart';
 import 'press.dart';
 import 'vocabulary.dart';
@@ -48,10 +49,17 @@ class Composer extends StatelessWidget {
     this.readOnlyReason,
     this.mode = 'Ask',
     this.model,
+    this.modelTooltip = 'Model',
+    this.modelChoices,
+    this.effort,
+    this.effortTooltip = 'Effort',
+    this.effortChoices,
+    this.menuFooter,
     this.onSend,
     this.onStop,
     this.onMode,
     this.onModel,
+    this.onEffort,
     this.suggestions,
     this.onSuggestionMove,
     this.onSuggestionChoose,
@@ -88,6 +96,27 @@ class Composer extends StatelessWidget {
   /// The model chip's label; no chip is drawn when it is null.
   final String? model;
 
+  /// The model chip's tooltip, which names whose model it is where the
+  /// conversation is on another agent.
+  final String modelTooltip;
+
+  /// The choices an open model menu offers. Null makes the chip a plain
+  /// button that calls [onModel].
+  final List<MenuChoice>? modelChoices;
+
+  /// The effort chip's label; no chip is drawn when it is null.
+  final String? effort;
+
+  /// The effort chip's tooltip.
+  final String effortTooltip;
+
+  /// The choices an open effort menu offers. Null makes the chip a plain
+  /// button that calls [onEffort].
+  final List<MenuChoice>? effortChoices;
+
+  /// One quiet line under an open menu's choices.
+  final String? menuFooter;
+
   /// Sends the draft. Null disables the button — an empty draft, or a
   /// read-only session.
   final VoidCallback? onSend;
@@ -100,6 +129,9 @@ class Composer extends StatelessWidget {
 
   /// Opens the model menu.
   final VoidCallback? onModel;
+
+  /// Opens the effort menu.
+  final VoidCallback? onEffort;
 
   /// The open suggestion menu, drawn above the field because that is where
   /// the text it completes is (`SuggestionMenu`). Null draws none.
@@ -147,6 +179,22 @@ class Composer extends StatelessWidget {
     );
   }
 
+  /// A chip that opens a menu when the caller gave it choices, and otherwise
+  /// calls its plain tap handler.
+  Widget _anchored(
+    BuildContext context,
+    Widget pill,
+    List<MenuChoice>? choices,
+    VoidCallback? onTap,
+  ) {
+    if (choices == null || choices.isEmpty) return _chip(context, pill, onTap);
+    return Menu(
+      choices: choices,
+      footer: menuFooter,
+      anchor: (context, toggle) => _chip(context, pill, toggle),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -181,6 +229,7 @@ class Composer extends StatelessWidget {
     }
     final mode = this.mode;
     final model = this.model;
+    final effort = this.effort;
     return DecoratedBox(
       decoration: BoxDecoration(
         border: Border.all(color: e.border, width: Sizes.border),
@@ -299,7 +348,7 @@ class Composer extends StatelessWidget {
                           onMode,
                         ),
                       if (model != null)
-                        _chip(
+                        _anchored(
                           context,
                           ConstrainedBox(
                             constraints: const BoxConstraints(
@@ -308,11 +357,28 @@ class Composer extends StatelessWidget {
                             child: Pill.icon(
                               model,
                               icon: Glyphs.sparkles,
-                              tooltip: 'Model',
+                              tooltip: modelTooltip,
                               mono: true,
                             ),
                           ),
+                          modelChoices,
                           onModel,
+                        ),
+                      if (effort != null)
+                        _anchored(
+                          context,
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              maxWidth: Layout.sidebar,
+                            ),
+                            child: Pill.icon(
+                              effort,
+                              icon: Glyphs.gauge,
+                              tooltip: effortTooltip,
+                            ),
+                          ),
+                          effortChoices,
+                          onEffort,
                         ),
                       IconBtn(
                         Glyphs.paperclip,

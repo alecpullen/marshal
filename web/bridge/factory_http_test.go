@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1057,24 +1058,50 @@ func TestFactoryStartupQuiesceBeforeExecution(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("dispatch did not reach admission boundary")
 	}
-	if err := controller.Quiesce(); err != nil {
-		t.Fatal(err)
+	quiesced := make(chan error, 1)
+	go func() { quiesced <- controller.Quiesce() }()
+	// Wait for the controller to be closing before the step is let through, so
+	// the dispatch meets the closed controller rather than racing ahead of it.
+	for {
+		controller.mu.Lock()
+		closing := controller.closing
+		controller.mu.Unlock()
+		if closing {
+			break
+		}
+		runtime.Gosched()
 	}
+	// The dispatch is counted as running work from the journal append, so
+	// Quiesce waits at its admission boundary for the step to settle before it
+	// runs its shutdown pass.
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	if err := <-quiesced; err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case <-effects.executed:
-		t.Fatal("effect executed after shutdown marked it uncertain")
+		t.Fatal("effect executed after shutdown")
 	default:
 	}
 	got, err := store.Get(item.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Effects[len(got.Effects)-1].Status != "uncertain" {
+	// Nothing was ever sent to the adapter, so the step goes back to prepared
+	// with no recovery question rather than being made uncertain (design D2).
+	if got.Effects[len(got.Effects)-1].Status != "prepared" {
 		t.Fatalf("effect status %q", got.Effects[len(got.Effects)-1].Status)
+	}
+	if got.Decision != nil {
+		t.Fatalf("shutdown raised a decision for a step never sent: %+v", got.Decision)
+	}
+	for _, ev := range got.History {
+		if ev.Kind == "shutdown_uncertain" || ev.Kind == "recovery" {
+			t.Fatalf("shutdown journalled %q for a step never sent: %+v", ev.Kind, ev)
+		}
 	}
 }
 

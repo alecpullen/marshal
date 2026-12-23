@@ -8534,6 +8534,12 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 		// not start at all.
 		c.pendingSlots[e.ID] = struct{}{}
 	}
+	// The dispatch is counted as running work from the moment the journal holds
+	// it dispatched, not from the moment its goroutine starts: Quiesce waits on
+	// c.active before it reads the journal for its shutdown pass, so a dispatch
+	// caught between the append and the prompt settles its own outcome before
+	// Quiesce can look (design D2).
+	c.active.Add(1)
 	c.mu.Unlock()
 	// The reservation is taken and the append is durable, so the item behind
 	// this one may take its own: the ticket is released before the prompt is
@@ -8555,12 +8561,14 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 		// the turn that would send its prompt: nothing started, so the step goes
 		// back to prepared rather than staying dispatched for Quiesce to stamp
 		// uncertain (design D2).
-		_ = c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: the controller closed before the prompt was sent", ErrFactoryNotStarted))
+		settleErr := c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: the controller closed before the prompt was sent", ErrFactoryNotStarted))
 		c.mu.Unlock()
 		if factoryLaneEffects[e.Kind] {
 			c.releasePendingSlot(e.ID)
 		}
 		release()
+		c.active.Done()
+		c.logItemError(dispatched.ID, settleErr)
 		return nil
 	}
 	// A turn's host work and a profile pre-publish push already ran off the
@@ -8577,7 +8585,6 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 	}
 	execCtx, cancel := context.WithCancel(ctx)
 	c.execCancels[e.ID] = cancel
-	c.active.Add(1)
 	go func() {
 		defer c.active.Done()
 		if factoryLaneEffects[e.Kind] {
@@ -8599,6 +8606,7 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 			c.mu.Lock()
 			settleErr := c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: %v", ErrFactoryNotStarted, execCtx.Err()))
 			c.mu.Unlock()
+			c.logItemError(dispatched.ID, settleErr)
 			if done != nil {
 				done <- settleErr
 			}
@@ -8864,6 +8872,12 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "continuation_dispatched", EffectID: e.ID, Message: d.ContinuationID})
 		return nil
 	})
+	if err == nil {
+		// Counted as running work from the moment the journal holds the
+		// continuation dispatched, so Quiesce's active.Wait orders this
+		// dispatch's own settlement before its journal pass (design D2).
+		c.active.Add(1)
+	}
 	c.mu.Unlock()
 	if err != nil {
 		release()
@@ -8877,14 +8891,15 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 		// Nothing was sent: the continuation goes back to a prepared
 		// continuation rather than staying dispatched for Quiesce to call
 		// uncertain (design D2).
-		_ = c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: the controller closed before the prompt was sent", ErrFactoryNotStarted))
+		settleErr := c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: the controller closed before the prompt was sent", ErrFactoryNotStarted))
 		c.mu.Unlock()
 		release()
+		c.active.Done()
+		c.logItemError(dispatched.ID, settleErr)
 		return false, nil
 	}
 	execCtx, cancel := context.WithCancel(ctx)
 	c.execCancels[dispatchID] = cancel
-	c.active.Add(1)
 	go func() {
 		defer c.active.Done()
 		defer func() { c.mu.Lock(); delete(c.execCancels, dispatchID); c.mu.Unlock(); cancel() }()
@@ -8897,8 +8912,9 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 			// nothing started, so it goes back to a prepared continuation
 			// instead of being made uncertain by Quiesce (design D2).
 			c.mu.Lock()
-			_ = c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: %v", ErrFactoryNotStarted, execCtx.Err()))
+			settleErr := c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: %v", ErrFactoryNotStarted, execCtx.Err()))
 			c.mu.Unlock()
+			c.logItemError(dispatched.ID, settleErr)
 			return
 		}
 		_ = c.finishContinuation(execCtx, dispatched, e)

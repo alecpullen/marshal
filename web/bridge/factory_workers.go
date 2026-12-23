@@ -971,7 +971,9 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			// The step was cancelled before its prompt was sent, by a restart: no
 			// turn exists, so the same step is sent again by the next daemon.
 			result.FailureCode = ""
-			err = fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+			if !errors.Is(err, ErrFactoryNotStarted) {
+				err = fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+			}
 			return
 		}
 		if errors.Is(err, errFrameTooLarge) {
@@ -2133,7 +2135,9 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 			// The step was cancelled before its prompt was sent, by a restart: no
 			// turn exists, so the same step is sent again by the next daemon.
 			result.FailureCode = ""
-			err = fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+			if !errors.Is(err, ErrFactoryNotStarted) {
+				err = fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+			}
 			return
 		}
 		if errors.Is(err, errFrameTooLarge) {

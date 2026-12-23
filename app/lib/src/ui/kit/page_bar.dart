@@ -1,6 +1,21 @@
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
+/// The views of a page, as the bar switches them: their names, the one on
+/// screen and what choosing another does.
+@immutable
+class PageViews {
+  const PageViews({
+    required this.labels,
+    required this.index,
+    required this.onChanged,
+  });
+
+  final List<String> labels;
+  final int index;
+  final ValueChanged<int> onChanged;
+}
+
 /// What one page puts in the shell's one bar (design-system.md §10): its title
 /// path, its short facts and its own actions. The rest of the bar is the
 /// shell's.
@@ -10,6 +25,7 @@ class PageBarData {
     required this.title,
     this.parentLabel,
     this.onParent,
+    this.views,
     this.facts = const [],
     this.actions = const [],
   });
@@ -20,6 +36,9 @@ class PageBarData {
   /// The first part of the path, when something is open: it goes back.
   final String? parentLabel;
   final VoidCallback? onParent;
+
+  /// The page's views, switched beside the title.
+  final PageViews? views;
 
   /// Short facts beside the title, the first kept longest.
   final List<Widget> facts;

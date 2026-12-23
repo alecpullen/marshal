@@ -66,3 +66,18 @@ version called "B. Labelled" from a picture of three.
   remembered. Opening or closing it moves neither the list nor the open item (a list
   scrolled to its very end follows the room it gains). While the factory has not been read
   it says so rather than counting none.
+- **W-c. No menu over the list.** Under the shell's bar the head of the list is the tabs
+  alone, across the column, and each control has one home:
+  - the views, *Items*, *Timeline* and *Queue*, are a switch in the top bar beside the
+    title, a menu naming the view on screen where the bar is tight;
+  - project and host narrow through one filter in the bar, which says what is in force and
+    clears it; the list draws no chip for it;
+  - *Pause* or *Resume the factory* and *Change models…* are one menu in the bar, *Factory
+    controls*. *Resume* stays in the paused banner too;
+  - plan usage is the bar's usage indicator, and on a phone Settings;
+  - *Approve drafts together* is in *Factory controls* only when no one ask in the list
+    covers every draft. Drafts waiting to be approved are never rows, so no group head
+    holds them.
+
+  The phone keeps its `⋯` for the factory's controls; its views and filters are on the
+  page, as before.

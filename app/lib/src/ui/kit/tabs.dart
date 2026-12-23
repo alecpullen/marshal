@@ -106,15 +106,43 @@ class Tabs extends StatelessWidget {
         children: children,
       );
     }
-    return FittedBox(
+    Widget row(double width) => FittedBox(
       fit: BoxFit.scaleDown,
       alignment: Alignment.centerLeft,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: spread ? Space.s8 : Space.s12,
-        children: children,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minWidth: width),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: spread
+              ? MainAxisAlignment.spaceBetween
+              : MainAxisAlignment.start,
+          spacing: spread ? Space.s8 : Space.s12,
+          children: children,
+        ),
       ),
     );
+    if (!spread) return row(0);
+    return LayoutBuilder(
+      builder: (context, constraints) => row(constraints.maxWidth),
+    );
+  }
+
+  /// How wide [labels] are drawn on one line, for a caller that chooses
+  /// between them and something shorter.
+  static double widthOf(BuildContext context, List<String> labels) {
+    final style = Ember.of(context).bodyStrong;
+    final scaler = MediaQuery.textScalerOf(context);
+    var width = Space.s12 * (labels.length - 1);
+    for (final label in labels) {
+      final painter = TextPainter(
+        text: TextSpan(text: label, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: scaler,
+      )..layout();
+      width += painter.width;
+      painter.dispose();
+    }
+    return width;
   }
 
   List<Widget> _children(BuildContext context) {

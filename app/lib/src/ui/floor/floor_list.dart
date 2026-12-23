@@ -61,7 +61,11 @@ class FloorGroupingTabs extends StatelessWidget {
     super.key,
     required this.grouping,
     required this.onChanged,
+    this.spread = false,
   });
+
+  /// Spaces the tabs across the width they stand in.
+  final bool spread;
 
   final FloorGrouping grouping;
   final ValueChanged<FloorGrouping> onChanged;
@@ -75,6 +79,7 @@ class FloorGroupingTabs extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Tabs(
     oneLine: true,
+    spread: spread,
     index: FloorGrouping.values.indexOf(grouping),
     tabs: [
       for (final value in FloorGrouping.values)

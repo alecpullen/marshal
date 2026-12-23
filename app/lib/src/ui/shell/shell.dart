@@ -997,6 +997,7 @@ class _ShellState extends State<Shell> {
         return PageBarData(
           parentLabel: page?.parentLabel,
           onParent: page?.onParent,
+          views: page?.views,
           title: page?.title ?? placeTitle(place, widget.nav),
           facts: facts,
           actions: actions,
@@ -1070,6 +1071,7 @@ class _ShellState extends State<Shell> {
     required String title,
     String? parentLabel,
     VoidCallback? onParent,
+    PageViews? views,
     String? subtitle,
     List<Widget> extras = const [],
     List<Widget> facts = const [],
@@ -1083,6 +1085,7 @@ class _ShellState extends State<Shell> {
             title: title,
             parentLabel: parentLabel,
             onParent: onParent,
+            views: views,
             facts: [
               ...extras,
               if (subtitle != null)

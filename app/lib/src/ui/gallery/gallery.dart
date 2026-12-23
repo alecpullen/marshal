@@ -1985,6 +1985,11 @@ class _GalleryState extends State<Gallery> {
                   parentLabel: 'Work',
                   title: 'Restack after the rebase',
                   onParent: _nothing,
+                  views: PageViews(
+                    labels: const ['Items', 'Timeline', 'Queue'],
+                    index: 0,
+                    onChanged: (_) {},
+                  ),
                 ),
                 expanded: false,
                 onToggle: _nothing,
@@ -2001,6 +2006,10 @@ class _GalleryState extends State<Gallery> {
         label: 'Project: marshal',
         clearLabel: 'Show every project',
         onClear: _nothing,
+      ),
+      const BarFilter(
+        label: 'All projects',
+        choices: [MenuChoice('marshal', '', onSelect: _nothing)],
       ),
       LineMeter(
         icon: '\u26a1',

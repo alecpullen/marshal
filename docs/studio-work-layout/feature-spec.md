@@ -38,10 +38,10 @@ The sidebar also kept parts of the old one that D5 replaced.
   *Open full page* in Now, notifications, the palette, needs and needed-by links, and
   the old item links. An item that is not in the list (merged long ago, or closed)
   still opens; no row is highlighted.
-- **W7.** Timeline and Queue are reached from the list's header, and are full width as
-  today, with a way back to the list. The factory's state (Running, Paused by, and so
-  on) and its controls are in the header too: nothing that can be done on Work today is
-  lost.
+- **W7.** Timeline and Queue are reached from the view switch in the top bar, which is
+  also the way back, and are full width as today. The factory's state (Running, Paused
+  by, and so on) is at the head of the list; its controls and the filter are in the top
+  bar (studio-work-rows, W-c): nothing that can be done on Work today is lost.
 - **W8.** The worker rack is a *Workers* section fixed to the foot of the list column,
   under the list and not in it, folded by default, with the count of running workers on
   its line (studio-work-rows, W-b). Opening a worker shows its transcript as today.

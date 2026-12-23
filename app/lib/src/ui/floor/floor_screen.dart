@@ -1063,13 +1063,16 @@ class _FloorScreenState extends State<FloorScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _viewTabs(listCount),
+                    if (!_underBar(context)) _viewTabs(listCount),
                     if (_shownView == FloorView.queue) ...[
                       const SizedBox(height: Space.s8),
                       _queueTabs(model),
                     ],
-                    const SizedBox(height: Space.s8),
-                    const Hairline(),
+                    if (!_underBar(context) ||
+                        _shownView == FloorView.queue) ...[
+                      const SizedBox(height: Space.s8),
+                      const Hairline(),
+                    ],
                   ],
                 ),
               ),
@@ -1186,6 +1189,8 @@ class _FloorScreenState extends State<FloorScreen> {
         setState(() => _detailTarget = null);
         widget.onCloseOrder?.call();
       },
+      views: _pageViews(),
+      actions: _barActions(model),
       // A place's facts say something of the place: with an item open the
       // path names the item, and the count would read as the item's.
       facts: [
@@ -1305,10 +1310,17 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  /// The list's head (W2, W7): its name and count, the grouping, *New work
-  /// item*, and behind `⋯` the other views, the filters and the factory's
-  /// controls.
+  /// The list's head (W2, W7). Under the shell's bar it is the grouping alone:
+  /// the bar has the page's views, its filter and the factory's controls.
+  /// Without one it is also the name and count, *New work item*, and those
+  /// behind `⋯`.
   Widget _columnHeader(BuildContext context, FloorModel model, {int? count}) {
+    if (_underBar(context)) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(Space.s16, 0, Space.s16, Space.s8),
+        child: _groupingTabs(spread: true),
+      );
+    }
     final newWork = widget.onNewWorkOrder;
     final filterProject = widget.onSelectProject;
     final choices = <MenuChoice>[
@@ -1333,7 +1345,6 @@ class _FloorScreenState extends State<FloorScreen> {
               onSelect: () => filterProject(project),
             ),
     ];
-    final underBar = _underBar(context);
     final more = Menu(
       choices: choices,
       anchor: (context, toggle) => IconBtn(
@@ -1342,10 +1353,6 @@ class _FloorScreenState extends State<FloorScreen> {
         onTap: toggle,
       ),
     );
-    // Under the shell's bar the name, the count and *New* are the bar's.
-    if (underBar) {
-      return ListHeader(leading: _groupingTabs(), actions: [more]);
-    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -1418,13 +1425,13 @@ class _FloorScreenState extends State<FloorScreen> {
           '\$${spend.spentUSD.toStringAsFixed(2)} today',
           style: e.monoSmall.tint(e.muted),
         ),
-      if (host != null)
+      if (!underBar && host != null)
         filter(
           'Host: $host',
           'Show every host',
           widget.onSelectHost == null ? null : () => widget.onSelectHost!(null),
         ),
-      if (project != null)
+      if (!underBar && project != null)
         filter(
           'Project: $project',
           'Show every project',
@@ -1676,7 +1683,8 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  Widget _groupingTabs() => FloorGroupingTabs(
+  Widget _groupingTabs({bool spread = false}) => FloorGroupingTabs(
+    spread: spread,
     grouping: widget.grouping,
     onChanged: (value) => widget.onGrouping?.call(value),
   );
@@ -1944,7 +1952,8 @@ class _FloorScreenState extends State<FloorScreen> {
           // A chip already showing narrows back to every host: the bar is the
           // host selection here, and it must offer the way back
           // (remote-studio F06).
-          onTap: widget.onSelectHost != null
+          // Under the bar the filter is the one way to narrow.
+          onTap: widget.onSelectHost != null && !_underBar(context)
               ? () => widget.onSelectHost!(
                   widget.hostFilter == h.host ? null : h.host,
                 )
@@ -1967,26 +1976,15 @@ class _FloorScreenState extends State<FloorScreen> {
     final actions = <Widget>[if (showPrimaryAction) ?_workOrderAction(model)];
     final scope = TopBarScope.maybeOf(context);
     // Under the shell's one bar, *New* is the bar's, as are the spend and the
-    // plan usage. The filter is an action there, because facts give way, and
-    // so is every host and project filter, which the chips also carry.
+    // plan usage. The views, the filter and the factory's controls are the
+    // page's, and are the same ones the list puts there.
     if (scope != null && !compact) {
       return scope.bar(
         title: 'Work',
         subtitle: subtitle,
         extras: extras,
-        actions: [
-          ?_filterMenu(model),
-          if (_floorChoices(model, usage: false, filters: true)
-              case final choices when choices.isNotEmpty)
-            Menu(
-              choices: choices,
-              anchor: (context, toggle) => IconBtn(
-                Glyphs.chevron_down,
-                tooltip: 'More floor actions',
-                onTap: toggle,
-              ),
-            ),
-        ],
+        views: _pageViews(),
+        actions: _barActions(model),
       );
     }
     final bar = scope != null
@@ -2076,7 +2074,7 @@ class _FloorScreenState extends State<FloorScreen> {
     final primary = newWork == null
         ? null
         : Btn.primary('New work item', onTap: newWork);
-    final choices = _floorChoices(model, usage: false);
+    final choices = _floorChoices(model);
     if (choices.isEmpty) return primary;
     final menu = Menu(
       choices: choices,
@@ -2097,26 +2095,54 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  /// The floor's actions that are not the one primary. [usage] adds the plan
-  /// usage, which a phone has no bar indicator for.
-  List<MenuChoice> _floorChoices(
-    FloorModel model, {
-    bool usage = true,
-    bool filters = false,
-  }) {
-    final usageModel = widget.usage;
-    final figure = usageModel?.fullest;
-    final approve = widget.onApproveTogether;
+  /// The page's views in the bar.
+  PageViews _pageViews() => PageViews(
+    labels: const ['Items', 'Timeline', 'Queue'],
+    index: switch (_shownView) {
+      FloorView.list => 0,
+      FloorView.timeline => 1,
+      FloorView.queue => 2,
+    },
+    onChanged: _showView,
+  );
+
+  /// The page's actions in the bar: what it is narrowed to, and the factory's
+  /// controls. Approving drafts is left to the list's own ask while one ask
+  /// covers them all; the queue draws none.
+  List<Widget> _barActions(FloorModel model) {
+    final choices = _floorChoices(
+      model,
+      approve:
+          _shownView == FloorView.queue || _submissionAsks(model).length >= 2,
+    );
+    return [
+      ?_filterMenu(model),
+      if (choices.isNotEmpty)
+        Menu(
+          icon: true,
+          choices: choices,
+          anchor: (context, toggle) => IconBtn(
+            Glyphs.slider_horizontal_3,
+            tooltip: 'Factory controls',
+            onTap: toggle,
+          ),
+        ),
+    ];
+  }
+
+  /// The factory's controls: what is done to the floor as a whole.
+  List<MenuChoice> _floorChoices(FloorModel model, {bool approve = true}) {
+    final together = widget.onApproveTogether;
     final changeModels = widget.onChangeModels;
     final pause = widget.onPause;
     final resume = widget.onResume;
     final choices = <MenuChoice>[
-      if (approve != null && _draftsOf(model).length >= 2)
+      if (approve && together != null && _draftsOf(model).length >= 2)
         MenuChoice(
           'Approve drafts together',
           'Choose several drafts, set their needs, and approve them in one '
               'action',
-          onSelect: () => approve(null),
+          onSelect: () => together(null),
         ),
       if (changeModels != null && model.changeableItems > 0)
         MenuChoice(
@@ -2138,13 +2164,6 @@ class _FloorScreenState extends State<FloorScreen> {
           'Pause the factory',
           'Start no new step until a person resumes it; running turns settle',
           onSelect: () => unawaited(_openPauseSheet(model)),
-        ),
-      if (filters) ..._hostChoices(model),
-      if (usage && usageModel != null && figure != null)
-        MenuChoice(
-          'Plan usage',
-          '${(figure.fraction * 100).round()}% of the fullest window',
-          onSelect: () => unawaited(_openUsage(usageModel)),
         ),
     ];
     return choices;
@@ -2402,29 +2421,72 @@ class _FloorScreenState extends State<FloorScreen> {
     return relativeAge(parsed, widget.now);
   }
 
+  /// The one filter: by project and by host, saying what is in force and the
+  /// way out of it.
   Widget? _filterMenu(FloorModel model) {
-    if (model.projects.length <= 1 || widget.onSelectProject == null) {
-      return null;
-    }
-    return Menu(
-      choices: [
+    final project = model.projectFilter;
+    final host = widget.hostFilter;
+    final byProject = widget.onSelectProject;
+    final byHost = widget.onSelectHost;
+    final projects =
+        byProject != null && (model.projects.length > 1 || project != null);
+    final hosts = byHost != null && (model.hosts.length > 1 || host != null);
+    final choices = <MenuChoice>[
+      if (projects) ...[
         MenuChoice(
           'All projects',
           'Show work items from every project',
-          onSelect: () => widget.onSelectProject!(null),
+          selected: project == null,
+          onSelect: () => byProject(null),
         ),
-        for (final project in model.projects)
+        for (final name in model.projects)
           MenuChoice(
-            project,
-            'Show only work items in $project',
-            onSelect: () => widget.onSelectProject!(project),
+            name,
+            'Show only work items in $name',
+            selected: name == project,
+            onSelect: () => byProject(name),
           ),
       ],
-      anchor: (context, toggle) => Btn(
-        model.projectFilter ?? 'All projects',
-        icon: Glyphs.chevron_down,
-        onTap: toggle,
-      ),
+      if (hosts) ...[
+        MenuChoice(
+          'All hosts',
+          'Show work items from every host',
+          selected: host == null,
+          onSelect: () => byHost(null),
+        ),
+        for (final each in model.hosts)
+          MenuChoice(
+            'Host ${each.host}',
+            _hostTooltip(
+              each,
+              lanes: each.host == model.queueHost ? model.lanes.length : null,
+              held: each.host == model.queueHost ? model.held : null,
+            ),
+            selected: each.host == host,
+            onSelect: () => byHost(each.host),
+          ),
+      ],
+    ];
+    if (choices.isEmpty) return null;
+    final said = [
+      if (project != null) 'Project: $project',
+      if (host != null) 'Host: $host',
+    ];
+    return BarFilter(
+      label: said.isEmpty
+          ? (hosts ? 'All work' : 'All projects')
+          : said.join(' \u00b7 '),
+      clearLabel: switch ((project, host)) {
+        (null, null) => null,
+        (_, null) => 'Show every project',
+        (null, _) => 'Show every host',
+        _ => 'Show everything',
+      },
+      onClear: () {
+        if (project != null) byProject?.call(null);
+        if (host != null) byHost?.call(null);
+      },
+      choices: choices,
     );
   }
 

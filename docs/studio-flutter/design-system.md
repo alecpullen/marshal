@@ -282,10 +282,10 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `HoverMenu` | A row's menu where no button fits | `⋯` takes the trailing fact's place on hover or keyboard focus; a secondary click or long press opens the same `Menu`. With no choices the row is drawn as it is |
 | `SearchButton` | The bar's search | Looks like a field: the label and the platform's shortcut. It opens the command palette, where the typing happens |
 | `BrandMark` | Marshal's mark | A `Space.s20` square of `fg`, radius `Radii.control` |
-| `StudioBar` | The one bar across a wide window, above the sidebar | 48 tall. Left to right: `BrandToggle` with the name while the sidebar is unfolded, over the sidebar's width; the title path (the page heading) and its facts; the search, centred in the window; the page's actions; the shell's fixed group (`LineMeter`, today's spend, the needs-you tray with its count, *New*). Search and the fixed group sit where the window's width puts them on every page (see "The top bar above every page" in §10) |
-| `PageBarEntry` | A page's contribution to the `StudioBar` | Draws nothing: it hands the shell's `PageBarController` the page's `PageBarData` (title, parent, facts, actions), keyed by the page (`PageBarScope`), and the bar is told after the frame |
+| `StudioBar` | The one bar across a wide window, above the sidebar | 48 tall. Left to right: `BrandToggle` with the name while the sidebar is unfolded, over the sidebar's width; the title path (the page heading), the page's view switch (`PageViews`: `Tabs` while the title keeps some room beside them, otherwise a `Btn` naming the view on screen that opens them as a menu) and its facts; the search, centred in the window; the page's actions; the shell's fixed group (`LineMeter`, today's spend, the needs-you tray with its count, *New*). Search and the fixed group sit where the window's width puts them on every page (see "The top bar above every page" in §10) |
+| `PageBarEntry` | A page's contribution to the `StudioBar` | Draws nothing: it hands the shell's `PageBarController` the page's `PageBarData` (title, parent, views, facts, actions), keyed by the page (`PageBarScope`), and the bar is told after the frame |
 | `FitRow` | A row that draws only what fits | Children in order up to the first that would not fit, so nothing overflows or is cut in half; a `lead` is always drawn, narrowed; `more` takes the place of what is hidden |
-| `BarFilter` | A page's filter in the bar | A `Pill` naming the filter and an `IconBtn` that clears it |
+| `BarFilter` | A page's filter in the bar | A `Pill` naming the filter and an `IconBtn` that clears it. With `choices` the name is a button that offers them, and the clear is drawn only while something is filtered |
 | `BrandToggle` | The mark that folds and unfolds the sidebar | Tooltips "Collapse the navigation" and "Expand the navigation" |
 | `LineMeter` | A meter on one line, for the bar | An icon, a short bar and the reading; `err` for a fault; its tooltip says it in words and a press opens what it summarises |
 | `TopBar` | A page's own header, on a phone and where no shell stands above | The page's title, optional subtitle, flexible extras (running pill, host chips), fixed facts (spend `Meter`, filter menu), at most one primary action first among its actions, and the leading, search and status chrome. Compact draws two rows. `TopBarScope` carries the shell's bar into every `PageBody` |
@@ -345,8 +345,9 @@ opens the command palette.
 
 At or above `Layout.medium` Work is the rail, a list column
 (`Layout.workList`, 304) and the open item's page, drawn by `SplitFrame`. The
-column starts with a `ListHeader` (the grouping and a `⋯` for the other views
-and controls; the name, the count and *New* are the bar's), then the groups Needs
+column starts with the grouping as `Tabs` across its width and nothing beside
+them; the name, the count, *New*, the views (Items, Timeline, Queue), the one
+filter and *Factory controls* are the bar's. Then come the groups Needs
 you, Stopped, Running, Ready to merge, Queued, Paused and Merged today. The
 workers are a `WorkerRack` fixed under the list, at the column's foot whatever
 the list holds, folded by default and at most half the column when open. Its rows are `WorkRow`'s list form: dot, title,

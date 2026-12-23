@@ -322,9 +322,18 @@ func TestReviewStatsFixture(t *testing.T) {
 		})
 	}
 	item.Rounds[2].Review.FindingAnswers = []FindingAnswer{{ID: "2/0", Fixed: true}}
-	got := factoryReviewStatsOf([]FactoryItem{item}, now.Add(-7*24*time.Hour))
-	if len(got) != 1 {
-		t.Fatalf("stats = %+v, want one model", got)
+	// Model vendor/b: two clean reviews, grouped separately and sorted after
+	// vendor/a.
+	second := signalReviewFixture("stats-fixture-b", "vendor/b", 2, 0, now.Add(-30*time.Minute))
+	got := factoryReviewStatsOf([]FactoryItem{item, second}, now.Add(-7*24*time.Hour))
+	if len(got) != 2 {
+		t.Fatalf("stats = %+v, want two models", got)
+	}
+	if got[0].Model != "vendor/a" || got[1].Model != "vendor/b" {
+		t.Fatalf("models = %s, %s, want vendor/a, vendor/b", got[0].Model, got[1].Model)
+	}
+	if got[1].Reviews != 2 || got[1].CleanRate != 1 {
+		t.Fatalf("vendor/b = %+v, want 2 clean reviews", got[1])
 	}
 	s := got[0]
 	if s.Model != "vendor/a" || s.Reviews != 4 {

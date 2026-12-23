@@ -10,6 +10,8 @@ import '../client/factory_summary.dart'
 import '../client/event_stream.dart';
 import '../client/host.dart';
 import '../client/transport.dart';
+
+export '../client/contract.g.dart' show FactorySignal;
 import 'expected_checks.dart';
 import 'factory_change.dart';
 import 'factory_priority.dart';

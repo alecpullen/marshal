@@ -5,6 +5,8 @@ import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'fleet_store.dart' show describeFailure;
 
+export '../client/contract.g.dart' show FactoryReviewStats;
+
 /// The state the review-stats table draws.
 enum FactoryReviewStatsState {
   loading,

@@ -1,4 +1,3 @@
-import '../../client/contract.g.dart';
 import '../../model/factory_review_stats_model.dart';
 import '../../model/factory_settings_model.dart';
 import '../../model/host_grants_model.dart';

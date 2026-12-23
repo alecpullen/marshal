@@ -209,6 +209,9 @@ const Map<String, String> clientCalls = {
       'fixture does not hold',
   'factorySetPriority':
       'requests only: no screen sets priority until the Studio surfaces land',
+  'factoryReviewStats':
+      'requests only: a review-stats table needs a journal with review '
+      'effects the fixture does not seed',
   'factorySettingsVersion': 'live/hosts_projects_test.dart',
   'marshalHome':
       'requests only: the fixture runs no Marshal agent to watch or ask',

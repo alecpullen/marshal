@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import '../../client/contract.g.dart' show FactorySignal;
 import '../../model/age.dart';
 import '../../model/composer_model.dart';
 import '../../model/factory_store.dart';

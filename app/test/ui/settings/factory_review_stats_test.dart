@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/factory_review_stats_model.dart';
 import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';

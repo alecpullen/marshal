@@ -464,7 +464,7 @@ func factoryHostReviewEscapeSignals(items []FactoryItem, now time.Time) []Factor
 		}
 		out = append(out, FactorySignal{
 			Kind:     "review_escape",
-			Text:     fmt.Sprintf("%s: %d%% of clean reviews failed CI", s.Model, (s.CIEscapes*100+s.Reviews/2)/s.Reviews),
+			Text:     fmt.Sprintf("%s: %d%% of reviews failed CI", s.Model, (s.CIEscapes*100+s.Reviews/2)/s.Reviews),
 			Severity: "warn",
 		})
 	}

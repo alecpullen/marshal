@@ -1,6 +1,8 @@
 package bridge
 
 import (
+	"encoding/json"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -401,5 +403,88 @@ func TestFactoryExplainWaitingForMissingNeed(t *testing.T) {
 	}
 	if !strings.HasPrefix(got.What, "Two of the work") {
 		t.Fatalf("what = %q", got.What)
+	}
+}
+
+// TestStatusServesExplainForStoppedItem proves the status route carries the
+// explain: a stopped item says what happened, its cause and the retry brief it
+// recommends, the raw reason stays as Detail, and the recommendation is one of
+// the actions the same status serves.
+func TestStatusServesExplainForStoppedItem(t *testing.T) {
+	srv, store := newStatusRouteServer(t)
+	item := statusItem(t, store, "stopped", func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "worker_failed", Reason: "synthesizer reported an incomplete turn: no space left on device"}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.Workers = []FactoryWorker{{AgentID: "impl-" + dst.ID, Role: "implementer"}}
+		dst.Effects = []FactoryEffect{{
+			ID: "effect-implement", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+			Outcome: &FactoryOutcome{EffectID: "effect-implement"},
+		}}
+		return nil
+	})
+	resp := doReq(t, srv, http.MethodGet, "/api/factory/statuses", nil, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("statuses answered %d %s", resp.Code, resp.Body.String())
+	}
+	var got FactoryStatuses
+	if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode statuses: %v\n%s", err, resp.Body.String())
+	}
+	st := got.Statuses[item.ID]
+	if st.Explain == nil {
+		t.Fatalf("a stopped item served no explain: %+v", st)
+	}
+	if st.Explain.What != "The worker's turn ended without finishing." {
+		t.Errorf("what = %q", st.Explain.What)
+	}
+	if st.Explain.Cause != "environment" {
+		t.Errorf("cause = %q, want environment", st.Explain.Cause)
+	}
+	if st.Explain.Detail != "synthesizer reported an incomplete turn: no space left on device" {
+		t.Errorf("detail = %q, want the raw reason", st.Explain.Detail)
+	}
+	if st.Explain.Recommend == nil || st.Explain.Recommend.Kind != "retry" {
+		t.Fatalf("recommend = %+v, want retry", st.Explain.Recommend)
+	}
+	if st.Explain.Recommend.Reason == "" {
+		t.Errorf("the retry carried no brief: %+v", *st.Explain.Recommend)
+	}
+	admitted := false
+	for _, action := range st.Actions {
+		if action == st.Explain.Recommend.Kind {
+			admitted = true
+		}
+	}
+	if !admitted {
+		t.Errorf("recommended %q is not among the status actions %v", st.Explain.Recommend.Kind, st.Actions)
+	}
+}
+
+// TestStatusOmitsExplainWithoutDecision proves a running item has nothing to
+// explain: its status carries no explain at all, not an empty one.
+func TestStatusOmitsExplainWithoutDecision(t *testing.T) {
+	srv, store := newStatusRouteServer(t)
+	item := statusItem(t, store, "queued", func(dst *FactoryItem) error {
+		dst.State = "queued"
+		return nil
+	})
+	resp := doReq(t, srv, http.MethodGet, "/api/factory/statuses", nil, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("statuses answered %d %s", resp.Code, resp.Body.String())
+	}
+	var got FactoryStatuses
+	if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode statuses: %v\n%s", err, resp.Body.String())
+	}
+	st, ok := got.Statuses[item.ID]
+	if !ok {
+		t.Fatalf("no status was served for the queued item: %+v", got)
+	}
+	if st.Explain != nil {
+		t.Fatalf("an item with no decision served explain %+v", *st.Explain)
+	}
+	if strings.Contains(resp.Body.String(), `"explain"`) {
+		t.Fatalf("the statuses body carried an explain: %s", resp.Body.String())
 	}
 }

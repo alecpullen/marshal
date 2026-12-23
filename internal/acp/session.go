@@ -547,7 +547,7 @@ func (m *SessionManager) Create(ctx context.Context, params json.RawMessage) (an
 		}
 		extra = append(extra, app.WithSubagentSettings(settings))
 	}
-	if p.ExternalAgentOptions != nil && p.ExternalAgent == "" {
+	if len(p.ExternalAgentOptions) > 0 && p.ExternalAgent == "" {
 		return nil, invalidParamsError("externalAgentOptions is only for a session on an external agent")
 	}
 	if p.ExternalAgent != "" {

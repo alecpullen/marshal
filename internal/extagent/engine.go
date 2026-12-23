@@ -427,7 +427,6 @@ func (e *Engine) ensure(ctx context.Context) error {
 	e.sessionID = ""
 	e.modes = modeSet{}
 	e.modesKnown = false
-	e.options = nil
 	e.mu.Unlock()
 
 	// The agent's own session: the stored one when it can load it, and a new
@@ -464,7 +463,12 @@ func (e *Engine) ensure(ctx context.Context) error {
 	e.mu.Lock()
 	e.modes = set
 	e.modesKnown = !loaded || modesOffered(result)
-	e.options = options
+	// An answer that names no agent options (a load answer that carries only
+	// the modes, say) says nothing about what the agent offers: the offered
+	// options already known, and the choices against them, stay as they are.
+	if len(options) > 0 {
+		e.options = options
+	}
 	e.mu.Unlock()
 	if e.deps.Seen != nil && len(options) > 0 {
 		if err := e.deps.Seen.Set(e.deps.Name, cfg.Command, cfg.Args, options); err != nil {
@@ -664,7 +668,9 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 		}
 	}
 	if option == nil {
-		return nil, fmt.Errorf("%s does not offer an option %q", e.optionTitleNow(), id)
+		return nil, &acpwire.OptionRefusal{
+			Message: fmt.Sprintf("%s does not offer an option %q", e.optionTitleNow(), id),
+		}
 	}
 	known := false
 	for _, v := range option.Values {
@@ -674,7 +680,9 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 		}
 	}
 	if !known {
-		return nil, fmt.Errorf("%s does not offer %q for %s", e.optionTitleNow(), value, optionName(*option, id))
+		return nil, &acpwire.OptionRefusal{
+			Message: fmt.Sprintf("%s does not offer %q for %s", e.optionTitleNow(), value, optionName(*option, id)),
+		}
 	}
 
 	next := make(map[string]string, len(choices)+1)
@@ -692,10 +700,11 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 	e.mu.Lock()
 	e.choices = next
 	e.choicesRead = true
-	options := e.optionsWith(e.options, e.choices)
 	e.mu.Unlock()
 	e.syncRoute()
-	return options, nil
+	// Answer with the list the choice was validated against: before the agent
+	// has run that is the remembered list, not the (still empty) live one.
+	return e.optionsWith(offered, next), nil
 }
 
 // optionTitleNow is the agent's name for a refusal.
@@ -799,9 +808,8 @@ func (e *Engine) applyMode(ctx context.Context) error {
 		}
 	}
 	if !known {
-		// A session the agent loaded is not one it opened: session/load's answer
-		// carries no mode set here, so there is nothing to compare against and
-		// nothing is set. The agent's session keeps the mode it was left in.
+		// The agent's modes are unknown: nothing is set. The agent's session
+		// keeps the mode it was left in.
 		return nil
 	}
 
@@ -856,32 +864,38 @@ func (e *Engine) applyOptions(ctx context.Context) error {
 		return errClosed
 	}
 
-	// A choice whose option the agent no longer offers at all is dropped.
+	// A choice whose option the agent does not offer at all any more is
+	// dropped. An agent that has said nothing about its options yet (an answer
+	// that carried only the mode, say) keeps the choices: silence about the
+	// agent options is not the agent withdrawing them.
 	e.mu.Lock()
-	offeredIDs := map[string]bool{}
-	for _, option := range options {
-		offeredIDs[option.ID] = true
-	}
-	dropped := false
-	for optionID, value := range e.choices {
-		if offeredIDs[optionID] {
-			continue
+	dropped := map[string]string{}
+	if len(options) > 0 {
+		offeredIDs := make(map[string]bool, len(options))
+		for _, option := range options {
+			offeredIDs[option.ID] = true
 		}
-		delete(e.choices, optionID)
-		dropped = true
-		e.mu.Unlock()
-		e.notice(fmt.Sprintf("%s does not offer %s any more, so this turn runs on its own setting.", e.title, value))
-		e.mu.Lock()
-	}
-	if dropped {
-		if err := e.saveChoicesLocked(); err != nil {
-			e.mu.Unlock()
-			return err
+		for optionID, value := range e.choices {
+			if offeredIDs[optionID] {
+				continue
+			}
+			dropped[optionID] = value
+			delete(e.choices, optionID)
 		}
+	}
+	var saved map[string]string
+	if len(dropped) > 0 {
+		saved = e.copyChoicesLocked()
 	}
 	e.mu.Unlock()
-	if dropped {
+	if len(dropped) > 0 {
+		for _, value := range dropped {
+			e.notice(fmt.Sprintf("%s does not offer %s any more, so this turn runs without it.", e.title, value))
+		}
 		e.syncRoute()
+		if err := e.saveChoices(saved); err != nil {
+			return err
+		}
 	}
 
 	tried := map[string]bool{}
@@ -896,16 +910,27 @@ func (e *Engine) applyOptions(ctx context.Context) error {
 		}
 		if !optionOffers(option, choice) {
 			// The choice is no longer offered: drop it, say so, and run on
-			// what the agent has.
+			// what the agent has. Only when the choice is still the one read:
+			// a choice SetOption accepted while this turn ran stays for the
+			// next one.
 			e.mu.Lock()
-			delete(e.choices, option.ID)
-			saveErr := e.saveChoicesLocked()
+			still := e.choices[option.ID] == choice
+			if still {
+				delete(e.choices, option.ID)
+			}
+			var droppedSaved map[string]string
+			if still {
+				droppedSaved = e.copyChoicesLocked()
+			}
 			e.mu.Unlock()
+			if !still {
+				continue
+			}
 			e.notice(fmt.Sprintf("%s does not offer %s any more, so this turn runs on %s.",
 				e.title, choice, optionCurrentName(option)))
 			e.syncRoute()
-			if saveErr != nil {
-				return saveErr
+			if err := e.saveChoices(droppedSaved); err != nil {
+				return err
 			}
 			i++
 			continue
@@ -929,9 +954,15 @@ func (e *Engine) applyOptions(ctx context.Context) error {
 		}
 		next := optionsOf(updated)
 		e.mu.Lock()
-		e.options = next
+		if len(next) > 0 {
+			e.options = next
+		}
 		e.mu.Unlock()
 		e.syncRoute()
+		if len(next) == 0 {
+			// The answer named no options to check the rest against.
+			break
+		}
 		// Re-check the rest against what the agent now offers.
 		options = next
 		i = 0
@@ -939,16 +970,22 @@ func (e *Engine) applyOptions(ctx context.Context) error {
 	return nil
 }
 
-// saveChoicesLocked writes the choices. Called with mu held.
-func (e *Engine) saveChoicesLocked() error {
-	if e.deps.Store == nil {
-		return nil
-	}
+// copyChoicesLocked copies the choices for a write outside mu. Called with mu
+// held.
+func (e *Engine) copyChoicesLocked() map[string]string {
 	next := make(map[string]string, len(e.choices))
 	for k, v := range e.choices {
 		next[k] = v
 	}
-	return e.deps.Store.SaveOptions(next)
+	return next
+}
+
+// saveChoices writes a copy taken under mu, outside the lock.
+func (e *Engine) saveChoices(choices map[string]string) error {
+	if e.deps.Store == nil {
+		return nil
+	}
+	return e.deps.Store.SaveOptions(choices)
 }
 
 // optionOffers reports whether option still offers value.
@@ -1194,6 +1231,12 @@ func (e *Engine) request(ctx context.Context, method string, params json.RawMess
 // change the agent makes itself is seen. It is the transcript's callback and
 // runs on the connection's read goroutine.
 func (e *Engine) observeOptions(options []acpwire.AgentOption) {
+	if len(options) == 0 {
+		// An update that carries no agent option (one reporting only the mode,
+		// say) says nothing about what the agent offers: the offered options,
+		// the choices and the shown route stay as they are.
+		return
+	}
 	e.mu.Lock()
 	e.options = options
 	e.mu.Unlock()

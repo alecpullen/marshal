@@ -46,7 +46,7 @@ func TestSupervisionBandWire(t *testing.T) {
 		{
 			name:    "omitted fields",
 			node:    acpwire.WireNode{ID: acpwire.BandID, Kind: acpwire.KindBand, Band: &acpwire.WireBand{Done: 1, Total: 2}},
-			wantNot: []string{`"children"`, `"model"`, `"provider"`, `"estimatedTokens"`, `"maxTokens"`},
+			wantNot: []string{`"children"`, `"model"`, `"provider"`, `"effort"`, `"estimatedTokens"`, `"maxTokens"`},
 		},
 		{
 			name: "explicit empty roster",
@@ -63,6 +63,15 @@ func TestSupervisionBandWire(t *testing.T) {
 			}},
 			want: []string{`"children":[`, `"model":"qwen3-coder"`, `"provider":"ollama"`,
 				`"estimatedTokens":3400`, `"maxTokens":12000`, `"drillable":true`},
+		},
+		{
+			// An external agent's session carries its effort by the agent's
+			// own name; the bridge declaration must not drop it.
+			name: "external effort",
+			node: acpwire.WireNode{ID: acpwire.BandID, Kind: acpwire.KindBand, Band: &acpwire.WireBand{
+				Done: 1, Total: 2, Model: "Opus", Provider: "claude", Effort: "High",
+			}},
+			want: []string{`"model":"Opus"`, `"provider":"claude"`, `"effort":"High"`},
 		},
 	}
 	for _, tc := range cases {

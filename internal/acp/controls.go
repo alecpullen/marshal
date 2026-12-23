@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -665,7 +666,13 @@ func (m *ControlManager) SetAgentOption(ctx context.Context, params json.RawMess
 	}
 	options, err := sess.SetAgentOption(p.ID, p.Value)
 	if err != nil {
-		return nil, invalidParamsError("%v", err)
+		var refused *acpwire.OptionRefusal
+		if errors.As(err, &refused) {
+			return nil, optionRefusedError(refused.Message)
+		}
+		// Anything else is the session failing to read or write the choice,
+		// not the caller naming a bad one.
+		return nil, serverErrorf("could not store the agent option: %v", err)
 	}
 	// A change is followed by the route update, so fleet rows change without
 	// a read.

@@ -3,9 +3,11 @@ package extagent_test
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/extagent"
@@ -296,4 +298,84 @@ func TestSetOptionRefusesWhatIsNotOffered(t *testing.T) {
 		t.Fatalf("Options() = %+v, want the model option", options)
 	}
 	_ = extagent.Engine{}
+}
+
+// TestSetOptionBeforeTheAgentRunsAnswersTheRememberedOptions: a choice made
+// from the start composer, before the agent has run, is validated against the
+// remembered options and answers that list with the choice in it, not an empty
+// list.
+func TestSetOptionBeforeTheAgentRunsAnswersTheRememberedOptions(t *testing.T) {
+	f := newFixture(t)
+	seen := extagent.NewSeenOptions(filepath.Join(f.dir, "agent-options.json"))
+	remembered := make([]acpwire.AgentOption, 0, len(modelAndEffort()))
+	for _, option := range modelAndEffort() {
+		values := make([]acpwire.AgentOptionValue, 0, len(option.Values))
+		for _, value := range option.Values {
+			values = append(values, acpwire.AgentOptionValue{Value: value.Value, Name: value.Name})
+		}
+		remembered = append(remembered, acpwire.AgentOption{
+			ID: option.ID, Category: option.Category, Name: option.Name, Values: values,
+		})
+	}
+	if err := seen.Set("claude-code", "claude", nil, remembered); err != nil {
+		t.Fatalf("Seen.Set: %v", err)
+	}
+
+	if got := f.engine.Options(); len(got) != 2 {
+		t.Fatalf("Options() before the agent runs = %+v, want the remembered model and effort", got)
+	}
+	options, err := f.engine.SetOption("model", "sonnet")
+	if err != nil {
+		t.Fatalf("SetOption: %v", err)
+	}
+	if len(options) != 2 || options[0].ID != "model" || options[0].Current != "sonnet" {
+		t.Fatalf("SetOption answered %+v, want the remembered list with model at sonnet", options)
+	}
+	if got := configCalls(f.agent); len(got) != 0 {
+		t.Fatalf("SetOption started the agent and sent %+v", got)
+	}
+}
+
+// TestAnAgentAnswerWithoutAgentOptionsKeepsTheChoices: an update that carries
+// no agent option (only the mode, say) must not wipe the offered options, the
+// stored choices or the shown route.
+func TestAnAgentAnswerWithoutAgentOptionsKeepsTheChoices(t *testing.T) {
+	f := newFixture(t)
+	f.agent.Modes = []string{"act", "ask"}
+	f.agent.ModeOption = true
+	f.agent.Options = modelAndEffort()
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		if text == "second" {
+			turn.Update(map[string]any{
+				"sessionUpdate": "config_option_update",
+				"configOptions": []any{map[string]any{
+					"id": "mode", "category": "mode", "name": "Mode", "currentValue": "act",
+					"type": "select",
+					"options": []any{
+						map[string]any{"value": "act", "name": "Act"},
+						map[string]any{"value": "ask", "name": "Ask"},
+					},
+				}},
+			})
+		}
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+	if err := f.run("first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if _, err := f.engine.SetOption("model", "sonnet"); err != nil {
+		t.Fatalf("SetOption: %v", err)
+	}
+	if err := f.run("second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	options := f.engine.Options()
+	if len(options) != 2 || options[0].ID != "model" || options[0].Current != "sonnet" {
+		t.Fatalf("Options() after an update naming only the mode = %+v, want the model at sonnet", options)
+	}
+	saved, _ := f.store.LoadOptions()
+	if saved["model"] != "sonnet" {
+		t.Fatalf("the choice was dropped by an answer without agent options: %v", saved)
+	}
 }

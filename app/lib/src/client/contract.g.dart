@@ -33350,6 +33350,7 @@ class WireBand {
     this.children,
     this.model,
     this.provider,
+    this.effort,
     this.estimatedTokens,
     this.maxTokens,
   });
@@ -33377,6 +33378,9 @@ class WireBand {
   /// when the route is unknown.
   final String? model;
   final String? provider;
+  /// Effort is the effort an external agent's session answers at, by the
+  /// agent's own name; omitted when it has none or the session is Marshal's.
+  final String? effort;
   /// EstimatedTokens and MaxTokens are the source's context-pack token
   /// usage; nil when the capacity is unknown.
   final int? estimatedTokens;
@@ -33409,6 +33413,7 @@ class WireBand {
       ),
       model: json['model'] as String?,
       provider: json['provider'] as String?,
+      effort: json['effort'] as String?,
       estimatedTokens: (json['estimatedTokens'] as num?)?.toInt(),
       maxTokens: (json['maxTokens'] as num?)?.toInt(),
     );
@@ -33456,6 +33461,9 @@ class WireBand {
     }
     if (provider != null) {
       json['provider'] = provider;
+    }
+    if (effort != null) {
+      json['effort'] = effort;
     }
     if (estimatedTokens != null) {
       json['estimatedTokens'] = estimatedTokens;

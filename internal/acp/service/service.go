@@ -775,10 +775,10 @@ func (s *Session) AgentOptions() acpwire.AgentOptions {
 // SetAgentOption chooses one of the session's external agent's options.
 func (s *Session) SetAgentOption(id, value string) (acpwire.AgentOptions, error) {
 	if s.externalAgent == nil || s.externalAgent() == "" {
-		return acpwire.AgentOptions{}, &acpwire.OptionRefusal{Message: "This session does not run on an external agent."}
+		return acpwire.AgentOptions{}, &session.OptionRefusal{Message: "This session does not run on an external agent."}
 	}
 	if s.setAgentOption == nil {
-		return acpwire.AgentOptions{}, &acpwire.OptionRefusal{Message: "This session does not run on an external agent."}
+		return acpwire.AgentOptions{}, &session.OptionRefusal{Message: "This session does not run on an external agent."}
 	}
 	options, err := s.setAgentOption(id, value)
 	if err != nil {

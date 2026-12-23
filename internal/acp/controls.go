@@ -11,6 +11,7 @@ import (
 
 	"marshal/internal/acp/service"
 	"marshal/internal/acpwire"
+	"marshal/internal/app/session"
 )
 
 // workInterval is how often a work forwarder compares the session's work with
@@ -666,7 +667,7 @@ func (m *ControlManager) SetAgentOption(ctx context.Context, params json.RawMess
 	}
 	options, err := sess.SetAgentOption(p.ID, p.Value)
 	if err != nil {
-		var refused *acpwire.OptionRefusal
+		var refused *session.OptionRefusal
 		if errors.As(err, &refused) {
 			return nil, optionRefusedError(refused.Message)
 		}

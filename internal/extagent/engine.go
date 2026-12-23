@@ -668,7 +668,7 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 		}
 	}
 	if option == nil {
-		return nil, &acpwire.OptionRefusal{
+		return nil, &session.OptionRefusal{
 			Message: fmt.Sprintf("%s does not offer an option %q", e.optionTitleNow(), id),
 		}
 	}
@@ -680,7 +680,7 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 		}
 	}
 	if !known {
-		return nil, &acpwire.OptionRefusal{
+		return nil, &session.OptionRefusal{
 			Message: fmt.Sprintf("%s does not offer %q for %s", e.optionTitleNow(), value, optionName(*option, id)),
 		}
 	}

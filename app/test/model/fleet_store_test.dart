@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
@@ -116,6 +118,110 @@ void main() {
         '/api/budgets',
       ]),
     );
+  });
+
+  test(
+    'hasRead is false until a snapshot comes back, answered or failed',
+    () async {
+      final fixture = await fixtureWith();
+      expect(fixture.store.hasRead('local'), isFalse);
+      await fixture.refresh();
+      expect(fixture.store.hasRead('local'), isTrue);
+
+      final failed = await ModelFixture.start([
+        const FixtureHost(name: 'local'),
+      ]);
+      failed.fail('local', '/api/agents');
+      expect(failed.store.hasRead('local'), isFalse);
+      await failed.refresh();
+      expect(failed.store.failure('local'), isNotNull);
+      expect(
+        failed.store.hasRead('local'),
+        isTrue,
+        reason: 'a failed read still came back',
+      );
+    },
+  );
+
+  test('hasRead never goes back to false when the host is forgotten', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    expect(fixture.store.hasRead('local'), isTrue);
+
+    fixture.registry.forget('local');
+    expect(
+      fixture.store.hasRead('local'),
+      isTrue,
+      reason: 'the store read the host once and does not forget that',
+    );
+    expect(fixture.store.awaitsRead('local'), isFalse);
+  });
+
+  test('a host the fleet does not list awaits no read', () async {
+    final fixture = await fixtureWith();
+    expect(
+      fixture.store.awaitsRead('local'),
+      isTrue,
+      reason: 'the host is listed and nothing has come back yet',
+    );
+    expect(
+      fixture.store.awaitsRead('ghost'),
+      isFalse,
+      reason: 'no owner will ever read a host the fleet does not list',
+    );
+
+    await fixture.refresh();
+    expect(fixture.store.awaitsRead('local'), isFalse);
+  });
+
+  test('a host awaits a read until discovery rules it out', () async {
+    final completer = Completer<List<HostSpec>>();
+    final registry = HostRegistry(discovery: () => completer.future);
+    final store = FleetStore(registry);
+    addTearDown(() {
+      store.dispose();
+      registry.dispose();
+    });
+    expect(
+      store.awaitsRead('local'),
+      isTrue,
+      reason: 'before discovery answers, the host may still be listed',
+    );
+
+    completer.complete(const []);
+    await registry.discover();
+    expect(
+      store.awaitsRead('local'),
+      isFalse,
+      reason: 'discovery listed no host of that name, so nothing will read it',
+    );
+  });
+
+  test('a discovery that fails stops the wait and tells listeners', () async {
+    final registry = HostRegistry(
+      discovery: () async => throw StateError('marshal is not executable'),
+    );
+    final store = FleetStore(registry);
+    addTearDown(() {
+      store.dispose();
+      registry.dispose();
+    });
+    var told = 0;
+    store.addListener(() => told++);
+    expect(
+      store.awaitsRead('local'),
+      isTrue,
+      reason: 'before discovery answers, the host may still be listed',
+    );
+
+    await expectLater(registry.discover(), throwsStateError);
+    expect(registry.discovered, isTrue);
+    expect(
+      store.awaitsRead('local'),
+      isFalse,
+      reason: 'a failed discovery has answered: nothing more will read it',
+    );
+    expect(told, greaterThan(0), reason: 'the page listening is rebuilt');
   });
 
   test('a refresh reads the models beside the snapshot', () async {

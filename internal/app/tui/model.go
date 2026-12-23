@@ -2263,6 +2263,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case inspector.ClosedMsg, inspector.NavigateMsg, inspector.CopyMsg, inspector.OpenMsg:
 		cmd, _ := m.handleInspectorMsg(msg)
 		return m, cmd
+	case usagePanelClosedMsg:
+		m.dock.CloseNow()
+		m.refreshViewport()
+		return m, nil
 	case docpanel.ClosedMsg:
 		m.dock.CloseNow()
 		m.refreshViewport()

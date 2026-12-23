@@ -58,6 +58,8 @@ class FleetStore extends ChangeNotifier {
   static String setupDoneKey(String host) => 'setup.done.$host';
   final _states = <String, _HostState>{};
   final _wiring = <String, _HostWiring>{};
+  final _read = <String>{};
+  bool _sawDiscovery = false;
   bool _disposed = false;
 
   /// The clock a relative age is read against. Injected so a test (and
@@ -299,6 +301,19 @@ class FleetStore extends ChangeNotifier {
   /// to empty them, and it is not a claim that the host is gone.
   String? failure(String host) => _state(host).failure;
 
+  /// Whether a snapshot read of [host] has come back since this store started,
+  /// answered or failed. It never goes back to false, even for a host the
+  /// fleet later forgets or discovers again. False means nothing is known of
+  /// the host yet, which is loading and not a host that is silent.
+  bool hasRead(String host) => _read.contains(host);
+
+  /// Whether [host]'s first snapshot is still worth waiting for: none has come
+  /// back yet, and the fleet either names [host] or has not finished
+  /// discovering its hosts. A host the fleet has listed and does not name is
+  /// never read, so a page waiting on it would wait forever.
+  bool awaitsRead(String host) =>
+      !hasRead(host) && (!_registry.discovered || _ownerOf(host) != null);
+
   /// The newest coordinator delta [host] sent, or null when it has sent none:
   /// one coordinated task's assignments and the result it reported back
   /// (agent-first Studio, task 7).
@@ -397,6 +412,7 @@ class FleetStore extends ChangeNotifier {
       if (sessionsRead == state.sessionsReads) {
         state.sessions = _sessionsFrom(sessions, state, null);
       }
+      _read.add(host);
       notifyListeners();
     } catch (error) {
       if (_disposed || generation != state.generation) return;
@@ -417,6 +433,7 @@ class FleetStore extends ChangeNotifier {
         cause = (errors.$1 ?? errors.$2 ?? errors.$3)?.error ?? error;
       }
       state.failure = describeFailure(cause);
+      _read.add(host);
       notifyListeners();
     }
   }
@@ -589,6 +606,12 @@ class FleetStore extends ChangeNotifier {
   void _hostsChanged() {
     if (_disposed) return;
     var changed = false;
+    // Discovery coming back changes what a page waits for even when the list
+    // of hosts does not change, so that flip is a change of its own.
+    if (_registry.discovered != _sawDiscovery) {
+      _sawDiscovery = _registry.discovered;
+      changed = true;
+    }
     final listed = {for (final owner in _registry.hosts) owner.name};
     for (final name in _states.keys.toList(growable: false)) {
       if (listed.contains(name)) continue;

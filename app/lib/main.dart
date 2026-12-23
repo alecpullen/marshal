@@ -64,6 +64,7 @@ import 'src/model/per_host.dart';
 import 'src/model/place.dart';
 import 'src/model/place_host.dart' show placeHost, readOwner;
 import 'src/model/plan_handoff_model.dart';
+import 'src/model/project_friction_model.dart';
 import 'src/model/project_model.dart';
 import 'src/model/project_recall_model.dart';
 import 'src/model/provider_usage_model.dart';
@@ -640,6 +641,10 @@ Future<void> main([List<String> args = const []]) async {
       // the same host's client without opening a session.
       recallFor: (host, root) =>
           ProjectRecallModel(client: _clientFor(hosts, host), project: root),
+      // A project's harness friction review (ML-09): the saved postmortems of
+      // the recent session sample, read through the same host's client.
+      frictionFor: (host, root) =>
+          ProjectFrictionModel(client: _clientFor(hosts, host), project: root),
     ),
     attention: AttentionServices(
       inbox: inbox,
@@ -696,6 +701,7 @@ Future<void> main([List<String> args = const []]) async {
             _clientFor(hosts, host),
             host: host,
             setup: store.setup(host),
+            setupOf: store.setup,
           );
         }
         // The thread's host opens it, then the first live host — which is
@@ -714,6 +720,7 @@ Future<void> main([List<String> args = const []]) async {
           routes: routes,
           project: _newWorkProject(store, open, project),
           setups: setups,
+          setupOf: store.setup,
         );
       },
       // Makes a project from the sidebar's plus (new-project.md): it

@@ -145,6 +145,41 @@ void main() {
     expect(find.text('Applies from your next message'), findsOneWidget);
   });
 
+  testWidgets('a long list scrolls within the menu', (tester) async {
+    await pumpKit(
+      tester,
+      Menu(
+        choices: [
+          for (var i = 0; i < 30; i++)
+            MenuChoice(
+              'Model $i',
+              'provider $i',
+              onSelect: () => picked.add('$i'),
+            ),
+        ],
+        anchor: (context, toggle) =>
+            IconBtn(Glyphs.chevron_down, tooltip: 'Model', onTap: toggle),
+      ),
+      width: 390,
+      height: 400,
+    );
+    await tester.tap(find.byType(IconBtn));
+    await tester.pump();
+    expect(find.text('Model 0').hitTestable(), findsOneWidget);
+    expect(find.text('Model 29').hitTestable(), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await tester.drag(
+      find.byType(SingleChildScrollView),
+      const Offset(0, -2000),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Model 29').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Model 29'));
+    await tester.pump();
+    expect(picked, ['29']);
+  });
+
   testWidgets('near the right edge it stays on screen', (tester) async {
     await pumpKit(
       tester,

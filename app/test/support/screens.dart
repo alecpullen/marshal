@@ -117,6 +117,7 @@ import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/preview_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/project_friction_model.dart';
 import 'package:marshal_app/src/model/project_recall_model.dart';
 import 'package:marshal_app/src/model/recall_model.dart';
 import 'package:marshal_app/src/model/terminal_session.dart';
@@ -199,6 +200,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
+import 'package:marshal_app/src/ui/project/project_friction_view.dart';
 import 'package:marshal_app/src/ui/project/project_recall_view.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/recall/recall_panel.dart';
@@ -4066,6 +4068,76 @@ final screens = <ScreenCase>[
     ),
     states: _projectRecallStates(),
   ),
+  // Project harness friction review (ML-09): the project page's read-only
+  // review and its example detail, each state seeded through the model
+  // fixture, including a wide and a phone layout.
+  ScreenCase(
+    name: 'project friction',
+    ready: () => _projectFriction(review: _projectFrictionReview()),
+    states: _projectFrictionStates(),
+  ),
+  ScreenCase(
+    name: 'project friction · partial',
+    ready: () => _projectFriction(
+      review: _projectFrictionReview(
+        sampled: 12,
+        parseCovered: 6,
+        limitCovered: 4,
+      ),
+    ),
+    states: _projectFrictionStates(),
+  ),
+  ScreenCase(
+    name: 'project friction · detail',
+    ready: () => _projectFriction(
+      review: _projectFrictionReview(),
+      detail: _projectFrictionExcerpt(),
+      detailRef: _projectFrictionRef(session: 's-1'),
+    ),
+    states: _projectFrictionStates(),
+  ),
+  ScreenCase(
+    name: 'project friction · source unavailable',
+    ready: () => _projectFriction(
+      review: _projectFrictionReview(),
+      sourceUnavailable: true,
+    ),
+    states: _projectFrictionStates(),
+  ),
+  ScreenCase(
+    name: 'project friction · wide',
+    ready: () => SizedBox(
+      width: Layout.reading,
+      child: _projectFriction(review: _projectFrictionReview()),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => SizedBox(
+          width: Layout.reading,
+          child: _projectFriction(
+            review: _projectFrictionReview(),
+            state: kind,
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'project friction · phone',
+    ready: () => SizedBox(
+      width: Layout.inspector,
+      child: _projectFriction(review: _projectFrictionReview()),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => SizedBox(
+          width: Layout.inspector,
+          child: _projectFriction(
+            review: _projectFrictionReview(),
+            state: kind,
+          ),
+        ),
+    },
+  ),
   ScreenCase(
     name: 'gallery',
     ready: () => const Gallery(),
@@ -5955,6 +6027,22 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'composer · marshal options',
+    ready: () => _marshalComposer(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _marshalComposer(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · marshal model menu',
+    ready: () => const _ComposerWithModelMenu(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _ComposerWithModelMenu(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'plan run',
     ready: () => _runScreen(),
     states: {
@@ -6807,6 +6895,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · marshal options',
+    ready: () => _marshalThreadScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _marshalThreadScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'thread with inspector',
     ready: () => _threadScreen(inspector: _inspectorState()),
     states: {
@@ -7482,6 +7578,98 @@ Widget _externalThreadScreen({
       agentTitle: 'Claude Agent',
     ),
     inspector: _inspectorState(tab: InspectorTab.overview),
+  );
+}
+
+/// A host's models for a start on Marshal's own agent: thirty, so a long
+/// menu has to scroll within the menu.
+ModelsConfig _marshalModelsConfig() => ModelsConfig(
+  providers: const {},
+  models: const ModelSlots(default_: 'local/qwen3'),
+  overrides: const {},
+  discovered: {
+    'local': [
+      for (var i = 0; i < 30; i++)
+        DiscoveredModel(id: 'model-$i', thinkingLevels: const ['low', 'high']),
+      const DiscoveredModel(id: 'qwen3', thinkingLevels: ['low', 'high']),
+    ],
+  },
+  customAgents: const [],
+  budgets: const Budgets(
+    dailyUSD: 0,
+    perAgentUSD: 0,
+    onDailyCap: 'warn',
+    onAgentCap: 'warn',
+  ),
+);
+
+/// Marshal's own session options, as the daemon reports them
+/// (docs/session-model-choice): thirty models, so the menu is long.
+contract.AgentOptions _marshalAgentOptions({
+  String current = 'local/model-0',
+}) => contract.AgentOptions(
+  options: [
+    contract.AgentOption(
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      current: current,
+      values: [
+        for (var i = 0; i < 30; i++)
+          contract.AgentOptionValue(
+            value: 'local/model-$i',
+            name: 'model-$i',
+            description: 'local',
+          ),
+      ],
+    ),
+    const contract.AgentOption(
+      id: 'effort',
+      category: 'thought_level',
+      name: 'Effort',
+      current: 'high',
+      values: [
+        contract.AgentOptionValue(value: '', name: 'Default'),
+        contract.AgentOptionValue(value: 'low', name: 'Low'),
+        contract.AgentOptionValue(value: 'high', name: 'High'),
+      ],
+    ),
+  ],
+);
+
+/// Marshal's own session options for a fixture, read once it is built.
+AgentOptionsModel _marshalOptions() {
+  final model = AgentOptionsModel(
+    read: () async => _marshalAgentOptions(),
+    set: (id, value) async => _marshalAgentOptions(current: 'local/model-1'),
+  );
+  unawaited(model.refresh());
+  return model;
+}
+
+/// A thread on Marshal's own agent with its model and effort chips.
+Widget _marshalThreadScreen({StateKind? state}) {
+  final view = ThreadViewState();
+  final composer = ComposerModel.fixture(view: view);
+  return _threadScreen(
+    thread: model.ThreadRef(
+      host: 'local',
+      id: 'a-1',
+      project: '/home/u/marshal',
+      title: 'Clean up the test fixtures',
+      kind: model.ThreadKind.agent,
+      status: model.ThreadStatus.idle,
+      headline: 'Removing the fixtures nobody reads',
+      model: 'model-0',
+      lastActive: DateTime.utc(2026, 11, 17, 4, 10),
+    ),
+    view: view,
+    state: state,
+    composer: ThreadComposer(
+      model: composer,
+      view: view,
+      agentOptions: _marshalOptions(),
+    ),
   );
 }
 
@@ -10798,6 +10986,7 @@ NewWorkModel _composerModel() => NewWorkModel(
   spawn: (request) async => const contract.SpawnResult(agentID: 'a-9'),
   options: const {},
   notes: const {},
+  models: () async => _marshalModelsConfig(),
 );
 
 /// A start composer whose Agent chip holds an external agent: with the model
@@ -10846,6 +11035,75 @@ Widget _externalComposer({required bool withOptions, StateKind? state}) =>
       state: state,
       initialOptionsOpen: true,
     );
+
+/// The start composer with Marshal's own agent chosen and its overrides open,
+/// so the Model and Effort chips the host's models fill are what the shot
+/// shows.
+Widget _marshalComposer({StateKind? state}) => ProjectComposer(
+  model: _composerModel(),
+  project: '/home/u/marshal',
+  host: 'local',
+  now: shellNow,
+  state: state,
+  drafts: const [],
+  initialOptionsOpen: true,
+);
+
+/// The start composer with Marshal's Model menu open, so the long list of
+/// thirty models — scrolling within the menu — is what the shot shows. The
+/// menu is opened as a person does, through the composer's own chip control,
+/// found in the tree the composer built.
+class _ComposerWithModelMenu extends StatefulWidget {
+  const _ComposerWithModelMenu({this.state});
+
+  final StateKind? state;
+
+  @override
+  State<_ComposerWithModelMenu> createState() => _ComposerWithModelMenuState();
+}
+
+class _ComposerWithModelMenuState extends State<_ComposerWithModelMenu> {
+  bool _opened = false;
+  int _frames = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+  }
+
+  void _open() {
+    if (_opened || !mounted) return;
+    VoidCallback? toggle;
+    void visit(Element element) {
+      if (toggle != null) return;
+      final widget = element.widget;
+      if (widget is Btn &&
+          widget.label.startsWith('Model:') &&
+          widget.onTap != null) {
+        toggle = widget.onTap;
+        return;
+      }
+      element.visitChildren(visit);
+    }
+
+    (context as Element).visitChildren(visit);
+    if (toggle == null) {
+      // The composer reads its host's models over a frame or two: ask for
+      // another frame and look again.
+      if (_frames++ < 4) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+        WidgetsBinding.instance.scheduleFrame();
+      }
+      return;
+    }
+    _opened = true;
+    toggle!();
+  }
+
+  @override
+  Widget build(BuildContext context) => _marshalComposer(state: widget.state);
+}
 
 /// One project's composer (agent-first Studio, task 2) with its unfinished
 /// [drafts] in the Options menu, or with none.
@@ -13805,6 +14063,98 @@ Widget _projectRecall({
 
 Map<StateKind, Widget Function()> _projectRecallStates() => {
   for (final kind in requiredStates) kind: () => _projectRecall(state: kind),
+};
+
+/// One inspectable friction example selector.
+FrictionRef _projectFrictionRef({String session = 's-1'}) => FrictionRef(
+  sessionID: session,
+  revision: 'rev-1',
+  signal: 'tool_call_parse_failure',
+  index: 0,
+  scope: 'local\n/home/u/alpha',
+);
+
+FrictionReview _projectFrictionReview({
+  int sampled = 12,
+  int parseCovered = 12,
+  int parseAffected = 2,
+  int parseOccurrences = 5,
+  int limitCovered = 12,
+  int limitAffected = 0,
+}) => FrictionReview(
+  reviewedAt: '2026-12-23T10:00:00Z',
+  sampled: sampled,
+  buckets: [
+    FrictionBucket(
+      signal: 'tool_call_parse_failure',
+      covered: parseCovered,
+      affected: parseAffected,
+      occurrences: parseOccurrences,
+      examples: parseAffected >= 2
+          ? [
+              _projectFrictionRef(session: 's-1'),
+              if (parseAffected >= 3) _projectFrictionRef(session: 's-2'),
+            ]
+          : const [],
+    ),
+    FrictionBucket(
+      signal: 'tool_call_output_limit',
+      covered: limitCovered,
+      affected: limitAffected,
+      occurrences: limitAffected > 0 ? 3 : 0,
+      examples: const [],
+    ),
+  ],
+);
+
+FrictionExcerpt _projectFrictionExcerpt() => const FrictionExcerpt(
+  available: true,
+  sessionID: 's-1',
+  reportedAt: '2026-12-23T09:30:00Z',
+  signal: 'tool_call_parse_failure',
+  count: 3,
+  detail: 'tool-call parse failure',
+);
+
+Widget _projectFriction({
+  StateKind? state,
+  FrictionReview? review,
+  bool started = true,
+  bool loadingReview = false,
+  String? reviewFailure,
+  bool accessDenied = false,
+  bool featureUnavailable = false,
+  bool disconnected = false,
+  FrictionExcerpt? detail,
+  FrictionRef? detailRef,
+  bool loadingDetail = false,
+  String? detailFailure,
+  bool sourceUnavailable = false,
+}) => ProjectFrictionView(
+  model: ProjectFrictionModel.fixture(
+    project: '/home/u/alpha',
+    seed: ProjectFrictionSeed(
+      review: review,
+      started: started,
+      loadingReview: loadingReview,
+      reviewFailure: reviewFailure,
+      accessDenied: accessDenied,
+      featureUnavailable: featureUnavailable,
+      disconnected: disconnected,
+      detail: detail,
+      detailRef: detailRef,
+      loadingDetail: loadingDetail,
+      detailFailure: detailFailure,
+      sourceUnavailable: sourceUnavailable,
+    ),
+  ),
+  hostLabel: 'local',
+  projectLabel: 'alpha',
+  state: state,
+);
+
+Map<StateKind, Widget Function()> _projectFrictionStates() => {
+  for (final kind in requiredStates) kind: () => _projectFriction(state: kind),
 };
 
 /// The change-models sheet as a person opens it (factory-model-routes): the

@@ -1002,3 +1002,50 @@ func TestBuildRedactsExecutionEvidence(t *testing.T) {
 		t.Errorf("stop_cause = %q, want the redaction mask", cause)
 	}
 }
+
+// A report saved after a worktree rebind still proves stored project ownership:
+// the stored project root wins over the runtime's current working directory, and
+// the stored session row's start time replaces the runtime's.
+func TestPostmortemBuildUsesStoredProjectOwner(t *testing.T) {
+	database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+	if err := database.Migrate(); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	const storedRoot = "/stored/project"
+	projectID, err := database.GetOrCreateProject(storedRoot, "project")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject: %v", err)
+	}
+	storedStart := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := database.CreateSession(testSessionID, projectID, "", storedStart); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	// The runtime is bound to a worktree checkout of that project.
+	const worktreeDir = "/stored/project/.marshal/worktrees/branch"
+	if err := database.UpdateSessionWorkspace(testSessionID, worktreeDir, "branch", "main", ""); err != nil {
+		t.Fatalf("UpdateSessionWorkspace: %v", err)
+	}
+	state := session.New(testConfig(), worktreeDir, time.Unix(1000, 0).UTC(), session.Persistence{
+		DB:        database,
+		SessionID: testSessionID,
+	})
+
+	report, err := Build(state, database)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if report.Session.ProjectRoot != storedRoot {
+		t.Errorf("project_root = %q, want the stored project root %q", report.Session.ProjectRoot, storedRoot)
+	}
+	if !report.Session.StartedAt.Equal(storedStart) {
+		t.Errorf("started_at = %v, want the stored session start %v", report.Session.StartedAt, storedStart)
+	}
+	// The legacy slug is still the runtime's folder name.
+	if report.Session.Project != "branch" {
+		t.Errorf("project slug = %q, want branch", report.Session.Project)
+	}
+}

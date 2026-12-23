@@ -128,6 +128,60 @@ void main() {
     expect(find.text('Opus 5.6'), findsOneWidget);
   });
 
+  testWidgets('an unknown current value still draws both chips', (
+    tester,
+  ) async {
+    final picks = <(String, String)>[];
+    AgentOptions unknown({String current = ''}) => AgentOptions(
+      options: [
+        AgentOption(
+          id: 'model',
+          category: 'model',
+          name: 'Model',
+          current: current,
+          values: const [
+            AgentOptionValue(value: 'sonnet', name: 'Sonnet 5'),
+            AgentOptionValue(value: 'opus', name: 'Opus 5.6'),
+          ],
+        ),
+        const AgentOption(
+          id: 'effort',
+          category: 'thought_level',
+          name: 'Effort',
+          current: '',
+          values: [
+            AgentOptionValue(value: 'low', name: 'Low'),
+            AgentOptionValue(value: 'high', name: 'High'),
+          ],
+        ),
+      ],
+    );
+    final options = AgentOptionsModel(
+      read: () async => unknown(),
+      set: (id, value) async {
+        picks.add((id, value));
+        return unknown(current: value);
+      },
+    );
+    addTearDown(options.dispose);
+    await options.refresh();
+    await _pump(tester, options: options);
+
+    expect(find.text('Model'), findsOneWidget);
+    expect(find.text('Effort'), findsOneWidget);
+
+    await tester.tap(find.text('Model'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sonnet 5'), findsOneWidget);
+    expect(find.text('Opus 5.6'), findsOneWidget);
+    expect(find.byIcon(Glyphs.checkmark), findsNothing);
+
+    await tester.tap(find.text('Opus 5.6'));
+    await tester.pumpAndSettle();
+    expect(picks, [('model', 'opus')]);
+    expect(find.text('Opus 5.6'), findsOneWidget);
+  });
+
   testWidgets('no options draws neither chip, nor Marshal\'s model', (
     tester,
   ) async {

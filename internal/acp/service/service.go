@@ -9,6 +9,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -162,9 +163,10 @@ type Deps struct {
 	// ExternalAgent names the external agent the runtime's current session
 	// runs on; "" is Marshal's own agent, and nil means it cannot say.
 	ExternalAgent func() string
-	// AgentOptions reports the agent options of a session on an external
-	// agent, each with the person's choice as its current value. Nil, or a
-	// Marshal session, reports an empty list.
+	// AgentOptions reports the options of whichever engine runs the session,
+	// each with the person's choice as its current value: the external
+	// agent's model and effort, or Marshal's own session model and effort.
+	// Nil reports an empty list.
 	AgentOptions func() []acpwire.AgentOption
 	// SetAgentOption records a choice of one of those options. Nil refuses.
 	SetAgentOption func(id, value string) ([]acpwire.AgentOption, error)
@@ -294,8 +296,9 @@ type Session struct {
 	// externalAgent names the external agent the runtime's current session runs
 	// on; "" is Marshal's own, and nil means it cannot say.
 	externalAgent func() string
-	// agentOptions and setAgentOption are the runtime's external agent's
-	// options and the way to choose one. Both nil on Marshal's own.
+	// agentOptions and setAgentOption are the running engine's options and
+	// the way to choose one: the external agent's, or Marshal's own session
+	// model and effort.
 	agentOptions   func() []acpwire.AgentOption
 	setAgentOption func(id, value string) ([]acpwire.AgentOption, error)
 
@@ -759,10 +762,11 @@ func (s *Session) externalAgentName() string {
 	return s.externalAgent()
 }
 
-// AgentOptions answers the session's external agent's options; Options is
-// never nil. A session on Marshal's own agent answers an empty list.
+// AgentOptions answers the options of whichever engine runs the session: the
+// external agent's model and effort, or Marshal's own session model and
+// effort. Options is never nil.
 func (s *Session) AgentOptions() acpwire.AgentOptions {
-	if s.externalAgent == nil || s.externalAgent() == "" || s.agentOptions == nil {
+	if s.agentOptions == nil {
 		return acpwire.AgentOptions{Options: []acpwire.AgentOption{}}
 	}
 	options := s.agentOptions()
@@ -772,13 +776,11 @@ func (s *Session) AgentOptions() acpwire.AgentOptions {
 	return acpwire.AgentOptions{Options: options}
 }
 
-// SetAgentOption chooses one of the session's external agent's options.
+// SetAgentOption chooses one of the session's options: the external agent's
+// when it runs on one, else Marshal's own session model or effort.
 func (s *Session) SetAgentOption(id, value string) (acpwire.AgentOptions, error) {
-	if s.externalAgent == nil || s.externalAgent() == "" {
-		return acpwire.AgentOptions{}, &session.OptionRefusal{Message: "This session does not run on an external agent."}
-	}
 	if s.setAgentOption == nil {
-		return acpwire.AgentOptions{}, &session.OptionRefusal{Message: "This session does not run on an external agent."}
+		return acpwire.AgentOptions{}, fmt.Errorf("This session cannot change its model or effort.")
 	}
 	options, err := s.setAgentOption(id, value)
 	if err != nil {

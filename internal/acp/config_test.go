@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +215,56 @@ func TestConfigGetIncludesSlotsOverridesAndDiscoveredCache(t *testing.T) {
 	}
 	if got := found[0].ThinkingLevels; len(got) != 2 || got[0] != "low" || got[1] != "high" {
 		t.Fatalf("thinking levels = %v", got)
+	}
+}
+
+// TestConfigGetDiscoveredLevelsUseTheModelOverride pins that discovered
+// thinking levels come from the same resolver the daemon validates an effort
+// with, override included: a menu offering these levels must not offer a level
+// the daemon refuses.
+func TestConfigGetDiscoveredLevelsUseTheModelOverride(t *testing.T) {
+	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home+"/xdg")
+	if err := os.MkdirAll(home+"/xdg/marshal", 0o755); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	body := `
+[providers.local]
+type = "ollama"
+base_url = "http://localhost:11434"
+
+[models.overrides."local/qwen"]
+thinking_options = { levels = ["low"] }
+`
+	if err := os.WriteFile(home+"/xdg/marshal/config.toml", []byte(body), 0o644); err != nil {
+		t.Fatalf("write user config: %v", err)
+	}
+	m := NewConfigManager(home, nil, nil)
+	m.probe = func(context.Context, string, config.ProviderConfig) ([]schema.ModelInfo, error) {
+		return nil, errors.New("test-owned probe: no endpoint fixture was installed")
+	}
+
+	pc := config.ProviderConfig{Type: "ollama", BaseURL: "http://localhost:11434"}
+	cache := modelcache.Load(config.DataDir(m.home))
+	cache.Providers["local"] = modelcache.Entry{
+		ConfigHash: modelcache.HashProvider(pc),
+		Models: []schema.ModelInfo{{
+			ID:       "qwen",
+			Thinking: &schema.ThinkingOptions{Levels: []string{"low", "medium", "high"}, Mode: "effort"},
+		}},
+		FetchedAt: time.Now(),
+	}
+	if err := modelcache.Save(config.DataDir(m.home), cache); err != nil {
+		t.Fatalf("seed model cache: %v", err)
+	}
+
+	found := cfgGet(t, m).Discovered["local"]
+	if len(found) != 1 || found[0].ID != "qwen" {
+		t.Fatalf("discovered = %+v", found)
+	}
+	if got := found[0].ThinkingLevels; len(got) != 1 || got[0] != "low" {
+		t.Fatalf("thinking levels = %v, want [low] from the override", got)
 	}
 }
 

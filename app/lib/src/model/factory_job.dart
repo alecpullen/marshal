@@ -63,13 +63,30 @@ class JobFinding {
   bool get mustFix => severity != 'nit';
 }
 
-/// The heading a review's findings give its answer: "Nothing must be fixed ·
-/// 6 nits".
+/// The heading a review's findings give its answer, counted by severity:
+/// "2 blocking · 1 should be fixed · 6 nits", leaving out a count of zero.
+/// With neither a blocking nor a should-fix finding it says "Nothing must be
+/// fixed" beside the nits.
 String findingsHeading(List<JobFinding> findings) {
-  final must = findings.where((finding) => finding.mustFix).length;
-  final nits = findings.length - must;
+  var blocking = 0;
+  var shouldFix = 0;
+  var nits = 0;
+  for (final finding in findings) {
+    if (finding.severity == 'blocking') {
+      blocking++;
+    } else if (finding.severity == 'nit') {
+      nits++;
+    } else {
+      shouldFix++;
+    }
+  }
   return [
-    if (must == 0) 'Nothing must be fixed' else '$must must be fixed',
+    if (blocking == 0 && shouldFix == 0)
+      'Nothing must be fixed'
+    else ...[
+      if (blocking > 0) '$blocking blocking',
+      if (shouldFix > 0) '$shouldFix should be fixed',
+    ],
     if (nits > 0) nits == 1 ? '1 nit' : '$nits nits',
   ].join(' · ');
 }

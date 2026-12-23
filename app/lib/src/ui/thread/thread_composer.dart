@@ -76,13 +76,13 @@ class ThreadComposer extends StatefulWidget {
   final ComposerModel model;
   final ThreadViewState view;
 
-  /// The external agent's model and effort options, when this thread runs on
-  /// one: the composer draws its chips from what the agent offers, and shows a
-  /// refused change under the field.
+  /// The model and effort options of the engine this thread runs on: the
+  /// external agent's, or Marshal's own session options. The composer draws
+  /// its chips from these and shows a refused change under the field.
   final AgentOptionsModel? agentOptions;
 
   /// The external agent's title, as its tooltips name it. Null on Marshal's
-  /// own agent, whose model chip stays as it was.
+  /// own agent, whose tooltips say this conversation's.
   final String? agentTitle;
 
   /// The reference slot above the field: removable chips and the exact block
@@ -261,6 +261,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
           final options = widget.agentOptions;
           final agentTitle = widget.agentTitle;
           final external = agentTitle != null;
+          final hasOptions = options?.options.isNotEmpty ?? false;
           final modelOption = options?.options
               .where((option) => option.isModel)
               .firstOrNull;
@@ -309,11 +310,21 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 readOnly: model.readOnly,
                 readOnlyReason: model.readOnlyReason,
                 mode: model.permissionMode,
-                model: external ? modelOption?.currentName : model.model,
-                modelTooltip: external ? "$agentTitle's model" : 'Model',
+                model: external
+                    ? modelOption?.chipLabel
+                    : (hasOptions
+                          ? (modelOption?.chipLabel ?? model.model)
+                          : model.model),
+                modelTooltip: external
+                    ? "$agentTitle's model"
+                    : 'The model used here',
                 modelChoices: _choicesFor(options, modelOption),
-                effort: external ? effortOption?.currentName : null,
-                effortTooltip: external ? "$agentTitle's effort" : 'Effort',
+                effort: external
+                    ? effortOption?.chipLabel
+                    : (hasOptions ? effortOption?.chipLabel : null),
+                effortTooltip: external
+                    ? "$agentTitle's effort"
+                    : 'The effort used here',
                 effortChoices: _choicesFor(options, effortOption),
                 menuFooter: model.running
                     ? 'Applies from your next message'

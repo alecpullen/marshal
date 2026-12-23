@@ -82,9 +82,11 @@ func (rt *Runtime) ServiceDeps(ctx context.Context) service.Deps {
 		Tools:        rt.ToolNames,
 		// Status names the agent as a person sees it: its label, not the
 		// [external_agents.<name>] key.
-		ExternalAgent:  rt.externalAgentTitle,
-		AgentOptions:   rt.ExternalAgentOptions,
-		SetAgentOption: rt.SetExternalAgentOption,
+		ExternalAgent: rt.externalAgentTitle,
+		// Both methods answer for whichever engine runs the session: the
+		// external agent's options, or Marshal's own session model and effort.
+		AgentOptions:   rt.SessionAgentOptions,
+		SetAgentOption: rt.SetSessionAgentOption,
 		// The skill index LoadSkill checks against: the runtime's own,
 		// read under its lock as the legacy-session closure reads State,
 		// so a swap keeps the same Deps working.

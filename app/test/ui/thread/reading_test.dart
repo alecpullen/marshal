@@ -267,6 +267,38 @@ void main() {
     selection.dispose();
   });
 
+  testWidgets('a finished transcript opens at its answer, a running one at '
+      'its end', (tester) async {
+    final long = List.generate(
+      60,
+      (i) => 'Paragraph $i of a long answer.',
+    ).join('\n\n');
+    final finished = readingStore(reviewSnapshot(answer: long));
+    final view = ThreadViewState();
+    await _pump(tester, store: finished, view: view);
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    expect(position.pixels, 0);
+    expect(position.maxScrollExtent, greaterThan(0));
+    expect(find.text('Paragraph 0 of a long answer.'), findsOneWidget);
+    expect(find.text('Jump to live'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    view.dispose();
+
+    final running = readingStore(runningSnapshot(steps: 30));
+    final live = ThreadViewState()..setOpen('earlier:turn:1', true);
+    await _pump(tester, store: running, view: live, running: true);
+    final end = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    expect(end.maxScrollExtent, greaterThan(0));
+    expect(end.pixels, end.maxScrollExtent);
+    finished.dispose();
+    running.dispose();
+    live.dispose();
+  });
+
   testWidgets('a pull request named in a thread’s answer opens its item', (
     tester,
   ) async {

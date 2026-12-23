@@ -1117,10 +1117,16 @@ class _TranscriptState extends State<Transcript> {
   }
 
   /// Takes the view to the end after the frame that made it longer.
-  void _followSoon() {
+  /// A list of unlike rows only estimates its end until it has built them, so
+  /// the move is made again, a few frames at most, while the end moves away.
+  void _followSoon([int tries = 4]) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_controller.hasClients) return;
-      _controller.jumpTo(_controller.position.maxScrollExtent);
+      if (tries < 4 && !widget.view.following) return;
+      final position = _controller.position;
+      if (tries < 4 && position.pixels >= position.maxScrollExtent) return;
+      _controller.jumpTo(position.maxScrollExtent);
+      if (tries > 0) _followSoon(tries - 1);
     });
   }
 

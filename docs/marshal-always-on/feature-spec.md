@@ -93,6 +93,8 @@ On the maintainer's daemon the one existing task, from 2026-12-15, answers
   - an item entered `needs_input`, `recovering`, `stopped`, `ready` or `closed`;
   - an item in an open commitment changed state;
   - the factory scheduler stopped, or a pass is stuck.
+  A change the person made is held and told with the next update, and does not
+  start one, unless it finishes an open commitment.
 - **D6. Updates are paced.** Changes are gathered for 60 seconds, and updates
   start at least 5 minutes apart. A stopped scheduler or a stuck pass skips the
   wait.
@@ -125,6 +127,9 @@ On the maintainer's daemon the one existing task, from 2026-12-15, answers
 - **D11. Actions are recorded where they happen.** The bridge writes the action
   when it applies one of Marshal's commands. The *Did on its own* list is that
   record, never the model's summary.
+- **D11a. Each item's story is served.** The bridge answers `GET /api/marshal/stories`
+  with each work item's story, worked out from its journal in the bridge's own
+  words and without a model. `docs/studio-transcripts` is its spec.
 
 ### 4.4 Decisions
 

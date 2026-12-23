@@ -52,6 +52,8 @@ type coordinatorService struct {
 	watch    *marshalWatchStore
 	watchErr error
 	now      func() time.Time
+	// stories is what GET /api/marshal/stories reads.
+	stories marshalStoryCache
 	// dispatchMu guards dispatchLocks. One lock per assignment serializes the
 	// attempts to dispatch it, so a retry racing the original — or two identical
 	// requests — cannot both run its side effects. Entries are kept for the

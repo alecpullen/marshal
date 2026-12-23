@@ -717,7 +717,15 @@ func buildModelPicker(m *Model, providerName string) *picker.Model {
 			}
 			for _, mi := range candidates {
 				badge := "◉ discovered"
-				if _, ok := m.discovered[pn]; !ok || len(m.discovered[pn]) == 0 {
+				switch {
+				case mi.Fallback:
+					// The provider's built-in list is a guess about what its
+					// endpoint serves: the live fetch failed, or nothing has
+					// been discovered yet. Badging it "◉ discovered" is what
+					// lets a stale hardcoded list pass for the current
+					// catalog.
+					badge = "◯ static default"
+				case len(m.discovered[pn]) == 0:
 					badge = "◯ catalog"
 				}
 				items = append(items, picker.Item{
@@ -743,7 +751,10 @@ func buildModelPicker(m *Model, providerName string) *picker.Model {
 		}
 		for _, mi := range candidates {
 			badge := "◉ discovered"
-			if len(m.models) == 0 {
+			switch {
+			case mi.Fallback:
+				badge = "◯ static default"
+			case len(m.models) == 0:
 				badge = "◯ catalog"
 			}
 			items = append(items, picker.Item{Label: mi.ID, Detail: providerName, Badge: badge, Group: providerName, Value: mi.ID})
@@ -778,11 +789,14 @@ func (m *Model) emptyProviderNote(providerName string) string {
 
 // templateModelsToInfo wraps a template's catalog model IDs in ModelInfo
 // records so the picker can treat catalog and discovered models uniformly.
-// Templates have no per-model limits, so all fields except ID are zero.
+// Templates have no per-model limits, so all fields except ID and Fallback are
+// zero. Fallback is set: a template's list is the provider's built-in static
+// list, not something its endpoint reported, and the picker badges it as such
+// instead of passing it off as discovered.
 func templateModelsToInfo(ids []string) []schema.ModelInfo {
 	out := make([]schema.ModelInfo, len(ids))
 	for i, id := range ids {
-		out[i] = schema.ModelInfo{ID: id}
+		out[i] = schema.ModelInfo{ID: id, Fallback: true}
 	}
 	return out
 }

@@ -586,9 +586,12 @@ func (d *e2eDrain) serve(t *testing.T, script map[string][]e2eTurn, confirmComma
 		t.Fatalf("write the child config: %v", err)
 	}
 	d.pair = d.stage(t)
+	// Registered before the daemon starts so a generation that never answers
+	// is stopped too. Cleanups run last first, so this still runs before the
+	// folder removal newE2EDrain registered.
+	t.Cleanup(d.cleanup)
 	d.start()
 	waitForDaemon(t, d.client)
-	t.Cleanup(d.cleanup)
 }
 
 // stage publishes a verified pair the way `marshal daemon stage` does: both
@@ -658,6 +661,10 @@ func (d *e2eDrain) start() {
 	cmd := exec.Command(d.bridgeBin, d.serviceArgs()...)
 	cmd.Dir = d.daemonDir
 	cmd.Env = d.env(nil)
+	// Its own process group: cleanup ends the daemon and everything it started
+	// with one kill, and an agent the daemon started in its own group is ended
+	// separately from its record.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout, cmd.Stderr = d.logs, d.logs
 	if err := cmd.Start(); err != nil {
 		d.t.Fatalf("start the daemon: %v", err)
@@ -745,14 +752,77 @@ func (d *e2eDrain) stop() {
 	}
 }
 
-// cleanup stops whatever generation is running.
+// cleanup kills the daemon's process group, then the group of every agent the
+// daemon recorded, and waits up to five seconds for each to be gone. An agent
+// outlives its daemon by design, so nothing else would stop it. It fails the
+// test for an agent that is still running, and is safe to call when no daemon
+// runs: the agents of one that stop ended are still there.
 func (d *e2eDrain) cleanup() {
-	if d.cmd == nil || d.cmd.Process == nil {
-		return
+	// The order matters: a daemon that is still running would start an agent
+	// again.
+	if d.cmd != nil && d.cmd.Process != nil {
+		_ = syscall.Kill(-d.cmd.Process.Pid, syscall.SIGKILL)
+		_, _ = d.cmd.Process.Wait()
+		d.cmd = nil
 	}
-	_ = d.cmd.Process.Kill()
-	_, _ = d.cmd.Process.Wait()
-	d.cmd = nil
+	pids := d.agentPIDs()
+	for _, pid := range pids {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
+	for _, pid := range pids {
+		deadline := time.Now().Add(5 * time.Second)
+		for !processGone(pid) {
+			if time.Now().After(deadline) {
+				d.t.Errorf("agent process %d is still running 5s after it was killed", pid)
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// agentPIDs is the process id in each agent record in the instance's state
+// directory. A record that cannot be read, or that names no process above 1,
+// is left out.
+func (d *e2eDrain) agentPIDs() []int {
+	dir := filepath.Join(d.stateDir, "agents")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var rec struct {
+			PID int `json:"pid"`
+		}
+		if err := json.Unmarshal(data, &rec); err != nil {
+			continue
+		}
+		if rec.PID > 1 {
+			pids = append(pids, rec.PID)
+		}
+	}
+	return pids
+}
+
+// processGone reports whether pid has ended. A process that has exited and has
+// not been reaped counts as ended: in a container without an init, nothing
+// reaps it.
+func processGone(pid int) bool {
+	out, err := exec.Command("ps", "-o", "stat=", "-p", fmt.Sprintf("%d", pid)).Output()
+	if err != nil {
+		// ps exits nonzero when it finds no such process.
+		return true
+	}
+	stat := strings.TrimSpace(string(out))
+	return stat == "" || strings.HasPrefix(stat, "Z")
 }
 
 // e2eGit runs one git command in dir.
@@ -1205,6 +1275,34 @@ func restartAndAwaitT(t *testing.T, d *e2eDrain) {
 	if after.Drain.Running != nil && after.Drain.Running.ID != d.pair.ID {
 		t.Errorf("the activated daemon reports running pair %s, want %s or none",
 			drainPairID(after.Drain.Running), d.pair.ID)
+	}
+}
+
+// TestE2EDrainCleanupStopsItsAgents checks the fixture leaves no process and
+// no folder: an agent outlives its daemon by design, so cleanup must stop the
+// agents the daemon recorded as well as the daemon.
+func TestE2EDrainCleanupStopsItsAgents(t *testing.T) {
+	var (
+		dir  string
+		pids []int
+	)
+	t.Run("instance", func(t *testing.T) {
+		d := newE2EDrain(t)
+		d.serve(t, nil, "printf never-confirmed")
+		d.spawnIdleAgent(d.projects[0], "idle")
+		dir = d.dir
+		pids = d.agentPIDs()
+		if len(pids) == 0 {
+			t.Fatal("the daemon recorded no agent process")
+		}
+	})
+	for _, pid := range pids {
+		if !processGone(pid) {
+			t.Errorf("agent process %d is still running after the fixture's cleanup", pid)
+		}
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("os.Stat(%s) = %v, want ErrNotExist", dir, err)
 	}
 }
 

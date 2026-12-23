@@ -41,11 +41,13 @@ var ErrFactoryYielded = errors.New("factory worker turn yielded at a safe point"
 
 // ErrFactoryNotStarted marks a dispatch the worker's own process refused before it
 // admitted the turn: the owner's drain gate answered the typed daemon_draining
-// (acpwire.CodeDraining) and ran nothing. It is definite, unlike an error that
-// arrives after the prompt may have been admitted, so the controller returns the
-// effect to the state the scheduler dispatches from instead of calling its
-// outcome uncertain and asking a person (docs/daemon/durable-restart-drain.md,
-// "Work that gets to finish").
+// (acpwire.CodeDraining) and ran nothing. It is also what a worker turn whose
+// context was cancelled before its prompt was sent reports — a daemon restart
+// mid-step that had not reached the prompt yet, such as an OCR pass. It is
+// definite, unlike an error that arrives after the prompt may have been
+// admitted, so the controller returns the effect to the state the scheduler
+// dispatches from instead of calling its outcome uncertain and asking a person
+// (docs/daemon/durable-restart-drain.md, "Work that gets to finish").
 var ErrFactoryNotStarted = errors.New("factory effect not started: the worker's process is draining")
 
 // factoryDrainRefusedWire is the text a worker's refused dispatch carried in the

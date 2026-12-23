@@ -967,6 +967,13 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
+		if err != nil && !dispatched && ctx.Err() != nil {
+			// The step was cancelled before its prompt was sent, by a restart: no
+			// turn exists, so the same step is sent again by the next daemon.
+			result.FailureCode = ""
+			err = fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+			return
+		}
 		if errors.Is(err, errFrameTooLarge) {
 			// The bridge refused an oversized frame before writing any of
 			// it, so the prompt was never sent: the step is refused, and
@@ -2122,6 +2129,13 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
+		if err != nil && !dispatched && ctx.Err() != nil {
+			// The step was cancelled before its prompt was sent, by a restart: no
+			// turn exists, so the same step is sent again by the next daemon.
+			result.FailureCode = ""
+			err = fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+			return
+		}
 		if errors.Is(err, errFrameTooLarge) {
 			// The bridge refused an oversized frame before writing any of
 			// it, so the prompt was never sent: the step is refused, and

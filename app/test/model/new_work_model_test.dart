@@ -2036,4 +2036,72 @@ void main() {
       hosts.model.dispose();
     },
   );
+
+  test(
+    'a host switch during the initial load stops the old host\'s models read',
+    () async {
+      final localAgentsGate = Completer<void>();
+      final studioModelsGate = Completer<void>();
+      final hosts = _twoHosts();
+      hosts.local.models = const ModelsConfig(
+        providers: {},
+        models: ModelSlots(default_: 'local/local-default'),
+        overrides: {},
+        discovered: {
+          'local': [
+            DiscoveredModel(id: 'local-default', thinkingLevels: ['low']),
+          ],
+        },
+        customAgents: [],
+        budgets: Budgets(
+          dailyUSD: 0,
+          perAgentUSD: 0,
+          onDailyCap: 'warn',
+          onAgentCap: 'warn',
+        ),
+      );
+      hosts.studio.models = const ModelsConfig(
+        providers: {},
+        models: ModelSlots(default_: 'studio/studio-default'),
+        overrides: {},
+        discovered: {
+          'studio': [
+            DiscoveredModel(id: 'studio-default', thinkingLevels: ['high']),
+          ],
+        },
+        customAgents: [],
+        budgets: Budgets(
+          dailyUSD: 0,
+          perAgentUSD: 0,
+          onDailyCap: 'warn',
+          onAgentCap: 'warn',
+        ),
+      );
+      // The dialog opens on local, whose agents read is held open, so the
+      // person can pick studio before load() would start local's models read.
+      hosts.local.agentGate = localAgentsGate;
+      hosts.studio.modelsGate = studioModelsGate;
+      final loading = hosts.model.load();
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      hosts.model.setChoice('Host', 'studio');
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      localAgentsGate.complete();
+      await loading;
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      // The old host's models read never begins, so studio's chip can never
+      // show local's models, even after studio's own read lands.
+      studioModelsGate.complete();
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      final chip = hosts.model.chips.firstWhere((c) => c.name == 'Model');
+      expect(chip.options, contains('studio-default'));
+      expect(chip.options, isNot(contains('local-default')));
+      expect(hosts.model.loading, isFalse);
+      hosts.model.dispose();
+    },
+  );
 }

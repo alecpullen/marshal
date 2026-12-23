@@ -1167,11 +1167,28 @@ class NewWorkModel extends ChangeNotifier {
     _failure = null;
     _promptMissing = false;
     notifyListeners();
+    // A host chosen while these reads are in flight takes over the dialog: the
+    // switch reads the new host's lists itself, so the old host's answers —
+    // started after the switch, with a fresh read token — must not land on it.
+    final token = _switch;
     final routes = _current;
     await _read(routes);
+    if (token != _switch || _disposed) return _abandonLoad();
     await _readAgents(routes, _choices['Project']!);
+    if (token != _switch || _disposed) return _abandonLoad();
     await _readModels(routes);
-    _setProjectMenu(await _readProjects(routes));
+    if (token != _switch || _disposed) return _abandonLoad();
+    final roots = await _readProjects(routes);
+    if (token != _switch || _disposed) return _abandonLoad();
+    _setProjectMenu(roots);
+    _loading = false;
+    notifyListeners();
+  }
+
+  /// Ends a load the switch's reads replaced, so the dialog is not left
+  /// waiting for it.
+  void _abandonLoad() {
+    if (_disposed) return;
     _loading = false;
     notifyListeners();
   }

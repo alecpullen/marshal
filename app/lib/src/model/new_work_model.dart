@@ -387,11 +387,6 @@ class NewWorkModel extends ChangeNotifier {
   /// read. It is not a failure of the composer: Marshal still starts.
   static const agentsUnreadable = "This host's agents could not be read";
 
-  /// Why a start on an external agent cannot join a workspace, said in the
-  /// chip's note before Start is pressed (D4: an agent runs on the machine).
-  static const agentWorkspaceNote =
-      "Runs on this machine only; this project's agents run in a workspace";
-
   /// Why a planning thread's permission mode cannot be chosen here: it starts
   /// in Ask whatever the project's defaults are, and the thread is where the
   /// person changes it.
@@ -454,10 +449,10 @@ class NewWorkModel extends ChangeNotifier {
     if (name == null) return false;
     final entry = _agentList[name];
     if (entry == null) return false;
-    // An external agent runs on this machine, so a start that would join a
-    // workspace is refused for that reason instead (D4) and is not a start
-    // this host is set up for.
-    return _problemOf(entry) == null && !_inWorkspace;
+    // A start on an entry with a problem is not a start this host is set up
+    // for. The *Workspace* chip does not decide it: an external agent starts
+    // in an isolated worktree as Marshal's own does (D1).
+    return _problemOf(entry) == null;
   }
 
   /// Whether an agent start is refused because the host is not set up yet.
@@ -641,7 +636,6 @@ class NewWorkModel extends ChangeNotifier {
 
   /// What a pill's tooltip says, where a chip has nothing to choose.
   String? _chipNote(String name) => switch (name) {
-    agentChip when agentChosen && _inWorkspace => agentWorkspaceNote,
     agentChip when _agentsUnreadable => agentsUnreadable,
     agentChip => _notes[name],
     'Model' when agentChosen => 'The agent runs its own model and effort',
@@ -679,11 +673,6 @@ class NewWorkModel extends ChangeNotifier {
 
   /// Whether a start would run on an agent other than Marshal's own.
   bool get agentChosen => _agentChoice != null;
-
-  /// Whether this start would join a workspace, which an external agent may
-  /// not: it runs on this machine, not in the container a workspace asks for.
-  bool get _inWorkspace =>
-      _choices['Workspace'] == NewWorkDefaults.isolatedWorktree;
 
   /// The entry the Agent chip holds, or null for Marshal's own. It is the
   /// name an entry is stored under, not the title the chip draws.
@@ -1142,15 +1131,15 @@ class NewWorkModel extends ChangeNotifier {
   /// What this start needs before it can run on the chip's agent, or null.
   ///
   /// A default this host cannot run is refused by name, so a person is not
-  /// left pressing Start on an entry that is gone. An external agent runs on
-  /// this machine, never in the workspace a project isolates its work in (D4).
+  /// left pressing Start on an entry that is gone. A container workspace is
+  /// refused by the bridge, in its own words, and shown as the start's
+  /// failure (D2).
   String? get _agentRefusal {
     if (!agentChosen) return null;
     if (_defaultUnavailable) {
       return '$_projectAgent is not available on ${_choices['Host']}. '
           'Choose another agent.';
     }
-    if (_inWorkspace) return agentWorkspaceNote;
     return null;
   }
 

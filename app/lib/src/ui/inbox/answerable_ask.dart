@@ -34,6 +34,7 @@ class AnswerableAsk extends StatefulWidget {
     this.onOpenInbox,
     this.onOpenItem,
     this.showHeader = true,
+    this.replyOpen = false,
   });
 
   final model.Ask ask;
@@ -56,6 +57,9 @@ class AnswerableAsk extends StatefulWidget {
   /// its header leaves it out (see [AskCard.showHeader]).
   final bool showHeader;
 
+  /// Opens the reply field at once, for a caller that asked for words.
+  final bool replyOpen;
+
   @override
   State<AnswerableAsk> createState() => _AnswerableAskState();
 }
@@ -73,6 +77,16 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   /// The action this ask was last answered with, so a failure's retry posts
   /// the same one rather than guessing.
   model.AskAction? _lastAction;
+
+  @override
+  void initState() {
+    super.initState();
+    _replying =
+        widget.replyOpen &&
+        widget.ask.actions.any(
+          (action) => action.kind == model.AskActionKind.reply,
+        );
+  }
 
   @override
   void dispose() {
@@ -424,21 +438,24 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   /// A work item's four asks are drawn with the kit's existing kinds (F6):
   /// the card's title and body say what is being decided, and four new kinds
   /// would be a design-system change that says nothing more.
-  static AskKind _kind(model.AskKind kind) => switch (kind) {
-    model.AskKind.approval => AskKind.approval,
-    model.AskKind.question => AskKind.question,
-    model.AskKind.intake => AskKind.intake,
-    model.AskKind.pull => AskKind.pull,
-    model.AskKind.reviewDraft => AskKind.review,
-    model.AskKind.network => AskKind.network,
-    model.AskKind.approvalDraft => AskKind.approval,
-    model.AskKind.decision => AskKind.decision,
-    model.AskKind.recovery => AskKind.decision,
-    model.AskKind.completion => AskKind.decision,
-    model.AskKind.planChange => AskKind.decision,
-    model.AskKind.budgetPaused => AskKind.budgetPaused,
-  };
+  static AskKind _kind(model.AskKind kind) => askKindOf(kind);
 }
+
+/// The kit's kind for [kind]: today's private `_kind`, made shared.
+AskKind askKindOf(model.AskKind kind) => switch (kind) {
+  model.AskKind.approval => AskKind.approval,
+  model.AskKind.question => AskKind.question,
+  model.AskKind.intake => AskKind.intake,
+  model.AskKind.pull => AskKind.pull,
+  model.AskKind.reviewDraft => AskKind.review,
+  model.AskKind.network => AskKind.network,
+  model.AskKind.approvalDraft => AskKind.approval,
+  model.AskKind.decision => AskKind.decision,
+  model.AskKind.recovery => AskKind.decision,
+  model.AskKind.completion => AskKind.decision,
+  model.AskKind.planChange => AskKind.decision,
+  model.AskKind.budgetPaused => AskKind.budgetPaused,
+};
 
 /// One request a worker of a work item is parked on: which worker asks, and the
 /// ask itself (factory reliability finding 7).

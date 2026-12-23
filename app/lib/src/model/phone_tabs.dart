@@ -45,7 +45,8 @@ class PhoneTabs {
   /// Whether [place] is one a tab opens at, with nothing pushed on it: the tab
   /// bar is drawn under it.
   static bool isRoot(Place place) => switch (place.kind) {
-    PlaceKind.now || PlaceKind.floor => place.id == null,
+    PlaceKind.now => place.id == null && !place.showTriage,
+    PlaceKind.floor => place.id == null,
     PlaceKind.overview ||
     PlaceKind.inbox ||
     PlaceKind.pulls ||

@@ -1084,6 +1084,16 @@ func factoryRepairRequiredIDs(item FactoryItem, effect FactoryEffect) []string {
 	return ids
 }
 
+// factoryReviewOwnChangeSection tells a reviewer where the item's own change
+// starts (D5). It answers "" when own is empty or is base, so every other review
+// prompt is byte for byte what it was.
+func factoryReviewOwnChangeSection(base, own, head string) string {
+	if own == "" || own == base || own == head {
+		return ""
+	}
+	return fmt.Sprintf("This item's own change starts at %s, because its branch has merged the target branch since the review base.\nRead it with git diff %s..%s. Commits from %s up to that point were reviewed in other pull requests and are already on the target branch: do not review them and do not report findings in them, unless this item's change breaks them.\n", own, own, head, base)
+}
+
 // factoryRepairReviewSection renders what a repair round's reviewer is told: the
 // range the repair added, every earlier finding of this approval, and the rules
 // a repair review is graded by (decision C2). An approval's first review renders
@@ -1326,15 +1336,16 @@ func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children [
 }
 
 func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff string) (string, error) {
-	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "")
+	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "", "")
 }
 
-// buildFactoryPromptWithCheckout is buildFactoryPrompt with the one section
-// a caller derived from the worker's own checkout: the two heads a checkout
-// the bridge could not fast-forward onto the adopted head is told, before its
-// turn is sent (publish never rewinds a branch). Every other caller passes
-// none, so its prompt is byte for byte what it was.
-func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind string) (string, error) {
+// buildFactoryPromptWithCheckout is buildFactoryPrompt with the sections a
+// caller derived from the worker's own checkout: the two heads a checkout the
+// bridge could not fast-forward onto the adopted head is told, before its turn
+// is sent (publish never rewinds a branch), and for a review the own base the
+// item's change is read from when its branch merged the target (D5). Every
+// other caller passes none, so its prompt is byte for byte what it was.
+func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind, reviewOwnBase string) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -1368,6 +1379,7 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		b.WriteString(factoryReviewerNeedsInputPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))
 		b.WriteString(factoryRepairReviewSection(item, effect))
+		b.WriteString(factoryReviewOwnChangeSection(effect.ExpectedBase, reviewOwnBase, effect.ExpectedHead))
 		b.WriteString(factoryOCREvidenceSection(item, effect))
 		b.WriteString(factoryReviewerDescriptionSection(item))
 	} else if effect.Kind == "describe" {

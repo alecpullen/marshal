@@ -61,6 +61,45 @@ func ocrRangeDivergedRepo(t *testing.T) (root, base, previous, head string) {
 	return root, base, previous, head
 }
 
+// ocrMergeTargetRepo builds a checkout whose branch merged the target branch
+// after the target advanced: the target's own commit changes target.txt off
+// the base, and the item's branch merges it. previousBeforeMerge places the
+// previous review's head before the merge (the target was merged after that
+// review) and after it (the merge came before that review). head is the
+// repair's commit.
+func ocrMergeTargetRepo(t *testing.T, previousBeforeMerge bool) (root, base, target, previous, head string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root = t.TempDir()
+	gitText(t, root, "init", "--initial-branch=main")
+	gitText(t, root, "config", "user.email", "test@example.com")
+	gitText(t, root, "config", "user.name", "Test")
+	commit := func(name string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitText(t, root, "add", name)
+		gitText(t, root, "commit", "-m", name)
+		return gitText(t, root, "rev-parse", "HEAD")
+	}
+	base = commit("base.txt")
+	if previousBeforeMerge {
+		previous = commit("prev.txt")
+	}
+	gitText(t, root, "checkout", "-b", "target", base)
+	target = commit("target.txt")
+	gitText(t, root, "checkout", "main")
+	gitText(t, root, "merge", "--no-ff", "target", "-m", "merge target")
+	if !previousBeforeMerge {
+		previous = commit("prev.txt")
+	}
+	head = commit("head.txt")
+	return root, base, target, previous, head
+}
+
 func ocrRangeRound(number int, approval uint64, base, head string) FactoryRound {
 	return FactoryRound{Number: number, ApprovalRevision: approval, BaseSHA: base, HeadSHA: head}
 }
@@ -320,4 +359,93 @@ func TestFactoryOCRRange(t *testing.T) {
 			t.Fatalf("ocr run = %+v", run)
 		}
 	})
+}
+
+// TestFactoryOCRReadsTheOwnChangeAfterAMerge pins a first review whose branch
+// has merged the target branch: OCR reads the item's own change from the
+// merged target commit, while the approved range the run records keeps the
+// round's base (D1, D3).
+func TestFactoryOCRReadsTheOwnChangeAfterAMerge(t *testing.T) {
+	root, base, target, _, head := ocrMergeTargetRepo(t, false)
+	round1 := ocrRangeRound(1, 1, base, head)
+	fx := ocrRangeFixture(t, root, base, head,
+		[]FactoryRound{round1},
+		ocrRangeReview(1, 1, base, head), nil)
+	fx.item.PRs = []FactoryPR{{BaseSHA: target}}
+	out, err := fx.run(context.Background())
+	if err != nil || out.Report == nil {
+		t.Fatalf("review: %+v, %v", out, err)
+	}
+	if p := ocrRangeLastRequest(t, fx); p.Base != target || p.Head != head {
+		t.Fatalf("ocr range = %s..%s, want the own change %s..%s", p.Base, p.Head, target, head)
+	}
+	run := fx.ocrRun(t)
+	if run == nil || run.State != factoryOCRStateComplete {
+		t.Fatalf("ocr run = %+v", run)
+	}
+	if run.BaseSHA != base || run.HeadSHA != head {
+		t.Fatalf("approved range = %s..%s, want %s..%s", run.BaseSHA, run.HeadSHA, base, head)
+	}
+	if run.OCRBaseSHA != target || run.OCRHeadSHA != head {
+		t.Fatalf("ocr range = %s..%s, want the own change %s..%s", run.OCRBaseSHA, run.OCRHeadSHA, target, head)
+	}
+}
+
+// TestFactoryOCRRepairAfterAMergeReadsTheOwnChange pins a repair round whose
+// target was merged after the previous review: no two-commit range holds the
+// repair alone, so OCR reads the item's whole own change (D4).
+func TestFactoryOCRRepairAfterAMergeReadsTheOwnChange(t *testing.T) {
+	root, base, target, previous, head := ocrMergeTargetRepo(t, true)
+	round1 := ocrRangeRound(1, 1, base, previous)
+	round1.Review = &FactoryReport{Outcome: "complete", HeadSHA: previous, BaseSHA: base, InputsAccessible: true}
+	round2 := ocrRangeRound(2, 1, base, head)
+	fx := ocrRangeFixture(t, root, base, head,
+		[]FactoryRound{round1, round2},
+		ocrRangeReview(2, 1, base, head), nil)
+	fx.item.PRs = []FactoryPR{{BaseSHA: target}}
+	out, err := fx.run(context.Background())
+	if err != nil || out.Report == nil {
+		t.Fatalf("review: %+v, %v", out, err)
+	}
+	if p := ocrRangeLastRequest(t, fx); p.Base != target || p.Head != head {
+		t.Fatalf("ocr range = %s..%s, want the own change %s..%s", p.Base, p.Head, target, head)
+	}
+	run := fx.ocrRun(t)
+	if run == nil || run.State != factoryOCRStateComplete {
+		t.Fatalf("ocr run = %+v", run)
+	}
+	if run.BaseSHA != base || run.HeadSHA != head {
+		t.Fatalf("approved range = %s..%s, want %s..%s", run.BaseSHA, run.HeadSHA, base, head)
+	}
+	if run.OCRBaseSHA != target || run.OCRHeadSHA != head {
+		t.Fatalf("ocr range = %s..%s, want the own change %s..%s", run.OCRBaseSHA, run.OCRHeadSHA, target, head)
+	}
+}
+
+// TestFactoryOCRRepairKeepsItsRange pins a repair whose merge came before the
+// previous review: OCR keeps reading the repair's own range from the
+// previously reviewed head (D4).
+func TestFactoryOCRRepairKeepsItsRange(t *testing.T) {
+	root, base, target, previous, head := ocrMergeTargetRepo(t, false)
+	round1 := ocrRangeRound(1, 1, base, previous)
+	round1.Review = &FactoryReport{Outcome: "complete", HeadSHA: previous, BaseSHA: base, InputsAccessible: true}
+	round2 := ocrRangeRound(2, 1, base, head)
+	fx := ocrRangeFixture(t, root, base, head,
+		[]FactoryRound{round1, round2},
+		ocrRangeReview(2, 1, base, head), nil)
+	fx.item.PRs = []FactoryPR{{BaseSHA: target}}
+	out, err := fx.run(context.Background())
+	if err != nil || out.Report == nil {
+		t.Fatalf("review: %+v, %v", out, err)
+	}
+	if p := ocrRangeLastRequest(t, fx); p.Base != previous || p.Head != head {
+		t.Fatalf("ocr range = %s..%s, want the repair %s..%s", p.Base, p.Head, previous, head)
+	}
+	run := fx.ocrRun(t)
+	if run == nil || run.State != factoryOCRStateComplete {
+		t.Fatalf("ocr run = %+v", run)
+	}
+	if run.OCRBaseSHA != previous || run.OCRHeadSHA != head {
+		t.Fatalf("ocr range = %s..%s, want the repair %s..%s", run.OCRBaseSHA, run.OCRHeadSHA, previous, head)
+	}
 }

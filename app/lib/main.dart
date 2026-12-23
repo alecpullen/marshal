@@ -328,6 +328,9 @@ Future<void> main([List<String> args = const []]) async {
       push: adapter,
       hosts: () => pushHosts(preferenceStore),
       open: sections.openFromNotification,
+      answer: (host, id, label) {
+        unawaited(inbox.answerChoice(host, id, label));
+      },
     );
     unawaited(devicePush.install());
   }

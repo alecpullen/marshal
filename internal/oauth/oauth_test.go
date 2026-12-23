@@ -524,6 +524,50 @@ func TestTokenSource_InvalidGrant(t *testing.T) {
 	}
 }
 
+// The ChatGPT authorization server does not answer a rotated refresh token
+// with RFC 6749's invalid_grant: it answers with its own refresh_token_reused
+// code. Treated as a generic error the entry is never dropped and the refresh
+// fails on every attempt, so the provider reports a raw 401 forever instead of
+// asking for a sign-in. Observed live 2026-12-23.
+func TestTokenSource_RefreshTokenReusedIsADeadCredential(t *testing.T) {
+	as := newFakeAS(t)
+	as.mu.Lock()
+	as.refreshErr = &oauthErrorBody{
+		Code:        "refresh_token_reused",
+		Description: "Your refresh token has already been used to generate a new access token. Please try signing in again.",
+	}
+	as.mu.Unlock()
+
+	store := newMemStore()
+	e := engineWithAS(t, as, store)
+
+	mustSetJSON(t, store, e.storageKey(), StoredTokens{
+		AccessToken:  "old-access",
+		RefreshToken: "old-refresh",
+		ClientID:     "client-CACHED",
+		ExpiresAt:    time.Now().Add(-time.Hour),
+		IssuedAt:     time.Now().Add(-2 * time.Hour),
+	})
+
+	_, err := e.TokenSource(context.Background())
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+	var ear *ErrAuthRequired
+	if !errors.As(err, &ear) {
+		t.Fatalf("err = %v, want ErrAuthRequired for a used refresh token", err)
+	}
+	if ear.Reason != "refresh rejected" {
+		t.Errorf("reason = %q, want refresh rejected", ear.Reason)
+	}
+	store.mu.Lock()
+	exists := store.data[e.storageKey()] != nil
+	store.mu.Unlock()
+	if exists {
+		t.Error("the dead entry is still stored after refresh_token_reused")
+	}
+}
+
 // --- token endpoint pinning and cross-process refresh races ---
 
 // roundTripFunc adapts a func to http.RoundTripper so a test can act on the

@@ -59,8 +59,15 @@ List<int> payload({
   String body = 'strix is waiting for an answer.',
   String url = 'https://box.tailnet.ts.net/#chat/a-1',
   String tag = 'needs_you',
+  Object? actions,
 }) => utf8.encode(
-  jsonEncode({'title': title, 'body': body, 'url': url, 'tag': tag}),
+  jsonEncode({
+    'title': title,
+    'body': body,
+    'url': url,
+    'tag': tag,
+    'actions': ?actions,
+  }),
 );
 
 DevicePushHost hostAt(String name, String url, [Scripted? transport]) =>
@@ -84,6 +91,29 @@ void main() {
 
     test('an undecrypted message is never shown', () {
       expect(parsePushDelivery(payload(), decrypted: false), isNull);
+    });
+
+    test('a payload with actions reads them, at most two', () {
+      final withTwo = parsePushDelivery(
+        payload(actions: ['main', 'release']),
+        decrypted: true,
+      );
+      expect(withTwo!.actions, ['main', 'release']);
+      final withNone = parsePushDelivery(
+        payload(actions: ['a', 'b', 'c']),
+        decrypted: true,
+      );
+      expect(withNone!.actions, isEmpty);
+    });
+
+    test('a payload with bad actions is still shown', () {
+      final delivery = parsePushDelivery(
+        payload(actions: ['main', 7]),
+        decrypted: true,
+      );
+      expect(delivery, isNotNull);
+      expect(delivery!.title, 'An agent needs you');
+      expect(delivery.actions, isEmpty);
     });
 
     test('malformed or incomplete JSON is dropped', () {
@@ -389,9 +419,118 @@ void main() {
         open: opened.add,
       );
 
-      devicePush.openTap('https://box.tailnet.ts.net/thread/box/t-9?ask=o-1');
+      devicePush.openTap((
+        payload: 'https://box.tailnet.ts.net/thread/box/t-9?ask=o-1',
+        action: null,
+      ));
 
       expect(opened, [const Place(PlaceKind.thread, host: 'box', id: 't-9')]);
+    });
+
+    test("a question's push opens the deck at it", () {
+      final opened = <Place>[];
+      final devicePush = DevicePush(
+        push: FakePush(),
+        hosts: () => [hostAt('box', 'https://box.tailnet.ts.net')],
+        open: opened.add,
+      );
+
+      devicePush.openTap((
+        payload:
+            'https://box.tailnet.ts.net/thread/box/t-9?ask=inst:question:q-1',
+        action: null,
+      ));
+
+      expect(opened, [Place.now(host: 'box', id: 'q-1', show: 'triage')]);
+    });
+
+    test('a factory push opens the deck at the item', () {
+      final opened = <Place>[];
+      final devicePush = DevicePush(
+        push: FakePush(),
+        hosts: () => [hostAt('box', 'https://box.tailnet.ts.net')],
+        open: opened.add,
+      );
+
+      devicePush.openTap((
+        payload: 'https://box.tailnet.ts.net/work/box/wo-1',
+        action: null,
+      ));
+
+      expect(opened, [Place.now(host: 'box', id: 'wo-1', show: 'triage')]);
+    });
+
+    test("a pull request's push keeps its place", () {
+      final opened = <Place>[];
+      final devicePush = DevicePush(
+        push: FakePush(),
+        hosts: () => [hostAt('box', 'https://box.tailnet.ts.net')],
+        open: opened.add,
+      );
+
+      devicePush.openTap((
+        payload: 'https://box.tailnet.ts.net/pulls',
+        action: null,
+      ));
+
+      expect(opened, [const Place(PlaceKind.pulls, host: 'box')]);
+    });
+
+    test('a button answers through the inbox', () {
+      final opened = <Place>[];
+      final answers = <(String, String, String)>[];
+      final devicePush = DevicePush(
+        push: FakePush(),
+        hosts: () => [hostAt('box', 'https://box.tailnet.ts.net')],
+        open: opened.add,
+        answer: (host, id, label) => answers.add((host, id, label)),
+      );
+
+      devicePush.openTap((
+        payload:
+            'https://box.tailnet.ts.net/thread/box/t-9?ask=inst:question:q-1',
+        action: 'main',
+      ));
+
+      expect(opened, [Place.now(host: 'box', id: 'q-1', show: 'triage')]);
+      expect(answers, [('box', 'q-1', 'main')]);
+    });
+
+    test('a plain tap answers nothing', () {
+      final answers = <(String, String, String)>[];
+      final devicePush = DevicePush(
+        push: FakePush(),
+        hosts: () => [hostAt('box', 'https://box.tailnet.ts.net')],
+        open: (_) {},
+        answer: (host, id, label) => answers.add((host, id, label)),
+      );
+
+      devicePush.openTap((
+        payload:
+            'https://box.tailnet.ts.net/thread/box/t-9?ask=inst:question:q-1',
+        action: null,
+      ));
+
+      expect(answers, isEmpty);
+    });
+
+    test('a link with an answer in its query answers nothing', () {
+      final answers = <(String, String, String)>[];
+      final devicePush = DevicePush(
+        push: FakePush(),
+        hosts: () => [hostAt('box', 'https://box.tailnet.ts.net')],
+        open: (_) {},
+        answer: (host, id, label) => answers.add((host, id, label)),
+      );
+
+      devicePush.openTap((
+        payload:
+            'https://box.tailnet.ts.net/thread/box/t-9'
+            '?ask=inst:question:q-1&answer=main',
+        action: null,
+      ));
+
+      expect(answers, isEmpty);
     });
 
     test('a tap for a host the app no longer knows opens nothing', () {
@@ -402,7 +541,10 @@ void main() {
         open: opened.add,
       );
 
-      devicePush.openTap('https://gone.example/thread/box/t-9');
+      devicePush.openTap((
+        payload: 'https://gone.example/thread/box/t-9',
+        action: null,
+      ));
 
       expect(opened, isEmpty);
     });
@@ -410,7 +552,11 @@ void main() {
 
   group('install', () {
     test('installing listens, checks and opens the launching tap', () async {
-      final push = FakePush()..launch = 'https://box.tailnet.ts.net/#chat/a-1';
+      final push = FakePush()
+        ..launch = (
+          payload: 'https://box.tailnet.ts.net/#chat/a-1',
+          action: null,
+        );
       final opened = <Place>[];
       final devicePush = DevicePush(
         push: push,
@@ -427,12 +573,19 @@ void main() {
       expect(opened, [const Place(PlaceKind.thread, host: 'box', id: 'a-1')]);
       // A tap while the app runs opens its place too.
       opened.clear();
-      push.onTap!('https://box.tailnet.ts.net/thread/box/t-2');
+      push.onTap!((
+        payload: 'https://box.tailnet.ts.net/thread/box/t-2',
+        action: null,
+      ));
       expect(opened, [const Place(PlaceKind.thread, host: 'box', id: 't-2')]);
     });
 
     test('the background engine does not open a launching tap', () async {
-      final push = FakePush()..launch = 'https://box.tailnet.ts.net/#chat/a-1';
+      final push = FakePush()
+        ..launch = (
+          payload: 'https://box.tailnet.ts.net/#chat/a-1',
+          action: null,
+        );
       final opened = <Place>[];
       final devicePush = DevicePush(
         push: push,

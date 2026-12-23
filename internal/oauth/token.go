@@ -231,6 +231,24 @@ func (e *TokenError) IsInvalidGrant() bool {
 	return e != nil && strings.EqualFold(e.Code, "invalid_grant")
 }
 
+// IsDeadRefreshToken reports whether a TokenError means the stored refresh
+// token can never be exchanged again, so the entry should be dropped and the
+// user asked to sign in again.
+//
+// RFC 6749's invalid_grant is the standard signal. The ChatGPT authorization
+// server behind the openai_codex provider instead answers a refresh token that
+// has already been rotated with its own code, "refresh_token_reused" — "Your
+// refresh token has already been used to generate a new access token. Please
+// try signing in again." (observed live 2026-12-23). Handled as a generic
+// error it leaves a dead entry in the credential store forever: the refresh
+// fails on every attempt and the user is never told to sign in again.
+func (e *TokenError) IsDeadRefreshToken() bool {
+	if e == nil {
+		return false
+	}
+	return e.IsInvalidGrant() || strings.EqualFold(e.Code, "refresh_token_reused")
+}
+
 // registerSecretsWithRedact marks the literal access and refresh token
 // values for masking. Both are persisted in plaintext on disk; without
 // this they would not match redact's pattern catalog and could leak into

@@ -138,6 +138,7 @@ func wireStep(n *Node) *acpwire.WireStep {
 		Model: st.Actor.Model, Provider: st.Actor.Provider,
 		TodoID: si.TodoID, StepIDs: si.StepIDs,
 		StartedAt: ms(st.StartedAt), EndedAt: ms(st.EndedAt),
+		Label: strutil.ScrubText(WorkLabel(n.Children)),
 	}
 	for _, t := range si.Thinking {
 		ws.Thoughts = append(ws.Thoughts, acpwire.WireThought{Text: strutil.ScrubBlock(t.Text), DurationMs: t.Duration.Milliseconds()})

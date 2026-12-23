@@ -782,15 +782,34 @@ _nowFixture({bool withQueued = false, bool withPaused = false}) {
 /// The Now screen (Studio redesign D8, D9, D10): the fixture's entries, with
 /// today's spend in the header. [host] and [id] select one entry's detail, and
 /// [state] asks for a data state.
-Widget _now({StateKind? state, String? host, String? id}) {
+Widget _now({
+  StateKind? state,
+  String? host,
+  String? id,
+  bool triage = false,
+  bool allClear = false,
+  String mode = 'list',
+}) {
   final (:asks, :floor, :statuses) = _nowFixture();
   return NowPlace(
-    asks: asks,
-    orders: floor.allOrders,
+    asks: allClear ? const [] : asks,
+    orders: allClear
+        ? [
+            for (final order in floor.allOrders)
+              if (order.item.id == 'wo-checks' ||
+                  order.item.id == 'wo-ready' ||
+                  order.item.id == 'wo-done')
+                order,
+          ]
+        : floor.allOrders,
     statuses: statuses,
     now: shellNow,
     host: host,
     id: id,
+    triage: triage,
+    onTriage: () {},
+    mode: mode,
+    onMode: (_) {},
     spendToday: '\$4.20 today',
     state: state,
     onSelect: (_) {},
@@ -3709,6 +3728,39 @@ final screens = <ScreenCase>[
     name: 'now',
     ready: () => _now(),
     states: {for (final kind in requiredStates) kind: () => _now(state: kind)},
+  ),
+  ScreenCase(
+    name: 'now · triage',
+    ready: () => _now(triage: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _now(state: kind, triage: true),
+    },
+  ),
+  ScreenCase(
+    name: 'now · triage, stopped',
+    ready: () => _now(triage: true, host: 'local', id: 'wo-rebase'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _now(state: kind, triage: true, host: 'local', id: 'wo-rebase'),
+    },
+  ),
+  ScreenCase(
+    name: 'now · triage, all clear',
+    ready: () => _now(triage: true, allClear: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _now(state: kind, triage: true, allClear: true),
+    },
+  ),
+  ScreenCase(
+    name: 'now · triage view',
+    ready: () => _now(mode: 'triage'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _now(state: kind, mode: 'triage'),
+    },
   ),
   // The detail pane (D10): a question, an approval and a stopped item
   // selected, each with its own pane beside the list at 1440.

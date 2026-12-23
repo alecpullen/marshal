@@ -514,6 +514,12 @@ abstract final class Sizes {
   /// The least a control measures on the narrow layout.
   static const double touch = 44;
 
+  /// The primary answer on a triage deck card (T4).
+  static const double primaryTouch = 52;
+
+  /// Every other answer on a triage deck card (T4).
+  static const double choiceTouch = 50;
+
   /// A `TimeTrack` row's thickness.
   static const double track = 12;
 
@@ -612,6 +618,10 @@ abstract final class Motion {
   static const Duration base = Duration(milliseconds: 200);
   static const Duration emphasized = Duration(milliseconds: 300);
   static const Curve curve = Curves.easeOutCubic;
+
+  /// The least speed (logical pixels a second) of a horizontal fling that
+  /// advances the triage deck (T6).
+  static const double flingVelocity = 300;
 
   /// [d], or [Duration.zero] when `MediaQuery.disableAnimationsOf(context)`.
   static Duration of(BuildContext context, Duration d) =>

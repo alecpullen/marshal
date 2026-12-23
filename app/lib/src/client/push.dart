@@ -76,6 +76,7 @@ class PushDelivery {
     required this.body,
     required this.url,
     required this.tag,
+    this.actions = const [],
   });
 
   final String title;
@@ -85,7 +86,14 @@ class PushDelivery {
   /// The stable tag: an occurrence's identity (`instance:kind:request`), or the
   /// event kind. Two notifications with one tag replace one another.
   final String tag;
+
+  /// The choice labels the notification may show as buttons (R6 T10).
+  final List<String> actions;
 }
+
+/// A tap on a notification: the link it carries, and the label of the button
+/// pressed, or null for a tap on the notification itself (R6 T11).
+typedef PushTap = ({String payload, String? action});
 
 /// One channel the phone shows a kind of notification in (native apps 4,
 /// task 3): the person can mute a kind in Android's own settings.
@@ -185,17 +193,22 @@ abstract interface class PushAdapter {
     required Future<void> Function(PushSubscriptionData subscription)
     onEndpoint,
     required void Function(List<int> content, bool decrypted) onMessage,
-    required void Function(String payload) onTap,
+    required void Function(PushTap tap) onTap,
   });
 
-  /// Shows [delivery] as a notification in [channel]. A browser's worker and
-  /// a desktop Studio show their own, so they do nothing here.
-  Future<void> show(PushDelivery delivery, {required String channel});
+  /// Shows [delivery] as a notification in [channel], grouped under [group]
+  /// when one is given. A browser's worker and a desktop Studio show their
+  /// own, so they do nothing here.
+  Future<void> show(
+    PushDelivery delivery, {
+    required String channel,
+    String? group,
+  });
 
-  /// The payload of the notification that launched the app, when one did: a
-  /// tap on a notification that started the app is read here, before the
-  /// shell is drawn.
-  Future<String?> launchPayload();
+  /// The notification that launched the app, when one did: a tap on a
+  /// notification that started the app is read here, before the shell is
+  /// drawn.
+  Future<PushTap?> launchTap();
 }
 
 /// This build's adapter: a browser's, a phone's, or null where the Studio has

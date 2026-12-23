@@ -150,19 +150,23 @@ class PushWebAdapter implements PushAdapter {
     required Future<void> Function(PushSubscriptionData subscription)
     onEndpoint,
     required void Function(List<int> content, bool decrypted) onMessage,
-    required void Function(String payload) onTap,
+    required void Function(PushTap tap) onTap,
   }) {
     // The service worker shows notifications and opens the page on a tap; the
     // page itself hears nothing from the browser.
   }
 
   @override
-  Future<void> show(PushDelivery delivery, {required String channel}) async {
+  Future<void> show(
+    PushDelivery delivery, {
+    required String channel,
+    String? group,
+  }) async {
     // The service worker shows the notification, in the browser's own channel.
   }
 
   @override
-  Future<String?> launchPayload() async => null;
+  Future<PushTap?> launchTap() async => null;
 
   /// Answers the worker's registration, registering it when the page has none.
   Future<web.ServiceWorkerRegistration> _registration() async {

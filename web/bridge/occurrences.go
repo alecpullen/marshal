@@ -42,11 +42,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"marshal/web/bridge/contract"
 )
@@ -142,10 +144,13 @@ type occurrenceRecord struct {
 	Thread      string `json:"thread,omitempty"`
 	Destination string `json:"destination,omitempty"`
 	URL         string `json:"url"`
-	FirstSeenAt int64  `json:"firstSeenAt"`
-	UpdatedAt   int64  `json:"updatedAt"`
-	Resolved    bool   `json:"resolved,omitempty"`
-	ResolvedAt  int64  `json:"resolvedAt,omitempty"`
+	// Actions are the choice labels a notification may offer as buttons: the
+	// one or two choices of a single question that takes one answer.
+	Actions     []string `json:"actions,omitempty"`
+	FirstSeenAt int64    `json:"firstSeenAt"`
+	UpdatedAt   int64    `json:"updatedAt"`
+	Resolved    bool     `json:"resolved,omitempty"`
+	ResolvedAt  int64    `json:"resolvedAt,omitempty"`
 
 	Source           contract.CoordinatorSourceState `json:"source,omitempty"`
 	SourceObservedAt int64                           `json:"sourceObservedAt,omitempty"`
@@ -186,6 +191,7 @@ type occurrenceAsk struct {
 	Ask         string
 	Thread      string
 	Destination string
+	Actions     []string
 }
 
 // occurrenceSource is one source's evidence, as this daemon last read it.
@@ -614,6 +620,10 @@ func (l *occurrenceLedger) touchLocked(rec *occurrenceRecord, ask occurrenceAsk,
 			changed = true
 		}
 	}
+	if !slices.Equal(rec.Actions, ask.Actions) {
+		rec.Actions = ask.Actions
+		changed = true
+	}
 	if rec.Source != read.Source.State {
 		rec.Source = read.Source.State
 		changed = true
@@ -694,7 +704,7 @@ func (l *occurrenceLedger) planLocked(reads []occurrenceRead, current map[string
 			rec = &occurrenceRecord{
 				ID: id, InstanceID: ask.Ref.InstanceID, Kind: ask.Ref.Kind, RequestID: ask.Ref.ID,
 				Host: ask.Host, ProjectID: ask.ProjectID, Ask: occurrenceClip(ask.Ask, occurrenceAskMax),
-				Thread: ask.Thread, Destination: ask.Destination,
+				Thread: ask.Thread, Destination: ask.Destination, Actions: ask.Actions,
 				URL: l.occurrenceURL(ask, id), FirstSeenAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
 			}
 			l.records[id] = rec
@@ -809,6 +819,7 @@ func (l *occurrenceLedger) notificationFor(rec *occurrenceRecord) notification {
 		Owner:      rec.InstanceID,
 		Occurrence: rec.ID,
 		URL:        rec.URL,
+		Actions:    rec.Actions,
 	}
 }
 
@@ -942,6 +953,7 @@ func (l *occurrenceLedger) localRead(now time.Time) occurrenceRead {
 			Ask:         occurrencePendingWords(st),
 			Thread:      st.ID,
 			Destination: "/thread/" + url.PathEscape(occurrenceLocalHost) + "/" + url.PathEscape(st.ID),
+			Actions:     occurrencePendingChoices(st),
 		})
 	}
 	for _, p := range l.s.fleet.ws.Pending() {
@@ -1228,6 +1240,7 @@ func (l *occurrenceLedger) remoteHosts(ctx context.Context) []occurrenceRead {
 				Ask:         occurrencePendingWords(st),
 				Thread:      st.ID,
 				Destination: "/thread/" + url.PathEscape(host.Name) + "/" + url.PathEscape(st.ID),
+				Actions:     occurrencePendingChoices(st),
 			})
 		}
 		reads = append(reads, read)
@@ -1297,6 +1310,58 @@ func occurrencePendingWords(st AgentStatus) string {
 	}
 	label := firstNonEmpty(st.Title, st.Name, st.ID)
 	return label + " — " + fallback
+}
+
+// occurrencePendingChoices is the labels a notification may offer as buttons
+// for a parked request: the one or two choices of a single question that takes
+// one answer. It is nil for everything else, an approval included, because the
+// bridge is not told whether an approval's rule is "always ask".
+func occurrencePendingChoices(st AgentStatus) []string {
+	if st.Pending == nil || st.Pending.Kind != contract.PendingQuestion {
+		return nil
+	}
+	var params map[string]any
+	if len(st.Pending.Params) == 0 || json.Unmarshal(st.Pending.Params, &params) != nil {
+		return nil
+	}
+	questions, ok := params["questions"].([]any)
+	if !ok || len(questions) != 1 {
+		return nil
+	}
+	question, ok := questions[0].(map[string]any)
+	if !ok {
+		return nil
+	}
+	if multi, _ := question["multi"].(bool); multi {
+		return nil
+	}
+	raw, ok := question["options"].([]any)
+	if !ok || len(raw) < 1 || len(raw) > 2 {
+		return nil
+	}
+	labels := make([]string, 0, len(raw))
+	for _, option := range raw {
+		var text string
+		switch v := option.(type) {
+		case string:
+			text = v
+		case map[string]any:
+			if label, ok := v["label"].(string); ok {
+				text = label
+			} else if value, ok := v["value"].(string); ok {
+				text = value
+			}
+		}
+		text = strings.TrimSpace(text)
+		if text == "" || utf8.RuneCountInString(text) > 60 {
+			return nil
+		}
+		if slices.Contains(labels, text) {
+			return nil
+		}
+		labels = append(labels, text)
+	}
+	return labels
 }
 
 // occurrenceIntakeWords is a submission's ask in the operator's own words: the

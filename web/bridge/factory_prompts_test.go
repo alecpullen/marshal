@@ -1946,3 +1946,64 @@ func TestFactoryDirectCIRepairPrompt(t *testing.T) {
 		}
 	})
 }
+
+// TestReviewPromptNamesTheOwnChange pins decision D5 at the prompt: when the
+// branch merged the target after the review base, the reviewer is told where
+// the item's own change starts, with the command that reads it and the rule not
+// to report findings in the target's own work. The section follows the repair
+// section whose range it limits.
+func TestReviewPromptNamesTheOwnChange(t *testing.T) {
+	i := loopItem()
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true}},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
+	}
+	e := factoryNext(&i, "review", "reviewer", 2, time.Now())
+	if e.ExpectedBase != "base" || e.ExpectedHead != "head-2" {
+		t.Fatalf("the fixture's review range is %q..%q", e.ExpectedBase, e.ExpectedHead)
+	}
+	prompt, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", "merged-base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"This item's own change starts at merged-base, because its branch has merged the target branch since the review base.\n",
+		"Read it with git diff merged-base..head-2. Commits from base up to that point were reviewed in other pull requests and are already on the target branch: do not review them and do not report findings in them, unless this item's change breaks them.\n",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("a review after a merge does not say %q:\n%s", want, prompt)
+		}
+	}
+	repair := strings.Index(prompt, "Repair review:")
+	own := strings.Index(prompt, "This item's own change starts at merged-base")
+	fields := strings.Index(prompt, reportFieldsAnchor("review"))
+	if repair < 0 || own < repair || fields < own {
+		t.Fatalf("the own-change section is not after the repair section and before the report fields (repair=%d own=%d fields=%d):\n%s", repair, own, fields, prompt)
+	}
+}
+
+// TestReviewPromptWithoutAMergeIsUnchanged pins that an own base equal to the
+// review base renders nothing at all: every other review prompt is byte for
+// byte what it was.
+func TestReviewPromptWithoutAMergeIsUnchanged(t *testing.T) {
+	i := loopItem()
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true}},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
+	}
+	e := factoryNext(&i, "review", "reviewer", 2, time.Now())
+	withOwn, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", e.ExpectedBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutOwn, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withOwn != withoutOwn {
+		t.Fatalf("an own base equal to the review base changed the prompt:\n got %q\nwant %q", withOwn, withoutOwn)
+	}
+	if strings.Contains(withOwn, "This item's own change starts at") {
+		t.Fatalf("a review with no merge carries the own-change section:\n%s", withOwn)
+	}
+}

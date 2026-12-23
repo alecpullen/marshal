@@ -91,10 +91,10 @@ class _PluginConnector implements UnifiedPushConnector {
 abstract interface class PushNotifications {
   /// Initializes the notifier and registers [onTap] for a notification the
   /// person taps while the app runs.
-  Future<void> initialize(void Function(String payload) onTap);
+  Future<void> initialize(void Function(PushTap tap) onTap);
 
-  /// The payload of the notification that launched the app, or null.
-  Future<String?> launchPayload();
+  /// The notification that launched the app, or null.
+  Future<PushTap?> launchTap();
 
   /// Whether notifications are allowed for this app on the phone.
   Future<bool> enabled();
@@ -115,6 +115,10 @@ abstract interface class PushNotifications {
     required String body,
     required String payload,
     required String tag,
+    List<String> actions = const [],
+    String? groupKey,
+    bool groupSummary = false,
+    bool groupChildren = false,
   });
 }
 
@@ -128,25 +132,34 @@ class _LocalNotifications implements PushNotifications {
       >();
 
   @override
-  Future<void> initialize(void Function(String payload) onTap) =>
+  Future<void> initialize(void Function(PushTap tap) onTap) =>
       _initialized ??= _plugin
           .initialize(
             settings: const InitializationSettings(
               android: AndroidInitializationSettings('@mipmap/ic_launcher'),
             ),
             onDidReceiveNotificationResponse: (response) {
-              final payload = response.payload;
-              if (payload != null && payload.isNotEmpty) onTap(payload);
+              final tap = _tapOf(response);
+              if (tap != null) onTap(tap);
             },
           )
           .then((_) {});
 
+  static PushTap? _tapOf(NotificationResponse? response) {
+    final payload = response?.payload;
+    if (payload == null || payload.isEmpty) return null;
+    final action = response?.actionId;
+    return (
+      payload: payload,
+      action: action == null || action.isEmpty ? null : action,
+    );
+  }
+
   @override
-  Future<String?> launchPayload() async {
+  Future<PushTap?> launchTap() async {
     final details = await _plugin.getNotificationAppLaunchDetails();
     if (details == null || !details.didNotificationLaunchApp) return null;
-    final payload = details.notificationResponse?.payload;
-    return payload == null || payload.isEmpty ? null : payload;
+    return _tapOf(details.notificationResponse);
   }
 
   @override
@@ -181,6 +194,10 @@ class _LocalNotifications implements PushNotifications {
     required String body,
     required String payload,
     required String tag,
+    List<String> actions = const [],
+    String? groupKey,
+    bool groupSummary = false,
+    bool groupChildren = false,
   }) async {
     final channelOf = pushChannels.firstWhere(
       (candidate) => candidate.id == channel,
@@ -200,6 +217,15 @@ class _LocalNotifications implements PushNotifications {
           importance: Importance.high,
           priority: Priority.high,
           tag: tag,
+          actions: [
+            for (final label in actions)
+              AndroidNotificationAction(label, label, showsUserInterface: true),
+          ],
+          groupKey: groupKey,
+          setAsGroupSummary: groupSummary,
+          groupAlertBehavior: groupChildren
+              ? GroupAlertBehavior.children
+              : GroupAlertBehavior.all,
         ),
       ),
       payload: payload,
@@ -250,7 +276,7 @@ class AndroidPushAdapter implements PushAdapter {
 
   Future<void> Function(PushSubscriptionData subscription)? _onEndpoint;
   void Function(List<int> content, bool decrypted)? _onMessage;
-  void Function(String payload)? _onTap;
+  void Function(PushTap tap)? _onTap;
 
   @override
   PushPlatform get platform => PushPlatform.phone;
@@ -440,14 +466,14 @@ class AndroidPushAdapter implements PushAdapter {
     required Future<void> Function(PushSubscriptionData subscription)
     onEndpoint,
     required void Function(List<int> content, bool decrypted) onMessage,
-    required void Function(String payload) onTap,
+    required void Function(PushTap tap) onTap,
   }) {
     _onEndpoint = onEndpoint;
     _onMessage = onMessage;
     _onTap = onTap;
     _presenting ??= () async {
       try {
-        await _notifications.initialize((payload) => _onTap?.call(payload));
+        await _notifications.initialize((tap) => _onTap?.call(tap));
         await _notifications.createChannels();
       } catch (_) {
         // A platform that cannot show notifications still receives messages;
@@ -457,9 +483,15 @@ class AndroidPushAdapter implements PushAdapter {
   }
 
   @override
-  Future<void> show(PushDelivery delivery, {required String channel}) async {
+  Future<void> show(
+    PushDelivery delivery, {
+    required String channel,
+    String? group,
+  }) async {
     await _presenting;
     try {
+      final grouped = group != null && group.isNotEmpty;
+      final groupKey = grouped ? 'host:$group' : null;
       await _notifications.show(
         id: pushNotificationId(delivery.tag),
         channel: channel,
@@ -467,6 +499,24 @@ class AndroidPushAdapter implements PushAdapter {
         body: delivery.body,
         payload: delivery.url,
         tag: delivery.tag,
+        actions: delivery.actions,
+        groupKey: groupKey,
+      );
+      if (!grouped) return;
+      final uri = Uri.tryParse(delivery.url);
+      final origin = uri == null || uri.host.isEmpty
+          ? ''
+          : '${uri.scheme}://${uri.authority}';
+      await _notifications.show(
+        id: pushNotificationId('group:$group'),
+        channel: channel,
+        title: group,
+        body: '',
+        payload: origin.isEmpty ? delivery.url : '$origin/now',
+        tag: 'group:$group',
+        groupKey: groupKey,
+        groupSummary: true,
+        groupChildren: true,
       );
     } catch (_) {
       // A notification that cannot be shown is dropped: the daemon's record
@@ -475,10 +525,10 @@ class AndroidPushAdapter implements PushAdapter {
   }
 
   @override
-  Future<String?> launchPayload() async {
+  Future<PushTap?> launchTap() async {
     await _presenting;
     try {
-      return await _notifications.launchPayload();
+      return await _notifications.launchTap();
     } catch (_) {
       return null;
     }

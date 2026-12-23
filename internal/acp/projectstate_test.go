@@ -489,3 +489,32 @@ func TestASettingsWriteLeavesItsChildCurrent(t *testing.T) {
 		t.Fatalf("after a direct change, stale = %v, want [config.toml changed]", state.Stale)
 	}
 }
+
+// TestProjectNoteIsAHarnessNotice pins that a project/note arrives as a
+// harness notice: every caller is the daemon telling sessions about a restart.
+func TestProjectNoteIsAHarnessNotice(t *testing.T) {
+	files := newRecordFiles(t)
+	p := newProjectHarness(t, files.executable, files.user, files.project)
+	_, sess := p.adopt(t, "s1", service.Deps{})
+
+	const text = "restarting on a new marshal build"
+	var reached int
+	if err := p.bridge.Call(context.Background(), acpwire.MethodProjectNote, acpwire.ProjectNoteParams{Text: text}, &reached); err != nil {
+		t.Fatalf("project/note: %v", err)
+	}
+	if reached != 1 {
+		t.Fatalf("project/note reached %d sessions, want 1", reached)
+	}
+	found := false
+	for _, m := range sess.State().Messages() {
+		if m.Content == text {
+			found = true
+			if m.ContentType != session.ContentTypeHarnessNotice {
+				t.Fatalf("note contentType = %q, want %q", m.ContentType, session.ContentTypeHarnessNotice)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the note never reached the session")
+	}
+}

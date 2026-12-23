@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"marshal/web/bridge/contract"
 )
@@ -1033,4 +1034,211 @@ func TestFactoryOCREvidenceHardening(t *testing.T) {
 			t.Fatalf("a refused start still launched %d OCR RPCs", n)
 		}
 	})
+}
+
+// factoryOCRSecondReviewFixture adds a second dispatched review effect to the
+// round-1 fixture, optionally seeding the round's OCR run.
+func factoryOCRSecondReviewFixture(t *testing.T, run *FactoryOCRRun) (*FactoryStore, FactoryItem, *FactoryController, time.Time) {
+	t.Helper()
+	store, item, controller, now := factoryOCRRunFixture(t)
+	current, err := store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := store.Update(item.ID, "seed-review-2", current.Version, json.RawMessage(`{"seed":"review-2"}`), func(dst *FactoryItem) error {
+		if run != nil {
+			copied := *run
+			dst.Rounds[0].OCRRun = &copied
+		}
+		dst.Effects[0].Status = "completed"
+		dst.Effects = append(dst.Effects, FactoryEffect{
+			ID: "review-2", Kind: "review", Status: "dispatched", WorkerRole: "reviewer",
+			Round: 1, ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head",
+		})
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store, updated, controller, now
+}
+
+// TestFactoryOCRRunAdopt proves a later review effect adopts the round's
+// settled run for the same range, unchanged, and refuses every run it may not
+// adopt without writing to the journal.
+func TestFactoryOCRRunAdopt(t *testing.T) {
+	t.Run("complete and unavailable runs move with their evidence", func(t *testing.T) {
+		complete := factoryOCRTestComplete("review-1")
+		store, item, controller, _ := factoryOCRSecondReviewFixture(t, &complete)
+		want := factoryOCRTestKey("review-2")
+		adopted, err := controller.factoryOCRRunAdopt(item.ID, "review-2", want)
+		if err != nil || !adopted {
+			t.Fatalf("adopt complete = %v, %v, want true, nil", adopted, err)
+		}
+		got := roundOCRRun(t, store, item.ID)
+		if got == nil || got.EffectID != "review-2" || got.State != factoryOCRStateComplete ||
+			got.RunID != "run-1" || len(got.Findings) != 1 || got.Findings[0].ID != "f1" {
+			t.Fatalf("adopted complete run = %+v", got)
+		}
+
+		unavailable := factoryOCRTestKey("review-1")
+		unavailable.State = factoryOCRStateUnavailable
+		unavailable.ReasonCode = "busy"
+		store2, item2, controller2, _ := factoryOCRSecondReviewFixture(t, &unavailable)
+		adopted, err = controller2.factoryOCRRunAdopt(item2.ID, "review-2", factoryOCRTestKey("review-2"))
+		if err != nil || !adopted {
+			t.Fatalf("adopt unavailable = %v, %v, want true, nil", adopted, err)
+		}
+		got = roundOCRRun(t, store2, item2.ID)
+		if got == nil || got.EffectID != "review-2" || got.State != factoryOCRStateUnavailable || got.ReasonCode != "busy" {
+			t.Fatalf("adopted unavailable run = %+v", got)
+		}
+	})
+
+	t.Run("a run that may not move changes nothing", func(t *testing.T) {
+		running := factoryOCRTestKey("review-1")
+		running.State = factoryOCRStateRunning
+		otherHead := factoryOCRTestComplete("review-1")
+		otherHead.HeadSHA = "other"
+		otherDigest := factoryOCRTestComplete("review-1")
+		otherDigest.Digest = factoryOCRTestDigest('b')
+		sameEffect := factoryOCRTestComplete("review-2")
+		for name, tc := range map[string]struct {
+			run  *FactoryOCRRun
+			want FactoryOCRRun
+		}{
+			"no run":       {nil, factoryOCRTestKey("review-2")},
+			"running":      {&running, factoryOCRTestKey("review-2")},
+			"other head":   {&otherHead, factoryOCRTestKey("review-2")},
+			"other digest": {&otherDigest, factoryOCRTestKey("review-2")},
+			"same effect":  {&sameEffect, factoryOCRTestKey("review-2")},
+		} {
+			t.Run(name, func(t *testing.T) {
+				store, item, controller, _ := factoryOCRSecondReviewFixture(t, tc.run)
+				before, err := store.Get(item.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				adopted, err := controller.factoryOCRRunAdopt(item.ID, "review-2", tc.want)
+				if err != nil || adopted {
+					t.Fatalf("adopt = %v, %v, want false, nil", adopted, err)
+				}
+				after, err := store.Get(item.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if after.Version != before.Version {
+					t.Fatalf("refused adopt wrote to the journal: version %d -> %d", before.Version, after.Version)
+				}
+				got := after.Rounds[0].OCRRun
+				if tc.run == nil {
+					if got != nil {
+						t.Fatalf("adopt created a run: %+v", got)
+					}
+					return
+				}
+				if got == nil || got.EffectID != tc.run.EffectID {
+					t.Fatalf("refused adopt changed the run: %+v", got)
+				}
+			})
+		}
+	})
+}
+
+// TestFactoryOCRStartReplacesAnEarlierEffect proves a start for a new review
+// effect replaces a run left by an earlier effect, while a repeat start for the
+// same effect still answers ErrFactoryOCRAlreadyRecorded.
+func TestFactoryOCRStartReplacesAnEarlierEffect(t *testing.T) {
+	earlier := factoryOCRTestComplete("review-1")
+	earlier.Digest = factoryOCRTestDigest('b')
+	store, item, controller, _ := factoryOCRSecondReviewFixture(t, &earlier)
+	want := factoryOCRTestKey("review-2")
+	if _, err := controller.factoryOCRRunStart(item.ID, "review-2", want); err != nil {
+		t.Fatalf("start for the second effect: %v", err)
+	}
+	got := roundOCRRun(t, store, item.ID)
+	if got == nil || got.EffectID != "review-2" || got.State != factoryOCRStateRunning || got.Digest != want.Digest {
+		t.Fatalf("started run = %+v", got)
+	}
+	if _, err := controller.factoryOCRRunStart(item.ID, "review-2", want); !errors.Is(err, ErrFactoryOCRAlreadyRecorded) {
+		t.Fatalf("repeat start = %v, want ErrFactoryOCRAlreadyRecorded", err)
+	}
+}
+
+// TestFactoryOCRBackgroundFits proves the background sent to the engine fits
+// its 8,000-byte limit while keeping the commits, instructions, findings and
+// the starts of the spec and plan.
+func TestFactoryOCRBackgroundFits(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	req := factoryReq()
+	req.Config.ReviewerInstructions = "INSTRUCTION-MARKER: check every error path."
+	approval := FactoryApproval{
+		Revision: 1, Plan: "PLANSTART:" + strings.Repeat("é", 10000),
+		Spec:     "SPECSTART:" + strings.Repeat("ü", 5000),
+		PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now,
+	}
+	item := FactoryItem{
+		ID: "item-1", Approvals: []FactoryApproval{approval},
+		Rounds: []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head",
+				Review: &FactoryReport{Outcome: "complete", Findings: []contract.ReviewFinding{{
+					Severity: "high", Path: "a.go", Title: "Earlier title", Body: "earlier body",
+				}}}},
+			{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head"},
+		},
+	}
+	effect := FactoryEffect{
+		ID: "review-2", Kind: "review", Round: 2, ApprovalRevision: 1,
+		ExpectedBase: "base", ExpectedHead: "head",
+	}
+	got := factoryOCRBackground(item, effect, approval)
+	if len(got) > factoryOCRMaxBackgroundBytes {
+		t.Fatalf("background = %d bytes, cap %d", len(got), factoryOCRMaxBackgroundBytes)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatal("background is not valid UTF-8")
+	}
+	for _, want := range []string{
+		"Review base SHA: base", "Candidate head SHA: head",
+		"Reviewer instructions:", "INSTRUCTION-MARKER",
+		"Earlier findings on this approval:", "- round 1 [high] Earlier title (a.go): earlier body",
+		"Approved spec:", "SPECSTART:",
+		"Approved plan:", "PLANSTART:",
+		"(shortened)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("background is missing %q:\n%s", want, got)
+		}
+	}
+}
+
+// TestFactoryOCRBackgroundShortIsWhole proves a short plan and spec appear
+// whole, with no shortened mark.
+func TestFactoryOCRBackgroundShortIsWhole(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	req := factoryReq()
+	req.Config.ReviewerInstructions = "short instructions"
+	approval := FactoryApproval{
+		Revision: 1, Plan: "the whole short plan\n", Spec: "the whole short spec\n",
+		PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now,
+	}
+	item := FactoryItem{ID: "item-1", Approvals: []FactoryApproval{approval},
+		Rounds: []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head"}}}
+	effect := FactoryEffect{
+		ID: "review-1", Kind: "review", Round: 1, ApprovalRevision: 1,
+		ExpectedBase: "base", ExpectedHead: "head",
+	}
+	got := factoryOCRBackground(item, effect, approval)
+	for _, want := range []string{
+		"Approved plan:\nthe whole short plan\n",
+		"Approved spec:\nthe whole short spec\n",
+		"Reviewer instructions:\nshort instructions\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("background is missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "(shortened)") {
+		t.Fatalf("a short background was marked shortened:\n%s", got)
+	}
 }

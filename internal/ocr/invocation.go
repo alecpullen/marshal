@@ -484,7 +484,7 @@ func buildConfig(p Profile) configFile {
 
 func boundBackground(s string) string {
 	s = strings.ToValidUTF8(s, "")
-	return truncateUTF8(s, MaxBackgroundBytes)
+	return truncateUTF8(s, EngineBackgroundBytes)
 }
 
 func writePrivateFile(path string, data []byte) error {

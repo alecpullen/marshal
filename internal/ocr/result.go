@@ -28,8 +28,14 @@ const (
 	MaxStdoutBytes     = 8 << 20 // 8 MiB
 	MaxStderrBytes     = 64 << 10
 	MaxBackgroundBytes = 32 << 10
-	MaxEvidenceBytes   = 64 << 10
-	MaxFindings        = 40
+
+	// EngineBackgroundBytes is the most background text one run is given. The
+	// engine aborts above 8,000 characters, and bytes are never fewer than
+	// characters. It is apart from MaxBackgroundBytes, which bounds a request
+	// and is part of every frozen profile digest, so that one must not change.
+	EngineBackgroundBytes = 8000
+	MaxEvidenceBytes      = 64 << 10
+	MaxFindings           = 40
 )
 
 const (

@@ -303,8 +303,8 @@ func TestInvocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(bg) > MaxBackgroundBytes {
-			t.Fatalf("background = %d bytes, cap %d", len(bg), MaxBackgroundBytes)
+		if len(bg) > EngineBackgroundBytes {
+			t.Fatalf("background = %d bytes, cap %d", len(bg), EngineBackgroundBytes)
 		}
 		if len(bg) == 0 || len(bg)%3 != 0 {
 			t.Fatalf("background cut mid-rune: %d bytes", len(bg))
@@ -513,4 +513,13 @@ func TestInvocation(t *testing.T) {
 			t.Fatalf("setup failure left temp files: %v", names)
 		}
 	})
+}
+
+// TestBackgroundLimitLeavesTheDigest pins MaxBackgroundBytes at 32 KiB: it is
+// part of every frozen profile digest, so changing it would refuse OCR for all
+// approved items.
+func TestBackgroundLimitLeavesTheDigest(t *testing.T) {
+	if MaxBackgroundBytes != 32<<10 {
+		t.Fatalf("MaxBackgroundBytes = %d, want 32 KiB: frozen profile digests include it", MaxBackgroundBytes)
+	}
 }

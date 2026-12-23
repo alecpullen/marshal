@@ -365,7 +365,7 @@ const (
 
 	factoryOCRMaxFindings        = 40
 	factoryOCRMaxEvidenceBytes   = 64 << 10
-	factoryOCRMaxBackgroundBytes = 32 << 10
+	factoryOCRMaxBackgroundBytes = 8000
 	factoryOCRMaxCoverageSamples = 20
 	factoryOCRMaxReasonBytes     = 256
 	factoryOCRMaxPathBytes       = 512
@@ -382,6 +382,12 @@ const (
 	factoryOCRMaxKeyBytes      = 256
 
 	factoryOCRComparisonAvailable = "available"
+)
+
+// Bounds of the parts that go ahead of the spec and the plan.
+const (
+	factoryOCRBackgroundInstructionsBytes = 1000
+	factoryOCRBackgroundFindingsBytes     = 2500
 )
 
 // factoryOCRTerminalState reports whether state is one a settled run records.
@@ -1262,6 +1268,19 @@ func factoryOCRRunSameKey(a, b FactoryOCRRun) bool {
 		a.Digest == b.Digest
 }
 
+// factoryOCRRunSameRange reports whether two runs describe the same approved
+// range, OCR range and frozen selection, whichever review effect each belongs
+// to.
+func factoryOCRRunSameRange(a, b FactoryOCRRun) bool {
+	return a.ApprovalRevision == b.ApprovalRevision &&
+		a.BaseSHA == b.BaseSHA &&
+		a.HeadSHA == b.HeadSHA &&
+		a.Profile == b.Profile &&
+		a.Digest == b.Digest &&
+		a.OCRBaseSHA == b.OCRBaseSHA &&
+		a.OCRHeadSHA == b.OCRHeadSHA
+}
+
 // factoryOCRRunReusable reports whether a round already holds a settled run
 // for want. A settled unavailable run is reused too: interruption is recorded
 // once, and a resume does not repeat paid work (D4).
@@ -1339,7 +1358,7 @@ func factoryOCRStartGuard(i *FactoryItem, effectID string, run FactoryOCRRun) er
 	if r.HeadSHA != "" && run.HeadSHA != r.HeadSHA {
 		return fmt.Errorf("%w: ocr run head does not match the round", ErrFactoryConflict)
 	}
-	if r.OCRRun != nil {
+	if r.OCRRun != nil && r.OCRRun.EffectID == effectID {
 		if factoryOCRRunSameKey(*r.OCRRun, run) && r.OCRRun.State == factoryOCRStateRunning {
 			// Already started for this exact key: keep the durable record.
 			return ErrFactoryOCRAlreadyRecorded
@@ -1464,6 +1483,39 @@ func (c *FactoryController) factoryOCRRunFinish(itemID, effectID string, run Fac
 	})
 }
 
+// errFactoryOCRAdoptNoChange is the sentinel a journal mutation returns when
+// the round's run is not adoptable, so the update writes nothing.
+var errFactoryOCRAdoptNoChange = errors.New("factory: ocr run not adopted")
+
+// factoryOCRRunAdopt moves the round's settled run to a later review effect of
+// the same round, so a continued review reads the evidence already there. It
+// answers false, and changes nothing, when the round has no run, the run
+// already belongs to want's effect, it is still running, or its range differs.
+func (c *FactoryController) factoryOCRRunAdopt(itemID, effectID string, want FactoryOCRRun) (bool, error) {
+	_, err := c.factoryOCRRunMutate(itemID, effectID, "adopt", func(dst *FactoryItem) error {
+		_, ri, err := factoryOCRPendingReviewRound(dst, effectID)
+		if err != nil {
+			return err
+		}
+		r := &dst.Rounds[ri]
+		if r.OCRRun == nil || r.OCRRun.EffectID == want.EffectID ||
+			r.OCRRun.State == factoryOCRStateRunning || !factoryOCRRunSameRange(*r.OCRRun, want) {
+			return errFactoryOCRAdoptNoChange
+		}
+		copied := *r.OCRRun
+		copied.EffectID = want.EffectID
+		r.OCRRun = &copied
+		return nil
+	})
+	if errors.Is(err, errFactoryOCRAdoptNoChange) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // factoryOCRSetAsideGuard validates a run whose outcome was decided before
 // launch against the latest item under the store's lock: the round carries no
 // running entry to finish, so the terminal state is installed directly.
@@ -1498,7 +1550,7 @@ func factoryOCRSetAsideGuard(i *FactoryItem, effectID string, run FactoryOCRRun)
 	if r.HeadSHA != "" && run.HeadSHA != r.HeadSHA {
 		return fmt.Errorf("%w: the round head moved before the ocr set-aside", ErrFactoryConflict)
 	}
-	if r.OCRRun != nil {
+	if r.OCRRun != nil && r.OCRRun.EffectID == effectID {
 		if !factoryOCRRunSameKey(*r.OCRRun, run) || r.OCRRun.State != factoryOCRStateRunning {
 			return fmt.Errorf("%w: the round already carries ocr evidence for another range or state", ErrFactoryConflict)
 		}
@@ -1661,22 +1713,42 @@ func factoryOCRRoundForEffect(item FactoryItem, effect FactoryEffect) *FactoryRo
 	return &item.Rounds[len(item.Rounds)-1]
 }
 
+// factoryOCRBackgroundPart answers heading, a line break, text and a line
+// break, in at most max bytes with the heading included. Text that does not
+// fit is cut on a rune boundary and followed by "\n(shortened)", which is
+// counted in max. Blank text, or a max too small for the heading and the mark,
+// answers "".
+func factoryOCRBackgroundPart(heading, text string, max int) string {
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	whole := heading + "\n" + text + "\n"
+	if len(whole) <= max {
+		return whole
+	}
+	const mark = "\n(shortened)"
+	if max < len(heading)+1+len(mark)+1 {
+		return ""
+	}
+	cut := factoryOCRClipBytes(text, max-len(heading)-1-len(mark)-1)
+	return heading + "\n" + cut + mark + "\n"
+}
+
 // factoryOCRBackground builds the bounded UTF-8 context one shadow OCR pass
-// receives: the approved plan, specification and reviewer instructions, and
-// on a repair round the earlier findings of the same approval. It carries no
-// developer environment and no transcript, and it is never put into the
-// reviewer prompt or the synthesis request.
+// receives: the commits, the reviewer instructions, on a repair round the
+// earlier findings of the same approval, the approved specification and the
+// approved plan. It carries no developer environment and no transcript, and it
+// is never put into the reviewer prompt or the synthesis request.
 func factoryOCRBackground(item FactoryItem, effect FactoryEffect, approval FactoryApproval) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Approved plan:\n%s\n", approval.Plan)
-	fmt.Fprintf(&b, "Approved spec:\n%s\n", approval.Spec)
-	if instructions := strings.TrimSpace(approval.Config.ReviewerInstructions); instructions != "" {
-		fmt.Fprintf(&b, "Reviewer instructions:\n%s\n", instructions)
-	}
 	fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\n", effect.ExpectedBase, effect.ExpectedHead)
+	if instructions := strings.TrimSpace(approval.Config.ReviewerInstructions); instructions != "" {
+		b.WriteString(factoryOCRBackgroundPart("Reviewer instructions:", instructions, factoryOCRBackgroundInstructionsBytes))
+	}
 	if effect.Round > 1 {
 		var earlier []string
-		for _, r := range item.Rounds {
+		for n := len(item.Rounds) - 1; n >= 0; n-- {
+			r := item.Rounds[n]
 			if r.Number >= effect.Round || r.Review == nil || !factoryRevisionsAlike(item, r.ApprovalRevision, approval.Revision) {
 				continue
 			}
@@ -1692,12 +1764,25 @@ func factoryOCRBackground(item FactoryItem, effect FactoryEffect, approval Facto
 			}
 		}
 		if len(earlier) > 0 {
-			b.WriteString("Earlier findings on this approval:\n")
-			for _, line := range earlier {
-				b.WriteString(line + "\n")
-			}
+			b.WriteString(factoryOCRBackgroundPart("Earlier findings on this approval:", strings.Join(earlier, "\n"), factoryOCRBackgroundFindingsBytes))
 		}
 	}
+	remaining := factoryOCRMaxBackgroundBytes - b.Len()
+	if remaining < 0 {
+		remaining = 0
+	}
+	half := remaining / 2
+	planCap := remaining - half
+	planPart := factoryOCRBackgroundPart("Approved plan:", approval.Plan, planCap)
+	specCap := half
+	if len(planPart) < planCap {
+		// The plan is shorter than its half: the spec gets what the plan leaves.
+		specCap = remaining - len(planPart)
+	}
+	specPart := factoryOCRBackgroundPart("Approved spec:", approval.Spec, specCap)
+	planPart = factoryOCRBackgroundPart("Approved plan:", approval.Plan, remaining-len(specPart))
+	b.WriteString(specPart)
+	b.WriteString(planPart)
 	out, _ := factoryOCRClipString(b.String(), factoryOCRMaxBackgroundBytes, true)
 	return out
 }
@@ -1830,6 +1915,14 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		if r := factoryOCRRoundForEffect(latest, effect); r != nil && factoryOCRRunReusable(r.OCRRun, want) {
 			return nil
 		}
+	}
+	// A later review effect on the same round adopts the round's settled run
+	// for the same range, so a continued review reads the evidence already
+	// there instead of running OCR again.
+	if adopted, err := controller.factoryOCRRunAdopt(item.ID, effect.ID, want); err != nil {
+		return fmt.Errorf("factory: ocr adopt: %w", err)
+	} else if adopted {
+		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err

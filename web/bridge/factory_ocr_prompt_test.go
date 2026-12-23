@@ -238,3 +238,21 @@ func TestFactoryOCRPrompt(t *testing.T) {
 		}
 	})
 }
+
+// TestFactoryOCRMissingEvidenceIsNotAnInput proves an assisted review is told
+// that missing OCR evidence is not an input it needs, and a review with OCR off
+// is not.
+func TestFactoryOCRMissingEvidenceIsNotAnInput(t *testing.T) {
+	const sentence = "OCR evidence is not an input your review needs: when it is missing, partial or failed, say so in the summary, finish your review, and report that every input you needed was readable, unless another input was not."
+	run := factoryOCRTestKey("review-1")
+	run.State = factoryOCRStateUnavailable
+	run.ReasonCode = "busy"
+	item, effect := factoryOCRPromptItem(factoryOCRModeAssisted, &run)
+	if prompt := factoryOCRPromptOf(t, item, effect); !strings.Contains(prompt, sentence) {
+		t.Fatalf("assisted prompt with unavailable evidence is missing the rule:\n%s", prompt)
+	}
+	offItem, offEffect := factoryOCRPromptItem(factoryOCRModeOff, &run)
+	if prompt := factoryOCRPromptOf(t, offItem, offEffect); strings.Contains(prompt, sentence) {
+		t.Fatalf("a review with OCR off carries the OCR evidence rule:\n%s", prompt)
+	}
+}

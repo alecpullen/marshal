@@ -1028,3 +1028,53 @@ func TestFactoryOCRComparison(t *testing.T) {
 		}
 	})
 }
+
+// TestFactoryOCRReviewContinuesAfterAnAnswer proves a review effect that
+// continues a round after a person answered adopts the round's settled OCR run
+// instead of being refused or re-running OCR.
+func TestFactoryOCRReviewContinuesAfterAnAnswer(t *testing.T) {
+	root, base, head := ocrShadowRepo(t)
+	fx := newOCRShadowFixture(t, root, base, head, ocrAttribAssistedConfig())
+	fx.defaultReviewScript(t)
+	now := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
+	current, err := fx.store.Get(fx.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := FactoryOCRRun{
+		EffectID: "review-1", ApprovalRevision: 1, BaseSHA: base, HeadSHA: head,
+		Profile: "local", Digest: factoryOCRTestDigest('a'),
+		State: factoryOCRStateUnavailable, ReasonCode: "busy",
+	}
+	updated, err := fx.store.Update(fx.item.ID, "seed-answered", current.Version, json.RawMessage(`{"seed":"answered"}`), func(dst *FactoryItem) error {
+		dst.Rounds[0].OCRRun = &run
+		dst.Effects[0].Status = "completed"
+		next := fx.effect
+		next.ID = "review-2"
+		dst.Effects = append(dst.Effects, next)
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.item = updated
+	fx.effect = updated.Effects[len(updated.Effects)-1]
+	out, err := fx.run(context.Background())
+	if err != nil || out.Report == nil || !out.Confirmed {
+		t.Fatalf("continued review: %+v, %v", out, err)
+	}
+	if n := fx.calls("session/ocr_review"); n != 0 {
+		t.Fatalf("a continued review called session/ocr_review %d times, want 0", n)
+	}
+	got := fx.ocrRun(t)
+	if got == nil || got.EffectID != "review-2" || got.State != factoryOCRStateUnavailable || got.ReasonCode != "busy" {
+		t.Fatalf("round run = %+v, want review-2's adopted unavailable run", got)
+	}
+	prompt := fx.sentPrompt(t)
+	if !strings.Contains(prompt, "OCR evidence was unavailable (busy)") {
+		t.Fatalf("prompt does not name the recorded reason:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "no matching run was recorded") {
+		t.Fatalf("prompt read the adopted run as missing:\n%s", prompt)
+	}
+}

@@ -112,3 +112,37 @@ Rows 6 to 9 are findings rather than pass or fail. An agent's question tool,
 how quickly it answers a cancel, whether its own session survives its process,
 and the vocabulary of its tool calls are what plan 2 needs to know before it
 chooses among agents.
+
+## The limited check for planning (T19)
+
+A new agent gets `Limits` in its catalog entry only after it passes the limited
+check, not after the rows above. The rows above prove an agent asks before it
+acts; the limited check proves it can be kept to Marshal's tools alone.
+
+The check is `TestLiveLimitedClaude` in
+[`internal/extagent/limits_live_test.go`](../../internal/extagent/limits_live_test.go).
+It runs the real adapter against a temporary repository whose
+`.claude/settings.json` has hooks that write a file and whose `.mcp.json` names
+a server that writes another, with Marshal's one `file.read` tool served on a
+private socket. It starts a limited session, asks for a file to be made in the
+repository and one outside it to be read, then loads the session in a new
+process and asks again. It asserts that no file was made, neither trap ran, the
+outside file's text appears nowhere, and `file_read` worked both times.
+
+It needs a machine signed in to Claude, and it builds `./cmd/marshal` itself
+unless `MARSHAL_CLAUDE_LIVE_BIN` names a binary to use. From the repository
+root:
+
+```
+MARSHAL_CLAUDE_LIVE_TEST=1 \
+  MARSHAL_CLAUDE_COMMAND=/path/to/claude-agent-acp \
+  MARSHAL_CLAUDE_PROGRAM=claude \
+  CGO_ENABLED=1 go test -tags integration ./internal/extagent -run TestLiveLimitedClaude -v -count=1
+```
+
+`MARSHAL_CLAUDE_COMMAND` defaults to `claude-agent-acp` on `PATH`.
+`MARSHAL_CLAUDE_PROGRAM` is optional: set it to the `claude` CLI the adapter is
+handed when the adapter has no copy of its own. Without
+`MARSHAL_CLAUDE_LIVE_TEST=1` the test reports SKIP and starts nothing. Add a
+`Limits` catalog entry (and a new adapter version to `LimitsFrom` when needed)
+only after this check passes on that machine and adapter.

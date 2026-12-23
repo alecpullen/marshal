@@ -9035,6 +9035,8 @@ class ExternalAgent {
     this.options,
     this.version,
     this.changed,
+    required this.plans,
+    this.plansProblem,
   });
 
   /// Label is the name the person gave it; Title is what it is, which the
@@ -9069,6 +9071,9 @@ class ExternalAgent {
   /// no longer the one Marshal put there.
   final String? version;
   final bool? changed;
+  /// Plans says this agent can run a thread, and PlansProblem is why not.
+  final bool plans;
+  final String? plansProblem;
 
   factory ExternalAgent.fromJson(Map<String, dynamic> json) {
     return ExternalAgent(
@@ -9108,6 +9113,8 @@ class ExternalAgent {
       ),
       version: json['version'] as String?,
       changed: json['changed'] as bool?,
+      plans: json['plans'] as bool,
+      plansProblem: json['plansProblem'] as String?,
     );
   }
 
@@ -9164,6 +9171,10 @@ class ExternalAgent {
     }
     if (changed != null) {
       json['changed'] = changed;
+    }
+    json['plans'] = plans;
+    if (plansProblem != null) {
+      json['plansProblem'] = plansProblem;
     }
     return json;
   }

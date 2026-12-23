@@ -3,6 +3,7 @@ package bridge
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -385,5 +386,143 @@ func TestThreadRefusesAnUnknownProject(t *testing.T) {
 	decodeBody(t, resp, &errBody)
 	if errBody["error"] != "unknown_project" {
 		t.Fatalf("error = %q, want unknown_project", errBody["error"])
+	}
+}
+
+// threadAgentsResult is the external agents list a test's control child
+// answers with: Claude plans, Codex does not.
+func threadAgentsResult() map[string]any {
+	return map[string]any{
+		"agents": map[string]any{
+			"claude": map[string]any{"command": "claude-agent-acp", "title": "Claude Code", "plans": true},
+			"codex": map[string]any{"command": "codex-acp", "title": "Codex", "plans": false,
+				"plansProblem": "Marshal has not tested planning with this agent yet."},
+		},
+		"detected": []any{},
+		"projects": []any{},
+		"keyStore": "keychain",
+	}
+}
+
+func TestThreadRunnerRefusals(t *testing.T) {
+	fx := newThreadFixture(t)
+	fx.ctl.results["config/external_agents"] = threadAgentsResult()
+
+	post := func(runner string) *httptest.ResponseRecorder {
+		return doReq(t, fx.srv, http.MethodPost, "/api/threads", contract.ThreadCreateRequest{
+			ProjectID: fx.projectA,
+			Runner:    runner,
+			Message:   contract.PromptRequest{RequestID: "req-" + runner, Text: "hello"},
+		}, nil)
+	}
+
+	codex := post("codex")
+	if codex.Code != http.StatusBadRequest {
+		t.Fatalf("POST codex = %d %s, want 400", codex.Code, codex.Body.String())
+	}
+	var errBody map[string]string
+	decodeBody(t, codex, &errBody)
+	if errBody["error"] != "unsupported_runner" ||
+		errBody["message"] != "Marshal has not tested planning with this agent yet." {
+		t.Fatalf("codex refusal = %v", errBody)
+	}
+
+	unknown := post("nope")
+	if unknown.Code != http.StatusBadRequest {
+		t.Fatalf("POST nope = %d %s, want 400", unknown.Code, unknown.Body.String())
+	}
+	errBody = map[string]string{}
+	decodeBody(t, unknown, &errBody)
+	if errBody["error"] != "unsupported_runner" || !strings.Contains(errBody["message"], "not configured") {
+		t.Fatalf("unknown runner refusal = %v", errBody)
+	}
+
+	ok := post("claude")
+	if ok.Code != http.StatusCreated {
+		t.Fatalf("POST claude = %d %s, want 201", ok.Code, ok.Body.String())
+	}
+	var created contract.Thread
+	decodeBody(t, ok, &created)
+	if created.Runner != "claude" {
+		t.Fatalf("created runner = %q, want claude", created.Runner)
+	}
+}
+
+func TestThreadOnClaude(t *testing.T) {
+	fx := newThreadFixture(t)
+	fx.ctl.results["config/external_agents"] = threadAgentsResult()
+	// The thread's child advertises that it can run an external agent.
+	fx.f.newProjectChild = func(root, socket string) (*Child, error) {
+		fake := newFakeProjectChild(socket)
+		fake.caps = map[string]any{"externalAgents": map[string]any{}}
+		fx.mu.Lock()
+		fx.children[filepath.Clean(root)] = fake
+		fx.mu.Unlock()
+		return &Child{Transport: fake, Dir: root}, nil
+	}
+
+	body := contract.ThreadCreateRequest{
+		ProjectID: fx.projectA,
+		Runner:    "claude",
+		Options:   map[string]string{"model": "sonnet"},
+		Message:   contract.PromptRequest{RequestID: "req-claude", Text: "plan it"},
+	}
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads", body, nil)
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("POST /api/threads = %d %s", resp.Code, resp.Body.String())
+	}
+	var created contract.Thread
+	decodeBody(t, resp, &created)
+	rec, err := fx.store().Get(created.ID)
+	if err != nil {
+		t.Fatalf("get thread: %v", err)
+	}
+
+	_, _, workDir := deliverThread(t, fx, rec)
+	child := fx.child(workDir)
+	news := child.calls("session/new")
+	if len(news) != 1 {
+		t.Fatalf("session/new was called %d times, want 1", len(news))
+	}
+	params := paramsOf(t, news[0])
+	if params["externalAgent"] != "claude" {
+		t.Fatalf("session/new externalAgent = %v, want claude", params["externalAgent"])
+	}
+	opts, _ := params["externalAgentOptions"].(map[string]any)
+	if len(opts) != 1 || opts["model"] != "sonnet" {
+		t.Fatalf("session/new externalAgentOptions = %v, want model sonnet", opts)
+	}
+	current, err := fx.store().Get(rec.ID)
+	if err != nil {
+		t.Fatalf("get thread after start: %v", err)
+	}
+	if len(current.Options) != 0 {
+		t.Fatalf("the thread kept options after session/new: %v", current.Options)
+	}
+
+	// A resume keeps the agent the session was made with: neither field is
+	// sent as session/resume.
+	pc := fx.f.projectChild(workDir)
+	pc.stop()
+	fx.f.forgetProjectChild(pc)
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-claude-2", Text: "again"}); err != nil {
+		t.Fatalf("PutPending: %v", err)
+	}
+	ctx := ctlContext(t)
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the resumed thread's prompt", func() bool {
+		fresh := fx.child(workDir)
+		return len(fresh.calls("session/resume")) == 1 && len(fresh.calls("session/prompt")) == 1
+	})
+	fresh := fx.child(workDir)
+	if got := len(fresh.calls("session/new")); got != 0 {
+		t.Fatalf("a resume opened %d new sessions, want none", got)
+	}
+	resumeParams := paramsOf(t, fresh.calls("session/resume")[0])
+	if _, ok := resumeParams["externalAgent"]; ok {
+		t.Fatalf("session/resume sent externalAgent: %v", resumeParams)
+	}
+	if _, ok := resumeParams["externalAgentOptions"]; ok {
+		t.Fatalf("session/resume sent externalAgentOptions: %v", resumeParams)
 	}
 }

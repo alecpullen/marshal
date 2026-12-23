@@ -48,6 +48,7 @@ import (
 	"marshal/internal/tools/mcp"
 	"marshal/internal/tools/native"
 	"marshal/internal/tools/registry"
+	"marshal/internal/toolserver"
 	"marshal/internal/trust"
 	"marshal/internal/viewmodel"
 	"marshal/internal/watch"
@@ -139,8 +140,16 @@ type Runtime struct {
 	// extagent.StartProcess, which tests replace with a scripted agent. It is
 	// a construction-time value, fixed for the runtime's life.
 	externalDial extagent.Dial
-	ToolRegistry *registry.Registry
-	SwarmRunner  *swarm.Orchestrator
+	// toolServer is the one MCP tool server a thread's external agent reaches
+	// Marshal's tools over, when this runtime is a thread with an external
+	// agent. Its folder is toolServerDir; both live for the runtime's life.
+	// toolServerErr is why it could not start, kept so the engine refuses turns
+	// with the reason instead of running without limits.
+	toolServer    *toolserver.Server
+	toolServerDir string
+	toolServerErr error
+	ToolRegistry  *registry.Registry
+	SwarmRunner   *swarm.Orchestrator
 	// PipelineFactory builds a plan-execution runner for one plan file.
 	// The overrides map carries per-run role→preset overrides from the
 	// castlist; nil when no overrides are set.
@@ -2034,6 +2043,20 @@ func (rt *Runtime) Close(ctx context.Context) error {
 				errs = append(errs, fmt.Errorf("external agent close: %w", err))
 			}
 		}
+		// 6e. the thread's tool server and its private folder, after the engine
+		// that names the socket is closed.
+		if rt.toolServer != nil {
+			if err := rt.toolServer.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("thread tool server close: %w", err))
+			}
+			rt.toolServer = nil
+		}
+		if rt.toolServerDir != "" {
+			if err := os.RemoveAll(rt.toolServerDir); err != nil {
+				errs = append(errs, fmt.Errorf("thread tool server folder: %w", err))
+			}
+			rt.toolServerDir = ""
+		}
 
 		// 7. database.
 		if rt.DB != nil {
@@ -2700,6 +2723,9 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// each turn and the allow-list each turn, so a reload and an `agents
 	// allow` are both seen without a restart. When the provider did not build
 	// there is no runner, so there is no turn-start capture either.
+	if role == conversationThread && externalAgent != "" {
+		rt.startThreadToolServer()
+	}
 	if externalAgent != "" {
 		rt.External = rt.newExternalEngine(externalAgent, state, database, sessionID, runner)
 		rt.externalAgent = externalAgent

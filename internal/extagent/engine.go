@@ -19,6 +19,7 @@ import (
 	"marshal/internal/app/session"
 	"marshal/internal/db"
 	"marshal/internal/interaction"
+	"marshal/web/threadnotice"
 )
 
 // Store keeps the session's binding and the person's chosen agent options.
@@ -50,6 +51,9 @@ type Deps struct {
 	// Seen remembers what each configured agent last offered, so a choice can
 	// be made before the agent has run (O6). nil keeps nothing.
 	Seen *SeenOptions
+	// Limits holds the session to Marshal's own tools over one MCP server. nil
+	// is an ordinary session.
+	Limits *Limits
 }
 
 // Option changes what New builds beyond its Deps.
@@ -139,6 +143,20 @@ type Engine struct {
 	choicesMu sync.Mutex
 	tr        *transcript
 	agentMode string
+
+	// kind is the limits form the configured agent's catalog entry takes
+	// ("claude" for claude-agent-acp). The run goroutine alone touches it.
+	kind string
+
+	// stopCh carries the name of a tool a limited turn tried to use that is not
+	// Marshal's. stopped guards one stop per turn, and both are guarded by mu.
+	stopCh  chan string
+	stopped bool
+
+	// restartPending is set when a limited session had to start a new
+	// conversation because the agent forgot its own: the next prompt carries
+	// the restart text. The run goroutine alone touches it.
+	restartPending bool
 
 	// The binding is what the Store holds, as this engine last read or wrote
 	// it. The run goroutine alone touches it, as it does the config the running
@@ -289,8 +307,14 @@ func (e *Engine) allowed() error {
 		return nil
 	}
 	if allowedErr != nil {
-		// The permission could not be read: say so, rather than sending the
-		// user to run a command that will fail the same way.
+		// A refusal that carries its own sentence (a thread's project) is used
+		// as it is; anything else is the permission that could not be read, said
+		// plainly, rather than sending the user to run a command that will fail
+		// the same way.
+		var named interface{ RefusalMessage() string }
+		if errors.As(allowedErr, &named) {
+			return &refusal{message: named.RefusalMessage(), cause: ErrNotAllowed}
+		}
 		return &refusal{
 			message: fmt.Sprintf("%s may not run in this project: %v", title, allowedErr),
 			cause:   ErrNotAllowed,
@@ -323,6 +347,23 @@ func (e *Engine) ensure(ctx context.Context) error {
 		return &refusal{message: err.Error(), cause: ErrUnconfigured}
 	}
 	title := cfg.Title(e.deps.Name)
+
+	// A limited session is held to Marshal's tools: the agent must be one whose
+	// adapter the limits were proved on, and its version must be new enough.
+	limited := e.deps.Limits != nil
+	kind := ""
+	var known Known
+	if limited {
+		found, ok := catalogForCommand(cfg.Command)
+		if !ok || found.Limits == "" {
+			return &refusal{
+				message: fmt.Sprintf("%s cannot run a thread: Marshal has not tested planning with this agent yet.", title),
+				cause:   ErrNotLimited,
+			}
+		}
+		known = found
+		kind = found.Limits
+	}
 
 	binding, ok, err := e.load()
 	if err != nil {
@@ -368,6 +409,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 
 	e.cfg = cfg
 	e.title = title
+	e.kind = kind
 	e.binding = binding
 	if live {
 		return nil
@@ -417,6 +459,20 @@ func (e *Engine) ensure(ctx context.Context) error {
 		}
 		return err
 	}
+	if limited && !VersionAtLeast(init.AgentInfo.Version, known.LimitsFrom) {
+		_ = c.close()
+		if init.AgentInfo.Version == "" {
+			return &refusal{
+				message: fmt.Sprintf("Marshal cannot tell which version of %s this is, so it will not run a thread on it.", title),
+				cause:   ErrNotLimited,
+			}
+		}
+		return &refusal{
+			message: fmt.Sprintf("%s is version %s. Update it: planning needs version %s or later.",
+				title, init.AgentInfo.Version, known.LimitsFrom),
+			cause: ErrNotLimited,
+		}
+	}
 
 	e.mu.Lock()
 	if e.closed {
@@ -446,7 +502,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 	loaded := false
 	var result sessionResult
 	if binding.SessionID != "" && init.AgentCapabilities.LoadSession {
-		loadedResult, err := c.loadSession(ctx, binding.SessionID, root)
+		loadedResult, err := c.loadSession(ctx, binding.SessionID, root, e.deps.Limits, kind)
 		if err != nil {
 			e.log.Debug("external agent: the agent could not load its session; starting one",
 				"agent", e.deps.Name, "error", err)
@@ -457,7 +513,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 		}
 	}
 	if sessionID == "" {
-		created, err := c.newSession(ctx, root)
+		created, err := c.newSession(ctx, root, e.deps.Limits, kind)
 		if err != nil {
 			e.closeConn()
 			return err
@@ -466,6 +522,21 @@ func (e *Engine) ensure(ctx context.Context) error {
 		result = created
 		if hadSession {
 			e.notice(fmt.Sprintf("%s starts a new conversation here and does not remember what came before.", title))
+			if limited {
+				e.restartPending = true
+			}
+		}
+	}
+	// A limited session is only usable once the agent has listed Marshal's
+	// tools. Nothing is prompted before that, and a failure closes the
+	// connection rather than running a turn without them.
+	if limited && e.deps.Limits.Connected != nil {
+		waitCtx, cancelWait := context.WithTimeout(ctx, limitsConnectBound)
+		connectedErr := e.deps.Limits.Connected(waitCtx)
+		cancelWait()
+		if connectedErr != nil {
+			e.closeConn()
+			return fmt.Errorf("%s did not connect to Marshal's tools, so nothing was sent.", title)
 		}
 	}
 	set := modesOf(result)
@@ -755,8 +826,19 @@ func (e *Engine) hasMessage(dbID int64) bool {
 
 // turn runs one prompt: the mode, the prompt itself, and what became of it.
 func (e *Engine) turn(ctx context.Context, text string) (turnOutcome, error) {
+	if e.restartPending {
+		text = e.restartText(text)
+		e.restartPending = false
+	}
 	tr := newTranscript(e.deps.State, e.title, e.now)
 	tr.onOptions = e.observeOptions
+	tr.kind = e.kind
+	tr.limited = e.deps.Limits != nil
+	if tr.limited {
+		tr.onViolation = e.stopForTool
+	}
+	e.beginTurn()
+	defer e.endTurn()
 	e.setTranscript(tr)
 
 	if err := e.applyMode(ctx); err != nil {
@@ -1094,7 +1176,7 @@ func (e *Engine) syncRoute() {
 // message the ending calls for.
 func (e *Engine) prompt(ctx context.Context, text string) (turnOutcome, string, error) {
 	e.mu.Lock()
-	c, id, stderr := e.conn, e.sessionID, e.stderr
+	c, id, stderr, stopCh := e.conn, e.sessionID, e.stderr, e.stopCh
 	e.mu.Unlock()
 	if c == nil || id == "" {
 		return turnLost, "", errClosed
@@ -1118,6 +1200,13 @@ func (e *Engine) prompt(ctx context.Context, text string) (turnOutcome, string, 
 	select {
 	case got := <-answered:
 		return e.endOfTurn(got.stop, got.err, stderr)
+	case name := <-stopCh:
+		// A limited turn used a tool that is not Marshal's: the turn is
+		// stopped, and the agent's process with it.
+		c.cancel(id)
+		e.closeConn()
+		return turnCancelled, fmt.Sprintf("%s tried to use %s, which is not one of Marshal's tools. The turn was stopped.",
+			e.title, toolUsePhrase(name)), nil
 	case <-ctx.Done():
 		c.cancel(id)
 		timer := time.NewTimer(e.cancelBound)
@@ -1261,6 +1350,9 @@ func (e *Engine) handlers() connHandlers {
 // request answers the agent's own requests from the session's policy and its
 // user.
 func (e *Engine) request(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if e.deps.Limits != nil && method == methodRequestPermission {
+		return e.limitedPermission(params)
+	}
 	switch method {
 	case methodRequestPermission:
 		return e.permits.permission(ctx, params)
@@ -1268,6 +1360,74 @@ func (e *Engine) request(ctx context.Context, method string, params json.RawMess
 		return e.permits.elicitation(ctx, params)
 	}
 	return nil, rpc.Errorf(-32601, "method not found: %s", method)
+}
+
+// limitedPermission answers a limited session's permission request: a Marshal
+// tool is allowed once, and anything else is rejected and stops the turn. It
+// never reaches the session's policy or the person.
+func (e *Engine) limitedPermission(raw json.RawMessage) (any, error) {
+	var req permissionRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, fmt.Errorf("session/request_permission: %v", err)
+	}
+	name := toolName(e.kind, req.ToolCall.Meta)
+	if name == "" {
+		if tr := e.transcript(); tr != nil {
+			if call, ok := tr.known(req.ToolCall.ToolCallID); ok {
+				name = call.Name
+			}
+		}
+	}
+	if marshalTool(name) {
+		if option, ok := optionOfKind(req.Options, "allow_once"); ok {
+			return selectPermission(option), nil
+		}
+		return cancelledPermission(), nil
+	}
+	e.stopForTool(name)
+	return refusePermission(req.Options), nil
+}
+
+// beginTurn arms the one stop a limited turn may carry.
+func (e *Engine) beginTurn() {
+	e.mu.Lock()
+	e.stopCh = make(chan string, 1)
+	e.stopped = false
+	e.mu.Unlock()
+}
+
+// endTurn disarms it.
+func (e *Engine) endTurn() {
+	e.mu.Lock()
+	e.stopCh = nil
+	e.mu.Unlock()
+}
+
+// stopForTool records the one tool a limited turn tried to use that is not
+// Marshal's. It is safe from any goroutine and never calls into the
+// connection.
+func (e *Engine) stopForTool(name string) {
+	e.mu.Lock()
+	ch := e.stopCh
+	if ch == nil || e.stopped {
+		e.mu.Unlock()
+		return
+	}
+	e.stopped = true
+	e.mu.Unlock()
+	select {
+	case ch <- name:
+	default:
+	}
+}
+
+// toolUsePhrase names a tool in the stop notice: its name, or a phrase when
+// the adapter did not say.
+func toolUsePhrase(name string) string {
+	if name == "" {
+		return "a tool it did not name"
+	}
+	return name
 }
 
 // observeOptions records the options a config_option_update carried, so a
@@ -1319,6 +1479,26 @@ func (e *Engine) closeConn() {
 // notice writes a system message into the session.
 func (e *Engine) notice(text string) {
 	e.deps.State.AddMessage(session.RoleSystem, text, session.ContentTypePlain)
+}
+
+// restartText is the first message after a limited session started a new
+// conversation: the shared restart notice with the person's recent messages in
+// front of text.
+func (e *Engine) restartText(text string) string {
+	var recent []string
+	for _, message := range e.deps.State.Messages() {
+		if message.Role == session.RoleUser && strings.TrimSpace(message.Content) != "" {
+			recent = append(recent, message.Content)
+		}
+	}
+	// The last user message is this turn's own text.
+	if len(recent) > 0 {
+		recent = recent[:len(recent)-1]
+	}
+	if len(recent) > 20 {
+		recent = recent[len(recent)-20:]
+	}
+	return threadnotice.Compose(recent, text, false)
 }
 
 // bindingWith is the binding as it is saved, with the newest message the

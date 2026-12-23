@@ -112,8 +112,9 @@ func (c *conn) initialize(ctx context.Context) (initializeResult, error) {
 }
 
 // newSession opens a session in cwd, which it sends absolute, and makes it the
-// session this connection is on.
-func (c *conn) newSession(ctx context.Context, cwd string) (sessionResult, error) {
+// session this connection is on. limits, when not nil, narrows the session to
+// Marshal's one MCP server and nothing of the agent's own.
+func (c *conn) newSession(ctx context.Context, cwd string, limits *Limits, kind string) (sessionResult, error) {
 	dir, err := filepath.Abs(cwd)
 	if err != nil {
 		return sessionResult{}, err
@@ -125,6 +126,11 @@ func (c *conn) newSession(ctx context.Context, cwd string) (sessionResult, error
 	// mcpServers is always sent, empty: an agent must not reach a server
 	// Marshal did not name.
 	params := map[string]any{"cwd": dir, "mcpServers": []any{}}
+	if limits != nil {
+		if err := limits.sessionParams(kind, params); err != nil {
+			return sessionResult{}, err
+		}
+	}
 
 	var result sessionResult
 	if err := c.api.Call(ctx, methodNewSession, params, &result); err != nil {
@@ -136,8 +142,9 @@ func (c *conn) newSession(ctx context.Context, cwd string) (sessionResult, error
 
 // loadSession reopens a session the agent already holds, in cwd. The updates
 // it sends while it loads are the session's own history replayed, so they are
-// discarded.
-func (c *conn) loadSession(ctx context.Context, id, cwd string) (sessionResult, error) {
+// discarded. limits, when not nil, narrows the session as newSession does: an
+// adapter does not remember them from the session/new that made it.
+func (c *conn) loadSession(ctx context.Context, id, cwd string, limits *Limits, kind string) (sessionResult, error) {
 	dir, err := filepath.Abs(cwd)
 	if err != nil {
 		return sessionResult{}, err
@@ -147,6 +154,11 @@ func (c *conn) loadSession(ctx context.Context, id, cwd string) (sessionResult, 
 	defer cancel()
 
 	params := map[string]any{"sessionId": id, "cwd": dir, "mcpServers": []any{}}
+	if limits != nil {
+		if err := limits.sessionParams(kind, params); err != nil {
+			return sessionResult{}, err
+		}
+	}
 
 	c.setLoading(true)
 	defer c.setLoading(false)

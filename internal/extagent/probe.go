@@ -128,7 +128,7 @@ func Probe(ctx context.Context, name string, cfg config.ExternalAgentConfig, sec
 	result.Version = init.AgentInfo.Version
 	result.LoadSession = init.AgentCapabilities.LoadSession
 
-	session, err := c.newSession(ctx, dir)
+	session, err := c.newSession(ctx, dir, nil, "")
 	if err != nil {
 		if parentErr := parent.Err(); parentErr != nil {
 			return result, parentErr

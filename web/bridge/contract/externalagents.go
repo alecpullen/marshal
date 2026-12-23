@@ -45,6 +45,9 @@ type ExternalAgent struct {
 	// no longer the one Marshal put there.
 	Version string `json:"version,omitempty"`
 	Changed bool   `json:"changed,omitempty"`
+	// Plans says this agent can run a thread, and PlansProblem is why not.
+	Plans        bool   `json:"plans"`
+	PlansProblem string `json:"plansProblem,omitempty"`
 }
 
 // AgentOption is one choice an external agent offers for a session: its model,

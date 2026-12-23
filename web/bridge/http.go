@@ -180,6 +180,10 @@ type Server struct {
 	// the attention read over them (coordinator.go). It is nil on a server with
 	// no fleet state directory, and its routes then answer unavailable.
 	coordinator *coordinatorService
+	// threads is the daemon's threads: the durable store and the delivery pass
+	// over it (threads.go). It is nil on a server with no fleet state
+	// directory, and its routes then answer unavailable.
+	threads *threadService
 	// coordinatorPeers is the daemon-to-daemon assignment interface: the grants
 	// this daemon issued, the receipts it holds for assignments an origin owns,
 	// and the credentials it holds as an origin (coordinator_peer.go). Its routes
@@ -312,6 +316,9 @@ func NewServer(target any, args ...any) *Server {
 		// Marshal's own destination is host-local state: it exists when this
 		// server has the fleet's state directory to keep it in. Its worker
 		// starts here, so everything its first pass reads stands ready.
+		// Threads live beside it in the same state directory and are set up
+		// first, so the worker's first pass already finds them.
+		s.threadSetup(fleet)
 		s.coordinatorSetup(fleet)
 	}
 	return s

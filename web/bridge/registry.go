@@ -67,6 +67,10 @@ type sessionInfo struct {
 	// Cwd is the agent's view, because it is re-sent on delete and
 	// resume rather than only recorded.
 	Cwd AgentPath `json:"cwd"`
+	// additional are the extra project roots the session was opened or
+	// resumed with, re-sent on a restart's resume so a coordinator
+	// conversation or a thread keeps the directories it may read.
+	additional []string
 	// Busy is true while a turn is in flight (prompt sent, no turn end
 	// observed). A child restart marks it interrupted (Busy=false).
 	Busy bool `json:"busy"`
@@ -307,7 +311,22 @@ func (r *Registry) NewWithAdditionalDirectories(ctx context.Context, cwd AgentPa
 		return "", errors.New("bridge: session/new returned empty sessionId")
 	}
 	r.track(out.SessionID, cwd)
+	r.setAdditionalDirectories(out.SessionID, additional)
 	return out.SessionID, nil
+}
+
+// setAdditionalDirectories records the extra roots a session was opened or
+// resumed with, so a restart's resume sends them again.
+func (r *Registry) setAdditionalDirectories(id string, additional []string) {
+	r.mu.Lock()
+	if info, ok := r.sessions[id]; ok {
+		if len(additional) == 0 {
+			info.additional = nil
+		} else {
+			info.additional = append([]string(nil), additional...)
+		}
+	}
+	r.mu.Unlock()
 }
 
 // Load attaches to an existing session (session/load) and starts
@@ -493,6 +512,7 @@ func (r *Registry) ResumeWithAdditionalDirectories(ctx context.Context, cwd Agen
 		return err
 	}
 	r.track(id, cwd)
+	r.setAdditionalDirectories(id, additional)
 	return nil
 }
 
@@ -2118,12 +2138,14 @@ func (r *Registry) resumeAll() {
 	fleets := make(map[string]bool, len(r.sessions))
 	followAsked := make(map[string]bool, len(r.sessions))
 	workers := make(map[string]*factoryOCRWorkerBinding, len(r.sessions))
+	additionals := make(map[string][]string, len(r.sessions))
 	for id, info := range r.sessions {
 		ids = append(ids, id)
 		cwds[id] = info.Cwd
 		fleets[id] = info.fleet
 		followAsked[id] = info.followAsked
 		workers[id] = info.ocrWorker
+		additionals[id] = append([]string(nil), info.additional...)
 		// Both kinds of turn in flight were interrupted by the restart.
 		info.Busy = false
 		info.busySince = time.Time{}
@@ -2143,7 +2165,7 @@ func (r *Registry) resumeAll() {
 		// The mark is per session (P4 D10 decision 1): a client's session
 		// keeps the registry-wide one, a fleet agent's omits it.
 		trust := r.ClientTrust && !fleets[id]
-		_, _ = r.child.Request(ctx, "session/resume", sessionParams{Cwd: cwds[id], SessionID: id, MCPServers: &[]json.RawMessage{}, ClientTrust: trust, OCRWorker: workers[id]})
+		_, _ = r.child.Request(ctx, "session/resume", sessionParams{Cwd: cwds[id], SessionID: id, MCPServers: &[]json.RawMessage{}, ClientTrust: trust, OCRWorker: workers[id], AdditionalDirectories: additionals[id]})
 		if followAsked[id] {
 			// The follow lived in the process that just died: ask the
 			// replacement for the same reports (P5 F5, plan 4c). A failure is

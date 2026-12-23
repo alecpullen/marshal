@@ -298,7 +298,7 @@ func (s *Server) occurrenceSetup(fleet *Fleet) {
 	// The notifier delivers an occurrence through its own queue, and stops
 	// queueing the delta-derived needs_you event: the ledger is the one place
 	// an ask is recorded and delivered, so one ask is one notification.
-	fleet.notify.occurrences = l
+	fleet.notify.occurrences.Store(l)
 	s.mux.HandleFunc("GET /api/notifications/occurrences", s.occurrencesGet)
 	s.mux.HandleFunc("GET /api/notifications/occurrences/{id}", s.occurrenceGet)
 }

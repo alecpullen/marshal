@@ -17,9 +17,11 @@ const (
 func (f *Fleet) SetIdleSessionTimeout(d time.Duration) { f.idleTimeout = d }
 
 // RunIdleSweep sweeps every idleSweepInterval until ctx ends or the fleet
-// closes. It returns at once when the timeout is zero.
+// closes. A daemon whose project timeout is zero still runs it when it keeps
+// threads, because a thread's session closes on its own timeout; without
+// either it returns at once.
 func (f *Fleet) RunIdleSweep(ctx context.Context) {
-	if f.idleTimeout <= 0 {
+	if f.idleTimeout <= 0 && f.threads.Load() == nil {
 		return
 	}
 	ticker := time.NewTicker(idleSweepInterval)
@@ -43,19 +45,22 @@ func (f *Fleet) RunIdleSweep(ctx context.Context) {
 // idle (decision 8): a status request that fails skips the session rather
 // than closing one the bridge could not read.
 func (f *Fleet) sweepIdleSessions(ctx context.Context, now time.Time) []string {
-	timeout := f.idleTimeout
-	if timeout <= 0 {
-		return nil
-	}
 	if f.drainOwners().busy() {
 		// A drain owns every session until it settles: closing one here would
 		// invalidate the acknowledgement that accounted for it, so the sweep is
 		// suspended rather than allowed to change work ownership mid-drain.
 		return nil
 	}
-	cutoff := now.Add(-timeout)
 	var closed []string
 	for _, pc := range f.projectChildSnapshot() {
+		timeout := f.idleTimeout
+		if pc.thread {
+			timeout = threadIdleTimeout
+		}
+		if timeout <= 0 {
+			continue
+		}
+		cutoff := now.Add(-timeout)
 		pc.mu.Lock()
 		child, reg, log := pc.child, pc.reg, pc.log
 		pc.mu.Unlock()

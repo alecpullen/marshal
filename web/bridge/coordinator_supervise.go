@@ -68,7 +68,13 @@ type coordinatorWorker struct {
 // still dispatching resumes it at start-up rather than at the first tick, and
 // one more on every signal the server sends when a host turns live.
 func (s *Server) coordinatorStartWorker(fleet *Fleet) {
-	if fleet == nil || fleet.done == nil || s.coordinator == nil || s.coordinator.store == nil {
+	if fleet == nil || fleet.done == nil || s.coordinator == nil {
+		return
+	}
+	// The worker is also the thread worker: threads live in their own store
+	// and must still deliver when the coordinator store cannot be opened.
+	hasThreads := s.threads != nil && s.threads.store != nil
+	if s.coordinator.store == nil && !hasThreads {
 		return
 	}
 	// A server driven pass by pass — the option says who — starts none: its
@@ -181,12 +187,19 @@ func (w *coordinatorWorker) run(ctx context.Context) {
 func (s *Server) coordinatorSuperviseOnce(ctx context.Context) {
 	svc, err := s.coordinatorAvailable()
 	if err != nil {
+		// The coordinator store may be unreadable while threads are not:
+		// still deliver their waiting messages.
+		s.threadPass(ctx)
 		return
 	}
 	// The primary conversation's agent is ensured first: at start-up, after the
 	// start-up barrier, and whenever a pass finds it not running (D1). A task
 	// no pass has made primary has no agent to start.
 	s.coordinatorAgentPass(ctx)
+	// Threads deliver their waiting messages on the same pass (T35): each
+	// open thread with a message waiting starts its agent when needed and
+	// hands the message over once.
+	s.threadPass(ctx)
 	// A decision whose facts have moved is settled here rather than left with
 	// buttons that no longer mean anything (D14): the pass re-reads the basis of
 	// every open one, which costs the factory a read and no model a turn.

@@ -753,6 +753,11 @@ class FleetStore extends ChangeNotifier {
           // What Marshal watches, asks or has done changed. No rows travel
           // with it: the Marshal page reads the watch again.
           state.marshalWatchSeq += 1;
+        case 'threads':
+          // A thread changed. No Studio surface reads threads yet, and the
+          // frame names no agent row: accepted and set aside rather than
+          // parsed as a FleetDelta.
+          return;
         default:
           _applyFleetDelta(host, state, FleetDelta.fromJson(decoded));
       }
@@ -878,6 +883,7 @@ class FleetStore extends ChangeNotifier {
       case DeltaKind.deltaCoordinator:
       case DeltaKind.deltaFactoryItem:
       case DeltaKind.deltaMarshalWatch:
+      case DeltaKind.deltaThreads:
         // Handled elsewhere, or a kind this build does not know. A project's
         // sessions changed (P7 D9): its index is read in `_applyDelta`, and
         // no agent row changes here. A coordinator delta is recorded in

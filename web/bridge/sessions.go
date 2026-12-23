@@ -183,7 +183,10 @@ func (f *Fleet) knownRoots() []string {
 		add(root)
 	}
 	f.projMu.Lock()
-	for root := range f.projects {
+	for root, pc := range f.projects {
+		if pc.coordinator || pc.thread {
+			continue
+		}
 		add(root)
 	}
 	f.projMu.Unlock()

@@ -41,6 +41,11 @@ type projectChild struct {
 	// a project, and is never reaped for being idle (D1). It is fixed when
 	// the child is created.
 	coordinator bool
+	// thread marks a thread's child: it runs with --coordinator, is never
+	// reported as a project, and is reaped when the idle sweep finds its
+	// session idle past threadIdleTimeout. It is fixed when the child is
+	// created.
+	thread bool
 	// envWarning is why the environment the started child runs with fell
 	// back, empty when it resolved (P4 D7). It belongs to the generation
 	// that was built, so a restart keeps it.
@@ -177,10 +182,11 @@ func (f *Fleet) projectChildForRoot(root, socket string) (*Child, error) {
 		return f.newProjectChild(root, socket)
 	}
 	args := []string{"--viewers", "unix://" + socket}
-	if f.isCoordinatorRoot(root) {
+	if f.isCoordinatorRoot(root) || f.isThreadRoot(root) {
 		// A coordinator child composes Marshal's coordinator conversation
 		// (D1): the agent takes the coordination role and its session
-		// opens under the task's own working directory.
+		// opens under the task's own working directory. A thread's child
+		// runs the same way and is closed when nobody needs it.
 		args = append(args, "--coordinator")
 	}
 	return &Child{
@@ -197,6 +203,17 @@ func (f *Fleet) projectChildForRoot(root, socket string) (*Child, error) {
 // coordinator store has none.
 func (f *Fleet) isCoordinatorRoot(root string) bool {
 	svc := f.coordinator.Load()
+	if svc == nil || svc.store == nil || root == "" {
+		return false
+	}
+	_, ok := svc.store.ByWorkDir(root)
+	return ok
+}
+
+// isThreadRoot reports whether root is a thread's own daemon-managed working
+// directory. A fleet whose server opened no thread store has none.
+func (f *Fleet) isThreadRoot(root string) bool {
+	svc := f.threads.Load()
 	if svc == nil || svc.store == nil || root == "" {
 		return false
 	}
@@ -231,7 +248,12 @@ func (f *Fleet) projectChildFor(ctx context.Context, root string) (*projectChild
 	}
 	pc, ok := f.projects[root]
 	if !ok {
-		pc = &projectChild{root: root, socket: viewerSocketPath(f.stateDir, root), coordinator: f.isCoordinatorRoot(root)}
+		pc = &projectChild{
+			root:        root,
+			socket:      viewerSocketPath(f.stateDir, root),
+			coordinator: f.isCoordinatorRoot(root),
+			thread:      f.isThreadRoot(root),
+		}
 		f.projects[root] = pc
 	}
 	f.projMu.Unlock()
@@ -437,10 +459,10 @@ func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (
 		pc.reg = NewRegistry(child)
 		// A project child's sessions belong to a marshal client (the fleet's
 		// viewers, or the TUI over the attach relay), so the child lets that
-		// client answer the trust question (P4 D8). A coordinator child has
-		// no attached client to answer: the daemon opens its session, so
-		// nobody may answer a trust question (D1).
-		pc.reg.ClientTrust = !pc.coordinator
+		// client answer the trust question (P4 D8). A coordinator child or a
+		// thread child has no attached client to answer: the daemon opens its
+		// session, so nobody may answer a trust question (D1).
+		pc.reg.ClientTrust = !pc.coordinator && !pc.thread
 		// One event log and one classifier for the child, installed before
 		// it starts, as Attach requires (P4 D10 decision 3). The log keeps
 		// every session the child serves, the fleet's and a client's alike:
@@ -469,6 +491,20 @@ func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (
 			switch change {
 			case changeTracked, changeTurnEnded:
 				f.dropListing(pc.root)
+			}
+			if pc.thread {
+				if svc := f.threads.Load(); svc != nil {
+					if change == changeTurnEnded {
+						// A thread's turn ended: a waiting message may go now,
+						// on a goroutine of its own.
+						svc.changed()
+						if svc.onTurnEnd != nil {
+							go svc.onTurnEnd(sessionID)
+						}
+					} else {
+						svc.changed()
+					}
+				}
 			}
 		}
 		f.installClassifier(child, reg, f.agentForSession)
@@ -624,9 +660,10 @@ func (f *Fleet) armLinger(pc *projectChild) {
 	if pc.linger != nil {
 		return
 	}
-	if pc.coordinator {
+	if pc.coordinator && !pc.thread {
 		// Marshal's conversation has an agent behind it for the host's
-		// lifetime (D1): its child is never stopped for being idle.
+		// lifetime (D1): its child is never stopped for being idle. A
+		// thread's child is closed by the idle sweep instead.
 		return
 	}
 	if f.pinned(pc.root) {

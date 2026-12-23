@@ -178,12 +178,20 @@ func (s *Server) coordinatorAgentState(taskID string) (contract.CoordinatorAgent
 // it can read code while investigating (D4). A project another daemon owns is
 // that daemon's own root and cannot be given here.
 func (s *Server) coordinatorAgentAdditionalDirectories(task contract.CoordinatorTask) []string {
+	return s.projectRootsForSession(s.coordinatorScopedProjects(task))
+}
+
+// projectRootsForSession is the roots of the given projects on this daemon,
+// given to a session as additional directories so it can read code. A project
+// this daemon does not own is left out, and at most
+// coordinatorMaxAdditionalDirectories are returned in a stable order.
+func (s *Server) projectRootsForSession(projectIDs []string) []string {
 	if s.fleet == nil || s.fleet.ws == nil {
 		return nil
 	}
 	seen := map[string]bool{}
 	var out []string
-	for _, projectID := range s.coordinatorScopedProjects(task) {
+	for _, projectID := range projectIDs {
 		root, ok := s.fleet.ws.ProjectRootByID(projectID)
 		if !ok || root == "" || seen[root] {
 			continue

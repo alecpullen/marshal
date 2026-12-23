@@ -554,7 +554,7 @@ func (f *Fleet) projectChildren() []DaemonChild {
 
 	out := make([]DaemonChild, 0, len(children))
 	for _, pc := range children {
-		if pc.coordinator {
+		if pc.coordinator || pc.thread {
 			// Marshal's conversation is not a project (D1): its child runs
 			// through the project-child machinery but is never reported in
 			// the daemon's project children.

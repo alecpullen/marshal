@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import 'factory_hold.dart';
 import 'age.dart';
 import 'attention.dart';
 import 'factory_priority.dart';
@@ -152,10 +153,11 @@ String? endStateWord(
   bool held = false,
   FactoryHold? hold,
 }) => switch (item.state) {
-  'stopping' => 'Stopping',
-  'stopped' => 'Paused',
   'closed' => 'Closed',
   'discarded' => 'Discarded',
+  _ when item.hold != null => heldWord,
+  'stopping' => 'Stopping',
+  'stopped' => 'Paused',
   _ => held ? heldWords(hold) : null,
 };
 
@@ -255,6 +257,9 @@ ThreadStatus statusOfItem(
   // Closed work and a discarded draft ask the person nothing more, whatever
   // question or queue reason the journal still holds: the merge answered it.
   if (_isClosedOrDiscarded(item)) return ThreadStatus.idle;
+  // A held item is someone else's to move: it neither needs the person nor
+  // runs, whatever it was doing (factory hold D8).
+  if (item.hold != null) return ThreadStatus.idle;
   if (waitsForChecksItself(item)) {
     return paused ? ThreadStatus.idle : ThreadStatus.running;
   }
@@ -288,6 +293,7 @@ ThreadStatus statusOfItem(
 /// and one with a merge running is the bridge's to finish.
 bool isListedReady(FactoryItem item, FactoryItemStatus? status) {
   if (item.state != 'ready' ||
+      item.hold != null ||
       item.decision != null ||
       activeMergeOf(item) != null) {
     return false;
@@ -338,6 +344,7 @@ bool matches(
 }) => switch (filter) {
   ItemFilter.needsYou =>
     !_isClosedOrDiscarded(item) &&
+        item.hold == null &&
         !waitsForChecksItself(item) &&
         (item.decision != null ||
             item.state == 'draft' ||
@@ -408,6 +415,10 @@ ThreadRef threadOfItem(
 /// One line about what the item is doing: the decision it waits on, else the
 /// stage it is at. Empty when the state says it all.
 String _headline(FactoryItem item, bool held, [FactoryHold? hold]) {
+  final owned = item.hold;
+  if (owned != null && !_isClosedOrDiscarded(item)) {
+    return 'Held by ${holderWords(owned)}: ${owned.reason.trim()}';
+  }
   final decision = item.decision;
   if (decision != null && decision.question.trim().isNotEmpty) {
     return decision.question.trim();
@@ -553,6 +564,20 @@ String? _policyAnswerAlternatives(FactoryItem item, FactoryEvent event) {
 String? activitySentence(FactoryItem item, FactoryEvent event) {
   final kind = event.kind;
   switch (kind) {
+    case 'held' ||
+        'hold_taken_over' ||
+        'hold_released' ||
+        'hold_overdue' ||
+        'hold_in_force' ||
+        'hold_pushed' ||
+        'hold_head_adopted' ||
+        'held_work_finished':
+      // The bridge's own words name who and why; the commits a release lists
+      // stay in the entry's detail.
+      final line = event.message.trim().split('\n').first;
+      return line.isEmpty ? null : _capitalise(line);
+    case 'hold_extended':
+      return 'The hold was extended';
     case 'publish_recovery_prepared':
       return 'The Factory prepared publication recovery';
     case 'publish_retry':
@@ -1898,9 +1923,17 @@ List<Ask> asksOf(
   // (factory pause and close D1, D3). The card offers exactly those two, in
   // the order the bridge served them, with Resume never Close as the primary:
   // a close cannot be undone.
+  // A held item's cards show the decisions it holds, each refused in words to
+  // whoever may not take it; the bridge's served list is what *anyone else* may
+  // do, so the owner's list is read beside it.
+  final owned = item.hold != null;
+  final offered = <String>{
+    ...?status?.actions,
+    if (owned) ...?status?.ownerActions,
+  };
   if (item.state == 'stopped') {
     final served = [
-      for (final action in status?.actions ?? const <String>[])
+      for (final action in offered)
         if (action == 'resume' || action == 'close') action,
     ];
     if (served.isNotEmpty) {
@@ -1995,7 +2028,8 @@ List<Ask> asksOf(
       mergeCap: decision.kind == 'merge_cap' ? mergeCostOf(item) : null,
     );
     final servedActions = [
-      for (final action in status?.actions ?? const <String>[])
+      for (final action
+          in owned ? const <String>[] : status?.actions ?? const <String>[])
         if (!publishHeld || (action != 'recover' && action != 'stop_worker'))
           action,
     ];
@@ -4103,7 +4137,23 @@ class WorkItemView {
     this.canSoftStart = false,
     this.ocr,
     this.planSteps = const [],
+    this.itemHold,
+    this.canHold = false,
+    this.stepRunning = false,
+    this.waitingOnHeld = '',
   });
+
+  /// Who has this item, or null when nobody does (factory hold D18).
+  final HoldView? itemHold;
+
+  /// Whether the bridge offers *Hold…* on it now.
+  final bool canHold;
+
+  /// Whether a step is running, which a new hold waits for or stops (D2).
+  final bool stepRunning;
+
+  /// "Waiting for *title*, held by *name*", or empty (D9).
+  final String waitingOnHeld;
 
   /// The approved plan's `## Task N` headings as the Overview checklist
   /// draws them: done where the implementer's commits name a task, stopped at
@@ -4197,6 +4247,8 @@ class WorkItemView {
     DateTime? now,
     bool whole = true,
     FactoryWorkerProgress? progress,
+    Actor? caller,
+    CallerState callerState = CallerState.loading,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -4230,7 +4282,9 @@ class WorkItemView {
       decisionKind: item.decision?.kind ?? '',
       decisionReason: item.decision?.reason ?? '',
       stoppedByCause:
-          item.state != 'stopped' && (status?.cause ?? '').trim().isNotEmpty,
+          item.state != 'stopped' &&
+          item.hold == null &&
+          (status?.cause ?? '').trim().isNotEmpty,
       listedReady: isListedReady(item, status),
       criteria: _criteriaOf(item, approval, round),
       questionChoices: questionChoicesOf(item),
@@ -4384,6 +4438,16 @@ class WorkItemView {
               '${proposal.status.replaceAll('_', ' ')}',
       ],
       planChange: PlanChangeView.of(item),
+      itemHold: HoldView.of(
+        item,
+        status,
+        caller: caller,
+        callerState: callerState,
+      ),
+      canHold:
+          item.hold == null && (status?.actions?.contains('hold') ?? false),
+      stepRunning: item.effects.any((effect) => effect.status == 'dispatched'),
+      waitingOnHeld: waitingOnHeldWords(status),
     );
   }
 

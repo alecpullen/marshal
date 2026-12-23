@@ -54,6 +54,27 @@ void main() {
     );
   });
 
+  testWidgets('a disabled choice says why and does nothing', (tester) async {
+    await pumpKit(
+      tester,
+      Menu(
+        choices: const [
+          MenuChoice('Stop the work', 'sam holds this item', onSelect: null),
+        ],
+        anchor: (context, toggle) =>
+            IconBtn(Glyphs.ellipsis, tooltip: 'More actions', onTap: toggle),
+      ),
+    );
+    await tester.tap(find.byType(IconBtn));
+    await tester.pump();
+    final e = tokens();
+    expect(styleOf(tester, 'Stop the work').color, e.muted);
+    expect(find.text('sam holds this item'), findsOneWidget);
+    await tester.tap(find.text('Stop the work'));
+    await tester.pump();
+    expect(find.text('Stop the work'), findsOneWidget);
+  });
+
   testWidgets('a choice acts and closes the menu', (tester) async {
     await pumpKit(tester, menu());
     await tester.tap(find.byType(IconBtn));

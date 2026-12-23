@@ -55,6 +55,7 @@ import '../floor/floor_screen.dart';
 import '../factory/approve_together_sheet.dart';
 import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
+import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show ItemAsks, WorkItemAskDraft, nowItemAsks;
 import '../kit/kit.dart';
 import '../now/now_asks.dart' show NowAskDesk;
@@ -2927,6 +2928,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             : (view, {required command, error}) =>
                   _nowItemAsks(factory, view, command: command, error: error),
         desk: _paletteDesk,
+        holdFor: factory == null
+            ? null
+            : (host, id) => HoldCommands.of(factory, host, id),
         onOpenItem: (host, itemID) =>
             navigation.go(Place(PlaceKind.thread, host: host, id: itemID)),
         onClose: () => navigation.go(const Place.now()),

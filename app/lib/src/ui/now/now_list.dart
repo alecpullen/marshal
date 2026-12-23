@@ -1,3 +1,4 @@
+import '../../model/factory_hold.dart' show heldGroupTitle;
 import '../../model/age.dart';
 import '../../model/inbox_model.dart' show AskState;
 import '../../model/now_model.dart';
@@ -27,6 +28,7 @@ class NowList extends StatefulWidget {
     this.spendToday,
     this.onSelect,
     this.actionsFor,
+    this.menuFor,
     this.onNewWork,
     this.onOpenFullPage,
     this.onCloseDetail,
@@ -58,6 +60,10 @@ class NowList extends StatefulWidget {
 
   /// Opens a row's place: `/now/<host>/<id>`.
   final ValueChanged<NowEntry>? onSelect;
+
+  /// A row's menu, behind `⋯` on a wide row.
+  final List<MenuChoice> Function(BuildContext context, NowEntry entry)?
+  menuFor;
 
   /// A row's inline actions (D6), at most two. The place draws them from the
   /// one set of ask rules a work item's page and an inbox card use, so a row
@@ -556,6 +562,16 @@ class _NowListState extends State<NowList> {
           where: entry.where,
           age: since == null ? '' : relativeAge(since, widget.now),
           actions: widget.actionsFor?.call(context, entry) ?? const [],
+          menu:
+              WorkRow.fitsMenu(
+                context,
+                constraints.maxWidth,
+                constraints.maxWidth < Layout.narrow
+                    ? WorkRowForm.narrow
+                    : WorkRowForm.wide,
+              )
+              ? widget.menuFor?.call(context, entry)
+              : null,
           selected: selected,
           onTap: () {
             _focus.requestFocus();
@@ -587,6 +603,7 @@ String nowGroupTitle(NowGroupKind kind) => switch (kind) {
   NowGroupKind.stopped => 'Stopped',
   NowGroupKind.running => 'Running',
   NowGroupKind.ready => 'Ready to merge',
+  NowGroupKind.held => heldGroupTitle,
   NowGroupKind.doneToday => 'Done today',
 };
 
@@ -595,7 +612,7 @@ Color nowGroupColour(Ember e, NowGroupKind kind) => switch (kind) {
   NowGroupKind.stopped => e.err,
   NowGroupKind.running => e.active,
   NowGroupKind.ready => e.ok,
-  NowGroupKind.doneToday => e.muted,
+  NowGroupKind.held || NowGroupKind.doneToday => e.muted,
 };
 
 Status nowStatusOf(NowGroupKind kind) => switch (kind) {
@@ -603,5 +620,5 @@ Status nowStatusOf(NowGroupKind kind) => switch (kind) {
   NowGroupKind.stopped => Status.failed,
   NowGroupKind.running => Status.running,
   NowGroupKind.ready => Status.ready,
-  NowGroupKind.doneToday => Status.idle,
+  NowGroupKind.held || NowGroupKind.doneToday => Status.idle,
 };

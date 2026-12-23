@@ -27,6 +27,7 @@ import '../../model/work_item_model.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../factory/revision_sheet.dart';
 import '../factory/stop_confirm.dart';
+import '../factory/hold_sheets.dart';
 import '../floor/floor_item_view.dart';
 import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
@@ -463,6 +464,9 @@ class WorkPlace extends StatelessWidget {
         now: store.now,
         itemAsksFor: itemAsksFor,
         draftFor: draftFor,
+        holdFor: factory == null
+            ? null
+            : (host, id) => HoldCommands.of(factory, host, id),
         selected: floorItem != null,
         desk: desk,
         onAnswer: (ask, action, {reply, answers}) =>
@@ -492,6 +496,7 @@ class WorkPlace extends StatelessWidget {
         builder: (deskContext, tools) => FloorScreen(
           rowActions: tools.rowActions,
           allActions: tools.allActions,
+          rowMenu: tools.menu,
           itemPageFor: itemPageFor,
           detailBuilder: tools.detail,
           model: floorModel,

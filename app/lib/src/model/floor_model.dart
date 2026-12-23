@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../client/contract.g.dart';
 import 'age.dart';
 import 'dag_model.dart';
+import 'factory_hold.dart';
 import 'factory_priority.dart';
 import 'hosts_model.dart' show HostDrain, HostDrainControl;
 import 'nav_model.dart' show projectName;
@@ -2023,6 +2024,7 @@ String _queueReason(QueueRow row, String Function(String) title) {
           ? 'Waiting for another work item to finish (not run alongside)'
           : 'Waiting for ${names.join(', ')} to finish (not run alongside)',
     'disk' => 'Waiting for disk',
+    'held' => heldGroupTitle,
     'slot' => 'Waiting for an agent slot',
     'host' => _noEligibleHostReason(row.entry),
     'unreachable' => _unreachableHostReason(row.entry),

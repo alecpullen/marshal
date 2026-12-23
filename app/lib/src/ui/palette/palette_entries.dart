@@ -1,3 +1,4 @@
+import '../../model/factory_hold.dart' show heldGroupTitle;
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/inbox_model.dart' as inbox;
@@ -134,6 +135,7 @@ String _groupLabel(NowGroupKind kind) => switch (kind) {
   NowGroupKind.stopped => 'Stopped',
   NowGroupKind.running => 'Running',
   NowGroupKind.ready => 'Ready to merge',
+  NowGroupKind.held => heldGroupTitle,
   NowGroupKind.doneToday => 'Done today',
 };
 

@@ -80,6 +80,32 @@ void main() {
     expect(drops, 1);
   });
 
+  testWidgets('a menu sits at the row\'s end and does not open the row', (
+    tester,
+  ) async {
+    var rows = 0;
+    var held = 0;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 720,
+        child: WorkRow(
+          status: Status.running,
+          title: 'A row',
+          sentence: 'A sentence',
+          age: '1m',
+          menu: [MenuChoice('Hold', 'You have it', onSelect: () => held++)],
+          onTap: () => rows++,
+        ),
+      ),
+    );
+    await tester.tap(find.byIcon(Glyphs.ellipsis));
+    await tester.pump();
+    await tester.tap(find.text('Hold'));
+    await tester.pump();
+    expect((rows, held), (0, 1));
+  });
+
   test('more than two actions asserts', () {
     expect(
       () => WorkRow(

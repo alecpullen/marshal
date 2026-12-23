@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:marshal_app/src/ui/factory/hold_sheets.dart';
+import 'package:marshal_app/src/model/factory_hold.dart';
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
 import 'package:marshal_app/src/client/contract.g.dart'
     show
@@ -4375,6 +4377,69 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // A held item's page (factory hold D18): who has it comes first, in each of
+  // the ways it can be told.
+  for (final (name, held) in const [
+    ('held by you', _HeldCase()),
+    ('held by another person', _HeldCase(caller: 'alex')),
+    ('held by an agent', _HeldCase(owner: ('agent', 'release-bot'))),
+    ('held with names off', _HeldCase(owner: ('unidentified', ''), caller: '')),
+    ('a hold past its end time', _HeldCase(overdue: true)),
+    ('a held branch that moved', _HeldCase(pushed: true, caller: 'alex')),
+    ('a hold waiting for its step', _HeldCase(taking: true)),
+  ])
+    ScreenCase(
+      name: 'work item · $name',
+      ready: () => _heldScreen(held),
+      states: {
+        for (final state in requiredStates)
+          state: () => _heldScreen(held, state: state),
+      },
+    ),
+  // A release onto a rewritten or missing branch is an ordinary question, with
+  // both heads named (D11).
+  ScreenCase(
+    name: 'work item · released onto a rewritten branch',
+    ready: () => _workItemScreen(
+      decisionKind: 'conflict',
+      decisionText:
+          'The branch was rewritten while sam held it: 1a2b3c4 is not in '
+          '9f8e7d6.',
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'conflict',
+          decisionText:
+              'The branch was rewritten while sam held it: 1a2b3c4 is not in '
+              'a branch that is still there.',
+        ),
+    },
+  ),
+  for (final (name, ask, mine, namesOff, refused) in const [
+    ('hold', HoldAsk.take, false, false, ''),
+    ('hold with names off', HoldAsk.take, false, true, ''),
+    ('extend a hold', HoldAsk.extend, true, false, ''),
+    ('release a hold', HoldAsk.release, true, false, ''),
+    ('take over a hold', HoldAsk.takeOver, false, false, ''),
+    (
+      'take over, changed by someone else',
+      HoldAsk.takeOver,
+      false,
+      false,
+      'This item changed. Read it again and retry.',
+    ),
+  ])
+    ScreenCase(
+      name: 'sheet · $name',
+      ready: () =>
+          _holdSheet(ask, mine: mine, namesOff: namesOff, refused: refused),
+      states: {
+        for (final state in requiredStates)
+          state: () => _workItemScreen(state: state),
+      },
+    ),
   // A stopped run with its progress: the pull request and the implementer's
   // model in the meta and the Agents table, a plan with a step done and one
   // where it stopped, and the failed tone for a stop that nobody decided.
@@ -8353,36 +8418,50 @@ Widget _workItemScreen({
   // where it stopped, and the files its branch changes.
   bool progressed = false,
   bool failedStop = false,
+  String? decisionText,
+  // A hold on the item, as the wire carries it, and who is reading.
+  Map<String, Object?>? hold,
+  List<Map<String, Object?>> history = const [],
+  contract.Actor? caller,
+  HoldCommands? holds,
 }) => WorkItemScreen(
+  holds: holds,
   item: wmodel.WorkItemView.of(
     'local',
-    _workItem(
-      id: id,
-      title: title,
-      itemState: paused ? 'stopped' : itemState,
-      // The bridge clears the decision when it stops the item (factory pause
-      // and close D4): a paused item has none to answer, only Resume and
-      // Close, which the status admits.
-      decisionKind: paused ? null : decisionKind,
-      pull: pull || adoptHead || activeRun,
-      pullBaseRef: pullBaseRef,
-      pullState: pullState,
-      stack: stack,
-      needs: needs,
-      legible: legible,
-      activeRun: activeRun,
-      uncertainStep: uncertainStep,
-      deliveryMerged: deliveryMerged,
-      delivery: delivery,
-      planFrom: planFrom,
-      specFrom: specFrom,
-      discardedReason: discardedReason,
-      leftForPerson: leftForPerson,
-      named: named,
-      resumedWorker: resumedWorker,
-      proposals: proposals,
-      failedStop: failedStop,
+    _withHold(
+      hold,
+      history,
+      decisionText,
+      _workItem(
+        id: id,
+        title: title,
+        itemState: paused ? 'stopped' : itemState,
+        // The bridge clears the decision when it stops the item (factory pause
+        // and close D4): a paused item has none to answer, only Resume and
+        // Close, which the status admits.
+        decisionKind: paused ? null : decisionKind,
+        pull: pull || adoptHead || activeRun,
+        pullBaseRef: pullBaseRef,
+        pullState: pullState,
+        stack: stack,
+        needs: needs,
+        legible: legible,
+        activeRun: activeRun,
+        uncertainStep: uncertainStep,
+        deliveryMerged: deliveryMerged,
+        delivery: delivery,
+        planFrom: planFrom,
+        specFrom: specFrom,
+        discardedReason: discardedReason,
+        leftForPerson: leftForPerson,
+        named: named,
+        resumedWorker: resumedWorker,
+        proposals: proposals,
+        failedStop: failedStop,
+      ),
     ),
+    caller: caller,
+    callerState: caller == null ? CallerState.loading : CallerState.known,
     items: items.isNotEmpty
         ? items
         : [
@@ -8470,6 +8549,196 @@ Widget _workItemScreen({
       ? null
       : (ask, action, {reply, answers}) async {},
 );
+
+/// [item] with a hold on it, the events of that hold, or other words for its
+/// decision.
+contract.FactoryItem _withHold(
+  Map<String, Object?>? hold,
+  List<Map<String, Object?>> history,
+  String? decisionText,
+  contract.FactoryItem item,
+) {
+  if (hold == null && decisionText == null) return item;
+  final json = item.toJson();
+  if (hold != null) {
+    json['hold'] = hold;
+    json.remove('decision');
+    json['state'] = 'ready';
+    json['history'] = [...?json['history'] as List?, ...history];
+  }
+  if (decisionText != null) {
+    json['decision'] = {
+      ...json['decision'] as Map<String, dynamic>,
+      'reason': decisionText,
+    };
+  }
+  return contract.FactoryItem.fromJson(json);
+}
+
+/// One way an item can be held: who holds it, who is reading, and what has
+/// happened since.
+class _HeldCase {
+  const _HeldCase({
+    this.owner = ('person', 'sam'),
+    this.caller = 'sam',
+    this.overdue = false,
+    this.pushed = false,
+    this.taking = false,
+  });
+
+  final (String, String) owner;
+
+  /// The reader's name, or empty when names are off.
+  final String caller;
+  final bool overdue;
+  final bool pushed;
+  final bool taking;
+}
+
+Map<String, Object?> _holdJson(_HeldCase held) => {
+  'id': 'hold-1',
+  'state': held.taking ? 'taking' : 'in_force',
+  'owner': {
+    'kind': held.owner.$1,
+    if (held.owner.$2.isNotEmpty) 'name': held.owner.$2,
+  },
+  'reason': 'finishing the settings screen by hand',
+  'since': shellNow
+      .subtract(const Duration(hours: 5))
+      .toUtc()
+      .toIso8601String(),
+  'until':
+      (held.overdue
+              ? shellNow.subtract(const Duration(hours: 2))
+              : shellNow.add(const Duration(hours: 19)))
+          .toUtc()
+          .toIso8601String(),
+  'head': '1a2b3c4d5e',
+  if (held.pushed) ...{
+    'pushedAt': shellNow
+        .subtract(const Duration(minutes: 40))
+        .toUtc()
+        .toIso8601String(),
+    'pushedHead': '9f8e7d6c5b',
+  },
+  if (held.overdue)
+    'askedAt': shellNow
+        .subtract(const Duration(hours: 2))
+        .toUtc()
+        .toIso8601String(),
+};
+
+contract.Actor _actorOf(String name) => name.isEmpty
+    ? const contract.Actor(kind: 'unidentified')
+    : contract.Actor(kind: 'person', name: name);
+
+/// Hold commands that answer nothing: a fixture presses no button.
+HoldCommands _holdCommands(HoldSubject Function() read) => HoldCommands(
+  changes: ValueNotifier(0),
+  read: read,
+  hold: ({required reason, until, stopStep = false}) async => null,
+  extend: (_, _) async => null,
+  release: (_, _) async => null,
+  takeOver: (_, _) async => null,
+);
+
+Widget _heldScreen(_HeldCase held, {StateKind? state}) {
+  const owner = [
+    'extend_hold',
+    'release_hold',
+    'take_over',
+    'set_priority',
+    'stop',
+  ];
+  return _workItemScreen(
+    state: state,
+    title: 'Settings screen',
+    pull: true,
+    decisionKind: null,
+    hold: _holdJson(held),
+    history: [
+      if (held.pushed)
+        {
+          'at': shellNow
+              .subtract(const Duration(minutes: 40))
+              .toUtc()
+              .toIso8601String(),
+          'sequence': 40,
+          'effectId': '',
+          'kind': 'hold_pushed',
+          'message': 'sam pushed 3 commits',
+        },
+    ],
+    caller: _actorOf(held.caller),
+    holds: _holdCommands(() => const HoldSubject(title: 'Settings screen')),
+    status: contract.FactoryItemStatus(
+      itemID: 'item-8',
+      retryNeedsRounds: false,
+      unpushed: 0,
+      unpushedKnown: false,
+      observedAt: '2026-11-17T04:05:00Z',
+      waitingOn: 'held',
+      waitingSince: '2026-11-17T04:05:00Z',
+      actions: const ['set_priority', 'take_over'],
+      ownerActions: owner,
+      handover: contract.FactoryHoldHandover(
+        ready: !held.taking,
+        wait: held.taking ? 'The implementer is still running' : null,
+        branch: 'marshal/factory/8daf8119',
+        head: '1a2b3c4d5e',
+        base: 'main',
+        prNumber: 108,
+        checkout: 'git fetch origin && git switch marshal/factory/8daf8119',
+      ),
+    ),
+  );
+}
+
+/// One of the hold sheets, over an item held by the reader or by someone else.
+Widget _holdSheet(
+  HoldAsk ask, {
+  required bool mine,
+  required bool namesOff,
+  required String refused,
+}) {
+  final hold = ask == HoldAsk.take
+      ? null
+      : HoldView.of(
+          _withHold(
+            _holdJson(const _HeldCase(pushed: true)),
+            const [],
+            null,
+            _workItem(decisionKind: null, pull: true),
+          ),
+          const contract.FactoryItemStatus(
+            itemID: 'item-8',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: '',
+            waitingSince: '',
+            actions: ['take_over'],
+            ownerActions: ['extend_hold', 'release_hold', 'take_over'],
+          ),
+          caller: _actorOf(mine ? 'sam' : 'alex'),
+          callerState: CallerState.known,
+        );
+  return holdSheetFor(
+    ask,
+    _holdCommands(
+      () => HoldSubject(
+        title: 'Settings screen',
+        hold: hold,
+        stepRunning: ask == HoldAsk.take,
+        hasRound: true,
+        namesOff: namesOff,
+      ),
+    ),
+    now: () => shellNow,
+    reason: refused.isEmpty ? '' : 'sam is away',
+    refused: refused,
+  );
+}
 
 /// The need a finish waits on, as the list holds it (factory reliability 10):
 /// a ready item with its own pull request on the target branch. The id is a

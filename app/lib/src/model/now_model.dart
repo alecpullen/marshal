@@ -5,6 +5,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
+import 'factory_hold.dart';
 import 'floor_list_model.dart'
     show floorNowLine, floorWaitGroupOf, FloorWaitGroup;
 import 'floor_model.dart' show FloorOrderSummary;
@@ -18,7 +19,7 @@ import 'work_item_model.dart' show Stage, lastActiveOfItem, roundLineOf;
 export '../client/contract.g.dart' show FactoryItemStatus;
 
 /// How Now's list is grouped (D9).
-enum NowGroupKind { needsYou, stopped, running, ready, doneToday }
+enum NowGroupKind { needsYou, stopped, running, ready, held, doneToday }
 
 /// One row of Now: a work item, an ask or a stopped item (D6).
 @immutable
@@ -116,6 +117,7 @@ List<NowGroup> nowGroups({
   final stopped = <NowEntry>[];
   final running = <NowEntry>[];
   final ready = <NowEntry>[];
+  final held = <NowEntry>[];
   final doneToday = <NowEntry>[];
 
   // A stopped item carries its ask, which is then not also in Needs you.
@@ -141,6 +143,27 @@ List<NowGroup> nowGroups({
     final round = _roundTooltip(order);
     final id = order.item.id;
 
+    final group = floorWaitGroupOf(order, status: status, now: now);
+    if (group == FloorWaitGroup.held) {
+      // A held item's questions stay on its page: no ask of it is listed (D8).
+      asksForOrder(order);
+      held.add(
+        NowEntry(
+          host: order.host,
+          id: id,
+          kind: NowGroupKind.held,
+          title: title,
+          sentence: floorNowLine(order, status, now),
+          where: where,
+          since: holdTime(order.item.hold?.since),
+          order: order,
+          stage: stageIndex < 0 ? null : stageIndex,
+          round: round,
+        ),
+      );
+      continue;
+    }
+
     if (cause.isNotEmpty) {
       final matched = asksForOrder(order);
       stopped.add(
@@ -161,7 +184,6 @@ List<NowGroup> nowGroups({
       continue;
     }
 
-    final group = floorWaitGroupOf(order, status: status, now: now);
     final entry = NowEntry(
       host: order.host,
       id: id,
@@ -227,6 +249,7 @@ List<NowGroup> nowGroups({
           FloorWaitGroup.ready ||
           FloorWaitGroup.merged ||
           FloorWaitGroup.paused ||
+          FloorWaitGroup.held ||
           null:
         // A person-wait item is shown through its ask; queued and unknown
         // orders are not Now's (D9).
@@ -274,6 +297,7 @@ List<NowGroup> nowGroups({
       (NowGroupKind.stopped, stopped),
       (NowGroupKind.running, running),
       (NowGroupKind.ready, ready),
+      (NowGroupKind.held, held),
       (NowGroupKind.doneToday, doneToday),
     ])
       if (entries.isNotEmpty) NowGroup(kind, List.unmodifiable(entries)),

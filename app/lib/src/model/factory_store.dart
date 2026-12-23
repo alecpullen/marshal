@@ -14,6 +14,7 @@ import '../client/transport.dart';
 export '../client/contract.g.dart' show FactorySignal;
 import 'expected_checks.dart';
 import 'factory_change.dart';
+import 'factory_hold.dart' show CallerState;
 import 'factory_priority.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
@@ -255,6 +256,12 @@ class FactoryStore extends ChangeNotifier {
   final _loaded = <String>{};
   final _lastRead = <String, DateTime>{};
   final _conflicts = <String, String>{};
+
+  /// Who each host says is asking, the hosts being asked, and the ones that
+  /// could not say.
+  final _callers = <String, Actor>{};
+  final _callerReads = <String>{};
+  final _callerFailed = <String>{};
   // What a command that changed nothing left on its card, per host and item,
   // with the item version it was recorded at (factory-legibility D5). A newer
   // version clears it: the line is about that answer, not about the item for
@@ -2805,6 +2812,109 @@ class FactoryStore extends ChangeNotifier {
         ...fields,
       });
 
+  /// Takes a hold on [host]'s item: [reason] is required, [until] is when the
+  /// holder is asked about it, and [stopStep] ends a running step now rather
+  /// than waiting for it (factory hold D2, D3).
+  Future<FactoryItem> hold(
+    String host,
+    String id, {
+    required String reason,
+    DateTime? until,
+    bool stopStep = false,
+  }) => _holdCommand(host, id, {
+    'kind': 'hold',
+    'reason': reason,
+    if (until != null || stopStep)
+      'hold': {
+        if (until != null) 'until': until.toUtc().toIso8601String(),
+        if (stopStep) 'stopStep': true,
+      },
+  });
+
+  /// Moves the end time of the hold [holdID].
+  Future<FactoryItem> extendHold(
+    String host,
+    String id, {
+    required String holdID,
+    required DateTime until,
+  }) => _holdCommand(host, id, {
+    'kind': 'extend_hold',
+    'hold': {'holdId': holdID, 'until': until.toUtc().toIso8601String()},
+  });
+
+  /// Ends the hold [holdID] as [mode] says (D10).
+  Future<FactoryItem> releaseHold(
+    String host,
+    String id, {
+    required String holdID,
+    required FactoryReleaseMode mode,
+  }) => _holdCommand(host, id, {
+    'kind': 'release_hold',
+    'hold': {'holdId': holdID, 'mode': mode.wire},
+  });
+
+  /// Passes the hold [holdID] to this caller, with their reason (D12).
+  Future<FactoryItem> takeOver(
+    String host,
+    String id, {
+    required String holdID,
+    required String reason,
+  }) => _holdCommand(host, id, {
+    'kind': 'take_over',
+    'reason': reason,
+    'hold': {'holdId': holdID},
+  });
+
+  /// A hold command: a refusal is thrown to the sheet that sent it, which keeps
+  /// what the person typed, and the item's status is read again either way,
+  /// because what the caller may do moved with the hold.
+  Future<FactoryItem> _holdCommand(
+    String host,
+    String id,
+    Map<String, Object?> fields,
+  ) async {
+    final owner = _ownerOf(host);
+    try {
+      return await command(host, id, _command(fields), rethrowConflict: true);
+    } finally {
+      if (owner != null && !_disposed) unawaited(_readItemStatus(owner, id));
+    }
+  }
+
+  /// Who [host]'s bridge says is asking, once [readCaller] has answered.
+  Actor? callerOf(String host) => _callers[host];
+
+  /// Whether that answer is in, or could not be read.
+  CallerState callerStateOf(String host) => _callers.containsKey(host)
+      ? CallerState.known
+      : _callerFailed.contains(host)
+      ? CallerState.failed
+      : CallerState.loading;
+
+  /// Asks [host] who is asking (`GET /api/identity`), once: a hold's owner is
+  /// told from anyone else by it. A failed read is remembered and asked again
+  /// by the next call.
+  Future<void> readCaller(String host) async {
+    final owner = _ownerOf(host);
+    if (owner == null ||
+        _callers.containsKey(host) ||
+        !_callerReads.add(host)) {
+      return;
+    }
+    try {
+      final identity = await owner.client.identity();
+      if (_disposed || !_isLiveHost(owner)) return;
+      _callers[host] = identity.actor;
+      _callerFailed.remove(host);
+    } on Object {
+      if (_disposed) return;
+      _callerFailed.add(host);
+    } finally {
+      _callerReads.remove(host);
+    }
+    notifyListeners();
+  }
+
   /// What a version conflict says (F6 plan 1): not an error the person made.
   static const conflictWords = 'This changed while you were deciding';
 
@@ -3393,6 +3503,8 @@ class FactoryStore extends ChangeNotifier {
       _lastRead.remove(name);
       _failure.remove(name);
       _conflicts.removeWhere((key, _) => key.startsWith('$name|'));
+      _callers.remove(name);
+      _callerFailed.remove(name);
       // A line a command left describes one host's item, so a host that is
       // added again must not open on it.
       _outcomes.removeWhere((key, _) => key.startsWith('$name|'));

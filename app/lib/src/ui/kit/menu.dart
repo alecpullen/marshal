@@ -5,13 +5,16 @@ import '../tokens.dart';
 import 'press.dart';
 
 /// One choice in a [Menu]: its name and one line saying what it does.
+///
+/// With no [onSelect] the choice is disabled: its name is muted, and
+/// [explanation] says why, so it is never only grey (§7).
 @immutable
 class MenuChoice {
   const MenuChoice(this.name, this.explanation, {required this.onSelect});
 
   final String name;
   final String explanation;
-  final VoidCallback onSelect;
+  final VoidCallback? onSelect;
 }
 
 /// A popover of choices (design-system.md §5). Each item is a name and one
@@ -103,10 +106,12 @@ class _MenuState extends State<Menu> {
                           for (final choice in widget.choices)
                             _Item(
                               choice,
-                              onSelect: () {
-                                _controller.close();
-                                choice.onSelect();
-                              },
+                              onSelect: choice.onSelect == null
+                                  ? null
+                                  : () {
+                                      _controller.close();
+                                      choice.onSelect!();
+                                    },
                             ),
                         ],
                       ),
@@ -127,7 +132,7 @@ class _Item extends StatelessWidget {
   const _Item(this.choice, {required this.onSelect});
 
   final MenuChoice choice;
-  final VoidCallback onSelect;
+  final VoidCallback? onSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -147,7 +152,10 @@ class _Item extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(choice.name, style: e.body),
+            Text(
+              choice.name,
+              style: onSelect == null ? e.body.tint(e.muted) : e.body,
+            ),
             if (choice.explanation.isNotEmpty)
               Text(choice.explanation, style: e.small.tint(e.muted)),
           ],

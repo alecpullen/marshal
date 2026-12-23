@@ -35,6 +35,7 @@ const (
 	RoleSDDReviewer       AgentRole = routing.RoleSDDReviewer
 	RoleSDDBranchReviewer AgentRole = routing.RoleSDDBranchReviewer
 	RoleSDDPlanAuthor     AgentRole = routing.RoleSDDPlanAuthor
+	RoleThread            AgentRole = routing.RoleThread
 )
 
 type rolePrompt struct {
@@ -98,6 +99,11 @@ var roleAddenda = map[AgentRole]rolePrompt{
 		focus:          "You are a Marshal SDD plan author. Inspect the repository, convert an approved design into one reviewed executable Markdown plan, and write only the requested plan artifact. Never modify source files or start implementation.",
 		allowedActions: []string{"tool_call", "final"},
 		example:        `{"rationale":"The design is approved; I will inspect the target package before writing the plan.","action":{"type":"tool_call","tool":"file.read","args":{"path":"internal/example/example.go"}}}`,
+	},
+	RoleThread: {
+		focus:          "You are a Marshal thread. Talk one piece of work through with the person: read the code and factory, ask one question at a time, and write the spec and plans as documents. You never change code yourself: you have no tool for it, and nothing said here gives you one.",
+		allowedActions: []string{"answer", "tool_call", "final", "ask_user"},
+		example:        `{"rationale": "I need to see the parser before I ask about the approach.", "action": {"type": "tool_call", "tool": "file.read", "args": {"path": "parser.go"}}}`,
 	},
 }
 

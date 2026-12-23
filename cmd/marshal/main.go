@@ -142,6 +142,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if err != nil {
 			return err
 		}
+		thread, err := acpThreadFlag(args[1:])
+		if err != nil {
+			return err
+		}
+		if coordinator && thread {
+			return fmt.Errorf("marshal acp: --coordinator and --thread are exclusive")
+		}
 		// Decision 3: the bridge names a container's viewer socket in the
 		// environment rather than a flag, so a marshal that predates this
 		// still starts. Read it once, here, and remove it again before any
@@ -158,18 +165,18 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if token != "" {
 			os.Unsetenv(acp.AgentTokenEnv)
 		}
-		options := acp.ListenOptions{Token: token, OrphanAfter: orphanAfter, Coordinator: coordinator}
+		options := acp.ListenOptions{Token: token, OrphanAfter: orphanAfter, Coordinator: coordinator, Thread: thread}
 		if spec == "" {
 			// --viewers alone ignores the variable: stdio, with or without
 			// a viewer socket of its own.
 			if viewers == "" {
-				return acpRunner(ctx, stdin, stdout, stderr, acp.RunOptions{Coordinator: coordinator})
+				return acpRunner(ctx, stdin, stdout, stderr, acp.RunOptions{Coordinator: coordinator, Thread: thread})
 			}
 			path, err := acpUnixViewerPath(viewers, "--viewers")
 			if err != nil {
 				return err
 			}
-			return acpViewersRunner(ctx, stdin, stdout, stderr, path, acp.RunOptions{Coordinator: coordinator})
+			return acpViewersRunner(ctx, stdin, stdout, stderr, path, acp.RunOptions{Coordinator: coordinator, Thread: thread})
 		}
 		network, addr, err := acp.ParseListenAddr(spec)
 		if err != nil {
@@ -803,26 +810,36 @@ func acpOrphanAfterSpec(args []string) (time.Duration, error) {
 // off. An absent flag is false, so every existing acp invocation keeps its
 // shape.
 func acpCoordinatorFlag(args []string) (bool, error) {
-	coordinator := false
-	set := func(value string) error {
-		parsed, err := strconv.ParseBool(value)
+	return acpBoolFlag(args, "--coordinator")
+}
+
+// acpThreadFlag extracts the boolean --thread flag from the acp subcommand's
+// arguments, like --coordinator.
+func acpThreadFlag(args []string) (bool, error) {
+	return acpBoolFlag(args, "--thread")
+}
+
+func acpBoolFlag(args []string, name string) (bool, error) {
+	value := false
+	set := func(raw string) error {
+		parsed, err := strconv.ParseBool(raw)
 		if err != nil {
-			return fmt.Errorf("marshal acp: --coordinator takes a boolean, got %q", value)
+			return fmt.Errorf("marshal acp: %s takes a boolean, got %q", name, raw)
 		}
-		coordinator = parsed
+		value = parsed
 		return nil
 	}
 	for i := 0; i < len(args); i++ {
 		switch {
-		case args[i] == "--coordinator":
-			coordinator = true
-		case strings.HasPrefix(args[i], "--coordinator="):
-			if err := set(strings.TrimPrefix(args[i], "--coordinator=")); err != nil {
+		case args[i] == name:
+			value = true
+		case strings.HasPrefix(args[i], name+"="):
+			if err := set(strings.TrimPrefix(args[i], name+"=")); err != nil {
 				return false, err
 			}
 		}
 	}
-	return coordinator, nil
+	return value, nil
 }
 
 // recordPermanentTrust writes a permanent trust record for the current

@@ -1015,6 +1015,34 @@ func (s *Server) marshalBindingIn(binding MarshalSessionBinding, projectID strin
 	if binding.ProjectID == projectID {
 		return binding, true
 	}
+	if threadID := strings.TrimSpace(binding.ThreadID); threadID != "" {
+		rec, err := s.threadRecordByID(threadID)
+		if err != nil || rec.Closed {
+			return MarshalSessionBinding{}, false
+		}
+		if len(rec.ProjectIDs) > 0 {
+			allowed := false
+			for _, id := range rec.ProjectIDs {
+				if id == projectID {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return MarshalSessionBinding{}, false
+			}
+		} else {
+			if s == nil || s.fleet == nil || s.fleet.ws == nil {
+				return MarshalSessionBinding{}, false
+			}
+			if _, ok := s.fleet.ws.ProjectRootByID(projectID); !ok {
+				return MarshalSessionBinding{}, false
+			}
+		}
+		moved := binding
+		moved.ProjectID = projectID
+		return moved, true
+	}
 	if strings.TrimSpace(binding.CoordinatorTaskID) == "" {
 		return MarshalSessionBinding{}, false
 	}
@@ -1095,7 +1123,21 @@ func (s *Server) withAuthorizedToolDiscard(c MCPClient, projectID, requestID str
 // changed therefore sees the change at its next listing.
 func (s *Server) factoryToolProjectsBuiltin(w http.ResponseWriter, principal mcpPrincipal, id json.RawMessage) {
 	bindings := []MarshalSessionBinding{principal.Binding}
-	if strings.TrimSpace(principal.Binding.CoordinatorTaskID) != "" {
+	if threadID := strings.TrimSpace(principal.Binding.ThreadID); threadID != "" {
+		rec, err := s.threadRecordByID(threadID)
+		if err != nil || rec.Closed {
+			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
+			return
+		}
+		bindings = bindings[:0]
+		for _, projectID := range s.threadProjectsFor(rec) {
+			moved, ok := s.marshalBindingIn(principal.Binding, projectID)
+			if !ok {
+				continue
+			}
+			bindings = append(bindings, moved)
+		}
+	} else if strings.TrimSpace(principal.Binding.CoordinatorTaskID) != "" {
 		bindings = bindings[:0]
 		svc, err := s.coordinatorAvailable()
 		if err != nil {

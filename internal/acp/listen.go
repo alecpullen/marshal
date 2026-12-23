@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -40,6 +41,9 @@ type ListenOptions struct {
 	// coordinator conversation: the coordination tool set and prompt replace
 	// the standard ones (D1).
 	Coordinator bool
+	// Thread composes every runtime this host starts as a Marshal thread: the
+	// planning role's tools and prompt replace the standard ones.
+	Thread bool
 }
 
 // ListenAndServe binds addr and serves the ACP protocol over successive
@@ -80,24 +84,32 @@ func ListenAndServeWithOptions(ctx context.Context, network, addr string, opts L
 	// connection's sessions and closed after all of them (see Run).
 	hosts := app.NewHosts()
 	err = listenAndServeWithConfig(ctx, ln, runConfig{
-		startRuntime: func(_ context.Context, runtimeOpts ...app.Option) (*app.Runtime, error) {
-			runtimeOpts = append(runtimeOpts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
-			runtimeOpts = appendCoordinatorOptions(runtimeOpts, opts.Coordinator)
-			// The runtime is rooted in the host, not in the connection that
-			// asked for the session: this listener serves successive
-			// connections, and a session's turn must keep running when the one
-			// that sent its prompt closes (fast restart, R2). Rooting it in the
-			// request context would cancel the runtime's work context the
-			// moment that connection ended, ending every turn on it.
-			return app.StartRuntime(ctx, runtimeOpts...)
-		},
-		lister:      newPerCwdLister(),
-		shutdown:    connectionShutdownTimeout,
-		logger:      log,
-		agentToken:  opts.Token,
-		orphanAfter: opts.OrphanAfter,
+		startRuntime: listenerStartRuntime(ctx, trustStore, log, hosts, opts),
+		lister:       newPerCwdLister(),
+		shutdown:     connectionShutdownTimeout,
+		logger:       log,
+		agentToken:   opts.Token,
+		orphanAfter:  opts.OrphanAfter,
 	})
 	return errors.Join(err, closeHosts(hosts))
+}
+
+// listenerStartRuntime returns the StartRuntime a listening host hands each
+// session: it adds the host's trust store and project-host registry and the
+// role options the listener was given. Every listener uses this one closure, so
+// a role flag cannot be applied on one path and silently dropped on another.
+//
+// The runtime is rooted in the host, not in the connection that asked for the
+// session: a listener serves successive connections, and a session's turn must
+// keep running when the one that sent its prompt closes (fast restart, R2).
+// Rooting it in the request context would cancel the runtime's work context the
+// moment that connection ended, ending every turn on it.
+func listenerStartRuntime(ctx context.Context, trustStore *trust.Store, log *slog.Logger, hosts *app.Hosts, opts ListenOptions) func(context.Context, ...app.Option) (*app.Runtime, error) {
+	return func(_ context.Context, runtimeOpts ...app.Option) (*app.Runtime, error) {
+		runtimeOpts = append(runtimeOpts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
+		runtimeOpts = appendRoleOptions(runtimeOpts, opts.Coordinator, opts.Thread)
+		return app.StartRuntime(ctx, runtimeOpts...)
+	}
 }
 
 // listenUnix prepares and binds a unix socket the way ListenAndServe always
@@ -285,19 +297,24 @@ func ListenAndServeWithViewersOptions(ctx context.Context, network, addr, viewer
 	// One project-host registry for the process, shared by every
 	// connection's sessions and closed after all of them (see Run).
 	hosts := app.NewHosts()
+	cfg := listenWithViewersConfig(ctx, log, home, trustStore, hosts, viewerLn, opts)
+	err = listenAndServeWithConfig(ctx, ln, cfg)
+	return errors.Join(err, closeHosts(hosts))
+}
+
+// listenWithViewersConfig assembles the run configuration of a control-socket
+// host that also serves a viewer socket beside it. Every runtime it starts goes
+// through listenerStartRuntime, so the role flags reach this path too.
+func listenWithViewersConfig(ctx context.Context, log *slog.Logger, home string, trustStore *trust.Store,
+	hosts *app.Hosts, viewerLn net.Listener, opts ListenOptions) runConfig {
 	cfg := runConfig{
-		startRuntime: func(_ context.Context, opts ...app.Option) (*app.Runtime, error) {
-			opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
-			// Rooted in the host, not in the connection that asked for the
-			// session, for listenAndServeWithConfig's reason (fast restart, R2).
-			return app.StartRuntime(ctx, opts...)
-		},
-		lister:      newPerCwdLister(),
-		shutdown:    connectionShutdownTimeout,
-		logger:      log,
-		viewers:     viewerLn,
-		agentToken:  opts.Token,
-		orphanAfter: opts.OrphanAfter,
+		startRuntime: listenerStartRuntime(ctx, trustStore, log, hosts, opts),
+		lister:       newPerCwdLister(),
+		shutdown:     connectionShutdownTimeout,
+		logger:       log,
+		viewers:      viewerLn,
+		agentToken:   opts.Token,
+		orphanAfter:  opts.OrphanAfter,
 		// Only a container's agent is held to the container allowlist: its
 		// viewers are a relay from a container (decision 4). A host agent's and
 		// a project child's viewers are the owner's own clients, so they keep
@@ -317,8 +334,7 @@ func ListenAndServeWithViewersOptions(ctx context.Context, network, addr, viewer
 		cfg.dataDir = hostCfg.dataDir
 		cfg.resumeDetached = hostCfg.resumeDetached
 	}
-	err = listenAndServeWithConfig(ctx, ln, cfg)
-	return errors.Join(err, closeHosts(hosts))
+	return cfg
 }
 
 // ParseListenAddr splits a "unix:///path" or "tcp://host:port" listen

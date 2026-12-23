@@ -308,6 +308,10 @@ type MarshalSessionBinding struct {
 	// this binding belongs to. A binding that names none is a project
 	// session's.
 	CoordinatorTaskID string `json:"coordinatorTaskId,omitempty"`
+	// ThreadID is the Marshal thread whose session this binding belongs to. A
+	// binding that names one has no CoordinatorTaskID and reaches only the
+	// thread's own projects.
+	ThreadID string `json:"threadId,omitempty"`
 }
 
 // MarshalConnectionStatus is what the control plane reports about one built-in

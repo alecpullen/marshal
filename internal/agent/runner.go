@@ -1177,6 +1177,13 @@ func (r *Runner) role() AgentRole {
 	return r.Role
 }
 
+// conversational reports whether the runner's role talks with a person: it may
+// ask, be steered, and keeps the earlier turns' tool ledger.
+func (r *Runner) conversational() bool {
+	role := r.role()
+	return role == RoleGeneral || role == RoleThread
+}
+
 // noteToolImages keeps the images of the most recent image-bearing tool
 // result. It is called from the one place a registry.ToolResult becomes wire
 // messages, so the retained set is exactly what this run surfaced.
@@ -1532,7 +1539,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	// cleanup (the interruption a final answer races must still be able to land)
 	// and is closed exactly once, after operation cleanup has run.
 	phases.begin("register")
-	if r.EnableSteering && r.role() == RoleGeneral && r.State != nil && r.State.SubagentDepth() == 0 {
+	if r.EnableSteering && r.conversational() && r.State != nil && r.State.SubagentDepth() == 0 {
 		if _, inherited := session.OperationFromContext(ctx); !inherited {
 			if turnID, err := r.State.BeginSteeringTurn(ctx); err == nil {
 				r.steeringTurnID = turnID
@@ -1826,7 +1833,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	r.packFrozenAbsent = r.contextPackMsgIndex < 0
 	messages = r.appendSkillBodies(messages)
 	phases.begin("history")
-	if r.role() == RoleGeneral {
+	if r.conversational() {
 		// Task 4/A2: load the cross-turn ledger. Best-effort — a DB
 		// error here falls back to the legacy placeholder rather than
 		// failing the turn.
@@ -1958,7 +1965,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			messages = r.setContextPackMessage(messages, updatedPack)
 			r.freezeContextPackMessage()
 			messages = r.appendSkillBodies(messages)
-			if r.role() == RoleGeneral {
+			if r.conversational() {
 				var ledger map[int64][]db.ToolAuditEntry
 				if r.State != nil && r.State.DB() != nil && r.State.SessionID() != "" {
 					if got, err := r.State.DB().LoadAllTurnToolAudit(r.State.SessionID()); err == nil {
@@ -2806,7 +2813,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				return finalized, err
 			}
 		case ActionAskUser:
-			if r.role() != RoleGeneral {
+			if !r.conversational() {
 				chargeRejectedAction("ask_user rejected: role")
 				messages = append(messages, BuildCorrectionMessage(fmt.Errorf("ask_user is not available for the %s role; proceed with your best judgment or report findings", r.role())))
 				if consecutiveParseFailures >= maxConsecutiveParseFailures {
@@ -2864,7 +2871,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				messages = append(messages, schema.ChatMessage{Role: schema.RoleUser, Content: "User answered: " + answer})
 			}
 		case ActionQuestionAsk:
-			if r.role() != RoleGeneral {
+			if !r.conversational() {
 				chargeRejectedAction("question.ask rejected: role")
 				messages = append(messages, BuildCorrectionMessage(fmt.Errorf("question.ask is not available for the %s role; proceed with your best judgment or report findings", r.role())))
 				if consecutiveParseFailures >= maxConsecutiveParseFailures {
@@ -3010,7 +3017,7 @@ func (r *Runner) maybeFinalizeOnStall(ctx context.Context, p provider.Provider, 
 	}
 	r.withStats(func(s *turnStats) { s.m.HardStalls++ })
 
-	if r.role() == RoleGeneral && !r.State.InteractionState().Auto {
+	if r.conversational() && !r.State.InteractionState().Auto {
 		question := fmt.Sprintf(
 			"I appear to be stuck: I have repeated %s with args %s without making progress. Reply with guidance on how to proceed, or send an empty reply to stop and get a summary of progress so far.",
 			name, args,

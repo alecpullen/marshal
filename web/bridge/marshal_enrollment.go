@@ -162,6 +162,21 @@ func (e *marshalEnrollments) revoke(clientID string) bool {
 	return ok
 }
 
+// revokeThread drops every enrollment whose binding belongs to one thread and
+// answers the client IDs it dropped.
+func (e *marshalEnrollments) revokeThread(threadID string) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var dropped []string
+	for clientID, record := range e.byClient {
+		if record.binding.ThreadID == threadID {
+			dropped = append(dropped, clientID)
+			delete(e.byClient, clientID)
+		}
+	}
+	return dropped
+}
+
 // markPresented records the first time this credential authenticated a request
 // on this generation. Later presentations do not rewrite it, and an unknown or
 // revoked client records nothing: a revoked enrollment is never resurrected.
@@ -215,9 +230,11 @@ func (e *marshalEnrollments) len() int {
 // to. It is derived from the binding, so re-enrolling the same session replaces
 // its record instead of accumulating one credential per attempt.
 func marshalEnrollmentClientID(binding MarshalSessionBinding) string {
-	h := sha256.Sum256([]byte(strings.Join([]string{
-		binding.InstanceID, binding.ProjectID, binding.SessionID, binding.WorkerID,
-	}, "\x00")))
+	parts := []string{binding.InstanceID, binding.ProjectID, binding.SessionID, binding.WorkerID}
+	if binding.ThreadID != "" {
+		parts = append(parts, binding.ThreadID)
+	}
+	h := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return marshalClientPrefix + hex.EncodeToString(h[:12])
 }
 
@@ -302,11 +319,23 @@ func (s *Server) enrollMarshalSession(req MarshalEnrollmentRequest) (MarshalEnro
 		return MarshalEnrollmentResponse{State: marshalStateUnavailable}, nil
 	}
 
-	// A thread's working directory is not a project either, and a thread has
-	// no factory access yet: the planning role and its access come with the
-	// next plan, so enrollment answers unavailable and issues nothing.
-	if s.fleet.isThreadRoot(req.ProjectRoot) {
-		return MarshalEnrollmentResponse{State: marshalStateUnavailable}, nil
+	// A thread's working directory is not a project: the thread enrolls under
+	// its own id while it is open and either this is its stored session or its
+	// session is being opened, exactly as the coordinator's check does. Any
+	// other claim on that root is refused.
+	if rec, ok := s.threadForRoot(req.ProjectRoot); ok {
+		if rec.Closed {
+			return MarshalEnrollmentResponse{State: marshalStateUnavailable}, nil
+		}
+		svc, err := s.threadAvailable()
+		if err != nil {
+			return MarshalEnrollmentResponse{State: marshalStateUnavailable}, nil
+		}
+		opening := svc.isOpening(rec.ID)
+		if !opening && strings.TrimSpace(rec.SessionID) != sessionID {
+			return MarshalEnrollmentResponse{}, errMarshalEnrollmentRefused
+		}
+		return s.enrollThreadSession(rec, instanceID, generation, sessionID)
 	}
 
 	// A coordinator task's own working directory is never a project: the host's
@@ -445,6 +474,24 @@ func (s *Server) enrollCoordinatorSession(task contract.CoordinatorTask, instanc
 	return s.issueMarshalCredential(binding)
 }
 
+// enrollThreadSession binds one Marshal thread's session to the thread. The
+// binding carries the thread's id, no coordinator task, and the thread's first
+// project; each call still resolves the thread's own projects and access.
+func (s *Server) enrollThreadSession(rec threadRecord, instanceID, generation, sessionID string) (MarshalEnrollmentResponse, error) {
+	projects := s.threadProjectsFor(rec)
+	if len(projects) == 0 {
+		return MarshalEnrollmentResponse{State: marshalStateUnavailable}, nil
+	}
+	binding := MarshalSessionBinding{
+		InstanceID: instanceID,
+		ProjectID:  projects[0],
+		SessionID:  sessionID,
+		ThreadID:   rec.ID,
+		Generation: generation,
+	}
+	return s.issueMarshalCredential(binding)
+}
+
 // issueMarshalCredential mints one binding's credential and records it. The
 // client record is persisted (so the credential authenticates at /mcp); the
 // binding is not, so a restart leaves the record with no authority at all.
@@ -516,6 +563,19 @@ func (s *Server) revokeMarshalClient(clientID string) {
 	}
 	if s.fleet != nil {
 		_ = s.fleet.ws.DeleteClient(clientID)
+	}
+}
+
+// revokeThreadAccess ends every credential a thread holds, so closing or
+// deleting the thread ends its access at once.
+func (s *Server) revokeThreadAccess(threadID string) {
+	if s == nil || s.marshalEnroll == nil || strings.TrimSpace(threadID) == "" {
+		return
+	}
+	for _, clientID := range s.marshalEnroll.revokeThread(threadID) {
+		if s.fleet != nil {
+			_ = s.fleet.ws.DeleteClient(clientID)
+		}
 	}
 }
 

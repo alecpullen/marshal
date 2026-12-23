@@ -182,11 +182,15 @@ func (f *Fleet) projectChildForRoot(root, socket string) (*Child, error) {
 		return f.newProjectChild(root, socket)
 	}
 	args := []string{"--viewers", "unix://" + socket}
-	if f.isCoordinatorRoot(root) || f.isThreadRoot(root) {
+	if f.isThreadRoot(root) {
+		// A thread's child composes Marshal's thread role: the planning tools
+		// and prompt, with its projects given as additional directories. It is
+		// closed when nobody needs it.
+		args = append(args, "--thread")
+	} else if f.isCoordinatorRoot(root) {
 		// A coordinator child composes Marshal's coordinator conversation
 		// (D1): the agent takes the coordination role and its session
-		// opens under the task's own working directory. A thread's child
-		// runs the same way and is closed when nobody needs it.
+		// opens under the task's own working directory.
 		args = append(args, "--coordinator")
 	}
 	return &Child{

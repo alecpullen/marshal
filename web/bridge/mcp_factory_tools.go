@@ -1356,8 +1356,10 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 	}
 	// A draft the primary conversation created is one of the things the bridge
 	// records Marshal did on its own (D11): the journal accepted it, so it is the
-	// record, once per request id.
+	// record, once per request id. A thread's own draft is added to its record
+	// for display.
 	s.recordMarshalDraftAction(c, a.RequestID, item)
+	s.noteThreadDraft(c, item)
 	result := factoryToolStored(a.ProjectID, s.factoryToolLink(item.ID), item)
 	result.PlanCheck = s.factoryToolPlanCheck(item)
 	writeFactoryToolResult(w, id, result)

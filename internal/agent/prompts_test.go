@@ -411,6 +411,7 @@ func TestBuildSystemPromptEachRoleHasAllowedActions(t *testing.T) {
 		RoleImplementer: "Allowed actions for this role: tool_call, patch, final",
 		RoleTester:      "Allowed actions for this role: tool_call, final",
 		RoleReviewer:    "Allowed actions for this role: tool_call, final",
+		RoleThread:      "Allowed actions for this role: answer, tool_call, final, ask_user",
 	}
 
 	for role, want := range expected {
@@ -423,6 +424,35 @@ func TestBuildSystemPromptEachRoleHasAllowedActions(t *testing.T) {
 	}
 }
 
+// TestBuildSystemPromptThreadIsNotTheGeneralAgent pins the thread role's own
+// prompt entry: a thread is told what it is and may not be handed the general
+// agent's identity, patch action or shell example.
+func TestBuildSystemPromptThreadIsNotTheGeneralAgent(t *testing.T) {
+	for _, nativeTools := range []bool{false, true} {
+		content := BuildSystemPrompt(RoleThread, dummyTools(), nil, nil, nativeTools).Content
+		if strings.Contains(content, "You are the general agent") {
+			t.Errorf("native=%v: thread prompt carries the general agent focus", nativeTools)
+		}
+		if !strings.Contains(content, "You are a Marshal thread") {
+			t.Errorf("native=%v: thread prompt lacks its own focus", nativeTools)
+		}
+		idx := strings.Index(content, "Allowed actions for this role: ")
+		if idx == -1 {
+			t.Fatalf("native=%v: no allowed actions line", nativeTools)
+		}
+		line := content[idx:]
+		if nl := strings.Index(line, "\n"); nl != -1 {
+			line = line[:nl]
+		}
+		if strings.Contains(line, "patch") {
+			t.Errorf("native=%v: thread allowed actions list patch: %q", nativeTools, line)
+		}
+		if nativeTools && !strings.Contains(content, "Use the available native tools") {
+			t.Errorf("native=%v: thread prompt lacks the native output format", nativeTools)
+		}
+	}
+}
+
 func TestBuildSystemPromptNativeModeOmitsPatchFromAllowedActions(t *testing.T) {
 	expected := map[AgentRole]string{
 		RoleGeneral:     "Allowed actions for this role: answer, tool_call, final, ask_user",
@@ -430,6 +460,7 @@ func TestBuildSystemPromptNativeModeOmitsPatchFromAllowedActions(t *testing.T) {
 		RoleImplementer: "Allowed actions for this role: tool_call, final",
 		RoleTester:      "Allowed actions for this role: tool_call, final",
 		RoleReviewer:    "Allowed actions for this role: tool_call, final",
+		RoleThread:      "Allowed actions for this role: answer, tool_call, final, ask_user",
 	}
 
 	for role, want := range expected {

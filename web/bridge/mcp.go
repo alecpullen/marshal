@@ -206,8 +206,11 @@ func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 		tools := mcpToolDefinitionsFor(principal, s.factoryAuth)
 		// A coordinator conversation is offered its own read tool and nothing
 		// it could mutate with: the list is added only for a verified built-in
-		// session whose daemon-minted session names a coordinated task.
-		tools = append(tools, s.coordinatorToolDefinitions(principal)...)
+		// session whose daemon-minted session names a coordinated task. A
+		// thread is offered only the thread's own tools.
+		if !(principal.Builtin && strings.TrimSpace(principal.Binding.ThreadID) != "") {
+			tools = append(tools, s.coordinatorToolDefinitions(principal)...)
+		}
 		writeRPC(w, id, map[string]any{"tools": tools}, nil)
 	case "tools/call":
 		s.mcpToolCall(w, r, principal.Client, req)

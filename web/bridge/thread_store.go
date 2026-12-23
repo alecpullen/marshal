@@ -49,6 +49,7 @@ var (
 	errThreadInput             = errors.New("bridge: invalid thread request")
 	errThreadUnknownProject    = errors.New("bridge: thread names an unknown project")
 	errThreadUnsupportedRunner = errors.New("bridge: this runner cannot run a thread yet")
+	errThreadSubmitted         = errors.New("bridge: the thread has submitted items")
 )
 
 // threadRecord is what thread.json holds.
@@ -63,7 +64,9 @@ type threadRecord struct {
 	SessionID   string            `json:"sessionId,omitempty"`
 	Closed      bool              `json:"closed,omitempty"`
 	Failure     string            `json:"failure,omitempty"` // the last failure's reason
-	RestartedAt *time.Time        `json:"restartedAt,omitempty"`
+	// ItemIDs are the drafts this thread created, for display.
+	ItemIDs     []string   `json:"itemIds,omitempty"`
+	RestartedAt *time.Time `json:"restartedAt,omitempty"`
 	// NoticeRequestID is the pending request the restart notice was added to.
 	// NoticeText is the whole composed text that was first sent, and
 	// NoticeSource is sendFingerprint of the person's own message without the
@@ -310,6 +313,7 @@ func (s *threadStore) Update(id string, change func(*threadRecord) bool) (thread
 	}
 	next := rec
 	next.ProjectIDs = append([]string(nil), rec.ProjectIDs...)
+	next.ItemIDs = append([]string(nil), rec.ItemIDs...)
 	next.Options = cloneThreadOptions(rec.Options)
 	if rec.RestartedAt != nil {
 		at := *rec.RestartedAt

@@ -42,12 +42,15 @@ const threadRestartNotice = "This conversation was started again and its earlier
 
 // composeThreadNotice builds the body of the first message after a session
 // restart: the notice, the person's recent messages and the message itself.
-func composeThreadNotice(recent []string, text string) string {
+func composeThreadNotice(recent []string, text string, hasDocuments bool) string {
 	var b strings.Builder
 	b.WriteString(threadRestartNotice)
 	for _, line := range recent {
 		b.WriteString("\n- ")
 		b.WriteString(line)
+	}
+	if hasDocuments {
+		b.WriteString("\nIts documents are saved. Read them with thread_documents and thread_read_document.")
 	}
 	b.WriteString("\n\n")
 	b.WriteString(text)
@@ -75,6 +78,12 @@ type threadService struct {
 	mu      sync.Mutex
 	locks   map[string]*sync.Mutex
 	retries map[string]*threadRetry
+
+	// openingMu guards opening, the threads whose session is being opened
+	// right now, so the enrollment the agent makes during session/new binds to
+	// its own thread while its stored session id is still empty.
+	openingMu sync.Mutex
+	opening   map[string]bool
 }
 
 func newThreadService(fleet *Fleet, stateDir string, now func() time.Time) *threadService {
@@ -94,6 +103,29 @@ func newThreadService(fleet *Fleet, stateDir string, now func() time.Time) *thre
 	}
 	svc.store = store
 	return svc
+}
+
+// beginOpening marks one thread's session as being opened and returns the
+// release that clears the mark.
+func (svc *threadService) beginOpening(threadID string) func() {
+	svc.openingMu.Lock()
+	if svc.opening == nil {
+		svc.opening = map[string]bool{}
+	}
+	svc.opening[threadID] = true
+	svc.openingMu.Unlock()
+	return func() {
+		svc.openingMu.Lock()
+		delete(svc.opening, threadID)
+		svc.openingMu.Unlock()
+	}
+}
+
+// isOpening reports whether one thread's session is being opened.
+func (svc *threadService) isOpening(threadID string) bool {
+	svc.openingMu.Lock()
+	defer svc.openingMu.Unlock()
+	return svc.opening[threadID]
 }
 
 // lockThread serializes thread delivery and mutations per thread.
@@ -166,6 +198,13 @@ func (s *Server) threadSetup(fleet *Fleet) {
 	svc.onTurnEnd = s.threadSessionTurnEnded
 	s.threads = svc
 	fleet.threads.Store(svc)
+	if s.factoryAuth != nil && svc.store != nil {
+		store := svc.store
+		s.factoryAuth.threadOpen = func(threadID string) bool {
+			rec, err := store.Get(threadID)
+			return err == nil && !rec.Closed
+		}
+	}
 	s.threadRoutes()
 }
 
@@ -327,6 +366,8 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 	if current.Closed {
 		return nil, current, errThreadClosed
 	}
+	releaseOpen := svc.beginOpening(current.ID)
+	defer releaseOpen()
 	workDir := svc.store.WorkDir(current.ID)
 	if reg, ok := s.threadServing(current, workDir); ok {
 		return reg, current, nil
@@ -469,7 +510,11 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 			s.threadUpdated()
 			return
 		}
-		body.Text = composeThreadNotice(recent, msg.Text)
+		hasDocuments := false
+		if docs, derr := svc.store.Documents(id); derr == nil && len(docs) > 0 {
+			hasDocuments = true
+		}
+		body.Text = composeThreadNotice(recent, msg.Text, hasDocuments)
 		text := body.Text
 		// Store the whole composed text and the person's own fingerprint before
 		// the send, and never rewrite them for this request ID. If the write
@@ -665,9 +710,15 @@ func (s *Server) threadView(rec threadRecord) contract.Thread {
 		Revision:    rec.Revision,
 		CreatedAt:   rec.CreatedAt,
 		ActiveAt:    rec.ActiveAt,
+		ItemIDs:     append([]string(nil), rec.ItemIDs...),
 	}
 	if view.ProjectIDs == nil {
 		view.ProjectIDs = []string{}
+	}
+	if svc, err := s.threadAvailable(); err == nil {
+		if docs, derr := svc.store.Documents(rec.ID); derr == nil {
+			view.Documents = len(docs)
+		}
 	}
 	view.State, view.Line = s.threadState(rec)
 	return view
@@ -751,6 +802,8 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("POST /api/threads", s.threadCreate)
 	s.mux.HandleFunc("GET /api/threads/{id}", s.threadGet)
 	s.mux.HandleFunc("PATCH /api/threads/{id}", s.threadRename)
+	s.mux.HandleFunc("GET /api/threads/{id}/documents", s.threadDocumentsList)
+	s.mux.HandleFunc("GET /api/threads/{id}/documents/{document}", s.threadDocumentGet)
 	s.mux.HandleFunc("POST /api/threads/{id}/messages", s.threadMessage)
 	s.mux.HandleFunc("POST /api/threads/{id}/open", s.threadOpen)
 	s.mux.HandleFunc("POST /api/threads/{id}/close", s.threadClose)
@@ -773,6 +826,14 @@ func writeThreadError(w http.ResponseWriter, err error) {
 		status, code = http.StatusBadRequest, "unknown_project"
 	case errors.Is(err, errThreadUnsupportedRunner):
 		status, code = http.StatusBadRequest, "unsupported_runner"
+	case errors.Is(err, errThreadDocumentUnknown):
+		status, code = http.StatusNotFound, "not_found"
+	case errors.Is(err, errThreadDocumentStale):
+		status, code = http.StatusConflict, "stale"
+	case errors.Is(err, errThreadSubmitted):
+		status, code = http.StatusConflict, "submitted"
+	case errors.Is(err, errThreadDocument):
+		status, code = http.StatusBadRequest, "invalid_document"
 	case errors.Is(err, ErrCoordinatorUnavailable):
 		status, code = http.StatusServiceUnavailable, "unavailable"
 	}
@@ -982,6 +1043,7 @@ func (s *Server) threadClose(w http.ResponseWriter, r *http.Request) {
 		s.threadUpdated()
 		s.threadCancelAndClose(rec)
 	}
+	s.revokeThreadAccess(id)
 	writeJSON(w, http.StatusOK, s.threadView(rec))
 }
 
@@ -1018,6 +1080,10 @@ func (s *Server) threadDelete(w http.ResponseWriter, r *http.Request) {
 		writeThreadError(w, err)
 		return
 	}
+	if len(rec.ItemIDs) > 0 {
+		writeThreadError(w, errThreadSubmitted)
+		return
+	}
 	if !rec.Closed {
 		if updated, uerr := svc.store.Update(id, func(rec *threadRecord) bool {
 			if rec.Closed {
@@ -1029,6 +1095,7 @@ func (s *Server) threadDelete(w http.ResponseWriter, r *http.Request) {
 			rec = updated
 		}
 	}
+	s.revokeThreadAccess(id)
 	if s.fleet != nil {
 		workDir := svc.store.WorkDir(id)
 		if pc := s.fleet.projectChild(workDir); pc != nil {

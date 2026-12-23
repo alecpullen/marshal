@@ -1567,7 +1567,7 @@ func (r *Runner) toolCallOutcomeMessage(call schema.ToolCall, err error) schema.
 func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolCall) (_ schema.ChatMessage, returnedErr error) {
 	timing := toolTiming{now: r.Now, started: r.Now(), tool: "question.ask", callID: call.ID}
 	defer func() { timing.emit(r.State.Logger(), returnedErr) }()
-	if r.role() != RoleGeneral {
+	if !r.conversational() {
 		reason := fmt.Sprintf("%s is not available for the %s role", call.Name, r.role())
 		r.rejectedQuestionAsk(call, reason)
 		return BuildNativeToolErrorMessage(call.Name, reason, call.ID), nil

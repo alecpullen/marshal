@@ -771,6 +771,80 @@ func releaseHeldItemForTest(t *testing.T, store *FactoryStore, requestID string,
 	return saved
 }
 
+// unnamedReleaseEffects answers the branch read a release_hold makes: the
+// branch is still at the head the hold recorded.
+type unnamedReleaseEffects struct {
+	*loopEffects
+	head string
+}
+
+func (f *unnamedReleaseEffects) holdReleaseRead(_ context.Context, _ FactoryItem) (*factoryHoldReleaseEvidence, error) {
+	return &factoryHoldReleaseEvidence{RemoteHead: f.head}, nil
+}
+
+func TestUnnamedHoldIsReleasedEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	store := actionStore(t)
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	item := statusItem(t, store, "hold-unnamed-e2e", func(dst *FactoryItem) error {
+		fixture := releaseTestItemNoT(t, "aaaa", now)
+		fixture.ID = dst.ID
+		fixture.Version = dst.Version
+		fixture.Draft = dst.Draft
+		fixture.Hold = nil
+		*dst = fixture
+		return nil
+	})
+	effects := &unnamedReleaseEffects{loopEffects: &loopEffects{store: store}, head: "aaaa"}
+	controller := NewFactoryController(store, effects, func() time.Time { return now })
+	p := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorUnidentified}}
+	held, err := controller.command(ctx, item.ID, FactoryCommand{
+		RequestID: "hold-unnamed-e2e-cmd", Kind: "hold", ExpectedVersion: item.Version, Reason: "fixing the UI by hand",
+	}, p)
+	if err != nil {
+		t.Fatalf("hold: %v", err)
+	}
+	if held.Hold == nil || held.Hold.Owner.Kind != contract.ActorUnidentified {
+		t.Fatalf("hold = %+v, want an unidentified owner", held.Hold)
+	}
+	api := &factoryAPI{store: store}
+	status, ok := api.Statuses(ctx).Statuses[item.ID]
+	if !ok {
+		t.Fatal("the status route serves no status for the held item")
+	}
+	listed := false
+	for _, kind := range status.OwnerActions {
+		if kind == "release_hold" {
+			listed = true
+		}
+	}
+	if !listed {
+		t.Fatalf("owner actions = %v, want release_hold listed", status.OwnerActions)
+	}
+	released, err := controller.command(ctx, item.ID, FactoryCommand{
+		RequestID: "release-unnamed-e2e", Kind: "release_hold", ExpectedVersion: held.Version, Reason: "done",
+		Hold: &contract.FactoryHoldCommand{HoldID: held.Hold.ID, Mode: contract.FactoryReleaseContinue},
+	}, p)
+	if err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if released.Hold != nil {
+		t.Fatalf("release kept the hold: %+v", released.Hold)
+	}
+	if released.State != "checking" {
+		t.Fatalf("state = %q, want the item to go on from checking", released.State)
+	}
+	var message string
+	for _, ev := range released.History {
+		if ev.Kind == "hold_released" {
+			message = ev.Message
+		}
+	}
+	if !strings.HasPrefix(message, "released the hold held by ") {
+		t.Fatalf("hold_released = %q, want the owner's own wording", message)
+	}
+}
+
 func TestUnnamedReleaseIsNotSomeoneElse(t *testing.T) {
 	rig, store := startFactoryOccurrenceRig(t, "https://home.example/")
 	now := rig.f.now()

@@ -19,6 +19,7 @@ HoldView _hold({
   String kind = 'person',
   String? name = 'sam',
   String caller = 'sam',
+  Actor? callerActor,
 }) => HoldView.of(
   FactoryItem.fromJson({
     ...factoryItem().toJson(),
@@ -41,9 +42,11 @@ HoldView _hold({
     actions: ['take_over'],
     ownerActions: ['extend_hold', 'release_hold', 'take_over'],
   ),
-  caller: kind == 'unidentified'
-      ? const Actor(kind: 'unidentified')
-      : Actor(kind: 'person', name: caller),
+  caller:
+      callerActor ??
+      (kind == 'unidentified'
+          ? const Actor(kind: 'unidentified')
+          : Actor(kind: 'person', name: caller)),
   callerState: CallerState.known,
 )!;
 
@@ -163,7 +166,7 @@ void main() {
     expect(commands.sent, ['take_over hold-1 sam is away']);
   });
 
-  testWidgets('with names off a refused extend says why and how to fix it', (
+  testWidgets('with names off an unnamed caller confirms before extending', (
     tester,
   ) async {
     await _pump(
@@ -171,9 +174,58 @@ void main() {
       HoldAsk.extend,
       _Commands(hold: _hold(kind: 'unidentified', name: null)),
     );
-    expect(find.text(namesOffWords), findsOneWidget);
+    expect(
+      find.textContaining(
+        'Names are off: anyone here may have taken this hold',
+      ),
+      findsOneWidget,
+    );
     expect(find.text(turnNamesOnWords), findsOneWidget);
+    expect(find.text(namesOffWords), findsNothing);
+    expect(_button(tester, 'Extend').onTap, isNotNull);
   });
+
+  testWidgets('with names off an unnamed caller confirms before releasing', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      HoldAsk.release,
+      _Commands(hold: _hold(kind: 'unidentified', name: null)),
+    );
+    expect(
+      find.textContaining(
+        'Names are off: anyone here may have taken this hold',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(namesOffWords), findsNothing);
+    expect(_button(tester, 'Release').onTap, isNull, reason: 'no mode yet');
+
+    await tester.tap(find.widgetWithText(Btn, handBackLabel));
+    await tester.pump();
+    expect(_button(tester, 'Release').onTap, isNotNull);
+  });
+
+  testWidgets(
+    'with names off a named caller is refused and told how to fix it',
+    (tester) async {
+      await _pump(
+        tester,
+        HoldAsk.extend,
+        _Commands(
+          hold: _hold(
+            kind: 'unidentified',
+            name: null,
+            callerActor: const Actor(kind: 'person', name: 'alex'),
+          ),
+        ),
+      );
+      expect(find.text(namesOffWords), findsOneWidget);
+      expect(find.text(turnNamesOnWords), findsOneWidget);
+      expect(_button(tester, 'Extend').onTap, isNull);
+    },
+  );
 
   testWidgets('a held item\u2019s page offers its holder release and extend', (
     tester,

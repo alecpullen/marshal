@@ -177,7 +177,7 @@ NowEntry? paletteSelectedEntry(StudioServices services, Place current) {
 /// (for the selected item), Items (visible on Now and Work), Places, then
 /// "New work item" and "Search conversations for …" (R7).
 ///
-/// [go], [openItem], [newWork] and [searchConversations] are what running an
+/// [go], [openItem], [newWork], [newWorkItem] and [searchConversations] are what running an
 /// entry does, supplied by the shell that shows the palette. [desk] is the
 /// screen's one `NowAskDesk`, so an item's action pressed from the palette is
 /// its own controller's — its confirmation, form and refusal included.
@@ -189,6 +189,7 @@ List<PaletteEntry> paletteEntries(
   void Function(Place place)? go,
   void Function(String host, String id)? openItem,
   VoidCallback? newWork,
+  VoidCallback? newWorkItem,
   void Function(String query)? searchConversations,
   NowAskDesk? desk,
 }) {
@@ -302,17 +303,26 @@ List<PaletteEntry> paletteEntries(
     entries.add(placeEntry(project.name, project.conversation));
   }
 
-  // 4. The two commands at the foot: starting work and searching conversations.
-  // Starting work is omitted when the screen has no compose capability, as
-  // its New button is.
+  // 4. The commands at the foot: starting a conversation or a work item, each
+  // omitted when the screen cannot do it, and searching conversations.
   if (newWork != null) {
     entries.add(
       PaletteEntry(
-        'New work item',
-        subtitle: 'Start an agent',
+        'New conversation',
+        subtitle: 'Start an agent and talk to it',
         group: 'Commands',
         shortcut: '⌘N',
         onRun: newWork,
+      ),
+    );
+  }
+  if (newWorkItem != null) {
+    entries.add(
+      PaletteEntry(
+        'New work item',
+        subtitle: 'Hand a plan to the factory',
+        group: 'Commands',
+        onRun: newWorkItem,
       ),
     );
   }

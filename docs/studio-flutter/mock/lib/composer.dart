@@ -150,7 +150,7 @@ class _ComposerDialogState extends State<_ComposerDialog> {
                 Btn('Cancel', onTap: () => Navigator.of(context).pop()),
                 const SizedBox(width: 8),
                 Btn(
-                  const ['Start agent', 'Start planning', 'Review handoff'][kind],
+                  const ['Start agent', 'Start planning', 'Review plan'][kind],
                   primary: true,
                   onTap: () => Navigator.of(context).pop(),
                 ),

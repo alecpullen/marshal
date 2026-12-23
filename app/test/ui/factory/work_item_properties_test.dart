@@ -170,7 +170,7 @@ void main() {
     expect(find.text('entry 8'), findsNothing);
   });
 
-  testWidgets('below medium the column follows the main one', (tester) async {
+  testWidgets('below narrow the column follows the main one', (tester) async {
     await pumpKit(
       tester,
       screen(item(), onSetPriority: (_) {}),
@@ -182,13 +182,13 @@ void main() {
     expect(
       wideProperties.dx,
       greaterThan(wideMain.dx),
-      reason: 'at or above medium the column sits to the right',
+      reason: 'at or above narrow the column sits to the right',
     );
 
     await pumpKit(
       tester,
       screen(item(), onSetPriority: (_) {}),
-      width: 900,
+      width: 780,
       height: 2400,
     );
     final narrowProperties = tester.getTopLeft(find.byType(WorkItemProperties));
@@ -196,7 +196,7 @@ void main() {
     expect(
       narrowProperties.dy,
       greaterThan(narrowMain.dy),
-      reason: 'below medium the column follows the main one',
+      reason: 'below narrow the column follows the main one',
     );
   });
 }

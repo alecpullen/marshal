@@ -54,6 +54,20 @@ void main() {
     );
   });
 
+  testWidgets('entries line up at the start on a touch layout', (tester) async {
+    await pumpKit(tester, menu(), width: 390, height: 844);
+    await tester.tap(find.byType(IconBtn));
+    await tester.pump();
+    final left = tester.getTopLeft(find.text('Investigate only')).dx;
+    for (final words in [
+      'Report the cause, change nothing',
+      'Fix with a note',
+      'Tell the worker what you suspect',
+    ]) {
+      expect(tester.getTopLeft(find.text(words)).dx, left, reason: words);
+    }
+  });
+
   testWidgets('a disabled choice says why and does nothing', (tester) async {
     await pumpKit(
       tester,

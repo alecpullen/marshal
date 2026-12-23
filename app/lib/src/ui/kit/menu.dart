@@ -40,12 +40,17 @@ class Menu extends StatefulWidget {
     super.key,
     required this.choices,
     required this.anchor,
+    this.icon = false,
     this.footer,
   });
 
   final List<MenuChoice> choices;
   final Widget Function(BuildContext context, VoidCallback toggle) anchor;
   final String? footer;
+
+  /// Whether [anchor] draws an icon button, so a bar keeps the menu beside its
+  /// title as it does an `IconBtn`.
+  final bool icon;
 
   /// The popover's width, which its explanations wrap within.
   static const double width = Layout.sidebar;

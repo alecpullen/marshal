@@ -60,10 +60,23 @@ class ShellSidebar extends StatelessWidget {
     required this.onOpenFleetInTui,
     this.host,
     this.onAddProject,
+    this.onNew,
+    this.onNewWorkItem,
     this.onLeaveSettings,
     this.now,
     this.onToggle,
+    this.onSearch,
+    this.projectFilter,
+    this.onProjectFilter,
+    this.onOpenProjectPage,
+    this.lanes = const {},
   });
+
+  final VoidCallback? onSearch;
+  final String? projectFilter;
+  final void Function(String project)? onProjectFilter;
+  final void Function(Place place)? onOpenProjectPage;
+  final Map<String, String> lanes;
 
   final NavModel nav;
   final List<HostView> hosts;
@@ -75,6 +88,8 @@ class ShellSidebar extends StatelessWidget {
   final VoidCallback onOpenFleetInTui;
   final String? host;
   final VoidCallback? onAddProject;
+  final VoidCallback? onNew;
+  final VoidCallback? onNewWorkItem;
   final VoidCallback? onLeaveSettings;
   final DateTime? now;
   final VoidCallback? onToggle;
@@ -88,6 +103,8 @@ class ShellSidebar extends StatelessWidget {
     onHost: onHost,
     onSelect: onSelect,
     onAddProject: onAddProject,
+    onNew: onNew,
+    onNewWorkItem: onNewWorkItem,
     onOpenFleetInTui: onOpenFleetInTui,
     // Settings' Back row is a way out of a place like any other, so it asks
     // the one guard through [_leave] as the rows do (design-system.md §9).
@@ -96,6 +113,11 @@ class ShellSidebar extends StatelessWidget {
     expanded: expanded,
     docked: docked,
     onToggle: onToggle,
+    onSearch: onSearch,
+    projectFilter: projectFilter,
+    onProjectFilter: onProjectFilter,
+    onOpenProjectPage: onOpenProjectPage,
+    lanes: lanes,
   );
 }
 

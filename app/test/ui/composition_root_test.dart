@@ -22,6 +22,8 @@ import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/ui/marshal/reference_picker.dart';
+import 'package:marshal_app/src/ui/shell/sidebar.dart';
+import 'package:marshal_app/src/ui/shell/keys.dart';
 import 'package:marshal_app/src/ui/shell/search_popover.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
@@ -428,6 +430,12 @@ void main() {
     await tester.pumpWidget(studio(fixture, memory: memory, factory: factory));
     await settle(tester);
 
+    Actions.invoke(
+      tester.element(find.byType(Sidebar).first),
+      const FocusSearchIntent(),
+    );
+    await tester.pump();
+    await tester.pump();
     final popover = tester.widget<SearchPopover>(find.byType(SearchPopover));
     final found = searchWork(popover.workItems, popover.workers, 'cache');
     expect(found.items, hasLength(1));

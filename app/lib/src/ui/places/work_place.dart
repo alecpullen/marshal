@@ -9,15 +9,11 @@ import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/floor_timeline_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
-import '../../model/inbox_model.dart';
-import '../../model/inbox_model.dart' as inbox;
-import '../../model/model_choices.dart';
 import '../../model/overview_model.dart';
 import '../../model/parked_transcript_store.dart';
 import '../../model/place.dart';
 import '../../model/plan_progress.dart';
 import '../../model/queue_model.dart';
-import '../../model/revision_model.dart';
 import '../../model/session_overview.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
@@ -25,10 +21,7 @@ import '../../model/thread_view_state.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
-import '../factory/revision_sheet.dart';
-import '../factory/stop_confirm.dart';
 import '../factory/hold_sheets.dart';
-import '../floor/floor_item_view.dart';
 import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
 import '../floor/work_desk.dart';
@@ -36,6 +29,7 @@ import '../now/now_asks.dart' show NowAskDesk, NowItemAsks;
 import '../floor/parked_transcript_body.dart';
 import '../floor/transcript_modal.dart';
 import '../kit/kit.dart';
+import '../shared/item_link.dart';
 import '../scope/studio_scope.dart';
 import '../shell/shell.dart' show PlaceNavigation;
 import '../thread/link_scope.dart';
@@ -167,7 +161,6 @@ class WorkPlace extends StatelessWidget {
     required this.floorQueueView,
     required this.floorGrouping,
     required this.floorFoldOverrides,
-    required this.floorPinned,
     required this.read,
     required this.failure,
     required this.floorItem,
@@ -179,7 +172,6 @@ class WorkPlace extends StatelessWidget {
     required this.reread,
     required this.copyTui,
     required this.openApproveTogether,
-    required this.askMarshalAbout,
     required this.onNewWorkOrder,
     required this.onGrouping,
     required this.onFolded,
@@ -189,7 +181,6 @@ class WorkPlace extends StatelessWidget {
     required this.onQueueViewChanged,
     required this.onSelectProject,
     required this.onSelectHost,
-    required this.onPinned,
     this.itemAsksFor,
     this.itemPageFor,
     this.draftFor,
@@ -224,7 +215,6 @@ class WorkPlace extends StatelessWidget {
   final FloorQueueView floorQueueView;
   final FloorGrouping floorGrouping;
   final Map<String, bool> floorFoldOverrides;
-  final bool floorPinned;
   final bool read;
   final String? failure;
   final ({String host, String id})? floorItem;
@@ -236,7 +226,6 @@ class WorkPlace extends StatelessWidget {
   final Future<void> Function() reread;
   final void Function(String command) copyTui;
   final void Function(String host, String? submissionID) openApproveTogether;
-  final void Function(FloorOrderSummary order) askMarshalAbout;
   final void Function(FloorModel floorModel) onNewWorkOrder;
   final ValueChanged<FloorGrouping> onGrouping;
   final ValueChanged<Map<String, bool>> onFolded;
@@ -246,7 +235,6 @@ class WorkPlace extends StatelessWidget {
   final ValueChanged<FloorQueueView> onQueueViewChanged;
   final ValueChanged<String?> onSelectProject;
   final ValueChanged<String?> onSelectHost;
-  final ValueChanged<bool> onPinned;
 
   @override
   Widget build(BuildContext context) {
@@ -474,9 +462,8 @@ class WorkPlace extends StatelessWidget {
             inboxModel.answer(ask, action, reply: reply, answers: answers),
         onSelect: showFloorItem,
         onOpenFullPage: (host, id) =>
-            navigation.go(Place(PlaceKind.thread, host: host, id: id)),
-        onOpenItem: (host, id) =>
-            navigation.go(Place(PlaceKind.thread, host: host, id: id)),
+            navigation.go(itemLink(context, host, id)),
+        onOpenItem: (host, id) => navigation.go(itemLink(context, host, id)),
         modelFor: (entry) {
           final order = entry.order;
           if (order == null) return null;
@@ -499,7 +486,6 @@ class WorkPlace extends StatelessWidget {
           allActions: tools.allActions,
           rowMenu: tools.menu,
           itemPageFor: itemPageFor,
-          detailBuilder: tools.detail,
           model: floorModel,
           now: store.now,
           seen: services.places.seen,
@@ -680,105 +666,9 @@ class WorkPlace extends StatelessWidget {
               subagentId: subagentId,
             ),
           ),
-          // The one item surface (floor-attention D5, D6): the same content as a
-          // modal, as a pinned panel and as the phone's sheet. The host builds
-          // it, because the store and the commands are the shell's; the screen
-          // decides where it opens.
-          itemBuilder:
-              (
-                order, {
-                required status,
-                required pinned,
-                required twoColumns,
-                required scrollToAsk,
-                required showTitle,
-                required onOpenItem,
-                onTogglePin,
-                onClose,
-              }) => FloorItemHost(
-                key: ValueKey('floor-item/${order.host}/${order.item.id}'),
-                order: order,
-                status: status,
-                now: store.now,
-                pinned: pinned,
-                twoColumns: twoColumns,
-                scrollToAsk: scrollToAsk,
-                showTitle: showTitle,
-                onOpenItem: onOpenItem,
-                onTogglePin: onTogglePin,
-                onClose: onClose,
-                factory: services.factory.factory,
-                inbox: services.attention.inbox,
-                // The queue is read again once a worker's request is answered: its
-                // `ask` is the bridge's answer about the fleet, which no stream
-                // carries to it.
-                onWorkerAsked: () =>
-                    unawaited(queue?.refresh() ?? Future.value()),
-                onPriorityChanged: () =>
-                    unawaited(queue?.refresh() ?? Future.value()),
-                readModels: () => retryModelChoices(
-                  services.attention.inbox.client(order.host),
-                ),
-                steerWorker: (sessionId, text) => steerWorker(
-                  services.attention.inbox.client(order.host),
-                  sessionId,
-                  text,
-                ),
-                onAttachTui: copyTui,
-                onOpenTranscript: () {
-                  final worker = order.item.workers.isEmpty
-                      ? null
-                      : order.item.workers.first;
-                  final id = worker == null || worker.agentID.trim().isEmpty
-                      ? order.item.id
-                      : worker.agentID;
-                  final orderTitle = order.item.title.trim().isEmpty
-                      ? order.code
-                      : order.item.title.trim();
-                  unawaited(
-                    _openFloorTranscriptModal(
-                      context,
-                      navigation,
-                      host: order.host,
-                      id: id,
-                      title: orderTitle,
-                      subtitle: '${order.workHost} · ${order.code}',
-                      // A host the home cannot reach has no session anything
-                      // can read now: the popup shows the last transcript the
-                      // home can read and says it is stale (multi-host
-                      // factory design H9, decision 3).
-                      unreachableHost:
-                          order.unreachableSince != null &&
-                              order.placedHost.isNotEmpty
-                          ? order.placedHost
-                          : null,
-                    ),
-                  );
-                },
-                // The full page keeps the tabs the item's own screen draws: the
-                // plan, the specification, the settings and the diff (D5).
-                onOpenFullPage: () => navigation.go(
-                  Place(PlaceKind.thread, host: order.host, id: order.item.id),
-                ),
-                // Ask Marshal (factory-manager design D10): the conversation,
-                // opened on this item, sending nothing. It is offered only when
-                // the host serves Marshal's destination and the session may read
-                // the item's project.
-                onAskMarshal: services.marshal.marshalFor == null
-                    ? null
-                    : () => askMarshalAbout(order),
-                canAskMarshal: services.marshal.canAskMarshal == null
-                    ? null
-                    : () => services.marshal.canAskMarshal!(
-                        order.host,
-                        order.item.projectRoot,
-                      ),
-              ),
-          pinned: floorPinned,
-          onPinned: onPinned,
           onCloseOrder: () => showFloorItem(null, null),
           onOpenFullPage: (host, id) =>
-              navigation.go(Place(PlaceKind.thread, host: host, id: id)),
+              navigation.go(itemLink(context, host, id)),
           // The item a link named is not on this floor: say so once, rather than
           // opening nothing (floor-attention D10).
           missingItem: missing,
@@ -1353,498 +1243,6 @@ class WorkPlace extends StatelessWidget {
   /// is the moment nothing shows it any more.
   void _hideFloorTimelines(BuildContext context) {
     StudioScope.of(context).factory.factory?.hideAllTimelines();
-  }
-}
-
-class FloorItemHost extends StatefulWidget {
-  const FloorItemHost({
-    super.key,
-    required this.order,
-    required this.status,
-    required this.now,
-    required this.pinned,
-    required this.twoColumns,
-    required this.scrollToAsk,
-    required this.showTitle,
-    this.onOpenItem,
-    this.onTogglePin,
-    this.onClose,
-    this.factory,
-    this.inbox,
-    this.onWorkerAsked,
-    this.onPriorityChanged,
-    required this.readModels,
-    required this.steerWorker,
-    required this.onAttachTui,
-    required this.onOpenTranscript,
-    required this.onOpenFullPage,
-    this.onAskMarshal,
-    this.canAskMarshal,
-  });
-
-  final FloorOrderSummary order;
-
-  /// Who has the item's next move, as the Floor's list worked it out.
-  final FloorWaitGroup status;
-  final DateTime now;
-
-  /// How the Floor is showing it: pinned to the side, in two columns, opened at
-  /// its ask, with its title in the sheet's row rather than its own header.
-  final bool pinned;
-  final bool twoColumns;
-  final bool scrollToAsk;
-  final bool showTitle;
-
-  /// Opens another item in the same view: a need or a dependent.
-  final void Function(String host, String id)? onOpenItem;
-  final VoidCallback? onTogglePin;
-  final VoidCallback? onClose;
-  final FactoryStore? factory;
-
-  /// The inbox a worker's request is answered through, as an agent's is.
-  final InboxModel? inbox;
-
-  /// Called once a worker's request was answered, so the queue that reported it
-  /// is read again.
-  final VoidCallback? onWorkerAsked;
-
-  /// Called once the item's priority moved, so the host's queue view can be
-  /// read again (factory queue priority D8).
-  final VoidCallback? onPriorityChanged;
-  final Future<List<ModelChoice>> Function() readModels;
-  final Future<void> Function(String sessionId, String text) steerWorker;
-  final void Function(String command) onAttachTui;
-  final VoidCallback onOpenTranscript;
-
-  /// Opens the full work item page, which keeps the plan, specification,
-  /// settings and diff tabs the item's own screen draws (D5).
-  final VoidCallback onOpenFullPage;
-
-  /// Opens Marshal's conversation on this host about the item (factory-manager
-  /// design D10). Null when the host serves no Marshal destination.
-  final VoidCallback? onAskMarshal;
-
-  /// Whether the session reading the Floor may read the item's project, which
-  /// is what *Ask Marshal* is offered on: a conversation that could not read
-  /// the work could not answer. Null — an app that wires no access read — hides
-  /// the action.
-  final Future<bool> Function()? canAskMarshal;
-
-  @override
-  State<FloorItemHost> createState() => _FloorItemHostState();
-}
-
-class _FloorItemHostState extends State<FloorItemHost> {
-  String? _error;
-  List<ModelChoice> _models = const [];
-
-  /// Whether this session may read the item's project, so *Ask Marshal* is
-  /// offered (factory-manager design D10). It starts false and the read is
-  /// asked once: an action that appears a moment late is better than one that
-  /// opens a conversation which cannot answer.
-  bool _canAskMarshal = false;
-
-  @override
-  void initState() {
-    super.initState();
-    // The Floor lists summaries; the inspector shows more of the order than a
-    // card does, so the order it shows is held open and read whole.
-    widget.factory?.open(widget.order.host, widget.order.item.id);
-    if (widget.factory != null) {
-      // A model list that did not arrive leaves the pickers with the refs they
-      // hold; it is not the inspector's own error to draw.
-      unawaited(
-        widget.readModels().then<void>((models) {
-          if (mounted) setState(() => _models = models);
-        }, onError: (Object _) {}),
-      );
-    }
-    final canAsk = widget.canAskMarshal;
-    if (canAsk != null) {
-      unawaited(
-        canAsk().then((allowed) {
-          if (mounted && allowed) setState(() => _canAskMarshal = true);
-        }),
-      );
-    }
-  }
-
-  @override
-  void didUpdateWidget(FloorItemHost oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final was = (oldWidget.order.host, oldWidget.order.item.id);
-    final now = (widget.order.host, widget.order.item.id);
-    if (was != now || !identical(oldWidget.factory, widget.factory)) {
-      oldWidget.factory?.close(was.$1, was.$2);
-      widget.factory?.open(now.$1, now.$2);
-    }
-  }
-
-  @override
-  void dispose() {
-    widget.factory?.close(widget.order.host, widget.order.item.id);
-    super.dispose();
-  }
-
-  Future<void> _command(Future<Object?> Function() action) async {
-    try {
-      await action();
-      if (mounted) setState(() => _error = null);
-    } catch (error) {
-      if (mounted) setState(() => _error = describeFailure(error));
-    }
-  }
-
-  /// The ask's Stop, through the sheet the work item page puts in front of the
-  /// same control: the two surfaces draw one button, so they must not differ in
-  /// what a tap costs.
-  Future<void> _confirmStop(FactoryStore store) async {
-    final host = widget.order.host;
-    final id = widget.order.item.id;
-    if (!await confirmStopWork(context)) return;
-    if (!mounted) return;
-    await _command(() => store.stopItem(host, id));
-  }
-
-  Future<void> _propose(
-    BuildContext context,
-    String host,
-    WorkItemView view, {
-    String? proposed,
-  }) async {
-    final store = widget.factory;
-    if (store == null) return;
-    final profiles = await store.verificationProfiles(host, view.projectRoot);
-    if (!context.mounted) return;
-    final model = RevisionModel(
-      approved: view.plan,
-      spec: view.spec,
-      baseRevision: view.revision,
-      baseHash: view.baseHash,
-      activeCriteria: view.acceptanceCriteria,
-      profiles: profiles,
-      submit: (plan) async {
-        await store.proposeRevision(
-          host,
-          view.id,
-          plan: plan,
-          spec: view.spec,
-          baseRevision: view.revision,
-          baseHash: view.baseHash,
-        );
-      },
-      submitWithCriteria: (plan, criteria) async {
-        await store.proposeRevision(
-          host,
-          view.id,
-          plan: plan,
-          spec: view.spec,
-          baseRevision: view.revision,
-          baseHash: view.baseHash,
-          acceptanceCriteria: criteria,
-        );
-      },
-    );
-    // The same change carried again, as the work item page's propose does: a
-    // proposal written against a revision that has moved is proposed again
-    // against the revision approved now rather than silently rebased
-    // (studio polish 4, R18).
-    if (proposed != null) model.change(proposed);
-    await showRevisionSheet(context, model);
-    model.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final order = widget.order;
-    final host = order.host;
-    final item = order.item;
-    final store = widget.factory;
-    final view = WorkItemView.of(
-      host,
-      item,
-      // The host's items go with the item, so a need's state and "Needed by"
-      // are read from the items themselves rather than guessed — the same
-      // argument the work item page makes for the same view
-      // (factory-queue decision 7).
-      items: store?.items(host: host) ?? const [],
-      held: order.held,
-      hold: order.hold,
-      // The bridge's derived status is what a stop card explains itself from
-      // (factory-legibility D1, D3).
-      status: store?.statusOf(host, item.id),
-      // The Floor lists summaries: the round list is built once the whole
-      // record has loaded, and the line above it reads before then.
-      whole: store?.isFull(host, item.id) ?? false,
-    );
-    final inbox = widget.inbox;
-    final workerAsk = order.workerAsk;
-    // The request's card follows the inbox, which keeps its sending and its
-    // failure: the Floor shows what the answer did, in the bridge's words.
-    // The answer names the worker's own session, from the item's worker
-    // record: a request's id is unique only within its session.
-    final sessionId = workerAsk == null ? '' : workerSessionOf(item, workerAsk);
-    if (inbox == null || workerAsk == null || sessionId.isEmpty) {
-      return _inspector(context, view, null);
-    }
-    return ListenableBuilder(
-      listenable: inbox,
-      builder: (context, _) => _inspector(
-        context,
-        view,
-        inbox.workerAskFor(host, workerAsk, sessionId: sessionId),
-      ),
-    );
-  }
-
-  Widget _inspector(
-    BuildContext context,
-    WorkItemView view,
-    inbox.Ask? workerAsk,
-  ) {
-    final order = widget.order;
-    final host = order.host;
-    final item = order.item;
-    final store = widget.factory;
-    final inbox = widget.inbox;
-    // The item's worker, for the transcript and the TUI handoff: the item's own
-    // record names it, and a view that names none falls back to no control
-    // rather than to an item id that is not a session.
-    final worker = item.workers.isEmpty ? null : item.workers.first;
-    final attachId = worker == null
-        ? ''
-        : (worker.agentID.trim().isEmpty
-              ? worker.sessionID.trim()
-              : worker.agentID.trim());
-    final attachCommand = attachId.isEmpty
-        ? null
-        : tuiAttachCommand(agentId: attachId, host: host);
-    return FloorItemView(
-      order: order,
-      status: widget.status,
-      now: widget.now,
-      pinned: widget.pinned,
-      twoColumns: widget.twoColumns,
-      scrollToAsk: widget.scrollToAsk,
-      showTitle: widget.showTitle,
-      itemView: view,
-      // The item's own twelve hours (D7), from the read the store made when
-      // this item opened. Null until it answers, which leaves the section out
-      // rather than drawing an empty track.
-      timeline: _itemTimeline(store, host, item.id),
-      models: _models,
-      workerAsk: workerAsk,
-      workerAskRole: order.workerAsk?.role ?? '',
-      attachCommand: attachCommand,
-      // Moving an item between hosts is the home's operator's decision,
-      // offered only when the item can move and another host admits it
-      // (multi-host factory design H5, decision 5, H9). The bridge refuses a
-      // target that is unreachable, whose report is stale, or that is below
-      // its disk or memory floor, so those are left out here too.
-      moveTargets: factoryItemCanMove(item)
-          ? factoryMoveTargets(
-              item: item,
-              hostCapacities: store?.hostCapacities ?? const [],
-              hostUnreachable: store?.hostUnreachable ?? const {},
-              now: widget.now,
-              memoryFloor:
-                  store?.hostSettingsOf(host)?.settings.memoryFloor ?? 0,
-            )
-          : const [],
-      onMove: store == null
-          ? null
-          : (target) => _command(() => store.move(host, item.id, target)),
-      onOpenItem: widget.onOpenItem,
-      onSetPriority: store == null
-          ? null
-          : (priority) => _command(() async {
-              await store.setPriority(host, item.id, priority);
-              widget.onPriorityChanged?.call();
-              return null;
-            }),
-      onTogglePin: widget.onTogglePin,
-      onClose: widget.onClose,
-      onAnswerWorkerAsk: inbox == null
-          ? null
-          : (ask, action, {reply, answers}) {
-              unawaited(
-                inbox
-                    .answer(ask, action, reply: reply, answers: answers)
-                    .whenComplete(() => widget.onWorkerAsked?.call()),
-              );
-            },
-      conflict: _error ?? store?.conflictOf(host, item.id),
-      outcome: store?.outcomeOf(host, item.id),
-      onAttachTui: widget.onAttachTui,
-      onOpenTranscript: widget.onOpenTranscript,
-      onOpenFullPage: widget.onOpenFullPage,
-      // Ask Marshal is offered only once the session's read on the item's
-      // project is known, so a conversation that could not answer is never an
-      // action (factory-manager design D10).
-      onAskMarshal: _canAskMarshal ? widget.onAskMarshal : null,
-      onApprove: store == null
-          ? null
-          : () => _command(() => store.approve(host, item.id)),
-      onAnswer: store == null
-          ? null
-          : (answer) => _command(
-              () => store.answerDecision(
-                host,
-                item.id,
-                decisionID: view.decisionID,
-                answer: answer,
-              ),
-            ),
-      // The Floor answers the same stop as the work item's screen, and a refusal
-      // is the card's to show, so it is thrown rather than caught here (C5).
-      onAccept: store == null
-          ? null
-          : (reason) => store.accept(host, item.id, view.decisionID, reason),
-      onAdoptHead: store == null
-          ? null
-          : (reason) => store.adoptHead(host, item.id, view.decisionID, reason),
-      onSoftStart: store == null
-          ? null
-          : () => _command(() => store.softStart(host, item.id)),
-      onStopWorker: store == null
-          ? null
-          : () => store.stopWorker(host, item.id, view.decisionID),
-      // The ask's own Pause: the page's stop of the item (a convergence ask
-      // draws it), wired here so the control a person sees does what it says.
-      // It takes the page's confirmation: one tap must not end a run (§9).
-      onStop: store == null ? null : () => _confirmStop(store),
-      onResume: store == null
-          ? null
-          : () => _command(() => store.resumeItem(host, item.id)),
-      onCloseWork: store == null
-          ? null
-          : (reason, closePR) => _command(
-              () => store.closeItem(
-                host,
-                item.id,
-                reason: reason,
-                closePR: closePR,
-              ),
-            ),
-      onDropNeed: store == null
-          ? null
-          : (needID) => _command(() => store.dropNeed(host, item.id, needID)),
-      onDeliveryChoice: store == null
-          ? null
-          : (choice, brief) => store.deliveryChoice(
-              host,
-              item.id,
-              view.decisionID,
-              choice,
-              brief: brief,
-            ),
-      onRetryWork: store == null
-          ? null
-          : (choice) => _command(
-              () => store.retry(
-                host,
-                item.id,
-                reason: choice.note,
-                rounds: choice.rounds,
-                merges: choice.merges,
-                implementerRoute: choice.route.isEmpty ? null : choice.route,
-              ),
-            ),
-      onReconcile: store == null
-          ? null
-          : ({bool stopped = false}) => _command(
-              () => store.reconcile(
-                host,
-                item.id,
-                stoppedWorker: stopped ? view.workerID : null,
-              ),
-            ),
-      onComplete: store == null
-          ? null
-          : () => _command(() => store.complete(host, item.id)),
-      onMergeAndComplete: store == null
-          ? null
-          : (runChoice) => _command(
-              () => store.mergeAndComplete(host, item.id, runChoice: runChoice),
-            ),
-      onReopen: store == null
-          ? null
-          : () => _command(() => store.reopen(host, item.id)),
-      onProposeChange: store == null
-          ? null
-          : () => unawaited(_propose(context, host, view)),
-      // The plan change waiting for the person (studio polish 4, R18): the
-      // same four commands the work item page wires to its card, each naming
-      // the exact proposal, version and candidate the person read so a stale
-      // one is refused and the card says so in the bridge's words.
-      onAuthorizePlanChange: store == null || view.planChange == null
-          ? null
-          : (routing, strategy) => store.authorizeRevision(
-              host,
-              item.id,
-              proposalId: view.planChange!.id,
-              proposalVersion: view.planChange!.version,
-              baseRevision: view.planChange!.baseRevision,
-              baseHash: view.planChange!.baseHash,
-              candidateHash: view.planChange!.candidateHash,
-              routing: routing,
-              strategy: strategy,
-            ),
-      onRejectPlanChange: store == null || view.planChange == null
-          ? null
-          : () => store.rejectRevision(
-              host,
-              item.id,
-              proposalId: view.planChange!.id,
-              proposalVersion: view.planChange!.version,
-            ),
-      onWithdrawPlanChange: store == null || view.planChange == null
-          ? null
-          : () => store.withdrawRevision(
-              host,
-              item.id,
-              proposalId: view.planChange!.id,
-              proposalVersion: view.planChange!.version,
-            ),
-      // A proposal written against a revision that has moved is proposed again
-      // against the revision approved now, carrying the same text.
-      onReproposePlanChange: store == null || view.planChange == null
-          ? null
-          : () => _propose(
-              context,
-              host,
-              view,
-              proposed: view.planChange!.proposed,
-            ),
-    );
-  }
-
-  /// The item's own timeline as the item view draws it (D7): the twelve hours
-  /// the store read when this item opened, or null until that read answers or
-  /// when the bridge serves no timeline route (its window is empty).
-  FloorItemTimeline? _itemTimeline(
-    FactoryStore? store,
-    String host,
-    String id,
-  ) {
-    final timeline = store?.timelineOf(host, id);
-    if (timeline == null) return null;
-    var since = DateTime.tryParse(timeline.since);
-    final until = DateTime.tryParse(timeline.until);
-    if (since == null || until == null) return null;
-    // An incremental refresh keeps the range's first left edge while its right
-    // one moves, so a held timeline's window grows past the twelve hours the
-    // heading names. The track is drawn over the trailing twelve, which is
-    // what the person is being shown, and the chips clip to the same window.
-    const window = Duration(hours: 12);
-    final trailing = until.subtract(window);
-    if (since.isBefore(trailing)) since = trailing;
-    return FloorItemTimeline(
-      since: since,
-      until: until,
-      spans: floorTimelineSpans(timeline, widget.now),
-      totals: floorTimelineTotals(timeline, window: window),
-    );
   }
 }
 

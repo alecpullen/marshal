@@ -535,7 +535,7 @@ void main() {
   });
 
   testWidgets(
-    'ProjectComposer inSheet with workItem renders work item brief and Review handoff without duplicate heading',
+    'ProjectComposer inSheet with workItem renders work item brief and Review plan without duplicate heading',
     (tester) async {
       const root = '/home/u/a/marshal';
       final fixture = await tester.runAsync(
@@ -578,9 +578,9 @@ void main() {
       await settleIo(tester);
 
       expect(find.text('New work item'), findsOneWidget);
-      expect(find.text('Start a new agent'), findsNothing);
+      expect(find.text('New conversation'), findsNothing);
       expect(find.text('Work item brief'), findsOneWidget);
-      expect(find.text('Review handoff'), findsOneWidget);
+      expect(find.text('Review plan'), findsOneWidget);
       expect(find.text('Send'), findsNothing);
 
       await tester.enterText(
@@ -591,7 +591,7 @@ void main() {
         'Ship work item brief',
       );
       await tester.pump();
-      await tester.tap(find.text('Review handoff'));
+      await tester.tap(find.text('Review plan'));
       await tester.pump();
 
       expect(handedOff, 'Ship work item brief');

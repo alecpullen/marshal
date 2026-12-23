@@ -9,7 +9,6 @@ import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/work_desk.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
-import 'package:marshal_app/src/ui/now/now_detail.dart';
 
 import '../../model/support.dart';
 import '../../support/floor_list.dart';
@@ -146,7 +145,6 @@ void main() {
       foldOverrides: foldOverrides,
       linkedItem: selectedId == null ? null : (host: 'strix', id: selectedId),
       rowActions: tools.rowActions,
-      detailBuilder: tools.detail,
       onSelectOrder: (host, id) => selected?.add((host, id)),
       onCloseOrder: () => closed?.add('closed'),
       onGrouping: (_) {},
@@ -230,7 +228,6 @@ void main() {
           ),
           onGrouping: chosen.add,
           rowActions: tools.rowActions,
-          detailBuilder: tools.detail,
           onAttachTui: (_) {},
         ),
       ),
@@ -247,56 +244,55 @@ void main() {
     expect(chosen, [FloorGrouping.programme]);
   });
 
-  testWidgets('selecting a row opens the detail pane at 1440', (tester) async {
+  /// Work with the item's page built, as the shell builds it.
+  Widget paged(
+    FloorModel model, {
+    String? selectedId,
+    List<(String, String)>? selected,
+  }) => FloorScreen(
+    model: model,
+    now: now,
+    groups: floorListGroups(
+      model.allOrders,
+      statuses(),
+      FloorGrouping.waitingOn,
+      now,
+    ),
+    foldOverrides: unfolded,
+    linkedItem: selectedId == null ? null : (host: 'strix', id: selectedId),
+    itemPageFor: (host, id) => Text('page of $id'),
+    onSelectOrder: (host, id) => selected?.add((host, id)),
+    onGrouping: (_) {},
+    onAttachTui: (_) {},
+  );
+
+  testWidgets('selecting a row opens its page beside the list at 1440', (
+    tester,
+  ) async {
     final selected = <(String, String)>[];
     await pumpKit(
       tester,
-      work(floor(), selected: selected, foldOverrides: unfolded),
+      paged(floor(), selected: selected),
       width: 1440,
       height: 900,
     );
-    expect(find.byType(NowDetail), findsNothing);
     await tester.tap(find.text('Checks station on the assembly line'));
     await settle(tester);
     expect(selected, [('strix', 'wo-work')]);
-    expect(find.byType(NowDetail), findsOneWidget);
-    expect(find.text('Open full page \u2197'), findsOneWidget);
+    expect(find.text('page of wo-work'), findsOneWidget);
     // The list stays beside it.
     expect(find.byType(WorkRow), findsNWidgets(3));
   });
 
-  testWidgets('Open full page opens the item page', (tester) async {
-    final page = <(String, String)>[];
+  testWidgets('at 390 the page takes the list\'s place', (tester) async {
     await pumpKit(
       tester,
-      work(floor(), selectedId: 'wo-work', openedPage: page),
-      width: 1440,
-      height: 900,
-    );
-    await tester.tap(find.text('Open full page \u2197'));
-    await tester.pump();
-    expect(page, [('strix', 'wo-work')]);
-  });
-
-  testWidgets('at 390 the pane covers the list, opaque, with its own close', (
-    tester,
-  ) async {
-    final closed = <String>[];
-    await pumpKit(
-      tester,
-      work(floor(), selectedId: 'wo-rebase', closed: closed),
+      paged(floor(), selectedId: 'wo-rebase'),
       width: 390,
       height: 900,
     );
-    final pane = find.byType(NowDetail);
-    expect(pane, findsOneWidget);
-    expect(tester.getSize(find.byType(DetailPane)).width, 390 - 32);
-    // It is the pane the kit draws, whose fill is the card's: at the left edge
-    // of the screen's width, nothing of the list shows beside it.
-    expect(tester.getTopLeft(find.byType(DetailPane)).dx, 16);
-    await tester.tap(find.byTooltip('Close'));
-    await tester.pump();
-    expect(closed, ['closed']);
+    expect(find.text('page of wo-rebase'), findsOneWidget);
+    expect(find.byType(WorkRow), findsNothing);
   });
 
   testWidgets('a row action goes through the item asks', (tester) async {
@@ -311,26 +307,6 @@ void main() {
     await tester.tap(find.text('Retry'));
     await settle(tester);
     expect(retried, ['wo-rebase']);
-  });
-
-  testWidgets('a refused action stays, with the refusal beside the card', (
-    tester,
-  ) async {
-    final retried = <String>[];
-    await pumpKit(
-      tester,
-      work(floor(), selectedId: 'wo-rebase', retried: retried, refuse: true),
-      width: 1440,
-      height: 900,
-    );
-    await tester.tap(find.text('Retry').first);
-    await settle(tester);
-    expect(retried, ['wo-rebase']);
-    // The press did not hide or advance anything: the item and its action are
-    // still there for the person to decide again.
-    expect(find.text('Restack after the rebase'), findsWidgets);
-    expect(find.text('Retry'), findsWidgets);
-    expect(find.textContaining('refused the retry'), findsWidgets);
   });
 
   testWidgets('the rack starts expanded on work', (tester) async {

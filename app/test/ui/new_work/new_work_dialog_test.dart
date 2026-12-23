@@ -357,18 +357,17 @@ void main() {
     model.dispose();
   });
 
-  testWidgets(
-    'a work item dialog is titled New work item with Review handoff',
-    (tester) async {
-      final (:model, spawns: _) = _dialog();
-      model.selectKind(NewWorkKind.workItem);
-      await pumpKit(tester, newWorkDialog(model), height: 900);
+  testWidgets('a work item dialog is titled New work item with Review plan', (
+    tester,
+  ) async {
+    final (:model, spawns: _) = _dialog();
+    model.selectKind(NewWorkKind.workItem);
+    await pumpKit(tester, newWorkDialog(model), height: 900);
 
-      expect(find.text('New work item'), findsOneWidget);
-      expect(find.text('Review handoff'), findsOneWidget);
-      expect(find.text('Start a new agent'), findsNothing);
-      expect(find.text('Start'), findsNothing);
-      model.dispose();
-    },
-  );
+    expect(find.text('New work item'), findsOneWidget);
+    expect(find.text('Review plan'), findsOneWidget);
+    expect(find.text('New conversation'), findsNothing);
+    expect(find.text('Start'), findsNothing);
+    model.dispose();
+  });
 }

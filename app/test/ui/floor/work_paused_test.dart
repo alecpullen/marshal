@@ -9,7 +9,6 @@ import 'package:marshal_app/src/ui/factory/item_asks.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/work_desk.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
-import 'package:marshal_app/src/ui/now/now_detail.dart';
 
 import '../../model/support.dart';
 import '../../support/floor_list.dart';
@@ -205,7 +204,6 @@ void main() {
       foldOverrides: const {floorPausedGroupKey: false},
       linkedItem: selectedId == null ? null : (host: 'strix', id: selectedId),
       rowActions: tools.rowActions,
-      detailBuilder: tools.detail,
       onSelectOrder: (_, _) {},
       onGrouping: (_) {},
       onAttachTui: (_) {},
@@ -234,60 +232,21 @@ void main() {
     expect(resumed, ['wo-paused']);
   });
 
-  testWidgets('Resume from the pane reaches the item asks, and a refusal '
-      'stays visible', (tester) async {
-    final resumed = <String>[];
-    await pumpKit(
-      tester,
-      work(floor(), selectedId: 'wo-paused', resumed: resumed, refuse: true),
-      width: 1440,
-      height: 900,
-    );
-    expect(find.byType(NowDetail), findsOneWidget);
-    await tester.tap(find.text(resumeLabel).last);
-    await settle(tester);
-    expect(resumed, ['wo-paused']);
-    expect(find.textContaining('refused the resume'), findsWidgets);
-    expect(find.text(resumeLabel), findsWidgets);
-  });
-
-  testWidgets('Close from the pane needs its reason, then acts', (
-    tester,
-  ) async {
-    final closed = <String>[];
-    await pumpKit(
-      tester,
-      work(floor(), selectedId: 'wo-paused', closed: closed),
-      width: 1440,
-      height: 900,
-    );
-    await tester.tap(find.text(closeLabel).last);
-    await settle(tester);
-    expect(find.text(closeWorkTitle), findsOneWidget);
-    await tester.tap(find.widgetWithText(Btn, closeLabel));
-    await settle(tester);
-    expect(closed, isEmpty, reason: 'no reason, nothing sent');
-    await tester.enterText(find.byType(EditableText).last, 'Superseded');
-    await tester.pump();
-    await tester.tap(find.widgetWithText(Btn, closeLabel));
-    await settle(tester);
-    expect(closed, ['wo-paused:Superseded:false']);
-  });
-
-  testWidgets('Close from the row opens the reason form in the pane', (
-    tester,
-  ) async {
-    final closed = <String>[];
-    await pumpKit(
-      tester,
-      work(floor(), closed: closed),
-      width: 1440,
-      height: 900,
-    );
-    await tester.tap(find.text(closeLabel));
-    await settle(tester);
-    expect(closed, isEmpty);
-    // The press selected the row; the shell's pane is what draws the form.
-    expect(find.byType(WorkRow), findsWidgets);
-  });
+  testWidgets(
+    'Close from the row selects the item, whose page asks the reason',
+    (tester) async {
+      final closed = <String>[];
+      await pumpKit(
+        tester,
+        work(floor(), closed: closed),
+        width: 1440,
+        height: 900,
+      );
+      await tester.tap(find.text(closeLabel));
+      await settle(tester);
+      expect(closed, isEmpty);
+      // The press selected the row; its page is what draws the form.
+      expect(find.byType(WorkRow), findsWidgets);
+    },
+  );
 }

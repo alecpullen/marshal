@@ -26,10 +26,10 @@ Sheet newWorkDialog(
 }) {
   final isWorkOrder = model.kind == NewWorkKind.workItem;
   return Sheet(
-    title: isWorkOrder ? 'New work item' : 'Start a new agent',
+    title: isWorkOrder ? 'New work item' : 'New conversation',
     actions: [
       Btn.primary(
-        isWorkOrder ? 'Review handoff' : 'Start',
+        isWorkOrder ? 'Review plan' : 'Start',
         onTap: () async {
           if (model.kind == NewWorkKind.workItem) {
             // "Work item" opens the handoff review with the prompt as the

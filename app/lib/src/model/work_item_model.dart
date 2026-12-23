@@ -984,6 +984,14 @@ String roleWords(String role) => switch (role) {
   _ => role.isEmpty ? 'A worker' : 'The ${role.toLowerCase()}',
 };
 
+/// Whether the bridge gave [item] a cause for stopping, which the lists and
+/// the item's page draw as *Stopped*. A held item and one a person paused are
+/// their own groups instead.
+bool isStoppedByCause(FactoryItem item, FactoryItemStatus? status) =>
+    item.state != 'stopped' &&
+    item.hold == null &&
+    (status?.cause ?? '').trim().isNotEmpty;
+
 /// Whether the bridge offers to stop the item's worker and record it stopped:
 /// it names `stop_worker` among the actions the item admits now, which it does
 /// only while a runtime is live for one of the item's workers.
@@ -4376,10 +4384,7 @@ class WorkItemView {
       decisionID: item.decision?.id ?? '',
       decisionKind: item.decision?.kind ?? '',
       decisionReason: item.decision?.reason ?? '',
-      stoppedByCause:
-          item.state != 'stopped' &&
-          item.hold == null &&
-          (status?.cause ?? '').trim().isNotEmpty,
+      stoppedByCause: isStoppedByCause(item, status),
       listedReady: isListedReady(item, status),
       criteria: _criteriaOf(item, approval, round),
       questionChoices: questionChoicesOf(item),

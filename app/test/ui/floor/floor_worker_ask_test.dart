@@ -8,7 +8,8 @@ import 'package:marshal_app/src/model/floor_list_model.dart'
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
-import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
+import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
+import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
@@ -97,6 +98,22 @@ void main() {
         },
       ],
     });
+    // The item's page draws what the derived status says the worker is parked
+    // on; the list's row reads the queue.
+    fixture.serve('local', '/api/factory/statuses', {
+      'statuses': {
+        'wo-rel': {
+          'itemId': 'wo-rel',
+          'retryNeedsRounds': false,
+          'unpushed': 0,
+          'unpushedKnown': false,
+          'observedAt': '2026-12-12T11:00:00Z',
+          'waitingSince': '2026-12-12T11:00:00Z',
+          'waitingOn': 'person',
+          'asks': [workerAsk],
+        },
+      },
+    });
     final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
     addTearDown(factory.dispose);
     await tester.runAsync(() => factory.refresh('local'));
@@ -128,9 +145,6 @@ void main() {
                 'rack': false,
                 'rack:parked': false,
               }),
-              // Pinned, so the item is the panel these tests answer in
-              // (floor-attention D6).
-              floorPinnedPreference => 'true',
               _ => null,
             },
             threadStore: (thread) => StackStore.seeded(
@@ -173,7 +187,7 @@ void main() {
     expect(find.text('Waits for you'), findsNothing);
 
     // The panel: the reviewer's request as an ask card with its actions.
-    final panel = find.byType(FloorItemView);
+    final panel = find.byType(WorkItemScreen);
     expect(panel, findsOneWidget);
     expect(
       find.descendant(
@@ -223,7 +237,7 @@ void main() {
     expect(find.text('Waiting for you: Which branch?'), findsOneWidget);
     expect(find.text('Question'), findsOneWidget);
 
-    final card = find.byKey(const ValueKey('floor-item-worker-ask'));
+    final card = find.byType(WorkerAskCard);
     await tester.tap(find.descendant(of: card, matching: find.text('Reply')));
     await tester.pump();
     await tester.enterText(

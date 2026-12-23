@@ -1670,6 +1670,26 @@ type FactoryRoundCauseCounts struct {
 	Resumes   int `json:"resumes,omitempty"`
 }
 
+// FactorySignal is an early warning on an item or a host: severity is
+// "info" or "warn".
+type FactorySignal struct {
+	Kind     string `json:"kind"`
+	Text     string `json:"text"`
+	Severity string `json:"severity"`
+}
+
+// FactoryReviewStats is one reviewer model's record over a window.
+type FactoryReviewStats struct {
+	Model             string  `json:"model"`
+	Reviews           int     `json:"reviews"`
+	SendBackPerReview float64 `json:"sendBackPerReview"`
+	CleanRate         float64 `json:"cleanRate"`
+	FixedRate         float64 `json:"fixedRate"`
+	CIEscapes         int     `json:"ciEscapes"`
+	MedianSeconds     int     `json:"medianSeconds"`
+	P90Seconds        int     `json:"p90Seconds"`
+}
+
 // FactoryItemSummary is one work item as the list surfaces read it: what
 // `GET /api/factory/items?view=summary` answers for each item, in place of the
 // whole record `FactoryItem` carries.
@@ -1823,6 +1843,10 @@ type FactoryItemSummary struct {
 	// BlockedQueuedIDs names the queued items BlockedQueuedCount counts,
 	// sorted and bounded.
 	BlockedQueuedIDs []string `json:"blockedQueuedIds,omitempty"`
+	// Signals are the item's early warnings: a repeated finding, a slow turn,
+	// or one repair round left before the cap. Computed read-only from the
+	// journal.
+	Signals []FactorySignal `json:"signals,omitempty"`
 }
 
 // FactoryItemPage is the paged answer for `GET /api/factory/items?view=summary

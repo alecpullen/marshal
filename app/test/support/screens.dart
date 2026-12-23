@@ -84,6 +84,7 @@ import 'package:marshal_app/src/model/fleet_recovery.dart'
         RecoverySendState,
         RecoveryState,
         TurnState;
+import 'package:marshal_app/src/model/factory_review_stats_model.dart';
 import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/factory_store.dart'
@@ -2896,6 +2897,7 @@ Widget _settings({
   contract.CallerIdentity? identity = _signedInAsAlice,
   AuditLogModel? auditLog,
   ModelsConfig modelsConfig = _settingsModels,
+  FactoryReviewStatsModel? reviewStats,
 }) {
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
@@ -3333,8 +3335,11 @@ Widget _settings({
           NotificationsSection(model: notifications, state: state),
       SettingsSectionKind.access: (state) =>
           AccessSection(model: access, state: state),
-      SettingsSectionKind.factory: (state) =>
-          FactorySection(model: factoryLanes, state: state),
+      SettingsSectionKind.factory: (state) => FactorySection(
+        model: factoryLanes,
+        state: state,
+        reviewStats: reviewStats,
+      ),
       SettingsSectionKind.audit: (state) =>
           AuditSection(model: audit, state: state),
       SettingsSectionKind.general: (state) =>
@@ -3709,6 +3714,40 @@ final screens = <ScreenCase>[
     ready: () => _floorScreen(),
     states: {
       for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
+  // A Floor row with one signal, and one with three (the third folded into
+  // "+2"), and the header with a host signal and with none.
+  ScreenCase(
+    name: 'floor · one signal',
+    ready: () => _floorSignals(count: 1),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(_floorModel(), state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · three signals',
+    ready: () => _floorSignals(count: 3),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(_floorModel(), state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · host signal',
+    ready: () => _floorSignals(health: _floorHostSignal),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(_floorModel(), state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · host no signal',
+    ready: () => _floorSignals(health: _floorHostNoSignals),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorWith(_floorModel(), state: kind),
     },
   ),
   // The plan changes waiting for the person, at the top of the Floor: one,
@@ -5645,6 +5684,18 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 11, state: kind),
+    },
+  ),
+  // The Settings › Factory review-stats table, with its data and each state.
+  ScreenCase(
+    name: 'settings · factory · review stats',
+    ready: () => _settings(section: 11, reviewStats: _reviewStatsFixture()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 11,
+          reviewStats: _reviewStatsFixture(state: kind),
+        ),
     },
   ),
   // What changed on this host (who-did-what plan 3, task 2). The ready case is
@@ -10558,6 +10609,99 @@ Widget _workerAskPanel({required bool question}) {
 Widget _floorScreen({StateKind? state, ProviderUsageModel? usage}) =>
     _floorWith(_floorModel(), state: state, usage: usage);
 
+/// A Floor row carrying [count] signals, for the signal-chip fixtures.
+Widget _floorSignals({int count = 1, FloorHealthLine? health}) {
+  final item = factoryItem(
+    id: 'wo-signal',
+    title: 'Signals on the row',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final signals = [
+    if (count >= 1)
+      (
+        kind: 'slow_turn',
+        text: 'implementer turn running 11m (usual 5m)',
+        warn: false,
+      ),
+    if (count >= 2)
+      (
+        kind: 'finding_repeat',
+        text: '"Missing test" raised in 2 reviews',
+        warn: true,
+      ),
+    if (count >= 3)
+      (kind: 'round_budget', text: '1 repair round left', warn: false),
+  ];
+  final model = buildFloorModel(
+    items: [(host: 'strix', item: item)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    queueHost: 'strix',
+    itemSignals: {('strix', 'wo-signal'): signals},
+    now: shellNow,
+  );
+  return _floorWith(model, health: health);
+}
+
+const _floorHostSignal = FloorHealthLine(
+  scheduler: 'running',
+  lostNow: 0,
+  lanesBusy: 1,
+  lanes: 3,
+  lostRecent: Duration.zero,
+  signals: [(kind: 'tmp_space', text: 'temp filesystem 91% used', warn: true)],
+);
+
+const _floorHostNoSignals = FloorHealthLine(
+  scheduler: 'running',
+  lostNow: 0,
+  lanesBusy: 1,
+  lanes: 3,
+  lostRecent: Duration.zero,
+);
+
+List<contract.FactoryReviewStats> _reviewStatsData() => const [
+  contract.FactoryReviewStats(
+    model: 'anthropic/claude-sonnet',
+    reviews: 12,
+    sendBackPerReview: 0.25,
+    cleanRate: 0.75,
+    fixedRate: 1,
+    ciEscapes: 2,
+    medianSeconds: 300,
+    p90Seconds: 600,
+  ),
+  contract.FactoryReviewStats(
+    model: 'openai/gpt',
+    reviews: 8,
+    sendBackPerReview: 0.5,
+    cleanRate: 0.5,
+    fixedRate: 0.5,
+    ciEscapes: 1,
+    medianSeconds: 420,
+    p90Seconds: 900,
+  ),
+];
+
+FactoryReviewStatsModel _reviewStatsFixture({StateKind? state}) =>
+    FactoryReviewStatsModel.fixture(
+      stats: state == null ? _reviewStatsData() : const [],
+      state: switch (state) {
+        StateKind.loading => FactoryReviewStatsState.loading,
+        StateKind.empty => FactoryReviewStatsState.empty,
+        StateKind.stale => FactoryReviewStatsState.stale,
+        StateKind.error => FactoryReviewStatsState.error,
+        StateKind.unavailable => FactoryReviewStatsState.unavailable,
+        StateKind.unauthorized => FactoryReviewStatsState.unauthorized,
+        StateKind.planned => FactoryReviewStatsState.planned,
+        null => null,
+      },
+    );
+
 /// The Floor with [changes] items whose plan change waits for the person and
 /// [drafts] drafts to approve. The items carry no proposals, as the summaries
 /// the Floor reads carry none: the bridge's status names each change.
@@ -10727,6 +10871,7 @@ Widget _floorWith(
   ProviderUsageModel? usage,
   bool pauseWired = false,
   List<FloorListGroup>? groups,
+  FloorHealthLine? health,
   void Function(String? submissionID)? onApproveTogether,
 }) => FloorScreen(
   model: model,
@@ -10736,6 +10881,15 @@ Widget _floorWith(
   groups: groups ?? floorGroupsOf(model, shellNow),
   onApproveTogether: onApproveTogether,
   foldOverrides: foldOverrides,
+  health:
+      health ??
+      const FloorHealthLine(
+        scheduler: 'unknown',
+        lostNow: 0,
+        lanesBusy: 0,
+        lanes: 0,
+        lostRecent: Duration.zero,
+      ),
   state: state,
   staleAge: state == StateKind.stale ? '4m' : null,
   openChildren: openChildren,

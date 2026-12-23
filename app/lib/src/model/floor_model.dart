@@ -43,7 +43,12 @@ class FloorOrderSummary {
     this.placedHost = '',
     this.unreachableSince,
     this.hostLoss,
+    this.signals = const [],
   });
+
+  /// The item's early warnings from the bridge's summary: kind, text and
+  /// whether it is a warning rather than info.
+  final List<({String kind, String text, bool warn})> signals;
 
   final String host;
   final FactoryItem item;
@@ -1295,6 +1300,9 @@ FloorModel buildFloorModel({
   List<FactoryHostCapacity> hostCapacities = const [],
   Map<String, int> hostLanes = const {},
   Map<String, DateTime> hostUnreachable = const {},
+  Map<(String, String), List<({String kind, String text, bool warn})>>
+      itemSignals =
+      const {},
   DateTime? now,
   bool paused = false,
   String pausedBy = '',
@@ -1403,6 +1411,7 @@ FloorModel buildFloorModel({
             ? null
             : waitOf[entry.item.id],
         itemStatus: statuses[(entry.host, entry.item.id)],
+        signals: itemSignals[(entry.host, entry.item.id)] ?? const [],
         title: orderTitle,
       );
 
@@ -2082,6 +2091,7 @@ FloorOrderSummary _summarize(
   bool handover = false,
   QueueRow? wait,
   FactoryItemStatus? itemStatus,
+  List<({String kind, String text, bool warn})> signals = const [],
   required String Function(String) title,
 }) {
   final stage = stageOf(item);
@@ -2141,6 +2151,7 @@ FloorOrderSummary _summarize(
     placedHost: (item.placement?.name ?? '').trim(),
     unreachableSince: _queueTimeOf(itemStatus?.hostReach?.since),
     hostLoss: _hostLossOf(item),
+    signals: signals,
   );
 }
 

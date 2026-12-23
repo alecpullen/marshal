@@ -89,11 +89,12 @@ const (
 	// item's timeline route, factory_activity over the journal's own history,
 	// and factory_transcript over the function the worker transcript route
 	// serves. None of them derives a fact the route would not.
-	factoryToolStatus     = "factory_status"
-	factoryToolHealth     = "factory_health"
-	factoryToolActivity   = "factory_activity"
-	factoryToolTranscript = "factory_transcript"
-	factoryToolTimeline   = "factory_timeline"
+	factoryToolStatus      = "factory_status"
+	factoryToolHealth      = "factory_health"
+	factoryToolReviewStats = "factory_review_stats"
+	factoryToolActivity    = "factory_activity"
+	factoryToolTranscript  = "factory_transcript"
+	factoryToolTimeline    = "factory_timeline"
 	// factoryToolChanges answers what changed since a cursor the conversation
 	// holds, so "what happened while I was away?" needs no re-reading of every
 	// item (factory-manager design D9). It is the one read whose point of view
@@ -280,6 +281,7 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		factoryToolRevisionClaim, factoryToolRevisionAssess, factoryToolBacklogList,
 		factoryToolBacklogAdd, factoryToolBacklogUpdate, factoryToolQueue, factoryToolRank,
 		factoryToolSetEdges, factoryToolDiscard, factoryToolSetPriority, factoryToolAct, factoryToolStatus, factoryToolHealth,
+		factoryToolReviewStats,
 		factoryToolActivity, factoryToolTranscript, factoryToolTimeline, factoryToolChanges,
 		factoryToolMerge, factoryToolComplete:
 	default:
@@ -340,6 +342,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolStatus(w, r, c, id, args)
 	case factoryToolHealth:
 		s.factoryToolHealth(w, c, id, args)
+	case factoryToolReviewStats:
+		s.factoryToolReviewStats(w, c, id, args)
 	case factoryToolActivity:
 		s.factoryToolActivity(w, c, id, args)
 	case factoryToolTranscript:
@@ -657,6 +661,61 @@ func (s *Server) factoryToolHealth(w http.ResponseWriter, c MCPClient, id json.R
 		return
 	}
 	writeFactoryToolResult(w, id, reader.Health())
+}
+
+// factoryToolReviewStats answers per reviewer model review statistics over a
+// window: reviews, sending-back findings per review, the clean rate, the fixed
+// rate from finding answers, CI escapes, and median and p90 duration. days
+// defaults to 7 and is clamped to 30.
+func (s *Server) factoryToolReviewStats(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolReviewStatsArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	root, err := s.authorizeToolRoot(c.ID, a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	days := a.Days
+	if days <= 0 {
+		days = 7
+	}
+	if days > 30 {
+		days = 30
+	}
+	reader, ok := s.factory.(factoryReviewStatsReader)
+	if !ok {
+		writeFactoryToolResult(w, id, map[string]any{"stats": []FactoryReviewStats{}})
+		return
+	}
+	stats := reader.ReviewStats(days)
+	if root != "" {
+		// The reader answers every item the journal holds; the tool scopes
+		// the answer to the project the grant authorizes and the client's
+		// repository allowlist.
+		items := s.factory.List()
+		if all, ok := s.factory.(factoryListAllReader); ok {
+			items = all.ListAll()
+		}
+		scoped := make([]FactoryItem, 0, len(items))
+		for _, item := range items {
+			if item.ProjectRoot != root {
+				continue
+			}
+			if err := s.authorizeToolRead(c.ID, a.ProjectID, item.RepoID); err != nil {
+				continue
+			}
+			scoped = append(scoped, item)
+		}
+		now := time.Now().UTC()
+		if concrete, ok := s.factory.(*factoryAPI); ok && concrete.controller != nil {
+			now = concrete.controller.now()
+		}
+		stats = factoryReviewStatsOf(scoped, now.Add(-time.Duration(days)*24*time.Hour))
+	}
+	writeFactoryToolResult(w, id, map[string]any{"stats": stats})
 }
 
 // factoryToolActivity answers one item's newest history entries, newest first
@@ -5287,6 +5346,13 @@ type factoryToolActivityArgs struct {
 	Limit     int    `json:"limit"`
 }
 
+// factoryToolReviewStatsArgs is the argument shape factory_review_stats
+// takes: one project and the window in days, default 7 and at most 30.
+type factoryToolReviewStatsArgs struct {
+	ProjectID string `json:"projectId"`
+	Days      int    `json:"days"`
+}
+
 // factoryToolTranscriptArgs is the argument shape factory_transcript takes:
 // how many turns of the tail the caller wants, capped by the bridge.
 type factoryToolTranscriptArgs struct {
@@ -6346,6 +6412,19 @@ func factoryMCPToolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{"projectId": projectID},
+				"required":             []string{"projectId"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolReviewStats,
+			"description": "Read per reviewer model review statistics over a window: reviews, sending-back findings per review, the clean rate, the fixed rate from finding answers, CI escapes, and median and p90 duration. Requires the read capability. days defaults to 7 and is at most 30.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID,
+					"days":      map[string]any{"type": "integer", "minimum": 1, "description": "The window in days; default 7, at most 30"},
+				},
 				"required":             []string{"projectId"},
 				"additionalProperties": false,
 			},

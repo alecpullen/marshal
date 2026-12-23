@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../client/contract.g.dart' show FactorySignal;
 import '../../model/age.dart';
 import '../../model/composer_model.dart';
 import '../../model/factory_store.dart';
@@ -401,6 +402,14 @@ class WorkPlace extends StatelessWidget {
         // knew it so: the rack says why the host's items wait (multi-host
         // factory design H7, H9).
         hostUnreachable: services.factory.factory?.hostUnreachable ?? const {},
+        itemSignals: {
+          for (final entry in items)
+            (
+              entry.host,
+              entry.item.id,
+            ): services.factory.factory?.signalsOf(entry.host, entry.item.id) ??
+                const [],
+        },
         paused: (queue?.paused ?? false) || pause != null,
         pausedBy: pause?.by ?? '',
         pausedReason: pause?.reason ?? '',
@@ -503,6 +512,20 @@ class WorkPlace extends StatelessWidget {
             idleSlots: queue?.idleSlots ?? 0,
             lostRecent: lostRecent ?? Duration.zero,
             lostRecentKnown: lostRecent != null,
+            signals: [
+              for (final signal
+                  in queueHost == null
+                      ? const <FactorySignal>[]
+                      : services.factory.factory
+                                ?.healthOf(queueHost)
+                                ?.signals ??
+                            const <FactorySignal>[])
+                (
+                  kind: signal.kind,
+                  text: signal.text,
+                  warn: signal.severity == 'warn',
+                ),
+            ],
           ),
           onGrouping: onGrouping,
           onFolded: onFolded,

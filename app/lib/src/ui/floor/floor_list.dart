@@ -16,6 +16,27 @@ import 'floor_wait.dart';
 /// folded Workers group stays folded like any other.
 const floorWorkersGroupKey = 'workers';
 
+/// The early warning chips for [signals]: warnings first, up to two, and when
+/// there are more the last chip reads "+N" with a tooltip listing the rest.
+List<Widget> floorSignalPills(
+  List<({String kind, String text, bool warn})> signals,
+) {
+  if (signals.isEmpty) return const [];
+  final sorted = [...signals]
+    ..sort((a, b) => (a.warn ? 0 : 1).compareTo(b.warn ? 0 : 1));
+  if (sorted.length <= 2) {
+    return [
+      for (final s in sorted)
+        Pill(s.text, status: s.warn ? Status.needsYou : null),
+    ];
+  }
+  final rest = sorted.sublist(1);
+  return [
+    Pill(sorted.first.text, status: sorted.first.warn ? Status.needsYou : null),
+    Pill('+${rest.length}', tooltip: rest.map((s) => s.text).join('\n')),
+  ];
+}
+
 /// Work's list (Studio redesign D14, over floor-attention D1, D3, D4, D10): a
 /// header with the grouping in one dropdown, a coloured label per group, and a
 /// [WorkRow] for each item — the same row Now draws.
@@ -404,6 +425,7 @@ class FloorList extends StatelessWidget {
           _ => false,
         };
     final pills = [
+      ...floorSignalPills(order.signals),
       if (!terminal && priority.isNotable) PriorityPill(priority),
       if (mark != null) Pill(mark.label, mono: true, tooltip: mark.tooltip),
     ];
@@ -562,6 +584,7 @@ class FloorHealthBar extends StatelessWidget {
           'Lost in 12h ${_durationLabel(health.lostRecent)}',
           style: e.monoSmall.tint(e.warn),
         ),
+      ...floorSignalPills(health.signals),
     ];
     if (parts.isEmpty) return const SizedBox.shrink();
     return Wrap(

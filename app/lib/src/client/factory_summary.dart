@@ -22,6 +22,10 @@ class UnreadableFactoryItem {
   final String error;
 }
 
+/// One early warning on an item: its kind, the bridge's words, and whether it
+/// is a warning (severity "warn") or info.
+typedef FactorySignalInfo = ({String kind, String text, bool warn});
+
 /// The answer to a read of the summary list.
 class FactoryItemList {
   const FactoryItemList({
@@ -29,11 +33,15 @@ class FactoryItemList {
     required this.etag,
     this.closedWorkerIDs = const {},
     this.unreadable = const [],
+    this.signals = const {},
     this.unchanged = false,
   });
 
   /// The items, each read from its summary. Empty when [unchanged].
   final List<FactoryItem> items;
+
+  /// Each item's early warnings, keyed by item id.
+  final Map<String, List<FactorySignalInfo>> signals;
 
   /// The items in the answer that this Studio could not decode, beside the
   /// readable ones.

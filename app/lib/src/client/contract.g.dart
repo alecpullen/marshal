@@ -14519,6 +14519,85 @@ class FactoryRoundCauseCounts {
   }
 }
 
+/// FactorySignal is an early warning on an item or a host: severity is
+/// "info" or "warn".
+class FactorySignal {
+  const FactorySignal({
+    required this.kind,
+    required this.text,
+    required this.severity,
+  });
+
+  final String kind;
+  final String text;
+  final String severity;
+
+  factory FactorySignal.fromJson(Map<String, dynamic> json) {
+    return FactorySignal(
+      kind: json['kind'] as String,
+      text: json['text'] as String,
+      severity: json['severity'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['text'] = text;
+    json['severity'] = severity;
+    return json;
+  }
+}
+
+/// FactoryReviewStats is one reviewer model's record over a window.
+class FactoryReviewStats {
+  const FactoryReviewStats({
+    required this.model,
+    required this.reviews,
+    required this.sendBackPerReview,
+    required this.cleanRate,
+    required this.fixedRate,
+    required this.ciEscapes,
+    required this.medianSeconds,
+    required this.p90Seconds,
+  });
+
+  final String model;
+  final int reviews;
+  final double sendBackPerReview;
+  final double cleanRate;
+  final double fixedRate;
+  final int ciEscapes;
+  final int medianSeconds;
+  final int p90Seconds;
+
+  factory FactoryReviewStats.fromJson(Map<String, dynamic> json) {
+    return FactoryReviewStats(
+      model: json['model'] as String,
+      reviews: (json['reviews'] as num).toInt(),
+      sendBackPerReview: (json['sendBackPerReview'] as num).toDouble(),
+      cleanRate: (json['cleanRate'] as num).toDouble(),
+      fixedRate: (json['fixedRate'] as num).toDouble(),
+      ciEscapes: (json['ciEscapes'] as num).toInt(),
+      medianSeconds: (json['medianSeconds'] as num).toInt(),
+      p90Seconds: (json['p90Seconds'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    json['reviews'] = reviews;
+    json['sendBackPerReview'] = sendBackPerReview;
+    json['cleanRate'] = cleanRate;
+    json['fixedRate'] = fixedRate;
+    json['ciEscapes'] = ciEscapes;
+    json['medianSeconds'] = medianSeconds;
+    json['p90Seconds'] = p90Seconds;
+    return json;
+  }
+}
+
 /// FactoryItemSummary is one work item as the list surfaces read it: what
 /// `GET /api/factory/items?view=summary` answers for each item, in place of the
 /// whole record `FactoryItem` carries.
@@ -14637,6 +14716,7 @@ class FactoryItemSummary {
     this.roundCauses,
     this.blockedQueuedCount,
     this.blockedQueuedIDs,
+    this.signals,
   });
 
   final String id;
@@ -14713,6 +14793,10 @@ class FactoryItemSummary {
   /// BlockedQueuedIDs names the queued items BlockedQueuedCount counts,
   /// sorted and bounded.
   final List<String>? blockedQueuedIDs;
+  /// Signals are the item's early warnings: a repeated finding, a slow turn,
+  /// or one repair round left before the cap. Computed read-only from the
+  /// journal.
+  final List<FactorySignal>? signals;
 
   factory FactoryItemSummary.fromJson(Map<String, dynamic> json) {
     return FactoryItemSummary(
@@ -14811,6 +14895,10 @@ class FactoryItemSummary {
         json['blockedQueuedIds'],
         (value) => value as String,
       ),
+      signals: _listOrNull(
+        json['signals'],
+        (value) => _object(value, FactorySignal.fromJson),
+      ),
     );
   }
 
@@ -14893,6 +14981,11 @@ class FactoryItemSummary {
     }
     if (blockedQueuedIDs != null) {
       json['blockedQueuedIds'] = blockedQueuedIDs!;
+    }
+    if (signals != null) {
+      json['signals'] = [
+        for (final value in signals!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -19622,6 +19715,7 @@ class FactoryHealth {
     required this.failingItems,
     required this.idleItems,
     this.restart,
+    this.signals,
   });
 
   /// Scheduler is "waiting" (start-up recovery has not admitted it),
@@ -19693,6 +19787,10 @@ class FactoryHealth {
   /// Restart is the daemon's own pending restart — a new build waiting to
   /// load — or nil when none waits.
   final DaemonRestart? restart;
+  /// Signals are the host's early warnings: the temp filesystem filling, a
+  /// model whose turns keep failing, or a reviewer model whose clean reviews
+  /// fail CI. Computed read-only from the journal plus statfs, cached for 60s.
+  final List<FactorySignal>? signals;
 
   factory FactoryHealth.fromJson(Map<String, dynamic> json) {
     return FactoryHealth(
@@ -19726,6 +19824,10 @@ class FactoryHealth {
       restart: _objectOrNull(
         json['restart'],
         DaemonRestart.fromJson,
+      ),
+      signals: _listOrNull(
+        json['signals'],
+        (value) => _object(value, FactorySignal.fromJson),
       ),
     );
   }
@@ -19771,6 +19873,11 @@ class FactoryHealth {
     json['idleItems'] = idleItems;
     if (restart != null) {
       json['restart'] = restart!.toJson();
+    }
+    if (signals != null) {
+      json['signals'] = [
+        for (final value in signals!) value.toJson(),
+      ];
     }
     return json;
   }

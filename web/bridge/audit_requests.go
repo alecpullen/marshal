@@ -396,6 +396,7 @@ var mcpToolReadOnly = map[string]bool{
 	"factory_list":             true,
 	"factory_status":           true,
 	"factory_health":           true,
+	"factory_review_stats":     true,
 	"factory_projects":         true,
 	"factory_timeline":         true,
 	"factory_transcript":       true,

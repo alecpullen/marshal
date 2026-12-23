@@ -5,7 +5,8 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
-import '../client/factory_summary.dart' show UnreadableFactoryItem;
+import '../client/factory_summary.dart'
+    show FactorySignalInfo, UnreadableFactoryItem;
 import '../client/event_stream.dart';
 import '../client/host.dart';
 import '../client/transport.dart';
@@ -121,6 +122,9 @@ class FactoryStore extends ChangeNotifier {
   /// the rounds, the plan or the journal; an item is whole once it has been
   /// opened ([open]) or a command has answered with it.
   final _full = <String>{};
+
+  /// Each item's early warnings, per host and item.
+  final _signals = <String, Map<String, List<FactorySignalInfo>>>{};
 
   /// How many screens hold each item open, as `host|id`. An open item's whole
   /// record is kept current; every other item is read as its summary.
@@ -382,6 +386,10 @@ class FactoryStore extends ChangeNotifier {
         if (item.projectRoot == projectRoot) item,
     ]);
   }
+
+  /// The early warnings the bridge served on one item.
+  List<FactorySignalInfo> signalsOf(String host, String itemId) =>
+      _signals[host]?[itemId] ?? const [];
 
   /// The items [host]'s bridge listed that this Studio could not decode, in
   /// the bridge's order.
@@ -1094,6 +1102,7 @@ class FactoryStore extends ChangeNotifier {
         changed = _failure.containsKey(name) || !_loaded.contains(name);
       } else {
         _mergeSummaries(owner, read.items);
+        _signals[name] = read.signals;
         _unreadable[name] = read.unreadable;
         _closedWorkers[name] = read.closedWorkerIDs;
         if (read.etag.isEmpty) {

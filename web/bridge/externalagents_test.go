@@ -1060,3 +1060,63 @@ func TestAFailedInstallIsNotAudited(t *testing.T) {
 		t.Fatalf("the failed install's record survived and was audited: %+v", e)
 	}
 }
+
+// TestASpawnPassesAgentOptions: a start on an external agent carries its
+// options to session/new, and a replay with another choice is a different
+// request.
+func TestASpawnPassesAgentOptions(t *testing.T) {
+	f, s, root, _, agentFor := spawnAgentEnv(t, externalAgentsAnswer(true,
+		map[string]any{"claude": claudeEntry()}))
+
+	code, id := postSpawn(t, s, map[string]any{
+		"project": root, "agent": "claude", "prompt": "go",
+		"requestId": "req-options-1", "agentOptions": map[string]string{"model": "sonnet"},
+	})
+	if code != http.StatusCreated || id == "" {
+		t.Fatalf("spawn with options = %d %q", code, id)
+	}
+	sent := sentParams(t, agentFor(id), "session/new")
+	if len(sent) != 1 {
+		t.Fatalf("session/new = %v, want one call", sent)
+	}
+	opts, ok := sent[0]["externalAgentOptions"].(map[string]any)
+	if !ok || opts["model"] != "sonnet" {
+		t.Fatalf("session/new externalAgentOptions = %v, want model sonnet", sent[0]["externalAgentOptions"])
+	}
+
+	// The same request resolves to the same agent.
+	code, replay := postSpawn(t, s, map[string]any{
+		"project": root, "agent": "claude", "prompt": "go",
+		"requestId": "req-options-1", "agentOptions": map[string]string{"model": "sonnet"},
+	})
+	if code != http.StatusCreated || replay != id {
+		t.Fatalf("replay = %d %q, want the first agent %q", code, replay, id)
+	}
+	// Another choice under the same id is a different request.
+	code, msg, conflict := spawnRefusal(t, s, map[string]any{
+		"project": root, "agent": "claude", "prompt": "go",
+		"requestId": "req-options-1", "agentOptions": map[string]string{"model": "opus"},
+	})
+	if code != http.StatusConflict || conflict != "spawn_request_conflict" {
+		t.Fatalf("changed options replay = %d %q %q", code, msg, conflict)
+	}
+	if got := len(agentsOf(f, root)); got != 1 {
+		t.Fatalf("%d agents exist, want one", got)
+	}
+}
+
+// TestAgentOptionsOnMarshalStartRefused: options name an external agent's
+// choice; a start on Marshal's own agent has none.
+func TestAgentOptionsOnMarshalStartRefused(t *testing.T) {
+	_, s, root, _, _ := spawnAgentEnv(t, externalAgentsAnswer(true,
+		map[string]any{"claude": claudeEntry()}))
+	for _, agent := range []string{"", contract.MarshalAgent} {
+		code, msg, _ := spawnRefusal(t, s, map[string]any{
+			"project": root, "agent": agent, "prompt": "go",
+			"agentOptions": map[string]string{"model": "sonnet"},
+		})
+		if code != http.StatusBadRequest || !strings.Contains(msg, "external agent") {
+			t.Fatalf("agent %q with options = %d %q, want 400", agent, code, msg)
+		}
+	}
+}

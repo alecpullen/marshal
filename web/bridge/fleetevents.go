@@ -76,10 +76,12 @@ func classifyNotification(method string, params json.RawMessage) (fleetDelta, bo
 				Model    string `json:"model"`
 				Provider string `json:"provider"`
 				Preset   string `json:"preset"`
+				Effort   string `json:"effort"`
 			} `json:"route"`
 			Model    string `json:"model"`
 			Provider string `json:"provider"`
 			Preset   string `json:"preset"`
+			Effort   string `json:"effort"`
 			// Subagents is the "subagents" update's child list, whole. It is
 			// raw here so an absent key (not a subagents update) is told apart
 			// from an empty list (the agent reporting it has no children).
@@ -134,7 +136,7 @@ func classifyNotification(method string, params json.RawMessage) (fleetDelta, bo
 			d.setTodos(t.Done, t.Total, t.Current)
 		}
 		if r := p.Update.Route; r != nil {
-			d.Model, d.Provider, d.Preset = r.Model, r.Provider, r.Preset
+			d.Model, d.Provider, d.Preset, d.Effort = r.Model, r.Provider, r.Preset, r.Effort
 		}
 		d.ToolStats, d.Rules = p.Update.ToolStats, p.Update.Rules
 		d.usage = p.Update.Usage
@@ -162,7 +164,7 @@ func classifyNotification(method string, params json.RawMessage) (fleetDelta, bo
 			return fleetDelta{}, false
 		}
 		d.Kind = contract.DeltaRoute
-		d.Model, d.Provider, d.Preset = p.Update.Model, p.Update.Provider, p.Update.Preset
+		d.Model, d.Provider, d.Preset, d.Effort = p.Update.Model, p.Update.Provider, p.Update.Preset, p.Update.Effort
 	case "watch":
 		if len(p.Update.Event) == 0 {
 			return fleetDelta{}, false
@@ -263,6 +265,7 @@ type agentLive struct {
 	todosDone, todosTotal    int
 	todoCurrent              string
 	model, provider, preset  string
+	effort                   string
 	updatedAt                time.Time
 	pending                  *observedPending
 	// subagents is the session's child list as the agent last reported it,
@@ -344,13 +347,14 @@ func (a *agentLive) applyTodos(d contract.FleetDelta) {
 	}
 }
 
-// applyRoute replaces the route when the delta names a model. The three
-// fields replace together, so a preset the new route lacks does not linger.
+// applyRoute replaces the route when the delta names a model. The fields
+// replace together, so a preset or an effort the new route lacks does not
+// linger.
 func (a *agentLive) applyRoute(d contract.FleetDelta) {
 	if d.Model == "" {
 		return
 	}
-	a.model, a.provider, a.preset = d.Model, d.Provider, d.Preset
+	a.model, a.provider, a.preset, a.effort = d.Model, d.Provider, d.Preset, d.Effort
 }
 
 // applySubagents replaces the child list with the one the agent reported. The

@@ -31,10 +31,31 @@ const (
 	methodCancel          = "session/cancel"
 )
 
+// Option is one scripted config option the agent offers for a session: its
+// model or effort.
+type Option struct {
+	ID       string
+	Category string
+	Name     string
+	Current  string
+	Values   []OptionValue
+	// ModelValues replaces Values once the session's model is one of its keys,
+	// so an agent can offer a different effort list per model.
+	ModelValues map[string][]OptionValue
+}
+
+// OptionValue is one value of a scripted option.
+type OptionValue struct {
+	Value       string
+	Name        string
+	Description string
+}
+
 // Agent is a scripted ACP agent over an in-memory connection.
 type Agent struct {
 	Modes       []string
 	ModeOption  bool // offers Modes as a config option instead
+	Options     []Option
 	LoadSession bool
 	NeedsSignIn bool
 	// Capabilities names the session capabilities the agent advertises in
@@ -60,9 +81,10 @@ type Call struct {
 // session is one conversation the agent holds. It survives the process that
 // opened it when the agent can load sessions, as a real agent's does.
 type session struct {
-	id   string
-	dir  string
-	mode string
+	id      string
+	dir     string
+	mode    string
+	choices map[string]string
 }
 
 // Dial satisfies extagent.Dial.
@@ -218,23 +240,78 @@ func (s *server) newSession(params json.RawMessage) (any, error) {
 
 	sess := s.agent.addSession(p.Cwd)
 	answer := map[string]any{"sessionId": sess.id}
-	if len(s.agent.Modes) > 0 {
-		if s.agent.ModeOption {
-			if option, ok := s.agent.modeOption(sess.mode); ok {
-				answer["configOptions"] = []any{option}
-			}
-		} else {
-			modes := make([]any, 0, len(s.agent.Modes))
-			for _, mode := range s.agent.Modes {
-				modes = append(modes, map[string]any{"id": mode, "name": mode})
-			}
-			answer["modes"] = map[string]any{
-				"currentModeId":  sess.mode,
-				"availableModes": modes,
-			}
+	s.configOptionsAnswer(sess, answer)
+	return answer, nil
+}
+
+// configOptionsAnswer fills a session answer with the modes and options the
+// agent offers: the mode option or the session's own modes, and the scripted
+// options.
+func (s *server) configOptionsAnswer(sess *session, answer map[string]any) {
+	var options []any
+	if len(s.agent.Modes) > 0 && s.agent.ModeOption {
+		if option, ok := s.agent.modeOption(sess.mode); ok {
+			options = append(options, option)
+		}
+	} else if len(s.agent.Modes) > 0 {
+		modes := make([]any, 0, len(s.agent.Modes))
+		for _, mode := range s.agent.Modes {
+			modes = append(modes, map[string]any{"id": mode, "name": mode})
+		}
+		answer["modes"] = map[string]any{
+			"currentModeId":  sess.mode,
+			"availableModes": modes,
 		}
 	}
-	return answer, nil
+	for _, option := range s.agent.Options {
+		options = append(options, s.optionAnswer(sess, option))
+	}
+	if len(options) > 0 {
+		answer["configOptions"] = options
+	}
+}
+
+// optionAnswer is one scripted option with the session's current value.
+func (s *server) optionAnswer(sess *session, option Option) map[string]any {
+	values := option.Values
+	if model, ok := sess.choices["model"]; ok && option.ModelValues != nil {
+		if other, ok := option.ModelValues[model]; ok {
+			values = other
+		}
+	}
+	current := sess.choices[option.ID]
+	if current == "" {
+		current = option.Current
+	}
+	wireValues := make([]any, 0, len(values))
+	offered := false
+	for _, value := range values {
+		entry := map[string]any{"value": value.Value, "name": value.Name}
+		if value.Description != "" {
+			entry["description"] = value.Description
+		}
+		if value.Value == current {
+			offered = true
+		}
+		wireValues = append(wireValues, entry)
+	}
+	if !offered && current != "" {
+		// A current value the new model no longer offers falls back to the
+		// first one, as an agent's own default would.
+		if len(values) > 0 {
+			current = values[0].Value
+		} else {
+			current = ""
+		}
+	}
+	return map[string]any{
+		"id":           option.ID,
+		"name":         option.Name,
+		"category":     option.Category,
+		"type":         "select",
+		"currentValue": current,
+		"options":      wireValues,
+	}
 }
 
 // loadSession replays a session the agent holds, as a real load does: its
@@ -255,7 +332,9 @@ func (s *server) loadSession(ctx context.Context, params json.RawMessage) (any, 
 	// The replay: what the session already holds.
 	turn := newTurn(s.conn, sess.id, ctx)
 	turn.Text("earlier in this conversation")
-	return map[string]any{}, nil
+	answer := map[string]any{"sessionId": sess.id}
+	s.configOptionsAnswer(sess, answer)
+	return answer, nil
 }
 
 // deleteSession ends a session the agent advertised it can delete.
@@ -323,18 +402,68 @@ func (s *server) setConfigOption(params json.RawMessage) (any, error) {
 	if !ok {
 		return nil, rpc.Errorf(-32602, "no session %q", p.SessionID)
 	}
-	for _, mode := range s.agent.Modes {
-		if mode == p.Value {
-			s.agent.setMode(p.SessionID, p.Value)
-			sess, _ = s.agent.session(p.SessionID)
-			break
+	if p.ConfigID == "mode" {
+		for _, mode := range s.agent.Modes {
+			if mode == p.Value {
+				s.agent.setMode(p.SessionID, p.Value)
+				sess, _ = s.agent.session(p.SessionID)
+				break
+			}
 		}
+		option, ok := s.agent.modeOption(sess.mode)
+		if !ok {
+			return map[string]any{}, nil
+		}
+		return map[string]any{"configOptions": []any{option}}, nil
+	}
+	for _, option := range s.agent.Options {
+		if option.ID != p.ConfigID {
+			continue
+		}
+		// A value the option does not offer leaves the current one, as
+		// OpenCode's does.
+		for _, value := range s.optionValues(sess, option) {
+			if value.Value == p.Value {
+				s.agent.setChoice(p.SessionID, option.ID, p.Value)
+				sess, _ = s.agent.session(p.SessionID)
+				break
+			}
+		}
+		answer := map[string]any{}
+		s.configOptionsAnswer(sess, answer)
+		return answer, nil
 	}
 	option, ok := s.agent.modeOption(sess.mode)
 	if !ok {
 		return map[string]any{}, nil
 	}
 	return map[string]any{"configOptions": []any{option}}, nil
+}
+
+// optionValues are the values option offers for the session's current model.
+func (s *server) optionValues(sess *session, option Option) []OptionValue {
+	if model, ok := sess.choices["model"]; ok && option.ModelValues != nil {
+		if other, ok := option.ModelValues[model]; ok {
+			return other
+		}
+	}
+	return option.Values
+}
+
+// setChoice records an option's value on a session, answering whether the
+// session exists.
+func (a *Agent) setChoice(id, optionID, value string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	sess, ok := a.sessions[id]
+	if !ok {
+		return false
+	}
+	if sess.choices == nil {
+		sess.choices = map[string]string{}
+	}
+	sess.choices[optionID] = value
+	return true
 }
 
 // prompt runs one turn: the test's Turn, or a plain end_turn after "ok".
@@ -407,9 +536,18 @@ func (a *Agent) addSession(dir string) *session {
 	defer a.mu.Unlock()
 
 	a.lastSession++
-	sess := &session{id: fmt.Sprintf("s%d", a.lastSession), dir: dir}
+	sess := &session{id: fmt.Sprintf("s%d", a.lastSession), dir: dir, choices: map[string]string{}}
 	if len(a.Modes) > 0 {
 		sess.mode = a.Modes[0]
+	}
+	for _, option := range a.Options {
+		current := option.Current
+		if current == "" && len(option.Values) > 0 {
+			current = option.Values[0].Value
+		}
+		if current != "" {
+			sess.choices[option.ID] = current
+		}
 	}
 	if a.sessions == nil {
 		a.sessions = make(map[string]*session)

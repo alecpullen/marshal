@@ -47,7 +47,7 @@ func TestMarshalEnrollmentAmbiguousOrOffline(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"state":"ambiguous","sessionId":"s1","candidates":["project-1","project-2"]}`))
 	}))
-	enrollment, err := NewClient(ambiguousSocket).EnrollMarshal(context.Background(), "/work/one", "s1")
+	enrollment, err := NewClient(ambiguousSocket).EnrollMarshal(context.Background(), "/work/one", "s1", false)
 	if !errors.Is(err, ErrMarshalAmbiguous) {
 		t.Fatalf("an ambiguous answer: err = %v, want ambiguous", err)
 	}
@@ -62,7 +62,7 @@ func TestMarshalEnrollmentAmbiguousOrOffline(t *testing.T) {
 	// session, and the answer arrives promptly rather than on a timeout.
 	offline := shortSocket(t)
 	started := time.Now()
-	enrollment, err = NewClient(offline).EnrollMarshal(context.Background(), "/work/one", "s1")
+	enrollment, err = NewClient(offline).EnrollMarshal(context.Background(), "/work/one", "s1", false)
 	if !errors.Is(err, ErrMarshalUnavailable) {
 		t.Fatalf("an absent daemon: err = %v, want unavailable", err)
 	}
@@ -120,7 +120,7 @@ func TestMarshalEnrollmentLocalSendsNoBearer(t *testing.T) {
 			`"projectId":"project-1","sessionId":"s1","token":"local-credential"}`))
 	}))
 
-	enrollment, err := NewClient(socket).EnrollMarshal(context.Background(), "/work/one", "s1")
+	enrollment, err := NewClient(socket).EnrollMarshal(context.Background(), "/work/one", "s1", false)
 	if err != nil {
 		t.Fatalf("EnrollMarshal(): %v", err)
 	}

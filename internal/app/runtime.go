@@ -2615,7 +2615,8 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// instance leaves the session working with a status that says why, and with
 	// no built-in tools. The credential it may hold stays in this cell — never in
 	// a prompt, a tool result, a notice or a child's environment.
-	marshalStudio := newMarshalStudioCredential(homeDir, workingDir, sessionID)
+	externalStudio := externalAgent != "" && !runOpts.threadRole
+	marshalStudio := newMarshalStudioCredential(homeDir, workingDir, sessionID, externalStudio)
 	marshalStudio.enroll()
 	runner, toolReg, swarmRunner, mcpMgr, snapSvc, commandService, watchMgr, desktopCloser, subagentFactory, pipelineFactory, planAuthorFactory, swarmOverrideFactory, err := buildAgentRunnerWithLock(workCtx, cfg, state, database, projectID, skillIndex, dataDir, images, runOpts.additionalDirs, jobBroker, watchBroker, watchResumeCell, runOpts.configReloader, homeDir, writeLock, nil, lspHandle, marshalStudio, preferenceProviderFor(preferencesLedger), authResolver)
 	// A non-project conversation is composed after the standard build rather
@@ -2889,7 +2890,7 @@ var marshalEnrollTimeout = 3 * time.Second
 // daemon that was not listening yet. It is derived from the error the client
 // returned, not from the state after normalisation: "unavailable" is reachable
 // from four different outcomes and only one of them is a race.
-func enrollMarshalStudio(homeDir, projectRoot, sessionID string) (daemon.MarshalEnrollment, bool) {
+func enrollMarshalStudio(homeDir, projectRoot, sessionID string, external bool) (daemon.MarshalEnrollment, bool) {
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(projectRoot) == "" {
 		// Nothing to bind: there is no session or project for a later attempt
 		// to enroll.
@@ -2901,7 +2902,7 @@ func enrollMarshalStudio(homeDir, projectRoot, sessionID string) (daemon.Marshal
 	ctx, cancel := context.WithTimeout(context.Background(), marshalEnrollTimeout)
 	defer cancel()
 	client := daemon.NewClient(daemon.PathsFor(homeDir).Socket)
-	enrollment, err := client.EnrollMarshal(ctx, projectRoot, sessionID)
+	enrollment, err := client.EnrollMarshal(ctx, projectRoot, sessionID, external)
 	retryable := errors.Is(err, daemon.ErrMarshalUnavailable)
 	if enrollment.Status.State == "" {
 		enrollment.Status = daemon.MarshalStatus{
@@ -2944,6 +2945,10 @@ type marshalStudioCredential struct {
 	homeDir     string
 	projectRoot string
 	sessionID   string
+	// external says an external agent runs this session, so the enrollment
+	// asks for the narrowed access and refuses an answer that does not carry
+	// it (an older daemon would give the full access).
+	external bool
 
 	mu         sync.RWMutex
 	enrollment daemon.MarshalEnrollment
@@ -2965,8 +2970,8 @@ type marshalStudioCredential struct {
 // newMarshalStudioCredential returns the cell for one session. Nothing is
 // enrolled here: the caller runs the one attempt, so a construction path that
 // never reaches it holds no credential at all.
-func newMarshalStudioCredential(homeDir, projectRoot, sessionID string) *marshalStudioCredential {
-	return &marshalStudioCredential{homeDir: homeDir, projectRoot: projectRoot, sessionID: sessionID}
+func newMarshalStudioCredential(homeDir, projectRoot, sessionID string, external bool) *marshalStudioCredential {
+	return &marshalStudioCredential{homeDir: homeDir, projectRoot: projectRoot, sessionID: sessionID, external: external}
 }
 
 // enroll runs this session's one enrollment attempt and records what it
@@ -2976,7 +2981,7 @@ func (c *marshalStudioCredential) enroll() daemon.MarshalEnrollment {
 	if c == nil {
 		return daemon.MarshalEnrollment{}
 	}
-	enrollment, retryable := enrollMarshalStudio(c.homeDir, c.projectRoot, c.sessionID)
+	enrollment, retryable := enrollMarshalStudio(c.homeDir, c.projectRoot, c.sessionID, c.external)
 	c.record(enrollment, retryable)
 	return enrollment
 }

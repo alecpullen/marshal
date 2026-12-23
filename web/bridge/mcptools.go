@@ -39,6 +39,11 @@ func mcpToolDefinitionsFor(p mcpPrincipal, auth *factoryMCPAuthorizer) []map[str
 		// project's or its session's settings say.
 		return threadMCPToolDefinitions()
 	}
+	if p.Builtin && p.Binding.External {
+		// An external agent's session is offered only what Marshal gives it:
+		// the factory tools its capabilities allow, never the fleet's.
+		return externalToolDefinitions(factoryToolsFor(p, auth))
+	}
 	return append(fleetMCPToolDefinitions(), factoryToolsFor(p, auth)...)
 }
 
@@ -143,6 +148,12 @@ func (s *Server) mcpToolCall(w http.ResponseWriter, r *http.Request, c MCPClient
 			return
 		}
 		p.Arguments = args
+	}
+	if binding := s.toolPrincipal(c).Binding; binding.External {
+		if err := s.admitExternalCall(binding, p.Name, p.Arguments); err != nil {
+			writeFactoryToolFailure(w, req.ID, factoryFailureOf(err))
+			return
+		}
 	}
 	// One record per state-changing tool call, under the tool's name and the
 	// client's own id (who-did-what D4): /mcp's envelope names the tool, so a

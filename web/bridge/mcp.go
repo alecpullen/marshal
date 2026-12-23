@@ -208,7 +208,7 @@ func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 		// it could mutate with: the list is added only for a verified built-in
 		// session whose daemon-minted session names a coordinated task. A
 		// thread is offered only the thread's own tools.
-		if !(principal.Builtin && strings.TrimSpace(principal.Binding.ThreadID) != "") {
+		if !(principal.Builtin && (strings.TrimSpace(principal.Binding.ThreadID) != "" || principal.Binding.External)) {
 			tools = append(tools, s.coordinatorToolDefinitions(principal)...)
 		}
 		writeRPC(w, id, map[string]any{"tools": tools}, nil)

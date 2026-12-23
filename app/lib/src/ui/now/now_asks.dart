@@ -75,6 +75,7 @@ class NowAskDesk {
   HoldCommands? Function(String host, String itemID)? _holdFor;
   List<FloorOrderSummary> _orders = const [];
   Map<(String, String), FactoryItemStatus> _statuses = const {};
+  List<inbox.Ask> _asks = const [];
   DateTime _now = DateTime.fromMillisecondsSinceEpoch(0);
   NowAnswer? _onAnswer;
   BuildContext? _phone;
@@ -149,6 +150,7 @@ class NowAskDesk {
     required NowItemAsks? itemAsksFor,
     required List<FloorOrderSummary> orders,
     required Map<(String, String), FactoryItemStatus> statuses,
+    List<inbox.Ask> asks = const [],
     required DateTime now,
     NowAnswer? onAnswer,
     ValueChanged<NowEntry>? onSelect,
@@ -172,6 +174,7 @@ class NowAskDesk {
     _itemAsksFor = itemAsksFor;
     _orders = orders;
     _statuses = statuses;
+    _asks = asks;
     _now = now;
     _onAnswer = onAnswer;
     _onSelect = onSelect;
@@ -312,6 +315,144 @@ class NowAskDesk {
       if (entry != null) unawaited(_showCard(entry));
     }
     onChanged();
+  }
+
+  /// What a deck card offers for [entry]: its choices, the primary first, and
+  /// what *Answer in words* does, or null when no typed answer is taken.
+  ({List<AskAction> choices, VoidCallback? words}) deckActions(
+    BuildContext context,
+    NowEntry entry,
+  ) {
+    if (entry.kind == NowGroupKind.held) {
+      return (choices: const [], words: null);
+    }
+    final controller = controllerFor(entry);
+    if (controller != null) {
+      final all = _primaryFirst(controller.allActions(context));
+      if (all.length <= 4) return (choices: all, words: null);
+      final openPage = _onOpenFullPage;
+      return (
+        choices: [
+          ...all.take(3),
+          AskAction(
+            'More choices',
+            onTap: openPage == null ? null : () => openPage(entry),
+          ),
+        ],
+        words: null,
+      );
+    }
+    final ask = entry.ask;
+    if (ask == null) return (choices: const [], words: null);
+    if (ask.questions.length > 1) {
+      return (
+        choices: [
+          AskAction('Answer', primary: true, onTap: _openAskCard(entry)),
+        ],
+        words: null,
+      );
+    }
+    final offered = ask.answeredInThread
+        ? [
+            for (final action in ask.actions)
+              if (action.kind == inbox.AskActionKind.open) action,
+          ]
+        : ask.actions;
+    final sending = ask.state == inbox.AskState.sending;
+    var hasWords = false;
+    final choices = <AskAction>[];
+    for (final action in offered) {
+      if (action.kind == inbox.AskActionKind.reply ||
+          action.kind == inbox.AskActionKind.answer) {
+        hasWords = true;
+        continue;
+      }
+      choices.add(
+        AskAction(
+          action.label,
+          primary: action.primary,
+          note: action.note,
+          needsTap: _needsTap(ask, action),
+          onTap: sending ? null : _allActionTap(entry, ask, action),
+        ),
+      );
+    }
+    return (
+      choices: _primaryFirst(choices),
+      words: hasWords ? _openAskCard(entry) : null,
+    );
+  }
+
+  static List<AskAction> _primaryFirst(List<AskAction> actions) {
+    final at = actions.indexWhere((action) => action.primary);
+    if (at <= 0) return actions;
+    return [
+      actions[at],
+      for (var i = 0; i < actions.length; i++)
+        if (i != at) actions[i],
+    ];
+  }
+
+  VoidCallback? _openAskCard(NowEntry entry) {
+    final ask = entry.ask;
+    if (ask == null) return null;
+    return () => unawaited(_showAskCard(entry, ask.key));
+  }
+
+  inbox.Ask? _askByKey(String key) {
+    for (final ask in _asks) {
+      if (ask.key == key) return ask;
+    }
+    return null;
+  }
+
+  /// Opens an inbox ask's card in a sheet, live: what *Answer in words* and a
+  /// several-question *Answer* do on a deck card.
+  Future<void> _showAskCard(NowEntry entry, String key) async {
+    final context = _phone;
+    if (context == null || _cardOpen || _pageOpen || !context.mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    _cardOpen = true;
+    await Sheet.showLive<void>(
+      context,
+      listenable: _ticks,
+      build: (sheetContext) {
+        final ask = _askByKey(key);
+        if (ask == null) {
+          return Sheet(
+            title: entry.title,
+            child: const StateMessage.empty(
+              message: 'That is no longer waiting on anyone.',
+            ),
+          );
+        }
+        return Sheet(
+          title: entry.title,
+          child: _answerableAsk(
+            sheetContext,
+            entry,
+            ask,
+            replyOpen: true,
+            afterAnswer: (sent) async {
+              try {
+                await sent;
+              } catch (_) {
+                // A refusal is drawn on the card, which stays open.
+              }
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (_disposed) return;
+                final current = _askByKey(key);
+                if (current?.state == inbox.AskState.failed) return;
+                if (context.mounted) {
+                  Navigator.of(context, rootNavigator: true).maybePop();
+                }
+              });
+            },
+          ),
+        );
+      },
+    );
+    _cardOpen = false;
   }
 
   /// A row's inline actions (D6), drawn from the ask rules the item's page and
@@ -520,30 +661,41 @@ class NowAskDesk {
     if (ask == null || entry.kind == NowGroupKind.stopped) {
       return (card: null, hasReason: false);
     }
+    return (
+      card: _answerableAsk(context, entry, ask, afterAnswer: afterAnswer),
+      hasReason: false,
+    );
+  }
+
+  Widget _answerableAsk(
+    BuildContext context,
+    NowEntry entry,
+    inbox.Ask ask, {
+    Future<void> Function(Future<void> sent)? afterAnswer,
+    bool replyOpen = false,
+  }) {
     final open = _onOpenFullPage;
     final openItem = _onOpenItem;
     final post = _onAnswer;
-    return (
-      card: AnswerableAsk(
-        key: ValueKey('now-ask-${ask.key}'),
-        ask: ask,
-        placement: AskPlacement.detail,
-        now: _now,
-        showHeader: false,
-        onAnswer: post == null
-            ? null
-            : (ask, action, {reply, answers}) {
-                final sent = post(ask, action, reply: reply, answers: answers);
-                unawaited(
-                  afterAnswer == null ? _ignore(sent) : afterAnswer(sent),
-                );
-              },
-        onOpenSource: open == null ? null : () => open(entry),
-        onOpenItem: openItem == null
-            ? null
-            : (itemID) => openItem(entry.host, itemID),
-      ),
-      hasReason: false,
+    return AnswerableAsk(
+      key: ValueKey('now-ask-${ask.key}'),
+      ask: ask,
+      placement: AskPlacement.detail,
+      now: _now,
+      showHeader: false,
+      replyOpen: replyOpen,
+      onAnswer: post == null
+          ? null
+          : (asked, action, {reply, answers}) {
+              final sent = post(asked, action, reply: reply, answers: answers);
+              unawaited(
+                afterAnswer == null ? _ignore(sent) : afterAnswer(sent),
+              );
+            },
+      onOpenSource: open == null ? null : () => open(entry),
+      onOpenItem: openItem == null
+          ? null
+          : (itemID) => openItem(entry.host, itemID),
     );
   }
 

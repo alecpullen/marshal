@@ -67,11 +67,12 @@ const (
 // references ML-01 validated. An exact duplicate appends a source; no source is
 // ever edited.
 type SuggestionSource struct {
-	ReflectionID int64    `json:"reflectionId,omitempty"`
-	SessionID    string   `json:"sessionId,omitempty"`
-	Generation   string   `json:"generation,omitempty"`
-	Rationale    string   `json:"rationale,omitempty"`
-	Turns        []string `json:"turns,omitempty"`
+	ReflectionID int64            `json:"reflectionId,omitempty"`
+	SessionID    string           `json:"sessionId,omitempty"`
+	Generation   string           `json:"generation,omitempty"`
+	Rationale    string           `json:"rationale,omitempty"`
+	Turns        []string         `json:"turns,omitempty"`
+	MessageIDs   map[string]int64 `json:"messageIds,omitempty"`
 }
 
 // Suggestion is one project-scoped suggestion row. OriginalLesson is the

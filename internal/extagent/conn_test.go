@@ -242,7 +242,7 @@ func TestNewSessionSendsAnEmptyServerList(t *testing.T) {
 		return map[string]any{"sessionId": "s1"}, nil
 	})
 
-	result, err := s.conn.newSession(context.Background(), dir, nil, "")
+	result, err := s.conn.newSession(context.Background(), dir, nil, nil, "")
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
@@ -311,7 +311,7 @@ func TestModesComeFromAConfigOption(t *testing.T) {
 		return nil, rpc.Errorf(-32601, "method not found: %s", method)
 	})
 
-	result, err := s.conn.newSession(context.Background(), t.TempDir(), nil, "")
+	result, err := s.conn.newSession(context.Background(), t.TempDir(), nil, nil, "")
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
@@ -371,7 +371,7 @@ func TestModesComeFromModes(t *testing.T) {
 		return map[string]any{}, nil
 	})
 
-	result, err := s.conn.newSession(context.Background(), t.TempDir(), nil, "")
+	result, err := s.conn.newSession(context.Background(), t.TempDir(), nil, nil, "")
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
@@ -486,7 +486,7 @@ func TestAConfigOptionThatDidNotChangeFailed(t *testing.T) {
 		return nil, rpc.Errorf(-32601, "method not found: %s", method)
 	})
 
-	result, err := s.conn.newSession(context.Background(), t.TempDir(), nil, "")
+	result, err := s.conn.newSession(context.Background(), t.TempDir(), nil, nil, "")
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
@@ -522,11 +522,11 @@ func TestLoadDiscardsTheReplay(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	result, err := s.conn.newSession(ctx, t.TempDir(), nil, "")
+	result, err := s.conn.newSession(ctx, t.TempDir(), nil, nil, "")
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
-	if _, err := s.conn.loadSession(ctx, result.SessionID, t.TempDir(), nil, ""); err != nil {
+	if _, err := s.conn.loadSession(ctx, result.SessionID, t.TempDir(), nil, nil, ""); err != nil {
 		t.Fatalf("session/load: %v", err)
 	}
 
@@ -573,7 +573,7 @@ func TestSignInIsItsOwnError(t *testing.T) {
 				return nil, tc.reply
 			})
 
-			_, err := s.conn.newSession(context.Background(), t.TempDir(), nil, "")
+			_, err := s.conn.newSession(context.Background(), t.TempDir(), nil, nil, "")
 			if err == nil {
 				t.Fatal("session/new succeeded against an agent that needs a sign-in")
 			}
@@ -624,7 +624,7 @@ func TestAnUpdateForAnotherSessionIsDropped(t *testing.T) {
 		return map[string]any{"sessionId": "s1"}, nil
 	})
 
-	if _, err := s.conn.newSession(context.Background(), t.TempDir(), nil, ""); err != nil {
+	if _, err := s.conn.newSession(context.Background(), t.TempDir(), nil, nil, ""); err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
 

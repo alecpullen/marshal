@@ -39,6 +39,9 @@ type Server struct {
 	mu     sync.Mutex
 	waitCh chan struct{} // closed by the next tools/list; nil once listed
 	conns  map[net.Conn]bool
+	// instructions is the text initialize answers as the server's own, telling
+	// an agent what the tools are for. Empty is none.
+	instructions string
 
 	wg       sync.WaitGroup // serveConn goroutines
 	acceptWG sync.WaitGroup // the accept loop
@@ -109,6 +112,14 @@ func Listen(path string, tools func() *registry.Registry, log *slog.Logger) (*Se
 
 // Path answers the socket's path.
 func (s *Server) Path() string { return s.path }
+
+// SetInstructions sets the text initialize answers as the server's
+// instructions, which tells the agent what its tools are for. Empty is none.
+func (s *Server) SetInstructions(text string) {
+	s.mu.Lock()
+	s.instructions = text
+	s.mu.Unlock()
+}
 
 // Expect starts a new wait: Connected then waits for the next tools/list.
 func (s *Server) Expect() {
@@ -304,11 +315,18 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 		if version == "" {
 			version = "2024-11-05"
 		}
-		return map[string]any{
+		answer := map[string]any{
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "marshal", "version": buildinfo.Version("")},
-		}, nil
+		}
+		s.mu.Lock()
+		instructions := s.instructions
+		s.mu.Unlock()
+		if instructions != "" {
+			answer["instructions"] = instructions
+		}
+		return answer, nil
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":

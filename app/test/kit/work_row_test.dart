@@ -153,78 +153,259 @@ void main() {
     handle.dispose();
   });
 
-  for (final form in [WorkRowForm.list, WorkRowForm.wide, WorkRowForm.narrow]) {
-    for (final selected in [false, true]) {
-      testWidgets('marks sit inside the ${form.name} row, '
-          '${selected ? 'selected' : 'not selected'}', (tester) async {
-        var opened = 0;
-        await pumpKit(
-          tester,
-          SizedBox(
-            width: 360,
-            child: WorkRow(
-              status: Status.running,
-              title: 'Model and effort menus',
-              sentence: 'Resolving a conflict',
-              age: '3m',
-              selected: selected,
-              form: form,
-              onTap: () => opened++,
-              marks: const [Pill('Moved')],
-            ),
-          ),
-        );
-        // The row's filled rectangle, which holds the title and the pill.
-        final fill = find.byWidgetPredicate(
-          (widget) =>
-              widget is Container &&
-              widget.decoration is BoxDecoration &&
-              (widget.decoration! as BoxDecoration).borderRadius ==
-                  BorderRadius.circular(Radii.control),
-        );
-        final row = tester.getRect(fill);
-        final pill = tester.getRect(find.byType(Pill));
-        expect(row.contains(pill.topLeft), isTrue);
-        expect(row.contains(pill.bottomRight), isTrue);
-        expect(
-          pill.left,
-          tester.getTopLeft(find.text('Model and effort menus')).dx,
-        );
-        expect(
-          pill.top - tester.getBottomLeft(find.text('Resolving a conflict')).dy,
-          Space.s4,
-        );
+  const high = RowPriority(RowPriorityLevel.high, tooltip: 'Do this first');
+  const moved = RowMoved(when: 'Moved · 5m ago', what: 'Stage: Plan → Checks');
 
-        await tester.tapAt(Offset(row.right - Space.s16, pill.center.dy));
-        expect(opened, 1, reason: 'beside a pill is still the row');
-      });
-    }
+  Widget tailed({
+    WorkRowForm form = WorkRowForm.list,
+    String sentence = 'Resolving a conflict',
+    RowTail tail = const RowTail(priority: high, moved: moved),
+    RowWarning? warning,
+    bool selected = false,
+    bool flush = false,
+    List<AskAction> actions = const [],
+    VoidCallback? onTap,
+    double width = 360,
+    double scale = 1,
+    String age = '3m',
+  }) => MediaQuery(
+    data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+    child: SizedBox(
+      width: width,
+      child: WorkRow(
+        status: Status.running,
+        title: 'Model and effort menus',
+        sentence: sentence,
+        age: age,
+        selected: selected,
+        form: form,
+        flush: flush,
+        actions: actions,
+        onTap: onTap,
+        tail: tail,
+        warning: warning,
+      ),
+    ),
+  );
+
+  /// The dot of a row that moved.
+  final dot = find.byWidgetPredicate(
+    (widget) =>
+        widget is DecoratedBox &&
+        widget.decoration is BoxDecoration &&
+        (widget.decoration as BoxDecoration).shape == BoxShape.circle &&
+        (widget.decoration as BoxDecoration).color == e.accent,
+  );
+
+  for (final form in WorkRowForm.values) {
+    testWidgets('the tail ends the sentence line of a ${form.name} row, two '
+        'lines and no pill', (tester) async {
+      await pumpKit(tester, tailed(form: form, tail: const RowTail()));
+      final plain = tester.getSize(find.byType(WorkRow)).height;
+
+      var opened = 0;
+      await pumpKit(tester, tailed(form: form, onTap: () => opened++));
+      expect(tester.getSize(find.byType(WorkRow)).height, plain);
+      expect(find.byType(Pill), findsNothing);
+
+      final row = tester.getRect(find.byType(WorkRow));
+      final word = tester.getRect(find.text('High'));
+      final mark = tester.getRect(dot);
+      final sentence = tester.getRect(find.text('Resolving a conflict'));
+      expect(word.top, sentence.top, reason: 'on the sentence line');
+      expect(word.right, lessThan(mark.left), reason: 'the dot is last');
+      expect(mark.size, const Size.square(Space.s6));
+      expect(sentence.right, lessThanOrEqualTo(word.left));
+      expect(row.contains(mark.center), isTrue);
+
+      await tester.tap(find.text('High'));
+      expect(opened, 1, reason: 'the tail is still the row');
+    });
+
+    testWidgets('dots line up with and without a priority in a ${form.name} '
+        'row', (tester) async {
+      await pumpKit(tester, tailed(form: form));
+      final beside = tester.getRect(dot).right;
+      await pumpKit(
+        tester,
+        tailed(
+          form: form,
+          age: '12h',
+          tail: const RowTail(moved: moved),
+        ),
+      );
+      expect(tester.getRect(dot).right, beside);
+    });
   }
 
-  testWidgets('a mark too wide shortens inside the row at 130% text', (
+  testWidgets('a wide row with actions keeps its dot where a bare one has it', (
     tester,
   ) async {
+    await pumpKit(tester, tailed(form: WorkRowForm.wide, width: 720));
+    final bare = tester.getRect(dot).right;
     await pumpKit(
       tester,
-      MediaQuery(
-        data: const MediaQueryData(textScaler: TextScaler.linear(1.3)),
-        child: SizedBox(
-          width: 240,
-          child: WorkRow(
-            status: Status.running,
-            title: 'Model and effort menus',
-            sentence: 'Resolving a conflict',
-            age: '3m',
-            form: WorkRowForm.list,
-            marks: [Pill('implementer turn running 9m (usual 1m) and more')],
-          ),
+      tailed(
+        form: WorkRowForm.wide,
+        width: 720,
+        actions: [AskAction('Answer', onTap: () {})],
+      ),
+    );
+    expect(tester.getRect(dot).right, bare);
+  });
+
+  testWidgets('priority is a word in its ink, and the dot is accent', (
+    tester,
+  ) async {
+    for (final (level, ink) in [
+      (RowPriorityLevel.urgent, e.err),
+      (RowPriorityLevel.high, e.fg),
+      (RowPriorityLevel.low, e.muted),
+    ]) {
+      await pumpKit(
+        tester,
+        tailed(
+          tail: RowTail(priority: RowPriority(level, tooltip: 'why')),
+        ),
+      );
+      expect(styleOf(tester, level.word).color, ink);
+      expect(dot, findsNothing);
+    }
+  });
+
+  testWidgets('the tail tooltips say why and what changed', (tester) async {
+    await pumpKit(tester, tailed());
+    final tips = tester
+        .widgetList<Tip>(find.byType(Tip))
+        .map((tip) => tip.message);
+    expect(
+      tips,
+      containsAll(['Do this first', 'Moved · 5m ago\nStage: Plan → Checks']),
+    );
+  });
+
+  testWidgets('a long turn leads the sentence, its usual time in needs-you '
+      'ink', (tester) async {
+    await pumpKit(
+      tester,
+      tailed(
+        sentence: 'on studio',
+        warning: const RowWarning.longTurn(
+          'Reviewing for 21m',
+          usual: 'usually 9m',
+        ),
+      ),
+    );
+    final line = find.text('Reviewing for 21m, usually 9m · on studio');
+    expect(line, findsOneWidget);
+    final inks = <String, Color?>{};
+    tester.widget<Text>(line).textSpan!.visitChildren((span) {
+      if (span is TextSpan && span.text != null) {
+        inks[span.text!] = span.style?.color;
+      }
+      return true;
+    });
+    expect(inks['usually 9m'], e.warn);
+    expect(inks['Reviewing for 21m, '], isNull);
+  });
+
+  testWidgets('a warning follows the sentence', (tester) async {
+    await pumpKit(
+      tester,
+      tailed(width: 520, warning: const RowWarning('last repair round')),
+    );
+    expect(
+      find.text('Resolving a conflict · last repair round', findRichText: true),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('the row says the priority, what moved, then the warning', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    await pumpKit(
+      tester,
+      tailed(warning: const RowWarning('last repair round')),
+    );
+    expect(
+      tester.getSemantics(find.byType(WorkRow)).label,
+      startsWith(
+        'Model and effort menus, Running, Resolving a conflict, '
+        'High priority, Moved · 5m ago, Stage: Plan → Checks, '
+        'last repair round',
+      ),
+    );
+    handle.dispose();
+  });
+
+  testWidgets('a cut sentence says itself in a tooltip, a whole one does not', (
+    tester,
+  ) async {
+    const long = 'Reviewer is reading every file the plan names, one by one';
+    Iterable<String?> tips() =>
+        tester.widgetList<Tip>(find.byType(Tip)).map((tip) => tip.message);
+    await pumpKit(tester, tailed(sentence: long, width: 300));
+    expect(tips(), contains(long));
+    await pumpKit(tester, tailed(sentence: 'Reading', width: 300));
+    expect(tips(), isNot(contains('Reading')));
+  });
+
+  testWidgets('the tail is never cut, at 130% text in a narrow column', (
+    tester,
+  ) async {
+    await pumpKit(tester, tailed(width: 600, scale: 1.3));
+    final whole = tester.getSize(find.text('High'));
+    await pumpKit(
+      tester,
+      tailed(
+        width: 240,
+        scale: 1.3,
+        warning: const RowWarning.longTurn(
+          'Implementing for 1h 21m',
+          usual: 'usually 19m',
         ),
       ),
     );
     expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.text('High')), whole);
     expect(
-      tester.getRect(find.byType(Pill)).right,
+      tester.getRect(dot).right,
       lessThanOrEqualTo(tester.getRect(find.byType(WorkRow)).right),
+    );
+  });
+
+  testWidgets('a phone row keeps the tail on the first line of a sentence of '
+      'two, no taller than without it', (tester) async {
+    const long = 'Should the capture branch keep the old shim for one more?';
+    Widget phone(RowTail tail) => tailed(
+      form: WorkRowForm.narrow,
+      flush: true,
+      sentence: long,
+      tail: tail,
+    );
+    await pumpKit(tester, phone(const RowTail()));
+    final plain = tester.getSize(find.byType(WorkRow)).height;
+    await pumpKit(tester, phone(const RowTail(priority: high, moved: moved)));
+    expect(tester.getSize(find.byType(WorkRow)).height, plain);
+    expect(
+      tester.getTopLeft(find.text('High')).dy,
+      tester.getTopLeft(find.text(long)).dy,
+    );
+  });
+
+  testWidgets('a phone ask titled by its question has the tail on the title '
+      'line', (tester) async {
+    await pumpKit(
+      tester,
+      tailed(form: WorkRowForm.narrow, flush: true, sentence: ''),
+    );
+    expect(
+      tester.getTopLeft(find.text('High')).dy,
+      closeTo(
+        tester.getTopLeft(find.text('Model and effort menus')).dy,
+        Space.s4,
+      ),
     );
   });
 }

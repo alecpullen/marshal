@@ -3170,8 +3170,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             : '\$${spend.spentUSD.toStringAsFixed(2)} today',
         state: _state(store),
         staleAge: _staleAge(store),
-        onSelect: (entry) =>
-            navigation.go(Place.now(host: entry.host, id: entry.id)),
+        moved: widget.services.places.seen == null
+            ? null
+            : (entry) {
+                final item = entry.item;
+                return item == null
+                    ? null
+                    : widget.services.places.seen!.movedFor(
+                        entry.host,
+                        item.item.id,
+                      );
+              },
+        onSelect: (entry) {
+          // Opening an item clears its *Moved* mark, here as on Work.
+          widget.services.places.seen?.markSeen(
+            entry.host,
+            entry.item?.item.id ?? entry.id,
+          );
+          navigation.go(Place.now(host: entry.host, id: entry.id));
+        },
         onAnswer: (ask, action, {reply, answers}) =>
             inbox.answer(ask, action, reply: reply, answers: answers),
         itemAsksFor: factory == null
@@ -3507,6 +3524,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       needsYouCount: inbox.asks.length,
       readyPullCount: widget.services.attention.pulls?.readyCount ?? 0,
       statuses: statuses,
+      itemSignals: {
+        for (final entry in items)
+          (entry.host, entry.item.id):
+              factory?.signalsOf(entry.host, entry.item.id) ?? const [],
+      },
       now: store.now,
     );
     return (floor: floor, statuses: statuses);

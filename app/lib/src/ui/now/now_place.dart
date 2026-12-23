@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../model/floor_model.dart' show FloorOrderSummary;
+import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
 import '../../model/triage_model.dart';
@@ -59,7 +60,11 @@ class NowPlace extends StatefulWidget {
     this.downHosts = const [],
     this.projectFilter,
     this.onClearProject,
+    this.moved,
   });
+
+  /// The *Moved* mark of a row's item.
+  final MovedMark? Function(NowEntry entry)? moved;
 
   /// Only this project's entries are shown (studio-work-layout S3).
   final String? projectFilter;
@@ -320,6 +325,7 @@ class _NowPlaceState extends State<NowPlace> {
       onCloseDetail: widget.onClose,
       projectFilter: widget.projectFilter,
       onClearProject: widget.onClearProject,
+      moved: widget.moved,
     );
     final selected = _selected(groups);
     if (selected == null) return list;
@@ -359,6 +365,7 @@ class _NowPlaceState extends State<NowPlace> {
             onCloseDetail: widget.onClose,
             projectFilter: widget.projectFilter,
             onClearProject: widget.onClearProject,
+            moved: widget.moved,
             beside: AnimatedSwitcher(
               duration: Motion.of(context, Motion.fast),
               child: detail,
@@ -471,6 +478,7 @@ class _NowPlaceState extends State<NowPlace> {
       spendToday: widget.spendToday,
       state: blocked ? _stateMessage(widget.state!) : null,
       onSelect: widget.onSelect,
+      moved: widget.moved,
       onNewWork: widget.onNewWork,
       triageCount: _triage.deck.length,
       onTriage: widget.onTriage == null

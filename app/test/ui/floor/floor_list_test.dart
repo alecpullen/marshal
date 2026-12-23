@@ -18,6 +18,14 @@ import '../../support/kit.dart';
 
 /// The Floor's attention list (floor-attention D1, D3, D4, D9, D10): the rows,
 /// the three groupings, the folds and the one health line.
+/// The dot of a row that moved: the tip that says so.
+final movedDot = find.descendant(
+  of: find.byType(FloorList),
+  matching: find.byWidgetPredicate(
+    (widget) => widget is Tip && widget.message.startsWith('Moved'),
+  ),
+);
+
 void main() {
   // The morning of 12 December, 09:35: four items stopped overnight and the
   // person looked about eight hours later.
@@ -872,95 +880,102 @@ void main() {
     );
   });
 
-  testWidgets('notable priorities draw a quiet pill and normal stays silent', (
-    tester,
-  ) async {
-    final plain = factoryItem(
-      id: 'wo-plain',
-      title: 'Normal work',
-      state: 'queued',
-      project: '/home/u/marshal',
-    );
-    final urgent = factoryItem(
-      id: 'wo-urgent',
-      title: 'Urgent work',
-      state: 'queued',
-      project: '/home/u/marshal',
-    );
-    final inherited = factoryItem(
-      id: 'wo-inherited',
-      title: 'Inherited work',
-      state: 'queued',
-      project: '/home/u/marshal',
-    );
-    final low = factoryItem(
-      id: 'wo-low',
-      title: 'Low work',
-      state: 'queued',
-      project: '/home/u/marshal',
-    );
-    final statuses = {
-      ('strix', 'wo-plain'): factoryStatusOf(
-        'wo-plain',
-        waitingOn: 'need',
-        since: DateTime.utc(2026, 12, 12, 5),
-        priority: 'normal',
-        effectivePriority: 'normal',
-      ),
-      ('strix', 'wo-urgent'): factoryStatusOf(
-        'wo-urgent',
-        waitingOn: 'need',
-        since: DateTime.utc(2026, 12, 12, 5),
-        priority: 'urgent',
-        effectivePriority: 'urgent',
-      ),
-      ('strix', 'wo-inherited'): factoryStatusOf(
-        'wo-inherited',
-        waitingOn: 'need',
-        since: DateTime.utc(2026, 12, 12, 5),
-        priority: 'normal',
-        effectivePriority: 'high',
-        inheritedFrom: 'wo-urgent',
-      ),
-      ('strix', 'wo-low'): factoryStatusOf(
-        'wo-low',
-        waitingOn: 'need',
-        since: DateTime.utc(2026, 12, 12, 5),
-        priority: 'low',
-        effectivePriority: 'low',
-      ),
-    };
-    final model = floor([plain, urgent, inherited, low], statuses: statuses);
+  testWidgets(
+    'notable priorities are a word in the tail and normal stays silent',
+    (tester) async {
+      final plain = factoryItem(
+        id: 'wo-plain',
+        title: 'Normal work',
+        state: 'queued',
+        project: '/home/u/marshal',
+      );
+      final urgent = factoryItem(
+        id: 'wo-urgent',
+        title: 'Urgent work',
+        state: 'queued',
+        project: '/home/u/marshal',
+      );
+      final inherited = factoryItem(
+        id: 'wo-inherited',
+        title: 'Inherited work',
+        state: 'queued',
+        project: '/home/u/marshal',
+      );
+      final low = factoryItem(
+        id: 'wo-low',
+        title: 'Low work',
+        state: 'queued',
+        project: '/home/u/marshal',
+      );
+      final statuses = {
+        ('strix', 'wo-plain'): factoryStatusOf(
+          'wo-plain',
+          waitingOn: 'need',
+          since: DateTime.utc(2026, 12, 12, 5),
+          priority: 'normal',
+          effectivePriority: 'normal',
+        ),
+        ('strix', 'wo-urgent'): factoryStatusOf(
+          'wo-urgent',
+          waitingOn: 'need',
+          since: DateTime.utc(2026, 12, 12, 5),
+          priority: 'urgent',
+          effectivePriority: 'urgent',
+        ),
+        ('strix', 'wo-inherited'): factoryStatusOf(
+          'wo-inherited',
+          waitingOn: 'need',
+          since: DateTime.utc(2026, 12, 12, 5),
+          priority: 'normal',
+          effectivePriority: 'high',
+          inheritedFrom: 'wo-urgent',
+        ),
+        ('strix', 'wo-low'): factoryStatusOf(
+          'wo-low',
+          waitingOn: 'need',
+          since: DateTime.utc(2026, 12, 12, 5),
+          priority: 'low',
+          effectivePriority: 'low',
+        ),
+      };
+      final model = floor([plain, urgent, inherited, low], statuses: statuses);
 
-    await pumpKit(
-      tester,
-      screen(model, statuses: statuses, foldOverrides: const {'queued': false}),
-      width: 1440,
-      height: 900,
-    );
+      await pumpKit(
+        tester,
+        screen(
+          model,
+          statuses: statuses,
+          foldOverrides: const {'queued': false},
+        ),
+        width: 1440,
+        height: 900,
+      );
 
-    // The quiet chip appears beside the title of notable rows only.
-    final list = find.byType(FloorList);
-    expect(
-      find.descendant(of: list, matching: find.text('Urgent')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: list, matching: find.text('High · inherited')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: list, matching: find.text('Low')),
-      findsOneWidget,
-    );
-    // Normal stays silent: no chip carries the word "Normal" in the list.
-    expect(
-      find.descendant(of: list, matching: find.text('Normal')),
-      findsNothing,
-    );
-  });
+      // A word in the tail of notable rows only; an inherited priority reads the
+      // same, and its tooltip says which item raised it.
+      final list = find.byType(FloorList);
+      Finder word(String text) =>
+          find.descendant(of: list, matching: find.text(text));
+      expect(word('Urgent'), findsOneWidget);
+      expect(word('High'), findsOneWidget);
+      expect(word('Low'), findsOneWidget);
+      expect(word('Normal'), findsNothing);
+      expect(
+        find.descendant(of: list, matching: find.byType(Pill)),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<Tip>(
+              find.ancestor(of: word('High'), matching: find.byType(Tip)).first,
+            )
+            .message,
+        'High — inherited from Urgent work. Own priority: Normal.',
+      );
+    },
+  );
 
-  group('the Moved pill', () {
+  group('the Moved dot', () {
     const mark = MovedMark(
       label: 'Moved · 3m ago',
       tooltip: 'Stage: Implement → Checks',
@@ -981,7 +996,9 @@ void main() {
       moved: moved,
     );
 
-    testWidgets('the narrow card draws Moved and its tooltip', (tester) async {
+    testWidgets('the narrow card draws the Moved dot and its tooltip', (
+      tester,
+    ) async {
       final model = floor([answeredQuestion()], statuses: decemberStatuses());
       await pumpKit(
         tester,
@@ -990,17 +1007,12 @@ void main() {
         height: 900,
       );
 
-      final pill = find.descendant(
-        of: find.byType(FloorList),
-        matching: find.text('Moved · 3m ago'),
-      );
-      expect(pill, findsOneWidget);
-      final tip = find.ancestor(of: pill, matching: find.byType(Tip));
+      expect(movedDot, findsOneWidget);
       expect(
-        tester.widget<Tip>(tip).message,
-        contains('Stage: Implement → Checks'),
+        tester.widget<Tip>(movedDot).message,
+        'Moved · 3m ago\nStage: Implement → Checks',
       );
-      // The 390 card still fits its action button beside the mark.
+      // The 390 card still fits its action button under the dot.
       expect(tester.takeException(), isNull);
       expect(
         find.descendant(
@@ -1011,7 +1023,9 @@ void main() {
       );
     });
 
-    testWidgets('the wide line draws Moved and its tooltip', (tester) async {
+    testWidgets('the wide line draws the Moved dot and its tooltip', (
+      tester,
+    ) async {
       final model = floor([answeredQuestion()], statuses: decemberStatuses());
       await pumpKit(
         tester,
@@ -1020,19 +1034,14 @@ void main() {
         height: 900,
       );
 
-      final pill = find.descendant(
-        of: find.byType(FloorList),
-        matching: find.text('Moved · 3m ago'),
-      );
-      expect(pill, findsOneWidget);
-      final tip = find.ancestor(of: pill, matching: find.byType(Tip));
+      expect(movedDot, findsOneWidget);
       expect(
-        tester.widget<Tip>(tip).message,
-        contains('Stage: Implement → Checks'),
+        tester.widget<Tip>(movedDot).message,
+        'Moved · 3m ago\nStage: Implement → Checks',
       );
     });
 
-    testWidgets('a row whose moved returns null draws no pill', (tester) async {
+    testWidgets('a row whose moved returns null draws no dot', (tester) async {
       final model = floor([answeredQuestion()], statuses: decemberStatuses());
       await pumpKit(
         tester,
@@ -1040,16 +1049,10 @@ void main() {
         width: 1200,
         height: 900,
       );
-      expect(
-        find.descendant(
-          of: find.byType(FloorList),
-          matching: find.textContaining('Moved'),
-        ),
-        findsNothing,
-      );
+      expect(movedDot, findsNothing);
     });
 
-    testWidgets('moved absent draws no pill', (tester) async {
+    testWidgets('moved absent draws no dot', (tester) async {
       final model = floor([answeredQuestion()], statuses: decemberStatuses());
       await pumpKit(
         tester,
@@ -1057,13 +1060,7 @@ void main() {
         width: 1200,
         height: 900,
       );
-      expect(
-        find.descendant(
-          of: find.byType(FloorList),
-          matching: find.textContaining('Moved'),
-        ),
-        findsNothing,
-      );
+      expect(movedDot, findsNothing);
     });
   });
 }

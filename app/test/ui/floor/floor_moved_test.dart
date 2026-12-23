@@ -12,9 +12,17 @@ import '../../model/support.dart';
 import '../../support/floor_list.dart';
 import '../../support/kit.dart';
 
-/// The Floor's "Moved" indicator (spec B.2): a pill on a row whose item
+/// The Floor's "Moved" indicator (spec B.2): a dot on a row whose item
 /// changed while the person was not looking, cleared when it is opened, and
 /// never drawn for a change witnessed on screen.
+/// The dot of a row that moved: the tip that says so.
+final movedDot = find.descendant(
+  of: find.byType(FloorList),
+  matching: find.byWidgetPredicate(
+    (widget) => widget is Tip && widget.message.startsWith('Moved'),
+  ),
+);
+
 void main() {
   final base = DateTime.utc(2026, 12, 12, 10);
 
@@ -75,7 +83,9 @@ void main() {
     onAttachTui: (_) {},
   );
 
-  testWidgets('a changed row draws Moved and its tooltip', (tester) async {
+  testWidgets('a changed row draws the Moved dot and its tooltip', (
+    tester,
+  ) async {
     final store = seededStore();
     final seen = seenOver(store);
     await pumpKit(
@@ -87,19 +97,17 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    final pill = find.descendant(
-      of: find.byType(FloorList),
-      matching: find.text('Moved · 3m ago'),
-    );
-    expect(pill, findsOneWidget);
-    final tip = find.ancestor(of: pill, matching: find.byType(Tip));
+    expect(movedDot, findsOneWidget);
     expect(
-      tester.widget<Tip>(tip).message,
-      contains('Stage: Implement → Checks'),
+      tester.widget<Tip>(movedDot).message,
+      allOf(
+        startsWith('Moved · 3m ago'),
+        contains('Stage: Implement → Checks'),
+      ),
     );
   });
 
-  testWidgets('an unseen item draws no Moved pill', (tester) async {
+  testWidgets('an unseen item draws no Moved dot', (tester) async {
     final seen = seenOver({});
     await pumpKit(
       tester,
@@ -109,16 +117,10 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    expect(
-      find.descendant(
-        of: find.byType(FloorList),
-        matching: find.textContaining('Moved'),
-      ),
-      findsNothing,
-    );
+    expect(movedDot, findsNothing);
   });
 
-  testWidgets('a change that arrives on screen draws no pill', (tester) async {
+  testWidgets('a change that arrives on screen draws no dot', (tester) async {
     final seen = seenOver({});
     await pumpKit(
       tester,
@@ -128,13 +130,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    expect(
-      find.descendant(
-        of: find.byType(FloorList),
-        matching: find.textContaining('Moved'),
-      ),
-      findsNothing,
-    );
+    expect(movedDot, findsNothing);
 
     // The same screen, now showing the changed item: the witness stamps it
     // without latching a mark.
@@ -152,16 +148,10 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(seen.movedFor('local', 'wo-1'), isNull);
-    expect(
-      find.descendant(
-        of: find.byType(FloorList),
-        matching: find.textContaining('Moved'),
-      ),
-      findsNothing,
-    );
+    expect(movedDot, findsNothing);
   });
 
-  testWidgets('tapping the row clears the pill', (tester) async {
+  testWidgets('tapping the row clears the dot', (tester) async {
     final store = seededStore();
     final seen = seenOver(store);
     await pumpKit(
@@ -172,13 +162,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    expect(
-      find.descendant(
-        of: find.byType(FloorList),
-        matching: find.text('Moved · 3m ago'),
-      ),
-      findsOneWidget,
-    );
+    expect(movedDot, findsOneWidget);
 
     await tester.tap(
       find.descendant(
@@ -189,13 +173,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(seen.movedFor('local', 'wo-1'), isNull);
-    expect(
-      find.descendant(
-        of: find.byType(FloorList),
-        matching: find.text('Moved · 3m ago'),
-      ),
-      findsNothing,
-    );
+    expect(movedDot, findsNothing);
   });
 
   testWidgets('a hidden document does not mark; returning marks it', (
@@ -250,7 +228,7 @@ void main() {
     expect(seen.movedFor('local', 'wo-1'), isNotNull);
   });
 
-  testWidgets('seen null draws no pill and does not throw', (tester) async {
+  testWidgets('seen null draws no dot and does not throw', (tester) async {
     await pumpKit(
       tester,
       screenOf(floorOf(changedItem()), null),
@@ -260,12 +238,6 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(tester.takeException(), isNull);
-    expect(
-      find.descendant(
-        of: find.byType(FloorList),
-        matching: find.textContaining('Moved'),
-      ),
-      findsNothing,
-    );
+    expect(movedDot, findsNothing);
   });
 }

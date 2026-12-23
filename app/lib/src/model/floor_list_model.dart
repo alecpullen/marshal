@@ -453,7 +453,6 @@ List<FloorListRow> _rows(
         : group == FloorWaitGroup.paused
         ? (_sinceOf(status) ?? lastActiveOfItem(order.item))
         : _sinceOf(status);
-    final donor = (status?.inheritedFrom ?? '').trim();
     rows.add(
       FloorListRow(
         order: order,
@@ -467,18 +466,29 @@ List<FloorListRow> _rows(
           _ => null,
         },
         since: since,
-        priority: PriorityInfo.fromWire(
-          priority: status?.priority ?? order.item.priority,
-          effectivePriority: status?.effectivePriority,
-          inheritedFrom: status?.inheritedFrom,
-          inheritedFromTitle: donor.isEmpty ? null : (titles[donor] ?? donor),
-        ),
+        priority: rowPriorityOf(order, status, titles),
         blockedQueuedCount: status?.blockedQueuedCount ?? 0,
         stopped: isStoppedByCause(order.item, status),
       ),
     );
   }
   return rows;
+}
+
+/// The priority a row about [order] shows: the bridge's derived [status] when
+/// it has one, else the item's own tier. [titles] name the item that raised it.
+PriorityInfo rowPriorityOf(
+  FloorOrderSummary order,
+  FactoryItemStatus? status,
+  Map<String, String> titles,
+) {
+  final donor = (status?.inheritedFrom ?? '').trim();
+  return PriorityInfo.fromWire(
+    priority: status?.priority ?? order.item.priority,
+    effectivePriority: status?.effectivePriority,
+    inheritedFrom: status?.inheritedFrom,
+    inheritedFromTitle: donor.isEmpty ? null : (titles[donor] ?? donor),
+  );
 }
 
 String _titleOf(FloorOrderSummary order) {

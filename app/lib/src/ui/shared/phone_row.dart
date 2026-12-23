@@ -19,11 +19,14 @@ class PhoneRow extends StatelessWidget {
     this.pills = false,
     this.allActions,
     this.statusTip,
-    this.marks = const [],
+    this.tail = const RowTail(),
+    this.warning,
   });
 
-  /// Facts drawn under the sentence: a priority, a *Moved* mark.
-  final List<Widget> marks;
+  /// The priority and the *Moved* dot, at the end of the sentence's line.
+  final RowTail tail;
+
+  final RowWarning? warning;
 
   final Status status;
   final String title;
@@ -131,7 +134,8 @@ class PhoneRow extends StatelessWidget {
           onTap: onOpen,
           form: WorkRowForm.narrow,
           flush: true,
-          marks: marks,
+          tail: tail,
+          warning: warning,
           statusTip: statusTip,
         ),
       ),

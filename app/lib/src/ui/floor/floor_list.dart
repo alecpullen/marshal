@@ -7,10 +7,10 @@ import '../../model/now_model.dart' show stageWordOf;
 import '../../model/floor_model.dart' show FloorUnreadableRow, hostLossWords;
 import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/work_item_model.dart' show exactTimeLabel;
-import '../factory/priority_control.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';
 import '../shared/phone_row.dart';
+import '../shared/work_row_parts.dart';
 import '../shell/keys.dart';
 import 'floor_wait.dart';
 
@@ -18,7 +18,7 @@ import 'floor_wait.dart';
 /// folded Workers group stays folded like any other.
 const floorWorkersGroupKey = 'workers';
 
-/// The early warning chips for [signals]: warnings first, up to two, and when
+/// The health line's early warning chips for [signals]: warnings first, up to two, and when
 /// there are more the last chip reads "+N" with a tooltip listing the rest.
 List<Widget> floorSignalPills(
   List<({String kind, String text, bool warn})> signals,
@@ -752,16 +752,24 @@ class _FloorListView extends StatelessWidget {
     final lost = loss != null && loss.host.trim() == placed;
     final unreachable =
         order.unreachableSince != null && placed.isNotEmpty && !lost;
+    final warning = rowWarning(
+      order.signals,
+      asks: row.group == FloorWaitGroup.you,
+    );
+    // A turn running long says what the item is doing, so it stands in place
+    // of the line that would.
+    final longTurn = warning?.usual != null;
     // The Programme and Stage groupings do not say who has the move in their
     // labels, so the sentence's first word does.
     final sentence = [
-      if (grouping != FloorGrouping.waitingOn &&
+      if (!longTurn &&
+          grouping != FloorGrouping.waitingOn &&
           !row.stopped &&
           !row.nowLine.toLowerCase().startsWith(
             waitWord(row.group).toLowerCase(),
           ))
         waitWord(row.group),
-      row.nowLine,
+      if (!longTurn) row.nowLine,
       if (row.blockingQueuedLabel.isNotEmpty) row.blockingQueuedLabel,
       // The narrow row has no where column, and two daemons can hold work that
       // reads the same: the sentence names the host instead (F06, F13). A
@@ -772,18 +780,14 @@ class _FloorListView extends StatelessWidget {
       if (unreachable)
         'unreachable since ${exactTimeLabel(order.unreachableSince!)}',
     ].where((part) => part.trim().isNotEmpty).join(' \u00B7 ');
-    final priority = row.order.priority;
-    final terminal =
-        row.group == FloorWaitGroup.merged ||
-        switch (order.item.state) {
-          'closed' || 'discarded' => true,
-          _ => false,
-        };
-    final pills = [
-      ...floorSignalPills(order.signals),
-      if (!terminal && priority.isNotable) PriorityPill(priority),
-      if (mark != null) Pill(mark.label, mono: true, tooltip: mark.tooltip),
-    ];
+    final tail = rowTailOf(
+      priority: row.priority,
+      finished:
+          row.group == FloorWaitGroup.merged ||
+          order.item.state == 'closed' ||
+          order.item.state == 'discarded',
+      moved: mark,
+    );
     final actions =
         actionsFor?.call(context, row) ??
         [
@@ -819,7 +823,8 @@ class _FloorListView extends StatelessWidget {
             : (context) => allActionsFor!(context, row),
         onOpen: () => onOpen(row),
         statusTip: row.stopped ? null : waitWord(row.group),
-        marks: pills,
+        tail: tail,
+        warning: warning,
       );
     }
     final form = column
@@ -848,7 +853,8 @@ class _FloorListView extends StatelessWidget {
         onTap: () => onOpen(row),
         form: form,
         statusTip: row.stopped ? null : waitWord(row.group),
-        marks: pills,
+        tail: tail,
+        warning: warning,
       ),
     );
   }

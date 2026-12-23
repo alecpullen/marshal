@@ -634,6 +634,146 @@ func TestOccurrenceAskWords(t *testing.T) {
 	}
 }
 
+// TestOccurrencePendingChoices pins the button rule: only a single question
+// that takes one answer, with one or two unambiguous choices, offers buttons.
+func TestOccurrencePendingChoices(t *testing.T) {
+	question := func(params string) AgentStatus {
+		return AgentStatus{ID: "a-1", Pending: &contract.PendingRequest{
+			Kind: contract.PendingQuestion, ID: "q-1", Params: json.RawMessage(params),
+		}}
+	}
+	cases := []struct {
+		name string
+		st   AgentStatus
+		want []string
+	}{
+		{
+			name: "two string options",
+			st:   question(`{"questions":[{"question":"Which branch?","options":["main","release"]}]}`),
+			want: []string{"main", "release"},
+		},
+		{
+			name: "two objects with labels",
+			st:   question(`{"questions":[{"question":"Which branch?","options":[{"label":"main","value":"m"},{"label":"release","value":"r"}]}]}`),
+			want: []string{"main", "release"},
+		},
+		{
+			name: "one option",
+			st:   question(`{"questions":[{"question":"Proceed?","options":["Yes"]}]}`),
+			want: []string{"Yes"},
+		},
+		{
+			name: "three options",
+			st:   question(`{"questions":[{"question":"Which branch?","options":["a","b","c"]}]}`),
+		},
+		{
+			name: "multi",
+			st:   question(`{"questions":[{"question":"Which?","multi":true,"options":["a","b"]}]}`),
+		},
+		{
+			name: "two questions",
+			st:   question(`{"questions":[{"question":"One?","options":["a","b"]},{"question":"Two?","options":["c"]}]}`),
+		},
+		{
+			name: "a 61-rune label",
+			st:   question(`{"questions":[{"question":"Which?","options":["` + strings.Repeat("x", 61) + `","b"]}]}`),
+		},
+		{
+			name: "two equal labels",
+			st:   question(`{"questions":[{"question":"Which?","options":["main","main"]}]}`),
+		},
+		{
+			name: "an approval",
+			st: AgentStatus{ID: "a-1", Pending: &contract.PendingRequest{
+				Kind: contract.PendingApproval, ID: "call-1",
+				Params: json.RawMessage(`{"command":"go test ./...","options":["a","b"]}`),
+			}},
+		},
+		{
+			name: "no params",
+			st:   AgentStatus{ID: "a-1", Pending: &contract.PendingRequest{Kind: contract.PendingQuestion, ID: "q-1"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := occurrencePendingChoices(tc.st)
+			if len(got) != len(tc.want) {
+				t.Fatalf("choices = %v, want %v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("choices = %v, want %v", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// remoteQuestion builds one enrolled host's snapshot with a single one-answer
+// question that has two choices.
+func remoteQuestion() map[string][]contract.AgentStatus {
+	return map[string][]contract.AgentStatus{
+		"box": {{
+			ID: "a-1", Project: "/srv/work", Status: contract.AgentIdle,
+			Pending: &contract.PendingRequest{
+				Kind:   contract.PendingQuestion,
+				ID:     "q-1",
+				Params: json.RawMessage(`{"questions":[{"question":"Which branch should this land on?","options":["main","release"]}]}`),
+			},
+			UpdatedAt: time.Now(),
+		}},
+	}
+}
+
+// TestOccurrenceChoicesReachADevice covers a question's choices in the push
+// payload: the device shows them as buttons.
+func TestOccurrenceChoicesReachADevice(t *testing.T) {
+	stateDir, wsPath := occurrenceStateDir(t)
+	rig := startOccurrenceRig(t, stateDir, wsPath, "https://home.example/")
+	if _, err := rig.f.notify.push.register(context.Background(), pushRegistration(t, "phone", NotifyNeedsYou)); err != nil {
+		t.Fatalf("register the device: %v", err)
+	}
+	rig.remote(remoteQuestion())
+
+	waitFor(t, 5*time.Second, "one push delivery", func() bool {
+		rig.sender.mu.Lock()
+		defer rig.sender.mu.Unlock()
+		return len(rig.sender.sent) == 1
+	})
+	rig.sender.mu.Lock()
+	sent := rig.sender.sent[0]
+	rig.sender.mu.Unlock()
+	var payload pushPayload
+	if err := json.Unmarshal(sent.Payload, &payload); err != nil {
+		t.Fatalf("decode the payload: %v", err)
+	}
+	want := []string{"main", "release"}
+	if len(payload.Actions) != len(want) {
+		t.Fatalf("actions = %v, want %v", payload.Actions, want)
+	}
+	for i := range want {
+		if payload.Actions[i] != want[i] {
+			t.Fatalf("actions = %v, want %v", payload.Actions, want)
+		}
+	}
+}
+
+// TestOccurrenceChoicesStayOutOfAWebhook pins that a webhook's body is
+// unchanged: the choices go only to a device.
+func TestOccurrenceChoicesStayOutOfAWebhook(t *testing.T) {
+	stateDir, wsPath := occurrenceStateDir(t)
+	rig := startOccurrenceRig(t, stateDir, wsPath, "https://home.example/")
+	rc := newReceiver(t)
+	rig.subscribe(rc.srv.URL)
+	rig.remote(remoteQuestion())
+
+	waitFor(t, 5*time.Second, "one delivery", func() bool { return len(rc.taken()) == 1 })
+	got := rc.taken()[0]
+	if strings.Contains(string(got.raw), `"actions"`) {
+		t.Errorf("webhook body = %s, want no actions", got.raw)
+	}
+}
+
 // TestOccurrenceFactoryWordsExplainRecoveryCauses pins the recovery copy a
 // notification carries: a stale reviewer checkout says the review was on an
 // older checkout and that the Factory is replacing it, and an outcome the

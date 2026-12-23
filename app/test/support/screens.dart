@@ -1005,7 +1005,7 @@ Widget _work({
 /// its run's facts, any other with its own title.
 Widget? _workPage(
   List<FloorOrderSummary> listed,
-  Map<(String, String), FactoryItemStatus> statuses,
+  Map<(String, String), contract.FactoryItemStatus> statuses,
   String id,
 ) {
   for (final order in listed) {
@@ -1013,7 +1013,7 @@ Widget? _workPage(
     // A paused item's page offers Resume and Close.
     if (id == 'wo-paused') {
       return WorkItemScreen(
-        item: WorkItemView.of(
+        item: wmodel.WorkItemView.of(
           order.host,
           order.item,
           status: statuses[(order.host, id)],

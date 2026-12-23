@@ -1120,6 +1120,13 @@ func factoryUnpublishedRoundStep(i FactoryItem) string {
 	if factoryWorker(i, "implementer") == nil {
 		return ""
 	}
+	// An item with no stack of its own has no stacked base to restack onto:
+	// the effects layer refuses a restack without a stack. Whatever moved the
+	// round's base (a conflict repair leaves an unstacked item's own base
+	// alone), its unpublished round owes a publish.
+	if i.Stack == nil {
+		return "publish"
+	}
 	if r := i.Rounds[len(i.Rounds)-1]; r.BaseSHA != i.BaseSHA {
 		return "restack"
 	}

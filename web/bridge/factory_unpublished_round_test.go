@@ -479,6 +479,40 @@ func TestLostImplementerWithUnpublishedRoundStillSpawns(t *testing.T) {
 	}
 }
 
+// TestUnstackedConflictRepairPublishesUnpublishedRound: an item with no stack
+// of its own whose round stands on a base a conflict repair moved off the
+// item's own base owes a publish, never a restack (the effects layer refuses a
+// restack without a stack). The next step a person is told is the same publish.
+func TestUnstackedConflictRepairPublishesUnpublishedRound(t *testing.T) {
+	now := time.Date(2026, 12, 23, 11, 15, 0, 0, time.UTC)
+	i := unpublishedRoundItem()
+	i.State = "implementing"
+	i.Workers[0].Parked = false
+	w := &i.Workers[0]
+	// The conflict repair recorded the target commit as the round's base; the
+	// item's own base stays where it was, and it never had a stack.
+	i.BaseSHA = "base"
+	i.Rounds[0].BaseSHA = "target"
+	i.Stack = nil
+	i.Effects = []FactoryEffect{
+		{ID: "stack-1", Kind: "stack", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "stack-1", Confirmed: true, BaseSHA: "base"}},
+		{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: w, Outcome: &FactoryOutcome{EffectID: "spawn-1", Confirmed: true, Error: "spawn did not run"}},
+	}
+	if got := factoryUnpublishedRoundStep(i); got != "publish" {
+		t.Fatalf("factoryUnpublishedRoundStep = %q, want publish", got)
+	}
+	if got := factoryResumeTo(i, now); got != "publish" {
+		t.Fatalf("factoryResumeTo = %q, want publish", got)
+	}
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "publish" || e.ExpectedHead != i.Rounds[0].HeadSHA {
+		t.Fatalf("derived %+v (decision %+v), want the unpublished head published", e, got.Decision)
+	}
+}
+
 // TestAdoptedHeadRoundNotUnpublished: an adoption naming the round's head means
 // the PR is not on another head, so the round is not unpublished.
 func TestAdoptedHeadRoundNotUnpublished(t *testing.T) {

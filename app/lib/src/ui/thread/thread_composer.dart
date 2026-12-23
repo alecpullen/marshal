@@ -309,10 +309,10 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 readOnly: model.readOnly,
                 readOnlyReason: model.readOnlyReason,
                 mode: model.permissionMode,
-                model: external ? modelOption?.currentName : model.model,
+                model: external ? modelOption?.chipLabel : model.model,
                 modelTooltip: external ? "$agentTitle's model" : 'Model',
                 modelChoices: _choicesFor(options, modelOption),
-                effort: external ? effortOption?.currentName : null,
+                effort: external ? effortOption?.chipLabel : null,
                 effortTooltip: external ? "$agentTitle's effort" : 'Effort',
                 effortChoices: _choicesFor(options, effortOption),
                 menuFooter: model.running

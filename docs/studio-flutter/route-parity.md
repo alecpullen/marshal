@@ -221,6 +221,8 @@ until the work it names lands.
 | GET | `/api/projects/new` | newProjectOptions |  |
 | POST | `/api/projects/new` | createProject |  |
 | GET | `/api/projects/new/X` | projectCreation |  |
+| POST | `/api/projects/recall` | searchProjectRecall | ML-08: the selected project’s stored history searched for one literal phrase without opening a session |
+| POST | `/api/projects/recall/context` | projectRecallContext | ML-08: one exact stored turn and its bounded neighbours from the selected project |
 | GET | `/api/projects/settings` | projectSettings |  |
 | PUT | `/api/projects/settings` | putProjectSettings |  |
 | GET | `/api/prompts/recent` | recentPrompts |  |

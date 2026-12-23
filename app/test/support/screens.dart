@@ -117,6 +117,7 @@ import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/preview_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/project_recall_model.dart';
 import 'package:marshal_app/src/model/recall_model.dart';
 import 'package:marshal_app/src/model/terminal_session.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
@@ -194,6 +195,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
+import 'package:marshal_app/src/ui/project/project_recall_view.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
@@ -3825,6 +3827,51 @@ final screens = <ScreenCase>[
       quoteFailure: 'The draft has no room for a quote.',
     ),
     states: _recallStates(),
+  ),
+  // Project Recall (ML-08): the project page's read-only search and its turn
+  // detail, each state seeded through the model fixture.
+  ScreenCase(
+    name: 'project recall',
+    ready: () => _projectRecall(
+      submitted: 'phrase',
+      hits: [
+        _projectRecallHit(3, 'daemon reconnect'),
+        _projectRecallHit(7, 'later decision'),
+      ],
+      searched: true,
+      nextCursor: 'cursor-2',
+    ),
+    states: _projectRecallStates(),
+  ),
+  ScreenCase(
+    name: 'project recall · partial',
+    ready: () => _projectRecall(
+      submitted: 'phrase',
+      hits: [_projectRecallHit(3, 'daemon reconnect')],
+      unavailable: const ['live'],
+      searched: true,
+    ),
+    states: _projectRecallStates(),
+  ),
+  ScreenCase(
+    name: 'project recall · detail',
+    ready: () => _projectRecall(
+      submitted: 'phrase',
+      hits: [_projectRecallHit(3, 'daemon reconnect')],
+      searched: true,
+      detail: _projectRecallContext(),
+      detailRef: _projectRecallRef(3),
+    ),
+    states: _projectRecallStates(),
+  ),
+  ScreenCase(
+    name: 'project recall · source unavailable',
+    ready: () => _projectRecall(
+      submitted: 'phrase',
+      sourceUnavailable: true,
+      searched: true,
+    ),
+    states: _projectRecallStates(),
   ),
   ScreenCase(
     name: 'gallery',
@@ -12949,6 +12996,94 @@ Widget _recall({
 
 Map<StateKind, Widget Function()> _recallStates() => {
   for (final kind in requiredStates) kind: () => _recall(state: kind),
+};
+
+/// One eligible project Recall turn.
+RecallRef _projectRecallRef(int turnSeq) => RecallRef(
+  sessionID: 's-1',
+  generationID: 'g-1',
+  generationSeq: 2,
+  turnSeq: turnSeq,
+  role: 'user',
+  createdAt: '2026-12-21T10:00:00Z',
+);
+
+RecallHit _projectRecallHit(int turnSeq, String match) => RecallHit(
+  ref: _projectRecallRef(turnSeq),
+  snippet: RecallSnippet(
+    before: 'we ',
+    match: match,
+    after: ' again',
+    omittedBefore: true,
+    omittedAfter: true,
+  ),
+  score: 1,
+);
+
+RecallContextResponse _projectRecallContext() => RecallContextResponse(
+  ref: _projectRecallRef(3),
+  turns: [
+    RecallTurn(ref: _projectRecallRef(2), content: 'before the phrase'),
+    RecallTurn(
+      ref: _projectRecallRef(3),
+      content: 'the matching turn',
+      matched: true,
+    ),
+    RecallTurn(ref: _projectRecallRef(4), content: 'after the phrase'),
+  ],
+  moreBefore: true,
+  moreAfter: true,
+);
+
+Widget _projectRecall({
+  StateKind? state,
+  String submitted = '',
+  List<RecallHit> hits = const [],
+  List<String> unavailable = const [],
+  String? nextCursor,
+  bool searched = false,
+  bool loadingInitial = false,
+  bool loadingPage = false,
+  bool loadingDetail = false,
+  String? searchFailure,
+  String? pageFailure,
+  RecallContextResponse? detail,
+  RecallRef? detailRef,
+  String? detailFailure,
+  bool sourceUnavailable = false,
+  bool accessDenied = false,
+  bool featureUnavailable = false,
+  bool disconnected = false,
+}) => ProjectRecallView(
+  model: ProjectRecallModel.fixture(
+    project: '/home/u/alpha',
+    seed: ProjectRecallSeed(
+      submitted: submitted,
+      hits: hits,
+      unavailable: unavailable,
+      nextCursor: nextCursor,
+      searched: searched,
+      loadingInitial: loadingInitial,
+      loadingPage: loadingPage,
+      loadingDetail: loadingDetail,
+      searchFailure: searchFailure,
+      pageFailure: pageFailure,
+      detail: detail,
+      detailRef: detailRef,
+      detailFailure: detailFailure,
+      sourceUnavailable: sourceUnavailable,
+      accessDenied: accessDenied,
+      featureUnavailable: featureUnavailable,
+      disconnected: disconnected,
+    ),
+  ),
+  hostLabel: 'local',
+  projectLabel: 'alpha',
+  state: state,
+);
+
+Map<StateKind, Widget Function()> _projectRecallStates() => {
+  for (final kind in requiredStates) kind: () => _projectRecall(state: kind),
 };
 
 /// The change-models sheet as a person opens it (factory-model-routes): the

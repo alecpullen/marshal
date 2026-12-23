@@ -378,6 +378,14 @@ const Map<String, String> clientCalls = {
       'requests only: quoting is exercised in test/ui/thread/'
       'recall_quote_test.dart and test/ui/recall_test.dart over a fake '
       'RecallSource, not a seeded bridge',
+  'projectRecallContext':
+      'requests only: project inspection is exercised in '
+      'test/ui/project/project_recall_test.dart over a fake transport, not a '
+      'seeded bridge',
+  'searchProjectRecall':
+      'requests only: project search is exercised in '
+      'test/ui/project/project_recall_test.dart over a fake transport, not a '
+      'seeded bridge',
   'recentPrompts': 'live/automations_test.dart',
   'recipes': 'live/automations_test.dart',
   'recordPrompt':

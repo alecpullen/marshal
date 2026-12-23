@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
+import '../../model/project_recall_model.dart';
 import '../../model/child_thread_model.dart';
 import '../../model/drafts_model.dart';
 import '../../model/factory_priority.dart';
@@ -3080,6 +3081,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         build: build,
         marshalAccess: widget.services.marshal.marshalAccessFor,
         backlog: widget.services.factory.backlogFor,
+        recallFor: widget.services.factory.recallFor,
         factory: widget.services.factory.factory,
         store: widget.services.fleet.store,
         guard: navigation.unsaved,
@@ -3945,6 +3947,7 @@ class _ProjectPlace extends StatefulWidget {
     required this.store,
     this.marshalAccess,
     this.backlog,
+    this.recallFor,
     this.factory,
     this.guard,
     this.now,
@@ -3968,6 +3971,10 @@ class _ProjectPlace extends StatefulWidget {
   /// Builds the project's backlog (queue spec §8). Null leaves the Backlog tab
   /// saying the bridge holds none.
   final BacklogModel Function(String host, String root)? backlog;
+
+  /// Builds the project's read-only Recall model (ML-08). Null leaves
+  /// "Search past conversations" off the page.
+  final ProjectRecallModel Function(String host, String root)? recallFor;
 
   final FleetStore store;
   final FactoryStore? factory;
@@ -4093,6 +4100,8 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     ];
     return ProjectPage(
       model: _model,
+      hostLabel: widget.host,
+      recallFor: widget.recallFor,
       items: items,
       agents: agents,
       sessions: _sessions(),

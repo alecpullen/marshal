@@ -16,6 +16,7 @@ import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/project_model.dart';
+import 'package:marshal_app/src/model/project_recall_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as threads;
 import 'package:marshal_app/src/model/section_model.dart' show SaveState;
 import 'package:marshal_app/src/model/work_item_model.dart'
@@ -1743,5 +1744,64 @@ void main() {
     expect(find.text('Schedules'), findsNothing);
     expect(find.text('Watches'), findsNothing);
     expect(find.text('Issue intake'), findsNothing);
+  });
+
+  testWidgets('project Recall entry is absent without a recall builder', (
+    tester,
+  ) async {
+    await _pumpTall(tester, ProjectPage(model: _model(), now: _now));
+    await tester.pump();
+    expect(find.text('Search past conversations'), findsNothing);
+  });
+
+  testWidgets('project Recall scope follows the page host and project', (
+    tester,
+  ) async {
+    final built = <String>[];
+    final models = <ProjectRecallModel>[];
+    ProjectRecallModel build(String host, String root) {
+      built.add('$host:$root');
+      final model = ProjectRecallModel.fixture(project: root);
+      models.add(model);
+      return model;
+    }
+
+    await _pumpTall(
+      tester,
+      ProjectPage(
+        key: const ValueKey('a'),
+        model: _model(root: '/home/u/alpha', name: 'alpha'),
+        hostLabel: 'box',
+        now: _now,
+        recallFor: build,
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Search past conversations'));
+    await tester.pumpAndSettle();
+    expect(built, ['box:/home/u/alpha']);
+    expect(find.textContaining('alpha · box'), findsWidgets);
+    expect(find.text('Search conversations'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    // Switching the page to another host and project rebuilds the model for
+    // the new scope, discarding the old one.
+    await _pumpTall(
+      tester,
+      ProjectPage(
+        key: const ValueKey('b'),
+        model: _model(root: '/home/u/beta', name: 'beta'),
+        hostLabel: 'studio',
+        now: _now,
+        recallFor: build,
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Search past conversations'));
+    await tester.pumpAndSettle();
+    expect(built, ['box:/home/u/alpha', 'studio:/home/u/beta']);
+    expect(models, hasLength(2));
+    expect(find.textContaining('beta · studio'), findsWidgets);
   });
 }

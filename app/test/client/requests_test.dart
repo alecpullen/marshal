@@ -958,6 +958,34 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     'recallQuote',
     () => c.recallQuote('session-1', const [ref], 'existing draft'),
   );
+  await r.call(
+    'searchProjectRecall',
+    () => c.searchProjectRecall(
+      project: '/home/u/alpha',
+      query: 'daemon reconnect',
+    ),
+  );
+  await r.call(
+    'searchProjectRecall',
+    () => c.searchProjectRecall(
+      project: '/home/u/alpha',
+      query: 'daemon reconnect',
+      cursor: 'c-1',
+    ),
+  );
+  await r.call(
+    'projectRecallContext',
+    () => c.projectRecallContext(project: '/home/u/alpha', ref: ref),
+  );
+  await r.call(
+    'projectRecallContext',
+    () => c.projectRecallContext(
+      project: '/home/u/alpha',
+      ref: ref,
+      edge: ref,
+      loadMore: 'after',
+    ),
+  );
   await r.call('commands', () => c.commands('session-1'));
   await r.call('runCommand', () => c.runCommand('session-1', 'plan', const []));
   await r.stream('sessionEvents', c.sessionEvents('session-1'));

@@ -7,6 +7,7 @@ import '../../model/expected_checks.dart';
 import '../../model/marshal_access_model.dart';
 import '../../model/place.dart' show automationsSections;
 import '../../model/project_model.dart';
+import '../../model/project_recall_model.dart';
 import '../../model/section_model.dart' show SaveState;
 import '../../model/thread_ref.dart' as threads;
 import '../../model/work_item_model.dart' show WorkItemView;
@@ -16,6 +17,7 @@ import 'backlog_tab.dart';
 import 'board.dart';
 import 'defaults_tab.dart';
 import 'health_tab.dart';
+import 'project_recall_view.dart';
 import 'status.dart';
 
 /// One project's page (F6 decision 12): its work, its backlog, its
@@ -59,6 +61,8 @@ class ProjectPage extends StatefulWidget {
     this.onOpenDraft,
     this.observedChecks = const <ObservedCheck>[],
     this.access,
+    this.hostLabel = 'local',
+    this.recallFor,
   });
 
   final ProjectModel model;
@@ -130,6 +134,15 @@ class ProjectPage extends StatefulWidget {
   /// read could only fail.
   final MarshalAccessModel? access;
 
+  /// The host this project's page is on. Shown beside the project on the
+  /// project Recall view; defaults to "local".
+  final String hostLabel;
+
+  /// Builds the project Recall model for this page's host and project root.
+  /// Null leaves "Search past conversations" out rather than opening a view
+  /// that could not read.
+  final ProjectRecallModel Function(String host, String root)? recallFor;
+
   @override
   State<ProjectPage> createState() => _ProjectPageState();
 }
@@ -154,6 +167,15 @@ class _ProjectPageState extends State<ProjectPage> {
   ];
 
   late int _tab = _clamped(widget.initialTab);
+
+  /// The project Recall model, bound to this page's host and project root.
+  /// Built when the view first opens and disposed when the scope changes.
+  ProjectRecallModel? _recall;
+
+  /// The host/project scope the recall model was built for.
+  String _recallScope = '';
+
+  String _scopeOf(ProjectPage page) => '${page.hostLabel}\n${page.model.root}';
 
   /// The tab that holds the project's settings, whose edit the header saves.
   static int get _defaultsTab => _labels.indexOf('Defaults');
@@ -184,6 +206,14 @@ class _ProjectPageState extends State<ProjectPage> {
       widget.access?.addListener(_changed);
       unawaited(widget.access?.load() ?? Future<void>.value());
     }
+    // A project or host switch discards the old scope's search, results and
+    // detail together with any reads still in flight.
+    if (_scopeOf(oldWidget) != _scopeOf(widget) ||
+        oldWidget.recallFor != widget.recallFor) {
+      _recall?.dispose();
+      _recall = null;
+      _recallScope = '';
+    }
   }
 
   @override
@@ -191,6 +221,7 @@ class _ProjectPageState extends State<ProjectPage> {
     widget.guard?.unwatch(widget.model);
     widget.model.removeListener(_changed);
     widget.access?.removeListener(_changed);
+    _recall?.dispose();
     super.dispose();
   }
 
@@ -281,12 +312,46 @@ class _ProjectPageState extends State<ProjectPage> {
     return [
       if (newWork != null)
         Btn.primary('New', icon: Glyphs.plus, onTap: newWork),
+      if (widget.recallFor != null)
+        Btn(
+          'Search past conversations',
+          icon: Glyphs.search,
+          onTap: _openRecall,
+        ),
       if (_tab == _defaultsTab)
         Btn(
           saving ? 'Saving…' : 'Save',
           onTap: model.dirty && !saving ? () => unawaited(model.save()) : null,
         ),
     ];
+  }
+
+  /// Opens the read-only project Recall view under this page's host and
+  /// project. The model is built once per scope and disposed when it changes.
+  void _openRecall() {
+    final build = widget.recallFor;
+    if (build == null) return;
+    final scope = _scopeOf(widget);
+    if (_recall == null || _recallScope != scope) {
+      _recall?.dispose();
+      _recall = build(widget.hostLabel, widget.model.root);
+      _recallScope = scope;
+    }
+    final recall = _recall!;
+    unawaited(
+      Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'Search past conversations',
+          fullHeightNarrow: true,
+          child: ProjectRecallView(
+            model: recall,
+            hostLabel: widget.hostLabel,
+            projectLabel: widget.model.name,
+          ),
+        ),
+      ),
+    );
   }
 
   /// The backlog: the ranked work that is not a plan yet, or — when the shell

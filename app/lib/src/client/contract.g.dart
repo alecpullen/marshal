@@ -24362,6 +24362,139 @@ class MarshalHome {
   }
 }
 
+/// MarshalStoryLine is one thing that happened to a story's work, in the bridge's
+/// words.
+class MarshalStoryLine {
+  const MarshalStoryLine({
+    required this.at,
+    required this.kind,
+    required this.text,
+    required this.by,
+  });
+
+  final String at;
+  /// one of the MarshalStory* kinds; draw an unknown one as text
+  final String kind;
+  final String text;
+  /// "factory", "marshal", "person" or "agent"
+  final String by;
+
+  factory MarshalStoryLine.fromJson(Map<String, dynamic> json) {
+    return MarshalStoryLine(
+      at: json['at'] as String,
+      kind: json['kind'] as String,
+      text: json['text'] as String,
+      by: json['by'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['at'] = at;
+    json['kind'] = kind;
+    json['text'] = text;
+    json['by'] = by;
+    return json;
+  }
+}
+
+/// MarshalStory is what happened to one work item, oldest line first.
+class MarshalStory {
+  const MarshalStory({
+    required this.id,
+    required this.title,
+    this.itemID,
+    required this.openedAt,
+    required this.updatedAt,
+    this.settledAt,
+    this.repairs,
+    required this.lines,
+  });
+
+  /// the item's id, or the update's for a story about no item
+  final String id;
+  /// the item's title
+  final String title;
+  /// ItemID is empty for a story about the factory itself.
+  final String? itemID;
+  /// the first line's time
+  final String openedAt;
+  /// the last line's time
+  final String updatedAt;
+  /// when the item closed
+  final String? settledAt;
+  /// rounds sent back by a review, a check or a conflict
+  final int? repairs;
+  final List<MarshalStoryLine> lines;
+
+  factory MarshalStory.fromJson(Map<String, dynamic> json) {
+    return MarshalStory(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      itemID: json['itemId'] as String?,
+      openedAt: json['openedAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+      settledAt: json['settledAt'] as String?,
+      repairs: (json['repairs'] as num?)?.toInt(),
+      lines: _list(
+        json['lines'],
+        (value) => _object(value, MarshalStoryLine.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
+    if (itemID != null) {
+      json['itemId'] = itemID;
+    }
+    json['openedAt'] = openedAt;
+    json['updatedAt'] = updatedAt;
+    if (settledAt != null) {
+      json['settledAt'] = settledAt;
+    }
+    if (repairs != null) {
+      json['repairs'] = repairs;
+    }
+    json['lines'] = [
+      for (final value in lines) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// MarshalStories is GET /api/marshal/stories, the newest story first.
+class MarshalStories {
+  const MarshalStories({
+    required this.since,
+    required this.stories,
+  });
+
+  final String since;
+  final List<MarshalStory> stories;
+
+  factory MarshalStories.fromJson(Map<String, dynamic> json) {
+    return MarshalStories(
+      since: json['since'] as String,
+      stories: _list(
+        json['stories'],
+        (value) => _object(value, MarshalStory.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['since'] = since;
+    json['stories'] = [
+      for (final value in stories) value.toJson(),
+    ];
+    return json;
+  }
+}
+
 /// MarshalCommitmentStatus is where a commitment stands.
 enum MarshalCommitmentStatus {
   marshalCommitmentWatching('watching'),

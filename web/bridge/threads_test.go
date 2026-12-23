@@ -676,6 +676,54 @@ func TestThreadKeepsAMessageItCouldNotDeliver(t *testing.T) {
 	}
 }
 
+// TestThreadRefusesAReusedRequestID pins that a message reusing a request ID
+// that a receipt already holds for different text is recorded as failed and
+// dropped, never silently treated as delivered or added to the recent list.
+func TestThreadRefusesAReusedRequestID(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	waitFor(t, 5*time.Second, "the first message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-1", Text: "different"}); err != nil {
+		t.Fatalf("PutPending reused id: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the refused message to drop", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	current, _ := fx.store().Get(rec.ID)
+	if current.Failure == "" {
+		t.Fatal("failure was not recorded for the reused request id")
+	}
+	if view := fx.srv.threadView(current); view.State != contract.ThreadFailed || view.Line != current.Failure {
+		t.Fatalf("view = %q %q, want failed with the reason", view.State, view.Line)
+	}
+	recent, err := fx.store().Recent(rec.ID)
+	if err != nil {
+		t.Fatalf("Recent: %v", err)
+	}
+	for _, line := range recent {
+		if strings.Contains(line, "different") {
+			t.Fatalf("recent = %q, want the undelivered text left out", recent)
+		}
+	}
+	if got := len(fx.child(workDir).calls("session/prompt")); got != 1 {
+		t.Fatalf("session/prompt sent %d times, want 1", got)
+	}
+}
+
 // TestThreadTitleFollowsTheSession pins that the generated title replaces the
 // first line, and never a title the person gave.
 func TestThreadTitleFollowsTheSession(t *testing.T) {

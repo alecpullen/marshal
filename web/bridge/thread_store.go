@@ -354,6 +354,9 @@ func (s *threadStore) PutPending(id string, msg contract.PromptRequest) error {
 	}
 	if ok {
 		if current.RequestID == requestID {
+			if !sameThreadMessage(current, msg) {
+				return errThreadConflict
+			}
 			return nil
 		}
 		return errThreadBusy
@@ -422,6 +425,36 @@ func (s *threadStore) ClearPending(id, requestID string) error {
 		return fmt.Errorf("%w: encode recent messages: %v", ErrCoordinatorUnavailable, err)
 	}
 	return coordinatorWriteAtomic(filepath.Join(s.dir, id, threadRecentName), data)
+}
+
+// sameThreadMessage reports whether two prompt requests carry the same content.
+func sameThreadMessage(a, b contract.PromptRequest) bool {
+	left, lerr := json.Marshal(a)
+	right, rerr := json.Marshal(b)
+	return lerr == nil && rerr == nil && string(left) == string(right)
+}
+
+// DropPending removes the waiting message when its request ID is requestID,
+// without adding its text to the recent messages. It is for a message that was
+// refused rather than delivered.
+func (s *threadStore) DropPending(id, requestID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.records[id]; !ok {
+		return errThreadNotFound
+	}
+	msg, ok, err := s.readPendingLocked(id)
+	if err != nil {
+		return err
+	}
+	if !ok || msg.RequestID != requestID {
+		return nil
+	}
+	path := filepath.Join(s.dir, id, threadPendingName)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: remove pending message: %v", ErrCoordinatorUnavailable, err)
+	}
+	return nil
 }
 
 // truncateThreadText keeps at most limit bytes of s on a rune boundary.

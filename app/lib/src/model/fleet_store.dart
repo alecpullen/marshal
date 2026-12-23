@@ -753,6 +753,11 @@ class FleetStore extends ChangeNotifier {
           // What Marshal watches, asks or has done changed. No rows travel
           // with it: the Marshal page reads the watch again.
           state.marshalWatchSeq += 1;
+        case 'threads':
+          // A thread changed. No Studio surface reads threads yet, and the
+          // frame names no agent row: accepted and set aside rather than
+          // parsed as a FleetDelta.
+          return;
         default:
           _applyFleetDelta(host, state, FleetDelta.fromJson(decoded));
       }

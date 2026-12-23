@@ -417,36 +417,69 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	body := msg
 	// The decision to add the restart notice is kept for the pending request
 	// so a retry after a crash hashes the same body as the receipt it wrote.
-	notice := current.NoticeRequestID == msg.RequestID ||
+	noticeWanted := current.NoticeRequestID == msg.RequestID ||
 		(current.RestartedAt != nil && current.ActiveAt.Before(*current.RestartedAt))
-	if notice {
+	noticeApplied := false
+	if noticeWanted {
 		recent, rerr := svc.store.Recent(id)
-		if rerr == nil {
-			var b strings.Builder
-			b.WriteString(threadRestartNotice)
-			for _, line := range recent {
-				b.WriteString("\n- ")
-				b.WriteString(line)
-			}
-			b.WriteString("\n\n")
-			b.WriteString(msg.Text)
-			body.Text = b.String()
+		if rerr != nil {
+			// The restart notice must reach the agent, and the body cannot be
+			// rebuilt identically without the recent messages. Leave the
+			// message waiting for the next pass.
+			svc.failed(id, now)
+			s.threadUpdated()
+			return
 		}
+		var b strings.Builder
+		b.WriteString(threadRestartNotice)
+		for _, line := range recent {
+			b.WriteString("\n- ")
+			b.WriteString(line)
+		}
+		b.WriteString("\n\n")
+		b.WriteString(msg.Text)
+		body.Text = b.String()
+		noticeApplied = true
 	}
 	admission, err := s.admitPrompt(reg, current.SessionID, body, current.StartedBy)
 	if err != nil {
 		switch {
 		case errors.Is(err, errSendRequestConflict):
-			// The receipt already covers this request ID; the reconstructed
-			// body differs (for example the restart notice). The send is
-			// recorded, so the waiting message is cleared rather than retried
-			// forever against a body that can never match again.
-			admission = sendAdmission{}
+			// A receipt already holds this request ID for different content, so
+			// nothing proves this message was sent. Record why, then drop the
+			// pending message without adding its text to the recent list.
+			reason := fmt.Sprintf("request %s was already used for a different message", msg.RequestID)
+			if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
+				if r.Closed || r.Failure == reason {
+					return false
+				}
+				r.Failure = reason
+				r.ActiveAt = svc.now().UTC()
+				return true
+			}); uerr != nil {
+				slog.Default().Warn("webbridge: thread failure could not be recorded", "thread", id, "err", uerr)
+			}
+			if derr := svc.store.DropPending(id, msg.RequestID); derr != nil {
+				slog.Default().Warn("webbridge: thread message could not be dropped", "thread", id, "err", derr)
+			}
+			svc.reset(id)
+			s.threadUpdated()
+			return
 		case errors.Is(err, errTurnInFlight), errors.Is(err, ErrIntakeDraining):
 			// A turn in flight or a draining daemon leaves the message waiting;
 			// the turn's end or the daemon's next pass delivers it.
 			return
 		default:
+			reason := err.Error()
+			if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
+				if r.Closed || r.Failure == reason {
+					return false
+				}
+				r.Failure = reason
+				return true
+			}); uerr != nil {
+				slog.Default().Warn("webbridge: thread failure could not be recorded", "thread", id, "err", uerr)
+			}
 			svc.failed(id, now)
 			s.threadUpdated()
 			return
@@ -460,7 +493,7 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 		}()
 	}
 	noticeID := ""
-	if notice {
+	if noticeApplied {
 		noticeID = msg.RequestID
 	}
 	if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
@@ -484,7 +517,7 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	}
 	if err := svc.store.ClearPending(id, msg.RequestID); err != nil {
 		slog.Default().Warn("webbridge: thread message could not be cleared", "thread", id, "err", err)
-	} else if notice {
+	} else if noticeApplied {
 		// The pending message is gone, so the notice marker has served its
 		// purpose; clearing it keeps a later request ID from inheriting it.
 		if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {

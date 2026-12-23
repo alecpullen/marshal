@@ -126,6 +126,23 @@ func TestThreadStoreTakesOneWaitingMessage(t *testing.T) {
 	}
 }
 
+func TestThreadStoreRejectsAChangedWaitingMessage(t *testing.T) {
+	store, _, _ := newThreadStoreFixture(t)
+	rec, _, err := store.Create(contract.ThreadCreateRequest{
+		Message: contract.PromptRequest{RequestID: "req-1", Text: "first"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := store.PutPending(rec.ID, contract.PromptRequest{RequestID: "req-1", Text: "edited"}); !errors.Is(err, errThreadConflict) {
+		t.Fatalf("same request id with another text = %v, want errThreadConflict", err)
+	}
+	msg, ok, err := store.Pending(rec.ID)
+	if err != nil || !ok || msg.Text != "first" {
+		t.Fatalf("pending after the conflict = (%+v, %v, %v), want the original message", msg, ok, err)
+	}
+}
+
 func TestThreadStoreClearsOnlyItsOwnMessage(t *testing.T) {
 	store, _, _ := newThreadStoreFixture(t)
 	rec, _, err := store.Create(contract.ThreadCreateRequest{

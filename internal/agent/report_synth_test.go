@@ -1681,3 +1681,16 @@ func TestSynthesizeRetriesATransientStreamFailure(t *testing.T) {
 		}
 	})
 }
+
+// TestReviewSynthOCRIsNotAnInput proves the reviewer's synthesis rules say
+// missing OCR evidence is never an input the review needed, and the
+// implementer's do not.
+func TestReviewSynthOCRIsNotAnInput(t *testing.T) {
+	const rule = `OCR evidence is never something the review needed. When OCR evidence is the only thing that was missing, partial or unavailable, set inputsAccessible to true and keep the outcome "complete".`
+	if !strings.Contains(synthesizeSystemPrompt(acpwire.SynthesizeRoleReviewer), rule) {
+		t.Fatal("the reviewer synthesis rules do not carry the OCR-is-not-an-input rule")
+	}
+	if strings.Contains(synthesizeSystemPrompt(acpwire.SynthesizeRoleImplementer), rule) {
+		t.Fatal("the implementer synthesis rules carry the reviewer's OCR rule")
+	}
+}

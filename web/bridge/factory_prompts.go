@@ -1152,7 +1152,8 @@ const factoryOCREvidenceRules = "OCR evidence:\n" +
 	"Verify each evidence id against the source, and explain your disposition for every id — confirmed, duplicate, dismissed or unverified — with a reason. " +
 	"Report confirmed evidence only as your own finding, using blocking, should-fix or nit; never map critical, high, medium or low numerically onto them, and never grade a finding higher to get it fixed. " +
 	"Keep the approved plan's original scope: report every defect your own review finds, and never treat missing, partial or unavailable OCR evidence as a clean review. " +
-	"The comparison with the previous session is advisory evidence only: 'resolved' means OCR did not report the earlier finding again, never proof that it was fixed, and missing reviewed coverage never proves resolution.\n"
+	"The comparison with the previous session is advisory evidence only: 'resolved' means OCR did not report the earlier finding again, never proof that it was fixed, and missing reviewed coverage never proves resolution. " +
+	"OCR evidence is not an input your review needs: when it is missing, partial or failed, say so in the summary, finish your review, and report that every input you needed was readable, unless another input was not.\n"
 
 // factoryOCREvidenceBlock is the structured data block the reviewer reads in
 // assisted mode. It is Marshal's own shape rather than the journal's wire

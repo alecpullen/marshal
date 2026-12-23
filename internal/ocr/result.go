@@ -153,6 +153,7 @@ type Profile struct {
 	SecretRef    string
 	RulePath     string
 	RuleSHA256   string
+	Limits       Limits
 }
 
 // Request is the trusted input to one OCR range review.

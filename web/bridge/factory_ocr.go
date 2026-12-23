@@ -1605,11 +1605,12 @@ func (f *Fleet) factoryOCRWorkerBindingForAgent(a Agent) *factoryOCRWorkerBindin
 	}
 }
 
-// factoryOCRShadowDeadline bounds one bridge-side shadow pass. It sits just
-// above the runner's own hard ten-minute wall deadline so the agent's answer
-// wins when it can, while a wedged agent still cannot hold the review forever.
-// It is a var so a test can shorten it.
-var factoryOCRShadowDeadline = 11 * time.Minute
+// factoryOCRShadowDeadline bounds one bridge-side shadow pass. It is the
+// longest profile timeout, internal/ocr.MaxTimeout (30 minutes), plus a minute,
+// so the agent's answer wins when it can, while a wedged agent still cannot
+// hold the review forever. web/ cannot import internal/ocr, so the value is
+// repeated here. It is a var so a test can shorten it.
+var factoryOCRShadowDeadline = 31 * time.Minute
 
 // factoryOCRReviewMethod is the driver-only ACP call on the live reviewer
 // session (factory OCR D2).

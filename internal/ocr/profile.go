@@ -65,6 +65,9 @@ type ProfileSpec struct {
 	// Projects are the canonical absolute project roots this profile is
 	// explicitly allowed on.
 	Projects []string
+	// Limits are what one run of this profile may spend. A zero field is the
+	// default.
+	Limits Limits
 }
 
 // ProjectIdentity is the driver-owned identity of the trusted project an OCR
@@ -121,6 +124,7 @@ func profileDigestFor(s ProfileSpec, policy string) string {
 	if s.Rule != "" {
 		rulePath = filepath.Clean(s.Rule)
 	}
+	lim := s.Limits.resolved()
 	payload := struct {
 		Policy          string   `json:"policy"`
 		Alias           string   `json:"alias"`
@@ -157,9 +161,9 @@ func profileDigestFor(s ProfileSpec, policy string) string {
 		RuleSHA256:      strings.ToLower(s.RuleSHA256),
 		Projects:        projects,
 		Effort:          grantEffort,
-		Concurrency:     grantConcurrency,
-		MaxTokensBudget: grantMaxTokens,
-		WallMS:          grantWallMS,
+		Concurrency:     lim.Concurrency,
+		MaxTokensBudget: lim.MaxTokens,
+		WallMS:          int64(lim.Timeout / time.Millisecond),
 		MaxStdoutBytes:  MaxStdoutBytes,
 		MaxStderrBytes:  MaxStderrBytes,
 		MaxBackground:   MaxBackgroundBytes,
@@ -224,6 +228,7 @@ func validateProfile(spec ProfileSpec, root string, lookup SecretLookup) (Profil
 		Endpoint:     spec.Endpoint,
 		RulePath:     spec.Rule,
 		RuleSHA256:   spec.RuleSHA256,
+		Limits:       spec.Limits,
 	}
 	if err := validateProfileFields(prof); err != nil {
 		return Profile{}, err

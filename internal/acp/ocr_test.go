@@ -815,3 +815,30 @@ func TestOCRHistory(t *testing.T) {
 		}
 	})
 }
+
+func TestOCRSpecCarriesLimits(t *testing.T) {
+	p := config.OCRProfileConfig{
+		Binary:         "/opt/ocr/bin/ocr",
+		BinarySHA256:   strings.Repeat("a", 64),
+		Version:        "1.0.0",
+		Provider:       "local",
+		Model:          "qwen3-coder",
+		Endpoint:       "http://127.0.0.1:11434/v1",
+		Projects:       []string{"/home/user/src/app"},
+		MaxTokens:      4000000,
+		Concurrency:    5,
+		TimeoutMinutes: 20,
+	}
+	spec := ocrSpecFromConfig("local", p)
+	want := ocr.Limits{MaxTokens: 4000000, Concurrency: 5, Timeout: 20 * time.Minute}
+	if spec.Limits != want {
+		t.Fatalf("spec.Limits = %+v, want %+v", spec.Limits, want)
+	}
+	// A profile that sets none keeps zero limits (resolved to the defaults) and
+	// therefore the digest it had before limits existed.
+	zero := ocrSpecFromConfig("local", config.OCRProfileConfig{Binary: p.Binary, BinarySHA256: p.BinarySHA256,
+		Version: p.Version, Provider: p.Provider, Model: p.Model, Endpoint: p.Endpoint, Projects: p.Projects})
+	if zero.Limits != (ocr.Limits{}) {
+		t.Fatalf("spec.Limits with no limits set = %+v, want zero", zero.Limits)
+	}
+}

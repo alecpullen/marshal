@@ -286,6 +286,36 @@ func waitForFile(t *testing.T, path string, timeout time.Duration) string {
 	return ""
 }
 
+// TestRunnerUsesProfileTimeout checks that an unset Runner.Deadline takes the
+// request profile's resolved timeout (and that an explicit Deadline still wins).
+func TestRunnerUsesProfileTimeout(t *testing.T) {
+	req := Request{Profile: Profile{Limits: Limits{Timeout: 2 * time.Minute}}}
+	if got := (&Runner{}).effectiveDeadline(req); got != 2*time.Minute {
+		t.Fatalf("effectiveDeadline = %s, want 2m from the profile", got)
+	}
+	if got := (&Runner{}).effectiveDeadline(Request{}); got != MaxWallTime {
+		t.Fatalf("effectiveDeadline with no limits = %s, want %s", got, MaxWallTime)
+	}
+	if got := (&Runner{Deadline: 30 * time.Second}).effectiveDeadline(req); got != 30*time.Second {
+		t.Fatalf("effectiveDeadline = %s, want the runner Deadline 30s", got)
+	}
+
+	// A profile with a valid timeout reaches a real run end to end: one minute
+	// is the smallest valid timeout, and the helper finishes well within it.
+	root, base, head := makeTestRepo(t)
+	isolated := t.TempDir()
+	t.Setenv("TMPDIR", isolated)
+	runReq := helperRunRequest(t, root, base, head, "helper:ok")
+	runReq.Profile.Limits = Limits{Timeout: time.Minute}
+	res, err := (&Runner{}).Run(context.Background(), runReq)
+	if err != nil {
+		t.Fatalf("Run with a profile timeout: %v", err)
+	}
+	if res.State != StateComplete {
+		t.Fatalf("state = %q, want complete", res.State)
+	}
+}
+
 func TestRun(t *testing.T) {
 	t.Run("decodes result and preserves arguments", func(t *testing.T) {
 		root, base, head := makeTestRepo(t)

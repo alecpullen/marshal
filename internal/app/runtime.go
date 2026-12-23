@@ -303,6 +303,10 @@ type Runtime struct {
 	// concurrently.
 	WriteLock      *swarm.WriteLock
 	additionalDirs []string
+	// conversation is what this runtime was composed as (conversation_role.go).
+	// It never changes after the start, so a reload and a new session compose
+	// the same role as the start did.
+	conversation conversationRole
 
 	// work is this conversation's private work projection and action facade.
 	// It is captured under mu for the duration of one call and never read
@@ -2591,19 +2595,18 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	marshalStudio := newMarshalStudioCredential(homeDir, workingDir, sessionID)
 	marshalStudio.enroll()
 	runner, toolReg, swarmRunner, mcpMgr, snapSvc, commandService, watchMgr, desktopCloser, subagentFactory, pipelineFactory, planAuthorFactory, swarmOverrideFactory, err := buildAgentRunnerWithLock(workCtx, cfg, state, database, projectID, skillIndex, dataDir, images, runOpts.additionalDirs, jobBroker, watchBroker, watchResumeCell, runOpts.configReloader, homeDir, writeLock, nil, lspHandle, marshalStudio, preferenceProviderFor(preferencesLedger), authResolver)
-	// A coordinator conversation is composed after the standard build rather
-	// than inside it: the coordination role replaces what the session may do,
-	// so it is applied once, at the one place every runtime passes through.
-	// Nothing in a prompt, a tool result or a reload can widen it, because the
-	// registry the runner is handed is the coordination view and the standard
-	// tools never enter it.
-	if err == nil && runOpts.coordinatorRole {
-		toolReg = CoordinationRegistry(toolReg)
-		if runner != nil {
-			runner.Registry = toolReg
-			runner.Role = CoordinatorRole
-			runner.SystemPromptAddendum = withCoordinationAddendum(runner.SystemPromptAddendum)
-		}
+	// A non-project conversation is composed after the standard build rather
+	// than inside it: the role replaces what the session may do, so it is
+	// applied once, at the one place every runtime passes through. Nothing in
+	// a prompt, a tool result or a reload can widen it, because the registry
+	// the runner is handed is the role's view and the standard tools never
+	// enter it.
+	role := conversationProject
+	if runOpts.coordinatorRole {
+		role = conversationCoordinator
+	}
+	if err == nil {
+		toolReg, err = composeConversation(role, planningProjects(runOpts.additionalDirs), cfg, runner, toolReg)
 	}
 	if err == nil && state.Trusted() && len(cfg.Hooks.Entries) > 0 {
 		runner.HookRunner = hooks.NewRunnerFromConfig(cfg.Hooks)
@@ -2675,6 +2678,7 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		CommandRegistry:      cmdReg,
 		TrustPromptPending:   trustPromptPending,
 		clientTrust:          runOpts.clientTrust,
+		conversation:         role,
 		marshalStudio:        marshalStudio,
 		LSPManager:           lspHandle,
 		Host:                 host,
@@ -3366,6 +3370,12 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	newRunner, newReg, newSwarmRunner, newMCP, newSnap, newJobMgr, newWatchMgr, newDesktopCloser, newSubagentFactory, newPipelineFactory, newPlanAuthorFactory, newSwarmOverrideFactory, err := buildAgentRunnerWithLock(
 		rt.workCtx, rt.Config, newState, db, rt.ProjectID, rt.SkillIndex, rt.DataDir, rt.Images, rt.additionalDirs, jb, must[*pubsub.Broker[watch.Event]](rt.WatchBroker), rt.WatchResume, rt.ConfigReloader, rt.HomeDir, lock, nil, rt.LSPManager, rt.marshalStudio, preferenceProviderFor(rt.preferencesLedger), rt.AuthResolver,
 	)
+	if err == nil {
+		newReg, err = composeConversation(rt.conversation, planningProjects(rt.additionalDirs), rt.Config, newRunner, newReg)
+		if err != nil {
+			closeCandidateRunner(newRunner, newMCP, newWatchMgr, newDesktopCloser)
+		}
+	}
 	if err != nil {
 		// Roll back the empty session row so /sessions stays clean.
 		_, _ = db.DeleteSession(context.Background(), sessionID)

@@ -3371,6 +3371,12 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	// survive the reload, so the rebuilt policy engine has to agree with what
 	// the session reports.
 	newRunner, newReg, newSwarmRunner, newMCP, newSnap, newJobMgr, newWatchMgr, newDesktopCloser, newSubagentFactory, newPipelineFactory, newPlanAuthorFactory, newSwarmOverrideFactory, err := buildAgentRunnerWithLock(rt.workCtx, effectiveCfg, rt.State, db, rt.ProjectID, rt.SkillIndex, rt.DataDir, rt.Images, rt.additionalDirs, jb, must[*pubsub.Broker[watch.Event]](rt.WatchBroker), rt.WatchResume, rt.ConfigReloader, rt.HomeDir, lock, service, rt.LSPManager, rt.marshalStudio, preferenceProviderFor(rt.preferencesLedger), rt.AuthResolver)
+	if err == nil {
+		newReg, err = composeConversation(rt.conversation, planningProjects(rt.additionalDirs), effectiveCfg, newRunner, newReg)
+		if err != nil {
+			closeCandidateRunner(newRunner, newMCP, newWatchMgr, newDesktopCloser)
+		}
+	}
 	if err != nil {
 		// A failed dry run leaves the configured baseline, the override, the
 		// system flag and the existing runner exactly as they were.

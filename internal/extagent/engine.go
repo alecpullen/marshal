@@ -21,11 +21,13 @@ import (
 	"marshal/internal/interaction"
 )
 
-// Store keeps the session's binding. *db.DB, bound to one session, satisfies
-// it.
+// Store keeps the session's binding and the person's chosen agent options.
+// *db.DB, bound to one session, satisfies it.
 type Store interface {
 	Load() (db.ExternalAgentSession, bool, error)
 	Save(db.ExternalAgentSession) error
+	LoadOptions() (map[string]string, error)
+	SaveOptions(map[string]string) error
 }
 
 // Deps is what an engine is built from.
@@ -45,6 +47,9 @@ type Deps struct {
 	Secrets func(names []string) ([]string, error)
 	// Snapshot captures the workspace at a turn's start; nil captures nothing.
 	Snapshot func(ctx context.Context)
+	// Seen remembers what each configured agent last offered, so a choice can
+	// be made before the agent has run (O6). nil keeps nothing.
+	Seen *SeenOptions
 }
 
 // Option changes what New builds beyond its Deps.
@@ -125,8 +130,15 @@ type Engine struct {
 	key          processKey
 	modes        modeSet
 	modesKnown   bool
-	tr           *transcript
-	agentMode    string
+	options      []acpwire.AgentOption
+	choices      map[string]string
+	choicesRead  bool
+	// choicesMu serialises the read-modify-write of the saved choices (the
+	// in-memory map and its store write) between SetOption and applyOptions,
+	// apart from mu so the store write is never done holding mu.
+	choicesMu sync.Mutex
+	tr        *transcript
+	agentMode string
 
 	// The binding is what the Store holds, as this engine last read or wrote
 	// it. The run goroutine alone touches it, as it does the config the running
@@ -158,6 +170,9 @@ func New(d Deps, opts ...Option) *Engine {
 	e.closedCtx, e.closedCancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
 		opt(e)
+	}
+	if d.State != nil {
+		d.State.SetExternalRoute("", "")
 	}
 	e.permits = newPermits(d.State, now, func(toolCallID string) (toolCall, bool) {
 		tr := e.transcript()
@@ -313,6 +328,9 @@ func (e *Engine) ensure(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := e.loadChoices(); err != nil {
+		return err
+	}
 	if !ok {
 		binding.Agent = e.deps.Name
 	}
@@ -406,6 +424,12 @@ func (e *Engine) ensure(ctx context.Context) error {
 		_ = c.close()
 		return errClosed
 	}
+	// A new process started as a different agent (its command, arguments or
+	// environment changed) may not offer the previous one's options: those are
+	// forgotten, and the answer below says what this agent offers, if anything.
+	if !e.key.same(key) {
+		e.options = nil
+	}
 	e.conn = c
 	e.stderr = stderr
 	e.key = key
@@ -416,34 +440,52 @@ func (e *Engine) ensure(ctx context.Context) error {
 	e.mu.Unlock()
 
 	// The agent's own session: the stored one when it can load it, and a new
-	// one otherwise.
+	// one otherwise. Both answers carry the modes and the options the agent
+	// offers, so a loaded session is read the same way a new one is (O8).
 	sessionID := ""
 	loaded := false
+	var result sessionResult
 	if binding.SessionID != "" && init.AgentCapabilities.LoadSession {
-		if err := c.loadSession(ctx, binding.SessionID, root); err != nil {
+		loadedResult, err := c.loadSession(ctx, binding.SessionID, root)
+		if err != nil {
 			e.log.Debug("external agent: the agent could not load its session; starting one",
 				"agent", e.deps.Name, "error", err)
 		} else {
 			sessionID = binding.SessionID
 			loaded = true
+			result = loadedResult
 		}
 	}
 	if sessionID == "" {
-		result, err := c.newSession(ctx, root)
+		created, err := c.newSession(ctx, root)
 		if err != nil {
 			e.closeConn()
 			return err
 		}
-		sessionID = result.SessionID
-		set := modesOf(result)
-		e.mu.Lock()
-		e.modes = set
-		e.modesKnown = true
-		e.mu.Unlock()
+		sessionID = created.SessionID
+		result = created
 		if hadSession {
 			e.notice(fmt.Sprintf("%s starts a new conversation here and does not remember what came before.", title))
 		}
 	}
+	set := modesOf(result)
+	options := optionsOf(result.ConfigOptions)
+	e.mu.Lock()
+	e.modes = set
+	e.modesKnown = !loaded || modesOffered(result)
+	// An answer that names no agent options (a load answer that carries only
+	// the modes, say) says nothing about what the agent offers: the offered
+	// options already known, and the choices against them, stay as they are.
+	if len(options) > 0 {
+		e.options = options
+	}
+	e.mu.Unlock()
+	if e.deps.Seen != nil && len(options) > 0 {
+		if err := e.deps.Seen.Set(e.deps.Name, cfg.Command, cfg.Args, options); err != nil {
+			e.log.Debug("external agent: could not remember the options offered", "agent", e.deps.Name, "error", err)
+		}
+	}
+	e.syncRoute()
 
 	e.mu.Lock()
 	e.sessionID = sessionID
@@ -550,6 +592,156 @@ func (e *Engine) saveBinding(binding db.ExternalAgentSession) error {
 	return e.deps.Store.Save(binding)
 }
 
+// loadChoices reads the person's saved agent options once, from the store.
+func (e *Engine) loadChoices() error {
+	e.mu.Lock()
+	if e.choicesRead {
+		e.mu.Unlock()
+		return nil
+	}
+	e.mu.Unlock()
+
+	choices := map[string]string{}
+	if e.deps.Store != nil {
+		stored, err := e.deps.Store.LoadOptions()
+		if err != nil {
+			return err
+		}
+		if stored != nil {
+			choices = stored
+		}
+	}
+
+	e.mu.Lock()
+	if !e.choicesRead {
+		e.choices = choices
+		e.choicesRead = true
+	}
+	e.mu.Unlock()
+	return nil
+}
+
+// Options is what the agent offers now, each with the person's choice as its
+// current value when there is one. It is safe to call while a turn runs.
+func (e *Engine) Options() []acpwire.AgentOption {
+	_ = e.loadChoices()
+	options, choices := e.offeredNow()
+	return e.optionsWith(options, choices)
+}
+
+// offeredNow is the options offered now, or the remembered ones before the
+// agent has said, and a copy of the choices.
+func (e *Engine) offeredNow() ([]acpwire.AgentOption, map[string]string) {
+	e.mu.Lock()
+	options := slices.Clone(e.options)
+	choices := make(map[string]string, len(e.choices))
+	for k, v := range e.choices {
+		choices[k] = v
+	}
+	e.mu.Unlock()
+	if len(options) == 0 && e.deps.Seen != nil && e.deps.Resolve != nil {
+		if cfg, err := e.deps.Resolve(); err == nil {
+			options = e.deps.Seen.Get(e.deps.Name, cfg.Command, cfg.Args)
+		}
+	}
+	return options, choices
+}
+
+// optionsWith copies options, replacing each Current with the person's choice
+// when there is one.
+func (e *Engine) optionsWith(options []acpwire.AgentOption, choices map[string]string) []acpwire.AgentOption {
+	out := make([]acpwire.AgentOption, 0, len(options))
+	for _, option := range options {
+		read := option
+		read.Values = slices.Clone(option.Values)
+		if choice := choices[option.ID]; choice != "" {
+			read.Current = choice
+		}
+		out = append(out, read)
+	}
+	return out
+}
+
+// SetOption records a choice, which the next prompt applies. It refuses an
+// option or a value the agent does not offer, and never waits for a turn.
+func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
+	if err := e.loadChoices(); err != nil {
+		return nil, err
+	}
+
+	// Held across the read, the store write and the in-memory update, so a
+	// drop in applyOptions cannot overwrite this choice in the store.
+	e.choicesMu.Lock()
+	defer e.choicesMu.Unlock()
+
+	offered, choices := e.offeredNow()
+	var option *acpwire.AgentOption
+	for i := range offered {
+		if offered[i].ID == id {
+			option = &offered[i]
+			break
+		}
+	}
+	if option == nil {
+		return nil, &session.OptionRefusal{
+			Message: fmt.Sprintf("%s does not offer an option %q", e.optionTitleNow(), id),
+		}
+	}
+	known := false
+	for _, v := range option.Values {
+		if v.Value == value {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return nil, &session.OptionRefusal{
+			Message: fmt.Sprintf("%s does not offer %q for %s", e.optionTitleNow(), value, optionName(*option, id)),
+		}
+	}
+
+	next := make(map[string]string, len(choices)+1)
+	for k, v := range choices {
+		next[k] = v
+	}
+	next[id] = value
+
+	if err := e.saveChoices(next); err != nil {
+		return nil, err
+	}
+
+	e.mu.Lock()
+	e.choices = next
+	e.choicesRead = true
+	e.mu.Unlock()
+	e.syncRoute()
+	// Answer with the list the choice was validated against: before the agent
+	// has run that is the remembered list, not the (still empty) live one.
+	return e.optionsWith(offered, next), nil
+}
+
+// optionTitleNow is the agent's name for a refusal.
+func (e *Engine) optionTitleNow() string {
+	e.mu.Lock()
+	title := e.title
+	e.mu.Unlock()
+	if title != "" {
+		return title
+	}
+	return e.deps.Name
+}
+
+// optionName is an option's own name, or its id when it has none.
+func optionName(option acpwire.AgentOption, id string) string {
+	if option.Name != "" {
+		return option.Name
+	}
+	if id != "" {
+		return id
+	}
+	return option.ID
+}
+
 // hasMessage reports whether the session's branch holds the message with that
 // database id.
 func (e *Engine) hasMessage(dbID int64) bool {
@@ -564,9 +756,15 @@ func (e *Engine) hasMessage(dbID int64) bool {
 // turn runs one prompt: the mode, the prompt itself, and what became of it.
 func (e *Engine) turn(ctx context.Context, text string) (turnOutcome, error) {
 	tr := newTranscript(e.deps.State, e.title, e.now)
+	tr.onOptions = e.observeOptions
 	e.setTranscript(tr)
 
 	if err := e.applyMode(ctx); err != nil {
+		e.setTranscript(nil)
+		e.deps.State.SetActivity(session.Activity{Kind: session.ActivityIdle})
+		return turnEnded, err
+	}
+	if err := e.applyOptions(ctx); err != nil {
 		e.setTranscript(nil)
 		e.deps.State.SetActivity(session.Activity{Kind: session.ActivityIdle})
 		return turnEnded, err
@@ -623,9 +821,8 @@ func (e *Engine) applyMode(ctx context.Context) error {
 		}
 	}
 	if !known {
-		// A session the agent loaded is not one it opened: session/load's answer
-		// carries no mode set here, so there is nothing to compare against and
-		// nothing is set. The agent's session keeps the mode it was left in.
+		// The agent's modes are unknown: nothing is set. The agent's session
+		// keeps the mode it was left in.
 		return nil
 	}
 
@@ -659,6 +856,238 @@ func (e *Engine) applyMode(ctx context.Context) error {
 	e.agentMode = ""
 	e.mu.Unlock()
 	return nil
+}
+
+// applyOptions sends the person's chosen agent options the agent does not
+// already have, in the order the agent lists them. A model can change which
+// effort levels exist, so what the agent answers after each change is what the
+// next one is checked against (O3). A choice the agent no longer offers is
+// dropped with a notice (O4); a failed change other than a sign-in leaves the
+// turn running and keeps the choice.
+func (e *Engine) applyOptions(ctx context.Context) error {
+	if err := e.loadChoices(); err != nil {
+		return err
+	}
+
+	e.mu.Lock()
+	c, id := e.conn, e.sessionID
+	options := slices.Clone(e.options)
+	e.mu.Unlock()
+	if c == nil || id == "" {
+		return errClosed
+	}
+
+	// A choice whose option the agent does not offer at all any more is
+	// dropped. An agent that has said nothing about its options yet (an answer
+	// that carried only the mode, say) keeps the choices: silence about the
+	// agent options is not the agent withdrawing them.
+	dropped, err := e.dropUnoffered(options)
+	if err != nil {
+		return err
+	}
+	if len(dropped) > 0 {
+		for _, value := range dropped {
+			e.notice(fmt.Sprintf("%s does not offer %s any more, so this turn runs without it.", e.title, value))
+		}
+		e.syncRoute()
+	}
+
+	tried := map[string]bool{}
+	for i := 0; i < len(options); {
+		option := options[i]
+		e.mu.Lock()
+		choice := e.choices[option.ID]
+		e.mu.Unlock()
+		if choice == "" || choice == option.Current {
+			i++
+			continue
+		}
+		if !optionOffers(option, choice) {
+			// The choice is no longer offered: drop it, say so, and run on
+			// what the agent has. Only when the choice is still the one read:
+			// a choice SetOption accepted while this turn ran stays for the
+			// next one.
+			still, err := e.dropChoice(option.ID, choice)
+			if err != nil {
+				return err
+			}
+			if !still {
+				continue
+			}
+			e.notice(fmt.Sprintf("%s does not offer %s any more, so this turn runs on %s.",
+				e.title, choice, optionCurrentName(option)))
+			e.syncRoute()
+			i++
+			continue
+		}
+		key := option.ID + "=" + choice
+		if tried[key] {
+			i++
+			continue
+		}
+		tried[key] = true
+
+		updated, err := c.setConfigOption(ctx, id, option.ID, choice)
+		if err != nil {
+			if errors.Is(err, ErrSignIn) {
+				e.closeConn()
+				return err
+			}
+			e.notice(fmt.Sprintf("%s could not change its %s: %v.", e.title, optionName(option, option.ID), err))
+			i++
+			continue
+		}
+		next := optionsOf(updated)
+		e.mu.Lock()
+		if len(next) > 0 {
+			e.options = next
+		}
+		e.mu.Unlock()
+		e.syncRoute()
+		if len(next) == 0 {
+			// The answer named no options to check the rest against.
+			break
+		}
+		// Re-check the rest against what the agent now offers.
+		options = next
+		i = 0
+	}
+	return nil
+}
+
+// copyChoicesLocked copies the choices for a write outside mu. Called with mu
+// held.
+func (e *Engine) copyChoicesLocked() map[string]string {
+	next := make(map[string]string, len(e.choices))
+	for k, v := range e.choices {
+		next[k] = v
+	}
+	return next
+}
+
+// saveChoices writes a copy taken under mu, outside the lock.
+func (e *Engine) saveChoices(choices map[string]string) error {
+	if e.deps.Store == nil {
+		return nil
+	}
+	return e.deps.Store.SaveOptions(choices)
+}
+
+// dropUnoffered drops and saves every choice whose option the agent no longer
+// offers at all, answering what was dropped. It holds choicesMu across the
+// delete and the save, so a choice SetOption accepted meanwhile is not lost to
+// an older copy of the map. An empty offer list says nothing about the agent
+// options and drops nothing.
+func (e *Engine) dropUnoffered(options []acpwire.AgentOption) (map[string]string, error) {
+	if len(options) == 0 {
+		return nil, nil
+	}
+	offeredIDs := make(map[string]bool, len(options))
+	for _, option := range options {
+		offeredIDs[option.ID] = true
+	}
+	e.choicesMu.Lock()
+	defer e.choicesMu.Unlock()
+	e.mu.Lock()
+	dropped := map[string]string{}
+	for optionID, value := range e.choices {
+		if offeredIDs[optionID] {
+			continue
+		}
+		dropped[optionID] = value
+		delete(e.choices, optionID)
+	}
+	var saved map[string]string
+	if len(dropped) > 0 {
+		saved = e.copyChoicesLocked()
+	}
+	e.mu.Unlock()
+	if len(dropped) == 0 {
+		return nil, nil
+	}
+	if err := e.saveChoices(saved); err != nil {
+		return dropped, err
+	}
+	return dropped, nil
+}
+
+// dropChoice deletes one choice and saves, only when it is still the value
+// read: a choice SetOption accepted meanwhile stays. It holds choicesMu across
+// the compare, delete and save so the store write cannot clobber that choice.
+func (e *Engine) dropChoice(optionID, choice string) (bool, error) {
+	e.choicesMu.Lock()
+	defer e.choicesMu.Unlock()
+	e.mu.Lock()
+	if e.choices[optionID] != choice {
+		e.mu.Unlock()
+		return false, nil
+	}
+	delete(e.choices, optionID)
+	saved := e.copyChoicesLocked()
+	e.mu.Unlock()
+	if err := e.saveChoices(saved); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// optionOffers reports whether option still offers value.
+func optionOffers(option acpwire.AgentOption, value string) bool {
+	for _, v := range option.Values {
+		if v.Value == value {
+			return true
+		}
+	}
+	return false
+}
+
+// optionCurrentName is the current value's own name, or its value when the
+// agent gave it no name.
+func optionCurrentName(option acpwire.AgentOption) string {
+	for _, v := range option.Values {
+		if v.Value == option.Current {
+			if v.Name != "" {
+				return v.Name
+			}
+			return v.Value
+		}
+	}
+	if option.Current != "" {
+		return option.Current
+	}
+	return "its own setting"
+}
+
+// syncRoute tells the session the model and effort the agent answers on, by
+// the agent's names. It never names Marshal's own route.
+func (e *Engine) syncRoute() {
+	if e.deps.State == nil {
+		return
+	}
+	offered, choices := e.offeredNow()
+	options := e.optionsWith(offered, choices)
+	model, effort := "", ""
+	for _, option := range options {
+		name := option.Current
+		for _, v := range option.Values {
+			if v.Value == option.Current {
+				if v.Name != "" {
+					name = v.Name
+				}
+				break
+			}
+		}
+		if name == "" {
+			continue
+		}
+		switch option.Category {
+		case "model":
+			model = name
+		case "thought_level":
+			effort = name
+		}
+	}
+	e.deps.State.SetExternalRoute(model, effort)
 }
 
 // prompt sends one text block and answers how the turn ended, plus the system
@@ -839,6 +1268,22 @@ func (e *Engine) request(ctx context.Context, method string, params json.RawMess
 		return e.permits.elicitation(ctx, params)
 	}
 	return nil, rpc.Errorf(-32601, "method not found: %s", method)
+}
+
+// observeOptions records the options a config_option_update carried, so a
+// change the agent makes itself is seen. It is the transcript's callback and
+// runs on the connection's read goroutine.
+func (e *Engine) observeOptions(options []acpwire.AgentOption) {
+	if len(options) == 0 {
+		// An update that carries no agent option (one reporting only the mode,
+		// say) says nothing about what the agent offers: the offered options,
+		// the choices and the shown route stay as they are.
+		return
+	}
+	e.mu.Lock()
+	e.options = options
+	e.mu.Unlock()
+	e.syncRoute()
 }
 
 // setTranscript makes tr the writer the connection's updates reach, and nil

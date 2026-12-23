@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/extagent"
 	"marshal/internal/trust"
@@ -508,5 +509,57 @@ func TestNoExternalAgentMethodIsAContainers(t *testing.T) {
 		if allowed[entry.method] {
 			t.Fatalf("%s is on contract.ContainerViewerMethods", entry.method)
 		}
+	}
+}
+
+// TestAProbeRemembersTheAgentsOptions: a test of a named entry fills its
+// remembered options, config/external_agents reports them, and removing the
+// entry removes them.
+func TestAProbeRemembersTheAgentsOptions(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"claude": {Command: "claude", Args: []string{"--acp"}},
+	})
+	m.probeAgent = func(context.Context, string, config.ExternalAgentConfig, []string) (extagent.ProbeResult, error) {
+		return extagent.ProbeResult{
+			Name: "claude",
+			Options: []acpwire.AgentOption{
+				{ID: "model", Category: "model", Name: "Model", Values: []acpwire.AgentOptionValue{
+					{Value: "opus", Name: "Opus", Description: "Most capable"},
+				}},
+			},
+		}, nil
+	}
+
+	cfgCall(t, m.ProbeExternalAgent, `{"name":"claude"}`)
+	answer := cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+	view := answer.Agents["claude"]
+	if len(view.Options) != 1 || view.Options[0].ID != "model" {
+		t.Fatalf("entry options = %+v, want the remembered model", view.Options)
+	}
+	if view.Options[0].Values[0].Description != "Most capable" {
+		t.Errorf("the remembered description was lost: %+v", view.Options[0].Values)
+	}
+
+	// A different command hides them.
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"claude":{"command":"claude-next"}}}`)
+	answer = cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+	if opts := answer.Agents["claude"].Options; len(opts) != 0 {
+		t.Fatalf("a changed command still reported %+v", opts)
+	}
+	// Changing it back brings the record back, since the stored command
+	// matches again, and removing the entry removes it.
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"claude":{"command":"claude"}}}`)
+	answer = cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+	if len(answer.Agents["claude"].Options) != 1 {
+		t.Fatalf("the record did not come back: %+v", answer.Agents["claude"].Options)
+	}
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"claude":null}}`)
+	if got := m.seen.Get("claude", "claude", []string{"--acp"}); len(got) != 0 {
+		t.Fatalf("a removed entry kept its remembered options: %+v", got)
+	}
+	// A write may not set options back.
+	if err := cfgErr(t, m.SetExternalAgents, `{"agents":{"claude":{"command":"claude","options":[]}}}`); err == nil {
+		t.Fatal("a write setting options was accepted")
 	}
 }

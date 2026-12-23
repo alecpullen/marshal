@@ -119,11 +119,17 @@ class AskAction {
     this.kind = AskActionKind.option,
     this.note,
     this.opens,
+    this.actionKind,
   });
 
   final String label;
   final bool primary;
   final AskActionKind kind;
+
+  /// The bridge's own action kind when this action came from a stop's explain
+  /// (factory decision cards R1), e.g. `retry` or `set_route`. Null for every
+  /// action the Studio worded itself.
+  final String? actionKind;
 
   /// What pressing [label] does next, in one line, or null when it needs no
   /// note (factory-legibility D3): a Retry says what the item continues into.
@@ -142,10 +148,12 @@ class AskAction {
       other.primary == primary &&
       other.kind == kind &&
       other.note == note &&
-      other.opens == opens;
+      other.opens == opens &&
+      other.actionKind == actionKind;
 
   @override
-  int get hashCode => Object.hash(label, primary, kind, note, opens);
+  int get hashCode =>
+      Object.hash(label, primary, kind, note, opens, actionKind);
 
   @override
   String toString() =>

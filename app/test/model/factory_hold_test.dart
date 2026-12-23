@@ -108,6 +108,29 @@ void main() {
     expect(row.nowLine, 'Held by sam: finishing by hand');
   });
 
+  test('a hold the factory owns names the factory', () {
+    final item = _held(hold: _hold(kind: 'factory', name: null));
+    expect(holderWords(item.hold!), 'the factory');
+
+    final view = _view(
+      _hold(kind: 'factory', name: null),
+      caller: const Actor(kind: 'unidentified'),
+    );
+    expect(view.holder, 'the factory');
+    expect(view.unnamed, isFalse);
+
+    final work = floorListGroups(
+      [_order(item)],
+      {('local', 'item-1'): _status()},
+      FloorGrouping.waitingOn,
+      _now,
+    );
+    expect(
+      work.single.rows.single.nowLine,
+      'Held by the factory: finishing by hand',
+    );
+  });
+
   test('an item waiting on a held one says whom it waits for', () {
     expect(
       waitingOnHeldWords(

@@ -156,6 +156,47 @@ type FactoryItemStatus struct {
 	// sorted and bounded, so a client can say which items one stop holds
 	// without deriving the needs graph itself.
 	BlockedQueuedIDs []string `json:"blockedQueuedIds,omitempty"`
+	// Explain is the stop told plainly (factory decision cards R1): what
+	// happened, its cause, what the factory already tried and the action the
+	// person should most likely take. It is present only when the item holds a
+	// decision, and it is derived on request like the rest of the status.
+	Explain *FactoryExplain `json:"explain,omitempty"`
+}
+
+// FactoryExplain is a stop told plainly: what happened, its cause, what the
+// factory already did about it, and what to do now (factory decision cards
+// R1).
+type FactoryExplain struct {
+	// What is one plain sentence saying what happened.
+	What string `json:"what"`
+	// Cause is what kind of cause the stop is, from a closed vocabulary:
+	// environment, model, code, plan, external, conflict or unknown.
+	Cause string `json:"cause"`
+	// Tried is the automatic actions the factory already took about the
+	// stop, oldest first, the newest few kept.
+	Tried []string `json:"tried,omitempty"`
+	// Recommend is the one command the person should most likely send, or
+	// nil when there is none or the factory settles the stop itself.
+	Recommend *FactoryExplainAction `json:"recommend,omitempty"`
+	// Alternatives is every other admitted command, each with a one-line
+	// consequence.
+	Alternatives []FactoryExplainAction `json:"alternatives,omitempty"`
+	// Detail is the decision's raw reason, unchanged, for a client to show
+	// behind a disclosure rather than in the card's sentence.
+	Detail string `json:"detail"`
+	// Waiting is set when the factory will settle the stop itself; Recommend
+	// is then nil.
+	Waiting string `json:"waiting,omitempty"`
+}
+
+// FactoryExplainAction is one command an explain offers: an admitted action
+// kind, its label, the one line saying what it does, and the brief a retry is
+// pre-filled with when the factory suggested one.
+type FactoryExplainAction struct {
+	Kind        string `json:"kind"`
+	Label       string `json:"label"`
+	Consequence string `json:"consequence"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 // Who has a factory item's next move (floor attention spec D2). The vocabulary

@@ -1148,6 +1148,20 @@ class _GalleryState extends State<Gallery> {
         AskAction('Discuss', onTap: () {}),
       ],
     ),
+    // A stop told plainly carries its cause in a pill beside the wait
+    // (factory decision cards R3).
+    AskCard(
+      kind: AskKind.decision,
+      title: 'The worker’s turn ended without finishing.',
+      body: 'Already tried:\n• retried after a stall',
+      cause: 'environment',
+      waiting: '3m',
+      source: 'marshal › Reliable session recovery',
+      actions: [
+        AskAction('Retry', primary: true, onTap: () {}),
+        AskAction('Pause', onTap: () {}),
+      ],
+    ),
     AskCard(
       kind: AskKind.question,
       title: 'Keep the legacy test fixtures?',

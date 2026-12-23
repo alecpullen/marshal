@@ -2081,6 +2081,13 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 				_ = database.Close()
 				return nil, fmt.Errorf("save external agent binding: %w", serr)
 			}
+			if len(runOpts.externalAgentOptions) > 0 {
+				if serr := database.SaveExternalAgentOptions(sessionID, runOpts.externalAgentOptions); serr != nil {
+					_, _ = database.DeleteSession(context.Background(), sessionID)
+					_ = database.Close()
+					return nil, fmt.Errorf("save external agent options: %w", serr)
+				}
+			}
 			externalAgent = runOpts.externalAgent
 		}
 		// Written with the row, for the same reason: the session's routing

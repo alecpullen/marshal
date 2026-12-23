@@ -56,21 +56,24 @@ func todosUpdate(s todoSummary) map[string]any {
 }
 
 // routeSummary is the route a session answers on, as a fleet row names it: the
-// preset it resolved, and the provider and model behind it.
-type routeSummary struct{ preset, provider, model string }
+// preset it resolved, and the provider and model behind it, plus the effort an
+// external agent answers at.
+type routeSummary struct{ preset, provider, model, effort string }
 
-// routeOf reads the route the session is using: the running turn's when there
-// is one, else the active route. A route that names no model is no route — the
-// session has not resolved one — and reports as empty rather than a guess.
+// routeOf reads the route the session is using. A route that names no model is
+// no route — the session has not resolved one — and reports as empty rather
+// than a guess. An external agent's session names the agent's model and effort,
+// never Marshal's own route.
 func routeOf(st *session.State) routeSummary {
-	info, ok := st.TurnRoute()
+	info, ok := st.DisplayRoute()
 	if !ok {
-		info = st.ActiveRoute()
-	}
-	if info.Model == "" {
 		return routeSummary{}
 	}
-	return routeSummary{preset: info.Preset, provider: info.Provider, model: info.Model}
+	summary := routeSummary{preset: info.Preset, provider: info.Provider, model: info.Model}
+	if st.IsExternalRoute() {
+		summary.effort = info.Thinking
+	}
+	return summary
 }
 
 // wire is the route as a session/update body or a telemetry section.
@@ -81,6 +84,9 @@ func (r routeSummary) wire() map[string]any {
 	}
 	if r.preset != "" {
 		out["preset"] = r.preset
+	}
+	if r.effort != "" {
+		out["effort"] = r.effort
 	}
 	return out
 }

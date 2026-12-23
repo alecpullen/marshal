@@ -53,6 +53,12 @@ func (s *liveStore) Save(binding db.ExternalAgentSession) error {
 	return nil
 }
 
+func (s *liveStore) LoadOptions() (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
+func (s *liveStore) SaveOptions(map[string]string) error { return nil }
+
 // wire records what crossed the agent's pipes in both directions, the Specs
 // the engine dialled, and the processes it started. It is how a row reports
 // what initialize, session/new and the agent's own tool calls said.

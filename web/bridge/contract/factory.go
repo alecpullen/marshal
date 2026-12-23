@@ -95,7 +95,8 @@ type ReviewFinding struct {
 	// none knows the severity is the reviewer's own.
 	ReportedSeverity string `json:"reportedSeverity,omitempty"`
 	// OutsideRepair marks a finding in code the repair did not touch, on a
-	// review after the first (design D5). A should-fix finding outside the
+	// review after the first (design D5), unless it is a defect the item's own
+	// change introduced. A should-fix finding outside the
 	// repair does not send the item back: it goes to the project's backlog. It
 	// is appended last, so a finding journalled before it existed replays
 	// unchanged.

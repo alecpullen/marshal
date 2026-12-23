@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/db"
 	"marshal/internal/redact"
@@ -41,6 +42,10 @@ type transcript struct {
 	title  string
 	now    func() time.Time
 	logger *slog.Logger
+	// onOptions is told the agent options a config_option_update carries, so a
+	// change the agent makes itself is seen. It runs on the read goroutine and
+	// must not block on the connection.
+	onOptions func([]acpwire.AgentOption)
 
 	// mu guards calls, order and the mode fields, which known and agentMode
 	// read from another goroutine. update and finish hold it for the whole of
@@ -150,13 +155,9 @@ type toolCallUpdate struct {
 	RawInput   json.RawMessage    `json:"rawInput"`
 }
 
-// updateConfigOption is the part of a config option a mode change is read
-// from.
-type updateConfigOption struct {
-	ID           string `json:"id"`
-	Category     string `json:"category"`
-	CurrentValue string `json:"currentValue"`
-}
+// updateConfigOption is the part of a config option a mode change or an agent
+// option change is read from.
+type updateConfigOption = configOption
 
 // update writes one session/update notification's value into the session.
 // A value that does not decode is dropped: it never fails the turn.
@@ -264,6 +265,9 @@ func (t *transcript) update(raw json.RawMessage) {
 		if mode, ok := modeOf(u.ConfigOptions); ok {
 			t.noteMode(mode)
 		}
+		if t.onOptions != nil && len(u.ConfigOptions) > 0 {
+			t.onOptions(optionsOf(u.ConfigOptions))
+		}
 	default:
 		// Anything else is not this engine's to show.
 	}
@@ -307,14 +311,14 @@ func (t *transcript) setPlan(entries []struct {
 func modeOf(options []updateConfigOption) (string, bool) {
 	for _, o := range options {
 		if o.ID == "mode" {
-			return o.CurrentValue, true
+			return o.Current, true
 		}
 	}
 	var found string
 	count := 0
 	for _, o := range options {
 		if o.Category == "mode" {
-			found = o.CurrentValue
+			found = o.Current
 			count++
 		}
 	}

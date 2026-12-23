@@ -400,4 +400,33 @@ void main() {
     expect(posts(fixture, 'wo-shim'), hasLength(1));
     expect(posts(fixture, 'wo-shim').single, contains('Keep the shim'));
   });
+
+  testWidgets('a link to a work item opens its page, with a way back to Work', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      place: Place.work(host: 'local', id: 'wo-rebase'),
+    );
+    expect(find.byType(WorkItemScreen), findsOneWidget);
+    expect(find.byType(TabBarBottom), findsNothing);
+    await tester.tap(find.byType(BackLink));
+    await settle(tester);
+    expect(find.byType(WorkItemScreen), findsNothing);
+    expect(find.byType(TabBarBottom), findsOneWidget);
+  });
+
+  testWidgets('a link to an item that is gone keeps the tab bar', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      place: Place.work(host: 'local', id: 'wo-gone'),
+    );
+    expect(
+      find.text('That work item is no longer on this host'),
+      findsOneWidget,
+    );
+    expect(find.byType(TabBarBottom), findsOneWidget);
+  });
 }

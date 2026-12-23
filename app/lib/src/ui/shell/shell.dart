@@ -225,7 +225,12 @@ class Shell extends StatefulWidget {
     this.tabs,
     this.itemPage = false,
     this.needsYou,
+    this.missingItem = false,
   });
+
+  /// Whether Work's address names an item no host holds: a phone then draws the
+  /// list with its notice, and keeps the tab bar under it.
+  final bool missingItem;
 
   /// Where the person is in each phone tab. The Studio keeps one so Android's
   /// Back reads the same stacks; a shell handed none keeps its own.
@@ -537,6 +542,7 @@ class _ShellState extends State<Shell> {
   bool get _tabBarShown {
     final place = widget.place;
     return PhoneTabs.isRoot(place) ||
+        widget.missingItem ||
         (place.kind == PlaceKind.project && place.conversation);
   }
 
@@ -2045,6 +2051,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             tabs: _phoneTabs,
             itemPage: itemPage,
             needsYou: _phone ? _needsYou() : null,
+            missingItem: switch (place.floorItem) {
+              final item? => _threadOn(item.host, item.id) == null,
+              null => false,
+            },
             nav: nav,
             hosts: store.hosts,
             place: place,

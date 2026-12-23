@@ -48,7 +48,7 @@ scratch are documented in [`docs/dev-loop.md`](docs/dev-loop.md).
 `marshal` also dispatches subcommands: `acp` (headless JSON-RPC server),
 `attach` (reattach to a daemon session), `daemon` (install, drive and restart
 the local daemon), `fleet` (the fleet screen on the local daemon), `history`,
-`mcp` (a stdio relay to `/mcp` over the socket), `plugin`, `snapshots`,
+`mcp` (a stdio relay to `/mcp` over the socket; `marshal mcp setup claude-code|antigravity` connects an outside agent and installs the marshal-factory skill), `plugin`, `snapshots`,
 `transcript <session>` (a stored session as a `session/stack` snapshot, read
 from the project database read-only; the bridge runs it for a parked factory
 worker's transcript), `calibrate-tokens`. Top-level flags are `--trust`,
@@ -246,6 +246,7 @@ Context & knowledge
   internal/rollover/       context-window rollover for long sessions
   internal/skills/         skill-based instruction sets (builtin/ ships the defaults)
   internal/agentskill/     the marshal-factory skill an outside agent follows, embedded; nothing in Marshal loads it
+  internal/agentsetup/     connects an outside agent to the factory: its client, its server entry and the marshal-factory skill
   internal/commands/       slash commands (/plan, /sdd, /swarm, /settings, …)
   internal/history/        generation listing, transcript dump, archived-turn search
   internal/{export,redact,diffview}   HTML export, secret masking, styled unified diffs

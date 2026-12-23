@@ -1759,6 +1759,55 @@ func TestRuntimeNewAndResumedSessionResetAccess(t *testing.T) {
 	}
 }
 
+// A conversation reopened by a new process keeps the Ask it was last set to,
+// while a new conversation on the same runtime still opens in the configured
+// default.
+func TestRuntimeResumeKeepsTheChosenMode(t *testing.T) {
+	ctx := context.Background()
+	cfg := nativeToolAgentConfig("mode-keep")
+	cfg.Skills.Autoload = nil
+	work := t.TempDir()
+	home := t.TempDir()
+	options := []Option{
+		WithWorkingDir(work),
+		WithHomeDir(home),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
+		WithConfigLoader(func(config.LoadOptions) (config.Config, error) { return cfg, nil }),
+	}
+
+	rt, err := StartRuntime(ctx, options...)
+	if err != nil {
+		t.Fatalf("StartRuntime: %v", err)
+	}
+	ask := interaction.ModeAsk
+	if _, err := rt.SetInteraction(interaction.Patch{Mode: &ask}); err != nil {
+		t.Fatalf("SetInteraction(ask): %v", err)
+	}
+	if got := rt.State.InteractionState(); got.Mode != interaction.ModeAsk {
+		t.Fatalf("mode after SetInteraction = %q, want ask", got.Mode)
+	}
+	sessionID := rt.SessionID
+	if err := rt.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	resumed, err := StartRuntime(ctx, append(options, WithExistingSession(sessionID))...)
+	if err != nil {
+		t.Fatalf("StartRuntime (resumed): %v", err)
+	}
+	defer resumed.Close(ctx)
+	if got := resumed.State.InteractionState(); got.Mode != interaction.ModeAsk || got.Auto || got.System {
+		t.Fatalf("resumed mode = %+v, want ask with no modifiers", got)
+	}
+	fresh, err := resumed.NewSession("")
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	if got := fresh.InteractionState(); got.Mode != interaction.ModeAct {
+		t.Fatalf("new session mode = %q, want the configured act", got.Mode)
+	}
+}
+
 // Resolution takes the reload gate, so it cannot apply to a runner or state
 // that a reload or session swap is replacing, and a grant racing a reload
 // still leaves the runner and the session agreeing.

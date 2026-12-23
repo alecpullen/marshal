@@ -150,6 +150,9 @@ class _Item extends StatelessWidget {
       onTap: onSelect,
       ringInside: true,
       builder: (context, state) => Container(
+        // The whole row, so a touch target taller or wider than the words
+        // never centres them.
+        width: double.infinity,
         padding: const EdgeInsets.symmetric(
           horizontal: Space.s8,
           vertical: Space.s6,

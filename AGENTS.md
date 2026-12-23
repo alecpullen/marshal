@@ -245,6 +245,7 @@ Context & knowledge
   internal/contextpack/    context pack builder and budget logic
   internal/rollover/       context-window rollover for long sessions
   internal/skills/         skill-based instruction sets (builtin/ ships the defaults)
+  internal/agentskill/     the marshal-factory skill an outside agent follows, embedded; nothing in Marshal loads it
   internal/commands/       slash commands (/plan, /sdd, /swarm, /settings, …)
   internal/history/        generation listing, transcript dump, archived-turn search
   internal/{export,redact,diffview}   HTML export, secret masking, styled unified diffs

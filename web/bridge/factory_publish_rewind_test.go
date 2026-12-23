@@ -215,7 +215,7 @@ func TestPublishRewindPromptRetiredAfterCheckoutSynced(t *testing.T) {
 	if got := factoryPublishRewindSection(item, resume); got != "" {
 		t.Fatalf("the synced implementer's prompt still names the refusal: %q", got)
 	}
-	prompt, err := buildFactoryPromptWithCheckout(item, resume, nil, nil, false, "", "")
+	prompt, err := buildFactoryPromptWithCheckout(item, resume, nil, nil, false, "", "", "")
 	if err != nil {
 		t.Fatalf("building the synced implementer's prompt: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestPublishRewindPromptRetiredAfterCheckoutSynced(t *testing.T) {
 	if !factoryPublishRewindRefused(item) {
 		t.Fatal("a refused rewind before any sync was retired")
 	}
-	prompt, err = buildFactoryPromptWithCheckout(item, resume, nil, nil, false, "", "")
+	prompt, err = buildFactoryPromptWithCheckout(item, resume, nil, nil, false, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestPublishRewindPromptDedupedByLiveHeads(t *testing.T) {
 	if got := factoryPublishRewindSection(item, resume); got != live {
 		t.Fatalf("the recorded refusal = %q, want %q", got, live)
 	}
-	prompt, err := buildFactoryPromptWithCheckout(item, resume, nil, nil, false, "", live)
+	prompt, err := buildFactoryPromptWithCheckout(item, resume, nil, nil, false, "", live, "")
 	if err != nil {
 		t.Fatal(err)
 	}

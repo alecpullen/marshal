@@ -1116,7 +1116,17 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			checkoutBehind = factoryCheckoutBehindSection(remote, head, item.Branch)
 		}
 	}
-	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind)
+	// A review whose branch merged the target branch after the round's base is
+	// told where the item's own change starts, so it does not report findings
+	// in the target's own work (D5). Every other round, and a checkout git
+	// cannot read, passes nothing and its prompt is unchanged.
+	reviewOwnBase := ""
+	if effect.Kind == "review" && effect.ExpectedBase != "" && effect.ExpectedHead != "" {
+		if a, ok := w.fleet.ws.Agent(worker.AgentID); ok && a.Project != "" {
+			reviewOwnBase = w.factoryReviewOwnBase(ctx, a.Project, item, effect.ExpectedBase, effect.ExpectedHead)
+		}
+	}
+	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind, reviewOwnBase)
 	if err != nil {
 		return result, err
 	}

@@ -55,6 +55,19 @@ void main() {
     expect(model.changing, isNull);
   });
 
+  test('the chip label falls back to the option name', () async {
+    final withValue = AgentOptionView.fromWire(_model());
+    expect(withValue.chipLabel, 'Sonnet 5');
+
+    final withoutValue = AgentOptionView.fromWire(_model(current: ''));
+    expect(withoutValue.currentName, isNull);
+    expect(withoutValue.chipLabel, 'Model');
+
+    final unlisted = AgentOptionView.fromWire(_model(current: 'haiku'));
+    expect(unlisted.currentName, isNull);
+    expect(unlisted.chipLabel, 'Model');
+  });
+
   test('a change shows at once and is confirmed by the answer', () async {
     final answered = Completer<AgentOptions>();
     final model = AgentOptionsModel(

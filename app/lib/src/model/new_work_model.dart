@@ -268,8 +268,10 @@ class NewWorkModel extends ChangeNotifier {
     Future<String?> Function(String project)? projectAgent,
     HostSetup? setup,
     Map<String, HostSetup> setups = const {},
+    HostSetup? Function(String host)? setupOf,
   }) : _host = defaults.host,
        _setups = {...setups, defaults.host: ?setup},
+       _setupOf = setupOf,
        _routes = {
          defaults.host: NewWorkRoutes(
            project: defaults.project,
@@ -308,11 +310,13 @@ class NewWorkModel extends ChangeNotifier {
     BridgeClient client, {
     String host = 'local',
     HostSetup? setup,
+    HostSetup? Function(String host)? setupOf,
   }) => NewWorkModel.forHosts(
     host: host,
     routes: {host: NewWorkRoutes.forProject(project, client)},
     project: project,
     setups: {host: ?setup},
+    setupOf: setupOf,
   );
 
   /// The dialog over every host it may start on (spec D10, P8 plan 2 decision
@@ -325,6 +329,7 @@ class NewWorkModel extends ChangeNotifier {
     required Map<String, NewWorkRoutes> routes,
     required ProjectStatus project,
     Map<String, HostSetup> setups = const {},
+    HostSetup? Function(String host)? setupOf,
   }) {
     // A host the routes do not name opens the first that they do: the dialog
     // never starts on a bridge it holds no routes for.
@@ -343,6 +348,7 @@ class NewWorkModel extends ChangeNotifier {
       // What each host still needs before its first agent can run, as the
       // caller read it: the Host chip reads the new host's steps from here.
       setups: setups,
+      setupOf: setupOf,
       // What a menu can offer this phase, from data that exists: the two
       // permission modes the session's mode route takes, the two workspaces
       // the project's isolation answer allows, and every host that answers
@@ -418,6 +424,11 @@ class NewWorkModel extends ChangeNotifier {
   /// and the planner hold it.
   final Map<String, HostSetup> _setups;
 
+  /// What a host still needs now, asked each time a start is judged. It is used
+  /// ahead of the setups the model was built with; null, or a null answer, falls
+  /// back to those.
+  final HostSetup? Function(String host)? _setupOf;
+
   /// What still stops an agent start on this host, or null when it can run.
   /// A work item and a planned run are not blocked: the factory and the
   /// planner check their own routes.
@@ -428,7 +439,7 @@ class NewWorkModel extends ChangeNotifier {
     // second rule). What the chip holds is the live answer to that, not a
     // guess read once at construction.
     if (_startsOnExternalAgent) return null;
-    final setup = _setups[_host];
+    final setup = _setupOf?.call(_host) ?? _setups[_host];
     if (setup == null) return null;
     // The store answers the host's rule for the start it would default to,
     // which is the project's own agent. A person who pointed the chip at

@@ -9119,7 +9119,11 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.Wake()
-	if c.closing {
+	// A step cancelled before its prompt was sent is settled even while the
+	// controller is closing: Quiesce waits for running steps before it reads
+	// the journal, so this write lands first and the step is not made
+	// uncertain.
+	if c.closing && !errors.Is(runErr, ErrFactoryNotStarted) {
 		return nil
 	}
 	latest, getErr := c.store.Get(dispatched.ID)

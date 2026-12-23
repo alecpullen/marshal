@@ -14,6 +14,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -202,6 +203,97 @@ func TestDrainRefusedContinuationIsSentAgain(t *testing.T) {
 	if w.get().Decision != nil {
 		t.Fatal("a refused continuation raised a decision")
 	}
+}
+
+// cancelBeforePromptEffects is a worker-turn adapter whose Execute never sends
+// a prompt: it waits for its context to end, as a step cancelled by a daemon
+// restart before its prompt was sent does, and reports ErrFactoryNotStarted.
+type cancelBeforePromptEffects struct {
+	FactoryEffects
+	entered chan struct{}
+}
+
+func (f *cancelBeforePromptEffects) Execute(ctx context.Context, _ FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	select {
+	case f.entered <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return FactoryOutcome{EffectID: e.ID}, fmt.Errorf("%w: %v", ErrFactoryNotStarted, ctx.Err())
+}
+
+// TestCancelledBeforePromptIsSentAgain: a worker turn cancelled before its
+// prompt was sent was not started. The same step goes back to prepared — even
+// while the controller is closing — with no decision, no round spent, and
+// nothing made uncertain, so the next daemon sends it again.
+func TestCancelledBeforePromptIsSentAgain(t *testing.T) {
+	t.Run("the signal arrives first", func(t *testing.T) {
+		w := newRefusalWorld(t)
+		before := w.get()
+		effects := &cancelBeforePromptEffects{FactoryEffects: NewFactoryEffects(w.dw.fleet), entered: make(chan struct{}, 1)}
+		control := NewFactoryController(w.store, effects, time.Now)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if err := control.dispatch(ctx, before, before.Effects[len(before.Effects)-1]); err != nil {
+			t.Fatalf("dispatch: %v", err)
+		}
+		select {
+		case <-effects.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the effect never started")
+		}
+		cancel()
+		waitFor(t, 5*time.Second, "the cancelled step to be put back", func() bool { return w.last().Status != "dispatched" })
+		item := w.get()
+		if got := item.Effects[len(item.Effects)-1].Status; got != "prepared" {
+			t.Fatalf("a step cancelled before its prompt is %q, want prepared", got)
+		}
+		if item.Decision != nil {
+			t.Fatalf("a step cancelled before its prompt raised a decision: %+v", item.Decision)
+		}
+		if item.State != before.State || len(item.Rounds) != len(before.Rounds) || len(item.Effects) != len(before.Effects) {
+			t.Fatalf("a step cancelled before its prompt spent a step: state %q, %d rounds, %d effects", item.State, len(item.Rounds), len(item.Effects))
+		}
+		refused := false
+		for _, ev := range item.History {
+			if ev.Kind == "dispatch_refused" && ev.EffectID == "implement-1" {
+				refused = true
+			}
+		}
+		if !refused {
+			t.Fatalf("the cancellation is not in the history: %+v", item.History)
+		}
+	})
+
+	t.Run("the controller is closing", func(t *testing.T) {
+		w := newRefusalWorld(t)
+		effects := &cancelBeforePromptEffects{FactoryEffects: NewFactoryEffects(w.dw.fleet), entered: make(chan struct{}, 1)}
+		control := NewFactoryController(w.store, effects, time.Now)
+		item := w.get()
+		if err := control.dispatch(context.Background(), item, item.Effects[len(item.Effects)-1]); err != nil {
+			t.Fatalf("dispatch: %v", err)
+		}
+		select {
+		case <-effects.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the effect never started")
+		}
+		if err := control.Quiesce(); err != nil {
+			t.Fatalf("quiesce: %v", err)
+		}
+		got := w.get()
+		if last := got.Effects[len(got.Effects)-1]; last.Status != "prepared" {
+			t.Fatalf("a step cancelled by shutdown is %q, want prepared", last.Status)
+		}
+		if got.Decision != nil {
+			t.Fatalf("shutdown raised a decision for a step cancelled before its prompt: %+v", got.Decision)
+		}
+		for _, ev := range got.History {
+			if ev.Kind == "shutdown_uncertain" || ev.Kind == "recovery" {
+				t.Fatalf("shutdown journalled %q for a step cancelled before its prompt: %+v", ev.Kind, ev)
+			}
+		}
+	})
 }
 
 // TestUncertainWorkerTurnStillRaisesRecovery: a prompt that fails any other way

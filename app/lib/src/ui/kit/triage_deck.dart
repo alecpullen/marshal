@@ -25,6 +25,8 @@ class TriageCard extends StatelessWidget {
     this.detail,
     required this.actions,
     required this.status,
+    this.footer = const [],
+    this.minHeight,
   });
 
   /// "Question · implementer" or "Stopped".
@@ -47,6 +49,14 @@ class TriageCard extends StatelessWidget {
 
   final Status status;
 
+  /// The quiet actions side by side under the others: *Answer in words*, *Skip
+  /// for now*. At most two.
+  final List<AskAction> footer;
+
+  /// The least height; the room to spare goes above the actions. Null: as tall
+  /// as its content.
+  final double? minHeight;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -64,7 +74,36 @@ class TriageCard extends StatelessWidget {
         : e.muted;
     final body = this.body;
     final detail = this.detail;
-    return DecoratedBox(
+    final words = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                eyebrow,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.caption.tint(eyebrowInk),
+              ),
+            ),
+            const SizedBox(width: Space.s8),
+            Text(age, style: e.monoSmall.tint(e.muted)),
+          ],
+        ),
+        const SizedBox(height: Space.s8),
+        Text(this.context, style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s8),
+        Text(title, style: e.cardTitle),
+        if (body != null) ...[
+          const SizedBox(height: Space.s12),
+          Text(body, style: e.reading),
+        ],
+        if (detail != null) ...[const SizedBox(height: Space.s12), detail],
+      ],
+    );
+    final actionRows = _deckActions();
+    final card = DecoratedBox(
       decoration: BoxDecoration(
         color: e.card,
         border: Border.all(color: edge, width: Sizes.border),
@@ -74,79 +113,107 @@ class TriageCard extends StatelessWidget {
         padding: const EdgeInsets.all(Space.s20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    eyebrow,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.caption.tint(eyebrowInk),
-                  ),
+            words,
+            if (actionRows.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: actionRows,
                 ),
-                const SizedBox(width: Space.s8),
-                Text(age, style: e.monoSmall.tint(e.muted)),
-              ],
-            ),
-            const SizedBox(height: Space.s8),
-            Text(this.context, style: e.small.tint(e.muted)),
-            const SizedBox(height: Space.s8),
-            Text(title, style: e.cardTitle),
-            if (body != null) ...[
-              const SizedBox(height: Space.s12),
-              Text(body, style: e.reading),
-            ],
-            if (detail != null) ...[const SizedBox(height: Space.s12), detail],
-            if (actions.isNotEmpty) ...[
-              const SizedBox(height: Space.s12),
-              ..._deckActions(),
-            ],
+              ),
           ],
         ),
       ),
     );
+    final minHeight = this.minHeight;
+    return minHeight == null
+        ? card
+        : ConstrainedBox(
+            constraints: BoxConstraints(minHeight: minHeight),
+            child: card,
+          );
   }
 
-  /// The deck's actions: full width and stacked, the primary first and
-  /// `Sizes.touch` tall; two secondaries may share a row.
+  /// The deck's actions: full width and stacked, the primary first at
+  /// `Sizes.primaryTouch` and every other choice at `Sizes.choiceTouch`. With a
+  /// footer the others take one row each and the footer shares the last row at
+  /// `Sizes.touch`; without one, two secondaries may share a row.
   List<Widget> _deckActions() {
     final rows = <Widget>[];
     final rest = <AskAction>[];
     for (final action in actions) {
       if (action.primary) {
-        rows.add(_deckAction(action, primary: true));
+        rows.add(_deckAction(action, height: Sizes.primaryTouch));
       } else {
         rest.add(action);
       }
     }
-    for (var i = 0; i < rest.length; i += 2) {
-      if (i + 1 < rest.length) {
-        rows.add(
-          Row(
-            children: [
-              Expanded(child: _deckAction(rest[i], primary: false)),
-              const SizedBox(width: Space.s8),
-              Expanded(child: _deckAction(rest[i + 1], primary: false)),
-            ],
-          ),
-        );
-      } else {
-        rows.add(_deckAction(rest[i], primary: false));
+    if (footer.isNotEmpty) {
+      for (final action in rest) {
+        rows.add(_deckAction(action, height: Sizes.choiceTouch));
+      }
+    } else {
+      for (var i = 0; i < rest.length; i += 2) {
+        if (i + 1 < rest.length) {
+          rows.add(
+            Row(
+              children: [
+                Expanded(
+                  child: _deckAction(rest[i], height: Sizes.choiceTouch),
+                ),
+                const SizedBox(width: Space.s8),
+                Expanded(
+                  child: _deckAction(rest[i + 1], height: Sizes.choiceTouch),
+                ),
+              ],
+            ),
+          );
+        } else {
+          rows.add(_deckAction(rest[i], height: Sizes.choiceTouch));
+        }
       }
     }
-    return [
+    final out = <Widget>[
       for (var i = 0; i < rows.length; i++) ...[
         if (i > 0) const SizedBox(height: Space.s8),
         rows[i],
       ],
     ];
+    if (footer.isNotEmpty) {
+      if (out.isNotEmpty) out.add(const SizedBox(height: Space.s8));
+      out.add(_footerRow());
+    }
+    return out;
   }
 
-  Widget _deckAction(AskAction action, {required bool primary}) {
-    final button = primary
-        ? Btn.primary(action.label, expand: true, onTap: action.onTap)
-        : Btn(action.label, expand: true, onTap: action.onTap);
+  Widget _footerRow() {
+    final buttons = [
+      for (final action in footer.take(2))
+        _deckAction(action, height: Sizes.touch),
+    ];
+    if (buttons.isEmpty) return const SizedBox.shrink();
+    if (buttons.length == 1) return buttons.first;
+    return Row(
+      children: [
+        Expanded(child: buttons[0]),
+        const SizedBox(width: Space.s8),
+        Expanded(child: buttons[1]),
+      ],
+    );
+  }
+
+  Widget _deckAction(AskAction action, {required double height}) {
+    final button = action.primary
+        ? Btn.primary(
+            action.label,
+            expand: true,
+            height: height,
+            onTap: action.onTap,
+          )
+        : Btn(action.label, expand: true, height: height, onTap: action.onTap);
     final note = action.note;
     return note == null ? button : Tip(message: note, child: button);
   }
@@ -162,7 +229,13 @@ class TriageDeck extends StatelessWidget {
     required this.total,
     required this.card,
     this.next,
+    this.onNext,
+    this.onPrevious,
   });
+
+  /// A horizontal drag ending at least this fast (logical pixels a second)
+  /// advances the deck: left is next, right is previous (T6).
+  static const double flingVelocity = Motion.flingVelocity;
 
   /// 1-based.
   final int position;
@@ -172,46 +245,63 @@ class TriageDeck extends StatelessWidget {
   /// The lip of the next card; null at the last.
   final Widget? next;
 
+  /// Called by a left swipe.
+  final VoidCallback? onNext;
+
+  /// Called by a right swipe.
+  final VoidCallback? onPrevious;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final dots = total > 5 ? 5 : total;
     final current = (position - 1).clamp(0, dots - 1);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Needs you · $position of $total',
-                style: e.label.tint(e.warn),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragEnd: (details) {
+        final velocity = details.primaryVelocity ?? 0;
+        if (velocity <= -flingVelocity) {
+          onNext?.call();
+        } else if (velocity >= flingVelocity) {
+          onPrevious?.call();
+        }
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Needs you · $position of $total',
+                  style: e.label.tint(e.warn),
+                ),
               ),
-            ),
-            const SizedBox(width: Space.s8),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < dots; i++) ...[
-                  if (i > 0) const SizedBox(width: Space.s4),
-                  Container(
-                    width: i == current ? Space.s16 : Space.s4,
-                    height: Space.s4,
-                    decoration: BoxDecoration(
-                      color: i == current ? e.warn : e.border,
-                      borderRadius: BorderRadius.circular(
-                        i == current ? Radii.bar : Radii.full,
+              const SizedBox(width: Space.s8),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < dots; i++) ...[
+                    if (i > 0) const SizedBox(width: Space.s4),
+                    Container(
+                      width: i == current ? Space.s16 : Space.s4,
+                      height: Space.s4,
+                      decoration: BoxDecoration(
+                        color: i == current ? e.warn : e.border,
+                        borderRadius: BorderRadius.circular(
+                          i == current ? Radii.bar : Radii.full,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: Space.s12),
-        _DeckAdvance(card: card, next: next),
-      ],
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.s12),
+          _DeckAdvance(card: card, next: next),
+        ],
+      ),
     );
   }
 }

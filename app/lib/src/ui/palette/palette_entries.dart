@@ -269,28 +269,31 @@ List<PaletteEntry> paletteEntries(
   }
 
   // 4. The two commands at the foot: starting work and searching conversations.
-  entries
-    ..add(
+  // Starting work is omitted when the screen has no compose capability, as
+  // its New button is.
+  if (newWork != null) {
+    entries.add(
       PaletteEntry(
         'New work item',
         subtitle: 'Start an agent',
         group: 'Commands',
         shortcut: '⌘N',
-        onRun: newWork ?? () {},
-      ),
-    )
-    ..add(
-      PaletteEntry(
-        'Search conversations for …',
-        subtitle: 'Find a thread, project, work item or worker',
-        group: 'Commands',
-        titleFor: (query) => query.trim().isEmpty
-            ? 'Search conversations for …'
-            : 'Search conversations for “${query.trim()}”',
-        onRun: () => searchConversations?.call(''),
-        onRunQuery: (query) => searchConversations?.call(query),
+        onRun: newWork,
       ),
     );
+  }
+  entries.add(
+    PaletteEntry(
+      'Search conversations for …',
+      subtitle: 'Find a thread, project, work item or worker',
+      group: 'Commands',
+      titleFor: (query) => query.trim().isEmpty
+          ? 'Search conversations for …'
+          : 'Search conversations for “${query.trim()}”',
+      onRun: () => searchConversations?.call(''),
+      onRunQuery: (query) => searchConversations?.call(query),
+    ),
+  );
 
   return entries;
 }

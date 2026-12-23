@@ -78,6 +78,20 @@ const Map<ShortcutActivator, Intent> listShortcuts = {
   SingleActivator(LogicalKeyboardKey.keyA): PrimaryActionIntent(),
 };
 
+/// The list intent [event] triggers, or null when no list shortcut matches.
+///
+/// The list's `Focus` handles a key only while the list itself holds the
+/// primary focus, and ignores it otherwise, so a focused row button keeps
+/// Enter, the arrows and Escape for its own behaviour (R7).
+Intent? listIntentFor(KeyEvent event) {
+  for (final entry in listShortcuts.entries) {
+    if (entry.key.accepts(event, HardwareKeyboard.instance)) {
+      return entry.value;
+    }
+  }
+  return null;
+}
+
 /// The shell's shortcuts (f9-parity.md decision 6): ⌘N, ⌘1 for Now, ⌘2 for
 /// Work, ⌘3 for Pull requests, and ⌘K for the command palette (R7).
 ///

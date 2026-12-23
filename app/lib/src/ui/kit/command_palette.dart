@@ -123,13 +123,17 @@ class _CommandPaletteState extends State<CommandPalette> {
   void _run() {
     final matches = _matches;
     if (matches.isEmpty) return;
-    _invoke(matches[_index]);
-    widget.onClose();
+    _closeThenRun(matches[_index]);
   }
 
-  void _choose(PaletteEntry entry) {
-    _invoke(entry);
+  void _choose(PaletteEntry entry) => _closeThenRun(entry);
+
+  /// Closes the palette before running the entry, so the route that closes is
+  /// the palette itself: an entry that confirms or opens a sheet pushes its
+  /// own route on top, and closing afterwards would pop that instead (R7).
+  void _closeThenRun(PaletteEntry entry) {
     widget.onClose();
+    _invoke(entry);
   }
 
   Widget _body(BuildContext context, Ember e, List<PaletteEntry> matches) =>

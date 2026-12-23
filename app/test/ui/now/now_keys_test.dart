@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/now_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -342,6 +343,56 @@ void main() {
       fixture.requests('local').where((request) => request.method == 'POST'),
       isEmpty,
       reason: 'Merge and complete is destructive and more than one choice',
+    );
+  });
+
+  testWidgets('a focused control in the list keeps Enter and the arrows', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    var newWork = 0;
+    String? opened;
+    final entry = NowEntry(
+      host: 'local',
+      id: 'wo-1',
+      kind: NowGroupKind.stopped,
+      title: 'Stopped work',
+      sentence: 'It stopped',
+      since: now,
+    );
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: NowList(
+          groups: [
+            NowGroup(NowGroupKind.stopped, [entry]),
+          ],
+          now: now,
+          selectedHost: 'local',
+          selectedId: 'wo-1',
+          onNewWork: () => newWork++,
+          onOpenFullPage: (each) => opened = each.id,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    // The list takes the keyboard; Tab moves it to the header's button (the
+    // first focusable control in the list).
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+
+    expect(newWork, 1, reason: 'Enter activates the focused control');
+    expect(
+      opened,
+      isNull,
+      reason: 'the list does not swallow Enter while a control has focus',
     );
   });
 

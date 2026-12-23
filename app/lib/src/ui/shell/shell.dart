@@ -387,6 +387,11 @@ class _ShellState extends State<Shell> {
   bool _paletteOpen = false;
   FocusNode? _paletteReturn;
 
+  /// Bumped whenever something other than closing the palette takes the
+  /// keyboard (searching conversations, for one), so the pending focus
+  /// restore from [_closePalette] does nothing.
+  int _paletteRestoreToken = 0;
+
   DateTime get _now => widget.now ?? DateTime.now();
 
   @override
@@ -428,6 +433,12 @@ class _ShellState extends State<Shell> {
   }
 
   /// Closes the palette and gives the keyboard back to where it was.
+  ///
+  /// The palette closes before an entry runs, so the route popped here is
+  /// always the palette itself even when its entry opens a sheet or dialog
+  /// (R7: a destructive action still confirms). The focus restore waits a
+  /// frame and does nothing when another surface now owns the keyboard: a
+  /// sheet or dialog the entry pushed, or the bar's search field.
   void _closePalette([BuildContext? routeContext]) {
     if (!_paletteOpen) return;
     _paletteOpen = false;
@@ -435,7 +446,12 @@ class _ShellState extends State<Shell> {
     if (navigator.canPop()) navigator.pop();
     final back = _paletteReturn;
     _paletteReturn = null;
+    final token = ++_paletteRestoreToken;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || token != _paletteRestoreToken) return;
+      // A dialog or sheet pushed by the entry makes the shell's route stop
+      // being current: it keeps its own focus.
+      if (ModalRoute.of(context)?.isCurrent != true) return;
       if (back != null && back.context != null && !back.hasFocus) {
         back.requestFocus();
       }
@@ -449,10 +465,16 @@ class _ShellState extends State<Shell> {
     _search.text = query;
     _search.selection = TextSelection.collapsed(offset: query.length);
     setState(() => _searchQuery = query);
+    // The search field owns the keyboard now; the palette's restore must not
+    // take it back (R7: the entry hands the query to the search to type on).
+    _paletteRestoreToken++;
     if (MediaQuery.sizeOf(context).width < Layout.narrow) {
       unawaited(_openSearchSheet(context));
     } else {
-      widget.searchFocus?.requestFocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        widget.searchFocus?.requestFocus();
+      });
     }
   }
 
@@ -473,14 +495,20 @@ class _ShellState extends State<Shell> {
           );
           return;
         }
-        final open = widget.onOpenWorkItem;
-        if (open != null) {
-          open(host, id);
-        } else {
-          unawaited(
-            _leave(() => widget.onSelect(Place.work(host: host, id: id))),
-          );
+        // On Work the screen's own selection keeps the view the person is on;
+        // from any other place the item opens as a Work item, so choosing one
+        // in the palette from Settings, a thread or a project still lands on
+        // it (R7).
+        if (widget.place.kind == PlaceKind.floor) {
+          final open = widget.onOpenWorkItem;
+          if (open != null) {
+            open(host, id);
+            return;
+          }
         }
+        unawaited(
+          _leave(() => widget.onSelect(Place.work(host: host, id: id))),
+        );
       },
       newWork: widget.onNew,
       searchConversations: _searchConversations,
@@ -822,7 +850,10 @@ class _ShellState extends State<Shell> {
           ? IconBtn(
               Glyphs.search,
               tooltip: 'Search',
-              onTap: () => _openSearchSheet(context),
+              // The phone's search opens the palette full screen (R7); its
+              // "Search conversations for …" entry opens the narrow search
+              // sheet in turn.
+              onTap: _openPalette,
             )
           : _searchPopover(),
       status: Row(

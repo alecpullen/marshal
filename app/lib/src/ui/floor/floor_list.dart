@@ -240,85 +240,72 @@ class _FloorListState extends State<FloorList> {
     tap();
   }
 
+  /// Handles the list keys only while the list itself holds the primary focus,
+  /// and ignores them otherwise — a focused row button keeps Enter, the arrows
+  /// and Escape (R7).
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (!_focus.hasPrimaryFocus) return KeyEventResult.ignored;
+    final intent = listIntentFor(event);
+    switch (intent) {
+      case NextRowIntent():
+        _move(1);
+      case PreviousRowIntent():
+        _move(-1);
+      case OpenRowIntent():
+        _openRow();
+      case CloseDetailIntent():
+        _closeDetail();
+      case PrimaryActionIntent():
+        _primaryAction();
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Shortcuts(
-      shortcuts: listShortcuts,
-      child: Actions(
-        actions: {
-          NextRowIntent: CallbackAction<NextRowIntent>(
-            onInvoke: (_) {
-              _move(1);
-              return null;
-            },
-          ),
-          PreviousRowIntent: CallbackAction<PreviousRowIntent>(
-            onInvoke: (_) {
-              _move(-1);
-              return null;
-            },
-          ),
-          OpenRowIntent: CallbackAction<OpenRowIntent>(
-            onInvoke: (_) {
-              _openRow();
-              return null;
-            },
-          ),
-          CloseDetailIntent: CallbackAction<CloseDetailIntent>(
-            onInvoke: (_) {
-              _closeDetail();
-              return null;
-            },
-          ),
-          PrimaryActionIntent: CallbackAction<PrimaryActionIntent>(
-            onInvoke: (_) {
-              _primaryAction();
-              return null;
-            },
-          ),
-        },
-        child: Focus(
-          focusNode: _focus,
-          autofocus: true,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_notice case final notice?)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    Space.s12,
-                    0,
-                    Space.s12,
-                    Space.s8,
-                  ),
-                  child: Notice(text: notice),
-                ),
-              _FloorListView(
-                groups: widget.groups,
-                grouping: widget.grouping,
-                folded: widget.folded,
-                onOpen: (row) {
-                  _focus.requestFocus();
-                  widget.onOpen(row);
-                },
-                onAct: widget.onAct,
-                onGrouping: widget.onGrouping,
-                onToggleGroup: widget.onToggleGroup,
-                showHosts: widget.showHosts,
-                rowKey: widget.rowKey,
-                scrollKey: (row) => _rowKeys.putIfAbsent((
-                  row.order.host,
-                  row.order.item.id,
-                ), GlobalKey.new),
-                workers: widget.workers,
-                moved: widget.moved,
-                selected: widget.selected,
-                actionsFor: widget.actionsFor,
+    return Focus(
+      focusNode: _focus,
+      autofocus: true,
+      onKeyEvent: _onKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_notice case final notice?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.s12,
+                0,
+                Space.s12,
+                Space.s8,
               ),
-            ],
+              child: Notice(text: notice),
+            ),
+          _FloorListView(
+            groups: widget.groups,
+            grouping: widget.grouping,
+            folded: widget.folded,
+            onOpen: (row) {
+              _focus.requestFocus();
+              widget.onOpen(row);
+            },
+            onAct: widget.onAct,
+            onGrouping: widget.onGrouping,
+            onToggleGroup: widget.onToggleGroup,
+            showHosts: widget.showHosts,
+            rowKey: widget.rowKey,
+            scrollKey: (row) => _rowKeys.putIfAbsent((
+              row.order.host,
+              row.order.item.id,
+            ), GlobalKey.new),
+            workers: widget.workers,
+            moved: widget.moved,
+            selected: widget.selected,
+            actionsFor: widget.actionsFor,
           ),
-        ),
+        ],
       ),
     );
   }

@@ -1,9 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/attention.dart' show AskScope, AskSource;
 import 'package:marshal_app/src/model/factory_store.dart';
-import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
+import 'package:marshal_app/src/model/now_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/now/now_asks.dart';
 import 'package:marshal_app/src/ui/palette/palette_entries.dart';
 import 'package:marshal_app/src/ui/scope/studio_scope.dart';
 
@@ -95,15 +98,15 @@ void main() {
     final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
     addTearDown(factory.dispose);
     await tester.runAsync(() => factory.refresh('local'));
-    final inbox = InboxModel(
+    final inboxModel = inbox.InboxModel(
       fixture.store,
       client: fixture.clientFor,
       factory: factory,
     );
-    addTearDown(inbox.dispose);
+    addTearDown(inboxModel.dispose);
     final services = fakeServices(
       store: fixture.store,
-      inbox: inbox,
+      inbox: inboxModel,
       factory: factory,
     );
     return (fixture: fixture, services: services);
@@ -233,6 +236,137 @@ void main() {
       entries.indexWhere((entry) => entry.group == 'Items'),
       greaterThan(entries.lastIndexWhere((entry) => entry.group == 'Actions')),
     );
+  });
+
+  testWidgets('an inbox ask with more than two actions lists every action', (
+    tester,
+  ) async {
+    final started = await start(tester);
+    final context = await pumpContext(tester, started.services);
+    final ask = inbox.Ask(
+      host: 'local',
+      id: 'draft-1',
+      kind: inbox.AskKind.reviewDraft,
+      thread: null,
+      title: 'Pull request #7',
+      body: '3 findings',
+      actions: const [
+        inbox.AskAction('Post', primary: true),
+        inbox.AskAction('Send to the author’s agent'),
+        inbox.AskAction('Discard'),
+      ],
+      since: now,
+      source: AskSource.review,
+      scope: AskScope.everyone,
+    );
+    final entry = NowEntry(
+      host: 'local',
+      id: 'draft-1',
+      kind: NowGroupKind.needsYou,
+      title: 'Pull request #7',
+      sentence: '3 findings',
+      ask: ask,
+    );
+    final posted = <String>[];
+    final desk = NowAskDesk(onChanged: () {});
+    addTearDown(desk.dispose);
+    desk.configure(
+      itemAsksFor: null,
+      orders: const [],
+      statuses: const {},
+      now: now,
+      onAnswer: (ask, action, {reply, answers}) async {
+        posted.add(action.label);
+      },
+      onSelect: (_) {},
+    );
+
+    final entries = paletteEntries(
+      context,
+      services: started.services,
+      current: const Place.now(),
+      selected: entry,
+      desk: desk,
+    );
+    final actions = entries
+        .where((each) => each.group == 'Actions')
+        .map((each) => each.title)
+        .toList();
+    expect(actions, ['Post', 'Send to the author’s agent', 'Discard']);
+
+    entries.firstWhere((each) => each.title == 'Post').onRun();
+    entries.firstWhere((each) => each.title == 'Discard').onRun();
+    await tester.pump();
+    expect(posted, ['Post', 'Discard']);
+  });
+
+  testWidgets('a question reply selects the row instead of posting empty', (
+    tester,
+  ) async {
+    final started = await start(tester);
+    final context = await pumpContext(tester, started.services);
+    final ask = inbox.Ask(
+      host: 'local',
+      id: 'q-1',
+      kind: inbox.AskKind.question,
+      thread: null,
+      title: 'Which branch?',
+      body: 'The plan names both',
+      actions: const [
+        inbox.AskAction('main'),
+        inbox.AskAction('feature'),
+        inbox.AskAction('Reply', kind: inbox.AskActionKind.reply),
+      ],
+      questions: const [
+        inbox.AskQuestion(
+          text: 'Which branch?',
+          options: [inbox.AskOption('main'), inbox.AskOption('feature')],
+        ),
+      ],
+      since: now,
+      source: AskSource.factory,
+      scope: AskScope.everyone,
+    );
+    final entry = NowEntry(
+      host: 'local',
+      id: 'q-1',
+      kind: NowGroupKind.needsYou,
+      title: 'Which branch?',
+      sentence: 'The plan names both',
+      ask: ask,
+    );
+    final posted = <String>[];
+    final selected = <String>[];
+    final desk = NowAskDesk(onChanged: () {});
+    addTearDown(desk.dispose);
+    desk.configure(
+      itemAsksFor: null,
+      orders: const [],
+      statuses: const {},
+      now: now,
+      onAnswer: (ask, action, {reply, answers}) async {
+        posted.add(action.label);
+      },
+      onSelect: (entry) => selected.add(entry.id),
+    );
+
+    final entries = paletteEntries(
+      context,
+      services: started.services,
+      current: const Place.now(),
+      selected: entry,
+      desk: desk,
+    );
+    final actions = entries
+        .where((each) => each.group == 'Actions')
+        .map((each) => each.title)
+        .toList();
+    expect(actions, ['main', 'feature', 'Reply']);
+
+    entries.firstWhere((each) => each.title == 'Reply').onRun();
+    await tester.pump();
+    expect(posted, isEmpty, reason: 'a reply needs words the pane collects');
+    expect(selected, ['q-1']);
   });
 
   testWidgets('a destructive action still confirms', (tester) async {

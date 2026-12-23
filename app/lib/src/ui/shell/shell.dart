@@ -2914,6 +2914,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         host: nowPlace.host,
         id: nowPlace.id,
         showNeeds: nowPlace.showNeeds,
+        triage: nowPlace.showTriage,
+        onTriage: () => navigation.go(const Place.now(show: 'triage')),
         spendToday: spend == null
             ? null
             : '\$${spend.spentUSD.toStringAsFixed(2)} today',

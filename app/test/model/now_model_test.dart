@@ -3,8 +3,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
-import 'package:marshal_app/src/model/inbox_model.dart'
-    show Ask, AskKind, AskScope, AskSource;
+import 'package:marshal_app/src/model/inbox_model.dart' show Ask, AskKind;
 import 'package:marshal_app/src/model/now_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 

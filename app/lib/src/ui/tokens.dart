@@ -583,6 +583,12 @@ abstract final class Layout {
   /// The Studio's top bar height: above every page.
   static const double topBar = 48;
 
+  /// The bar's search field, centred in the window: its width, its width below
+  /// [page], and the window below which it is an icon.
+  static const double barSearch = 280;
+  static const double barSearchNarrow = 200;
+  static const double barSearchIcon = 900;
+
   /// Fixed width and height of one DAG node card: the height carries its
   /// status word as well as its title (design-system.md §4, §10).
   static const double dagNodeWidth = 200;

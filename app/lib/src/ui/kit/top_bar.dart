@@ -232,7 +232,7 @@ class TopBar extends StatelessWidget {
     final factStart = children.length;
     children.addAll(facts);
     final usageIndex = usage == null ? -1 : children.length;
-    if (usage != null) children.add(_UsageIndicator(usage));
+    if (usage != null) children.add(UsageIndicator(usage));
     final actionStart = children.length;
     children.addAll(actions);
     return _WideRow(
@@ -331,7 +331,7 @@ class TopBar extends StatelessWidget {
                     ),
                   if (!giveWay) ...extras,
                   if (!giveWay) ...facts,
-                  if (usage != null && !giveWay) _UsageIndicator(usage),
+                  if (usage != null && !giveWay) UsageIndicator(usage),
                   ...actions,
                 ],
               ),
@@ -343,9 +343,13 @@ class TopBar extends StatelessWidget {
   }
 }
 
-/// Builds the bar a page contributes, with the shell's own chrome filled in.
-typedef TopBarBuilder = TopBar Function({
+/// Takes what a page puts in the shell's bar. On a phone it answers the page's
+/// own [TopBar]; on a wide window the shell draws the one bar, and what comes
+/// back draws nothing where the page stands.
+typedef TopBarBuilder = Widget Function({
   required String title,
+  String? parentLabel,
+  VoidCallback? onParent,
   String? subtitle,
   List<Widget> extras,
   List<Widget> facts,
@@ -353,9 +357,8 @@ typedef TopBarBuilder = TopBar Function({
   TelemetryUsage? usage,
 });
 
-/// Carries the shell's chrome into every page's [TopBar] (design-system.md
-/// §5): the shell provides it, and a page above it calls [bar] instead of
-/// drawing a heading of its own.
+/// Carries the shell's bar to every page (design-system.md §5): the shell
+/// provides it, and a page calls [bar] instead of drawing a heading of its own.
 class TopBarScope extends InheritedWidget {
   const TopBarScope({super.key, required this.bar, required super.child});
 
@@ -407,10 +410,13 @@ class SpendMeter extends StatelessWidget {
 /// The plan usage indicator: one `Meter` inside the bar, as the spend meter
 /// is. Its label is `⚡`, its value the percentage, and a fault is drawn in
 /// `err`. Tapping it opens the usage popover.
-class _UsageIndicator extends StatelessWidget {
-  const _UsageIndicator(this.usage);
+class UsageIndicator extends StatelessWidget {
+  const UsageIndicator(this.usage, {super.key, this.width = Space.s32 * 4});
 
   final TelemetryUsage usage;
+
+  /// The meter's width at the text's ordinary size.
+  final double width;
 
   @override
   Widget build(BuildContext context) {
@@ -427,7 +433,7 @@ class _UsageIndicator extends StatelessWidget {
           )
         : Meter(label: '⚡', value: value, fraction: share, tooltip: tooltip);
     final indicator = SizedBox(
-      width: MediaQuery.textScalerOf(context).scale(Space.s32 * 4),
+      width: MediaQuery.textScalerOf(context).scale(width),
       child: Press(
         onTap: usage.onTap,
         semanticLabel: tooltip,

@@ -143,8 +143,25 @@ class ThreadHeader extends StatelessWidget {
         children: [
           scope.bar(
             title: thread.title,
-            subtitle: rest,
-            extras: [Dot(_status(thread.status))],
+            subtitle: narrow ? rest : null,
+            // In the wide bar each fact is its own, so the last ones give way
+            // first and the agent, host and state are kept.
+            extras: [
+              Dot(_status(thread.status)),
+              if (!narrow)
+                for (final fact in [
+                  if (thread.planning || agent == null || agent.isEmpty)
+                    _kindWord,
+                  if (agent != null && agent.isNotEmpty) agent,
+                  thread.host,
+                  ?branch,
+                  ?environment,
+                ])
+                  Tip(
+                    message: identityTip,
+                    child: Text(fact, style: e.small.tint(e.muted)),
+                  ),
+            ],
             actions: actions,
           ),
           if (headline != null &&

@@ -95,8 +95,12 @@ class WorkItemHeader extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _breadcrumb(context),
-        const SizedBox(height: Space.s8),
+        // Under the shell's bar the path is the bar's; the project and the
+        // id the breadcrumb held join the facts below the title.
+        if (!_underBar(context)) ...[
+          _breadcrumb(context),
+          const SizedBox(height: Space.s8),
+        ],
         LayoutBuilder(
           builder: (context, box) {
             if (box.maxWidth < Layout.narrow) {
@@ -135,6 +139,22 @@ class WorkItemHeader extends StatelessWidget {
     );
   }
 
+  bool _underBar(BuildContext context) =>
+      TopBarScope.maybeOf(context) != null &&
+      MediaQuery.sizeOf(context).width >= Layout.narrow;
+
+  Widget _id(BuildContext context) {
+    final e = Ember.of(context);
+    return Tip(
+      message: 'Copy id',
+      child: Press(
+        onTap: () => Clipboard.setData(ClipboardData(text: id)),
+        builder: (context, state) =>
+            Text(id, style: e.mono.tint(state.hovered ? e.fg : e.muted)),
+      ),
+    );
+  }
+
   Widget _breadcrumb(BuildContext context) {
     final e = Ember.of(context);
     final small = e.small.tint(e.muted);
@@ -157,14 +177,7 @@ class WorkItemHeader extends StatelessWidget {
         else
           Text('Work', style: small),
         slash(),
-        Tip(
-          message: 'Copy id',
-          child: Press(
-            onTap: () => Clipboard.setData(ClipboardData(text: id)),
-            builder: (context, state) =>
-                Text(id, style: e.mono.tint(state.hovered ? e.fg : e.muted)),
-          ),
-        ),
+        _id(context),
       ],
     );
   }
@@ -172,7 +185,19 @@ class WorkItemHeader extends StatelessWidget {
   Widget _meta(BuildContext context) {
     final e = Ember.of(context);
     final muted = e.small.tint(e.muted);
+    final underBar = _underBar(context);
     final parts = <Widget>[
+      if (underBar) ...[
+        Flexible(
+          child: Text(
+            project,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: muted,
+          ),
+        ),
+        Text(' · ', style: muted),
+      ],
       Flexible(
         child: Text(
           meta.stageWords,
@@ -219,6 +244,10 @@ class WorkItemHeader extends StatelessWidget {
             style: e.mono.tint(e.muted),
           ),
         ),
+      ],
+      if (underBar) ...[
+        Text(' · ', style: muted),
+        Flexible(child: _id(context)),
       ],
     ];
     return Row(

@@ -376,11 +376,14 @@ Widget marshalPage({
   Map<String, String> refusals = const {},
   MarshalCounts counts = (items: 12, running: 5, stopped: 0, queued: 10),
   int others = 3,
+  // False gives the place alone, for a test that builds the frame itself.
+  bool framed = true,
 }) {
   final view = ThreadViewState();
   final held = home == null ? null : (turns ?? [_morning, _afternoon]);
-  return _MarshalFrame(
-    child: MarshalPlace(
+  Widget frame(Widget child) => framed ? _MarshalFrame(child: child) : child;
+  return frame(
+    MarshalPlace(
       watch: MarshalWatchModel.seeded(
         host: 'local',
         now: () => marshalNow,

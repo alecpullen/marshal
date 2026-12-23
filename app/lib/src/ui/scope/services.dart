@@ -19,6 +19,7 @@ import '../../model/place.dart';
 import '../../model/place_host.dart' show OwnerRead;
 import '../../model/provider_usage_model.dart';
 import '../../model/project_model.dart';
+import '../../model/project_recall_model.dart';
 import '../../model/pulls_model.dart';
 import '../../model/queue_model.dart';
 import '../../model/run_model.dart' show Roster, RunModel;
@@ -81,6 +82,7 @@ class FactoryServices {
     this.planHandoffFor,
     this.sourceHandoffFor,
     this.backlogFor,
+    this.recallFor,
   });
 
   final FactoryStore? factory;
@@ -95,6 +97,10 @@ class FactoryServices {
   final SourceHandoffModel? Function(String host, model.ThreadRef thread)?
   sourceHandoffFor;
   final BacklogModel Function(String host, String root)? backlogFor;
+
+  /// Builds one project's read-only Recall model (ML-08). Null leaves the
+  /// project page without "Search past conversations".
+  final ProjectRecallModel Function(String host, String root)? recallFor;
 }
 
 /// The things that need a person: the inbox, the pull requests, the tripped

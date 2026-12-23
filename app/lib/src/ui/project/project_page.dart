@@ -7,6 +7,7 @@ import '../../model/expected_checks.dart';
 import '../../model/marshal_access_model.dart';
 import '../../model/place.dart' show automationsSections;
 import '../../model/project_model.dart';
+import '../../model/project_recall_model.dart';
 import '../../model/section_model.dart' show SaveState;
 import '../../model/thread_ref.dart' as threads;
 import '../../model/work_item_model.dart' show WorkItemView;
@@ -16,6 +17,7 @@ import 'backlog_tab.dart';
 import 'board.dart';
 import 'defaults_tab.dart';
 import 'health_tab.dart';
+import 'project_recall_view.dart';
 import 'status.dart';
 
 /// One project's page (F6 decision 12): its work, its backlog, its
@@ -59,6 +61,8 @@ class ProjectPage extends StatefulWidget {
     this.onOpenDraft,
     this.observedChecks = const <ObservedCheck>[],
     this.access,
+    this.hostLabel = 'local',
+    this.recallFor,
   });
 
   final ProjectModel model;
@@ -130,6 +134,15 @@ class ProjectPage extends StatefulWidget {
   /// read could only fail.
   final MarshalAccessModel? access;
 
+  /// The host this project's page is on. Shown beside the project on the
+  /// project Recall view; defaults to "local".
+  final String hostLabel;
+
+  /// Builds the project Recall model for this page's host and project root.
+  /// Null leaves "Search past conversations" out rather than opening a view
+  /// that could not read.
+  final ProjectRecallModel Function(String host, String root)? recallFor;
+
   @override
   State<ProjectPage> createState() => _ProjectPageState();
 }
@@ -154,6 +167,19 @@ class _ProjectPageState extends State<ProjectPage> {
   ];
 
   late int _tab = _clamped(widget.initialTab);
+
+  /// The open sheet's project Recall model, bound to this page's host and
+  /// project root. Built fresh for each opening and disposed when the sheet
+  /// closes or the scope changes.
+  ProjectRecallModel? _recall;
+
+  /// The open sheet's navigator route, captured from the sheet's own subtree:
+  /// the sheet is a route outside this page, so a scope change while it is up
+  /// closes it rather than leaving it drawing the old scope on a disposed
+  /// model.
+  ModalRoute<dynamic>? _recallRoute;
+
+  String _scopeOf(ProjectPage page) => '${page.hostLabel}\n${page.model.root}';
 
   /// The tab that holds the project's settings, whose edit the header saves.
   static int get _defaultsTab => _labels.indexOf('Defaults');
@@ -184,6 +210,14 @@ class _ProjectPageState extends State<ProjectPage> {
       widget.access?.addListener(_changed);
       unawaited(widget.access?.load() ?? Future<void>.value());
     }
+    // A project or host switch discards the old scope's search, results and
+    // detail together with any reads still in flight, and closes the sheet an
+    // old scope opened: it is a route of the navigator, so it would otherwise
+    // keep drawing the previous project's snippets and text on a disposed
+    // model.
+    if (_scopeOf(oldWidget) != _scopeOf(widget)) {
+      _closeRecall();
+    }
   }
 
   @override
@@ -191,6 +225,7 @@ class _ProjectPageState extends State<ProjectPage> {
     widget.guard?.unwatch(widget.model);
     widget.model.removeListener(_changed);
     widget.access?.removeListener(_changed);
+    _closeRecall();
     super.dispose();
   }
 
@@ -281,12 +316,79 @@ class _ProjectPageState extends State<ProjectPage> {
     return [
       if (newWork != null)
         Btn.primary('New', icon: Glyphs.plus, onTap: newWork),
+      if (widget.recallFor != null)
+        Btn(
+          'Search past conversations',
+          icon: Glyphs.search,
+          onTap: _openRecall,
+        ),
       if (_tab == _defaultsTab)
         Btn(
           saving ? 'Saving…' : 'Save',
           onTap: model.dirty && !saving ? () => unawaited(model.save()) : null,
         ),
     ];
+  }
+
+  /// Opens the read-only project Recall view under this page's host and
+  /// project. Each opening gets a fresh model, so the sheet starts with an
+  /// empty field and the closed sheet keeps no phrase, results or fetched
+  /// transcript text in memory; the model is disposed when the sheet closes.
+  void _openRecall() {
+    final build = widget.recallFor;
+    if (build == null) return;
+    _closeRecall();
+    final recall = build(widget.hostLabel, widget.model.root);
+    _recall = recall;
+    unawaited(
+      Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'Search past conversations',
+          fullHeightNarrow: true,
+          child: Builder(
+            builder: (sheetContext) {
+              // The sheet's own subtree knows its route; the page does not.
+              if (identical(_recall, recall)) {
+                _recallRoute = ModalRoute.of(sheetContext);
+              }
+              return ProjectRecallView(
+                model: recall,
+                hostLabel: widget.hostLabel,
+                projectLabel: widget.model.name,
+              );
+            },
+          ),
+        ),
+      ).whenComplete(() {
+        if (identical(_recall, recall)) {
+          _recall = null;
+          _recallRoute = null;
+          recall.dispose();
+        }
+      }),
+    );
+  }
+
+  /// Closes the open project Recall sheet, if any, and disposes its model so
+  /// no stale snippets or transcript text stay on screen and pending reads
+  /// are invalidated.
+  void _closeRecall() {
+    final recall = _recall;
+    final route = _recallRoute;
+    _recall = null;
+    _recallRoute = null;
+    recall?.dispose();
+    if (route == null || !route.isActive) return;
+    // The sheet is a route outside this subtree. Removal is deferred to the
+    // end of the frame: a scope change arrives during didUpdateWidget (a
+    // build), and the navigator cannot be mutated mid-build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final navigator = route.navigator;
+      if (route.isActive && navigator != null) {
+        navigator.removeRoute(route);
+      }
+    });
   }
 
   /// The backlog: the ranked work that is not a plan yet, or — when the shell

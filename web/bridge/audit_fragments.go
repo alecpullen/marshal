@@ -142,6 +142,8 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/projects/new":                                    {Fragment: "created a project"},
 	"POST /api/projects/trust":                                  {Fragment: "trusted a project"},
 	"POST /api/projects/images":                                 {Fragment: "uploaded an image to a project"},
+	"POST /api/projects/recall":                                 {Fragment: "searched a project's past conversations"},
+	"POST /api/projects/recall/context":                         {Fragment: "inspected an earlier turn in a project"},
 	"PUT /api/projects/settings":                                {Fragment: "changed a project's settings"},
 	"POST /api/sessions":                                        {Fragment: "started a session"},
 	"POST /api/sessions/{id}/prompt":                            {Fragment: "sent a prompt to a session"},

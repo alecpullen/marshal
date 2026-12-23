@@ -65,6 +65,7 @@ import 'src/model/place.dart';
 import 'src/model/place_host.dart' show placeHost, readOwner;
 import 'src/model/plan_handoff_model.dart';
 import 'src/model/project_model.dart';
+import 'src/model/project_recall_model.dart';
 import 'src/model/provider_usage_model.dart';
 import 'src/model/pulls_model.dart';
 import 'src/model/pulls_store.dart';
@@ -634,6 +635,10 @@ Future<void> main([List<String> args = const []]) async {
       // plan yet, read and written through the same host's client.
       backlogFor: (host, root) =>
           BacklogModel(_clientFor(hosts, host), projectRoot: root),
+      // A project's read-only past-conversation search (ML-08), read through
+      // the same host's client without opening a session.
+      recallFor: (host, root) =>
+          ProjectRecallModel(client: _clientFor(hosts, host), project: root),
     ),
     attention: AttentionServices(
       inbox: inbox,

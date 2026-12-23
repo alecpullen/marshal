@@ -80,6 +80,32 @@ type RecallContext struct {
 	MoreAfter  bool         `json:"moreAfter,omitempty"`
 }
 
+// These driver-only reads work on the receiving child's project or are refused.
+const (
+	MethodProjectRecall        = "project/recall"
+	MethodProjectRecallContext = "project/recall_context"
+)
+
+// CodeRecallSourceUnavailable means an exact turn reference no longer resolves
+// in the receiving project's history: it is missing, deleted or belongs to
+// another project.
+const CodeRecallSourceUnavailable ErrorCode = "recall_source_unavailable"
+
+// ProjectRecallParams selects a literal phrase and an optional scoped page.
+// Empty phrases and mismatched cursors are refused.
+type ProjectRecallParams struct {
+	Query  string `json:"query"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// ProjectRecallContextParams binds a page edge to the original result. An
+// omitted edge opens the center; an invalid or inaccessible ref is refused.
+type ProjectRecallContextParams struct {
+	Ref      RecallRef  `json:"ref"`
+	Edge     *RecallRef `json:"edge,omitempty"`
+	LoadMore string     `json:"loadMore,omitempty"`
+}
+
 // RecallQuoteParams is session/recall_quote's params: selected turns in the
 // user's selection order, and the client's current unsent draft.
 type RecallQuoteParams struct {

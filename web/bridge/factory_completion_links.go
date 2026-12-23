@@ -37,6 +37,9 @@ type factoryCompletionEvidence struct {
 	// TargetHead is the target branch's head a new_pr delivery choice read
 	// before the mutation: the base the new round stands on.
 	TargetHead string
+	// HoldRelease is what a release_hold command read from the forge and the
+	// remote branch before the mutation.
+	HoldRelease *factoryHoldReleaseEvidence
 }
 
 // factoryForgeOpener is the forge the completion commands reach through the

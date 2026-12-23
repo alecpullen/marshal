@@ -625,3 +625,213 @@ func TestRecallMakesNoModelCall(t *testing.T) {
 		t.Fatalf("RecallQuote: %v", err)
 	}
 }
+
+func TestRecallOneOriginalAcrossCompactionGenerations(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		marked         bool
+		continueBody   string
+		blobBackedBody bool
+	}{
+		{name: "marked plain", marked: true, continueBody: legacyContinuePlain},
+		{name: "marked recall blob", marked: true, continueBody: legacyContinueRecall, blobBackedBody: true},
+		{name: "legacy plain", marked: false, continueBody: legacyContinuePlain},
+		{name: "legacy recall blob", marked: false, continueBody: legacyContinueRecall, blobBackedBody: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, projectID := openHistoryTestDB(t)
+			clock := newRecallClock()
+			sess, state := recallSession(t, database, projectID, "s1", clock.tick)
+
+			goal := "quartz release decision"
+			state.AddMessage(session.RoleUser, goal, session.ContentTypePlain)
+			now := time.Now().UTC()
+			recallArchive(t, database, "gen-0", "s1", 0, []db.ArchivedTurn{
+				{TurnSeq: 0, Role: "user", Content: goal, CreatedAt: now},
+			})
+
+			summaryBody := "summary unique phrase amber"
+			if tc.blobBackedBody {
+				summaryBody = "summary unique phrase amber " + strings.Repeat("padding ", 400)
+			}
+			summary := compactionSummaryPrefix + summaryBody
+			for _, g := range []struct {
+				id  string
+				seq int
+			}{{"gen-1", 1}, {"gen-2", 2}} {
+				turns := []db.ArchivedTurn{
+					{TurnSeq: 0, Role: "system", Content: "system prompt", CreatedAt: now},
+					{TurnSeq: 1, Role: "user", Content: goal, CreatedAt: now, CompactionScaffold: tc.marked},
+					{TurnSeq: 2, Role: "assistant", Content: summary, CreatedAt: now, CompactionScaffold: tc.marked},
+					{TurnSeq: 3, Role: "user", Content: tc.continueBody, CreatedAt: now, CompactionScaffold: tc.marked},
+				}
+				if g.id == "gen-2" {
+					turns = append(turns, db.ArchivedTurn{
+						TurnSeq: 4, Role: "assistant", Content: "final answer with uniquephrase opal", CreatedAt: now,
+					})
+				}
+				recallArchive(t, database, g.id, "s1", g.seq, turns)
+			}
+
+			// The submitted goal appears once, with its original generation-0
+			// reference.
+			res, err := sess.Recall(context.Background(), goal, "")
+			if err != nil {
+				t.Fatalf("Recall goal: %v", err)
+			}
+			if res.Total != 1 || len(res.Hits) != 1 {
+				t.Fatalf("goal hits = %d (total %d), want exactly 1: %v", len(res.Hits), res.Total, hitContents(res.Hits))
+			}
+			ref := res.Hits[0].Ref
+			if ref.GenerationID != "gen-0" || ref.GenerationSeq != 0 || ref.Role != "user" {
+				t.Fatalf("goal ref = %+v, want gen-0 sequence 0 user", ref)
+			}
+
+			// Inspecting it resolves the original.
+			ctxRes, err := sess.RecallContext(context.Background(), ref, "")
+			if err != nil {
+				t.Fatalf("RecallContext goal: %v", err)
+			}
+			foundOriginal := false
+			for _, turn := range ctxRes.Turns {
+				if turn.Content == goal && turn.Matched {
+					foundOriginal = true
+				}
+			}
+			if !foundOriginal {
+				t.Errorf("original goal not resolved from its reference: %+v", ctxRes.Turns)
+			}
+
+			// Quoting it appends it to an existing draft.
+			quoteRes, err := sess.RecallQuote(context.Background(), []acpwire.RecallRef{ref}, "existing draft")
+			if err != nil {
+				t.Fatalf("RecallQuote goal: %v", err)
+			}
+			if !strings.HasPrefix(quoteRes.Text, "existing draft\n\n") || !strings.Contains(quoteRes.Text, goal) {
+				t.Errorf("quote = %q, want existing draft plus the goal", quoteRes.Text)
+			}
+
+			// The real answer after the last block is searchable and its
+			// context contains none of the synthetic rows.
+			answerRes, err := sess.Recall(context.Background(), "uniquephrase opal", "")
+			if err != nil {
+				t.Fatalf("Recall answer: %v", err)
+			}
+			if answerRes.Total != 1 || len(answerRes.Hits) != 1 {
+				t.Fatalf("answer hits = %d (total %d), want 1: %v", len(answerRes.Hits), answerRes.Total, hitContents(answerRes.Hits))
+			}
+			answerRef := answerRes.Hits[0].Ref
+			if answerRef.GenerationID != "gen-2" || answerRef.TurnSeq != 4 || answerRef.Role != "assistant" {
+				t.Fatalf("answer ref = %+v, want gen-2 turn 4 assistant", answerRef)
+			}
+			answerCtx, err := sess.RecallContext(context.Background(), answerRef, "")
+			if err != nil {
+				t.Fatalf("RecallContext answer: %v", err)
+			}
+			for _, turn := range answerCtx.Turns {
+				if strings.Contains(turn.Content, goal) ||
+					strings.Contains(turn.Content, "summary unique phrase") ||
+					strings.Contains(turn.Content, compactionSummaryPrefix) ||
+					turn.Content == tc.continueBody {
+					t.Errorf("answer context contains synthetic row %q", turn.Content)
+				}
+			}
+
+			// Explicit references to the copied goal, summary and continuation
+			// are unavailable for both inspection and quoting.
+			for _, turn := range []struct {
+				seq  int
+				role string
+			}{{1, "user"}, {2, "assistant"}, {3, "user"}} {
+				synthetic := acpwire.RecallRef{
+					SessionID:     "s1",
+					GenerationID:  "gen-1",
+					GenerationSeq: 1,
+					TurnSeq:       turn.seq,
+					Role:          turn.role,
+				}
+				if _, err := sess.RecallContext(context.Background(), synthetic, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+					t.Errorf("synthetic ctx ref %+v err = %v, want ErrSourceUnavailable", synthetic, err)
+				}
+				if _, err := sess.RecallQuote(context.Background(), []acpwire.RecallRef{synthetic}, ""); !errors.Is(err, recall.ErrSourceUnavailable) {
+					t.Errorf("synthetic quote ref %+v err = %v, want ErrSourceUnavailable", synthetic, err)
+				}
+			}
+
+			// Unique phrases of the summary and continuation find nothing.
+			for _, phrase := range []string{"summary unique phrase amber", "repeat work the summary"} {
+				phraseRes, err := sess.Recall(context.Background(), phrase, "")
+				if err != nil {
+					t.Fatalf("Recall %q: %v", phrase, err)
+				}
+				if phraseRes.Total != 0 || len(phraseRes.Hits) != 0 {
+					t.Errorf("synthetic phrase %q hits = %d, want 0: %v", phrase, phraseRes.Total, hitContents(phraseRes.Hits))
+				}
+			}
+		})
+	}
+}
+
+func TestRecallPreservesIndependentlyRepeatedGoals(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, _ := recallSession(t, database, projectID, "s1", clock.tick)
+
+	goal := "repeated genuine goal phrase"
+	ts := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	recallArchive(t, database, "gen-0", "s1", 0, []db.ArchivedTurn{
+		{TurnSeq: 0, Role: "user", Content: goal, CreatedAt: ts},
+	})
+	recallArchive(t, database, "gen-1", "s1", 1, []db.ArchivedTurn{
+		{TurnSeq: 0, Role: "system", Content: "system prompt", CreatedAt: ts},
+		{TurnSeq: 1, Role: "user", Content: goal, CreatedAt: ts},
+		{TurnSeq: 2, Role: "assistant", Content: compactionSummaryPrefix + "prior progress", CreatedAt: ts},
+		{TurnSeq: 3, Role: "user", Content: legacyContinuePlain, CreatedAt: ts},
+		{TurnSeq: 4, Role: "user", Content: goal, CreatedAt: ts},
+		{TurnSeq: 5, Role: "assistant", Content: "answer to the second genuine goal", CreatedAt: ts},
+	})
+
+	res, err := sess.Recall(context.Background(), goal, "")
+	if err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if res.Total != 2 || len(res.Hits) != 2 {
+		t.Fatalf("goal hits = %d (total %d), want 2: %v", len(res.Hits), res.Total, hitContents(res.Hits))
+	}
+	seen := map[string]bool{}
+	for _, hit := range res.Hits {
+		if hit.Ref.GenerationID == "gen-1" && hit.Ref.TurnSeq == 1 {
+			t.Errorf("legacy replay was returned as a hit: %+v", hit.Ref)
+		}
+		seen[hit.Ref.GenerationID+":"+fmt.Sprint(hit.Ref.TurnSeq)] = true
+	}
+	if !seen["gen-0:0"] || !seen["gen-1:4"] {
+		t.Errorf("distinct genuine refs = %v, want gen-0:0 and gen-1:4", seen)
+	}
+
+	// A later generation whose leading trio is not the complete historical
+	// block keeps its existing eligibility.
+	recallArchive(t, database, "gen-2", "s1", 2, []db.ArchivedTurn{
+		{TurnSeq: 0, Role: "system", Content: "system prompt", CreatedAt: ts},
+		{TurnSeq: 1, Role: "user", Content: goal, CreatedAt: ts},
+		{TurnSeq: 2, Role: "assistant", Content: compactionSummaryPrefix + "near match progress", CreatedAt: ts},
+		{TurnSeq: 3, Role: "user", Content: "Continue the task from that summary. Different wording.", CreatedAt: ts},
+		{TurnSeq: 4, Role: "assistant", Content: "near match answer", CreatedAt: ts},
+	})
+	res, err = sess.Recall(context.Background(), goal, "")
+	if err != nil {
+		t.Fatalf("Recall after near match: %v", err)
+	}
+	if res.Total != 3 || len(res.Hits) != 3 {
+		t.Fatalf("goal hits after near match = %d (total %d), want 3: %v", len(res.Hits), res.Total, hitContents(res.Hits))
+	}
+	foundNearMatch := false
+	for _, hit := range res.Hits {
+		if hit.Ref.GenerationID == "gen-2" && hit.Ref.TurnSeq == 1 {
+			foundNearMatch = true
+		}
+	}
+	if !foundNearMatch {
+		t.Errorf("near-match generation goal is not searchable: %v", hitContents(res.Hits))
+	}
+}

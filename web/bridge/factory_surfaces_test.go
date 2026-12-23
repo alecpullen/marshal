@@ -457,11 +457,17 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 // Ten percent over 9964 is 10960.4, so the budget is 10961, rounded up, as
 // every raise here is.
 //
+// Raised to 12165 on 2026-12-22 by factory hold plan 2: it adds the hold
+// controls to factory_act's description — hold, extend_hold, release_hold and
+// take_over, with what each does and that a hold must never be left behind.
+// On this tree the set reads 11059 tokens (44233 bytes), 98 tokens past the
+// 10961 recorded above. Ten percent over 11059 is 12164.9, so the budget is
+// 12165, rounded up, as every raise here is.
+//
 // Raising it is a deliberate edit, and the commit that raises it says what grew
 // and why. The design's rule is that a local model must be able to hold this
 // list alongside its work; a budget nobody watches is how a tool list quietly
 // becomes the reason a small context cannot manage the factory.
-//
 // Raised to 12194 by factory-floor-signals plan 2: it adds one read-only tool,
 // factory_review_stats, whose description says it reports how each reviewer
 // model's reviews perform over a window, and whose schema carries the project

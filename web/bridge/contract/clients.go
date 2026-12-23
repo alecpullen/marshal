@@ -16,8 +16,11 @@ const (
 // (web/bridge/client.go). Its token is never here; it is shown once, when the
 // client is created.
 type MCPClient struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Person is whose client this is, when the operator named them: a hold the
+	// client makes then shows it as the hold's For.
+	Person        string `json:"person,omitempty"`
 	Autonomous    bool   `json:"autonomous,omitempty"`
 	MaxConcurrent int    `json:"maxConcurrent,omitempty"`
 	MaxPerDay     int    `json:"maxPerDay,omitempty"`
@@ -30,7 +33,9 @@ type MCPClient struct {
 
 // CreateClientRequest is the body POST /api/clients takes.
 type CreateClientRequest struct {
-	Name          string   `json:"name"`
+	Name string `json:"name"`
+	// Person is whose client this is, when the operator names them.
+	Person        string   `json:"person,omitempty"`
 	Autonomous    bool     `json:"autonomous,omitempty"`
 	MaxConcurrent int      `json:"maxConcurrent,omitempty"`
 	MaxPerDay     int      `json:"maxPerDay,omitempty"`

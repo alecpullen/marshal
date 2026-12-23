@@ -49,6 +49,19 @@ const (
 	FactoryReleaseFinished FactoryReleaseMode = "finished"
 )
 
+// FactoryHoldHandover is what a hold's owner needs to work on the branch.
+type FactoryHoldHandover struct {
+	// Ready is false while a step still runs: the owner must not push yet.
+	Ready    bool   `json:"ready"`
+	Wait     string `json:"wait,omitempty"` // why it is not ready, in words
+	Branch   string `json:"branch,omitempty"`
+	Head     string `json:"head,omitempty"`
+	Base     string `json:"base,omitempty"`
+	PRNumber int    `json:"prNumber,omitempty"`
+	PRURL    string `json:"prUrl,omitempty"`
+	Checkout string `json:"checkout,omitempty"`
+}
+
 // FactoryHoldCommand is the argument of the hold commands.
 type FactoryHoldCommand struct {
 	// HoldID names the hold the caller read. Release, extend and take over

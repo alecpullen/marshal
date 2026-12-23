@@ -274,6 +274,34 @@ request from a tagged device carries no `Tailscale-User-*` header and stays
 unidentified. If port 443 is free, drop `--https=8443` and the port from
 `web_url`; remove the entry with `tailscale serve --https=8443 off`.
 
+## Sharing a factory with a team
+
+A small team can work one factory, and the bridge knows who did what. Turn names
+on first: the identity headers above ("To name the tailnet user who made each
+change") are what let the Studio tell its owner from anyone else. Without them
+every browser on the web is the same unnamed caller: a hold still stops the
+factory and every agent, but the Studio cannot tell whose hold it is, so it asks
+everyone to confirm before acting.
+
+Give each person a token of their own, from `marshal client add` or the Studio's
+Settings › Clients. An MCP client is known by its token's name, and its record
+may name the person using it (`person` on the client): a hold that client makes
+shows that person as the hold's `for`, so a teammate reading the Factory floor
+can see whose hold it is. A teammate who needs to work on the item's branch
+outside the factory holds it first, works there, and releases it when finished.
+Marshal's own session may hold and release its own holds, and never takes another
+person's over.
+
+What a hold does and does not prevent. While it stands the factory starts
+nothing on the item: no worker, publish, update from main, draft or ready
+change, reminder, or automatic retry. Everyone else's commands that change the
+item are refused until the owner releases it or someone takes it over. It does
+not stop a person from pushing to the repository: anyone who can push still can,
+and the factory notices the push and never overwrites the branch. It is not a
+permission system: a hold is attribution and a lock against accidents, and
+whoever may take a hold over may act on the item. And it does not hold a whole
+project: *Pause the factory* does that.
+
 Caddy, with whatever auth module you pick:
 
 ```

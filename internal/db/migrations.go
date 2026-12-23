@@ -213,7 +213,8 @@ CREATE TABLE IF NOT EXISTS generation_turns (
     content TEXT,
     content_blob_hash TEXT,
     tool_calls TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    compaction_scaffold INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS generation_turns_fts USING fts5(

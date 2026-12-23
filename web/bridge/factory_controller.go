@@ -8551,6 +8551,11 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 	}
 	c.mu.Lock()
 	if c.closing {
+		// The controller closed between the append that dispatched the step and
+		// the turn that would send its prompt: nothing started, so the step goes
+		// back to prepared rather than staying dispatched for Quiesce to stamp
+		// uncertain (design D2).
+		_ = c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: the controller closed before the prompt was sent", ErrFactoryNotStarted))
 		c.mu.Unlock()
 		if factoryLaneEffects[e.Kind] {
 			c.releasePendingSlot(e.ID)
@@ -8588,8 +8593,14 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 			c.afterAdmission(execCtx)
 		}
 		if execCtx.Err() != nil {
+			// The step was cancelled after its dispatch was journalled and before
+			// its prompt was sent: no turn exists, so put it back to prepared
+			// instead of leaving it for Quiesce to call uncertain (design D2).
+			c.mu.Lock()
+			settleErr := c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: %v", ErrFactoryNotStarted, execCtx.Err()))
+			c.mu.Unlock()
 			if done != nil {
-				done <- nil
+				done <- settleErr
 			}
 			return
 		}
@@ -8863,6 +8874,10 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 	}
 	c.mu.Lock()
 	if c.closing {
+		// Nothing was sent: the continuation goes back to a prepared
+		// continuation rather than staying dispatched for Quiesce to call
+		// uncertain (design D2).
+		_ = c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: the controller closed before the prompt was sent", ErrFactoryNotStarted))
 		c.mu.Unlock()
 		release()
 		return false, nil
@@ -8878,6 +8893,12 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 			c.afterAdmission(execCtx)
 		}
 		if execCtx.Err() != nil {
+			// Cancelled between the continuation's dispatch and its prompt:
+			// nothing started, so it goes back to a prepared continuation
+			// instead of being made uncertain by Quiesce (design D2).
+			c.mu.Lock()
+			_ = c.settleBeforeStartLocked(dispatched.ID, e, fmt.Errorf("%w: %v", ErrFactoryNotStarted, execCtx.Err()))
+			c.mu.Unlock()
 			return
 		}
 		_ = c.finishContinuation(execCtx, dispatched, e)
@@ -9673,6 +9694,22 @@ func (c *FactoryController) retryTransientReport(item FactoryItem, e FactoryEffe
 // The caller holds c.mu.
 func (c *FactoryController) settleNotStarted(item FactoryItem, e FactoryEffect, cause error) error {
 	return c.settleUnstarted(item, e, cause, "dispatch_refused", "continuation_refused")
+}
+
+// settleBeforeStartLocked settles an effect whose dispatch was admitted but
+// whose turn never started, because a cancellation or the controller's closing
+// landed between the journal append and the prompt. Quiesce waits for running
+// steps before it reads the journal, so this write lands first and the step is
+// put back to prepared rather than made uncertain with a recovery question
+// (design D2).
+//
+// The caller holds c.mu.
+func (c *FactoryController) settleBeforeStartLocked(itemID string, e FactoryEffect, cause error) error {
+	item, err := c.store.Get(itemID)
+	if err != nil {
+		return err
+	}
+	return c.settleNotStarted(item, e, cause)
 }
 
 // settleSlotWait returns a dispatched effect that found every agent slot taken

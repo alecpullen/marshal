@@ -265,6 +265,37 @@ func TestCancelledBeforePromptIsSentAgain(t *testing.T) {
 		}
 	})
 
+	t.Run("cancelled after admission before the prompt", func(t *testing.T) {
+		w := newRefusalWorld(t)
+		before := w.get()
+		effects := &cancelBeforePromptEffects{FactoryEffects: NewFactoryEffects(w.dw.fleet), entered: make(chan struct{}, 1)}
+		control := NewFactoryController(w.store, effects, time.Now)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		control.afterAdmission = func(context.Context) { cancel() }
+		if err := control.dispatch(ctx, before, before.Effects[len(before.Effects)-1]); err != nil {
+			t.Fatalf("dispatch: %v", err)
+		}
+		waitFor(t, 5*time.Second, "the cancelled step to be put back", func() bool { return w.last().Status != "dispatched" })
+		item := w.get()
+		if got := item.Effects[len(item.Effects)-1].Status; got != "prepared" {
+			t.Fatalf("a step cancelled after admission is %q, want prepared", got)
+		}
+		if item.Decision != nil {
+			t.Fatalf("a step cancelled after admission raised a decision: %+v", item.Decision)
+		}
+		for _, ev := range item.History {
+			if ev.Kind == "shutdown_uncertain" || ev.Kind == "recovery" {
+				t.Fatalf("a step cancelled after admission journalled %q: %+v", ev.Kind, ev)
+			}
+		}
+		select {
+		case <-effects.entered:
+			t.Fatal("the adapter ran after the cancellation")
+		default:
+		}
+	})
+
 	t.Run("the controller is closing", func(t *testing.T) {
 		w := newRefusalWorld(t)
 		effects := &cancelBeforePromptEffects{FactoryEffects: NewFactoryEffects(w.dw.fleet), entered: make(chan struct{}, 1)}

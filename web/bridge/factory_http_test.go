@@ -1126,8 +1126,19 @@ func TestFactoryStartupQuiesceAfterAdmissionBeforeAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Effects[len(after.Effects)-1].Status != "uncertain" {
+	// Nothing was ever sent to the adapter, so the step was not started: it goes
+	// back to prepared with no recovery question rather than being made
+	// uncertain (design D2).
+	if after.Effects[len(after.Effects)-1].Status != "prepared" {
 		t.Fatalf("shutdown status %s", after.Effects[len(after.Effects)-1].Status)
+	}
+	if after.Decision != nil {
+		t.Fatalf("shutdown raised a decision for a step never sent: %+v", after.Decision)
+	}
+	for _, ev := range after.History {
+		if ev.Kind == "shutdown_uncertain" || ev.Kind == "recovery" {
+			t.Fatalf("shutdown journalled %q for a step never sent: %+v", ev.Kind, ev)
+		}
 	}
 }
 

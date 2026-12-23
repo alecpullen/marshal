@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -393,9 +394,12 @@ func TestFactoryOCRShadow(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		prev := fx.tr.onRequest
+		var cancelOnce sync.Once
+		// The hook stays installed but cancels only the first pass, so the test
+		// never writes the transport's hook while its serve goroutine reads it.
 		fx.tr.onRequest = func(method string) error {
 			if method == "session/ocr_review" {
-				cancel()
+				cancelOnce.Do(cancel)
 			}
 			if prev != nil {
 				return prev(method)
@@ -409,9 +413,8 @@ func TestFactoryOCRShadow(t *testing.T) {
 			t.Fatalf("cancelled run = %+v", run)
 		}
 		// The next daemon sends the same step again with a live context and no
-		// cancelling hook: the cancelled run holds no evidence, so OCR runs
+		// cancellation: the cancelled run holds no evidence, so OCR runs
 		// again and the reviewer is prompted once.
-		fx.tr.onRequest = prev
 		out, err := fx.run(context.Background())
 		if err != nil || !out.Confirmed || out.Report == nil {
 			t.Fatalf("review sent again after a cancellation = %+v, %v", out, err)

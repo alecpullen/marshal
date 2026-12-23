@@ -126,6 +126,9 @@ type FactoryItemStatus struct {
 	// delivery_choice, recover, stop_worker, discard, set_route, approve, answer,
 	// accept.
 	Actions []string `json:"actions,omitempty"`
+	// OwnerActions is what the hold's owner may do now, probed as the owner.
+	// It is present only while the item is held, and absent from Actions.
+	OwnerActions []string `json:"ownerActions,omitempty"`
 	// Priority is the item's own tier, EffectivePriority the tier the scheduler
 	// uses — the better of its own and every live item that needs it — and
 	// InheritedFrom the item whose priority raised it, or "" when nothing did
@@ -193,6 +196,9 @@ const (
 	// and since when.
 	FactoryWaitingUnreachable = "unreachable"
 	FactoryWaitingNone        = "none"
+	// FactoryWaitingHeld is an item one person or agent holds. It waits on
+	// the hold, never on the person.
+	FactoryWaitingHeld = "held"
 )
 
 // FactoryHoldDaemonUpdate is the hold a deploy puts on an item: the daemon is

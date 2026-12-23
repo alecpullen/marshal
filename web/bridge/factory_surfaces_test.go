@@ -461,7 +461,15 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 // and why. The design's rule is that a local model must be able to hold this
 // list alongside its work; a budget nobody watches is how a tool list quietly
 // becomes the reason a small context cannot manage the factory.
-const managerToolListTokens = 10961
+//
+// Raised to 12194 by factory-floor-signals plan 2: it adds one read-only tool,
+// factory_review_stats, whose description says it reports how each reviewer
+// model's reviews perform over a window, and whose schema carries the project
+// and the optional day count. Main's own additions since the last raise grew
+// the set too. On the merged tree the set reads 11085 tokens (44337 bytes).
+// Ten percent over 11085 is 12193.5, so the budget is 12194, rounded up, as
+// every raise here is.
+const managerToolListTokens = 12194
 
 // TestManagerToolListSize measures the whole manager set in tokens, estimated as
 // bytes over four, and fails when it has grown past the recorded budget.

@@ -783,7 +783,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					return nil, fmt.Errorf("bridge: create worker temp dir: %w", err)
 				}
-				child.Env = workerTmpEnv(dir)
+				child.Env = f.factoryWorkerEnv(dir)
 				// The child's own working directory is the checkout it
 				// serves: the acp server trusts its working directory and
 				// TMPDIR, and TMPDIR is now the worker's temp root, so

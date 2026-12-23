@@ -86,7 +86,7 @@ func factorySummarize(item FactoryItem) FactoryItemSummary {
 	return FactoryItemSummary{
 		ID: item.ID, Title: item.Title, State: item.State, Stage: item.Stage,
 		RepoID: item.RepoID, ProjectRoot: item.ProjectRoot,
-		HostID: factoryItemHost(item), Placement: placement,
+		HostID: factoryItemHost(item), Placement: placement, Hold: item.Hold,
 		Branch: item.Branch, BaseSHA: item.BaseSHA, Version: item.Version,
 		Priority:   item.Priority,
 		Draft:      draft,

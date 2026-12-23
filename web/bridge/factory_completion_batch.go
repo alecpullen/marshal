@@ -370,6 +370,9 @@ func (c *FactoryController) retargetMergedNeeds(ctx context.Context) error {
 	}
 	view := c.factoryNeedView()
 	for _, item := range c.store.List() {
+		if factoryHeld(item) {
+			continue
+		}
 		r, ok := factoryRetargetPlan(view, item)
 		if !ok {
 			continue
@@ -509,6 +512,9 @@ func (c *FactoryController) advanceCompletionBatches(ctx context.Context) error 
 	items := c.store.List()
 	sort.SliceStable(items, func(a, b int) bool { return factoryRankLess(items[a], items[b]) })
 	for _, item := range items {
+		if factoryHeld(item) {
+			continue
+		}
 		completion := factoryCompletionOf(item)
 		if completion.Batch == nil || completion.Batch.State != "active" {
 			continue

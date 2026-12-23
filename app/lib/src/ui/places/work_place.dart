@@ -30,7 +30,7 @@ import '../floor/floor_item_view.dart';
 import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
 import '../floor/work_desk.dart';
-import '../now/now_asks.dart' show NowItemAsks;
+import '../now/now_asks.dart' show NowAskDesk, NowItemAsks;
 import '../floor/parked_transcript_body.dart';
 import '../floor/transcript_modal.dart';
 import '../kit/kit.dart';
@@ -188,12 +188,16 @@ class WorkPlace extends StatelessWidget {
     required this.onSelectHost,
     required this.onPinned,
     this.itemAsksFor,
+    this.desk,
   });
 
   /// A work item's asks, wired to the factory store as the item's page wires
   /// them: what Work's row actions and its detail pane answer through. Null
   /// leaves an item's decisions to its page.
   final NowItemAsks? itemAsksFor;
+
+  /// The screen's one `NowAskDesk` (R7), shared with the palette.
+  final NowAskDesk? desk;
 
   final PlaceNavigation navigation;
   final FleetAudit audit;
@@ -449,6 +453,7 @@ class WorkPlace extends StatelessWidget {
         asks: inboxModel.asks,
         now: store.now,
         itemAsksFor: itemAsksFor,
+        desk: desk,
         onAnswer: (ask, action, {reply, answers}) =>
             inboxModel.answer(ask, action, reply: reply, answers: answers),
         onSelect: showFloorItem,
@@ -753,6 +758,8 @@ class WorkPlace extends StatelessWidget {
           pinned: floorPinned,
           onPinned: onPinned,
           onCloseOrder: () => showFloorItem(null, null),
+          onOpenFullPage: (host, id) =>
+              navigation.go(Place(PlaceKind.thread, host: host, id: id)),
           // The item a link named is not on this floor: say so once, rather than
           // opening nothing (floor-attention D10).
           missingItem: missing,

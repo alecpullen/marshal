@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,11 +15,10 @@ import (
 // C3 allows in signatures. Subdirectories are not walked; rpc is the client the
 // TUI runs on and may import more.
 func TestClientImportsStayOnTheWireSide(t *testing.T) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed to locate the test file")
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
 	}
-	dir := filepath.Dir(thisFile)
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {

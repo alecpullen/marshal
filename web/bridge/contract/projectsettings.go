@@ -59,6 +59,9 @@ type FactoryDefaults struct {
 	// scheduler always ran; zero is the documented default of six. A value
 	// outside 1..32 is refused by validation rather than clamped.
 	ScheduleConcurrency int `json:"scheduleConcurrency,omitempty"`
+	// AutoSettle turns off the automatic "Check again" before a recovery waits
+	// on a person when it is false. nil means on.
+	AutoSettle *bool `json:"autoSettle,omitempty"`
 	// Escalation is the budget the factory spends before a convergence or
 	// allowance stop reaches a person. It is optional and omitted when unset,
 	// so an existing settings record keeps its bytes.

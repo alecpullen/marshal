@@ -197,6 +197,14 @@ type (
 	FactoryUnpublished = contract.FactoryUnpublished
 	// FactoryCommand is contract.FactoryCommand.
 	FactoryCommand = contract.FactoryCommand
+	// FactoryItemHold is contract.FactoryItemHold: the owner-record while a
+	// person or agent holds an item.
+	FactoryItemHold = contract.FactoryItemHold
+	// FactoryHoldCommand is contract.FactoryHoldCommand: the payload of a hold
+	// command.
+	FactoryHoldCommand = contract.FactoryHoldCommand
+	// FactoryHoldState is contract.FactoryHoldState.
+	FactoryHoldState = contract.FactoryHoldState
 	// FactoryMoveCommand is contract.FactoryMoveCommand: the payload of an
 	// operator's move command.
 	FactoryMoveCommand = contract.FactoryMoveCommand
@@ -551,6 +559,8 @@ type factoryPrincipal struct {
 	// else, so it is attribution and never authority — the paths only a person
 	// may take ask authorized(), not p != nil.
 	Actor Actor
+	// ActorFor is the person an agent's hold acts for, when that is known.
+	ActorFor string
 }
 
 // authorized reports whether this principal carries authority: an MCP client,

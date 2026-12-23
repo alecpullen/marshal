@@ -181,7 +181,13 @@ void main() {
       find.descendant(of: find.byType(Sidebar), matching: find.text(name));
 
   Future<void> openDrawer(WidgetTester tester) async {
-    await tester.tap(find.byTooltip('Projects and threads'));
+    // A phone keeps the projects under its Chats tab.
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBarBottom),
+        matching: find.text('Chats'),
+      ),
+    );
     await tester.pump();
   }
 

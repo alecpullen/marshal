@@ -13,6 +13,8 @@ void main() {
     Place(PlaceKind.automations),
     Place(PlaceKind.library),
     Place(PlaceKind.settings),
+    Place(PlaceKind.chats),
+    Place(PlaceKind.more),
     Place(PlaceKind.project, id: '/home/u/alpha'),
     Place(PlaceKind.thread, host: 'local', id: 'a-1'),
     // A draft New opened names no host; one Ask Marshal started names the

@@ -31,7 +31,16 @@ class Sidebar extends StatefulWidget {
     this.expanded = true,
     this.onToggle,
     this.docked = true,
+    this.projectsOnly = false,
+    this.onNew,
+    this.stateMessage,
   });
+
+  /// What the fleet's state says, over *Chats*' projects (§7).
+  final Widget? stateMessage;
+
+  /// Starts new work, from the phone's *Chats* title row.
+  final VoidCallback? onNew;
 
   final NavModel nav;
   final List<HostView> hosts;
@@ -71,6 +80,10 @@ class Sidebar extends StatefulWidget {
   /// layout's panel.
   final bool docked;
 
+  /// Draws the projects and their threads as a page of their own, with no
+  /// places and no hosts: the phone's *Chats* tab.
+  final bool projectsOnly;
+
   @override
   State<Sidebar> createState() => _SidebarState();
 }
@@ -89,6 +102,44 @@ class _SidebarState extends State<Sidebar> {
     if (widget.place.kind == PlaceKind.settings) return _settings();
     final fixed = widget.nav.fixed;
     final tree = _tree();
+
+    if (widget.projectsOnly) {
+      return PageBody(
+        title: 'Chats',
+        large: MediaQuery.sizeOf(context).width < Layout.narrow,
+        titleActions: [
+          if (widget.onAddProject != null)
+            TitleButton(
+              Glyphs.folder,
+              tooltip: 'Add a project',
+              onTap: widget.onAddProject,
+            ),
+          if (widget.onNew != null)
+            TitleButton(
+              Glyphs.plus,
+              tooltip: 'New',
+              primary: true,
+              onTap: widget.onNew,
+            ),
+        ],
+        children: [
+          if (widget.stateMessage case final message?) ...[
+            message,
+            const SizedBox(height: Space.s16),
+          ],
+          if (tree.isEmpty && widget.stateMessage == null)
+            StateMessage.empty(
+              message:
+                  'No projects yet: a project appears here once a daemon '
+                  'reports one.',
+              action: widget.onAddProject == null
+                  ? null
+                  : StateAction('Add a project', onTap: widget.onAddProject!),
+            ),
+          for (final project in tree) ..._project(project),
+        ],
+      );
+    }
 
     return NavPanel(
       expanded: widget.expanded,
@@ -420,6 +471,8 @@ class _SidebarState extends State<Sidebar> {
     PlaceKind.run => Glyphs.gauge,
     PlaceKind.project => Glyphs.folder,
     PlaceKind.thread => Glyphs.chat_bubble,
+    PlaceKind.chats => Glyphs.chat_bubble,
+    PlaceKind.more => Glyphs.ellipsis,
   };
 
   /// The mark each of Settings' sections carries.

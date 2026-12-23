@@ -32,7 +32,12 @@ class Tabs extends StatelessWidget {
     required this.tabs,
     required this.index,
     required this.onChanged,
+    this.spread = false,
   });
+
+  /// Spaces the tabs across the whole width, closer at least than usual, so a
+  /// phone's five stay on one row.
+  final bool spread;
 
   final List<TabItem> tabs;
   final int index;
@@ -45,7 +50,8 @@ class Tabs extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     return Wrap(
-      spacing: Space.s16,
+      spacing: spread ? Space.s8 : Space.s16,
+      alignment: spread ? WrapAlignment.spaceBetween : WrapAlignment.start,
       children: [
         for (var i = 0; i < tabs.length; i++)
           if (!tabs[i].enabled)

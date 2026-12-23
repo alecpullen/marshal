@@ -282,6 +282,24 @@ ThreadStatus statusOfItem(
   return ThreadStatus.running;
 }
 
+/// Whether the lists show [item] under *Ready to merge*: nothing is left but
+/// the person's merge, which its row there offers. A ready item that holds a
+/// decision, a worker's request or a plan change is waiting on that instead,
+/// and one with a merge running is the bridge's to finish.
+bool isListedReady(FactoryItem item, FactoryItemStatus? status) {
+  if (item.state != 'ready' ||
+      item.decision != null ||
+      activeMergeOf(item) != null) {
+    return false;
+  }
+  return switch ((status?.waitingOn ?? '').trim()) {
+    '' => true,
+    'person' =>
+      (status?.asks?.isEmpty ?? true) && status?.pendingRevision == null,
+    _ => false,
+  };
+}
+
 /// Whether a queue reason ([QueueRow.waiting], the bridge's
 /// `FactoryQueueEntry.waiting`) means the item's next step waits on the
 /// scheduler rather than on a worker: a lane, a need, a not-alongside partner
@@ -4036,6 +4054,8 @@ class WorkItemView {
     required this.decisionID,
     required this.decisionKind,
     this.decisionReason = '',
+    this.stoppedByCause = false,
+    this.listedReady = false,
     this.questionChoices = const [],
     this.criteria = const [],
     required this.workerID,
@@ -4209,6 +4229,9 @@ class WorkItemView {
       decisionID: item.decision?.id ?? '',
       decisionKind: item.decision?.kind ?? '',
       decisionReason: item.decision?.reason ?? '',
+      stoppedByCause:
+          item.state != 'stopped' && (status?.cause ?? '').trim().isNotEmpty,
+      listedReady: isListedReady(item, status),
       criteria: _criteriaOf(item, approval, round),
       questionChoices: questionChoicesOf(item),
       workerID: workerIDOf(item),
@@ -4502,6 +4525,13 @@ class WorkItemView {
   /// cause is known, as `verification_failed` names expected behaviour,
   /// actual outcome and next actions (design D4).
   final String decisionReason;
+
+  /// Whether the lists show this item under *Stopped*: the bridge gave it a
+  /// cause, and nobody paused it.
+  final bool stoppedByCause;
+
+  /// Whether the lists show this item under *Ready to merge*.
+  final bool listedReady;
 
   /// The approved acceptance criteria's evidence as the Checks tab draws it
   /// (design D4): stale and current results, each criterion's mode, the

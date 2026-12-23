@@ -10,7 +10,7 @@ import 'fleet_store.dart';
 import 'nav_model.dart' show projectName;
 import 'thread_ref.dart';
 import 'factory_store.dart';
-import 'work_item_model.dart' show asksOf, isConvergenceStop;
+import 'work_item_model.dart' show asksOf, isConvergenceStop, isListedReady;
 
 /// What an ask is (F2 decision 7). The fleet contract carries an agent's
 /// approval, an agent's question and an intake submission; F5 adds a pull
@@ -1356,7 +1356,17 @@ class InboxModel extends ChangeNotifier {
     List<FactoryItem> items = const [],
     FactoryItemStatus? status,
   }) {
-    final asks = asksOf(host, item, items: items, status: status);
+    final ready = isListedReady(item, status);
+    final asks = [
+      for (final ask in asksOf(host, item, items: items, status: status))
+        // A paused item waits for nobody, and a ready one is listed under
+        // Ready to merge, where its finish is: neither is something that
+        // needs the person, so no list or count of those holds it. The item's
+        // own page builds its asks itself and still offers both.
+        if (ask.id != '${item.id}:paused' &&
+            !(ready && ask.id == '${item.id}:completion'))
+          ask,
+    ];
     if (!isConvergenceStop(item)) return asks;
     // The stop's own ask is the recovery `asksOf` builds for it, named after
     // the item; a need decision and a worker's question are different asks.

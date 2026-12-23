@@ -255,49 +255,30 @@ void main() {
     );
   });
 
-  testWidgets('the narrow layout uses the panel as a drawer', (tester) async {
+  testWidgets('below narrow the tab bar is shown and no drawer is', (
+    tester,
+  ) async {
     await window(tester, 390);
     await tester.pumpWidget(shellAt(const Place.floor()));
 
-    // Closed: the page has the window, and no panel is drawn.
+    expect(find.byType(TabBarBottom), findsOneWidget);
     expect(find.byType(NavPanel), findsNothing);
-
-    await tester.tap(find.byTooltip('Projects and threads'));
-    await tester.pump();
-    // Open: the same panel, expanded, filling the page beneath the app bar,
-    // with no toggle of its own and no hairline beside it.
-    expect(find.byType(NavPanel), findsOneWidget);
-    expect(tester.getSize(find.byType(NavPanel)).width, 390);
-    expect(
-      tester.getTopLeft(find.byType(NavPanel)).dy,
-      greaterThanOrEqualTo(Sizes.touch),
-    );
-    expect(find.byTooltip('Collapse the navigation'), findsNothing);
-    expect(find.byTooltip('Expand the navigation'), findsNothing);
-    expect(edge(), findsNothing);
-    expect(inPanel(find.text('Library')), findsOneWidget);
-
-    await tester.tap(find.byTooltip('Close the navigation'));
-    await tester.pump();
-    expect(find.byType(NavPanel), findsNothing);
+    expect(find.byTooltip('Projects and threads'), findsNothing);
   });
 
-  testWidgets('Settings is the drawer on a phone', (tester) async {
+  testWidgets('Settings on a phone is pushed, with its sections in a menu', (
+    tester,
+  ) async {
     await window(tester, 390);
     await tester.pumpWidget(
       shellAt(const Place(PlaceKind.settings, section: 'general')),
     );
-    // Closed, no panel takes any of the page's width: the page is the window.
+
+    expect(find.byType(TabBarBottom), findsNothing);
     expect(find.byType(NavPanel), findsNothing);
     expect(
       tester.getSize(find.byType(StateMessage).first).width,
       lessThanOrEqualTo(390),
     );
-
-    await tester.tap(find.byTooltip('Projects and threads'));
-    await tester.pump();
-    expect(tester.getSize(find.byType(NavPanel)).width, 390);
-    expect(inPanel(find.text('Back')), findsOneWidget);
-    expect(inPanel(find.text('General')), findsOneWidget);
   });
 }

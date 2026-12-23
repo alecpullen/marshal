@@ -114,7 +114,12 @@ void main() {
     );
     await settleIo(tester);
 
-    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBarBottom),
+        matching: find.text('Chats'),
+      ),
+    );
     await tester.pump();
     await tester.tap(find.byTooltip('Add a project'));
     await settleIo(tester);
@@ -152,8 +157,8 @@ void main() {
     expect(find.byType(Sheet), findsNothing);
     expect(fixture.store.projects().map((p) => p.root), contains(root));
     expect(
-      tester.widget<NavRow>(find.widgetWithText(NavRow, 'marshal')).selected,
-      isTrue,
+      tester.widget<Shell>(find.byType(Shell)).place,
+      Place.conversation(host: 'local', id: root),
       reason: 'the new project is the one open',
     );
   });
@@ -215,7 +220,12 @@ void main() {
       ),
     );
     await settleIo(tester);
-    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBarBottom),
+        matching: find.text('Chats'),
+      ),
+    );
     await tester.pump();
     await tester.tap(find.byTooltip('Add a project'));
     await settleIo(tester);

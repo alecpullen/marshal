@@ -43,6 +43,13 @@ void main() {
         ),
       ),
     );
+    // A phone folds the workers to one line; they are in its sheet (D14).
+    if (width < Layout.narrow) {
+      await tester.ensureVisible(find.text('Workers'));
+      await tester.pump();
+      await tester.tap(find.text('Workers'));
+      await tester.pump();
+    }
   }
 
   final rack = find.byType(WorkerRack);
@@ -111,7 +118,10 @@ void main() {
       find.descendant(of: rack, matching: find.text('Running')),
       findsNothing,
     );
-    expect(find.textContaining('3 running'), findsOneWidget);
+    expect(
+      find.descendant(of: rack, matching: find.textContaining('3 running')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('a row that opens something is at least as tall as a touch', (
@@ -134,7 +144,8 @@ void main() {
           .last;
       expect(tester.getSize(press).height, greaterThanOrEqualTo(Sizes.touch));
     }
-    for (final tip in ['Hide the workers', 'Hide the parked session']) {
+    // In the sheet the rack itself does not fold.
+    for (final tip in ['Hide the parked session']) {
       final press = find.descendant(
         of: find.byWidgetPredicate((w) => w is Tip && w.message == tip),
         matching: find.byType(Press),
@@ -190,7 +201,8 @@ void main() {
     );
     await tester.pump();
     expect(selected, isNull);
-    expect(find.byType(Sheet), findsNothing);
+    // The workers' sheet alone: no item opened over it.
+    expect(find.byType(Sheet), findsOneWidget);
   });
 
   for (final scale in [1.0, 2.0]) {

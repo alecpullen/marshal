@@ -1,0 +1,62 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/model/phone_tabs.dart';
+import 'package:marshal_app/src/model/place.dart';
+
+/// Each phone tab keeps its own stack (Studio redesign D15).
+void main() {
+  const itemA = Place.now(host: 'local', id: 'a');
+  const itemB = Place.now(host: 'local', id: 'b');
+
+  test('a tab left is returned to where it was', () {
+    final tabs = PhoneTabs()
+      ..visit(const Place.now())
+      ..visit(itemA)
+      ..visit(const Place.floor());
+
+    expect(tabs.current, PhoneTab.work);
+    expect(tabs.destination(PhoneTab.now), itemA);
+  });
+
+  test('tapping the current tab goes to its root', () {
+    final tabs = PhoneTabs()
+      ..visit(const Place.now())
+      ..visit(itemA);
+
+    expect(tabs.destination(PhoneTab.now), const Place.now());
+  });
+
+  test('Back returns through the tab, and a second selection replaces', () {
+    final tabs = PhoneTabs()
+      ..visit(const Place.now())
+      ..visit(itemA)
+      ..visit(itemB);
+    expect(tabs.back, const Place.now());
+
+    tabs.visit(const Place(PlaceKind.thread, host: 'local', id: 'w'));
+    expect(tabs.current, PhoneTab.now);
+    expect(tabs.back, itemB);
+  });
+
+  test('a pushed place opened cold has its tab root behind it', () {
+    final tabs = PhoneTabs()..visit(const Place(PlaceKind.settings));
+    expect(tabs.current, PhoneTab.more);
+    expect(tabs.back, const Place(PlaceKind.more));
+
+    final item = PhoneTabs()
+      ..visit(
+        const Place(PlaceKind.thread, host: 'local', id: 'w'),
+        workItem: true,
+      );
+    expect(item.current, PhoneTab.work);
+    expect(item.back, const Place.floor());
+  });
+
+  test('visiting the root again closes what was pushed', () {
+    final tabs = PhoneTabs()
+      ..visit(const Place.now())
+      ..visit(itemA)
+      ..visit(const Place.now());
+    expect(tabs.back, isNull);
+    expect(tabs.pages, isNot(contains((PhoneTab.now, PlaceKind.thread))));
+  });
+}

@@ -350,6 +350,11 @@ void main() {
     tester,
   ) async {
     await pumpScreen(tester, _sampleView(), width: 390, height: 1200);
+    // A phone keeps the breakdown behind the Spend figure.
+    await tester.ensureVisible(find.text(_sampleView().totalValue));
+    await tester.pump();
+    await tester.tap(find.text(_sampleView().totalValue));
+    await tester.pump();
     expect(tester.takeException(), isNull);
     final sideways = [
       for (final state in tester.stateList<ScrollableState>(

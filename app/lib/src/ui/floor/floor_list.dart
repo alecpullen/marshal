@@ -10,6 +10,7 @@ import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../factory/priority_control.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';
+import '../shared/phone_row.dart';
 import '../shell/keys.dart';
 import 'floor_wait.dart';
 
@@ -84,9 +85,19 @@ class FloorList extends StatefulWidget {
     this.moved,
     this.selected,
     this.actionsFor,
+    this.phone = false,
+    this.allActionsFor,
     this.onOpenFullPage,
     this.onCloseDetail,
   });
+
+  /// A phone's list (Studio redesign D16): rows from edge to edge with swipe
+  /// and long press, and no header: the page's large title says Work.
+  final bool phone;
+
+  /// Every action a phone row admits, for its long press.
+  final List<AskAction> Function(BuildContext context, FloorListRow row)?
+  allActionsFor;
 
   /// The groups, already ordered by the grouping in force.
   final List<FloorListGroup> groups;
@@ -138,6 +149,13 @@ class FloorList extends StatefulWidget {
 
   /// Escape on the list (R7): closes the detail pane.
   final VoidCallback? onCloseDetail;
+
+  /// The grouping's words in the dropdown and on its button.
+  static String groupingWords(FloorGrouping value) => switch (value) {
+    FloorGrouping.waitingOn => 'Waiting on',
+    FloorGrouping.programme => 'Programme',
+    FloorGrouping.stage => 'Stage',
+  };
 
   @override
   State<FloorList> createState() => _FloorListState();
@@ -325,6 +343,8 @@ class _FloorListState extends State<FloorList> {
             moved: widget.moved,
             selected: widget.selected,
             actionsFor: widget.actionsFor,
+            phone: widget.phone,
+            allActionsFor: widget.allActionsFor,
           ),
         ],
       ),
@@ -348,7 +368,23 @@ class _FloorListView extends StatelessWidget {
     this.moved,
     this.selected,
     this.actionsFor,
+    this.phone = false,
+    this.allActionsFor,
   });
+
+  final bool phone;
+
+  final List<AskAction> Function(BuildContext context, FloorListRow row)?
+  allActionsFor;
+
+  /// Whether a phone's rows name their project: only when there is more than
+  /// one to tell apart (D16).
+  bool get showProjects =>
+      {
+        for (final group in groups)
+          for (final row in group.rows) row.order.projectName,
+      }.length >
+      1;
 
   /// The groups, already ordered by the grouping in force.
   final List<FloorListGroup> groups;
@@ -404,27 +440,20 @@ class _FloorListView extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final narrow = constraints.maxWidth < Layout.narrow;
+        final narrow = phone || constraints.maxWidth < Layout.narrow;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            _header(context),
+            if (!phone) _header(context),
             for (final group in _drawnFloorOrder(groups))
               _group(context, group, narrow: narrow),
-            if (narrow && workers != null) _workers(context),
+            if (narrow && !phone && workers != null) _workers(context),
           ],
         );
       },
     );
   }
-
-  /// The grouping's words in the dropdown and on its button.
-  static String groupingWords(FloorGrouping value) => switch (value) {
-    FloorGrouping.waitingOn => 'Waiting on',
-    FloorGrouping.programme => 'Programme',
-    FloorGrouping.stage => 'Stage',
-  };
 
   /// The header: *Work* in `title`, how many items it holds in `muted`, and at
   /// the right one dropdown for the grouping (D4) in place of three chips.
@@ -448,14 +477,16 @@ class _FloorListView extends StatelessWidget {
           Menu(
             choices: [
               for (final value in FloorGrouping.values)
-                MenuChoice(groupingWords(value), switch (value) {
+                MenuChoice(FloorList.groupingWords(value), switch (value) {
                   FloorGrouping.waitingOn => 'Who has the next move',
                   FloorGrouping.programme => 'The submission it belongs to',
                   FloorGrouping.stage => 'Where it is on the line',
                 }, onSelect: () => onGrouping(value)),
             ],
-            anchor: (context, toggle) =>
-                Btn('${groupingWords(grouping)} \u25BE', onTap: toggle),
+            anchor: (context, toggle) => Btn(
+              '${FloorList.groupingWords(grouping)} \u25BE',
+              onTap: toggle,
+            ),
           ),
         ],
       ),
@@ -472,7 +503,7 @@ class _FloorListView extends StatelessWidget {
     final isFolded = folded.contains(group.key);
     final programme = group.key.startsWith(programmeKeyPrefix);
     return Padding(
-      padding: const EdgeInsets.only(bottom: Space.s12),
+      padding: EdgeInsets.only(bottom: phone ? 0 : Space.s12),
       child: Column(
         key: ValueKey(group.key),
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -480,6 +511,7 @@ class _FloorListView extends StatelessWidget {
         children: [
           _heading(context, group, folded: isFolded),
           if (programme && !isFolded) _programmeLines(context, group),
+          if (phone && !isFolded) const Hairline(),
           if (!isFolded)
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -563,10 +595,10 @@ class _FloorListView extends StatelessWidget {
       builder: (context, state) => ConstrainedBox(
         constraints: const BoxConstraints(minHeight: Sizes.touch),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-            Space.s12,
+          padding: EdgeInsets.fromLTRB(
+            phone ? Space.s16 : Space.s12,
             Space.s8,
-            Space.s12,
+            phone ? Space.s16 : Space.s12,
             Space.s4,
           ),
           child: Row(
@@ -687,8 +719,9 @@ class _FloorListView extends StatelessWidget {
       row.nowLine,
       if (row.blockingQueuedLabel.isNotEmpty) row.blockingQueuedLabel,
       // The narrow row has no where column, and two daemons can hold work that
-      // reads the same: the sentence names the host instead (F06, F13).
-      if (narrow && showHosts && order.host.isNotEmpty) order.host,
+      // reads the same: the sentence names the host instead (F06, F13). A
+      // phone's row names it beside the project.
+      if (narrow && !phone && showHosts && order.host.isNotEmpty) order.host,
       if (placed.isNotEmpty) 'on $placed',
       if (lost) hostLossWords(loss),
       if (unreachable)
@@ -717,6 +750,33 @@ class _FloorListView extends StatelessWidget {
         selected != null &&
         selected!.host == order.host &&
         selected!.id == order.item.id;
+    if (phone) {
+      final project = order.projectName.trim();
+      final where = [
+        if (showProjects && project.isNotEmpty) project,
+        if (showHosts && order.host.isNotEmpty) order.host,
+      ].join(' \u00B7 ');
+      return PhoneRow(
+        status: status,
+        title: title,
+        sentence: sentence,
+        where: where.isEmpty ? null : where,
+        age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
+        // An ask's choices, and a paused item's two, are drawn under it; the
+        // rest is a swipe away.
+        pills:
+            (row.group == FloorWaitGroup.you && !row.stopped) ||
+            row.group == FloorWaitGroup.ready ||
+            row.group == FloorWaitGroup.paused,
+        actions: actions.length > 2 ? actions.take(2).toList() : actions,
+        allActions: allActionsFor == null
+            ? null
+            : (context) => allActionsFor!(context, row),
+        onOpen: () => onOpen(row),
+        statusTip: row.stopped ? null : waitWord(row.group),
+        marks: pills,
+      );
+    }
     final workRow = WorkRow(
       status: status,
       title: title,

@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'btn.dart';
+import 'large_title.dart';
 import 'top_bar.dart';
 
 /// How wide a page's content may grow (design-system.md §4).
@@ -36,7 +37,16 @@ class PageBody extends StatelessWidget {
     this.actions = const [],
     this.width = PageWidth.full,
     required this.children,
+    this.large = false,
+    this.titleActions = const [],
   });
+
+  /// A phone tab's own page (D15): a large title that collapses as it
+  /// scrolls, with [titleActions] in its row, in place of the bar.
+  final bool large;
+
+  /// `TitleButton`s, drawn only when [large].
+  final List<Widget> titleActions;
 
   final String title;
   final String? subtitle;
@@ -55,6 +65,8 @@ class PageBody extends StatelessWidget {
       ];
       return primaries.isEmpty || (primaries.length == 1 && primaries[0] == 0);
     }(), 'PageBody: at most one primary action, and it comes first');
+
+    if (large) return _large(context);
 
     final scope = TopBarScope.maybeOf(context);
     if (scope != null) {
@@ -130,6 +142,45 @@ class PageBody extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _large(BuildContext context) {
+    final e = Ember.of(context);
+    return LargeTitleScaffold(
+      title: title,
+      scrollKey: PageStorageKey<String>('page-$title'),
+      actions: titleActions,
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(
+            Space.s16,
+            Space.s8,
+            Space.s16,
+            Space.s32,
+          ),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (subtitle case final subtitle?) ...[
+                  Text(subtitle, style: e.small.tint(e.muted)),
+                  const SizedBox(height: Space.s12),
+                ],
+                if (actions.isNotEmpty) ...[
+                  Wrap(
+                    spacing: Space.s8,
+                    runSpacing: Space.s8,
+                    children: actions,
+                  ),
+                  const SizedBox(height: Space.s12),
+                ],
+                ...children,
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 

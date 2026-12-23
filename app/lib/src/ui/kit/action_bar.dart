@@ -9,7 +9,8 @@ import 'hairline.dart';
 ///
 /// It is `surface`-filled with a [Hairline] on top, padded `Space.s16` plus
 /// the bottom safe-area inset. One or two `Btn`s are `Sizes.touch` tall; with
-/// two, the primary is last and takes two thirds of the width.
+/// two, the primary is last and fills what the other, sized to its label,
+/// leaves.
 class ActionBar extends StatelessWidget {
   const ActionBar({super.key, required this.actions})
     : assert(
@@ -18,6 +19,30 @@ class ActionBar extends StatelessWidget {
       );
 
   final List<AskAction> actions;
+
+  /// Why a disabled action cannot be taken, said above the buttons: a phone
+  /// has no pointer to rest on one.
+  Widget _withNote(Ember e, Widget row) {
+    final note = actions
+        .where((action) => action.onTap == null)
+        .map((action) => action.note)
+        .nonNulls
+        .firstOrNull;
+    if (note == null) return row;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(note, style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s8),
+        row,
+      ],
+    );
+  }
+
+  Widget _button(AskAction action, {required bool expand}) => action.primary
+      ? Btn.primary(action.label, expand: expand, onTap: action.onTap)
+      : Btn(action.label, expand: expand, tall: true, onTap: action.onTap);
 
   @override
   Widget build(BuildContext context) {
@@ -43,29 +68,38 @@ class ActionBar extends StatelessWidget {
               Space.s16,
               Space.s16 + inset,
             ),
-            child: Row(
-              children: [
-                for (final (i, action) in actions.indexed) ...[
-                  if (i > 0) const SizedBox(width: Space.s8),
-                  Expanded(
-                    flex: action.primary ? 2 : 1,
-                    child: SizedBox(
-                      height: Sizes.touch,
-                      child: action.primary
-                          ? Btn.primary(
-                              action.label,
-                              expand: true,
-                              onTap: action.onTap,
-                            )
-                          : Btn(
-                              action.label,
-                              expand: true,
-                              onTap: action.onTap,
+            child: _withNote(
+              e,
+              LayoutBuilder(
+                builder: (context, box) {
+                  // With a primary beside it, the other is as wide as its
+                  // label and no wider than three fifths.
+                  final primary = actions.any((action) => action.primary);
+                  return Row(
+                    children: [
+                      for (final (i, action) in actions.indexed) ...[
+                        if (i > 0) const SizedBox(width: Space.s8),
+                        if (action.primary || !primary)
+                          Expanded(
+                            child: SizedBox(
+                              height: Sizes.touch,
+                              child: _button(action, expand: true),
                             ),
-                    ),
-                  ),
-                ],
-              ],
+                          )
+                        else
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: box.maxWidth * 0.6,
+                              minHeight: Sizes.touch,
+                              maxHeight: Sizes.touch,
+                            ),
+                            child: _button(action, expand: false),
+                          ),
+                      ],
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         ],

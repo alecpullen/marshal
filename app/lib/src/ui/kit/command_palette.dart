@@ -161,7 +161,14 @@ class _CommandPaletteState extends State<CommandPalette> {
           const SizedBox(height: Space.s8),
           Flexible(
             child: SingleChildScrollView(
-              child: _results(e, matches, _query.text),
+              child: Builder(
+                builder: (context) => _results(
+                  e,
+                  matches,
+                  _query.text,
+                  narrow: MediaQuery.sizeOf(context).width < Layout.narrow,
+                ),
+              ),
             ),
           ),
         ],
@@ -211,7 +218,12 @@ class _CommandPaletteState extends State<CommandPalette> {
     );
   }
 
-  Widget _results(Ember e, List<PaletteEntry> matches, String query) {
+  Widget _results(
+    Ember e,
+    List<PaletteEntry> matches,
+    String query, {
+    required bool narrow,
+  }) {
     if (matches.isEmpty) {
       return const StateMessage.empty(message: 'Nothing matches');
     }
@@ -238,6 +250,8 @@ class _CommandPaletteState extends State<CommandPalette> {
           entry,
           query: query,
           selected: index == _index,
+          // A phone has no keys to name.
+          shortcut: narrow ? null : entry.shortcut,
           onTap: () => _choose(entry),
         ),
       );
@@ -256,9 +270,13 @@ class _Row extends StatelessWidget {
     required this.query,
     required this.selected,
     required this.onTap,
+    this.shortcut,
   });
 
   final PaletteEntry entry;
+
+  /// The key named beside the entry, when the window has a keyboard to name.
+  final String? shortcut;
   final String query;
   final bool selected;
   final VoidCallback onTap;
@@ -267,7 +285,6 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final subtitle = entry.subtitle;
-    final shortcut = entry.shortcut;
     return Press(
       onTap: onTap,
       selected: selected,
@@ -303,7 +320,7 @@ class _Row extends StatelessWidget {
                 ],
               ),
             ),
-            if (shortcut != null) ...[
+            if (shortcut case final shortcut?) ...[
               const SizedBox(width: Space.s8),
               Text(shortcut, style: e.mono.tint(e.muted)),
             ],

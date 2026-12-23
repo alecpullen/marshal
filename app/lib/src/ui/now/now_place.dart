@@ -4,10 +4,13 @@ import '../../model/floor_model.dart' show FloorOrderSummary;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
 import '../../model/work_item_model.dart' show WorkItemView;
+import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../kit/kit.dart';
+import '../shared/phone_back.dart';
 import 'now_asks.dart';
 import 'now_detail.dart';
 import 'now_list.dart';
+import 'now_phone.dart';
 
 export 'now_asks.dart' show NowAnswer, NowItemAsks;
 
@@ -43,6 +46,9 @@ class NowPlace extends StatefulWidget {
     this.desk,
     this.modelFor,
     this.spendFor,
+    this.itemPageFor,
+    this.draftFor,
+    this.downHosts = const [],
   });
 
   /// The Inbox model's queue (every ask a person can answer).
@@ -114,6 +120,18 @@ class NowPlace extends StatefulWidget {
   /// Today's spend for one item, formatted ("$0.62"), when known.
   final String? Function(NowEntry entry)? spendFor;
 
+  /// A work item's own page on [host], which a phone shows for a selected
+  /// entry that is that item's (D18). Null, or null for an item, shows the
+  /// detail pane across the screen.
+  final Widget? Function(String host, String itemID)? itemPageFor;
+
+  /// What a person has typed on an item's asks, kept with the screen that
+  /// outlives this one, so the item's page and this pane hold one answer.
+  final WorkItemAskDraft Function(String host, String itemID)? draftFor;
+
+  /// The hosts that are not answering, which a phone names in its summary.
+  final List<String> downHosts;
+
   @override
   State<NowPlace> createState() => _NowPlaceState();
 }
@@ -126,6 +144,19 @@ class _NowPlaceState extends State<NowPlace> {
   NowAskDesk? _ownDesk;
   NowAskDesk get _desk =>
       widget.desk ?? (_ownDesk ??= NowAskDesk(onChanged: _changed));
+
+  /// What a phone's list is narrowed to. It lives here, with the page, so it
+  /// stays across tabs.
+  String? _phoneHost;
+  String? _phoneProject;
+
+  /// The list and each entry's pane keep their state when the window crosses
+  /// the phone width and the frame around them changes.
+  final _listKey = GlobalKey();
+  final _detailKeys = <String, GlobalKey>{};
+
+  GlobalKey _detailKey(NowEntry entry) =>
+      _detailKeys.putIfAbsent('${entry.host}/${entry.id}', GlobalKey.new);
 
   @override
   void dispose() {
@@ -202,7 +233,13 @@ class _NowPlaceState extends State<NowPlace> {
 
   @override
   Widget build(BuildContext context) {
+    final phone = MediaQuery.sizeOf(context).width < Layout.narrow;
     _desk.configure(
+      // A phone has no pane beside the list: the card opens over it, unless
+      // the selected entry's page already draws it.
+      phone: phone ? context : null,
+      pageOpen: widget.id != null,
+      draftFor: widget.draftFor,
       itemAsksFor: widget.itemAsksFor,
       orders: widget.orders,
       statuses: widget.statuses,
@@ -213,11 +250,17 @@ class _NowPlaceState extends State<NowPlace> {
       onOpenItem: widget.onOpenItem,
     );
     final state = widget.state;
-    if (state != null && state != StateKind.stale && state != StateKind.empty) {
+    final blocked =
+        state != null && state != StateKind.stale && state != StateKind.empty;
+    final groups = _groups();
+    if (phone) {
+      return _phone(context, groups, blocked: blocked);
+    }
+    if (blocked) {
       return PageBody(title: 'Now', children: [_stateMessage(state)]);
     }
-    final groups = _groups();
     final list = NowList(
+      key: _listKey,
       groups: groups,
       now: widget.now,
       selectedHost: widget.host,
@@ -238,7 +281,7 @@ class _NowPlaceState extends State<NowPlace> {
     if (selected == null) return list;
     final asked = _card(context, selected, groups);
     final detail = NowDetail(
-      key: ValueKey('${selected.host}/${selected.id}'),
+      key: _detailKey(selected),
       entry: selected,
       now: widget.now,
       view: _viewFor(selected),
@@ -281,7 +324,7 @@ class _NowPlaceState extends State<NowPlace> {
               bottom: 0,
               right: 0,
               child: NowDetail(
-                key: ValueKey('${selected.host}/${selected.id}'),
+                key: _detailKey(selected),
                 entry: selected,
                 now: widget.now,
                 view: _viewFor(selected),
@@ -303,6 +346,126 @@ class _NowPlaceState extends State<NowPlace> {
         );
       },
     );
+  }
+
+  /// Now on a phone: the list, and over it the selected entry's page. The
+  /// list stays mounted under the page, so Back finds it where it was.
+  Widget _phone(
+    BuildContext context,
+    List<NowGroup> all, {
+    required bool blocked,
+  }) {
+    final entries = [for (final group in all) ...group.entries];
+    final groups = [
+      for (final group in all)
+        NowGroup(group.kind, [
+          for (final entry in group.entries)
+            if ((_phoneHost == null || entry.host == _phoneHost) &&
+                (_phoneProject == null || nowProjectOf(entry) == _phoneProject))
+              entry,
+        ]),
+    ]..removeWhere((group) => group.entries.isEmpty);
+    final list = NowPhoneList(
+      key: _listKey,
+      groups: groups,
+      now: widget.now,
+      actionsFor: _rowActions,
+      allActionsFor: _desk.allActions,
+      hosts: {for (final entry in entries) entry.host}.toList()..sort(),
+      projects: [
+        for (final name in {
+          for (final entry in entries) ?nowProjectOf(entry),
+        }.toList()..sort())
+          (name, name),
+      ],
+      host: _phoneHost,
+      project: _phoneProject,
+      onHost: (host) => setState(() => _phoneHost = host),
+      onProject: (project) => setState(() => _phoneProject = project),
+      downHosts: widget.downHosts,
+      showNeeds: widget.showNeeds,
+      empty: widget.state == StateKind.empty,
+      staleAge: widget.state == StateKind.stale
+          ? (widget.staleAge ?? 'a while')
+          : null,
+      spendToday: widget.spendToday,
+      state: blocked ? _stateMessage(widget.state!) : null,
+      onSelect: widget.onSelect,
+      onNewWork: widget.onNewWork,
+    );
+    final page = blocked ? null : _page(context, all);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Offstage(offstage: page != null, child: list),
+        ?page,
+      ],
+    );
+  }
+
+  /// The selected entry's page, or null when nothing is selected.
+  Widget? _page(BuildContext context, List<NowGroup> groups) {
+    final host = widget.host;
+    final id = widget.id;
+    if (host == null || id == null) return null;
+    final entry = _selected(groups);
+    // The item behind the selection, when its page draws the entry's ask: an
+    // answered ask's selection still finds the item it was about.
+    final ask = entry?.ask;
+    final thread = ask?.thread?.id;
+    final itemID = entry == null
+        ? id.split(':').first
+        : entry.order?.item.id ??
+              (thread != null && ask!.id.startsWith('$thread:')
+                  ? thread
+                  : null);
+    final back = widget.onClose;
+    final item = itemID == null ? null : widget.itemPageFor?.call(host, itemID);
+    final Widget page;
+    if (item != null) {
+      page = item;
+    } else {
+      final asked = entry == null ? null : _card(context, entry, groups);
+      page = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (back != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: BackLink('Now', onTap: back),
+            ),
+          Expanded(
+            child: entry == null
+                ? const Padding(
+                    padding: EdgeInsets.all(Space.s16),
+                    child: StateMessage.empty(
+                      message: 'That is no longer waiting on anyone.',
+                    ),
+                  )
+                : LayoutBuilder(
+                    builder: (context, box) => NowDetail(
+                      key: _detailKey(entry),
+                      entry: entry,
+                      now: widget.now,
+                      view: _viewFor(entry),
+                      model: widget.modelFor?.call(entry),
+                      spend: widget.spendFor?.call(entry),
+                      card: asked!.card,
+                      cardHasReason: asked.hasReason,
+                      width: box.maxWidth,
+                      onOpenFullPage: widget.onOpenFullPage == null
+                          ? null
+                          : () => widget.onOpenFullPage!(entry),
+                      onOpenActivity: widget.onOpenActivity == null
+                          ? null
+                          : () => widget.onOpenActivity!(entry),
+                    ),
+                  ),
+          ),
+        ],
+      );
+    }
+    return PhoneBack(label: 'Now', onBack: back, child: page);
   }
 
   /// The entry the URL selects, when it is among [groups].

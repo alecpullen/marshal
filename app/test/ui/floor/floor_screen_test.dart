@@ -967,23 +967,21 @@ void main() {
         height: 900,
       );
 
-      // Below 760 the one bar is compact (remote-studio F06, F13): its second
-      // row says what needs attention on the floor, which host's orders these
-      // are, the project filter, and the one primary action.
-      expect(find.byType(TopBar), findsOneWidget);
-      expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
-      expect(find.text('Work'), findsWidgets);
+      // Below 760 the page has a large title: what needs attention under it,
+      // one button for the host and project filters, and New in the title row.
+      expect(find.byType(LargeTitleScaffold), findsOneWidget);
+      expect(find.text('Work'), findsOneWidget);
       expect(find.text('1 need you · 2 running'), findsOneWidget);
-      expect(find.text('All projects'), findsOneWidget);
-      expect(find.text('studio-box 2'), findsOneWidget);
-      expect(find.text('New work item'), findsOneWidget);
+      expect(find.text('All hosts · All projects ▾'), findsOneWidget);
 
-      await tester.tap(find.text('New work item'));
+      await tester.tap(find.byTooltip('New work item'));
       await tester.pump();
       expect(newWorkOrders, 1);
 
-      // Choosing a host chip narrows the floor to it.
-      await tester.tap(find.text('studio-box 2'));
+      // Choosing a host in the filter sheet narrows the floor to it.
+      await tester.tap(find.text('All hosts · All projects ▾'));
+      await tester.pump();
+      await tester.tap(find.text('studio-box'));
       await tester.pump();
       expect(chosenHost, 'studio-box');
     },
@@ -1029,16 +1027,13 @@ void main() {
         );
       }
 
-      // The bar names each host on its own chip at either width: wide they
-      // sit in its row, and at 390 the compact bar's second row wraps them
-      // (remote-studio F06, F13).
-      expect(find.byType(TopBar), findsOneWidget);
-      expect(
-        tester.widget<TopBar>(find.byType(TopBar)).compact,
-        width < Layout.narrow,
-      );
-      expect(find.text('studio-box 2'), findsOneWidget);
-      expect(find.text('mac-mini 1'), findsOneWidget);
+      // The wide bar names each host on its own chip; a phone has them in its
+      // filter sheet.
+      if (width >= Layout.narrow) {
+        expect(find.byType(TopBar), findsOneWidget);
+        expect(find.text('studio-box 2'), findsOneWidget);
+        expect(find.text('mac-mini 1'), findsOneWidget);
+      }
     }
   });
 
@@ -1057,13 +1052,12 @@ void main() {
         height: 900,
       );
 
-      expect(find.byType(TopBar), findsOneWidget);
-      expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
-      expect(find.text('Work'), findsWidgets);
+      expect(find.byType(LargeTitleScaffold), findsOneWidget);
+      expect(find.text('Work'), findsOneWidget);
       expect(find.text('Nothing on the floor'), findsOneWidget);
       expect(find.byType(StateMessage), findsOneWidget);
-      expect(find.text('New work item'), findsOneWidget);
-      expect(find.byType(WorkerRack), findsOneWidget);
+      expect(find.byTooltip('New work item'), findsOneWidget);
+      expect(find.text('Workers'), findsOneWidget);
     },
   );
 
@@ -1203,7 +1197,7 @@ void main() {
     // The attention line carries the running count: the strip no longer
     // repeats it in a pill of its own.
     expect(find.text('1 need you · 2 running'), findsOneWidget);
-    expect(find.text('All projects'), findsOneWidget);
+    expect(find.text('All hosts · All projects ▾'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1339,14 +1333,9 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
-      expect(find.text('New work item'), findsOneWidget);
+      expect(find.byTooltip('New work item'), findsOneWidget);
 
-      await tester.tap(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is IconBtn && widget.tooltip == 'More floor actions',
-        ),
-      );
+      await tester.tap(find.byTooltip('More floor actions'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       await tester.tap(find.text('Approve drafts together'));

@@ -721,8 +721,18 @@ class MarshalWatchModel extends ChangeNotifier {
     final seeded = _seeded;
     if (seeded != null) return seeded.others;
     final here = {for (final decision in openDecisions) ...decision.itemIds};
+    // A stopped item is listed under Now's *Stopped*, so it is not counted as
+    // needing the person there, or here.
+    bool stopped(String? id) =>
+        id != null &&
+        (_factory?.statusOf(host, id)?.cause ?? '').trim().isNotEmpty;
     return (_inbox?.asks ?? const <Ask>[])
-        .where((ask) => ask.host == host && !here.contains(ask.thread?.id))
+        .where(
+          (ask) =>
+              ask.host == host &&
+              !here.contains(ask.thread?.id) &&
+              !stopped(ask.thread?.id),
+        )
         .length;
   }
 

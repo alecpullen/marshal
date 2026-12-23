@@ -144,14 +144,14 @@ func (s *Server) threadSetup(fleet *Fleet) {
 		return
 	}
 	svc := newThreadService(fleet, fleet.stateDir, fleet.now)
-	s.threads = svc
-	fleet.threads.Store(svc)
 	svc.onChange = func() {
 		if s.fleet != nil {
 			s.fleet.emit(contract.ThreadsDelta{Kind: contract.DeltaThreads})
 		}
 	}
 	svc.onTurnEnd = s.threadSessionTurnEnded
+	s.threads = svc
+	fleet.threads.Store(svc)
 	s.threadRoutes()
 }
 
@@ -334,7 +334,16 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 	if err != nil {
 		return nil, recordFailure(err), err
 	}
-	additional := s.projectRootsForSession(current.ProjectIDs)
+	projectIDs := current.ProjectIDs
+	if len(projectIDs) == 0 && s.fleet.ws != nil {
+		// Empty projectIds means every project registered on this daemon.
+		for _, root := range s.fleet.ws.Projects() {
+			if id, ok := s.fleet.ws.ProjectID(root); ok {
+				projectIDs = append(projectIDs, id)
+			}
+		}
+	}
+	additional := s.projectRootsForSession(projectIDs)
 	if current.SessionID != "" {
 		err := pc.reg.ResumeWithAdditionalDirectories(ctx, AgentPath(workDir), current.SessionID, additional)
 		if err == nil {
@@ -352,6 +361,7 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		updated, uerr := svc.store.Update(current.ID, func(r *threadRecord) bool {
 			r.SessionID = replacement
 			r.RestartedAt = &now
+			r.NoticeRequestID = ""
 			return true
 		})
 		if uerr != nil {
@@ -405,7 +415,11 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 		return
 	}
 	body := msg
-	if current.RestartedAt != nil && current.ActiveAt.Before(*current.RestartedAt) {
+	// The decision to add the restart notice is kept for the pending request
+	// so a retry after a crash hashes the same body as the receipt it wrote.
+	notice := current.NoticeRequestID == msg.RequestID ||
+		(current.RestartedAt != nil && current.ActiveAt.Before(*current.RestartedAt))
+	if notice {
 		recent, rerr := svc.store.Recent(id)
 		if rerr == nil {
 			var b strings.Builder
@@ -421,14 +435,22 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	}
 	admission, err := s.admitPrompt(reg, current.SessionID, body, current.StartedBy)
 	if err != nil {
-		if errors.Is(err, errTurnInFlight) || errors.Is(err, ErrIntakeDraining) {
+		switch {
+		case errors.Is(err, errSendRequestConflict):
+			// The receipt already covers this request ID; the reconstructed
+			// body differs (for example the restart notice). The send is
+			// recorded, so the waiting message is cleared rather than retried
+			// forever against a body that can never match again.
+			admission = sendAdmission{}
+		case errors.Is(err, errTurnInFlight), errors.Is(err, ErrIntakeDraining):
 			// A turn in flight or a draining daemon leaves the message waiting;
 			// the turn's end or the daemon's next pass delivers it.
 			return
+		default:
+			svc.failed(id, now)
+			s.threadUpdated()
+			return
 		}
-		svc.failed(id, now)
-		s.threadUpdated()
-		return
 	}
 	if admission.dispatch != nil {
 		requestID := msg.RequestID
@@ -436,6 +458,10 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 			admission.dispatch()
 			s.threadTurnEnded(id, current.SessionID, requestID)
 		}()
+	}
+	noticeID := ""
+	if notice {
+		noticeID = msg.RequestID
 	}
 	if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
 		if r.Closed {
@@ -446,6 +472,10 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 			r.Failure = ""
 			changed = true
 		}
+		if r.NoticeRequestID != noticeID {
+			r.NoticeRequestID = noticeID
+			changed = true
+		}
 		r.ActiveAt = svc.now().UTC()
 		changed = true
 		return changed
@@ -454,6 +484,18 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	}
 	if err := svc.store.ClearPending(id, msg.RequestID); err != nil {
 		slog.Default().Warn("webbridge: thread message could not be cleared", "thread", id, "err", err)
+	} else if notice {
+		// The pending message is gone, so the notice marker has served its
+		// purpose; clearing it keeps a later request ID from inheriting it.
+		if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
+			if r.NoticeRequestID != msg.RequestID {
+				return false
+			}
+			r.NoticeRequestID = ""
+			return true
+		}); uerr != nil {
+			slog.Default().Warn("webbridge: thread notice marker could not be cleared", "thread", id, "err", uerr)
+		}
 	}
 	svc.reset(id)
 	s.threadUpdated()
@@ -489,11 +531,12 @@ func (s *Server) threadTurnEnded(id, sessionID, requestID string) {
 		}
 	}
 	now := svc.now().UTC()
-	updated, uerr := svc.store.Update(id, func(r *threadRecord) bool {
+	changed := false
+	_, uerr := svc.store.Update(id, func(r *threadRecord) bool {
 		if r.Closed {
 			return false
 		}
-		changed := false
+		changed = false
 		if failure != "" && r.Failure != failure {
 			r.Failure = failure
 			changed = true
@@ -508,7 +551,7 @@ func (s *Server) threadTurnEnded(id, sessionID, requestID string) {
 		}
 		return changed
 	})
-	if uerr == nil && updated.Revision != 0 {
+	if uerr == nil && changed {
 		s.threadUpdated()
 	}
 	go s.threadDeliver(context.Background(), id)
@@ -791,6 +834,8 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	release := svc.lockThread(id)
+	defer release()
 	rec, err := svc.store.Get(id)
 	if err != nil {
 		writeThreadError(w, err)

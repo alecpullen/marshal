@@ -64,12 +64,15 @@ type threadRecord struct {
 	Closed      bool              `json:"closed,omitempty"`
 	Failure     string            `json:"failure,omitempty"` // the last failure's reason
 	RestartedAt *time.Time        `json:"restartedAt,omitempty"`
-	StartedBy   *contract.Actor   `json:"startedBy,omitempty"`
-	RequestID   string            `json:"requestId"`
-	Digest      string            `json:"digest"` // of the create request
-	Revision    uint64            `json:"revision"`
-	CreatedAt   time.Time         `json:"createdAt"`
-	ActiveAt    time.Time         `json:"activeAt"`
+	// NoticeRequestID is the pending request the restart notice was added to,
+	// kept so a retry after a crash fingerprints the same body.
+	NoticeRequestID string          `json:"noticeRequestId,omitempty"`
+	StartedBy       *contract.Actor `json:"startedBy,omitempty"`
+	RequestID       string          `json:"requestId"`
+	Digest          string          `json:"digest"` // of the create request
+	Revision        uint64          `json:"revision"`
+	CreatedAt       time.Time       `json:"createdAt"`
+	ActiveAt        time.Time       `json:"activeAt"`
 }
 
 // threadStore owns threads on disk. Every mutation is serialized under one

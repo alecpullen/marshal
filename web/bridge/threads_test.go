@@ -207,6 +207,9 @@ func TestThreadChildIsNotAProject(t *testing.T) {
 	if !strings.Contains(strings.Join(built.Args, " "), "--coordinator") {
 		t.Errorf("thread child args = %v, want --coordinator", built.Args)
 	}
+	if pc, _ := fx.f.projectChildFor(t.Context(), workDir); pc != nil && pc.reg != nil && pc.reg.ClientTrust {
+		t.Error("thread child has ClientTrust true; the daemon opens its session with nobody to answer trust")
+	}
 }
 
 // TestThreadChildLingers pins that with its last session closed the thread's

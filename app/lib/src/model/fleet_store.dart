@@ -878,6 +878,7 @@ class FleetStore extends ChangeNotifier {
       case DeltaKind.deltaCoordinator:
       case DeltaKind.deltaFactoryItem:
       case DeltaKind.deltaMarshalWatch:
+      case DeltaKind.deltaThreads:
         // Handled elsewhere, or a kind this build does not know. A project's
         // sessions changed (P7 D9): its index is read in `_applyDelta`, and
         // no agent row changes here. A coordinator delta is recorded in

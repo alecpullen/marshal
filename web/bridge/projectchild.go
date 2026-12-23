@@ -459,10 +459,10 @@ func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (
 		pc.reg = NewRegistry(child)
 		// A project child's sessions belong to a marshal client (the fleet's
 		// viewers, or the TUI over the attach relay), so the child lets that
-		// client answer the trust question (P4 D8). A coordinator child has
-		// no attached client to answer: the daemon opens its session, so
-		// nobody may answer a trust question (D1).
-		pc.reg.ClientTrust = !pc.coordinator
+		// client answer the trust question (P4 D8). A coordinator child or a
+		// thread child has no attached client to answer: the daemon opens its
+		// session, so nobody may answer a trust question (D1).
+		pc.reg.ClientTrust = !pc.coordinator && !pc.thread
 		// One event log and one classifier for the child, installed before
 		// it starts, as Attach requires (P4 D10 decision 3). The log keeps
 		// every session the child serves, the fleet's and a client's alike:

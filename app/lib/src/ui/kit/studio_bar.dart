@@ -65,7 +65,7 @@ class BarFilter extends StatelessWidget implements BarMenuSource {
   Widget build(BuildContext context) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Pill(label),
+      Flexible(child: Pill(label)),
       IconBtn(Glyphs.xmark, tooltip: clearLabel, onTap: onClear),
     ],
   );

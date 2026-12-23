@@ -1927,24 +1927,28 @@ class _GalleryState extends State<Gallery> {
   /// The one bar of a wide window, and the pieces pages and the shell put in
   /// it.
   List<Widget> _barParts() => [
+    // The bar is a wide window's: a narrower gallery has no room to show it,
+    // as the Studio never draws it there.
     LayoutBuilder(
-      builder: (context, constraints) => MediaQuery(
-        data: MediaQuery.of(context)
-            .copyWith(size: Size(constraints.maxWidth, Layout.topBar)),
-        child: StudioBar(
-          data: PageBarData(
-            parentLabel: 'Work',
-            title: 'Restack after the rebase',
-            onParent: _nothing,
-          ),
-          expanded: false,
-          onToggle: _nothing,
-          brandWidth: Layout.rail,
-          onSearch: _nothing,
-          searchShortcut: 'Ctrl K',
-          fixed: const SizedBox.shrink(),
-        ),
-      ),
+      builder: (context, constraints) => constraints.maxWidth < Layout.narrow
+          ? const SizedBox.shrink()
+          : MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(size: Size(constraints.maxWidth, Layout.topBar)),
+              child: StudioBar(
+                data: PageBarData(
+                  parentLabel: 'Work',
+                  title: 'Restack after the rebase',
+                  onParent: _nothing,
+                ),
+                expanded: false,
+                onToggle: _nothing,
+                brandWidth: Layout.rail,
+                onSearch: _nothing,
+                searchShortcut: 'Ctrl K',
+                fixed: const SizedBox.shrink(),
+              ),
+            ),
     ),
     _row([
       BrandToggle(brand: 'Marshal', expanded: false, onToggle: _nothing),

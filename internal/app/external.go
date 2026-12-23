@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"marshal/internal/acpwire"
@@ -13,6 +14,8 @@ import (
 	"marshal/internal/credentials"
 	"marshal/internal/db"
 	"marshal/internal/extagent"
+	"marshal/internal/tools/registry"
+	"marshal/internal/toolserver"
 	"marshal/internal/trust"
 )
 
@@ -124,7 +127,30 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 		dial = extagent.StartProcess
 	}
 	secrets := rt.agentSecrets()
-	return extagent.New(extagent.Deps{
+	var allowed func() (bool, error)
+	if rt.conversation == conversationThread {
+		projects := planningProjects(rt.additionalDirs)
+		roots := make([]string, 0, len(projects))
+		for _, project := range projects {
+			roots = append(roots, project.Root)
+		}
+		// A thread asks about each of its projects' roots instead of its
+		// working folder: every one must be trusted or allowed.
+		allowed = func() (bool, error) {
+			return rt.threadAllowed(name, roots)
+		}
+	} else {
+		// A trusted project needs no permission (D5); anything else must be on
+		// the allow-list, and the answer is read fresh at each turn because
+		// `marshal agents allow` is a separate process.
+		allowed = func() (bool, error) {
+			if state.Trusted() {
+				return true, nil
+			}
+			return trust.NewAgentProjects(rt.DataDir).Allowed(rt.WorkingDir)
+		}
+	}
+	deps := extagent.Deps{
 		Name:  name,
 		State: state,
 		Resolve: func() (config.ExternalAgentConfig, error) {
@@ -141,18 +167,144 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 		Secrets: func(names []string) ([]string, error) {
 			return secrets.Values(name, names)
 		},
-		// A trusted project needs no permission (D5); anything else must be on
-		// the allow-list, and the answer is read fresh at each turn because
-		// `marshal agents allow` is a separate process.
-		Allowed: func() (bool, error) {
-			if state.Trusted() {
-				return true, nil
-			}
-			return trust.NewAgentProjects(rt.DataDir).Allowed(rt.WorkingDir)
-		},
+		Allowed:  allowed,
 		Snapshot: snapshot,
 		Seen:     extagent.NewSeenOptions(filepath.Join(rt.DataDir, "agent-options.json")),
-	})
+	}
+	if rt.conversation == conversationThread {
+		// A thread's session always carries limits. A tool server that could not
+		// start leaves an engine that refuses its turns with the reason rather
+		// than one that runs without limits.
+		limits, srv, limitErr := rt.threadLimits(planningProjects(rt.additionalDirs))
+		deps.Limits = limits
+		switch {
+		case limitErr != nil:
+			deps.Dial = extagent.FailingDial(limitErr)
+		case srv == nil:
+			deps.Dial = extagent.FailingDial(errors.New(rt.threadServerFailure()))
+		default:
+			// Arm the wait before the process opens its session: the agent
+			// lists the tools while the session is being made.
+			deps.Dial = extagent.BeforeDial(deps.Dial, srv.Expect)
+		}
+	}
+	return extagent.New(deps)
+}
+
+// startThreadToolServer starts the one MCP tool server a thread's external
+// agent reaches Marshal's tools over, over the runtime's current registry. It
+// fails closed: an error is kept so the engine refuses turns with the reason.
+func (rt *Runtime) startThreadToolServer() {
+	dir, err := os.MkdirTemp("", "marshal-thread-")
+	if err != nil {
+		rt.toolServerErr = fmt.Errorf("Marshal's thread tools could not start: %v", err)
+		return
+	}
+	path := filepath.Join(dir, "tools.sock")
+	srv, err := toolserver.Listen(path, func() *registry.Registry {
+		rt.mu.Lock()
+		reg := rt.ToolRegistry
+		rt.mu.Unlock()
+		return reg
+	}, rt.Logger)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		rt.toolServerErr = fmt.Errorf("Marshal's thread tools could not start: %v", err)
+		return
+	}
+	rt.toolServer = srv
+	rt.toolServerDir = dir
+}
+
+// threadServerFailure is why the thread tool server is not running.
+func (rt *Runtime) threadServerFailure() string {
+	if rt.toolServerErr != nil {
+		return rt.toolServerErr.Error()
+	}
+	return "Marshal's thread tools are not running."
+}
+
+// threadLimits is what a thread's external agent session is held to: the
+// planning role's instructions, and the running marshal binary relaying stdio
+// to the thread's tool socket.
+func (rt *Runtime) threadLimits(projects []PlanningProject) (*extagent.Limits, *toolserver.Server, error) {
+	instructions := planningPrompt(projects)
+	executable, exeErr := os.Executable()
+	if exeErr != nil {
+		// The one MCP server the limited agent is given must be the running
+		// binary, never a PATH guess; fail closed instead.
+		return &extagent.Limits{Instructions: instructions}, nil, fmt.Errorf("Marshal's thread tools could not start: %v", exeErr)
+	}
+	args := []string{"mcp"}
+	if rt.toolServer != nil {
+		args = append(args, "--thread-socket", rt.toolServer.Path())
+	}
+	limits := &extagent.Limits{
+		Instructions: instructions,
+		Command:      executable,
+		Args:         args,
+	}
+	if rt.toolServer == nil {
+		reason := rt.threadServerFailure()
+		limits.Connected = func(context.Context) error { return errors.New(reason) }
+		return limits, nil, nil
+	}
+	srv := rt.toolServer
+	limits.Connected = srv.Connected
+	return limits, srv, nil
+}
+
+// threadProjectDenied is a thread's project that external agents may not run
+// in: the refusal names it, rather than the working folder.
+type threadProjectDenied struct{ title, root string }
+
+func (e threadProjectDenied) Error() string { return e.RefusalMessage() }
+func (e threadProjectDenied) RefusalMessage() string {
+	return fmt.Sprintf("%s may not run in %s yet. Allow it with: marshal agents allow %s", e.title, e.root, e.root)
+}
+
+// threadAllowed answers whether external agents may run in every one of a
+// thread's projects: each must be trusted or on the allow-list. With several
+// projects the refusal names the first one that is not.
+func (rt *Runtime) threadAllowed(name string, roots []string) (bool, error) {
+	projects := trust.NewAgentProjects(rt.DataDir)
+	store := trust.NewStore(config.DataDir(rt.HomeDir))
+	rt.mu.Lock()
+	cfg := rt.Config
+	state := rt.State
+	workingDir := rt.WorkingDir
+	rt.mu.Unlock()
+	title := name
+	if agent, err := cfg.ExternalAgent(name); err == nil {
+		title = agent.Title(name)
+	}
+	if len(roots) == 0 {
+		// A thread with no registered project still runs in a folder: fail
+		// closed unless that folder is trusted or allowed, as an ordinary
+		// session does.
+		roots = []string{workingDir}
+	}
+	for _, root := range roots {
+		allowed, err := projects.Allowed(root)
+		if err != nil {
+			return false, err
+		}
+		if allowed {
+			continue
+		}
+		if state != nil && state.Trusted() && filepath.Clean(root) == filepath.Clean(workingDir) {
+			continue
+		}
+		decision, _, err := trust.Evaluate(store, root)
+		if err != nil {
+			return false, err
+		}
+		if decision == trust.DecisionTrustPermanent || decision == trust.DecisionTrustSession {
+			continue
+		}
+		return false, threadProjectDenied{title: title, root: root}
+	}
+	return true, nil
 }
 
 // agentSecrets is where this runtime keeps agents' keys: the injected

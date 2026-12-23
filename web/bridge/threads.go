@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"marshal/web/bridge/contract"
+	"marshal/web/threadnotice"
 )
 
 // threadIdleTimeout is how long a thread's session lives after its last turn (T35).
@@ -38,23 +39,12 @@ const (
 
 // threadRestartNotice is the line put in front of the first message after a
 // lost session, so the agent knows its earlier turns are gone.
-const threadRestartNotice = "This conversation was started again and its earlier turns are gone. The person's last messages were:"
+const threadRestartNotice = threadnotice.Restart
 
 // composeThreadNotice builds the body of the first message after a session
 // restart: the notice, the person's recent messages and the message itself.
 func composeThreadNotice(recent []string, text string, hasDocuments bool) string {
-	var b strings.Builder
-	b.WriteString(threadRestartNotice)
-	for _, line := range recent {
-		b.WriteString("\n- ")
-		b.WriteString(line)
-	}
-	if hasDocuments {
-		b.WriteString("\nIts documents are saved. Read them with thread_documents and thread_read_document.")
-	}
-	b.WriteString("\n\n")
-	b.WriteString(text)
-	return b.String()
+	return threadnotice.Compose(recent, text, hasDocuments)
 }
 
 // threadRetry is one thread's delivery backoff after a failed attempt.
@@ -404,6 +394,20 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		}
 	}
 	additional := s.projectRootsForSession(projectIDs)
+	runner := strings.TrimSpace(current.Runner)
+	// openNew opens a new session on the thread's child. A thread run by an
+	// external agent sends the agent and its first options on session/new,
+	// after checking the child advertises the capability, as Fleet's spawn
+	// does; a thread run by Marshal opens an ordinary session.
+	openNew := func(options map[string]string) (string, error) {
+		if runner == "" {
+			return pc.reg.NewWithAdditionalDirectories(ctx, AgentPath(workDir), "", additional)
+		}
+		if !threadChildRunsExternalAgents(pc) {
+			return "", fmt.Errorf("This daemon's marshal cannot run external agents yet.")
+		}
+		return pc.reg.NewThread(ctx, AgentPath(workDir), additional, runner, options)
+	}
 	if current.SessionID != "" {
 		err := pc.reg.ResumeWithAdditionalDirectories(ctx, AgentPath(workDir), current.SessionID, additional)
 		if err == nil {
@@ -413,7 +417,7 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		if !isCoordinatorUnknownSession(err) {
 			return nil, recordFailure(err), err
 		}
-		replacement, nerr := pc.reg.NewWithAdditionalDirectories(ctx, AgentPath(workDir), "", additional)
+		replacement, nerr := openNew(current.Options)
 		if nerr != nil {
 			return nil, recordFailure(nerr), nerr
 		}
@@ -424,6 +428,9 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 			r.NoticeRequestID = ""
 			r.NoticeText = ""
 			r.NoticeSource = ""
+			if runner != "" {
+				r.Options = nil
+			}
 			return true
 		})
 		if uerr != nil {
@@ -434,12 +441,17 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		updated = s.applyThreadOptions(ctx, pc.reg, updated)
 		return pc.reg, updated, nil
 	}
-	sessionID, err := pc.reg.NewWithAdditionalDirectories(ctx, AgentPath(workDir), "", additional)
+	sessionID, err := openNew(current.Options)
 	if err != nil {
 		return nil, recordFailure(err), err
 	}
 	updated, uerr := svc.store.Update(current.ID, func(r *threadRecord) bool {
 		r.SessionID = sessionID
+		if runner != "" {
+			// A thread on an external agent sent its first options on
+			// session/new: plan 1's SetAgentOption step has nothing left to do.
+			r.Options = nil
+		}
 		return true
 	})
 	if uerr != nil {
@@ -447,6 +459,14 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 	}
 	updated = s.applyThreadOptions(ctx, pc.reg, updated)
 	return pc.reg, updated, nil
+}
+
+// threadChildRunsExternalAgents reports whether a thread's child advertised
+// the externalAgents capability at its handshake.
+func threadChildRunsExternalAgents(pc *projectChild) bool {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	return pc.caps["externalAgents"]
 }
 
 // threadDeliver hands the thread's waiting message to its agent, starting the
@@ -490,7 +510,11 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	case current.NoticeRequestID == msg.RequestID && current.NoticeSource != "":
 		// The same request ID with different content: send the message as it
 		// is and leave the stored fields alone; admission answers the conflict.
-	case current.RestartedAt != nil && current.ActiveAt.Before(*current.RestartedAt):
+	case current.RestartedAt != nil && current.NoticeRequestID == "":
+		// The first message after the restart carries the restart notice. The
+		// notice marker is what proves none has been sent yet: comparing
+		// ActiveAt with RestartedAt races the previous turn's end, which can
+		// record its activity at the same instant as the restart.
 		recent, rerr := svc.store.Recent(id)
 		if rerr != nil {
 			// The restart notice must reach the agent, and the body cannot be
@@ -810,6 +834,47 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("DELETE /api/threads/{id}", s.threadDelete)
 }
 
+// threadRunnerRefusal refuses a thread's runner with the reason in words.
+type threadRunnerRefusal struct{ message string }
+
+func (e threadRunnerRefusal) Error() string { return e.message }
+func (e threadRunnerRefusal) Unwrap() error { return errThreadUnsupportedRunner }
+
+// validateThreadRunner answers whether runner can run a thread on this host:
+// it must be configured and Marshal must have proved it can be limited.
+func (s *Server) validateThreadRunner(ctx context.Context, runner string) error {
+	if s.fleet == nil {
+		return ErrCoordinatorUnavailable
+	}
+	raw, err := s.fleet.controlCall(ctx, "config/external_agents", map[string]any{}, false)
+	if err != nil {
+		var unsupported ErrUnsupported
+		if errors.As(err, &unsupported) {
+			return threadRunnerRefusal{message: "This daemon's marshal cannot run external agents yet."}
+		}
+		// The control agent is not answering, rather than refusing this
+		// runner: a client distinguishes it from a bad runner.
+		return fmt.Errorf("%w: %v", ErrCoordinatorUnavailable, err)
+	}
+	var answer contract.ExternalAgents
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		// Decoding the control agent's answer failed, not the runner choice.
+		return fmt.Errorf("%w: decode the external agents answer: %v", ErrCoordinatorUnavailable, err)
+	}
+	entry, ok := answer.Agents[runner]
+	if !ok {
+		return threadRunnerRefusal{message: runner + " is not configured."}
+	}
+	if !entry.Plans {
+		message := entry.PlansProblem
+		if message == "" {
+			message = "Marshal has not tested planning with this agent yet."
+		}
+		return threadRunnerRefusal{message: message}
+	}
+	return nil
+}
+
 // writeThreadError maps a thread error onto the statuses a client distinguishes.
 func writeThreadError(w http.ResponseWriter, err error) {
 	status, code := http.StatusBadRequest, "invalid_input"
@@ -837,7 +902,11 @@ func writeThreadError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrCoordinatorUnavailable):
 		status, code = http.StatusServiceUnavailable, "unavailable"
 	}
-	writeJSON(w, status, map[string]string{"error": code})
+	body := map[string]string{"error": code}
+	if errors.Is(err, errThreadUnsupportedRunner) && err != errThreadUnsupportedRunner {
+		body["message"] = err.Error()
+	}
+	writeJSON(w, status, body)
 }
 
 func (s *Server) threadList(w http.ResponseWriter, _ *http.Request) {
@@ -870,9 +939,12 @@ func (s *Server) threadCreate(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if strings.TrimSpace(body.Runner) != "" {
-		writeThreadError(w, errThreadUnsupportedRunner)
-		return
+	if runner := strings.TrimSpace(body.Runner); runner != "" {
+		if err := s.validateThreadRunner(r.Context(), runner); err != nil {
+			writeThreadError(w, err)
+			return
+		}
+		body.Runner = runner
 	}
 	if projectID := strings.TrimSpace(body.ProjectID); projectID != "" {
 		if s.fleet == nil || s.fleet.ws == nil {

@@ -285,6 +285,12 @@ type sessionParams struct {
 	// It is re-sent on load and resume so a restored reviewer keeps the
 	// binding its spawn gave it; nil omits it for every other session.
 	OCRWorker *factoryOCRWorkerBinding `json:"ocrWorker,omitempty"`
+	// ExternalAgent runs the session's turns on a named external agent, and
+	// ExternalAgentOptions are its first model and effort choices. A thread
+	// sends both on session/new only: a resume keeps the agent the session
+	// was made with.
+	ExternalAgent        string            `json:"externalAgent,omitempty"`
+	ExternalAgentOptions map[string]string `json:"externalAgentOptions,omitempty"`
 }
 
 // New creates a session (session/new), or resumes an existing one when
@@ -301,18 +307,61 @@ func (r *Registry) NewWithAdditionalDirectories(ctx context.Context, cwd AgentPa
 	if err != nil {
 		return "", err
 	}
+	if err := r.decodeTrackedNew(res, cwd, additional); err != nil {
+		return "", err
+	}
+	// The id is the only field New answers with.
 	var out struct {
 		SessionID string `json:"sessionId"`
 	}
 	if err := json.Unmarshal(res, &out); err != nil {
 		return "", fmt.Errorf("bridge: decode session/new result: %w", err)
 	}
+	return out.SessionID, nil
+}
+
+// NewThread opens a new session on a thread's child with the external agent
+// and its first options. Only session/new carries them; a resume keeps the
+// agent the session was made with.
+func (r *Registry) NewThread(ctx context.Context, cwd AgentPath, additional []string, agent string, options map[string]string) (string, error) {
+	res, err := r.child.Request(ctx, "session/new", sessionParams{
+		Cwd:                   cwd,
+		MCPServers:            &[]json.RawMessage{},
+		AdditionalDirectories: additional,
+		ClientTrust:           r.ClientTrust,
+		ExternalAgent:         agent,
+		ExternalAgentOptions:  options,
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := r.decodeTrackedNew(res, cwd, additional); err != nil {
+		return "", err
+	}
+	var out struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		return "", fmt.Errorf("bridge: decode session/new result: %w", err)
+	}
+	return out.SessionID, nil
+}
+
+// decodeTrackedNew reads a session/new answer, tracks the session and records
+// the additional directories it was opened with.
+func (r *Registry) decodeTrackedNew(res json.RawMessage, cwd AgentPath, additional []string) error {
+	var out struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		return fmt.Errorf("bridge: decode session/new result: %w", err)
+	}
 	if out.SessionID == "" {
-		return "", errors.New("bridge: session/new returned empty sessionId")
+		return errors.New("bridge: session/new returned empty sessionId")
 	}
 	r.track(out.SessionID, cwd)
 	r.setAdditionalDirectories(out.SessionID, additional)
-	return out.SessionID, nil
+	return nil
 }
 
 // setAdditionalDirectories records the extra roots a session was opened or

@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -63,11 +64,20 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	fs.SetOutput(stderr)
 	credentialFile := fs.String("credential-file", "", "the 0600 file holding this MCP client's credential")
 	socket := fs.String("socket", "", "the daemon's socket (default: this user's daemon socket)")
+	threadSocket := fs.String("thread-socket", "", "relay stdio to Marshal's thread tool server on this unix socket")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if rest := fs.Args(); len(rest) > 0 {
 		return fmt.Errorf("marshal mcp: unexpected argument %q", rest[0])
+	}
+	if *threadSocket != "" {
+		if *credentialFile != "" || *socket != "" {
+			return errors.New("marshal mcp: --thread-socket cannot be used with --credential-file or --socket")
+		}
+		// A thread's tools are the daemon's own registry reached over the
+		// thread's private socket: no credential is taken or sent.
+		return mcpRelay(ctx, threadSocketPoster{path: *threadSocket}, "", stdin, stdout, stderr)
 	}
 	if *credentialFile == "" {
 		return errors.New("marshal mcp: --credential-file is required")
@@ -86,6 +96,71 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	}
 
 	return mcpRelay(ctx, mcpClientFor(path), credential, stdin, stdout, stderr)
+}
+
+// threadSocketPoster relays one MCP line to a thread's tool server over its
+// unix socket. A request opens a connection, writes the line and waits for the
+// answer with the same id; a notification is written and the connection is
+// closed, since the server answers it with nothing.
+type threadSocketPoster struct {
+	path string
+}
+
+// PostMCP implements mcpPoster against the thread socket.
+func (p threadSocketPoster) PostMCP(ctx context.Context, _ string, body []byte) (int, []byte, error) {
+	line := strings.TrimSpace(string(body))
+	if line == "" {
+		return http.StatusAccepted, nil, nil
+	}
+	requestID, isRequest := mcpRequestID(line)
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", p.path)
+	if err != nil {
+		return 0, nil, fmt.Errorf("marshal mcp: dial the thread socket: %w", err)
+	}
+	defer conn.Close()
+
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-stop:
+		}
+	}()
+	if _, err := io.WriteString(conn, line+"\n"); err != nil {
+		return 0, nil, fmt.Errorf("marshal mcp: write the thread socket: %w", err)
+	}
+	if !isRequest {
+		return http.StatusAccepted, nil, nil
+	}
+
+	reader := bufio.NewReader(conn)
+	for {
+		answer, err := reader.ReadBytes('\n')
+		if trimmed := bytes.TrimSpace(answer); len(trimmed) > 0 {
+			if sameMCPID(trimmed, requestID) {
+				return http.StatusOK, append([]byte(nil), trimmed...), nil
+			}
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return 0, nil, ctx.Err()
+			}
+			return 0, nil, fmt.Errorf("marshal mcp: the thread socket closed before answering: %w", err)
+		}
+	}
+}
+
+// sameMCPID reports whether one answer line carries the request's id.
+func sameMCPID(answer []byte, id json.RawMessage) bool {
+	var envelope struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal(answer, &envelope); err != nil {
+		return false
+	}
+	return bytes.Equal(bytes.TrimSpace(envelope.ID), bytes.TrimSpace(id))
 }
 
 // mcpRelay is the loop: one line in, one POST, one line out. Every line is

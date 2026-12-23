@@ -11340,6 +11340,7 @@ NewWorkModel _externalComposerModel({required bool withOptions}) =>
           'claude-agent': contract.ExternalAgent(
             command: 'claude-agent',
             title: 'Claude Agent',
+            plans: true,
             options: withOptions ? _agentOptions().options : null,
           ),
         },

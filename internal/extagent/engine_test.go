@@ -129,6 +129,13 @@ type fixture struct {
 
 func newFixture(t *testing.T, opts ...extagent.Option) *fixture {
 	t.Helper()
+	return newFixtureWith(t, nil, opts...)
+}
+
+// newFixtureWith is newFixture with a hook that may change the engine's
+// dependencies before it is built.
+func newFixtureWith(t *testing.T, configure func(*extagent.Deps), opts ...extagent.Option) *fixture {
+	t.Helper()
 	f := &fixture{
 		t:       t,
 		dir:     t.TempDir(),
@@ -138,7 +145,7 @@ func newFixture(t *testing.T, opts ...extagent.Option) *fixture {
 		cfg:     config.ExternalAgentConfig{Label: "Claude Code", Command: "claude"},
 	}
 	f.state = session.New(config.Default(), f.dir, time.Unix(1000, 0), session.Persistence{})
-	f.engine = extagent.New(extagent.Deps{
+	deps := extagent.Deps{
 		Name:  "claude-code",
 		State: f.state,
 		Resolve: func() (config.ExternalAgentConfig, error) {
@@ -173,7 +180,11 @@ func newFixture(t *testing.T, opts ...extagent.Option) *fixture {
 			f.snapshots++
 			f.mu.Unlock()
 		},
-	}, opts...)
+	}
+	if configure != nil {
+		configure(&deps)
+	}
+	f.engine = extagent.New(deps, opts...)
 	t.Cleanup(func() { _ = f.engine.Close() })
 	return f
 }

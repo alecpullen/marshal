@@ -1177,6 +1177,7 @@ void main() {
             '"keys":["ANTHROPIC_API_KEY"],"ownSignIn":false,'
             '"program":"claude","programEnv":"CLAUDE_CODE_ACP",'
             '"askMode":"ask","actMode":"act","title":"Claude Code",'
+            '"plans":false,'
             '"signIn":"claude login"}},'
             '"detected":[{"id":"codex","title":"Codex",'
             '"command":"codex-acp","installed":false,'

@@ -31,8 +31,10 @@ const (
 // toolCall is one call as the updates so far describe it.
 type toolCall struct {
 	ID, Kind, Title, Command string
-	Paths                    []string
-	Diff                     string
+	// Name is the tool's own name, from the adapter's _meta, when it said.
+	Name  string
+	Paths []string
+	Diff  string
 }
 
 // transcript writes one turn's updates into the session. Its methods run on
@@ -46,6 +48,12 @@ type transcript struct {
 	// change the agent makes itself is seen. It runs on the read goroutine and
 	// must not block on the connection.
 	onOptions func([]acpwire.AgentOption)
+	// kind is the agent's limits form, used to read its _meta tool name.
+	kind string
+	// limited reports that this turn is held to Marshal's tools: a call that is
+	// not one of them is reported to onViolation.
+	limited     bool
+	onViolation func(name string)
 
 	// mu guards calls, order and the mode fields, which known and agentMode
 	// read from another goroutine. update and finish hold it for the whole of
@@ -121,6 +129,15 @@ func extToolName(kind string) string {
 	return "ext.other"
 }
 
+// displayName is the name a call's row carries: a Marshal tool's own name in a
+// limited session, else the kind's name.
+func (t *transcript) displayName(cs *callState) string {
+	if t.limited && marshalTool(cs.call.Name) {
+		return marshalToolName(cs.call.Name)
+	}
+	return extToolName(cs.call.Kind)
+}
+
 // textBlock is a content block carrying text, the only kind the session reads.
 type textBlock struct {
 	Type string `json:"type"`
@@ -153,6 +170,7 @@ type toolCallUpdate struct {
 	Content    []toolContentBlock `json:"content"`
 	Locations  []toolLocation     `json:"locations"`
 	RawInput   json.RawMessage    `json:"rawInput"`
+	Meta       json.RawMessage    `json:"_meta"`
 }
 
 // updateConfigOption is the part of a config option a mode change or an agent
@@ -410,15 +428,23 @@ func (t *transcript) toolUpdate(u toolCallUpdate) {
 		t.order = append(t.order, u.ToolCallID)
 	}
 	cs.call.ID = u.ToolCallID
+	if u.Meta != nil {
+		if named := toolName(t.kind, u.Meta); named != "" {
+			cs.call.Name = named
+		}
+	}
 	cs.merge(u)
 
 	if newCall {
+		if t.limited && t.onViolation != nil && !marshalTool(cs.call.Name) {
+			t.onViolation(cs.call.Name)
+		}
 		cs.step = t.ensureToolStep()
 		// The prose before a call is what the agent said it was about to do.
 		if text := t.takeText(); text != "" {
 			t.state.AddNarration(cs.step, redact.Secrets(text))
 		}
-		name := extToolName(cs.call.Kind)
+		name := t.displayName(cs)
 		t.state.SetActiveToolCall(session.ActiveToolCall{
 			Name:       name,
 			Args:       cs.argsJSON(),
@@ -600,7 +626,7 @@ func (t *transcript) finishCall(cs *callState, errText string) {
 	t.state.ClearActiveToolCallID(cs.call.ID)
 	t.state.LogToolCall(registry.AuditEvent{
 		Timestamp:     t.now(),
-		ToolName:      extToolName(cs.call.Kind),
+		ToolName:      t.displayName(cs),
 		Args:          json.RawMessage(cs.argsJSON()),
 		ResultContent: redact.Secrets(cs.content),
 		Duration:      t.now().Sub(cs.started),

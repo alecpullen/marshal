@@ -108,7 +108,7 @@ ExternalAgents configured(Map<String, String> agents) =>
     ExternalAgents.fromJson({
       'agents': {
         for (final MapEntry(key: name, value: title) in agents.entries)
-          name: {'command': name, 'title': title},
+          name: {'command': name, 'title': title, 'plans': false},
       },
       'detected': <Object?>[],
       'projects': <Object?>[],

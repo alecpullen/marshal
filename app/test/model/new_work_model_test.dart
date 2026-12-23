@@ -69,12 +69,14 @@ ExternalAgent _agent(String title, {String? problem, String? label}) =>
       title: title,
       label: label,
       problem: problem,
+      plans: false,
     );
 
 /// One configured agent that last offered a model and an effort.
 ExternalAgent _agentWithOptions(String title) => ExternalAgent(
   command: title.toLowerCase().replaceAll(' ', '-'),
   title: title,
+  plans: false,
   options: const [
     AgentOption(
       id: 'model',

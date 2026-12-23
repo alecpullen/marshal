@@ -62,6 +62,14 @@ type Agent struct {
 	// initialize: delete, close and resume. One it does not name is offered
 	// as method not found, as an agent that has not got it would.
 	Capabilities map[string]bool
+	// Version is what agentInfo reports; empty reports "1", unless
+	// OmitVersion leaves it out.
+	Version     string
+	OmitVersion bool
+	// OnSession, when set, runs when the engine opens or loads a session,
+	// before the answer is returned. A test uses it to act as the agent
+	// connecting to Marshal's tool server there.
+	OnSession func(method string, params json.RawMessage) error
 	// Turn runs one prompt; it sends updates and requests through the Turn.
 	Turn func(t *Turn, text string) (stopReason string, err error)
 
@@ -210,17 +218,24 @@ func (s *server) initialize() map[string]any {
 			sessionCapabilities[name] = map[string]any{}
 		}
 	}
+	agentInfo := map[string]any{
+		"name":  "extagenttest",
+		"title": "Scripted Agent",
+	}
+	if !s.agent.OmitVersion {
+		version := s.agent.Version
+		if version == "" {
+			version = "1"
+		}
+		agentInfo["version"] = version
+	}
 	return map[string]any{
 		"protocolVersion": 1,
 		"agentCapabilities": map[string]any{
 			"loadSession":         s.agent.LoadSession,
 			"sessionCapabilities": sessionCapabilities,
 		},
-		"agentInfo": map[string]any{
-			"name":    "extagenttest",
-			"title":   "Scripted Agent",
-			"version": "1",
-		},
+		"agentInfo": agentInfo,
 	}
 }
 
@@ -241,6 +256,11 @@ func (s *server) newSession(params json.RawMessage) (any, error) {
 	sess := s.agent.addSession(p.Cwd)
 	answer := map[string]any{"sessionId": sess.id}
 	s.configOptionsAnswer(sess, answer)
+	if s.agent.OnSession != nil {
+		if err := s.agent.OnSession(methodNewSession, params); err != nil {
+			return nil, err
+		}
+	}
 	return answer, nil
 }
 
@@ -334,6 +354,11 @@ func (s *server) loadSession(ctx context.Context, params json.RawMessage) (any, 
 	turn.Text("earlier in this conversation")
 	answer := map[string]any{"sessionId": sess.id}
 	s.configOptionsAnswer(sess, answer)
+	if s.agent.OnSession != nil {
+		if err := s.agent.OnSession(methodLoadSession, params); err != nil {
+			return nil, err
+		}
+	}
 	return answer, nil
 }
 
@@ -630,6 +655,30 @@ func (t *Turn) Text(s string) {
 	t.Update(map[string]any{
 		"sessionUpdate": "agent_message_chunk",
 		"content":       map[string]any{"type": "text", "text": s},
+	})
+}
+
+// ToolCall sends a tool_call update: name is the tool's own name, put where
+// Claude's adapter puts it in _meta; an empty name leaves _meta out.
+func (t *Turn) ToolCall(id, name, kind, title string) {
+	v := map[string]any{
+		"sessionUpdate": "tool_call",
+		"toolCallId":    id,
+		"kind":          kind,
+		"title":         title,
+	}
+	if name != "" {
+		v["_meta"] = map[string]any{"claudeCode": map[string]any{"toolName": name}}
+	}
+	t.Update(v)
+}
+
+// ToolCallUpdate sends a status update for a tool call.
+func (t *Turn) ToolCallUpdate(id, status string) {
+	t.Update(map[string]any{
+		"sessionUpdate": "tool_call_update",
+		"toolCallId":    id,
+		"status":        status,
 	})
 }
 

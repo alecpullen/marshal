@@ -25,8 +25,11 @@ final _notAllowed = bridgeFailure(
   '"code":"agent_not_allowed"}',
 );
 
-ExternalAgent _claude() =>
-    ExternalAgent(command: 'claude-agent-acp', title: 'Claude Agent');
+ExternalAgent _claude() => ExternalAgent(
+  command: 'claude-agent-acp',
+  title: 'Claude Agent',
+  plans: true,
+);
 
 /// A composer on one configured agent — the project's default — whose first
 /// start the bridge refuses for D5's permission.

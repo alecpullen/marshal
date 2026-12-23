@@ -546,6 +546,7 @@ type factoryPrincipal struct {
 	SessionID       string
 	WorkerID        string
 	Role            string
+	ThreadID        string
 	AuthorityOrigin string
 	// MergeStanding is the record the standing merge authority this operation
 	// ran under was made of, when it ran under one. The journal words it into
@@ -596,6 +597,7 @@ func (p *factoryPrincipal) provenance(decisionID string) *FactoryProvenance {
 		Role:            p.Role,
 		AuthorityOrigin: p.AuthorityOrigin,
 		Actor:           p.journalledActor(),
+		ThreadID:        p.ThreadID,
 	}
 }
 
@@ -659,6 +661,7 @@ func (b MarshalSessionBinding) principal(capability string, access MarshalFactor
 		SessionID:       b.SessionID,
 		WorkerID:        b.WorkerID,
 		Role:            b.Role,
+		ThreadID:        b.ThreadID,
 		Action:          capability,
 		Authority:       authority,
 		AuthorityOrigin: factoryAuthorityOriginStanding,

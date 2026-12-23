@@ -144,7 +144,13 @@ void main() {
     final model = _model(
       setup: const HostSetup(host: 'local', reachable: true, hasProject: true),
       agents: (project) async => const ExternalAgents(
-        agents: {'goose': ExternalAgent(command: 'goose', title: 'Goose')},
+        agents: {
+          'goose': ExternalAgent(
+            command: 'goose',
+            title: 'Goose',
+            plans: false,
+          ),
+        },
         detected: [],
         projects: [],
         keyStore: '',

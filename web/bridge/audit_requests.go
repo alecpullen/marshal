@@ -409,6 +409,9 @@ var mcpToolReadOnly = map[string]bool{
 
 	coordinatorToolAttention:   true,
 	coordinatorToolAssignments: true,
+
+	threadToolDocuments:    true,
+	threadToolReadDocument: true,
 }
 
 // mcpToolChangesState reports whether a call of name is a change.

@@ -102,6 +102,9 @@ type externalAgentView struct {
 	// task 6).
 	Version string `json:"version,omitempty"`
 	Changed bool   `json:"changed,omitempty"`
+	// Plans says this agent can run a thread, and PlansProblem is why not.
+	Plans        bool   `json:"plans"`
+	PlansProblem string `json:"plansProblem,omitempty"`
 }
 
 // detectedAgentView is one known agent as this machine has it.
@@ -139,7 +142,7 @@ type externalAgentWrite struct {
 
 // externalAgentWriteKeys are the keys config/set_external_agents refuses: the
 // read-only facts of a view, and the two fields only their own methods write.
-var externalAgentWriteKeys = []string{"env", "secrets", "title", "envNames", "keys", "ownSignIn", "signIn", "problem", "version", "changed", "options"}
+var externalAgentWriteKeys = []string{"env", "secrets", "title", "envNames", "keys", "ownSignIn", "signIn", "problem", "version", "changed", "options", "plans", "plansProblem"}
 
 // externalAgentToWrite is one configured entry as a write.
 func externalAgentToWrite(a config.ExternalAgentConfig) externalAgentWrite {
@@ -341,7 +344,8 @@ func (m *ConfigManager) externalAgentView(cfg config.Config, name string, agent 
 	// The catalog fills in what only it knows for a command it names: the keys
 	// Marshal may hold, whether the agent signs in with its own program, and
 	// the program to run. Anything else is its own command.
-	if known, ok := catalogFor(agent.Command); ok {
+	known, knownOK := catalogFor(agent.Command)
+	if knownOK {
 		view.Keys = known.Keys
 		view.OwnSignIn = known.OwnSignIn
 		view.SignIn = known.SignIn
@@ -357,7 +361,24 @@ func (m *ConfigManager) externalAgentView(cfg config.Config, name string, agent 
 	if rec, changed := m.agentChanged(agent.Command); rec.ID != "" {
 		view.Version, view.Changed = rec.Version, changed
 	}
+	view.Plans, view.PlansProblem = agentPlans(known, knownOK, view.Problem, view.Version)
 	return view
+}
+
+// agentPlans answers whether an agent can run a thread, and if not, why: the
+// problem it already has, a catalog entry whose limits were never proved, or an
+// installed version older than the one the limits were proved on.
+func agentPlans(known extagent.Known, knownOK bool, problem, version string) (bool, string) {
+	if problem != "" {
+		return false, problem
+	}
+	if !knownOK || known.Limits == "" {
+		return false, "Marshal has not tested planning with this agent yet."
+	}
+	if version != "" && !extagent.VersionAtLeast(version, known.LimitsFrom) {
+		return false, fmt.Sprintf("Update it: planning needs version %s or later.", known.LimitsFrom)
+	}
+	return true, ""
 }
 
 // agentProblem answers why a turn on this entry would be refused now: the

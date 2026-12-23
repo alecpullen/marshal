@@ -19,6 +19,11 @@ type Known struct {
 	// what to run, not how an agent asks before it acts. An agent with none is
 	// installed with no modes, and its user chooses them after a test.
 	RegistryIDs []string
+	// Limits is how the agent is held to Marshal's tools: "claude" for claude-agent-acp.
+	// Empty means it cannot be, and it may not run a thread.
+	Limits string
+	// LimitsFrom is the oldest adapter version the limits were proved on.
+	LimitsFrom string
 }
 
 // Catalog is every known agent, in the order it is offered.
@@ -43,6 +48,8 @@ func Catalog() []Known {
 			OwnSignIn:  true,
 			SignIn:     "claude",
 			Docs:       "https://github.com/anthropics/claude-code",
+			Limits:     "claude",
+			LimitsFrom: "0.119.2",
 		},
 		{
 			ID:          "codex",

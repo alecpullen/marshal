@@ -42,7 +42,9 @@ ExternalAgent _configured(
   String signIn = '',
   String version = '',
   bool changed = false,
+  bool plans = false,
 }) => ExternalAgent(
+  plans: plans,
   label: label,
   command: command,
   args: args,

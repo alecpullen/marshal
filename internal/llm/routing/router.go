@@ -179,7 +179,7 @@ func (r *StaticRouter) ResolveRoleIfBound(role AgentRole) (Route, bool) {
 	}
 	bound := (FastRoles[role] && r.config.FastModel != "") ||
 		(ReviewerRoles[role] && r.config.ReviewerModel != "") ||
-		(role == RoleCoordinator && r.config.MarshalModel != "") ||
+		((role == RoleCoordinator || role == RoleThread) && r.config.MarshalModel != "") ||
 		(role == RoleImplementer && r.config.DefaultModel != "")
 	if !bound {
 		return Route{}, false

@@ -357,6 +357,18 @@ func (m *Manager) Close() error {
 }
 
 func (m *Manager) RegisterTools(reg *registry.Registry) error {
+	return m.registerTools(reg, nil)
+}
+
+// RegisterBuiltinStudioTools registers only the built-in Studio client's
+// tools, skipping every user-configured server. A restricted registry (a
+// Marshal thread's planning view) uses it so a late Studio attach cannot widen
+// what the session may call.
+func (m *Manager) RegisterBuiltinStudioTools(reg *registry.Registry) error {
+	return m.registerTools(reg, func(c caller) bool { return m.builtinStudio[c] })
+}
+
+func (m *Manager) registerTools(reg *registry.Registry, include func(caller) bool) error {
 	threshold := 0
 	if m.config != nil {
 		threshold = m.config.MCP.DisclosureThresholdTools
@@ -373,6 +385,9 @@ func (m *Manager) RegisterTools(reg *registry.Registry) error {
 	var pending []pendingTool
 
 	for _, client := range m.clients {
+		if include != nil && !include(client) {
+			continue
+		}
 		source := ""
 		if m.builtinStudio[client] {
 			source = registry.ToolSourceMarshalStudio

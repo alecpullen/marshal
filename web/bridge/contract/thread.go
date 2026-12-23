@@ -40,6 +40,42 @@ type Thread struct {
 	CreatedAt   time.Time  `json:"createdAt"`
 	// ActiveAt is when a message was last sent or a turn last ended. Lists sort by it.
 	ActiveAt time.Time `json:"activeAt"`
+	// Documents is how many documents the thread has.
+	Documents int `json:"documents,omitempty"`
+	// ItemIDs are the drafts this thread made, for display.
+	ItemIDs []string `json:"itemIds,omitempty"`
+}
+
+// ThreadDocumentKind is what a thread document is.
+type ThreadDocumentKind string
+
+const (
+	ThreadSpec ThreadDocumentKind = "spec"
+	ThreadPlan ThreadDocumentKind = "plan"
+)
+
+// ThreadDocument is one document of a thread, without its text.
+type ThreadDocument struct {
+	ID      string             `json:"id"`
+	Kind    ThreadDocumentKind `json:"kind"`
+	Title   string             `json:"title"`
+	Order   int                `json:"order"` // plans, in build order from 1; 0 for the spec
+	Version int                `json:"version"`
+	Bytes   int                `json:"bytes"`
+	SHA256  string             `json:"sha256"` // of the text
+	SavedAt time.Time          `json:"savedAt"`
+}
+
+// ThreadDocuments is GET /api/threads/{id}/documents: the spec, then the plans in order.
+type ThreadDocuments struct {
+	Documents []ThreadDocument `json:"documents"`
+}
+
+// ThreadDocumentText is GET /api/threads/{id}/documents/{document}, with ?version= for an
+// earlier one.
+type ThreadDocumentText struct {
+	Document ThreadDocument `json:"document"`
+	Text     string         `json:"text"`
 }
 
 // ThreadList is GET /api/threads, newest ActiveAt first.

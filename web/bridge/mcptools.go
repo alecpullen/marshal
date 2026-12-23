@@ -34,6 +34,11 @@ func mcpToolDefinitions() []map[string]any {
 // caller is shown and never what it may do: an unlisted tool is refused exactly
 // as it always was.
 func mcpToolDefinitionsFor(p mcpPrincipal, auth *factoryMCPAuthorizer) []map[string]any {
+	if p.Builtin && strings.TrimSpace(p.Binding.ThreadID) != "" {
+		// A thread is offered exactly the tools it may call, whatever the
+		// project's or its session's settings say.
+		return threadMCPToolDefinitions()
+	}
 	return append(fleetMCPToolDefinitions(), factoryToolsFor(p, auth)...)
 }
 
@@ -127,6 +132,17 @@ func (s *Server) mcpToolCall(w http.ResponseWriter, r *http.Request, c MCPClient
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		writeRPC(w, req.ID, nil, &rpcError{rpcInvalidParams, "parse arguments"})
 		return
+	}
+	if threadID := s.toolPrincipal(c).Binding.ThreadID; threadID != "" {
+		rec, args, err := s.admitThreadCall(threadID, p.Name, p.Arguments)
+		if err != nil {
+			writeFactoryToolFailure(w, req.ID, threadToolFailure(err))
+			return
+		}
+		if s.threadToolCall(w, req.ID, rec, p.Name, args) {
+			return
+		}
+		p.Arguments = args
 	}
 	// One record per state-changing tool call, under the tool's name and the
 	// client's own id (who-did-what D4): /mcp's envelope names the tool, so a

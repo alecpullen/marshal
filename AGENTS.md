@@ -267,6 +267,8 @@ Tools & safety
   internal/tools/native/sudo.go   the one privileged-execution path: password on stdin,
                            never argv or env, and no PTY
   internal/tools/{patch,policy,mcp,desktop}
+  internal/toolserver/      the MCP server a limited external agent reaches a
+                           thread's registry over, on a private unix socket
   internal/capture/         display detection and the grim/screencapture backends
                            behind `image.capture`; the image producers are
                            `image.view`, `image.capture` and `browser.screenshot`

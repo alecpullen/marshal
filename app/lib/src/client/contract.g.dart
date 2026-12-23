@@ -9035,6 +9035,8 @@ class ExternalAgent {
     this.options,
     this.version,
     this.changed,
+    required this.plans,
+    this.plansProblem,
   });
 
   /// Label is the name the person gave it; Title is what it is, which the
@@ -9069,6 +9071,9 @@ class ExternalAgent {
   /// no longer the one Marshal put there.
   final String? version;
   final bool? changed;
+  /// Plans says this agent can run a thread, and PlansProblem is why not.
+  final bool plans;
+  final String? plansProblem;
 
   factory ExternalAgent.fromJson(Map<String, dynamic> json) {
     return ExternalAgent(
@@ -9108,6 +9113,8 @@ class ExternalAgent {
       ),
       version: json['version'] as String?,
       changed: json['changed'] as bool?,
+      plans: json['plans'] as bool,
+      plansProblem: json['plansProblem'] as String?,
     );
   }
 
@@ -9164,6 +9171,10 @@ class ExternalAgent {
     }
     if (changed != null) {
       json['changed'] = changed;
+    }
+    json['plans'] = plans;
+    if (plansProblem != null) {
+      json['plansProblem'] = plansProblem;
     }
     return json;
   }
@@ -13877,6 +13888,7 @@ class FactoryProvenance {
     this.role,
     this.authorityOrigin,
     this.actor,
+    this.threadID,
   });
 
   final String clientID;
@@ -13902,6 +13914,10 @@ class FactoryProvenance {
   /// and on one written by a path that records no actor, so those bytes are
   /// unchanged.
   final Actor? actor;
+  /// ThreadID is the Marshal thread whose session made the mutation, when one
+  /// did. It is appended last so an entry written before threads existed
+  /// marshals byte for byte as it always did.
+  final String? threadID;
 
   factory FactoryProvenance.fromJson(Map<String, dynamic> json) {
     return FactoryProvenance(
@@ -13920,6 +13936,7 @@ class FactoryProvenance {
         json['actor'],
         Actor.fromJson,
       ),
+      threadID: json['threadId'] as String?,
     );
   }
 
@@ -13952,6 +13969,9 @@ class FactoryProvenance {
     }
     if (actor != null) {
       json['actor'] = actor!.toJson();
+    }
+    if (threadID != null) {
+      json['threadId'] = threadID;
     }
     return json;
   }
@@ -35196,6 +35216,8 @@ class Thread {
     required this.revision,
     required this.createdAt,
     required this.activeAt,
+    this.documents,
+    this.itemIDs,
     this.rawEnums = const {},
   });
 
@@ -35223,6 +35245,10 @@ class Thread {
   final String createdAt;
   /// ActiveAt is when a message was last sent or a turn last ended. Lists sort by it.
   final String activeAt;
+  /// Documents is how many documents the thread has.
+  final int? documents;
+  /// ItemIDs are the drafts this thread made, for display.
+  final List<String>? itemIDs;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -35259,6 +35285,11 @@ class Thread {
       revision: (json['revision'] as num).toInt(),
       createdAt: json['createdAt'] as String,
       activeAt: json['activeAt'] as String,
+      documents: (json['documents'] as num?)?.toInt(),
+      itemIDs: _listOrNull(
+        json['itemIds'],
+        (value) => value as String,
+      ),
       rawEnums: rawEnums,
     );
   }
@@ -35291,6 +35322,153 @@ class Thread {
     json['revision'] = revision;
     json['createdAt'] = createdAt;
     json['activeAt'] = activeAt;
+    if (documents != null) {
+      json['documents'] = documents;
+    }
+    if (itemIDs != null) {
+      json['itemIds'] = itemIDs!;
+    }
+    return json;
+  }
+}
+
+/// ThreadDocumentKind is what a thread document is.
+enum ThreadDocumentKind {
+  threadSpec('spec'),
+  threadPlan('plan'),
+  unknown('unknown');
+
+  const ThreadDocumentKind(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static ThreadDocumentKind fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// ThreadDocument is one document of a thread, without its text.
+class ThreadDocument {
+  const ThreadDocument({
+    required this.id,
+    required this.kind,
+    required this.title,
+    required this.order,
+    required this.version,
+    required this.bytes,
+    required this.sha256,
+    required this.savedAt,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  final ThreadDocumentKind kind;
+  final String title;
+  /// plans, in build order from 1; 0 for the spec
+  final int order;
+  final int version;
+  final int bytes;
+  /// of the text
+  final String sha256;
+  final String savedAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory ThreadDocument.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = ThreadDocumentKind.fromWire(kindWire);
+    if (kind == ThreadDocumentKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return ThreadDocument(
+      id: json['id'] as String,
+      kind: kind,
+      title: json['title'] as String,
+      order: (json['order'] as num).toInt(),
+      version: (json['version'] as num).toInt(),
+      bytes: (json['bytes'] as num).toInt(),
+      sha256: json['sha256'] as String,
+      savedAt: json['savedAt'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    json['title'] = title;
+    json['order'] = order;
+    json['version'] = version;
+    json['bytes'] = bytes;
+    json['sha256'] = sha256;
+    json['savedAt'] = savedAt;
+    return json;
+  }
+}
+
+/// ThreadDocuments is GET /api/threads/{id}/documents: the spec, then the plans in order.
+class ThreadDocuments {
+  const ThreadDocuments({
+    required this.documents,
+  });
+
+  final List<ThreadDocument> documents;
+
+  factory ThreadDocuments.fromJson(Map<String, dynamic> json) {
+    return ThreadDocuments(
+      documents: _list(
+        json['documents'],
+        (value) => _object(value, ThreadDocument.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['documents'] = [
+      for (final value in documents) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// ThreadDocumentText is GET /api/threads/{id}/documents/{document}, with ?version= for an
+/// earlier one.
+class ThreadDocumentText {
+  const ThreadDocumentText({
+    required this.document,
+    required this.text,
+  });
+
+  final ThreadDocument document;
+  final String text;
+
+  factory ThreadDocumentText.fromJson(Map<String, dynamic> json) {
+    return ThreadDocumentText(
+      document: _object(
+        json['document'],
+        ThreadDocument.fromJson,
+      ),
+      text: json['text'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['document'] = document.toJson();
+    json['text'] = text;
     return json;
   }
 }

@@ -563,3 +563,44 @@ func TestAProbeRemembersTheAgentsOptions(t *testing.T) {
 		t.Fatal("a write setting options was accepted")
 	}
 }
+
+// TestExternalAgentsSayWhetherTheyPlan: the list says which agents can run a
+// thread, and why the others cannot.
+func TestExternalAgentsSayWhetherTheyPlan(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	bin := t.TempDir()
+	for _, name := range []string{"claude-agent-acp", "codex-acp", "mystery"} {
+		path := filepath.Join(bin, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installer := newFakeAgentInstaller(t)
+	m.installer = installer
+	old := installer.add("claude-agent-acp", "0.119.1")
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"claude":  {Command: "claude-agent-acp"},
+		"codex":   {Command: "codex-acp"},
+		"mystery": {Command: "mystery"},
+		"old":     {Command: installer.command(old)},
+		"gone":    {Command: "claude-agent-acp-gone"},
+	})
+
+	res := cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+	if v := res.Agents["claude"]; !v.Plans || v.PlansProblem != "" {
+		t.Fatalf("claude plans = %v, problem = %q; want true and no problem", v.Plans, v.PlansProblem)
+	}
+	if v := res.Agents["codex"]; v.Plans || v.PlansProblem != "Marshal has not tested planning with this agent yet." {
+		t.Fatalf("codex plans = %v, problem = %q", v.Plans, v.PlansProblem)
+	}
+	if v := res.Agents["mystery"]; v.Plans || v.PlansProblem != "Marshal has not tested planning with this agent yet." {
+		t.Fatalf("mystery plans = %v, problem = %q", v.Plans, v.PlansProblem)
+	}
+	if v := res.Agents["old"]; v.Plans || v.PlansProblem != "Update it: planning needs version 0.119.2 or later." {
+		t.Fatalf("old plans = %v, problem = %q", v.Plans, v.PlansProblem)
+	}
+	if v := res.Agents["gone"]; v.Plans || !strings.Contains(v.PlansProblem, "was not found") {
+		t.Fatalf("gone plans = %v, problem = %q", v.Plans, v.PlansProblem)
+	}
+}

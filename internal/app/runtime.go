@@ -48,6 +48,7 @@ import (
 	"marshal/internal/tools/mcp"
 	"marshal/internal/tools/native"
 	"marshal/internal/tools/registry"
+	"marshal/internal/toolserver"
 	"marshal/internal/trust"
 	"marshal/internal/viewmodel"
 	"marshal/internal/watch"
@@ -139,8 +140,16 @@ type Runtime struct {
 	// extagent.StartProcess, which tests replace with a scripted agent. It is
 	// a construction-time value, fixed for the runtime's life.
 	externalDial extagent.Dial
-	ToolRegistry *registry.Registry
-	SwarmRunner  *swarm.Orchestrator
+	// toolServer is the one MCP tool server a thread's external agent reaches
+	// Marshal's tools over, when this runtime is a thread with an external
+	// agent. Its folder is toolServerDir; both live for the runtime's life.
+	// toolServerErr is why it could not start, kept so the engine refuses turns
+	// with the reason instead of running without limits.
+	toolServer    *toolserver.Server
+	toolServerDir string
+	toolServerErr error
+	ToolRegistry  *registry.Registry
+	SwarmRunner   *swarm.Orchestrator
 	// PipelineFactory builds a plan-execution runner for one plan file.
 	// The overrides map carries per-run role→preset overrides from the
 	// castlist; nil when no overrides are set.
@@ -303,6 +312,10 @@ type Runtime struct {
 	// concurrently.
 	WriteLock      *swarm.WriteLock
 	additionalDirs []string
+	// conversation is what this runtime was composed as (conversation_role.go).
+	// It never changes after the start, so a reload and a new session compose
+	// the same role as the start did.
+	conversation conversationRole
 
 	// work is this conversation's private work projection and action facade.
 	// It is captured under mu for the duration of one call and never read
@@ -2030,6 +2043,20 @@ func (rt *Runtime) Close(ctx context.Context) error {
 				errs = append(errs, fmt.Errorf("external agent close: %w", err))
 			}
 		}
+		// 6e. the thread's tool server and its private folder, after the engine
+		// that names the socket is closed.
+		if rt.toolServer != nil {
+			if err := rt.toolServer.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("thread tool server close: %w", err))
+			}
+			rt.toolServer = nil
+		}
+		if rt.toolServerDir != "" {
+			if err := os.RemoveAll(rt.toolServerDir); err != nil {
+				errs = append(errs, fmt.Errorf("thread tool server folder: %w", err))
+			}
+			rt.toolServerDir = ""
+		}
 
 		// 7. database.
 		if rt.DB != nil {
@@ -2591,19 +2618,21 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	marshalStudio := newMarshalStudioCredential(homeDir, workingDir, sessionID)
 	marshalStudio.enroll()
 	runner, toolReg, swarmRunner, mcpMgr, snapSvc, commandService, watchMgr, desktopCloser, subagentFactory, pipelineFactory, planAuthorFactory, swarmOverrideFactory, err := buildAgentRunnerWithLock(workCtx, cfg, state, database, projectID, skillIndex, dataDir, images, runOpts.additionalDirs, jobBroker, watchBroker, watchResumeCell, runOpts.configReloader, homeDir, writeLock, nil, lspHandle, marshalStudio, preferenceProviderFor(preferencesLedger), authResolver)
-	// A coordinator conversation is composed after the standard build rather
-	// than inside it: the coordination role replaces what the session may do,
-	// so it is applied once, at the one place every runtime passes through.
-	// Nothing in a prompt, a tool result or a reload can widen it, because the
-	// registry the runner is handed is the coordination view and the standard
-	// tools never enter it.
-	if err == nil && runOpts.coordinatorRole {
-		toolReg = CoordinationRegistry(toolReg)
-		if runner != nil {
-			runner.Registry = toolReg
-			runner.Role = CoordinatorRole
-			runner.SystemPromptAddendum = withCoordinationAddendum(runner.SystemPromptAddendum)
-		}
+	// A non-project conversation is composed after the standard build rather
+	// than inside it: the role replaces what the session may do, so it is
+	// applied once, at the one place every runtime passes through. Nothing in
+	// a prompt, a tool result or a reload can widen it, because the registry
+	// the runner is handed is the role's view and the standard tools never
+	// enter it.
+	role := conversationProject
+	switch {
+	case runOpts.threadRole:
+		role = conversationThread
+	case runOpts.coordinatorRole:
+		role = conversationCoordinator
+	}
+	if err == nil {
+		toolReg, err = composeConversation(role, planningProjects(runOpts.additionalDirs), cfg, runner, toolReg)
 	}
 	if err == nil && state.Trusted() && len(cfg.Hooks.Entries) > 0 {
 		runner.HookRunner = hooks.NewRunnerFromConfig(cfg.Hooks)
@@ -2675,6 +2704,7 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		CommandRegistry:      cmdReg,
 		TrustPromptPending:   trustPromptPending,
 		clientTrust:          runOpts.clientTrust,
+		conversation:         role,
 		marshalStudio:        marshalStudio,
 		LSPManager:           lspHandle,
 		Host:                 host,
@@ -2693,6 +2723,9 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// each turn and the allow-list each turn, so a reload and an `agents
 	// allow` are both seen without a restart. When the provider did not build
 	// there is no runner, so there is no turn-start capture either.
+	if role == conversationThread && externalAgent != "" {
+		rt.startThreadToolServer()
+	}
 	if externalAgent != "" {
 		rt.External = rt.newExternalEngine(externalAgent, state, database, sessionID, runner)
 		rt.externalAgent = externalAgent
@@ -3366,6 +3399,12 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	newRunner, newReg, newSwarmRunner, newMCP, newSnap, newJobMgr, newWatchMgr, newDesktopCloser, newSubagentFactory, newPipelineFactory, newPlanAuthorFactory, newSwarmOverrideFactory, err := buildAgentRunnerWithLock(
 		rt.workCtx, rt.Config, newState, db, rt.ProjectID, rt.SkillIndex, rt.DataDir, rt.Images, rt.additionalDirs, jb, must[*pubsub.Broker[watch.Event]](rt.WatchBroker), rt.WatchResume, rt.ConfigReloader, rt.HomeDir, lock, nil, rt.LSPManager, rt.marshalStudio, preferenceProviderFor(rt.preferencesLedger), rt.AuthResolver,
 	)
+	if err == nil {
+		newReg, err = composeConversation(rt.conversation, planningProjects(rt.additionalDirs), rt.Config, newRunner, newReg)
+		if err != nil {
+			err = errors.Join(err, closeCandidateRunner(newRunner, rt.Runner, newMCP, newWatchMgr, newDesktopCloser))
+		}
+	}
 	if err != nil {
 		// Roll back the empty session row so /sessions stays clean.
 		_, _ = db.DeleteSession(context.Background(), sessionID)

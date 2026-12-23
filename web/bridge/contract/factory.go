@@ -1450,6 +1450,10 @@ type FactoryProvenance struct {
 	// and on one written by a path that records no actor, so those bytes are
 	// unchanged.
 	Actor *Actor `json:"actor,omitempty"`
+	// ThreadID is the Marshal thread whose session made the mutation, when one
+	// did. It is appended last so an entry written before threads existed
+	// marshals byte for byte as it always did.
+	ThreadID string `json:"threadId,omitempty"`
 }
 
 type FactoryEvent struct {

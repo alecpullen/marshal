@@ -81,3 +81,16 @@ func loadBuiltIns(idx *Index) error {
 	}
 	return nil
 }
+
+// BuiltinText returns an embedded skill's body without its front matter.
+func BuiltinText(name string) (string, bool) {
+	raw, ok := builtInSources()[name]
+	if !ok {
+		return "", false
+	}
+	skill, err := Parse(string(raw))
+	if err != nil {
+		return "", false
+	}
+	return skill.Body, true
+}

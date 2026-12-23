@@ -167,6 +167,11 @@ func (rt *Runtime) attachStudio(ctx context.Context, mgr *mcp.Manager, reg *regi
 	if err := mgr.AttachMarshalStudio(ctx, opts); err != nil {
 		return err
 	}
+	if rt != nil && rt.conversation == conversationThread {
+		// A thread's registry is its planning view: a late attach may add the
+		// Studio's own tools and nothing from a user-configured server.
+		return mgr.RegisterBuiltinStudioTools(reg)
+	}
 	return mgr.RegisterTools(reg)
 }
 

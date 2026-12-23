@@ -19,6 +19,7 @@ const _project = ProjectStatus(
 ExternalAgent _claude({bool withOptions = true}) => ExternalAgent(
   command: 'claude-agent-acp',
   title: 'Claude Agent',
+  plans: true,
   options: withOptions
       ? const [
           AgentOption(

@@ -57,7 +57,7 @@ The sidebar also kept parts of the old one that D5 replaced.
 - **S1.** Places, in this order: Now, Work, Conversations, Pull requests, Marshal,
   Library. Work shows its open count, and Pull requests "1 ready" in words when any
   are. Automations and Settings stay at the foot.
-- **S2.** The search field, *Search or run a command* with its key, is at the top of the
+- **S2.** *(Replaced by `docs/studio-top-bar/feature-spec.md`.)* The search field, *Search or run a command* with its key, is at the top of the
   labelled sidebar and opens the command palette. The top bar's own search goes, and so
   does the top bar itself on a place whose header already has its contents.
 - **S3.** *Projects* lists each project with its open item count, and no threads. A
@@ -72,7 +72,7 @@ The sidebar also kept parts of the old one that D5 replaced.
   width beside the open conversation, the same shape as Work. Opening a thread from
   anywhere shows it there. Its address is the *Chats* place that exists.
 
-- **S6.** A *New* plus sits at the right of the sidebar's *Marshal* title row, and
+- **S6.** *(Replaced by `docs/studio-top-bar/feature-spec.md`.)* A *New* plus sits at the right of the sidebar's *Marshal* title row, and
   directly under the mark in the rail. It opens the menu with *New conversation* and
   *New work item*. The mockup has no such control: it is added on purpose, so that a
   conversation can be started from any desktop page.

@@ -276,13 +276,19 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most. Below `Layout.narrow` it sits along the bottom edge and takes its own height; with `fullHeightNarrow` it takes the height under the safe area less `Space.s32`, draws a 40 × 5 handle in `faint` above its title, and a swipe down on that handle past a quarter of its height closes it. A swipe anywhere else scrolls the body and never closes it, and its Close button is always drawn (§9) |
 | `Composer` | The field a thread is driven from | The draft, the mode, model and effort chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model and effort chips are when their values are not named. A model or effort chip with choices opens a `Menu`; on a conversation on an external agent they are the agent's own model and effort, named in their tooltips ("Claude Agent's model"). A read-only session is one line saying why. The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
-| `NavPanel` | The one navigation panel, slim (52) or expanded (252) | The same `NavPanelItem`s in both states: a labelled `NavRow` expanded, an icon with a required tooltip and a count badge slim. The toggle sits first and every icon keeps its place across it, under the `brandAction` when slim. A `brandAction` (the shell's `New` menu) sits at the right of the brand row, or under the mark when slim. Expanded adds a `header` and a `body` below the items and a pinned `footer`; slim draws the items alone. The app's places and Settings' sections are both drawn by it, so they share width, padding, row height, type and selection. Never draws a second column beside itself |
+| `NavPanel` | The one navigation panel, slim (52) or expanded (252) | The same `NavPanelItem`s in both states: a labelled `NavRow` expanded, an icon with a required tooltip and a count badge slim. It has no head of its own: the mark that folds it, the workspace name and the search are the `StudioBar`'s, above it. With `onToggle` it draws the toggle first (the phone and the gallery). Expanded adds a `header` and a `body` below the items and a pinned `footer`; slim draws the items alone. The app's places and Settings' sections are both drawn by it, so they share width, padding, row height, type and selection. Never draws a second column beside itself |
 | `SplitFrame` | A list column beside the page of its open row | The list is `Layout.workList` wide with a `Hairline` to the page. The page is told the room it has, and never less than `Layout.narrow`, so it does not draw itself as a phone. `SplitFrame.fits` says when there is room |
-| `ListHeader` | The head of a list column | The name in `title`, its count in `monoSmall` `muted`, then `IconBtn`s and menus `Space.s4` apart |
+| `ListHeader` | The head of a list column | The name in `title` with its count in `monoSmall` `muted`, or a `leading` control in their place where the bar already names the place; then `IconBtn`s and menus `Space.s4` apart |
 | `HoverMenu` | A row's menu where no button fits | `⋯` takes the trailing fact's place on hover or keyboard focus; a secondary click or long press opens the same `Menu`. With no choices the row is drawn as it is |
-| `SearchButton` | The sidebar's search | Looks like a field: the label and the platform's shortcut. It opens the command palette, where the typing happens |
+| `SearchButton` | The bar's search | Looks like a field: the label and the platform's shortcut. It opens the command palette, where the typing happens |
 | `BrandMark` | Marshal's mark | A `Space.s20` square of `fg`, radius `Radii.control` |
-| `TopBar` | A 48px Studio header bar, above every page | The page's title, optional subtitle, flexible extras (running pill, host chips), fixed facts (spend `Meter`, filter menu), at most one primary action first among its actions, and the shell's leading, search and status chrome. Compact draws two rows. `TopBarScope` carries the shell's chrome into every `PageBody` |
+| `StudioBar` | The one bar across a wide window, above the sidebar | 48 tall. Left to right: `BrandToggle` with the name while the sidebar is unfolded, over the sidebar's width; the title path (the page heading) and its facts; the search, centred in the window; the page's actions; the shell's fixed group (`LineMeter`, today's spend, the needs-you tray with its count, *New*). Search and the fixed group sit where the window's width puts them on every page (see "The top bar above every page" in §10) |
+| `PageBarEntry` | A page's contribution to the `StudioBar` | Draws nothing: it hands the shell's `PageBarController` the page's `PageBarData` (title, parent, facts, actions), keyed by the page (`PageBarScope`), and the bar is told after the frame |
+| `FitRow` | A row that draws only what fits | Children in order up to the first that would not fit, so nothing overflows or is cut in half; a `lead` is always drawn, narrowed; `more` takes the place of what is hidden |
+| `BarFilter` | A page's filter in the bar | A `Pill` naming the filter and an `IconBtn` that clears it |
+| `BrandToggle` | The mark that folds and unfolds the sidebar | Tooltips "Collapse the navigation" and "Expand the navigation" |
+| `LineMeter` | A meter on one line, for the bar | An icon, a short bar and the reading; `err` for a fault; its tooltip says it in words and a press opens what it summarises |
+| `TopBar` | A page's own header, on a phone and where no shell stands above | The page's title, optional subtitle, flexible extras (running pill, host chips), fixed facts (spend `Meter`, filter menu), at most one primary action first among its actions, and the leading, search and status chrome. Compact draws two rows. `TopBarScope` carries the shell's bar into every `PageBody` |
 | `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Status conduits run on their own vertical track in each gap, with gaps sized by the lines crossing them, and each node card carries its status dot, its status in words, and its own open control. A card's tap (or keyboard activation) highlights its chain and fades the rest; tapping it again or tapping the background clears it. Columns are at least `Layout.dagNodeMinWidth` wide and the canvas pans horizontally inside its own frame when they do not fit — by a drag, a horizontal wheel or a chevron at the frame's edge, and clipped there, so it is no `Scrollable` — a chevron at the frame's edge saying there is more. Below `Layout.narrow` it draws one item's chain — its needs above, the item, and its dependents below — and says to pick an item with nothing selected (see "A readable `DagCanvas`" in §10) |
 | `WorkerRack` | The Factory Floor's workers, folded to one line | Closed it is a `Press` line: a chevron, the label ("Workers") and one summary of facts the caller wrote — "8 of 8 lanes busy · 1 needs you · 5 running · 31 parked" — with a dot beside the label only while a worker needs the person or has failed. Opened, it lists the running workers first, then the lanes as compact chips, then the parked group (see "The worker rack folds" in §10). A worker is a card: the status dot, the role, a word for any state but running, its age, then the item, what it is doing, one progress row for each thing counted (`RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero), the children line (`RackSlotData.childrenLine`, see §10), and one faint mono line for its host and model route. Wide, the cards are tiles up to `Layout.rackSlotMax`; below `Layout.narrow` the rack is a list, one full-width card for each worker, whose lines wrap, and every line that opens something meets the 44 target. The rack is controlled: `open`/`onToggle` and `parkedOpen`/`onToggleParked`, which the Floor keeps with its attention list's folding choices (`rack`, `rack:parked`; closed unless a person opens them). With no `onToggle` it is always open |
 | `TuiAttachBtn` | A standardized `Open in TUI` handoff button | Required tooltip naming the exact `marshal attach …` command |
@@ -314,24 +320,22 @@ Now, **Work** (open items), **Conversations**, **Pull requests** ("1 ready"),
 The floor is named *Work* (R4): it opens at `/work`, and an old `/floor` link
 redirects to it.
 
-**The sidebar's New (studio-work-layout S6).** A plus with the tooltip `New` sits
-at the right of the `Marshal` title row, and directly under the mark in the slim
-rail. It opens the `New` menu: a deliberate addition to the mockup.
+**The bar above it (studio-top-bar).** The mark that folds the sidebar, the
+workspace name, the search and the one *New* are the `StudioBar`'s, across the
+whole window. The sidebar holds places, projects and hosts alone.
 
-- **Slim** (`Layout.rail`, 52): the toggle, then each destination as an icon
+- **Slim** (`Layout.rail`, 52): each destination as an icon
   with its label as a tooltip and its count as a badge. The selected place is
   filled with `selected` and its icon is `accent`.
-- **Expanded**: the `BrandMark` and the name (the mark collapses it), a
-  `SearchButton` that opens the command palette, the places as `NavRow`s, then
+- **Expanded**: the places as `NavRow`s, then
   one row per project with its open count — a press filters Now and Work to
   it, a second press clears the filter, and its menu opens the project page or
   a conversation — then the hosts with their lanes (an unreachable one in
   `err`, saying for how long), the foot places and **Open Fleet in TUI**.
 
-The toggle is the first item in both states and changes the panel in place.
-Every icon sits where it did, because a `NavRow`'s icon is drawn in a cell as
-wide as the slim panel's items. The panel is the app's chrome on desktop
-(`width >= Layout.narrow`) and its state is the shell's.
+Every icon keeps its place across the two states, because a `NavRow`'s icon is
+drawn in a cell as wide as the slim panel's items. The panel is the app's
+chrome on desktop (`width >= Layout.narrow`) and its state is the shell's.
 
 Threads are not listed in the sidebar: they are **Conversations**, a list
 column with its page beside it (`SplitFrame`), the same shape as Work. **⌘K**
@@ -341,8 +345,8 @@ opens the command palette.
 
 At or above `Layout.medium` Work is the rail, a list column
 (`Layout.workList`, 304) and the open item's page, drawn by `SplitFrame`. The
-column starts with a `ListHeader` (the name, the count, the grouping, *New
-work item* and a `⋯` for the other views and controls), then the groups Needs
+column starts with a `ListHeader` (the grouping and a `⋯` for the other views
+and controls; the name, the count and *New* are the bar's), then the groups Needs
 you, Stopped, Running, Ready to merge, Queued, Paused and Merged today, and the
 workers folded at its foot. Its rows are `WorkRow`'s list form: dot, title,
 age and one sentence, no buttons — the actions are on the page, and the row's
@@ -973,39 +977,37 @@ What it must not be used for:
 
 ### The top bar above every page (added for the unified Studio bar)
 
-`TelemetryBar` was promoted to `TopBar` (`kit/top_bar.dart`) and
-`Layout.telemetryBar` became `Layout.topBar`, still 48. One `TopBar` sits
-above every Studio page: the page's title, optional subtitle, flexible extras
-and fixed facts, at most one primary action first among its actions, and the
-shell's leading, search and status chrome. `TopBar` and `TopBarBuilder` also
-take `TelemetryUsage? usage`, the plan-usage indicator landed on main by the
-unified usage-tracking plan (this parameter is beyond the plan's Contracts and
-is recorded here): the kit's own `TelemetryUsage`, drawn beside the facts and
-before the actions in the wide row and after the facts in the compact bar's
-second-row `Wrap`, with a fault drawn in `err`; null draws none. The shell
-hands its chrome to the pages through `TopBarScope` (`Layout.narrow`'s value,
-read with `TopBarScope.maybeOf`), so `PageBody`, `FloorScreen` and
-`ThreadHeader` take the bar from the scope instead of drawing a heading of
-their own; with no scope above them — the gallery, the kit's own tests — they
-draw exactly what they drew before. At enlarged text the bar gives way rather
-than growing on itself: measured in the text's own units, a bar too narrow
-for its full row drops its usage meter, and a compact bar too narrow in text
-units keeps only its actions in the second row, so the screen's content keeps
-its room (§4, §11). The sidebar's search field left the sidebar: the shell
-owns the one `Field.search` once, and `⌘K` focuses it on every place,
-Settings included.
+At and above `Layout.narrow` the shell draws one `StudioBar` across the whole
+window, above the sidebar (`docs/studio-top-bar/feature-spec.md`). It is built
+once: going from place to place changes its title, facts and actions and
+leaves the search and the fixed group where they are.
 
-`docs/provider-usage/usage-ui-design.md`, which the plan's Task 1 would amend,
-is not in this repository (its only copy is the factory's plan-inputs
-snapshot): Task 1's amendment to that file is therefore skipped, and the
-`usage` parameter above is how the usage-tracking plan's indicator is
-recorded here. The shell's bar appends the place-level `New` only when the
-page supplies no primary `Btn` labelled `New` of its own, so the Overview's,
-the Project page's and a `PageBody` page's `New` are not doubled; the Floor's
-distinct `New work item` stays beside the place-level `New`.
+A page supplies only its title path, facts and actions. It calls the
+`TopBarScope`'s bar, as `PageBody` does, which on a wide window is a
+`PageBarEntry`: it draws nothing and registers a `PageBarData` under the
+page's own key, and the bar hears of it after the frame, so nothing is set
+during a build and one page's title is never drawn over another. A page drawn
+inside another whose bar shows is wrapped in `PageBarScope.muted`.
 
-Every `New` control (the bar's plus, the Conversations column's and the phone's
-Chats title button) opens one `Menu`: **New conversation** ("Start an agent and
+A place's facts show only while nothing is open in it; with something open, the
+path names it ("Work / Restack after the rebase") and only its facts show. A
+list's own controls stay at the head of the list. A page's content header (a
+work item's title, chip, stage line and buttons) stays in the page.
+
+Room is measured in the text's own units, and the bar's parts give way in this
+order: facts, the name beside the mark, today's spend (below
+`Layout.medium`), the word *New* (below `Layout.barNewLabel`), the search field
+(an icon below `Layout.barSearchIcon`), and the title's last part, shortened
+with its full text as a tooltip. Actions that do not fit, and any past the
+first two below `Layout.medium`, move into a `⋯`. The bar is one navigation
+landmark, the title is the page's heading, and focus goes through it left to
+right before the sidebar and the page.
+
+Below `Layout.narrow` nothing changes: each page draws its own `TopBar` or
+large title, with `TelemetryUsage` as its plan-usage indicator.
+
+Every `New` control (the bar's button and the phone's Chats title button) opens
+one `Menu`: **New conversation** ("Start an agent and
 talk to it", also `⌘N`) and **New work item** ("Hand a plan to the factory",
 left out when a work item cannot be started). Every `New work item` button, on
 any page and in the palette, opens the work item form in a sheet. A `Menu`

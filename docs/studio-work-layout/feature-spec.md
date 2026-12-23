@@ -18,7 +18,8 @@ The sidebar also kept parts of the old one that D5 replaced.
   (a fixed 304 px, a new layout token), and the open item's full page, `WorkItemPlace`,
   with its header, tabs, main column and property column. `NowDetail` is no longer drawn
   on Work.
-- **W2.** The list's header is *Work*, the open count, and the grouping dropdown. Its
+- **W2.** The list's header is *Work*, the open count, and the grouping as three tabs,
+  *Waiting on*, *Programme* and *Stage* (studio-work-rows, W-a). Its
   rows are the narrow form in the mockup: dot, title and age, then one sentence. They
   have no stage marker, no *where* column and no buttons: every action is on the page
   beside them. The menu a row opens today stays.
@@ -37,13 +38,13 @@ The sidebar also kept parts of the old one that D5 replaced.
   *Open full page* in Now, notifications, the palette, needs and needed-by links, and
   the old item links. An item that is not in the list (merged long ago, or closed)
   still opens; no row is highlighted.
-- **W7.** Timeline and Queue are reached from the list's header, and are full width as
-  today, with a way back to the list. The factory's state (Running, Paused by, and so
-  on) and its controls are in the header too: nothing that can be done on Work today is
-  lost.
-- **W8.** The worker rack is a *Workers* group at the foot of the list, folded by
-  default, with the count of running workers on its label. Opening a worker shows its
-  transcript as today.
+- **W7.** Timeline and Queue are reached from the view switch in the top bar, which is
+  also the way back, and are full width as today. The factory's state (Running, Paused
+  by, and so on) is at the head of the list; its controls and the filter are in the top
+  bar (studio-work-rows, W-c): nothing that can be done on Work today is lost.
+- **W8.** The worker rack is a *Workers* section fixed to the foot of the list column,
+  under the list and not in it, folded by default, with the count of running workers on
+  its line (studio-work-rows, W-b). Opening a worker shows its transcript as today.
 - **W9.** On Work the sidebar is the icon rail unless the person expands it there. The
   choice on Work is remembered apart from the choice elsewhere.
 - **W10.** Between `Layout.narrow` and `Layout.medium`, Work is the list alone, and an

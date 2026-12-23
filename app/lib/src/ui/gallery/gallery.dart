@@ -928,18 +928,56 @@ class _GalleryState extends State<Gallery> {
     ),
   ];
 
+  static const _high = RowPriority(RowPriorityLevel.high, tooltip: 'High');
+  static const _moved = RowMoved(
+    when: 'Moved · 5m ago',
+    what: 'Stage: Checks → Review',
+  );
+
   List<Widget> _workRows() => [
     _narrow(
       Layout.workList,
       WorkRow(
         status: Status.running,
         title: 'Checks station on the assembly line',
-        sentence: 'Implementer is working · step 4 of 7',
+        sentence: '',
         age: '40m',
         onTap: _noop,
         selected: true,
         form: WorkRowForm.list,
-        marks: const [Pill('High'), Pill('Moved', mono: true)],
+        tail: const RowTail(priority: _high, moved: _moved),
+        warning: const RowWarning.longTurn(
+          'Reviewing for 21m',
+          time: '21m',
+          usual: 'usually 9m',
+        ),
+      ),
+    ),
+    _narrow(
+      Layout.workList,
+      WorkRow(
+        status: Status.running,
+        title: 'Worker rack TUI attach handoff',
+        sentence: '10 of 12 checks passed',
+        age: '4m',
+        onTap: _noop,
+        form: WorkRowForm.list,
+        tail: const RowTail(moved: _moved),
+      ),
+    ),
+    _narrow(
+      Layout.workList,
+      WorkRow(
+        status: Status.running,
+        title: 'Telemetry host reachability chips',
+        sentence: 'Implementer is working · step 4 of 7',
+        age: '3m',
+        onTap: _noop,
+        form: WorkRowForm.list,
+        tail: const RowTail(
+          priority: RowPriority(RowPriorityLevel.low, tooltip: 'Low'),
+        ),
+        warning: const RowWarning('last repair round'),
       ),
     ),
     LayoutBuilder(
@@ -962,6 +1000,13 @@ class _GalleryState extends State<Gallery> {
               ),
               where: 'marshal · studio-box',
               age: '6h',
+              tail: const RowTail(
+                priority: RowPriority(
+                  RowPriorityLevel.urgent,
+                  tooltip: 'Urgent',
+                ),
+                moved: _moved,
+              ),
               actions: [
                 AskAction('Drop it', primary: true, onTap: _noop),
                 AskAction('Keep shim', onTap: _noop),
@@ -1001,7 +1046,8 @@ class _GalleryState extends State<Gallery> {
               ),
               where: 'marshal · mac-mini',
               age: '12m',
-              marks: const [Pill('High'), Pill('Moved', mono: true)],
+              tail: const RowTail(priority: _high, moved: _moved),
+              warning: const RowWarning('same finding in 3 reviews'),
               selected: true,
               onTap: _noop,
               form: form,
@@ -1787,7 +1833,7 @@ class _GalleryState extends State<Gallery> {
           ),
           ThreadRow(
             status: Status.idle,
-            title: 'Terminal agent',
+            title: 'Other agent',
             kind: ThreadKind.session,
             onTap: () {},
           ),
@@ -1940,6 +1986,11 @@ class _GalleryState extends State<Gallery> {
                   parentLabel: 'Work',
                   title: 'Restack after the rebase',
                   onParent: _nothing,
+                  views: PageViews(
+                    labels: const ['Items', 'Timeline', 'Queue'],
+                    index: 0,
+                    onChanged: (_) {},
+                  ),
                 ),
                 expanded: false,
                 onToggle: _nothing,
@@ -1956,6 +2007,10 @@ class _GalleryState extends State<Gallery> {
         label: 'Project: marshal',
         clearLabel: 'Show every project',
         onClear: _nothing,
+      ),
+      const BarFilter(
+        label: 'All projects',
+        choices: [MenuChoice('marshal', '', onSelect: _nothing)],
       ),
       LineMeter(
         icon: '\u26a1',

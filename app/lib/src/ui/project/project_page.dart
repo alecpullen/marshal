@@ -543,7 +543,7 @@ class _ProjectPageState extends State<ProjectPage> {
               ),
           ]),
         const SizedBox(height: Space.s20),
-        Label('Terminal agents', count: widget.sessions.length),
+        Label('Other agents', count: widget.sessions.length),
         const SizedBox(height: Space.s8),
         _sessions(context),
         const SizedBox(height: Space.s20),
@@ -608,7 +608,7 @@ class _ProjectPageState extends State<ProjectPage> {
           if (sessions.isNotEmpty) const SizedBox(height: Space.s12),
         ] else if (sessions.isEmpty)
           Text(
-            'Agents started with marshal in a terminal appear here.',
+            'Other agents started with marshal in this project appear here.',
             style: e.small.tint(e.muted),
           ),
         if (sessions.isNotEmpty)

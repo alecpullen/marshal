@@ -1,9 +1,11 @@
 import '../../model/factory_hold.dart' show heldGroupTitle;
 import '../../model/age.dart';
+import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/inbox_model.dart' show AskState;
 import '../../model/now_model.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';
+import '../shared/work_row_parts.dart';
 import '../shell/keys.dart';
 
 /// The Now list (Studio redesign D8, D9): the header's sentence, the groups
@@ -33,7 +35,12 @@ class NowList extends StatefulWidget {
     this.beside,
     this.projectFilter,
     this.onClearProject,
+    this.moved,
   });
+
+  /// The *Moved* mark of a row's item. Now draws the marks Work latched; it
+  /// latches none of its own.
+  final MovedMark? Function(NowEntry entry)? moved;
 
   /// The pane beside the list on a wide window, under the header that spans
   /// both (studio-work-layout N1). Null draws the list alone.
@@ -520,13 +527,16 @@ class _NowListState extends State<NowList> {
     final selected =
         widget.selectedHost == entry.host && widget.selectedId == entry.id;
     final rowKey = _rowKeys.putIfAbsent((entry.host, entry.id), GlobalKey.new);
+    final parts = nowRowParts(entry, nowSentenceOf(entry), widget.moved);
     return KeyedSubtree(
       key: rowKey,
       child: LayoutBuilder(
         builder: (context, constraints) => WorkRow(
           status: status,
           title: entry.title,
-          sentence: nowSentenceOf(entry),
+          sentence: parts.sentence,
+          tail: parts.tail,
+          warning: parts.warning,
           stage: stage == null
               ? null
               : StageMarker(

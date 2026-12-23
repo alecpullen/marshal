@@ -7,18 +7,14 @@ import '../../model/now_model.dart' show stageWordOf;
 import '../../model/floor_model.dart' show FloorUnreadableRow, hostLossWords;
 import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/work_item_model.dart' show exactTimeLabel;
-import '../factory/priority_control.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';
 import '../shared/phone_row.dart';
+import '../shared/work_row_parts.dart';
 import '../shell/keys.dart';
 import 'floor_wait.dart';
 
-/// The key the narrow list gives the group that holds the worker rack, so a
-/// folded Workers group stays folded like any other.
-const floorWorkersGroupKey = 'workers';
-
-/// The early warning chips for [signals]: warnings first, up to two, and when
+/// The health line's early warning chips for [signals]: warnings first, up to two, and when
 /// there are more the last chip reads "+N" with a tooltip listing the rest.
 List<Widget> floorSignalPills(
   List<({String kind, String text, bool warn})> signals,
@@ -58,6 +54,44 @@ List<FloorListGroup> _drawnFloorOrder(List<FloorListGroup> groups) {
     ..sort((a, b) => order.indexOf(a.key).compareTo(order.indexOf(b.key)));
 }
 
+/// The grouping of Work's list as tabs: all three in sight, one press each,
+/// each saying what it groups by in its tooltip.
+class FloorGroupingTabs extends StatelessWidget {
+  const FloorGroupingTabs({
+    super.key,
+    required this.grouping,
+    required this.onChanged,
+    this.spread = false,
+  });
+
+  /// Spaces the tabs across the width they stand in.
+  final bool spread;
+
+  final FloorGrouping grouping;
+  final ValueChanged<FloorGrouping> onChanged;
+
+  static String _explained(FloorGrouping value) => switch (value) {
+    FloorGrouping.waitingOn => 'Who has the next move',
+    FloorGrouping.programme => 'The submission it belongs to',
+    FloorGrouping.stage => 'Where it is on the line',
+  };
+
+  @override
+  Widget build(BuildContext context) => Tabs(
+    oneLine: true,
+    spread: spread,
+    index: FloorGrouping.values.indexOf(grouping),
+    tabs: [
+      for (final value in FloorGrouping.values)
+        TabItem(FloorList.groupingWords(value), tip: _explained(value)),
+    ],
+    onChanged: (index) {
+      final chosen = FloorGrouping.values[index];
+      if (chosen != grouping) onChanged(chosen);
+    },
+  );
+}
+
 /// Work's list (Studio redesign D14, over floor-attention D1, D3, D4, D10): a
 /// header with the grouping in one dropdown, a coloured label per group, and a
 /// [WorkRow] for each item — the same row Now draws.
@@ -81,7 +115,6 @@ class FloorList extends StatefulWidget {
     required this.onToggleGroup,
     this.showHosts = false,
     this.rowKey,
-    this.workers,
     this.moved,
     this.selected,
     this.actionsFor,
@@ -146,10 +179,6 @@ class FloorList extends StatefulWidget {
 
   final ValueChanged<String> onToggleGroup;
 
-  /// The worker rack. At and above `Layout.narrow` the Floor keeps it under
-  /// the list; below, it folds into a "Workers" group at the end.
-  final Widget? workers;
-
   /// The `Moved` mark a row draws, when its item changed while the person
   /// was not looking (spec B.2).
   final MovedMark? Function(FloorListRow row)? moved;
@@ -160,7 +189,7 @@ class FloorList extends StatefulWidget {
   /// Escape on the list (R7): closes the detail pane.
   final VoidCallback? onCloseDetail;
 
-  /// The grouping's words in the dropdown and on its button.
+  /// The grouping's words, on its tab.
   static String groupingWords(FloorGrouping value) => switch (value) {
     FloorGrouping.waitingOn => 'Waiting on',
     FloorGrouping.programme => 'Programme',
@@ -371,7 +400,6 @@ class _FloorListState extends State<FloorList> {
               row.order.host,
               row.order.item.id,
             ), GlobalKey.new),
-            workers: widget.workers,
             moved: widget.moved,
             selected: widget.selected,
             actionsFor: widget.actionsFor,
@@ -398,7 +426,6 @@ class _FloorListView extends StatelessWidget {
     this.showHosts = false,
     this.rowKey,
     this.scrollKey,
-    this.workers,
     this.moved,
     this.selected,
     this.actionsFor,
@@ -469,10 +496,6 @@ class _FloorListView extends StatelessWidget {
 
   final ValueChanged<String> onToggleGroup;
 
-  /// The worker rack. At and above `Layout.narrow` the Floor keeps it under
-  /// the list; below, it folds into a "Workers" group at the end.
-  final Widget? workers;
-
   /// The `Moved` mark a row draws, when its item changed while the person
   /// was not looking (spec B.2).
   final MovedMark? Function(FloorListRow row)? moved;
@@ -489,16 +512,14 @@ class _FloorListView extends StatelessWidget {
             if (!phone && !column) _header(context),
             for (final group in _drawnFloorOrder(groups))
               _group(context, group, narrow: narrow),
-            if (narrow && !phone && !column && workers != null)
-              _workers(context),
           ],
         );
       },
     );
   }
 
-  /// The header: *Work* in `title`, how many items it holds in `muted`, and at
-  /// the right one dropdown for the grouping (D4) in place of three chips.
+  /// The header: *Work* in `title` and how many items it holds in `muted`,
+  /// with the grouping's tabs (D4) under it.
   Widget _header(BuildContext context) {
     final e = Ember.of(context);
     final count = groups.fold(0, (total, group) => total + group.count);
@@ -509,27 +530,18 @@ class _FloorListView extends StatelessWidget {
         Space.s12,
         Space.s8,
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Text('Work', style: e.title),
-          const SizedBox(width: Space.s8),
-          Text('$count', style: e.body.tint(e.muted)),
-          const Spacer(),
-          Menu(
-            choices: [
-              for (final value in FloorGrouping.values)
-                MenuChoice(FloorList.groupingWords(value), switch (value) {
-                  FloorGrouping.waitingOn => 'Who has the next move',
-                  FloorGrouping.programme => 'The submission it belongs to',
-                  FloorGrouping.stage => 'Where it is on the line',
-                }, onSelect: () => onGrouping(value)),
+          Row(
+            children: [
+              Text('Work', style: e.title),
+              const SizedBox(width: Space.s8),
+              Text('$count', style: e.body.tint(e.muted)),
             ],
-            anchor: (context, toggle) => Btn(
-              '${FloorList.groupingWords(grouping)} \u25BE',
-              onTap: toggle,
-            ),
           ),
+          FloorGroupingTabs(grouping: grouping, onChanged: onGrouping),
         ],
       ),
     );
@@ -574,51 +586,6 @@ class _FloorListView extends StatelessWidget {
               ],
             ),
         ],
-      ),
-    );
-  }
-
-  /// The worker rack as the narrow list's last group (D3's rack, D10's fold).
-  Widget _workers(BuildContext context) {
-    final isFolded = folded.contains(floorWorkersGroupKey);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _workersHeading(context, folded: isFolded),
-        if (!isFolded) workers!,
-      ],
-    );
-  }
-
-  Widget _workersHeading(BuildContext context, {required bool folded}) {
-    final e = Ember.of(context);
-    return Surface.flush(
-      level: SurfaceLevel.bg,
-      bordered: false,
-      radius: Radii.bar,
-      onTap: () => onToggleGroup(floorWorkersGroupKey),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: Sizes.touch),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Icon(
-              folded ? Glyphs.chevron_right : Glyphs.chevron_down,
-              size: Sizes.iconRow,
-              color: e.muted,
-            ),
-            const SizedBox(width: Space.s8),
-            Expanded(
-              child: Text(
-                'Workers',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: e.bodyStrong.tint(e.muted),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -752,16 +719,24 @@ class _FloorListView extends StatelessWidget {
     final lost = loss != null && loss.host.trim() == placed;
     final unreachable =
         order.unreachableSince != null && placed.isNotEmpty && !lost;
+    final warning = rowWarning(
+      order.signals,
+      asks: row.group == FloorWaitGroup.you,
+    );
+    // A turn running long says what the item is doing, so it stands in place
+    // of the line that would.
+    final longTurn = warning?.usual != null;
     // The Programme and Stage groupings do not say who has the move in their
     // labels, so the sentence's first word does.
     final sentence = [
-      if (grouping != FloorGrouping.waitingOn &&
+      if (!longTurn &&
+          grouping != FloorGrouping.waitingOn &&
           !row.stopped &&
           !row.nowLine.toLowerCase().startsWith(
             waitWord(row.group).toLowerCase(),
           ))
         waitWord(row.group),
-      row.nowLine,
+      if (!longTurn) row.nowLine,
       if (row.blockingQueuedLabel.isNotEmpty) row.blockingQueuedLabel,
       // The narrow row has no where column, and two daemons can hold work that
       // reads the same: the sentence names the host instead (F06, F13). A
@@ -772,18 +747,14 @@ class _FloorListView extends StatelessWidget {
       if (unreachable)
         'unreachable since ${exactTimeLabel(order.unreachableSince!)}',
     ].where((part) => part.trim().isNotEmpty).join(' \u00B7 ');
-    final priority = row.order.priority;
-    final terminal =
-        row.group == FloorWaitGroup.merged ||
-        switch (order.item.state) {
-          'closed' || 'discarded' => true,
-          _ => false,
-        };
-    final pills = [
-      ...floorSignalPills(order.signals),
-      if (!terminal && priority.isNotable) PriorityPill(priority),
-      if (mark != null) Pill(mark.label, mono: true, tooltip: mark.tooltip),
-    ];
+    final tail = rowTailOf(
+      priority: row.priority,
+      finished:
+          row.group == FloorWaitGroup.merged ||
+          order.item.state == 'closed' ||
+          order.item.state == 'discarded',
+      moved: mark,
+    );
     final actions =
         actionsFor?.call(context, row) ??
         [
@@ -819,7 +790,8 @@ class _FloorListView extends StatelessWidget {
             : (context) => allActionsFor!(context, row),
         onOpen: () => onOpen(row),
         statusTip: row.stopped ? null : waitWord(row.group),
-        marks: pills,
+        tail: tail,
+        warning: warning,
       );
     }
     final form = column
@@ -848,7 +820,8 @@ class _FloorListView extends StatelessWidget {
         onTap: () => onOpen(row),
         form: form,
         statusTip: row.stopped ? null : waitWord(row.group),
-        marks: pills,
+        tail: tail,
+        warning: warning,
       ),
     );
   }

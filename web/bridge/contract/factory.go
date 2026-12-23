@@ -1684,6 +1684,15 @@ type FactorySignal struct {
 	Kind     string `json:"kind"`
 	Text     string `json:"text"`
 	Severity string `json:"severity"`
+	// The facts Text words, for a client that words them itself. Each is set
+	// only on the kind it belongs to, and an older daemon sets none. Role,
+	// ElapsedMinutes and UsualMinutes are a slow_turn's: who is running, for
+	// how long and how long that usually takes, in whole minutes. Reviews is a
+	// finding_repeat's: how many reviews raised it.
+	Role           string `json:"role,omitempty"`
+	ElapsedMinutes int    `json:"elapsedMinutes,omitempty"`
+	UsualMinutes   int    `json:"usualMinutes,omitempty"`
+	Reviews        int    `json:"reviews,omitempty"`
 }
 
 // FactoryReviewStats is one reviewer model's record over a window.

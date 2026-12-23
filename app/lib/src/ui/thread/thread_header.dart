@@ -374,7 +374,7 @@ class ThreadHeader extends StatelessWidget {
     model.ThreadKind.agent => thread.planning ? 'Plan' : 'Agent',
     model.ThreadKind.workItem => 'Work item',
     model.ThreadKind.planRun => 'Plan run',
-    model.ThreadKind.session => 'Terminal agent',
+    model.ThreadKind.session => 'Other agent',
   };
 
   /// design-system.md §6: a thread's status is one of the five, and its word

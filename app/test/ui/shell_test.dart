@@ -186,13 +186,33 @@ List<_ShellRowId> _shellRows(WidgetTester tester) {
   ];
 }
 
-/// The Queue, from the list's menu.
-Future<void> openQueue(WidgetTester tester) async {
-  await tester.tap(find.byTooltip('More floor actions'));
+/// Another of Work's views, from the bar's switch: its tabs, or where the bar
+/// is tight the one button that names the view on screen.
+Future<void> _showView(WidgetTester tester, String label) async {
+  // A frame for the page to hand the bar its parts.
   await tester.pump();
-  await tester.tap(find.text('Queue'));
+  await tester.pump();
+  if (find.text(label).evaluate().isEmpty) {
+    await tester.tap(
+      find.descendant(
+        of: find.byType(StudioBar),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Btn &&
+              const ['Items', 'Timeline', 'Queue'].contains(widget.label),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+  }
+  await tester.tap(find.text(label).last);
   await tester.pump();
 }
+
+Future<void> openQueue(WidgetTester tester) => _showView(tester, 'Queue');
+
+Future<void> showItems(WidgetTester tester) => _showView(tester, 'Items');
 
 Future<void> _sendQuietDelta(WidgetTester tester, ModelFixture fixture) async {
   fixture.delta('local', {
@@ -2198,7 +2218,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(StudioBar),
-        matching: find.textContaining('Terminal agent'),
+        matching: find.textContaining('Other agent'),
       ),
       findsWidgets,
       reason: 'the header names the thread\'s kind',
@@ -3133,8 +3153,7 @@ void main() {
     expect(written.last, '/work/local/wo-plan?view=queue');
     expect(find.byType(FloorQueue), findsOneWidget);
 
-    await tester.tap(find.text('List'));
-    await tester.pump();
+    await showItems(tester);
     expect(written.last, '/work/local/wo-plan');
     expect(find.byType(WorkItemScreen), findsOneWidget);
   });
@@ -3253,8 +3272,7 @@ void main() {
     // List, Timeline, Queue (floor-attention D1).
     await openQueue(tester);
     expect(find.byType(FloorList), findsNothing);
-    await tester.tap(find.text('List'));
-    await tester.pump();
+    await showItems(tester);
 
     expectHolds(beforeQueue);
     expectOneRowPerItem();

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/row_signals.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -10,11 +11,33 @@ import '../../support/kit.dart';
 void main() {
   final now = DateTime.utc(2026, 12, 21, 12);
 
-  testWidgets('floor row shows signal chips', (tester) async {
+  const slow = FactorySignalInfo(
+    kind: 'slow_turn',
+    text: 'reviewer turn running 21m (usual 9m)',
+    role: 'reviewer',
+    elapsedMinutes: 21,
+    usualMinutes: 9,
+  );
+  const repeat = FactorySignalInfo(
+    kind: 'finding_repeat',
+    text: '"Missing test" raised in 3 reviews',
+    warn: true,
+    reviews: 3,
+  );
+  const lastRound = FactorySignalInfo(
+    kind: 'round_budget',
+    text: '1 repair round left',
+  );
+
+  Future<void> pumpRows(
+    WidgetTester tester,
+    List<FactorySignalInfo> signals, {
+    String state = 'implementing',
+  }) async {
     final item = factoryItem(
       id: 'wo-signal',
       title: 'Signals on the row',
-      state: 'implementing',
+      state: state,
       project: '/home/u/marshal',
     );
     final model = buildFloorModel(
@@ -24,13 +47,7 @@ void main() {
       needsYouCount: 0,
       readyPullCount: 0,
       queueHost: 'strix',
-      itemSignals: {
-        ('strix', 'wo-signal'): const [
-          (kind: 'slow_turn', text: 'slow turn', warn: false),
-          (kind: 'finding_repeat', text: 'repeated finding', warn: true),
-          (kind: 'round_budget', text: 'one round left', warn: false),
-        ],
-      },
+      itemSignals: {('strix', 'wo-signal'): signals},
       now: now,
     );
     await pumpKit(
@@ -49,19 +66,49 @@ void main() {
         onGrouping: (_) {},
         onToggleGroup: (_) {},
       ),
+      width: 900,
     );
-    // Warnings first: the repeated finding is shown, and the rest folds into
-    // "+2" whose tooltip names them.
-    expect(find.text('repeated finding'), findsOneWidget);
-    expect(find.text('+2'), findsOneWidget);
-    expect(
-      tester
-          .widget<Pill>(
-            find.byWidgetPredicate((w) => w is Pill && w.label == '+2'),
-          )
-          .tooltip,
-      contains('slow turn'),
-    );
+  }
+
+  Finder said(String words) => find.textContaining(words, findRichText: true);
+
+  testWidgets('a row says one warning in its sentence, and no pill', (
+    tester,
+  ) async {
+    await pumpRows(tester, const [slow, repeat, lastRound]);
+    // The most serious first: the repeated finding is the only warn.
+    expect(said('same finding in 3 reviews'), findsOneWidget);
+    expect(said('usually 9m'), findsNothing);
+    expect(said('last repair round'), findsNothing);
+    expect(find.byType(Pill), findsNothing);
+  });
+
+  testWidgets('among equals a long turn comes before the last round', (
+    tester,
+  ) async {
+    await pumpRows(tester, const [lastRound, slow]);
+    expect(said('Reviewing for 21m, usually 9m'), findsOneWidget);
+    expect(said('last repair round'), findsNothing);
+  });
+
+  testWidgets('the last repair round is said on its own', (tester) async {
+    await pumpRows(tester, const [lastRound]);
+    expect(said('last repair round'), findsOneWidget);
+  });
+
+  testWidgets('a daemon with no facts has its sentence said', (tester) async {
+    await pumpRows(tester, const [
+      FactorySignalInfo(
+        kind: 'slow_turn',
+        text: 'reviewer turn running 21m (usual 9m)',
+      ),
+    ]);
+    expect(said('· reviewer turn running 21m (usual 9m)'), findsOneWidget);
+  });
+
+  testWidgets('a row that needs a person says no warning', (tester) async {
+    await pumpRows(tester, const [repeat], state: 'needs_input');
+    expect(said('same finding'), findsNothing);
   });
 
   testWidgets('header shows host signal', (tester) async {

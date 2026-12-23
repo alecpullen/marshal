@@ -1562,7 +1562,9 @@ void main() {
     await _pumpTall(tester, ProjectPage(model: _model(), now: _now));
 
     expect(
-      find.text('Agents started with marshal in a terminal appear here.'),
+      find.text(
+        'Other agents started with marshal in this project appear here.',
+      ),
       findsOneWidget,
     );
   });

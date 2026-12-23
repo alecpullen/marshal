@@ -583,10 +583,9 @@ abstract final class Layout {
   /// The Studio's top bar height: above every page.
   static const double topBar = 48;
 
-  /// The bar's search field, centred in the window: its width, its width below
-  /// [page], and the window below which it is an icon.
+  /// The bar's search field, centred in the window: its width, and the window
+  /// below which it is an icon.
   static const double barSearch = 280;
-  static const double barSearchNarrow = 200;
   static const double barSearchIcon = 900;
 
   /// The window below which the bar's *New* is its plus alone.

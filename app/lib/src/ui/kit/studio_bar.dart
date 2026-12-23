@@ -130,11 +130,7 @@ class StudioBar extends StatelessWidget {
     final room = _room(context);
     final width = MediaQuery.sizeOf(context).width;
     final field = room >= Layout.barSearchIcon;
-    final searchWidth = !field
-        ? Sizes.control
-        : room >= Layout.page
-        ? Layout.barSearch
-        : Layout.barSearchNarrow;
+    final searchWidth = field ? Layout.barSearch : Sizes.control;
     final searchStart = (width - searchWidth) / 2;
     return Semantics(
       container: true,

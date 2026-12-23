@@ -684,11 +684,27 @@ func TestStudioAttachRebuildRetargetsLiveRegistry(t *testing.T) {
 	}
 
 	// What a rebuild does before it closes the manager this worker holds.
+	// stopStudioAttach calls the cancel and then the join, so once cancelled is
+	// closed the worker's context is cancelled; the answer may only be released
+	// after that, or it can arrive before the stop.
+	cancelled := make(chan struct{})
+	rt.mu.Lock()
+	join := rt.studioAttachJoin
+	rt.studioAttachJoin = func() {
+		close(cancelled)
+		join()
+	}
+	rt.mu.Unlock()
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		rt.stopStudioAttach()
 	}()
+	select {
+	case <-cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stopStudioAttach did not cancel the worker before the answer was released")
+	}
 
 	// Let the parked attempt answer: the worker records it and still writes
 	// nothing, because it was cancelled while the attempt was in flight.

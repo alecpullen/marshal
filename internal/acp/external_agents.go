@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/agentregistry"
 	"marshal/internal/app/config"
 	"marshal/internal/credentials"
@@ -93,6 +94,9 @@ type externalAgentView struct {
 	Title      string   `json:"title"`
 	SignIn     string   `json:"signIn,omitempty"`
 	Problem    string   `json:"problem,omitempty"` // why a turn would be refused now
+	// Options are what the agent last offered (O6), remembered from its last
+	// session or test.
+	Options []acpwire.AgentOption `json:"options,omitempty"`
 	// Version and Changed are an installed agent's: the version Marshal put
 	// there, and whether its program is no longer the one it unpacked (plan 3,
 	// task 6).
@@ -135,7 +139,7 @@ type externalAgentWrite struct {
 
 // externalAgentWriteKeys are the keys config/set_external_agents refuses: the
 // read-only facts of a view, and the two fields only their own methods write.
-var externalAgentWriteKeys = []string{"env", "secrets", "title", "envNames", "keys", "ownSignIn", "signIn", "problem", "version", "changed"}
+var externalAgentWriteKeys = []string{"env", "secrets", "title", "envNames", "keys", "ownSignIn", "signIn", "problem", "version", "changed", "options"}
 
 // externalAgentToWrite is one configured entry as a write.
 func externalAgentToWrite(a config.ExternalAgentConfig) externalAgentWrite {
@@ -221,6 +225,8 @@ type agentDeps struct {
 	platforms func() []string
 	// agentsDir is <data dir>/agents, where the cache and the installs live.
 	agentsDir string
+	// seen remembers the options each configured agent last offered (O6).
+	seen *extagent.SeenOptions
 	// installs is the install this process is running, or the last one it
 	// ran.
 	installs agentInstalls
@@ -269,6 +275,7 @@ func newAgentDeps(home string, load func() (config.Config, error)) agentDeps {
 		installer: agentregistry.NewInstaller(agentsDir, nil, agentregistry.DefaultLimits(), nil),
 		platforms: agentregistry.Platforms,
 		agentsDir: agentsDir,
+		seen:      extagent.NewSeenOptions(filepath.Join(config.DataDir(home), "agent-options.json")),
 	}
 }
 
@@ -342,6 +349,9 @@ func (m *ConfigManager) externalAgentView(cfg config.Config, name string, agent 
 		view.SignIn = agent.Command
 	}
 	view.Problem = agentProblem(cfg, name, agent)
+	if m.seen != nil {
+		view.Options = m.seen.Get(name, agent.Command, agent.Args)
+	}
 	// An installed agent's version, and whether its program is still the one
 	// Marshal unpacked. Everything else was never checked by anyone.
 	if rec, changed := m.agentChanged(agent.Command); rec.ID != "" {
@@ -499,6 +509,11 @@ func (m *ConfigManager) SetExternalAgents(ctx context.Context, params json.RawMe
 	// process keeps the files it has open either way.
 	for _, name := range deleted {
 		m.removeInstall(cfg.ExternalAgents[name].Command, next)
+		if m.seen != nil {
+			if err := m.seen.Remove(name); err != nil {
+				slog.Warn("acp: an external agent's remembered options could not be removed", "agent", name, "error", err)
+			}
+		}
 	}
 	return map[string]any{}, nil
 }
@@ -553,6 +568,11 @@ func (m *ConfigManager) ProbeExternalAgent(ctx context.Context, params json.RawM
 	result, err := m.probeAgent(pctx, name, agent, values)
 	if err != nil {
 		return agentProbe(extagent.ProbeResult{Error: err.Error()}), nil
+	}
+	if p.Name != "" && len(result.Options) > 0 && m.seen != nil {
+		if err := m.seen.Set(p.Name, agent.Command, agent.Args, result.Options); err != nil {
+			slog.Warn("acp: an external agent's options could not be remembered", "agent", p.Name, "error", err)
+		}
 	}
 	answer := agentProbe(result)
 	// A program Marshal installed and someone has since changed is said first,

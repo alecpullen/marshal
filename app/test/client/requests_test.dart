@@ -995,6 +995,14 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     'setMode',
     () => c.setMode('session-1', const ModeRequest(mode: 'build')),
   );
+  await r.call('agentOptions', () => c.agentOptions('session-1'));
+  await r.call(
+    'setAgentOption',
+    () => c.setAgentOption(
+      'session-1',
+      const AgentOptionRequest(id: 'model', value: 'opus'),
+    ),
+  );
   await r.call('access', () => c.access('session-1'));
   await r.call('sessionRoster', () => c.sessionRoster('session-1'));
   await r.call(

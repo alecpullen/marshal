@@ -38,6 +38,10 @@ type SpawnRequest struct {
 	// project's default, and MarshalAgent is Marshal's own whatever that
 	// default is.
 	Agent string `json:"agent,omitempty"`
+	// AgentOptions is the first choice of the external agent's options
+	// (option id to value); read only when the start runs on an external
+	// agent.
+	AgentOptions map[string]string `json:"agentOptions,omitempty"`
 }
 
 // MarshalAgent names Marshal's own agent in an agent field: the value that

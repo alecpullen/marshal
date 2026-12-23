@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../tokens.dart';
 import 'box.dart';
 import 'btn.dart';
+import 'pill.dart';
 import 'press.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -109,6 +110,7 @@ class AskCard extends StatelessWidget {
     required this.title,
     this.body,
     this.detail,
+    this.cause,
     required this.waiting,
     this.waitingSince,
     this.source,
@@ -130,6 +132,11 @@ class AskCard extends StatelessWidget {
 
   /// The context the answer needs.
   final String? body;
+
+  /// What kind of cause the ask is about, drawn as a `Pill` beside the wait:
+  /// "environment", "model", "conflict" (factory decision cards R3). Null
+  /// draws no pill.
+  final String? cause;
 
   /// What the answer is read against, when a paragraph of [body] cannot carry
   /// it: a stopped item's open findings, for instance. It sits between the
@@ -209,8 +216,17 @@ class AskCard extends StatelessWidget {
                   ],
                 ],
               ),
-              _since(
-                Text('waiting $waiting', style: e.monoSmall.tint(e.muted)),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (cause != null) ...[
+                    Pill(cause!),
+                    const SizedBox(width: Space.s8),
+                  ],
+                  _since(
+                    Text('waiting $waiting', style: e.monoSmall.tint(e.muted)),
+                  ),
+                ],
               ),
             ],
           ),

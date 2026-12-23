@@ -271,6 +271,9 @@ type WireBand struct {
 	// when the route is unknown.
 	Model    string `json:"model,omitempty"`
 	Provider string `json:"provider,omitempty"`
+	// Effort is the effort an external agent's session answers at, by the
+	// agent's own name; omitted when it has none or the session is Marshal's.
+	Effort string `json:"effort,omitempty"`
 	// EstimatedTokens and MaxTokens are the source's context-pack token
 	// usage; nil when the capacity is unknown.
 	EstimatedTokens *int `json:"estimatedTokens,omitempty"`

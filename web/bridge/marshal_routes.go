@@ -17,6 +17,7 @@ import (
 // routes and under the same listener and principal rules.
 func (s *Server) marshalHomeRoutes() {
 	s.mux.HandleFunc("GET /api/marshal/watch", s.marshalWatch)
+	s.mux.HandleFunc("GET /api/marshal/stories", s.marshalStories)
 	s.mux.HandleFunc("POST /api/marshal/decisions/{id}/answer", s.marshalAnswerDecision)
 	s.mux.HandleFunc("POST /api/marshal/watching", s.marshalWatching)
 	s.mux.HandleFunc("POST /api/marshal/commitments/{id}/drop", s.marshalDropCommitment)

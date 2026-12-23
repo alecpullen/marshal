@@ -1090,6 +1090,20 @@ class _GalleryState extends State<Gallery> {
         AskAction('Discuss', onTap: () {}),
       ],
     ),
+    // A stop told plainly carries its cause in a pill beside the wait
+    // (factory decision cards R3).
+    AskCard(
+      kind: AskKind.decision,
+      title: 'The worker’s turn ended without finishing.',
+      body: 'Already tried:\n• retried after a stall',
+      cause: 'environment',
+      waiting: '3m',
+      source: 'marshal › Reliable session recovery',
+      actions: [
+        AskAction('Retry', primary: true, onTap: () {}),
+        AskAction('Pause', onTap: () {}),
+      ],
+    ),
     AskCard(
       kind: AskKind.question,
       title: 'Keep the legacy test fixtures?',
@@ -2262,7 +2276,29 @@ class _GalleryState extends State<Gallery> {
             hint: 'Steer the agent…',
             running: true,
             mode: 'Auto',
-            model: 'qwen3-coder',
+            model: 'Opus 5.6',
+            modelTooltip: "Claude Agent's model",
+            modelChoices: [
+              MenuChoice(
+                'Opus 5.6',
+                'Most capable',
+                selected: true,
+                onSelect: _noop,
+              ),
+              MenuChoice('Sonnet 5', 'Balanced', onSelect: _noop),
+            ],
+            effort: 'High',
+            effortTooltip: "Claude Agent's effort",
+            effortChoices: [
+              MenuChoice('Low', 'Answers quickly', onSelect: _noop),
+              MenuChoice(
+                'High',
+                'Thinks more',
+                selected: true,
+                onSelect: _noop,
+              ),
+            ],
+            menuFooter: 'Applies from your next message',
             onSend: _noop,
             onStop: _noop,
           ),

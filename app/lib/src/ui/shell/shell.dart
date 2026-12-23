@@ -3201,6 +3201,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             on: on,
           ),
           composerFor: widget.services.compose.composerFor,
+          agentOptionsFor: widget.services.compose.agentOptionsFor,
           density: widget.services.preferences.density,
           // The thread's own ⌘N opens the Studio's one dialog, naming the
           // thread's host and project; the dialog may then move to another
@@ -3347,6 +3348,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         buildStore: build,
         view: view,
         composerFor: widget.services.compose.composerFor,
+        agentOptionsFor: widget.services.compose.agentOptionsFor,
         now: widget.services.fleet.store.now,
         density: widget.services.preferences.density,
         pulls: widget.services.attention.pulls,

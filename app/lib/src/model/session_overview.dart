@@ -175,6 +175,8 @@ class SessionOverview {
     required this.model,
     required this.provider,
     required this.preset,
+    required this.agent,
+    required this.effort,
     required this.estimatedTokens,
     required this.maxTokens,
     required this.contextPct,
@@ -200,6 +202,14 @@ class SessionOverview {
   }) {
     final band = store.node(_bandNode)?.band;
     final host = thread?.host ?? '';
+    // The thread whose own route this projection names: a child store and
+    // another session's thread never contribute theirs.
+    final ownThread =
+        store.subagentId == 0 && thread != null && thread.id == store.sessionId
+        ? thread
+        : null;
+    final agent = _text(ownThread?.agent);
+    final effort = _text(ownThread?.effort);
 
     // The layer's live summaries are the top-level agent's own session's:
     // a child store must never read its parent's fallback, another
@@ -293,6 +303,15 @@ class SessionOverview {
       provider = _text(summary.provider);
       preset = _text(summary.preset);
     }
+    // On an external agent the only route a screen may name is the agent's
+    // own model and effort (O7). A provider or a preset is Marshal's route —
+    // an older daemon reports it for such a session — so it is never shown,
+    // and a model that came with one is Marshal's too.
+    if (agent != null) {
+      if (provider != null || preset != null) model = null;
+      provider = null;
+      preset = null;
+    }
 
     // Context: the stack's own context-pack estimates are the session's;
     // the Fleet percentage is reported independently and never replaces
@@ -331,6 +350,8 @@ class SessionOverview {
       model: model,
       provider: provider,
       preset: preset,
+      agent: agent,
+      effort: effort,
       estimatedTokens: estimatedTokens,
       maxTokens: maxTokens,
       contextPct: contextPct,
@@ -396,10 +417,19 @@ class SessionOverview {
   /// The running cards the band lists, or empty.
   final List<WireBandEntity> entities;
 
-  /// The route the evidence names, or null when it names none.
+  /// The route the evidence names, or null when it names none. For a session
+  /// on an external agent only [model] is the agent's own; [provider] and
+  /// [preset] are null.
   final String? model;
   final String? provider;
   final String? preset;
+
+  /// The external agent that answers this session, by its title, or null for
+  /// Marshal's own.
+  final String? agent;
+
+  /// The effort an external agent answers at, by its own name, or null.
+  final String? effort;
 
   /// The stack's own context-pack token estimates, or null when the capacity
   /// or usage is unknown. They are the session's own: never replaced by the
@@ -440,6 +470,8 @@ class SessionOverview {
       other.model == model &&
       other.provider == provider &&
       other.preset == preset &&
+      other.agent == agent &&
+      other.effort == effort &&
       other.estimatedTokens == estimatedTokens &&
       other.maxTokens == maxTokens &&
       other.contextPct == contextPct &&
@@ -463,6 +495,8 @@ class SessionOverview {
     model,
     provider,
     preset,
+    agent,
+    effort,
     estimatedTokens,
     maxTokens,
     contextPct,

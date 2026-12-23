@@ -139,6 +139,7 @@ import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
 import 'package:marshal_app/src/model/agents_model.dart';
+import 'package:marshal_app/src/model/agent_options_model.dart';
 import 'package:marshal_app/src/model/agent_registry_model.dart';
 import 'package:marshal_app/src/model/watches_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' as wmodel;
@@ -5171,6 +5172,175 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A stop told plainly (factory decision cards R1, R3): the explain is the
+  // card's what, its cause a pill beside the wait, the tried list its body,
+  // the recommended action the first primary, and the raw reason behind
+  // Details. One case per cause, one waiting card, and one item without an
+  // explain, which keeps the rendering it had.
+  for (final (cause, what) in const [
+    ('environment', 'The worker’s turn ended without finishing.'),
+    ('model', 'The worker’s turn ended without finishing.'),
+    ('code', 'Reviews keep finding the same kind of problem.'),
+    ('plan', 'The worker asked a question.'),
+    ('external', 'The item stopped.'),
+    ('conflict', 'The pull request changed outside the factory.'),
+    ('unknown', 'The item stopped.'),
+  ])
+    ScreenCase(
+      name: 'work item · explain · $cause',
+      ready: () => _stoppedScreen(
+        status: _workItemStatus(
+          explain: _workItemExplain(cause: cause, what: what),
+        ),
+      ),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _stoppedScreen(
+            state: kind,
+            status: _workItemStatus(
+              explain: _workItemExplain(cause: cause, what: what),
+            ),
+          ),
+      },
+    ),
+  ScreenCase(
+    name: 'work item · explain · waiting for a need',
+    ready: () => _stoppedScreen(
+      status: _workItemStatus(
+        explain: _workItemExplain(
+          what: 'Two of the work this item builds on conflict.',
+          cause: 'conflict',
+          tried: null,
+          waiting: 'waiting for Parser rewrite (implementing)',
+          detail: 'The needs conflict with each other.',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(
+            explain: _workItemExplain(
+              what: 'Two of the work this item builds on conflict.',
+              cause: 'conflict',
+              tried: null,
+              waiting: 'waiting for Parser rewrite (implementing)',
+              detail: 'The needs conflict with each other.',
+            ),
+          ),
+        ),
+    },
+  ),
+  // A kind outside the plan's own eight still gets its own sentence and
+  // primary action from the admitted commands (factory decision cards R1).
+  ScreenCase(
+    name: 'work item · explain · merge cap',
+    ready: () => _stoppedScreen(
+      item: _mergeCapItem(),
+      status: _workItemStatus(
+        retryNeedsMerges: true,
+        explain: _workItemExplain(
+          what: 'The work used all the conflict merges it was allowed.',
+          cause: 'unknown',
+          recommendReason: '',
+          alternatives: const [
+            ('stop', 'Pause', 'ends the item; its branch stays'),
+            (
+              'set_route',
+              'Change the model',
+              'changes the model for the next step',
+            ),
+          ],
+          detail: 'main has moved 3 times; the conflict-merge cap is reached',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          item: _mergeCapItem(),
+          status: _workItemStatus(
+            retryNeedsMerges: true,
+            explain: _workItemExplain(
+              what: 'The work used all the conflict merges it was allowed.',
+              cause: 'unknown',
+              recommendReason: '',
+              alternatives: const [
+                ('stop', 'Pause', 'ends the item; its branch stays'),
+                (
+                  'set_route',
+                  'Change the model',
+                  'changes the model for the next step',
+                ),
+              ],
+              detail:
+                  'main has moved 3 times; the conflict-merge cap is reached',
+            ),
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · explain · no progress',
+    ready: () => _stoppedScreen(
+      status: _workItemStatus(
+        explain: _workItemExplain(
+          what: 'A repair attempt changed nothing.',
+          cause: 'unknown',
+          alternatives: const [
+            ('stop', 'Pause', 'ends the item; its branch stays'),
+          ],
+          detail: 'repair did not change the tracked tree',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(
+            explain: _workItemExplain(
+              what: 'A repair attempt changed nothing.',
+              cause: 'unknown',
+              alternatives: const [
+                ('stop', 'Pause', 'ends the item; its branch stays'),
+              ],
+              detail: 'repair did not change the tracked tree',
+            ),
+          ),
+        ),
+    },
+  ),
+  // A refused command keeps its words under the explained card (the card's
+  // own refusal feedback is not lost in the explain branch).
+  ScreenCase(
+    name: 'work item · explain · retry refused',
+    ready: () => _RefusedRetry(
+      item: _notConvergingItem(),
+      status: _workItemStatus(explain: _workItemExplain()),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(explain: _workItemExplain()),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · stop without an explain',
+    ready: () =>
+        _stoppedScreen(status: _workItemStatus(retryNeedsRounds: true)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          status: _workItemStatus(retryNeedsRounds: true),
+        ),
+    },
+  ),
   ScreenCase(
     name: 'work item · exhausted with a blocking finding',
     ready: () => _stoppedScreen(item: _exhaustedOnABlocker()),
@@ -5345,6 +5515,22 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _composer(state: kind, drafts: false),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · external agent options',
+    ready: () => _externalComposer(withOptions: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalComposer(withOptions: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · external agent without options',
+    ready: () => _externalComposer(withOptions: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalComposer(withOptions: false, state: kind),
     },
   ),
   ScreenCase(
@@ -6116,6 +6302,34 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · external agent options',
+    ready: () => _externalThreadScreen(withOptions: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalThreadScreen(withOptions: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · external agent without options',
+    ready: () => _externalThreadScreen(withOptions: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalThreadScreen(withOptions: false, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · external agent refused change',
+    ready: () => _externalThreadScreen(withOptions: true, refused: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _externalThreadScreen(
+          withOptions: true,
+          refused: true,
+          state: kind,
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'thread with inspector',
     ready: () => _threadScreen(inspector: _inspectorState()),
     states: {
@@ -6685,6 +6899,114 @@ const requiredStates = {
   StateKind.unavailable,
   StateKind.unauthorized,
 };
+
+/// A thread on an external agent, with the model and effort it answers on.
+model.ThreadRef _externalAgentThread({
+  String? modelName = 'Opus 5.6',
+  String? effort = 'High',
+}) => model.ThreadRef(
+  host: 'local',
+  id: 'a-ext',
+  project: '/home/u/marshal',
+  title: 'Fix the login bug',
+  kind: model.ThreadKind.agent,
+  status: model.ThreadStatus.idle,
+  headline: 'Waiting for your next message',
+  agent: 'Claude Agent',
+  model: modelName,
+  effort: effort,
+  lastActive: DateTime.utc(2026, 11, 17, 4, 10),
+);
+
+contract.AgentOptions _agentOptions({String current = 'opus'}) =>
+    contract.AgentOptions(
+      options: [
+        contract.AgentOption(
+          id: 'model',
+          category: 'model',
+          name: 'Model',
+          current: current,
+          values: const [
+            contract.AgentOptionValue(
+              value: 'sonnet',
+              name: 'Sonnet 5',
+              description: 'Balanced',
+            ),
+            contract.AgentOptionValue(
+              value: 'opus',
+              name: 'Opus 5.6',
+              description: 'Most capable',
+            ),
+          ],
+        ),
+        const contract.AgentOption(
+          id: 'effort',
+          category: 'thought_level',
+          name: 'Effort',
+          current: 'high',
+          values: [
+            contract.AgentOptionValue(
+              value: 'low',
+              name: 'Low',
+              description: 'Answers quickly',
+            ),
+            contract.AgentOptionValue(
+              value: 'high',
+              name: 'High',
+              description: 'Thinks more',
+            ),
+          ],
+        ),
+      ],
+    );
+
+/// An external agent's options for a fixture, read once it is built. A
+/// [refused] fixture tries one change the daemon refuses, so the composer draws
+/// the refusal under the field.
+AgentOptionsModel _externalOptions({
+  bool withOptions = true,
+  bool refused = false,
+}) {
+  final model = AgentOptionsModel(
+    read: () async => withOptions
+        ? _agentOptions()
+        : const contract.AgentOptions(options: []),
+    set: (id, value) async => refused
+        ? throw BridgeFailure(409, '{"error":"the agent no longer offers it"}')
+        : _agentOptions(current: 'opus'),
+  );
+  if (refused) {
+    unawaited(model.refresh().then((_) => model.choose('model', 'opus')));
+  } else {
+    unawaited(model.refresh());
+  }
+  return model;
+}
+
+Widget _externalThreadScreen({
+  required bool withOptions,
+  bool refused = false,
+  StateKind? state,
+}) {
+  final view = ThreadViewState();
+  final composer = ComposerModel.fixture(view: view);
+  final options = _externalOptions(withOptions: withOptions, refused: refused);
+  return _threadScreen(
+    thread: _externalAgentThread(
+      modelName: withOptions ? 'Opus 5.6' : null,
+      effort: withOptions ? 'High' : null,
+    ),
+    view: view,
+    state: state,
+    composer: ThreadComposer(
+      model: composer,
+      view: view,
+      agentOptions: options,
+      agentTitle: 'Claude Agent',
+    ),
+    inspector: _inspectorState(tab: InspectorTab.overview),
+  );
+}
 
 /// The thread the screen cases show.
 model.ThreadRef get _threadRef => model.ThreadRef(
@@ -9008,6 +9330,7 @@ contract.FactoryItemStatus _workItemStatus({
   String mergeable = '',
   contract.FactoryWorkerStatus? worker,
   List<String>? actions,
+  contract.FactoryExplain? explain,
 }) => contract.FactoryItemStatus(
   itemID: 'item-8',
   actions: actions,
@@ -9017,12 +9340,59 @@ contract.FactoryItemStatus _workItemStatus({
   retryNeedsRounds: retryNeedsRounds,
   retryNeedsMerges: retryNeedsMerges,
   retryBrief: retryBrief,
+  explain: explain,
   unpushed: unpushed,
   unpushedKnown: unpushedKnown,
   mergeable: mergeable,
   worker: worker,
   observedAt: '2026-11-17T04:05:00Z',
   waitingSince: '2026-11-17T04:05:00Z',
+);
+
+/// A stop told plainly, as the bridge serves it (factory decision cards
+/// R1): what happened, its cause, the tried list, the one recommended
+/// action and the raw reason behind Details.
+///
+/// [waiting] is set when the factory settles the stop itself, and neither a
+/// recommendation nor an alternative is served then.
+contract.FactoryExplain _workItemExplain({
+  String what = 'The worker’s turn ended without finishing.',
+  String cause = 'environment',
+  List<String>? tried = const ['retried after a stall'],
+  String? recommendKind = 'retry',
+  String recommendLabel = 'Retry',
+  String recommendReason = 'Fix the disk space, then retry.',
+  List<(String, String, String)> alternatives = const [
+    ('stop', 'Pause', 'ends the item; its branch stays'),
+    ('set_route', 'Change the model', 'changes the model for the next step'),
+  ],
+  String detail =
+      'synthesizer reported an incomplete turn: no space left on device',
+  String? waiting,
+}) => contract.FactoryExplain(
+  what: what,
+  cause: cause,
+  tried: tried,
+  recommend: waiting != null || recommendKind == null
+      ? null
+      : contract.FactoryExplainAction(
+          kind: recommendKind,
+          label: recommendLabel,
+          consequence: 'starts the work again from where it stopped',
+          reason: recommendReason.isEmpty ? null : recommendReason,
+        ),
+  alternatives: waiting != null
+      ? null
+      : [
+          for (final (kind, label, consequence) in alternatives)
+            contract.FactoryExplainAction(
+              kind: kind,
+              label: label,
+              consequence: consequence,
+            ),
+        ],
+  detail: detail,
+  waiting: waiting,
 );
 
 /// The status of an item whose worker has a runtime the bridge cannot let the
@@ -9949,6 +10319,53 @@ NewWorkModel _composerModel() => NewWorkModel(
   options: const {},
   notes: const {},
 );
+
+/// A start composer whose Agent chip holds an external agent: with the model
+/// and effort it last offered ([withOptions]), or none yet, which leaves the
+/// Model chip on the agent's own and its note naming where models appear.
+NewWorkModel _externalComposerModel({required bool withOptions}) =>
+    NewWorkModel(
+      defaults: NewWorkDefaults.fromProject(
+        const contract.ProjectStatus(
+          root: '/home/u/marshal',
+          available: true,
+          trust: contract.TrustState.trustTrusted,
+          isolation: 'available',
+        ),
+      ),
+      recentPrompts: () async => const contract.RecentPrompts(prompts: []),
+      issues: (project) async => const [],
+      recipes: () async => const [],
+      spawn: (request) async => const contract.SpawnResult(agentID: 'a-9'),
+      options: const {},
+      notes: const {},
+      agents: (project) async => contract.ExternalAgents(
+        agents: {
+          'claude-agent': contract.ExternalAgent(
+            command: 'claude-agent',
+            title: 'Claude Agent',
+            options: withOptions ? _agentOptions().options : null,
+          ),
+        },
+        detected: const [],
+        projects: const [],
+        keyStore: 'keychain',
+        allowed: true,
+      ),
+      projectAgent: (project) async => 'claude-agent',
+    );
+
+/// The start composer with an external agent chosen and its overrides open,
+/// so the Model and Effort chips are what the shot shows.
+Widget _externalComposer({required bool withOptions, StateKind? state}) =>
+    ProjectComposer(
+      model: _externalComposerModel(withOptions: withOptions),
+      project: '/home/u/marshal',
+      host: 'local',
+      now: shellNow,
+      state: state,
+      initialOptionsOpen: true,
+    );
 
 /// One project's composer (agent-first Studio, task 2) with its unfinished
 /// [drafts] in the Options menu, or with none.

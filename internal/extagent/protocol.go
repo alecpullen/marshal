@@ -1,6 +1,10 @@
 package extagent
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"marshal/internal/acpwire"
+)
 
 // This file is the ACP v1 subset the engine speaks, and nothing more: the
 // answers and notifications a foreign agent sends, with the names ACP gives
@@ -50,12 +54,16 @@ type sessionResult struct {
 // configOption is one select the agent offers. Grouped options are flattened:
 // a group's own options are the option's, and the group itself is not one.
 type configOption struct {
-	ID, Category string
-	Current      string `json:"currentValue"`
-	Options      []struct {
-		Value string
-		Name  string
-	}
+	ID, Category, Name string
+	Current            string `json:"currentValue"`
+	Options            []configOptionValue
+}
+
+// configOptionValue is one value of a select.
+type configOptionValue struct {
+	Value       string
+	Name        string
+	Description string
 }
 
 // UnmarshalJSON reads an option, flattening a select's groups into its
@@ -64,13 +72,16 @@ func (o *configOption) UnmarshalJSON(data []byte) error {
 	var wire struct {
 		ID       string `json:"id"`
 		Category string `json:"category"`
+		Name     string `json:"name"`
 		Current  string `json:"currentValue"`
 		Options  []struct {
-			Value   string `json:"value"`
-			Name    string `json:"name"`
-			Options []struct {
-				Value string `json:"value"`
-				Name  string `json:"name"`
+			Value       string `json:"value"`
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Options     []struct {
+				Value       string `json:"value"`
+				Name        string `json:"name"`
+				Description string `json:"description"`
 			} `json:"options"`
 		} `json:"options"`
 	}
@@ -80,19 +91,69 @@ func (o *configOption) UnmarshalJSON(data []byte) error {
 
 	o.ID = wire.ID
 	o.Category = wire.Category
+	o.Name = wire.Name
 	o.Current = wire.Current
 	o.Options = nil
 	for _, entry := range wire.Options {
 		if entry.Value == "" && len(entry.Options) > 0 {
 			// A group: its options are the option's.
 			for _, nested := range entry.Options {
-				o.Options = append(o.Options, struct{ Value, Name string }{nested.Value, nested.Name})
+				o.Options = append(o.Options, configOptionValue{
+					Value: nested.Value, Name: nested.Name, Description: nested.Description,
+				})
 			}
 			continue
 		}
-		o.Options = append(o.Options, struct{ Value, Name string }{entry.Value, entry.Name})
+		o.Options = append(o.Options, configOptionValue{
+			Value: entry.Value, Name: entry.Name, Description: entry.Description,
+		})
 	}
 	return nil
+}
+
+// optionsOf reads the agent options a session result or an update carries:
+// the selects of category "model" or "thought_level", in the agent's order.
+// The mode option is never one of them, and neither is a select with no
+// values.
+func optionsOf(options []configOption) []acpwire.AgentOption {
+	out := make([]acpwire.AgentOption, 0, len(options))
+	for _, option := range options {
+		if option.Category != "model" && option.Category != "thought_level" {
+			continue
+		}
+		if option.ID == "mode" || len(option.Options) == 0 {
+			continue
+		}
+		read := acpwire.AgentOption{
+			ID:       option.ID,
+			Category: option.Category,
+			Name:     option.Name,
+			Current:  option.Current,
+			Values:   make([]acpwire.AgentOptionValue, 0, len(option.Options)),
+		}
+		for _, value := range option.Options {
+			read.Values = append(read.Values, acpwire.AgentOptionValue{
+				Value: value.Value, Name: value.Name, Description: value.Description,
+			})
+		}
+		out = append(out, read)
+	}
+	return out
+}
+
+// modesOffered reports whether a session result says how the agent offers its
+// modes: the session's own modes, or a mode config option. An answer with
+// neither leaves the modes unknown.
+func modesOffered(r sessionResult) bool {
+	if r.Modes != nil {
+		return true
+	}
+	for _, option := range r.ConfigOptions {
+		if option.ID == "mode" || option.Category == "mode" {
+			return true
+		}
+	}
+	return false
 }
 
 // modeSet is how a session's mode is read and set, whichever way it is given:

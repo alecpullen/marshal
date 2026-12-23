@@ -824,6 +824,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/subagents/{subagentId}/steer", s.steerSubagent)
 	s.mux.HandleFunc("POST /api/sessions/{id}/subagents/{subagentId}/cancel", s.cancelSubagent)
 	s.mux.HandleFunc("POST /api/sessions/{id}/mode", s.setMode)
+	s.mux.HandleFunc("GET /api/sessions/{id}/agent-options", s.agentOptions)
+	s.mux.HandleFunc("POST /api/sessions/{id}/agent-options", s.setAgentOption)
 	s.mux.HandleFunc("GET /api/sessions/{id}/access", s.getAccess)
 	s.mux.HandleFunc("PATCH /api/sessions/{id}/access", s.patchAccess)
 	s.mux.HandleFunc("GET /api/sessions/{id}/stack", s.sessionStack)
@@ -1399,6 +1401,12 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 		body.Workspace = defaults.Workspace
 	}
 	body.Agent = spawnAgentChoice(body.Agent, defaults.Agent)
+	// Agent options belong to an external agent's session only: Marshal's own
+	// agent has none, so naming them for it is the caller's mistake.
+	if len(body.AgentOptions) > 0 && (body.Agent == "" || body.Agent == contract.MarshalAgent) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "agentOptions is only for a start on an external agent"})
+		return
+	}
 	// The agent is checked before the claim, so a refusal claims nothing: the
 	// same request id starts the agent once the permission it was missing is
 	// given. A replay of a request that already claimed an agent resolves
@@ -1420,7 +1428,7 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 	id, deliver, err := s.fleet.SpawnClaimed(r.Context(), body.Project, SpawnOptions{
 		Name: body.Name, Mode: body.Mode, Auto: body.Auto, Verify: body.Verify, Isolated: isolated, Branch: body.Branch, BaseRef: body.BaseRef,
 		Routing: body.Routing, Workspace: body.Workspace, Prompt: body.Prompt, Planning: body.Plan,
-		Agent: body.Agent, AgentTitle: agentTitle,
+		Agent: body.Agent, AgentTitle: agentTitle, AgentOptions: body.AgentOptions,
 	}, body.RequestID)
 	if id == "" {
 		writeErr(w, err)
@@ -2320,6 +2328,47 @@ func (s *Server) setMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+// agentOptions reports the options the session's external agent offers
+// (session/agent_options). A session on Marshal's own agent answers an empty
+// list.
+func (s *Server) agentOptions(w http.ResponseWriter, r *http.Request) {
+	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out, err := reg.AgentOptions(r.Context(), sessionID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// setAgentOption chooses one of the session's external agent options
+// (session/set_agent_option) and answers the options with the choice made.
+func (s *Server) setAgentOption(w http.ResponseWriter, r *http.Request) {
+	var body contract.AgentOptionRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.ID == "" || body.Value == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id and value are required"})
+		return
+	}
+	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out, err := reg.SetAgentOption(r.Context(), sessionID, body.ID, body.Value)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // getAccess reports the session's committed access state

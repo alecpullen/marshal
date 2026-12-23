@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../model/agent_options_model.dart';
 import '../../model/child_thread_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/drafts_model.dart';
@@ -417,6 +418,7 @@ class ThreadPlace extends StatefulWidget {
     this.childStoreFor,
     this.childThreadFor,
     this.composerFor,
+    this.agentOptionsFor,
     this.shareFor,
     this.inspectorFor,
     this.sourceHandoffFor,
@@ -488,6 +490,10 @@ class ThreadPlace extends StatefulWidget {
 
   final ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
   composerFor;
+
+  /// Builds the session's external agent options, model and effort, when the
+  /// thread runs on one. Null leaves the thread without option chips.
+  final AgentOptionsModel Function(model.ThreadRef thread)? agentOptionsFor;
 
   /// Builds the handoff this thread is the source of (agent-first Studio,
   /// tasks 7-8), once, when the place opens. Null leaves the band off.
@@ -585,6 +591,10 @@ class ThreadPlaceState extends State<ThreadPlace> {
   ComposerModel? _composer;
   ShareModel? _share;
 
+  /// The external agent's model and effort for this session, when it runs on
+  /// one: read once when the place opens and again when a turn ends.
+  AgentOptionsModel? _options;
+
   /// The handoff this thread is the source of (agent-first Studio, tasks 7-8),
   /// read once when the place opens. Its own read is what draws the band, and it
   /// keeps each composer's draft because the band is the transcript's, not a
@@ -608,6 +618,12 @@ class ThreadPlaceState extends State<ThreadPlace> {
     // The composer's "@" menu searches the same files this thread's inspector
     // draws, so a mention is a path the person can see and the agent can open.
     _composer?.setFiles(_inspector?.files);
+    // An external agent's model and effort: read once when the conversation
+    // opens, so the chips name the model it answers on from the first answer.
+    if ((widget.thread.agent ?? '').trim().isNotEmpty) {
+      _options = widget.agentOptionsFor?.call(widget.thread);
+      unawaited(_options?.refresh());
+    }
     _share = widget.shareFor?.call(widget.thread.host, widget.thread.id);
     // The handoff this thread is the source of: read once here, and its answer
     // is what the transcript's band draws. A thread nothing was handed off from
@@ -637,6 +653,9 @@ class ThreadPlaceState extends State<ThreadPlace> {
     // running, or parked on a person, keeps Steer and Stop.
     if (oldWidget.thread.status != widget.thread.status) {
       _composer?.setRunning(_turnRunning);
+      // A turn's end is one of the moments the agent's offered options are read
+      // again: a model can change which effort levels exist.
+      if (!_turnRunning) unawaited(_options?.refresh());
       // The chip is read again at a turn boundary: the mode a session commits
       // is announced as it happens, but the Studio's one place to re-read it
       // without a subscription is here, so a chip can be stale until the turn
@@ -706,6 +725,7 @@ class ThreadPlaceState extends State<ThreadPlace> {
     // The view state is the shell's, which releases it: the parent's place
     // must find it when Back returns (supervision D3).
     _composer?.dispose();
+    _options?.dispose();
     _share?.dispose();
     _planHandoff?.dispose();
     _handoff?.removeListener(_handoffChanged);
@@ -971,6 +991,10 @@ class ThreadPlaceState extends State<ThreadPlace> {
           : ThreadComposer(
               model: composer,
               view: _view,
+              agentOptions: _options,
+              agentTitle: (widget.thread.agent ?? '').trim().isEmpty
+                  ? null
+                  : widget.thread.agent,
               // A draft a drain kept or queued names its host, and the receipt
               // opens that host's own update (durable restart, plan 6 task 3).
               // Null on a build with nowhere to send the link.

@@ -1599,6 +1599,52 @@ func TestModelPickerKeepsUndiscoveredProviderVisible(t *testing.T) {
 	}
 }
 
+// A provider whose list came from its built-in static fallback — a failed
+// live fetch, or a template list with nothing discovered yet — must not be
+// badged as discovered. A stale hardcoded list shown as "◉ discovered" is what
+// reads as the current catalog.
+func TestModelPickerBadgesAStaticFallbackListAsStatic(t *testing.T) {
+	t.Run("probe returned the static fallback", func(t *testing.T) {
+		m := newTestWizard(t, Opts{
+			Cfg: config.Config{Providers: map[string]config.ProviderConfig{
+				"openai-codex": {Type: "openai_codex", BaseURL: "https://chatgpt.com/backend-api"},
+			}},
+			Discovered: map[string][]schema.ModelInfo{
+				"openai-codex": {{ID: "gpt-5.6-luna", Fallback: true}},
+			},
+			SkipToIntroModel: true,
+			AllProviders:     true,
+			ScopedProvider:   "openai-codex",
+		})
+		view := m.View(100, 24)
+		if !strings.Contains(view, "static default") {
+			t.Errorf("a fallback list should be badged static:\n%s", view)
+		}
+		if strings.Contains(view, "◉ discovered") {
+			t.Errorf("a fallback list must not be badged discovered:\n%s", view)
+		}
+	})
+
+	t.Run("nothing discovered yet, so the template list shows", func(t *testing.T) {
+		m := newTestWizard(t, Opts{
+			Cfg: config.Config{Providers: map[string]config.ProviderConfig{
+				"openai-codex": {Type: "openai_codex", BaseURL: "https://chatgpt.com/backend-api"},
+			}},
+			Discovered:       map[string][]schema.ModelInfo{},
+			SkipToIntroModel: true,
+			AllProviders:     true,
+			ScopedProvider:   "openai-codex",
+		})
+		view := m.View(100, 24)
+		if !strings.Contains(view, "static default") {
+			t.Errorf("a template list is a static fallback, not a catalog:\n%s", view)
+		}
+		if strings.Contains(view, "◯ catalog") {
+			t.Errorf("a template list must not be badged as the catalog:\n%s", view)
+		}
+	})
+}
+
 func TestManualRowPickScopesToItsProvider(t *testing.T) {
 	m := newTestWizard(t, Opts{
 		Cfg: config.Config{Providers: map[string]config.ProviderConfig{

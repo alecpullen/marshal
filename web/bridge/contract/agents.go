@@ -207,9 +207,12 @@ type AgentStatus struct {
 	// ("ollama-cloud/deepseek-v4.1-flash:1017"), so it is kept apart. All are
 	// empty until the agent has resolved a route; a client leaves the route
 	// out rather than guessing one.
-	Model       string `json:"model,omitempty"`
-	Provider    string `json:"provider,omitempty"`
-	Preset      string `json:"preset,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Preset   string `json:"preset,omitempty"`
+	// Effort is the effort an external agent answers with, by its own name;
+	// empty for Marshal's own.
+	Effort      string `json:"effort,omitempty"`
 	Interrupted bool   `json:"interrupted,omitempty"`
 	// VersionWarning, when non-empty, says the agent runs a marshal other
 	// than the daemon's, in the daemon's own words: "agent runs marshal

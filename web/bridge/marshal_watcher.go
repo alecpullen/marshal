@@ -57,6 +57,9 @@ type marshalNotable struct {
 	To     string
 	Detail string
 	Urgent bool
+	// Quiet marks a change the person made themselves. It is held and told with the
+	// next update, and does not start one.
+	Quiet bool
 }
 
 // marshalNotableEnter is the closed set of states entering which is worth a
@@ -163,12 +166,69 @@ func marshalOwnChange(item FactoryItem) bool {
 	if len(item.History) == 0 {
 		return false
 	}
-	p := item.History[len(item.History)-1].Provenance
-	if p == nil {
+	return marshalOwnProvenance(item.History[len(item.History)-1].Provenance)
+}
+
+// marshalPersonChange reports whether the item's latest change was the person's own
+// act: its pull request was merged or closed, or they approved, paused, closed or
+// answered it.
+func marshalPersonChange(item FactoryItem) bool {
+	if len(item.History) == 0 {
 		return false
 	}
-	return p.AuthorityOrigin == factoryAuthorityOriginMarshalLimits ||
-		strings.HasPrefix(p.RequestID, "marshal-answer-")
+	ev := item.History[len(item.History)-1]
+	if marshalOwnProvenance(ev.Provenance) {
+		return false
+	}
+	if item.State == "closed" {
+		return true
+	}
+	switch ev.Kind {
+	case "approve", "answer", "accept", "retry", "closed_by_person":
+		return true
+	case "stop_requested", "stopped":
+		return !ev.Auto
+	}
+	return false
+}
+
+// marshalFinishesCommitment reports whether itemID is in an open commitment whose
+// items are now all closed.
+func marshalFinishesCommitment(itemID string, open [][]string, states map[string]string) bool {
+	for _, items := range open {
+		named := false
+		for _, id := range items {
+			if id == itemID {
+				named = true
+				break
+			}
+		}
+		if !named {
+			continue
+		}
+		allClosed := true
+		for _, id := range items {
+			if states[id] != "closed" {
+				allClosed = false
+				break
+			}
+		}
+		if allClosed {
+			return true
+		}
+	}
+	return false
+}
+
+// marshalLoud counts the held changes that may start an update.
+func marshalLoud(held []marshalNotable) int {
+	n := 0
+	for _, h := range held {
+		if !h.Quiet {
+			n++
+		}
+	}
+	return n
 }
 
 // marshalSchedulerNotable is the one urgent notable a health read makes (D5,
@@ -213,6 +273,9 @@ func marshalSchedulerClears(health contract.FactoryHealth) bool {
 // skips the wait, never the person.
 func marshalUpdateDue(st marshalPace, held []marshalNotable, now time.Time) bool {
 	if st.Paused || len(held) == 0 {
+		return false
+	}
+	if marshalLoud(held) == 0 {
 		return false
 	}
 	if st.Busy {
@@ -413,6 +476,32 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 	// The notables this read makes: none at all on the first pass ever, where
 	// the states are only recorded (D5).
 	notables := marshalNotableChanges(prev, items, store.openCommitmentItemsLocked(), health)
+	// A change the person made is held and told with the next update, and
+	// does not start one, unless it finishes an open commitment (M15). The
+	// same read decides whether an existing hold's item was moved by the
+	// person, so a hold that only turns quiet still says the latest change.
+	itemByID := make(map[string]FactoryItem, len(items))
+	for _, item := range items {
+		if item.ID != "" {
+			itemByID[item.ID] = item
+		}
+	}
+	openCommitments := store.openCommitmentItemListsLocked()
+	quietItems := make(map[string]bool, len(items))
+	for id, item := range itemByID {
+		if marshalPersonChange(item) && !marshalFinishesCommitment(id, openCommitments, nextStates) {
+			quietItems[id] = true
+		}
+	}
+	for i := range notables {
+		id := strings.TrimSpace(notables[i].ItemID)
+		if id == "" {
+			continue
+		}
+		if quietItems[id] {
+			notables[i].Quiet = true
+		}
+	}
 	if first {
 		notables = nil
 	}
@@ -441,7 +530,8 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 	state.SchedulerSaid = said
 
 	heldBefore := len(state.Held)
-	heldNext := mergeMarshalNotables(state.Held, notables, current)
+	loudBefore := marshalLoud(state.Held)
+	heldNext := mergeMarshalNotables(state.Held, notables, current, quietItems)
 
 	// The cursor is encoded from the sequence and journal time the read
 	// answered, whatever else the pass decided.
@@ -462,7 +552,8 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 		heldNext = filtered
 	}
 	state.Held = heldNext
-	if len(heldNext) == 0 {
+	loud := marshalLoud(heldNext)
+	if loud == 0 {
 		state.FirstHeldAt = time.Time{}
 	} else if state.FirstHeldAt.IsZero() {
 		// The hold begins when the first change waits, and does not move
@@ -476,7 +567,7 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 	if checkDue {
 		// One quiet check is one that found nothing (D18): with a hold, the
 		// streak starts again at zero.
-		if len(heldNext) > 0 {
+		if loud > 0 {
 			visibleChanged = visible.QuietChecks != 0 || visible.QuietSince != nil
 			visible.QuietChecks, visible.QuietSince = 0, nil
 		} else {
@@ -488,16 +579,16 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 			}
 		}
 		visible.LastCheckAt = now
-	} else if len(heldNext) > 0 && (visible.QuietChecks != 0 || visible.QuietSince != nil) {
+	} else if loud > 0 && (visible.QuietChecks != 0 || visible.QuietSince != nil) {
 		visible.QuietChecks, visible.QuietSince = 0, nil
 		visibleChanged = true
 	}
-	if len(heldNext) != heldBefore {
+	if len(heldNext) != heldBefore || loud != loudBefore {
 		// The count a client draws is the durable half's, so any change in it
 		// is one for the page.
 		visibleChanged = true
 	}
-	visible.Held = len(heldNext)
+	visible.Held = loud
 
 	wrote = first || len(items) > 0 || checkDue || said != wasSaid ||
 		len(heldNext) != heldBefore || visibleChanged
@@ -539,7 +630,7 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 // that came back inside the window is not a story (D5). An item the read saw
 // somewhere else than its hold says updates the hold's words to stand now:
 // an update that says an item stopped, said of it moved on, would not be true.
-func mergeMarshalNotables(held []marshalNotable, notables []marshalNotable, current map[string]string) []marshalNotable {
+func mergeMarshalNotables(held []marshalNotable, notables []marshalNotable, current map[string]string, quietItems map[string]bool) []marshalNotable {
 	out := make([]marshalNotable, 0, len(held)+len(notables))
 	for _, h := range held {
 		if readState, inRead := current[h.ItemID]; inRead && readState == h.From {
@@ -555,7 +646,7 @@ func mergeMarshalNotables(held []marshalNotable, notables []marshalNotable, curr
 		if i, ok := slots[n.ItemID]; ok {
 			// The latest read names the item again: its words stand, the
 			// hold's timing does not move.
-			out[i].To, out[i].Detail = n.To, n.Detail
+			out[i].To, out[i].Detail, out[i].Quiet = n.To, n.Detail, n.Quiet
 			continue
 		}
 		slots[n.ItemID] = len(out)
@@ -571,7 +662,9 @@ func mergeMarshalNotables(held []marshalNotable, notables []marshalNotable, curr
 			// The item the hold names has moved again, to a state this read
 			// did not find notable: the hold's words follow it, so the
 			// eventual update says where it stands now, not where it was.
-			out[i].To, out[i].Detail = readState, marshalChangeWords(readState, h.To)
+			// Whether that latest change was the person's is the read's to
+			// say, so a loud hold the person answered stops waking Marshal.
+			out[i].To, out[i].Detail, out[i].Quiet = readState, marshalChangeWords(readState, h.To), quietItems[h.ItemID]
 		}
 	}
 	return out

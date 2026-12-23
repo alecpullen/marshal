@@ -411,7 +411,7 @@ func (e *Engine) refreshLocked(ctx context.Context, stored *StoredTokens, key st
 	next, err := Refresh(ctx, e.http(), meta.TokenEndpoint, stored.RefreshToken, stored.ClientID)
 	if err != nil {
 		var te *TokenError
-		if errors.As(err, &te) && te.IsInvalidGrant() {
+		if errors.As(err, &te) && te.IsDeadRefreshToken() {
 			// The credential store is shared with every other marshal
 			// process on this machine — the background refresh worker, a
 			// second session, the Studio's bridge. A process that loses

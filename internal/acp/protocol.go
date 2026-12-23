@@ -80,6 +80,11 @@ type jsonRPCError struct {
 	// Data is the error's structured payload, if any. dispatchRequest
 	// copies it into the response's Error.
 	Data json.RawMessage
+	// safeMessage marks a server-authored sentence that wireError may send as
+	// it stands instead of the fixed text of its code (F-SEC-37). It is set
+	// only where the sentence names nothing beyond the option or value the
+	// caller already holds.
+	safeMessage bool
 }
 
 func (e *jsonRPCError) Error() string { return e.Message }
@@ -104,6 +109,15 @@ func invalidParamsError(format string, args ...any) error {
 
 func serverErrorf(format string, args ...any) error {
 	return &jsonRPCError{Code: serverError, Message: fmt.Sprintf(format, args...)}
+}
+
+// optionRefusedError is the refusal to set a session's external agent option:
+// the session is on Marshal's own agent, or an option or value the agent does
+// not offer. The code is invalid params, and the server-authored sentence names
+// what was refused, so a client can say why (O10). F-SEC-37: the sentence is
+// the session's own words, never raw client input.
+func optionRefusedError(message string) error {
+	return &jsonRPCError{Code: invalidParams, Message: message, safeMessage: true}
 }
 
 // MarshalJSON ensures a success response always includes "result"

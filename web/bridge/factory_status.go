@@ -720,7 +720,12 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 			ownerActor = contract.Actor{Kind: contract.ActorUnidentified}
 		}
 		owner := &factoryPrincipal{Actor: ownerActor}
-		st.Actions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, nil)
+		// A signed-in caller who is not the owner: no caller at all is refused
+		// every hold command; an unidentified caller may release a hold with no
+		// name, which a named caller may not; and a client with no name owns no
+		// hold.
+		stranger := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorClient}}
+		st.Actions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, stranger)
 		st.OwnerActions = factoryAdmittedActionsBy(item, nil, queue.itemsFunc(), now, owner)
 		st.Handover = factoryHoldHandover(item)
 	}
@@ -740,6 +745,11 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	st.Actions = factoryKeepStopWorker(st.Actions, live)
 	st.OwnerActions = factoryKeepStopWorker(st.OwnerActions, live)
+	// The stop is told plainly from the actions the item admits now, so its
+	// recommendation is one the status offers and never one it refuses; the
+	// need view is this read's own snapshot, so a need_conflict says it is
+	// waiting on a need the factory still owns (factory decision cards R1).
+	st.Explain = factoryExplain(item, st.Actions, queue.needView())
 	if a.fleet != nil {
 		st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
 		var pause *contract.FactoryPause

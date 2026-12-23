@@ -180,6 +180,23 @@ void main() {
     expect(wait.left, greaterThanOrEqualTo(content.left + Sizes.border));
   });
 
+  // A cause is a fact about the stop, drawn as a pill beside the wait
+  // (factory decision cards R3).
+  testWidgets('its cause is drawn as a pill beside the wait', (tester) async {
+    await pump(
+      tester,
+      AskCard(
+        kind: AskKind.decision,
+        title: 'The worker’s turn ended without finishing.',
+        cause: 'environment',
+        waiting: '7m',
+        actions: [AskAction('Retry', primary: true, onTap: () {})],
+      ),
+    );
+    expect(find.widgetWithText(Pill, 'environment'), findsOneWidget);
+    expect(find.text('waiting 7m'), findsOneWidget);
+  });
+
   testWidgets('detail placement has no border', (tester) async {
     await pump(tester, ask(placement: AskPlacement.detail));
     expect(find.byType(Box), findsNothing);

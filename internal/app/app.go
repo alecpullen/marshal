@@ -163,6 +163,10 @@ type options struct {
 	// (WithExternalAgent); "" is Marshal's own. It binds a new session only:
 	// a resumed session keeps the agent its binding names.
 	externalAgent string
+	// externalAgentOptions are the first choice of the agent's model and
+	// effort for a new session on an external agent
+	// (WithExternalAgentOptions): option id to value.
+	externalAgentOptions map[string]string
 	// externalDial starts an external agent's process. Nil is
 	// extagent.StartProcess; tests supply a scripted agent over a pipe.
 	externalDial extagent.Dial

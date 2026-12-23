@@ -226,6 +226,37 @@ void main() {
     expect(find.text('Project: alpha'), findsNothing);
   });
 
+  testWidgets('where the bar has no room for the filter, the list says it', (
+    tester,
+  ) async {
+    await window(tester, 1440);
+    await tester.pumpWidget(work());
+    await settle(tester);
+    await tester.tap(inBar(find.widgetWithText(Btn, 'All projects')));
+    await settle(tester);
+    await tester.tap(find.text('alpha').last);
+    await settle(tester);
+
+    for (final width in [1440.0, 1100.0, 1000.0]) {
+      await window(tester, width);
+      await settle(tester);
+      // Said once, wherever it is, and cleared from there.
+      expect(
+        find.text('Project: alpha').hitTestable(),
+        findsOneWidget,
+        reason: '$width',
+      );
+      expect(
+        find.byTooltip('Show every project').hitTestable(),
+        findsOneWidget,
+        reason: '$width',
+      );
+    }
+    await tester.tap(find.byTooltip('Show every project').hitTestable());
+    await settle(tester);
+    expect(find.text('Project: alpha').hitTestable(), findsNothing);
+  });
+
   testWidgets('no action is offered twice', (tester) async {
     await window(tester, 1440);
     await tester.pumpWidget(work(drafts: 2));

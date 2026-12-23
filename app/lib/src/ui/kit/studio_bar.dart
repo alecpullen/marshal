@@ -49,7 +49,13 @@ class BarFilter extends StatelessWidget implements BarMenuSource {
     this.clearLabel,
     this.onClear,
     this.choices = const [],
+    this.onShown,
   });
+
+  /// Told, after a `StudioBar` has laid its actions out, whether this one is
+  /// drawn: where it is not, it is only in the bar's `⋯`, and a page whose
+  /// filter is in force says so itself.
+  final ValueChanged<bool>? onShown;
 
   /// What may be chosen instead: with any, [label] is a button that offers
   /// them.
@@ -393,6 +399,14 @@ class _ActionsState extends State<_Actions> {
   Widget build(BuildContext context) {
     final actions = _flat(widget.actions).toList();
     final hidden = actions.skip(_shown);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      for (final (index, action) in actions.indexed) {
+        if (action is BarFilter) {
+          action.onShown?.call(index < (_next ?? _shown));
+        }
+      }
+    });
     return FitRow(
       gap: Space.s8,
       alignEnd: true,

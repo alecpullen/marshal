@@ -1058,6 +1058,12 @@ class _FloorScreenState extends State<FloorScreen> {
             children: [
               top,
               _healthLine(),
+              if (_underBar(context) && !_barSaysFilter)
+                if (_filterChips(model) case final chips when chips.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+                    child: Wrap(spacing: Space.s12, children: chips),
+                  ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: Space.s16),
                 child: Column(
@@ -1403,16 +1409,6 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget? _columnFacts(FloorModel model) {
     final e = Ember.of(context);
     final spend = model.spend;
-    final host = widget.hostFilter;
-    final project = model.projectFilter;
-    Widget filter(String words, String tooltip, VoidCallback? clear) => Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Flexible(child: Pill(words)),
-        if (clear != null)
-          IconBtn(Glyphs.xmark, tooltip: tooltip, onTap: clear),
-      ],
-    );
     final usageModel = widget.usage;
     final figure = usageModel?.fullest;
     final underBar = _underBar(context);
@@ -1425,20 +1421,7 @@ class _FloorScreenState extends State<FloorScreen> {
           '\$${spend.spentUSD.toStringAsFixed(2)} today',
           style: e.monoSmall.tint(e.muted),
         ),
-      if (!underBar && host != null)
-        filter(
-          'Host: $host',
-          'Show every host',
-          widget.onSelectHost == null ? null : () => widget.onSelectHost!(null),
-        ),
-      if (!underBar && project != null)
-        filter(
-          'Project: $project',
-          'Show every project',
-          widget.onSelectProject == null
-              ? null
-              : () => widget.onSelectProject!(null),
-        ),
+      if (!underBar || !_barSaysFilter) ..._filterChips(model),
     ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(Space.s16, 0, Space.s16, Space.s4),
@@ -2487,7 +2470,47 @@ class _FloorScreenState extends State<FloorScreen> {
         if (host != null) byHost?.call(null);
       },
       choices: choices,
+      onShown: (shown) {
+        if (mounted && shown != _barSaysFilter) {
+          setState(() => _barSaysFilter = shown);
+        }
+      },
     );
+  }
+
+  /// Whether the bar is drawing the filter. Where it has no room for it, the
+  /// page says what it is narrowed to.
+  bool _barSaysFilter = false;
+
+  /// The filters in force, each with the way out of it, for a page that has to
+  /// say them itself.
+  List<Widget> _filterChips(FloorModel model) {
+    final host = widget.hostFilter;
+    final project = model.projectFilter;
+    Widget chip(String words, String tooltip, VoidCallback? clear) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(child: Pill(words)),
+        if (clear != null)
+          IconBtn(Glyphs.xmark, tooltip: tooltip, onTap: clear),
+      ],
+    );
+    return [
+      if (host != null)
+        chip(
+          'Host: $host',
+          'Show every host',
+          widget.onSelectHost == null ? null : () => widget.onSelectHost!(null),
+        ),
+      if (project != null)
+        chip(
+          'Project: $project',
+          'Show every project',
+          widget.onSelectProject == null
+              ? null
+              : () => widget.onSelectProject!(null),
+        ),
+    ];
   }
 
   /// The Floor's three views (floor-attention D1): the attention list, the

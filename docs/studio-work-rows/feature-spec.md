@@ -71,7 +71,8 @@ version called "B. Labelled" from a picture of three.
   - the views, *Items*, *Timeline* and *Queue*, are a switch in the top bar beside the
     title, a menu naming the view on screen where the bar is tight;
   - project and host narrow through one filter in the bar, which says what is in force and
-    clears it; the list draws no chip for it;
+    clears it; the list draws no chip for it, except where the bar is too tight to show the
+    filter and keeps it in its `⋯`;
   - *Pause* or *Resume the factory* and *Change models…* are one menu in the bar, *Factory
     controls*. *Resume* stays in the paused banner too;
   - plan usage is the bar's usage indicator, and on a phone Settings;

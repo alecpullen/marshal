@@ -1,6 +1,6 @@
 ---
 name: marshal-writing-plans
-description: Author a written implementation plan for inline (non-SDD) execution from an approved spec — decompose the design into ordered, self-contained tasks with exact files, a signature for every new declaration, exact code only where placement or order matters, prose with verified anchors for the rest, and verification commands. Use after brainstorming approves a spec, when not using the /sdd pipeline. The plan is executed task-by-task with marshal-executing-plans after user approval.
+description: Author a written implementation plan for inline (non-SDD) execution from an approved spec — ordered, self-contained tasks with exact files, signatures for everything new, exact code only where it matters, verified anchors, and verification commands. Use after brainstorming approves a spec, when not using the /sdd pipeline. The plan is executed task-by-task with marshal-executing-plans after user approval.
 risk: read_only
 ---
 

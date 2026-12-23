@@ -1285,10 +1285,7 @@ class _TranscriptState extends State<Transcript> {
           child: SelectionLayer(
             selection: _selection,
             store: widget.store,
-            order: [
-              for (final item in _entries)
-                if (widget.store.node(item.id) != null) item.id,
-            ],
+            order: _publishShown(),
             controller: _controller,
             child: _rows.isEmpty
                 ? _asksAlone()
@@ -1344,6 +1341,87 @@ class _TranscriptState extends State<Transcript> {
         ),
       ],
     );
+  }
+
+  /// The rows a selection passes through and the text each shows, handed to
+  /// the selection so that a copy holds what is on screen and nothing folded.
+  List<String> _publishShown() {
+    final order = <String>[];
+    final entries = <String, ReadingEntry>{};
+    for (final item in _entries) {
+      // A closed group of calls stands for each of them; an open one is
+      // followed by their own rows.
+      if (item.kind == ReadingKind.calls) {
+        if (!item.open) order.addAll(item.ids);
+        continue;
+      }
+      if (widget.store.node(item.id) == null) continue;
+      order.add(item.id);
+      entries[item.id] = item;
+    }
+    _selection
+      ..drawn = order
+      ..shown = widget.view.density == Density.full
+          ? null
+          : (id) => _shownText(id, entries[id]);
+    return order;
+  }
+
+  String _shownText(String id, ReadingEntry? item) {
+    final node = widget.store.node(id);
+    final whole = widget.store.plainText(id);
+    if (node == null) return whole;
+    String lines(Iterable<String?> parts) => [
+      for (final part in parts)
+        if (part != null && part.trim().isNotEmpty) part.trim(),
+    ].join('\n');
+    final step = node.step;
+    if (step != null && item != null) {
+      final current = item.kind == ReadingKind.current;
+      return lines([stepTitle(step), if (current || item.open) step.rest]);
+    }
+    final tool = node.tool;
+    if (tool != null) {
+      final needle = widget.view.findOpen
+          ? widget.view.findQuery.trim().toLowerCase()
+          : '';
+      return lines([
+        for (final call in tool.calls ?? const <WireCall>[]) ...[
+          call.target ?? call.summaryLine ?? call.summary,
+          if (call.target != null) call.summaryLine,
+          if (needle.isNotEmpty &&
+              (call.output ?? '').toLowerCase().contains(needle))
+            call.output,
+        ],
+        tool.running?.subject ?? tool.running?.target,
+        tool.running?.output,
+      ]);
+    }
+    if (item?.kind == ReadingKind.prompt) {
+      final content = node.message?.content ?? '';
+      final job = _jobFor(item!);
+      if (job == null && !isLongPrompt(content)) return whole;
+      return lines([
+        job?.title,
+        job?.sentence,
+        if (item.open) content else if (job == null) firstParagraph(content),
+      ]);
+    }
+    final findings = _job?.findings;
+    if (item?.kind == ReadingKind.answer &&
+        item!.lastTurn &&
+        findings != null) {
+      return lines([
+        findingsHeading(findings),
+        for (final finding in findings) ...[
+          finding.title,
+          finding.detail,
+          finding.file,
+        ],
+        if (item.open) whole,
+      ]);
+    }
+    return whole;
   }
 
   /// One row's widget, wrapped in the anchor the reading place is kept by

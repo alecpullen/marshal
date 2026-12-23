@@ -1,7 +1,9 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/selection.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/thread/link_scope.dart';
 import 'package:marshal_app/src/model/factory_job.dart';
@@ -207,6 +209,62 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     store.dispose();
     view.dispose();
+  });
+
+  testWidgets('a copy across a folded turn holds what is shown and nothing '
+      'hidden', (tester) async {
+    String? clipboard;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboard = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    final store = readingStore(reviewSnapshot());
+    final view = ThreadViewState();
+    final selection = TranscriptSelection(textOf: store.plainText);
+    await tester.pumpWidget(
+      EmberApp(
+        home: Transcript(
+          store: store,
+          view: view,
+          selection: selection,
+          running: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    selection.selectAll(selection.drawn!);
+    clipboard = selection.copy(store, selection.drawn!);
+
+    // The card's first paragraph and the answer are on screen.
+    expect(clipboard, contains('You are reviewing the finished change'));
+    expect(clipboard, contains('The change does what the plan asked.'));
+    // The rest of the prompt, the steps and their calls are folded.
+    for (final hidden in [
+      'Rule 30',
+      'Reading the plan',
+      'docs/plan.md',
+      'the plan needle',
+      'go test',
+    ]) {
+      expect(clipboard, isNot(contains(hidden)), reason: hidden);
+    }
+
+    // Opening the work shows its steps, and still not their calls.
+    view.setOpen('work:turn:1', true);
+    await tester.pumpAndSettle();
+    selection.selectAll(selection.drawn!);
+    clipboard = selection.copy(store, selection.drawn!);
+    expect(clipboard, contains('Reading the plan'));
+    expect(clipboard, isNot(contains('docs/plan.md')));
+    store.dispose();
+    view.dispose();
+    selection.dispose();
   });
 
   testWidgets('a pull request named in a thread’s answer opens its item', (

@@ -248,7 +248,8 @@ void main() {
   testWidgets('select all copies every row', (tester) async {
     _captureClipboard();
     final store = fixtureStore();
-    final view = ThreadViewState();
+    // The receipt is drawn in Everything only.
+    final view = ThreadViewState()..density = Density.full;
     await pumpThread(tester, store: store, view: view);
 
     await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);

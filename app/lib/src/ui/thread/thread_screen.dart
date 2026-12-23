@@ -462,7 +462,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
   }
 
   /// The node ids the list draws, in order: what a selection is expressed in.
-  List<String> get _order => [for (final row in _rows) row.id];
+  List<String> get _order =>
+      _selection.drawn ?? [for (final row in _rows) row.id];
 
   /// The cursor's position in the row list, or null when nothing is cursored.
   int? get _cursorIndex {

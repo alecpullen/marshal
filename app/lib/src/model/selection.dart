@@ -47,6 +47,15 @@ class TranscriptSelection extends ChangeNotifier {
   /// The plain text of one node, the same projection selection copies from.
   final String Function(String nodeId) textOf;
 
+  /// The rows the view draws, in order, and the text each one shows, set by
+  /// the view when it draws less than the store holds: a copy is what is on
+  /// screen, never what is folded away (studio-transcripts T18).
+  List<String>? drawn;
+  String Function(String nodeId)? shown;
+
+  /// The text the row of [nodeId] shows.
+  String textFor(String nodeId) => (shown ?? textOf)(nodeId);
+
   TextAnchor? _base;
   TextAnchor? _extent;
 
@@ -88,7 +97,7 @@ class TranscriptSelection extends ChangeNotifier {
   /// Selects the word [at] falls in, the way a double click does. A click on
   /// the space between words selects the word after it.
   void selectWord(TextAnchor at) {
-    final text = textOf(at.nodeId);
+    final text = textFor(at.nodeId);
     var offset = at.offset.clamp(0, text.length);
     // A click on whitespace takes the word after it, as a browser does, rather
     // than running back into the word before it.
@@ -110,7 +119,7 @@ class TranscriptSelection extends ChangeNotifier {
 
   /// Selects the line [at] falls in, the way a triple click does.
   void selectLine(TextAnchor at) {
-    final text = textOf(at.nodeId);
+    final text = textFor(at.nodeId);
     final offset = at.offset.clamp(0, text.length);
     var start = offset;
     var end = offset;
@@ -134,7 +143,7 @@ class TranscriptSelection extends ChangeNotifier {
     }
     final last = order.last;
     _base = TextAnchor(order.first, 0);
-    _extent = TextAnchor(last, textOf(last).length);
+    _extent = TextAnchor(last, textFor(last).length);
     notifyListeners();
   }
 
@@ -163,7 +172,7 @@ class TranscriptSelection extends ChangeNotifier {
     final to = order.indexOf(b.nodeId);
     final out = <String>[];
     for (var i = from; i <= to; i++) {
-      final text = store.plainText(order[i]);
+      final text = shown?.call(order[i]) ?? store.plainText(order[i]);
       final start = i == from ? a.offset.clamp(0, text.length) : 0;
       final end = i == to ? b.offset.clamp(0, text.length) : text.length;
       if (end < start) continue;

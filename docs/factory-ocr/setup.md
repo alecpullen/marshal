@@ -25,6 +25,9 @@ secret_env    = "OCR_LOCAL_API_KEY"                 # host env var read only at 
 rule          = "/home/you/.config/marshal/ocr-rule.json"   # optional trusted rules
 rule_sha256   = "<64 lowercase hex SHA-256 of the rule file>"
 projects      = ["/home/you/src/project"]           # canonical project roots allowed
+max_tokens       = 800000                           # optional: token budget of one run
+concurrency      = 4                                # optional: groups read at once
+timeout_minutes  = 20                               # optional: wall limit of one run
 ```
 
 - `binary` and `rule` are absolute files outside the project; their SHA-256
@@ -37,9 +40,29 @@ projects      = ["/home/you/src/project"]           # canonical project roots al
 - `projects` lists the canonical absolute project roots the profile is allowed
   on. A symlink alias resolves to its canonical root; a clone at another path
   is a different project and is refused.
+- `max_tokens`, `concurrency` and `timeout_minutes` set how much one run may
+  spend: the token budget, how many file groups OCR reads at once, and how many
+  minutes it may take. Omitted (or `0`), they default to `150000`, `2` and `10`.
+  Their bounds are `max_tokens` 50000–10000000, `concurrency` 1–8 and
+  `timeout_minutes` 1–30; a value outside them is refused as an invalid
+  profile. A budget too small for a change's largest group of files leaves that
+  group unread, and the run reports itself partial with no findings from it, so
+  raise `max_tokens` when a change has a large group.
+- `rule` may exclude generated files from the review so the budget goes to
+  hand-written code. A minimal trusted rule file:
+
+  ```json
+  {
+    "exclude": ["**/*.pb.go", "**/mock_*.go", "**/generated/**"],
+    "rules": [{ "path": "**/*", "rule": "", "merge_system_rule": true }]
+  }
+  ```
+
+  Pin its digest in `rule_sha256`; the runner verifies it at dispatch.
 - The frozen digest hashes every nonsecret setting, the policy version, the
-  invocation budgets and rule handling. Changing any of them invalidates an
-  approval until reapproved.
+  invocation budgets and rule handling. Changing any of them (including the
+  three limits) invalidates an approval until reapproved; a profile that sets
+  none of the limits keeps the digest it had before they existed.
 
 ## Disable
 

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -190,8 +191,8 @@ func prepare(req Request) (*invocation, error) {
 		"--background-file", backgroundPath,
 		"--rule", rulePath,
 		"--effort", "low",
-		"--concurrency", "2",
-		"--max-tokens-budget", "150000",
+		"--concurrency", strconv.Itoa(req.Profile.Limits.resolved().Concurrency),
+		"--max-tokens-budget", strconv.Itoa(req.Profile.Limits.resolved().MaxTokens),
 	}
 	pathEnv := "/usr/local/bin:/usr/bin:/bin"
 	if gitPath, err := exec.LookPath("git"); err == nil {
@@ -268,7 +269,7 @@ func validateProfileFields(p Profile) error {
 	if strings.ContainsAny(p.SecretRef, "\r\n\x00") {
 		return errorWith(CodeInvalidRequest)
 	}
-	return nil
+	return p.Limits.resolved().validate()
 }
 
 func validProviderName(name string) bool {

@@ -32,6 +32,15 @@ type Runner struct {
 // busy without queuing. It is process-wide.
 var activeOCRRun atomic.Bool
 
+// effectiveDeadline is the hard wall deadline for one run: the runner's own
+// Deadline when set, otherwise the request profile's resolved Timeout.
+func (r *Runner) effectiveDeadline(req Request) time.Duration {
+	if r.Deadline > 0 {
+		return r.Deadline
+	}
+	return req.Profile.Limits.resolved().Timeout
+}
+
 // Run prepares and runs one OCR range review, bounding its lifetime and both
 // output streams, verifying the checkout before and after, and decoding the
 // bounded evidence. Errors carry typed failure codes only.
@@ -66,10 +75,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 	expected.MergeBase = mergeBase
 	expected.Root = inv.root
 
-	deadline := r.Deadline
-	if deadline <= 0 {
-		deadline = MaxWallTime
-	}
+	deadline := r.effectiveDeadline(req)
 	stdoutLimit := r.StdoutLimit
 	if stdoutLimit <= 0 {
 		stdoutLimit = MaxStdoutBytes

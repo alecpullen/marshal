@@ -1061,6 +1061,12 @@ type OCRProfileConfig struct {
 	// Projects are the canonical absolute project roots this profile is
 	// explicitly allowed on.
 	Projects []string `toml:"projects,omitempty" json:"projects,omitempty"`
+	// MaxTokens is the token budget of one run, Concurrency how many groups it
+	// reads at once, and TimeoutMinutes how long it may take. Zero is today's
+	// value (150000, 2 and ten minutes).
+	MaxTokens      int `toml:"max_tokens,omitempty" json:"maxTokens,omitempty"`
+	Concurrency    int `toml:"concurrency,omitempty" json:"concurrency,omitempty"`
+	TimeoutMinutes int `toml:"timeout_minutes,omitempty" json:"timeoutMinutes,omitempty"`
 }
 
 // ocrProfileName is the accepted shape of an [ocr.profiles.<name>] alias.

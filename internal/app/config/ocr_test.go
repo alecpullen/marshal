@@ -23,6 +23,9 @@ secret_env = "OCR_LOCAL_API_KEY"
 rule = "/home/user/.config/marshal/ocr-rule.json"
 rule_sha256 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 projects = ["/home/user/src/app"]
+max_tokens = 4000000
+concurrency = 5
+timeout_minutes = 20
 `)
 
 	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
@@ -30,16 +33,19 @@ projects = ["/home/user/src/app"]
 		t.Fatal(err)
 	}
 	want := OCRProfileConfig{
-		Binary:       "/opt/ocr/bin/ocr",
-		BinarySHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		Version:      "1.0.0",
-		Provider:     "local",
-		Model:        "qwen3-coder",
-		Endpoint:     "http://127.0.0.1:11434/v1",
-		SecretEnv:    "OCR_LOCAL_API_KEY",
-		Rule:         "/home/user/.config/marshal/ocr-rule.json",
-		RuleSHA256:   "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-		Projects:     []string{"/home/user/src/app"},
+		Binary:         "/opt/ocr/bin/ocr",
+		BinarySHA256:   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Version:        "1.0.0",
+		Provider:       "local",
+		Model:          "qwen3-coder",
+		Endpoint:       "http://127.0.0.1:11434/v1",
+		SecretEnv:      "OCR_LOCAL_API_KEY",
+		Rule:           "/home/user/.config/marshal/ocr-rule.json",
+		RuleSHA256:     "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+		Projects:       []string{"/home/user/src/app"},
+		MaxTokens:      4000000,
+		Concurrency:    5,
+		TimeoutMinutes: 20,
 	}
 	if got := l.Merged.OCR.Profiles["local"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("merged local profile = %+v, want %+v", got, want)
@@ -117,16 +123,19 @@ func TestOCRProfileSavedConfigRoundTrip(t *testing.T) {
 	cfg := Default()
 	cfg.OCR.Profiles = map[string]OCRProfileConfig{
 		"local": {
-			Binary:       "/opt/ocr/bin/ocr",
-			BinarySHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-			Version:      "1.0.0",
-			Provider:     "local",
-			Model:        "qwen3-coder",
-			Endpoint:     "http://127.0.0.1:11434/v1",
-			SecretEnv:    "OCR_LOCAL_API_KEY",
-			Rule:         "/home/user/.config/marshal/ocr-rule.json",
-			RuleSHA256:   "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-			Projects:     []string{"/home/user/src/app"},
+			Binary:         "/opt/ocr/bin/ocr",
+			BinarySHA256:   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			Version:        "1.0.0",
+			Provider:       "local",
+			Model:          "qwen3-coder",
+			Endpoint:       "http://127.0.0.1:11434/v1",
+			SecretEnv:      "OCR_LOCAL_API_KEY",
+			Rule:           "/home/user/.config/marshal/ocr-rule.json",
+			RuleSHA256:     "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+			Projects:       []string{"/home/user/src/app"},
+			MaxTokens:      4000000,
+			Concurrency:    5,
+			TimeoutMinutes: 20,
 		},
 	}
 	if err := SaveUserConfigSection(path, cfg); err != nil {

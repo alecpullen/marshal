@@ -1,14 +1,20 @@
 import 'dart:async';
 
 import '../../model/age.dart';
-import '../../model/inbox_model.dart' as model;
+import '../../model/factory_job.dart';
+import '../../model/factory_store.dart';
 import '../../model/place.dart';
+import '../../model/reference_links.dart';
+import '../../model/inbox_model.dart' as model;
 import '../../model/selection.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_view_state.dart';
 import '../../model/transcript_activity.dart';
+import '../../model/transcript_reading.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
+import '../scope/studio_scope.dart';
+import 'link_scope.dart';
 import 'selection_layer.dart';
 
 /// One row of the flattened transcript: a node, and how deep it sits.
@@ -56,45 +62,6 @@ List<TranscriptRow> flattenRows(StackStore store, ThreadViewState view) {
     walk(root, 0);
   }
   return rows;
-}
-
-/// The place [nodeId] holds among its parent's children whose kind is `step`:
-/// 1 for the first step, 2 for the second, whatever rows the tree puts between
-/// them.
-///
-/// A step is numbered among steps, never among the rows drawn before it, so
-/// the prompt above it does not make the first one read 2. The parent is found
-/// by walking the same tree [flattenRows] walks: the store exposes the roots,
-/// a node by id and its children, and no parent link, so the walk is what
-/// keeps this true of the tree the rows were drawn from rather than of a
-/// `parent` field that could disagree with it. A node it cannot place — one
-/// the tree does not hold, or one that is not a step — is 0 rather than an
-/// error: a row draws on whatever tree it is handed.
-int stepOrdinal(StackStore store, String nodeId) {
-  if (store.node(nodeId)?.kind != 'step') return 0;
-  // A step at the top of the tree is placed among the roots.
-  var siblings = store.roots;
-  if (!siblings.contains(nodeId)) {
-    siblings = const <String>[];
-    final stack = <String>[...store.roots];
-    final seen = <String>{};
-    while (stack.isNotEmpty) {
-      final id = stack.removeLast();
-      if (!seen.add(id)) continue;
-      final children = store.node(id)?.children ?? const <String>[];
-      if (children.contains(nodeId)) {
-        siblings = children;
-        break;
-      }
-      stack.addAll(children);
-    }
-  }
-  var ordinal = 0;
-  for (final id in siblings) {
-    if (store.node(id)?.kind == 'step') ordinal++;
-    if (id == nodeId) break;
-  }
-  return ordinal;
 }
 
 /// The nodes the transcript's find matches, in the transcript's own order:
@@ -185,7 +152,7 @@ bool _isLandmark(WireNode node, TranscriptLandmark kind) => switch (kind) {
   TranscriptLandmark.error => _isError(node),
   TranscriptLandmark.approval => _isApproval(node),
   TranscriptLandmark.report => _isReport(node),
-  TranscriptLandmark.fileChange => _isFileChange(node),
+  TranscriptLandmark.fileChange => changesFiles(node),
 };
 
 /// Whether [node] is what the person sent: a user message.
@@ -247,37 +214,6 @@ bool _isReport(WireNode node) {
   return false;
 }
 
-/// Whether [node] changed a file: a call that wrote, edited, patched, moved
-/// or deleted one.
-bool _isFileChange(WireNode node) {
-  final tool = node.tool;
-  if (tool == null) return false;
-  final name = tool.name.trim().toLowerCase();
-  final verb = (tool.verb ?? '').trim().toLowerCase();
-  const writing = <String>{
-    'write',
-    'edit',
-    'patch',
-    'create',
-    'delete',
-    'remove',
-    'move',
-    'apply',
-  };
-  if (writing.contains(verb)) return true;
-  if (name == 'file.write' ||
-      name == 'file.edit' ||
-      name == 'file.write_patch' ||
-      name == 'file.delete' ||
-      name == 'file.move') {
-    return true;
-  }
-  return name.endsWith('.write') ||
-      name.endsWith('.edit') ||
-      name.endsWith('.patch') ||
-      name.endsWith('.delete');
-}
-
 /// Unfolds every ancestor of [nodeId] the person folded away and opens the
 /// activity group holding it, so a match, a landmark or a plan step inside
 /// folded content is drawn where it is (design.md D4).
@@ -319,6 +255,7 @@ bool revealNode(StackStore store, ThreadViewState view, String nodeId) {
     }
     break;
   }
+  if (view.density == Density.reading) revealReading(store, view, nodeId);
   return true;
 }
 
@@ -348,7 +285,33 @@ class Transcript extends StatefulWidget {
     this.tail,
     this.links,
     this.flush = false,
+    this.running,
+    this.factory,
+    this.job,
+    this.onOpenChanges,
+    this.home,
   });
+
+  /// The host and project this conversation's references are read in; a null
+  /// project is the whole host, as Marshal's own conversation is. Null draws
+  /// links as words, unless the work item of a factory worker says where it is.
+  final ({String host, String? project})? home;
+
+  /// Whether the session is working: false says every turn has finished, true
+  /// that the last one is running until its answer lands, and null that only
+  /// the tree's live nodes say.
+  final bool? running;
+
+  /// Where a factory worker's work item is read from. Null reads the Studio's
+  /// own, when there is one above this widget.
+  final FactoryStore? factory;
+
+  /// The work item's job, when the caller has read it already.
+  final FactoryJob? job;
+
+  /// Opens the work item whose changes a factory worker's card links to. Null
+  /// leaves the link out.
+  final void Function(String host, String itemID)? onOpenChanges;
 
   /// The session's tree.
   final StackStore store;
@@ -415,8 +378,8 @@ class Transcript extends StatefulWidget {
   /// What is drawn after the last turn, or alone when there is none.
   final Widget? tail;
 
-  /// How links in the agent's prose are found and followed. Null draws them as
-  /// words, as every thread does.
+  /// How links in the agent's prose are found and followed, when the caller
+  /// has its own rule. Null follows [home]'s references.
   final TranscriptLinks? links;
 
   /// Whether a turn's rows sit at the column's edge rather than indented under
@@ -453,9 +416,57 @@ class _TranscriptState extends State<Transcript> {
       widget.selection ?? TranscriptSelection(textOf: widget.store.plainText);
   List<TranscriptRow> _rows = const [];
   List<ActivityGroup> _groups = const [];
+  List<ReadingEntry> _entries = const [];
+
+  /// The turn that was running at the last layout.
+  String? _runningTurn;
+
+  /// Whether a finished transcript was put at its answer rather than its end,
+  /// so the next turn is followed again.
+  bool _rested = false;
+
+  /// Where that put the list; null until the move is made.
+  double? _restedAt;
+
+  FactoryStore? _factory;
+  ({String host, String id})? _item;
+  FactoryJob? _job;
+
+  /// How a reference is followed, from the [LinkScope] above.
+  void Function(Place place)? _open;
+
+  /// The caller's links, or those [Transcript.home] and the factory make:
+  /// pull request numbers and the Studio's own addresses (T15).
+  TranscriptLinks? get _links {
+    final given = widget.links;
+    if (given != null) return given;
+    final open = _open;
+    if (open == null) return null;
+    var home = widget.home;
+    final item = _item;
+    if ((home == null || home.project == '') && item != null) {
+      final root = _factory?.byId(item.host, item.id)?.projectRoot ?? '';
+      if (root.isNotEmpty) home = (host: item.host, project: root);
+    }
+    if (home == null || home.host.isEmpty || home.project == '') return null;
+    final (:host, :project) = home;
+    final factory = _factory;
+    String? itemOf(int number) => factory == null
+        ? null
+        : itemOfPull(factory, host, number, project: project);
+    return TranscriptLinks(
+      mark: (text) => markPullNumbers(text, (n) => itemOf(n) != null),
+      open: (href) {
+        final place = placeOfReference(href, host: host, itemOf: itemOf);
+        return place == null ? null : () => open(place);
+      },
+    );
+  }
+
   final _depthOf = <String, int>{};
   final _rowContexts = <String, BuildContext>{};
-  Density _lastDensity = Density.comfortable;
+  Density _lastDensity = Density.reading;
+
   String? _lastCursor;
 
   /// The node ids the transcript has already counted as seen, so an event
@@ -490,18 +501,135 @@ class _TranscriptState extends State<Transcript> {
       ..clear()
       ..addEntries([for (final row in _rows) MapEntry(row.id, row.depth)]);
     _groups = projectActivity(widget.store, [for (final row in _rows) row.id]);
-    _turnFor.clear();
-    if (widget.turnFooter == null) return;
-    void own(String id, String turn) {
-      _turnFor[id] = turn;
-      for (final child in widget.store.node(id)?.children ?? const <String>[]) {
-        own(child, turn);
-      }
-    }
+    _layout();
+  }
 
-    for (final root in widget.store.roots) {
-      own(root, root);
+  /// The rows the view draws. A turn that has just finished keeps the layout
+  /// it ran with when the person is not following the live end, or opened one
+  /// of its steps: nothing moves until they leave the thread.
+  void _layout() {
+    final view = widget.view;
+    if (view.density == Density.full) {
+      _runningTurn = null;
+      String turn = '';
+      final turnOf = <String, String>{};
+      for (final root in widget.store.roots) {
+        turn = root;
+        final stack = [root];
+        while (stack.isNotEmpty) {
+          final id = stack.removeLast();
+          turnOf[id] = turn;
+          stack.addAll(widget.store.node(id)?.children ?? const <String>[]);
+        }
+      }
+      _entries = [
+        for (final row in _rows)
+          ReadingEntry(
+            kind: ReadingKind.node,
+            id: row.id,
+            ids: [row.id],
+            turnId: turnOf[row.id] ?? row.id,
+            depth: widget.flush ? 0 : row.depth,
+            firstTurn: turnOf[row.id] == widget.store.roots.firstOrNull,
+            lastTurn: turnOf[row.id] == widget.store.roots.lastOrNull,
+          ),
+      ];
+      return;
     }
+    var layout = readingLayout(widget.store, view, running: widget.running);
+    final before = _runningTurn;
+    if (before != null &&
+        layout.runningTurn != before &&
+        !view.held(before) &&
+        (!view.following || _openedStepIn(before))) {
+      view.hold(before);
+      layout = readingLayout(widget.store, view, running: widget.running);
+    }
+    _runningTurn = layout.runningTurn;
+    _entries = layout.entries;
+  }
+
+  bool _openedStepIn(String turnId) =>
+      (widget.store.node(turnId)?.children ?? const <String>[]).any(
+        (id) => widget.view.openChoice(stepKey(id)) ?? false,
+      );
+
+  /// Opens or folds one disclosure. Opening is reading, so the list stops
+  /// following the live end first and nothing moves under the person.
+  void _disclose(String key, bool open) {
+    if (open) widget.view.following = false;
+    widget.view.setOpen(key, open);
+  }
+
+  /// The work item of the worker whose transcript this is, when the factory
+  /// holds one: held open while the transcript is, and read again as the
+  /// factory moves.
+  void _readJob() {
+    final factory = _factory;
+    if (widget.job != null || factory == null || widget.store.subagentId != 0) {
+      _job = widget.job;
+      return;
+    }
+    var item = _item;
+    if (item == null) {
+      item = factoryItemOfWorker(factory, widget.store.sessionId);
+      if (item == null) return;
+      _item = item;
+      final found = item;
+      // Opening reads the item, which tells listeners: never during a build.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _item == found) {
+          _opened = true;
+          factory.open(found.host, found.id);
+        }
+      });
+    }
+    final record = factory.byId(item.host, item.id);
+    _job = record == null
+        ? null
+        : factoryJobOf(record, item.host, widget.store.sessionId);
+  }
+
+  bool _opened = false;
+
+  void _onFactory() {
+    final before = _job;
+    _readJob();
+    // A read can also name a pull request the answer mentions.
+    if (before == null && _job == null && _open == null) return;
+    if (mounted) setState(() {});
+  }
+
+  void _releaseItem() {
+    final item = _item;
+    final factory = _factory;
+    if (item != null && factory != null && _opened) {
+      factory.close(item.host, item.id);
+    }
+    _item = null;
+    _opened = false;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scope = LinkScope.maybeOf(context);
+    _open = scope?.open;
+    final factory =
+        widget.factory ??
+        scope?.factory ??
+        context
+            .dependOnInheritedWidgetOfExactType<StudioScope>()
+            ?.services
+            .factory
+            .factory;
+    if (factory != _factory) {
+      _factory?.removeListener(_onFactory);
+      _releaseItem();
+      _factory = factory;
+      factory?.addListener(_onFactory);
+    }
+    _readJob();
   }
 
   /// The list's own box: the viewport a row's offset is measured from.
@@ -677,6 +805,7 @@ class _TranscriptState extends State<Transcript> {
     _lastFindIndex = widget.view.findIndex;
     _lastFindStep = widget.view.findStep;
     _lastGeneration = widget.store.generation;
+    _lastRoots = widget.store.roots.length;
     _countSeen();
     _recompute();
     final cursor = widget.view.cursor;
@@ -687,8 +816,18 @@ class _TranscriptState extends State<Transcript> {
           (group.isGrouped || group.count > 1)) {
         widget.view.revealGroup(group.firstId);
       }
+      if (widget.view.density == Density.reading) {
+        revealReading(widget.store, widget.view, cursor);
+        _recompute();
+      }
     }
-    if (widget.view.following) {
+    if (widget.running == false &&
+        widget.view.following &&
+        widget.view.scrollOffset == null &&
+        widget.view.anchor == null &&
+        widget.view.cursor == null) {
+      _restSoon();
+    } else if (widget.view.following) {
       _followSoon();
     } else {
       final anchor = widget.view.anchor;
@@ -720,6 +859,17 @@ class _TranscriptState extends State<Transcript> {
       widget.view.addListener(_onView);
       _recompute();
     }
+    if (old.running != widget.running) {
+      _recompute();
+      if (widget.running == true && _rested) {
+        _rested = false;
+        widget.view.following = true;
+      }
+    }
+    if (old.job != widget.job || old.store != widget.store) {
+      if (old.store != widget.store) _releaseItem();
+      _readJob();
+    }
     // What a caller draws after a turn arrives without a row of its own, so a
     // person at the live end is kept there.
     if (widget.view.following &&
@@ -730,6 +880,10 @@ class _TranscriptState extends State<Transcript> {
 
   @override
   void dispose() {
+    _factory?.removeListener(_onFactory);
+    _releaseItem();
+    // The person has left the thread: what was held may fold.
+    widget.view.releaseHeld();
     widget.store.removeListener(_onStore);
     widget.view.removeListener(_onView);
     _controller.dispose();
@@ -737,8 +891,13 @@ class _TranscriptState extends State<Transcript> {
     super.dispose();
   }
 
+  int _lastRoots = 0;
+
   void _onStore() {
     final before = _rows.length;
+    final drawn = _entries.length;
+    final roots = _lastRoots;
+    _lastRoots = widget.store.roots.length;
     // A snapshot the bridge read again is a whole tree, not events the
     // session appended, so it is counted as seen and never as new
     // (design.md D4).
@@ -746,7 +905,13 @@ class _TranscriptState extends State<Transcript> {
     final replay = generation != _lastGeneration;
     _lastGeneration = generation;
     _recompute();
-    final grew = _rows.length != before;
+    _readJob();
+    final grew = _rows.length != before || _entries.length != drawn;
+    // A new turn is the person's own next message: it is followed again.
+    if (_rested && !replay && widget.store.roots.length > roots && roots > 0) {
+      _rested = false;
+      widget.view.following = true;
+    }
     setState(() {});
     if (widget.view.following) {
       _countSeen();
@@ -784,6 +949,12 @@ class _TranscriptState extends State<Transcript> {
     _lastFindIndex = findIndex;
     _lastFindStep = findStep;
     _recompute();
+    if ((modeChanged || cursorChanged) &&
+        cursor != null &&
+        widget.view.density == Density.reading) {
+      revealReading(widget.store, widget.view, cursor);
+      _recompute();
+    }
     if ((modeChanged || cursorChanged) && cursor != null) {
       final group = _groupOf(cursor);
       if (group != null &&
@@ -828,11 +999,9 @@ class _TranscriptState extends State<Transcript> {
         unawaited(Scrollable.ensureVisible(context, alignment: 0.5));
         return;
       }
-      final items = _items();
+      final items = _entries;
       final index = items.indexWhere(
-        (item) =>
-            item.nodeId == nodeId ||
-            (item.group?.ids.contains(nodeId) ?? false),
+        (item) => item.id == nodeId || item.ids.contains(nodeId),
       );
       if (index < 0 || !_controller.hasClients) return;
       final position = _controller.position;
@@ -871,11 +1040,10 @@ class _TranscriptState extends State<Transcript> {
       if (list == null) return;
       final box = _rowContexts[anchor.nodeId]?.findRenderObject();
       if (box is! RenderBox || !box.hasSize) {
-        final items = _items();
+        final items = _entries;
         final index = items.indexWhere(
           (item) =>
-              item.nodeId == anchor.nodeId ||
-              (item.group?.ids.contains(anchor.nodeId) ?? false),
+              item.id == anchor.nodeId || item.ids.contains(anchor.nodeId),
         );
         if (index < 0 || items.length < 2) return;
         if (position.maxScrollExtent <= 0) return;
@@ -909,11 +1077,56 @@ class _TranscriptState extends State<Transcript> {
     });
   }
 
-  /// Takes the view to the end after the frame that made it longer.
-  void _followSoon() {
+  /// Puts a finished transcript at its answer rather than its end: the whole
+  /// of a single turn from the top, else the last turn's prompt at the top
+  /// edge, when the end would leave it above the window.
+  void _restSoon() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_controller.hasClients) return;
-      _controller.jumpTo(_controller.position.maxScrollExtent);
+      final position = _controller.position;
+      if (position.maxScrollExtent <= 0) return;
+      if (widget.store.roots.length <= 1) {
+        _controller.jumpTo(0);
+        widget.view.following = false;
+        _rested = true;
+        _restedAt = 0;
+        setState(() {});
+        return;
+      }
+      _controller.jumpTo(position.maxScrollExtent);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_controller.hasClients) return;
+        final turn = widget.store.roots.last;
+        final list = _listBox;
+        if (list == null) return;
+        for (final item in _entries.where((item) => item.turnId == turn)) {
+          final context = _rowContexts[item.id];
+          if (context == null || !context.mounted) continue;
+          final box = context.findRenderObject();
+          if (box is! RenderBox || !box.hasSize) return;
+          if (box.localToGlobal(Offset.zero, ancestor: list).dy >= 0) return;
+          unawaited(Scrollable.ensureVisible(context));
+          widget.view.following = false;
+          _rested = true;
+          _restedAt = _controller.position.pixels;
+          setState(() {});
+          return;
+        }
+      });
+    });
+  }
+
+  /// Takes the view to the end after the frame that made it longer.
+  /// A list of unlike rows only estimates its end until it has built them, so
+  /// the move is made again, a few frames at most, while the end moves away.
+  void _followSoon([int tries = 4]) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_controller.hasClients) return;
+      if (tries < 4 && !widget.view.following) return;
+      final position = _controller.position;
+      if (tries < 4 && position.pixels >= position.maxScrollExtent) return;
+      _controller.jumpTo(position.maxScrollExtent);
+      if (tries > 0) _followSoon(tries - 1);
     });
   }
 
@@ -946,6 +1159,14 @@ class _TranscriptState extends State<Transcript> {
     // person who then opens a child and comes Back returns to the same place
     // rather than the top.
     widget.view.rememberScroll(position.pixels);
+    final restedAt = _restedAt;
+    if (atEnd ||
+        restedAt != null && (position.pixels - restedAt).abs() > Sizes.touch) {
+      final was = _rested;
+      _rested = false;
+      _restedAt = null;
+      if (was) setState(() {});
+    }
     if (atEnd == widget.view.following) return;
     widget.view.following = atEnd;
     // Returning to the live end is reading the live end: nothing the
@@ -956,17 +1177,18 @@ class _TranscriptState extends State<Transcript> {
   /// The asks pinned after one row: those whose step is this row, and — after
   /// the last row — those whose request named no step, or a step this tree
   /// does not hold (a folded or pruned row cannot strand a pending ask).
-  List<model.Ask> _asksFor(String rowId, bool last) {
+  List<model.Ask> _asksFor(List<String> rowIds, bool last) {
     final now = widget.now ?? DateTime.now();
     final held = <String>{};
-    for (final row in _rows) {
-      final at = row.id.lastIndexOf('step:');
-      if (at >= 0) held.add(row.id.substring(at + 'step:'.length));
+    for (final id in _entries.expand((item) => item.ids)) {
+      final at = id.lastIndexOf('step:');
+      if (at >= 0) held.add(id.substring(at + 'step:'.length));
     }
     return [
       for (final ask in widget.asks)
         if (ask.kind != model.AskKind.budgetPaused &&
-            ((ask.step != null && rowId.endsWith('step:${ask.step}')) ||
+            ((ask.step != null &&
+                    rowIds.any((id) => id.endsWith('step:${ask.step}'))) ||
                 (last && (ask.step == null || !held.contains(ask.step)))))
           ask,
     ].where((ask) => ask.since.isBefore(now)).toList();
@@ -992,7 +1214,7 @@ class _TranscriptState extends State<Transcript> {
   String get _liveHeadline {
     for (final row in _rows.reversed) {
       final step = widget.store.node(row.id)?.step;
-      if (step != null) return step.headline;
+      if (step != null && stepTitle(step).isNotEmpty) return stepTitle(step);
     }
     for (final row in _rows.reversed) {
       final text = widget.store.plainText(row.id);
@@ -1056,7 +1278,11 @@ class _TranscriptState extends State<Transcript> {
             matches: matches.length,
             onClose: widget.view.closeFind,
           ),
-        if (!following && _rows.isNotEmpty)
+        // A finished transcript opened at its answer has no live end to jump
+        // to until the person moves.
+        if (!following &&
+            _rows.isNotEmpty &&
+            !(_rested && widget.view.unseen == 0))
           Padding(
             padding: const EdgeInsets.symmetric(vertical: Space.s4),
             child: Btn(_jumpLabel, icon: Glyphs.arrow_down, onTap: _jumpToLive),
@@ -1065,13 +1291,13 @@ class _TranscriptState extends State<Transcript> {
           child: SelectionLayer(
             selection: _selection,
             store: widget.store,
-            order: [for (final row in _rows) row.id],
+            order: _publishShown(),
             controller: _controller,
             child: _rows.isEmpty
                 ? _asksAlone()
                 : Builder(
                     builder: (context) {
-                      final items = _items();
+                      final items = _entries;
                       return ListView.builder(
                         key: _listKey,
                         controller: _controller,
@@ -1083,15 +1309,14 @@ class _TranscriptState extends State<Transcript> {
                         itemBuilder: (context, index) {
                           final item = items[index];
                           final last = index == items.length - 1;
-                          final pinned = _asksFor(item.lastId, last);
-                          final turn = _turnOf(item);
+                          final pinned = _asksFor([item.id, ...item.ids], last);
                           // A turn's footer follows its last drawn row, which
                           // is the one before the next turn's first.
                           final closes =
-                              last || _turnOf(items[index + 1]) != turn;
-                          final footer = turn == null || !closes
+                              last || items[index + 1].turnId != item.turnId;
+                          final footer = !closes
                               ? null
-                              : widget.turnFooter?.call(context, turn);
+                              : widget.turnFooter?.call(context, item.turnId);
                           return Align(
                             alignment: Alignment.topCenter,
                             child: ConstrainedBox(
@@ -1124,190 +1349,288 @@ class _TranscriptState extends State<Transcript> {
     );
   }
 
-  /// The turn each drawn row belongs to.
-  final _turnFor = <String, String>{};
-
-  String? _turnOf(_ViewItem item) => _turnFor[item.lastId];
-
-  /// The display items a mode draws, in order.
-  ///
-  /// Detailed draws every source node on its own. Conversation keeps the
-  /// messages, outcomes, approvals, risks and diagnostics and leaves routine
-  /// activity out. Activity shows activity in collapsible groups. The group
-  /// holding the selected node stays expanded, so the selection remains
-  /// visible in every mode.
-  List<_ViewItem> _items() {
-    final mode = widget.view.density;
-    final cursor = widget.view.cursor;
-    if (mode == Density.full) {
-      return [for (final row in _rows) _ViewItem.node(row.id)];
-    }
-    final items = <_ViewItem>[];
-    for (final group in _groups) {
-      if (group.kind == ActivityKind.diagnostics) {
-        items.add(_ViewItem.group(group));
+  /// The rows a selection passes through and the text each shows, handed to
+  /// the selection so that a copy holds what is on screen and nothing folded.
+  List<String> _publishShown() {
+    final order = <String>[];
+    final entries = <String, ReadingEntry>{};
+    for (final item in _entries) {
+      // A closed group of calls stands for each of them; an open one is
+      // followed by their own rows.
+      if (item.kind == ReadingKind.calls) {
+        if (!item.open) order.addAll(item.ids);
         continue;
       }
-      if (group.isGrouped || group.count > 1) {
-        final hasCursor = cursor != null && group.ids.contains(cursor);
-        if (mode == Density.outline &&
-            !_conversationGroupVisible(group, hasCursor)) {
-          continue;
-        }
-        final expanded = widget.view.groupExpanded(group.firstId);
-        items.add(_ViewItem.group(group, expanded: expanded));
-        continue;
-      }
-      final node = widget.store.node(group.firstId);
-      if (node == null) continue;
-      if (mode == Density.outline &&
-          !_conversationNodeVisible(node, group.firstId == cursor)) {
-        continue;
-      }
-      items.add(_ViewItem.node(group.firstId));
+      if (widget.store.node(item.id) == null) continue;
+      order.add(item.id);
+      entries[item.id] = item;
     }
-    return items;
+    _selection
+      ..drawn = order
+      ..shown = widget.view.density == Density.full
+          ? null
+          : (id) => _shownText(id, entries[id]);
+    return order;
   }
 
-  /// Whether a grouped tool activity belongs in Conversation: only an
-  /// approval, a risk, a failure needing action, a pending request or a
-  /// selected group stays.
-  bool _conversationGroupVisible(ActivityGroup group, bool selected) {
-    if (selected) return true;
-    return group.approval ||
-        group.risk ||
-        group.failure ||
-        group.pending ||
-        group.interrupted;
-  }
-
-  /// Whether a single node belongs in Conversation.
-  bool _conversationNodeVisible(WireNode node, bool selected) {
-    if (selected) return true;
-    switch (node.kind) {
-      case 'message':
-      case 'final':
-      case 'step':
-      case 'completion':
-      case 'runEvent':
-      case 'plan':
-        return true;
-      case 'tool':
-        return _conversationToolVisible(node, selected);
-      default:
-        // Thinking and the receipt's timing are technical, so Conversation
-        // leaves them out.
-        return false;
+  String _shownText(String id, ReadingEntry? item) {
+    final node = widget.store.node(id);
+    final whole = widget.store.plainText(id);
+    if (node == null) return whole;
+    String lines(Iterable<String?> parts) => [
+      for (final part in parts)
+        if (part != null && part.trim().isNotEmpty) part.trim(),
+    ].join('\n');
+    final step = node.step;
+    if (step != null && item != null) {
+      final current = item.kind == ReadingKind.current;
+      return lines([stepTitle(step), if (current || item.open) step.rest]);
     }
-  }
-
-  bool _conversationToolVisible(WireNode node, bool selected) {
-    if (selected) return true;
     final tool = node.tool;
-    if (tool == null) return false;
-    if (tool.running != null) return true;
-    for (final call in tool.calls ?? const <WireCall>[]) {
-      if (call.failed == true) return true;
-      if ((call.error ?? '').trim().isNotEmpty &&
-          !_isInterruptedReason(call.killedReason)) {
-        return true;
-      }
-      if (call.exitCode != null && call.exitCode != 0) return true;
-      final risk = (call.risk ?? '').trim().toLowerCase();
-      if (risk == 'destructive' || risk == 'environment') return true;
-      final approval = (call.approval ?? '').trim().toLowerCase();
-      if (approval.isNotEmpty && approval != 'not_required') {
-        return true;
-      }
-      if (_isInterruptedReason(call.killedReason)) return true;
+    if (tool != null) {
+      final needle = widget.view.findOpen
+          ? widget.view.findQuery.trim().toLowerCase()
+          : '';
+      return lines([
+        for (final call in tool.calls ?? const <WireCall>[]) ...[
+          call.target ?? call.summaryLine ?? call.summary,
+          if (call.target != null) call.summaryLine,
+          if (needle.isNotEmpty &&
+              (call.output ?? '').toLowerCase().contains(needle))
+            call.output,
+        ],
+        tool.running?.subject ?? tool.running?.target,
+        tool.running?.output,
+      ]);
     }
-    return false;
+    if (item?.kind == ReadingKind.prompt) {
+      final content = node.message?.content ?? '';
+      final job = _jobFor(item!);
+      if (job == null && !isLongPrompt(content)) return whole;
+      return lines([
+        job?.title,
+        job?.sentence,
+        if (item.open) content else if (job == null) firstParagraph(content),
+      ]);
+    }
+    final findings = _job?.findings;
+    if (item?.kind == ReadingKind.answer &&
+        item!.lastTurn &&
+        findings != null) {
+      return lines([
+        findingsHeading(findings),
+        for (final finding in findings) ...[
+          finding.title,
+          finding.detail,
+          finding.file,
+        ],
+        if (item.open) whole,
+      ]);
+    }
+    return whole;
   }
 
-  /// One item's widget: a single node, an in-place expanded group, or a
-  /// compact group row.
-  Widget _itemWidget(_ViewItem item) {
-    final mode = widget.view.density;
-    Widget wrap(Widget child) =>
-        _RowAnchor(id: item.firstId, targets: _rowContexts, child: child);
-    if (item.nodeId != null) {
-      final id = item.nodeId!;
-      return wrap(
-        _withAccessory(
-          [id],
-          SelectableRow(
-            nodeId: id,
-            child: _Row(
-              nodeId: id,
-              depth: widget.flush ? 0 : _depthOf[id] ?? 0,
-              turnHeader: widget.turnHeader,
-              links: widget.links,
+  /// One row's widget, wrapped in the anchor the reading place is kept by
+  /// and drawn under the accessories of the nodes it stands for.
+  Widget _itemWidget(ReadingEntry item) => _RowAnchor(
+    id: item.id,
+    targets: _rowContexts,
+    child: _withAccessory(item.ids, _entryBody(item)),
+  );
+
+  Widget _node(ReadingEntry item, {int? depth}) => SelectableRow(
+    nodeId: item.id,
+    child: _Row(
+      nodeId: item.id,
+      depth: widget.flush ? 0 : depth ?? item.depth,
+      turnHeader: widget.turnHeader,
+      links: _links,
+      store: widget.store,
+      view: widget.view,
+      density: widget.view.density,
+      onOpen: widget.onOpenNode,
+      onOpenSubagent: widget.onOpenSubagent,
+      job: _jobFor(item),
+      onDisclose: _disclose,
+      onOpenChanges: widget.onOpenChanges,
+    ),
+  );
+
+  /// The job a prompt's card names: the thread's first prompt is the
+  /// factory's, and so is every later one long enough to be a card. A card
+  /// that is not the last turn's names no round it cannot be sure of.
+  FactoryJob? _jobFor(ReadingEntry item) {
+    final job = _job;
+    final message = widget.store.node(item.id)?.message;
+    if (job == null || message == null) return null;
+    return item.firstTurn || isLongPrompt(message.content) ? job : null;
+  }
+
+  Widget _indented(ReadingEntry item, Widget child) =>
+      item.depth == 0 || widget.flush
+      ? child
+      : Padding(
+          padding: const EdgeInsets.only(left: Space.s24),
+          child: child,
+        );
+
+  Widget _entryBody(ReadingEntry item) {
+    final view = widget.view;
+    switch (item.kind) {
+      case ReadingKind.prompt || ReadingKind.node:
+        return _node(item);
+      case ReadingKind.answer:
+        final findings = _job?.findings;
+        if (findings == null || !item.lastTurn) return _node(item);
+        return SelectableRow(
+          nodeId: item.id,
+          child: _ReviewAnswer(
+            findings: findings,
+            open: item.open,
+            onToggle: () => _disclose(writtenKey(item.turnId), !item.open),
+            written: _Row(
+              nodeId: item.id,
+              depth: 0,
+              links: _links,
               store: widget.store,
-              view: widget.view,
-              density: mode,
-              onOpen: widget.onOpenNode,
+              view: view,
+            ),
+          ),
+        );
+      case ReadingKind.workLine:
+        return WorkLine(
+          words: item.words,
+          failed: item.failure,
+          open: item.open,
+          onTap: () => _disclose(workKey(item.turnId), !item.open),
+        );
+      case ReadingKind.earlier:
+        return WorkLine(
+          words: item.words,
+          open: item.open,
+          onTap: () => _disclose(earlierKey(item.turnId), !item.open),
+        );
+      case ReadingKind.footnote:
+        final e = Ember.of(context);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            WorkLine(
+              words: item.words,
+              open: item.open,
+              onTap: () => _disclose(footnoteKey(item.turnId), !item.open),
+            ),
+            if (item.open)
+              for (final line in item.lines)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Space.s6),
+                  child: Text(line, style: e.small.tint(e.muted)),
+                ),
+          ],
+        );
+      case ReadingKind.step || ReadingKind.current:
+        return _step(item);
+      case ReadingKind.calls:
+        final group = item.group!;
+        if (group.kind == ActivityKind.diagnostics) {
+          return _indented(
+            item,
+            SelectableRow(
+              nodeId: item.id,
+              child: _DiagnosticRow(group: group, store: widget.store),
+            ),
+          );
+        }
+        return _indented(
+          item,
+          SelectableRow(
+            nodeId: item.id,
+            child: _GroupRow(
+              group: group,
+              store: widget.store,
+              selected: group.ids.contains(view.cursor),
+              expanded: item.open,
+              onToggle: () {
+                if (!item.open) view.following = false;
+                view.toggleGroup(group.firstId);
+              },
               onOpenSubagent: widget.onOpenSubagent,
             ),
           ),
-        ),
-      );
-    }
-    final group = item.group!;
-    if (group.kind == ActivityKind.diagnostics) {
-      return wrap(
-        SelectableRow(
-          nodeId: group.firstId,
-          child: _DiagnosticRow(group: group, store: widget.store),
-        ),
-      );
-    }
-    final selected =
-        widget.view.cursor != null && group.ids.contains(widget.view.cursor);
-    void toggle() => widget.view.toggleGroup(group.firstId);
-    final summary = _GroupRow(
-      group: group,
-      store: widget.store,
-      selected: selected,
-      expanded: item.expanded,
-      onToggle: toggle,
-      onOpenSubagent: widget.onOpenSubagent,
-    );
-    if (!item.expanded) {
-      // A card attached to a row inside a folded group is still drawn, above
-      // the group row, so folding never hides evidence a card resolved.
-      return wrap(
-        _withAccessory(
-          group.ids,
-          SelectableRow(nodeId: group.firstId, child: summary),
-        ),
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        summary,
-        for (final id in group.ids)
-          _RowAnchor(
-            id: id,
-            targets: _rowContexts,
-            child: SelectableRow(
-              nodeId: id,
-              child: _withAccessory(
-                [id],
-                _Row(
-                  nodeId: id,
-                  depth: widget.flush ? 0 : _depthOf[id] ?? 0,
-                  links: widget.links,
-                  store: widget.store,
-                  view: widget.view,
-                  density: Density.comfortable,
-                  onOpen: widget.onOpenNode,
-                  onOpenSubagent: widget.onOpenSubagent,
-                ),
-              ),
+        );
+      case ReadingKind.end:
+        final e = Ember.of(context);
+        return Padding(
+          padding: const EdgeInsets.only(bottom: Space.s12),
+          child: Text(
+            item.words,
+            style: e.reading.tint(
+              item.words.startsWith('Failed') ? e.err : e.muted,
             ),
           ),
-      ],
+        );
+    }
+  }
+
+  /// A step as one row, or — while it is being worked on — under a larger
+  /// heading with its narration.
+  Widget _step(ReadingEntry item) {
+    final node = widget.store.node(item.id);
+    final step = node?.step;
+    if (node == null || step == null) return const SizedBox.shrink();
+    final current = item.kind == ReadingKind.current;
+    final title = stepTitle(step);
+    final rest = (step.rest ?? '').trim();
+    final children = node.children ?? const <String>[];
+    final failed = failedCallsIn(widget.store, item.id);
+    final label = (step.label ?? '').trim();
+    final calls = [
+      for (final id in children) ...?widget.store.node(id)?.tool?.calls,
+    ].length;
+    final result = failed > 0
+        ? '$failed failed'
+        : step.headline.trim().isNotEmpty && label.isNotEmpty
+        ? label
+        : _Row.took(step);
+    final foldable = children.isNotEmpty || (!current && rest.isNotEmpty);
+    final running = children.any(
+      (id) => widget.store.node(id)?.tool?.running != null,
+    );
+    final heading = title.isNotEmpty
+        ? title
+        : calls > 0
+        ? (calls == 1 ? '1 call' : '$calls calls')
+        : '';
+    return SelectableRow(
+      nodeId: item.id,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (heading.isNotEmpty)
+            StepHeader(
+              headline: heading,
+              result: result,
+              resultFailed: failed > 0,
+              large: current && title.isNotEmpty,
+              // The call in progress carries the running mark itself.
+              live: current && (node.live ?? false) && !running,
+              foldable: foldable,
+              folded: !item.open,
+              onTap: foldable
+                  ? () => _disclose(stepKey(item.id), !item.open)
+                  : widget.onOpenNode == null
+                  ? null
+                  : () => widget.onOpenNode!(item.id),
+            ),
+          if (current && rest.isNotEmpty)
+            _Row.prose(rest, widget.links)
+          else if (item.open && rest.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: Space.s24),
+              child: _Row.prose(rest, widget.links),
+            ),
+        ],
+      ),
     );
   }
 
@@ -1631,12 +1954,19 @@ class _Row extends StatelessWidget {
     required this.depth,
     required this.store,
     required this.view,
-    this.density = Density.comfortable,
+    this.density = Density.reading,
     this.onOpen,
     this.onOpenSubagent,
     this.turnHeader,
     this.links,
+    this.job,
+    this.onDisclose,
+    this.onOpenChanges,
   });
+
+  final FactoryJob? job;
+  final void Function(String key, bool open)? onDisclose;
+  final void Function(String host, String itemID)? onOpenChanges;
 
   final Widget? Function(BuildContext context, WireNode prompt)? turnHeader;
   final TranscriptLinks? links;
@@ -1652,18 +1982,11 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final node = store.node(nodeId);
     if (node == null) return const SizedBox.shrink();
-    final compact = density == Density.outline;
     final full = density == Density.full;
     final selected = view.cursor == nodeId;
     final pad = Padding(
       padding: const EdgeInsets.only(bottom: Space.s4),
-      child: _body(
-        context,
-        node,
-        compact: compact,
-        full: full,
-        selected: selected,
-      ),
+      child: _body(context, node, full: full, selected: selected),
     );
     if (depth == 0) return pad;
     return Padding(
@@ -1675,7 +1998,6 @@ class _Row extends StatelessWidget {
   Widget _body(
     BuildContext context,
     WireNode node, {
-    required bool compact,
     required bool full,
     required bool selected,
   }) {
@@ -1690,8 +2012,11 @@ class _Row extends StatelessWidget {
           if ((message.contentType ?? '').trim().toLowerCase() == 'steering') {
             return _SteeringRow(text: message.content);
           }
-          return turnHeader?.call(context, node) ??
-              TurnPrompt(text: message.content);
+          final header = turnHeader?.call(context, node);
+          if (header != null) return header;
+          // A report that arrived as a message is not the person's words.
+          if (!isPromptNode(node)) return Notice(text: message.content);
+          return _prompt(context, message.content);
         }
         // A system message is the harness speaking: a snapshot warning, a
         // rollback, a compaction. Drawn as narration it would read as the
@@ -1699,33 +2024,22 @@ class _Row extends StatelessWidget {
         // stays visible on its first line even when repeated warnings
         // collapse.
         if (message.role == 'system') {
-          if (compact && (message.content.trim().isEmpty)) {
-            return const SizedBox.shrink();
-          }
           return Notice(text: _rollbackFirst(message.content));
         }
         if (message.content.trim().isEmpty) return const SizedBox.shrink();
-        return _prose(message.content);
+        return prose(message.content, links);
       case 'step':
         final step = node.step;
         if (step == null) return const SizedBox.shrink();
-        final headline = step.headline.trim();
+        final title = stepTitle(step);
         final rest = (step.rest ?? '').trim();
         // A headless beat draws its rows on their own, with no prominent
-        // empty numbered row.
-        if (headline.isEmpty && rest.isEmpty) {
-          return const SizedBox.shrink();
-        }
-        if (compact) {
-          // Conversation draws the beat's prose in regular body type rather
-          // than a prominent numbered row.
-          return _prose([headline, if (rest.isNotEmpty) rest].join('\n\n'));
-        }
+        // empty row.
+        if (title.isEmpty && rest.isEmpty) return const SizedBox.shrink();
         final foldable = (node.children ?? const <String>[]).isNotEmpty;
         return StepHeader(
-          number: '${stepOrdinal(store, nodeId)}',
-          headline: step.headline,
-          took: _took(step),
+          headline: title,
+          result: took(step),
           live: node.live ?? false,
           foldable: foldable,
           folded: view.folded(nodeId),
@@ -1736,9 +2050,8 @@ class _Row extends StatelessWidget {
       case 'tool':
         final tool = node.tool;
         if (tool == null) return const SizedBox.shrink();
-        if (compact && !_toolConversationVisible(node, selected)) {
-          return const SizedBox.shrink();
-        }
+        // A word the find matched in a call's output is shown with it.
+        final needle = view.findOpen ? view.findQuery.trim().toLowerCase() : '';
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1760,11 +2073,11 @@ class _Row extends StatelessWidget {
                 id: tool.subagentID!,
                 onOpen: () => onOpenSubagent!(tool.subagentID!),
               ),
-            for (final call
-                in full
-                    ? (tool.calls ?? const <WireCall>[])
-                    : const <WireCall>[])
-              if ((call.output ?? '').isNotEmpty)
+            for (final call in tool.calls ?? const <WireCall>[])
+              if ((call.output ?? '').isNotEmpty &&
+                  (full ||
+                      needle.isNotEmpty &&
+                          call.output!.toLowerCase().contains(needle)))
                 Padding(
                   padding: const EdgeInsets.only(
                     left: Sizes.row,
@@ -1817,7 +2130,7 @@ class _Row extends StatelessWidget {
         );
       case 'thinking':
         final thinking = node.thinking;
-        if (thinking == null || compact) return const SizedBox.shrink();
+        if (thinking == null) return const SizedBox.shrink();
         // Thinking names itself on its first line and starts folded, so it
         // never reads as the agent's reply (design-system.md §5).
         return Notice(text: 'Thinking\n${thinking.text}');
@@ -1852,7 +2165,7 @@ class _Row extends StatelessWidget {
         );
       case 'receipt':
         final receipt = node.receipt;
-        if (receipt == null || compact) return const SizedBox.shrink();
+        if (receipt == null) return const SizedBox.shrink();
         // The receipt closes the turn, so it stands apart from the rows above
         // it and from the ask pinned beneath it (spec finding 4).
         return Padding(
@@ -1869,18 +2182,53 @@ class _Row extends StatelessWidget {
         );
       default:
         final text = store.plainText(nodeId);
-        if (text.isEmpty || compact) return const SizedBox.shrink();
-        return _prose(text);
+        if (text.isEmpty) return const SizedBox.shrink();
+        return prose(text, links);
     }
   }
 
   /// The agent's prose, with its links followed where the conversation says
   /// what they open.
-  Widget _prose(String text) {
-    final links = this.links;
-    return links == null
-        ? Narration(text: text)
-        : Narration(text: links.mark(text), linkFor: links.open);
+  static Widget prose(String text, TranscriptLinks? links) => links == null
+      ? Narration(text: text)
+      : Narration(text: links.mark(text), linkFor: links.open);
+
+  /// What started a turn: the person's words, or — for a factory worker's
+  /// prompt and any long one — a card that never reads as theirs.
+  Widget _prompt(BuildContext context, String content) {
+    final job = this.job;
+    if (job == null && !isLongPrompt(content)) return TurnPrompt(text: content);
+    final open = view.openChoice(promptKey(nodeId)) ?? false;
+    final openChanges = onOpenChanges;
+    void read(String title, String text) => unawaited(
+      Sheet.show<void>(
+        context,
+        Sheet(
+          title: title,
+          actions: [Btn('Close', onTap: () => Navigator.maybePop(context))],
+          child: Narration(text: text),
+        ),
+      ),
+    );
+    return TaskCard(
+      title: job?.title,
+      summary: job?.sentence,
+      excerpt: firstParagraph(content),
+      body: content,
+      open: open,
+      onToggle: () => onDisclose?.call(promptKey(nodeId), !open),
+      links: [
+        if (job != null && job.plan.trim().isNotEmpty)
+          LabelLink('Plan', onTap: () => read('Plan', job.plan)),
+        if (job != null && job.spec.trim().isNotEmpty)
+          LabelLink('Spec', onTap: () => read('Spec', job.spec)),
+        if (job != null && openChanges != null)
+          LabelLink(
+            'Changes to review',
+            onTap: () => openChanges(job.host, job.itemID),
+          ),
+      ],
+    );
   }
 
   /// The kind with its first letter in capitals: a notice's leading word.
@@ -1889,7 +2237,7 @@ class _Row extends StatelessWidget {
 
   /// A step's duration, as the header prints it: seconds under a minute, then
   /// minutes and seconds.
-  static String? _took(WireStep step) {
+  static String? took(WireStep step) {
     final start = step.startedAt;
     final end = step.endedAt;
     if (start == null || end == null || end <= start) return null;
@@ -1919,29 +2267,6 @@ class _Row extends StatelessWidget {
       return ToolOutcome.failed;
     }
     return ToolOutcome.ok;
-  }
-
-  /// Whether a single tool node belongs in Conversation: only a pending
-  /// request, a failure, an approval, a risk or a user interruption stays.
-  bool _toolConversationVisible(WireNode node, bool selected) {
-    if (selected) return true;
-    final tool = node.tool;
-    if (tool == null) return false;
-    if (tool.running != null) return true;
-    for (final call in tool.calls ?? const <WireCall>[]) {
-      if (call.failed == true) return true;
-      if ((call.error ?? '').trim().isNotEmpty &&
-          !_isInterruptedReason(call.killedReason)) {
-        return true;
-      }
-      if (call.exitCode != null && call.exitCode != 0) return true;
-      final risk = (call.risk ?? '').trim().toLowerCase();
-      if (risk == 'destructive' || risk == 'environment') return true;
-      final approval = (call.approval ?? '').trim().toLowerCase();
-      if (approval.isNotEmpty && approval != 'not_required') return true;
-      if (_isInterruptedReason(call.killedReason)) return true;
-    }
-    return false;
   }
 }
 
@@ -1986,21 +2311,6 @@ class _RowAnchorState extends State<_RowAnchor> {
 
   @override
   Widget build(BuildContext context) => widget.child;
-}
-
-/// One renderable item of the transcript in the current mode.
-@immutable
-class _ViewItem {
-  const _ViewItem.node(this.nodeId) : group = null, expanded = false;
-
-  const _ViewItem.group(this.group, {this.expanded = false}) : nodeId = null;
-
-  final String? nodeId;
-  final ActivityGroup? group;
-  final bool expanded;
-
-  String get firstId => nodeId ?? group!.firstId;
-  String get lastId => nodeId ?? group!.lastId;
 }
 
 /// Whether a tool call was interrupted by the user rather than failing.
@@ -2050,6 +2360,48 @@ String _rollbackFirst(String content) {
     for (final line in lines)
       if (line != loss) line,
   ].join('\n');
+}
+
+/// A factory review's answer: its result made from the recorded findings, one
+/// row for each, and the written review folded under them (studio-transcripts
+/// T16).
+class _ReviewAnswer extends StatelessWidget {
+  const _ReviewAnswer({
+    required this.findings,
+    required this.open,
+    required this.onToggle,
+    required this.written,
+  });
+
+  final List<JobFinding> findings;
+  final bool open;
+  final VoidCallback onToggle;
+  final Widget written;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.s12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(findingsHeading(findings), style: e.heading),
+          const SizedBox(height: Space.s8),
+          for (final finding in findings)
+            FindingRow(
+              title: finding.title,
+              severity: finding.severity,
+              detail: finding.detail,
+              file: finding.file,
+            ),
+          const SizedBox(height: Space.s12),
+          WorkLine(words: 'The written review', open: open, onTap: onToggle),
+          if (open) written,
+        ],
+      ),
+    );
+  }
 }
 
 /// A compact child link that opens the subagent a tool row started.

@@ -6,34 +6,48 @@ import '../support/kit.dart';
 void main() {
   final e = tokens();
 
-  testWidgets('the ordinal is mono, faint, and the headline is strong', (
+  testWidgets('the title is strong, and the current step a heading', (
     tester,
   ) async {
     await pumpKit(
       tester,
-      const StepHeader(number: '2', headline: 'Remove the dead fixtures'),
+      const StepHeader(headline: 'Remove the dead fixtures'),
     );
-    final number = styleOf(tester, '2');
-    expect(number.fontFamily, Ember.monoFamily);
-    expect(number.color, e.faint);
-    final headline = styleOf(tester, 'Remove the dead fixtures');
-    expect(headline.fontWeight, e.bodyStrong.fontWeight);
-  });
+    expect(
+      styleOf(tester, 'Remove the dead fixtures').fontWeight,
+      e.bodyStrong.fontWeight,
+    );
 
-  testWidgets('the duration is mono, only when there is one', (tester) async {
     await pumpKit(
       tester,
-      const StepHeader(number: '1', headline: 'Mapped', took: '41s'),
+      const StepHeader(headline: 'Remove the dead fixtures', large: true),
     );
-    final took = styleOf(tester, '41s');
-    expect(took.fontFamily, Ember.monoFamily);
-    // A duration is information a person reads, so it is muted rather than
-    // faint (design-system.md §2).
-    expect(took.color, e.muted);
-    expect(took.color, isNot(e.faint));
+    expect(
+      styleOf(tester, 'Remove the dead fixtures').fontSize,
+      e.title.fontSize,
+    );
+  });
 
-    await pumpKit(tester, const StepHeader(number: '1', headline: 'Mapped'));
-    expect(find.text('41s'), findsNothing);
+  testWidgets('the result is mono and muted, and err when it failed', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      const StepHeader(headline: 'Mapped', result: 'Read 3 files'),
+    );
+    final result = styleOf(tester, 'Read 3 files');
+    expect(result.fontFamily, Ember.monoFamily);
+    expect(result.color, e.muted);
+
+    await pumpKit(
+      tester,
+      const StepHeader(
+        headline: 'Mapped',
+        result: '1 failed',
+        resultFailed: true,
+      ),
+    );
+    expect(styleOf(tester, '1 failed').color, e.err);
   });
 
   testWidgets('a live step shows the running dot, which names its status', (
@@ -41,13 +55,8 @@ void main() {
   ) async {
     await pumpKit(
       tester,
-      const StepHeader(
-        number: '3',
-        headline: 'Waiting for your call',
-        live: true,
-      ),
+      const StepHeader(headline: 'Waiting for your call', live: true),
     );
-    expect(find.byType(Dot), findsOneWidget);
     expect(tester.widget<Dot>(find.byType(Dot)).status, Status.running);
   });
 
@@ -56,19 +65,13 @@ void main() {
   ) async {
     await pumpKit(
       tester,
-      StepHeader(
-        number: '2',
-        headline: 'Removed them',
-        foldable: true,
-        onTap: () {},
-      ),
+      StepHeader(headline: 'Removed them', foldable: true, onTap: () {}),
     );
     expect(hasTip(tester, find.byType(Icon), 'Fold this step'), isTrue);
 
     await pumpKit(
       tester,
       StepHeader(
-        number: '2',
         headline: 'Removed them',
         foldable: true,
         folded: true,
@@ -80,16 +83,13 @@ void main() {
 
   testWidgets('tapping a step calls back', (tester) async {
     var taps = 0;
-    await pumpKit(
-      tester,
-      StepHeader(number: '1', headline: 'Mapped', onTap: () => taps++),
-    );
+    await pumpKit(tester, StepHeader(headline: 'Mapped', onTap: () => taps++));
     await tester.tap(find.text('Mapped'));
     expect(taps, 1);
   });
 
   testWidgets('with no tap it is plain text, not a control', (tester) async {
-    await pumpKit(tester, const StepHeader(number: '1', headline: 'Mapped'));
+    await pumpKit(tester, const StepHeader(headline: 'Mapped'));
     expect(find.byType(GestureDetector), findsNothing);
   });
 }

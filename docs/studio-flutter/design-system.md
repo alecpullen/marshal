@@ -997,6 +997,14 @@ page supplies no primary `Btn` labelled `New` of its own, so the Overview's,
 the Project page's and a `PageBody` page's `New` are not doubled; the Floor's
 distinct `New work item` stays beside the place-level `New`.
 
+Every `New` control (the bar's plus, the Conversations column's and the phone's
+Chats title button) opens one `Menu`: **New conversation** ("Start an agent and
+talk to it", also `⌘N`) and **New work item** ("Hand a plan to the factory",
+left out when a work item cannot be started). Every `New work item` button, on
+any page and in the palette, opens the work item form in a sheet. A `Menu`
+whose anchor is an icon button says so (`icon: true`), and `TopBar` keeps it on
+the title's row as it does an `IconBtn`.
+
 What it must not be used for:
 
 - A second heading inside a page's scrolling content when a `TopBarScope` is

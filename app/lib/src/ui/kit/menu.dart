@@ -24,10 +24,19 @@ class MenuChoice {
 /// [anchor] draws the control that opens it — an `IconBtn` caret or a
 /// `Btn` — given the callback that opens and closes the menu.
 class Menu extends StatefulWidget {
-  const Menu({super.key, required this.choices, required this.anchor});
+  const Menu({
+    super.key,
+    required this.choices,
+    required this.anchor,
+    this.icon = false,
+  });
 
   final List<MenuChoice> choices;
   final Widget Function(BuildContext context, VoidCallback toggle) anchor;
+
+  /// Whether [anchor] draws an icon button, so a bar keeps the menu beside its
+  /// title as it does an `IconBtn`.
+  final bool icon;
 
   /// The popover's width, which its explanations wrap within.
   static const double width = Layout.sidebar;

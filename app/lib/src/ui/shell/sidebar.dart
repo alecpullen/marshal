@@ -6,6 +6,7 @@ import '../../model/nav_model.dart';
 import '../../model/place.dart';
 import '../../model/thread_ref.dart' as model;
 import '../kit/kit.dart';
+import '../shared/new_menu.dart';
 import '../kit/press.dart';
 import '../settings/settings_place.dart';
 
@@ -36,6 +37,7 @@ class Sidebar extends StatefulWidget {
     this.docked = true,
     this.projectsOnly = false,
     this.onNew,
+    this.onNewWorkItem,
     this.stateMessage,
     this.onSearch,
     this.projectFilter,
@@ -78,6 +80,9 @@ class Sidebar extends StatefulWidget {
 
   /// Starts new work, from the phone's *Chats* title row.
   final VoidCallback? onNew;
+
+  /// The New menu's *New work item*, left out when null.
+  final VoidCallback? onNewWorkItem;
 
   final NavModel nav;
   final List<HostView> hosts;
@@ -152,12 +157,16 @@ class _SidebarState extends State<Sidebar> {
               tooltip: 'Add a project',
               onTap: widget.onAddProject,
             ),
-          if (widget.onNew != null)
-            TitleButton(
-              Glyphs.plus,
-              tooltip: 'New',
-              primary: true,
-              onTap: widget.onNew,
+          if (widget.onNew case final conversation?)
+            newMenu(
+              onConversation: conversation,
+              onWorkItem: widget.onNewWorkItem,
+              anchor: (context, toggle) => TitleButton(
+                Glyphs.plus,
+                tooltip: 'New',
+                primary: true,
+                onTap: toggle,
+              ),
             ),
         ],
         children: [
@@ -187,7 +196,7 @@ class _SidebarState extends State<Sidebar> {
       onSearch: widget.onSearch,
       searchShortcut: defaultTargetPlatform == TargetPlatform.macOS
           ? '\u2318K'
-          : '⌃K',
+          : 'Ctrl K',
       items: [
         for (final place
             in widget.expanded ? fixed.take(navAboveProjects) : fixed)
@@ -275,8 +284,13 @@ class _SidebarState extends State<Sidebar> {
               tooltip: 'Add a project',
               onTap: widget.onAddProject,
             ),
-          if (widget.onNew != null)
-            IconBtn(Glyphs.plus, tooltip: 'New', onTap: widget.onNew),
+          if (widget.onNew case final conversation?)
+            newMenu(
+              onConversation: conversation,
+              onWorkItem: widget.onNewWorkItem,
+              anchor: (context, toggle) =>
+                  IconBtn(Glyphs.plus, tooltip: 'New', onTap: toggle),
+            ),
         ],
       ),
       Expanded(

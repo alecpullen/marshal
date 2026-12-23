@@ -163,7 +163,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
         final isWorkOrder = model.kind == NewWorkKind.workItem;
         final submitLabel = model.starting
             ? 'Starting…'
-            : (isWorkOrder ? 'Review handoff' : 'Send');
+            : (isWorkOrder ? 'Review plan' : 'Send');
         final promptLabel = isWorkOrder
             ? 'Work item brief'
             : (model.promptOptional
@@ -261,7 +261,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
         return PageBody(
           // The page's own name is what it does; the project it does it in
           // sits above the input, where a person checks it before typing.
-          title: isWorkOrder ? 'New work item' : 'Start a new agent',
+          title: _heading,
           subtitle: '${projectName(root)} on $activeHost',
           children: children,
         );
@@ -446,6 +446,10 @@ class _ProjectComposerState extends State<ProjectComposer> {
     detail: 'The lists that fill the prompt may have moved',
   );
 
+  String get _heading => widget.model.kind == NewWorkKind.workItem
+      ? 'New work item'
+      : 'New conversation';
+
   /// One §7 state, shown where the composer would be: a project that could not
   /// be read has nothing to start in, and a fixture pumps it here rather than
   /// inventing a prompt.
@@ -455,7 +459,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
       onTap: () => Navigator.of(context).maybePop(),
     );
     return PageBody(
-      title: 'Start a new agent',
+      title: _heading,
       subtitle: projectName(widget.project),
       children: [
         switch (state) {
@@ -479,7 +483,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
             action: back,
           ),
           StateKind.planned => StateMessage.planned(
-            name: 'Start a new agent',
+            name: _heading,
             note: 'Not built yet',
           ),
         },

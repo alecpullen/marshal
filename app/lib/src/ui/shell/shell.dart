@@ -81,6 +81,7 @@ import '../routing/routes.dart';
 import '../scope/studio_scope.dart';
 import '../sections/unsaved_guard.dart';
 import '../settings/settings_place.dart';
+import '../shared/new_menu.dart';
 import '../shared/item_link.dart';
 import '../shared/phone_back.dart';
 import '../new_work/project_composer.dart';
@@ -216,6 +217,7 @@ class Shell extends StatefulWidget {
     this.signals,
     this.onAddProject,
     this.onNew,
+    this.onNewWorkItem,
     this.onOpenProject,
     this.onLeaveSettings,
     this.onAttachTui,
@@ -315,6 +317,10 @@ class Shell extends StatefulWidget {
   /// plus both call it, so they start work the way the page headers do. Null
   /// leaves both out — there is no project to start work in.
   final VoidCallback? onNew;
+
+  /// Opens the new work item sheet, leaving through the navigation it is
+  /// given. Null leaves it out of the New menu and the palette.
+  final void Function(PlaceNavigation navigation)? onNewWorkItem;
 
   /// A project selected in the sidebar opens the project's *conversation*
   /// (agent-first Studio, task 2), which is not the same action as opening
@@ -558,6 +564,7 @@ class _ShellState extends State<Shell> {
         );
       },
       newWork: widget.onNew,
+      newWorkItem: _newWorkItem,
       searchConversations: _searchConversations,
       desk: widget.paletteDesk,
     );
@@ -812,13 +819,18 @@ class _ShellState extends State<Shell> {
   /// The place's content, handed the shell's one way of leaving: the sidebar,
   /// the app bar and whatever the place itself draws all come through
   /// [_leave], so no path can leave a dirty place without asking.
-  Widget _place() => widget.content(
-    PlaceNavigation(
-      go: (place) => _leave(() => widget.onSelect(place)),
-      unsaved: widget.unsaved,
-      host: _host,
-    ),
+  Widget _place() => widget.content(_navigation);
+
+  PlaceNavigation get _navigation => PlaceNavigation(
+    go: (place) => _leave(() => widget.onSelect(place)),
+    unsaved: widget.unsaved,
+    host: _host,
   );
+
+  VoidCallback? get _newWorkItem {
+    final open = widget.onNewWorkItem;
+    return open == null ? null : () => open(_navigation);
+  }
 
   /// Opens what a sidebar row names.
   ///
@@ -974,10 +986,11 @@ class _ShellState extends State<Shell> {
       actions: [
         ...actions,
         if (widget.onNew != null && !hasOwnNew(actions))
-          IconBtn(
-            Glyphs.plus,
-            tooltip: 'New',
-            onTap: () => _leave(widget.onNew!),
+          newMenu(
+            onConversation: () => _leave(widget.onNew!),
+            onWorkItem: _newWorkItem,
+            anchor: (context, toggle) =>
+                IconBtn(Glyphs.plus, tooltip: 'New', onTap: toggle),
           ),
       ],
     );
@@ -1195,6 +1208,7 @@ class _ShellState extends State<Shell> {
       projectsOnly: true,
       onAddProject: widget.onAddProject,
       onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
+      onNewWorkItem: _newWorkItem,
       stateMessage: _tabState(),
       onSelect: (place) => _leave(() => _select(place)),
     ),
@@ -2271,6 +2285,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             // the keyboard from a composer and a button that asked the key path
             // would do nothing while one held it.
             onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
+            onNewWorkItem: _canNewWorkItem
+                ? (navigation) => unawaited(_openNewWorkItemSheet(navigation))
+                : null,
             // A project row is a project *selection*, so it opens the project's
             // conversation (agent-first Studio, task 2); a board link — the
             // Overview's row, `/project/<id>` — keeps opening the board.
@@ -2898,8 +2915,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         copyTui: _copyTuiCommand,
         openApproveTogether: (host, submissionID) =>
             unawaited(_openApproveTogether(host, submissionID)),
-        onNewWorkOrder: (floorModel) =>
-            unawaited(_openFloorNewWorkOrder(navigation, floorModel)),
+        onNewWorkOrder: (floorModel) => unawaited(
+          _openNewWorkItemSheet(navigation, selected: floorModel.selectedOrder),
+        ),
         onGrouping: (grouping) {
           setState(() => _floorGrouping = grouping);
           widget.services.preferences.writePreference?.call(
@@ -3015,7 +3033,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           final model = route?.model.trim() ?? '';
           return model.isEmpty ? null : model;
         },
-        onNewWork: widget.services.compose.newWorkFor == null ? null : _newWork,
+        onNewWork: _canNewWorkItem
+            ? () => unawaited(_openNewWorkItemSheet(navigation))
+            : null,
         onRetry: _reread,
         // *Open full page ↗* opens today's work-item page, and *All activity
         // →* the same page's whole history.
@@ -3429,6 +3449,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           ? null
           : () => unawaited(_openNewProject(context)),
       onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
+      onNewWorkItem: _canNewWorkItem
+          ? () => unawaited(_openNewWorkItemSheet(navigation))
+          : null,
       onSelect: navigation.go,
     );
     return ConversationsFrame(list: list, page: page);
@@ -3914,14 +3937,23 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     navigation.go(Place(PlaceKind.thread, host: host, id: run.agentID));
   }
 
-  Future<void> _openFloorNewWorkOrder(
-    PlaceNavigation navigation,
-    FloorModel floorModel,
-  ) async {
-    final selected = floorModel.selectedOrder;
-    String? host = selected?.host;
-    String? project = selected?.item.projectRoot;
-    if (host == null || project == null) {
+  /// Whether a work item can be started: through the composer, or straight
+  /// into the handoff review.
+  bool get _canNewWorkItem =>
+      widget.services.compose.newWorkFor != null ||
+      widget.services.factory.handoffFor != null;
+
+  /// The one way *New work item* opens, wherever it is asked for: the work
+  /// item form in a sheet. It is for the project of the [selected] or open
+  /// item, else the last project, else the first one.
+  Future<void> _openNewWorkItemSheet(
+    PlaceNavigation navigation, {
+    FloorOrderSummary? selected,
+  }) async {
+    final open = selected == null ? _threadRef(_place) : null;
+    String? host = selected?.host ?? open?.host;
+    String? project = selected?.item.projectRoot ?? open?.project;
+    if (host == null || project == null || project.isEmpty) {
       final last = _memory.lastProject;
       if (last != null) {
         host = last.host;

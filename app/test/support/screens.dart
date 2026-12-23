@@ -913,10 +913,16 @@ Widget _paletteScreen({StateKind? state}) {
               onRun: noop,
             ),
             PaletteEntry(
-              'New work item',
-              subtitle: 'Start an agent',
+              'New conversation',
+              subtitle: 'Start an agent and talk to it',
               group: 'Commands',
               shortcut: '⌘N',
+              onRun: noop,
+            ),
+            PaletteEntry(
+              'New work item',
+              subtitle: 'Hand a plan to the factory',
+              group: 'Commands',
               onRun: noop,
             ),
             PaletteEntry(

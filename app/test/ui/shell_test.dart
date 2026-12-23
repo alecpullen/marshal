@@ -1879,9 +1879,11 @@ void main() {
 
     await tester.tap(find.byTooltip('New'));
     await tester.pump();
+    await tester.tap(find.text('New conversation'));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('Start a new agent'), findsOneWidget);
+    expect(find.text('New conversation'), findsOneWidget);
   });
 
   testWidgets(
@@ -2673,8 +2675,8 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Work item brief'), findsOneWidget);
-    expect(find.text('Review handoff'), findsOneWidget);
-    expect(find.text('Start a new agent'), findsNothing);
+    expect(find.text('Review plan'), findsOneWidget);
+    expect(find.text('New conversation'), findsNothing);
     expect(find.text('Send'), findsNothing);
   });
 

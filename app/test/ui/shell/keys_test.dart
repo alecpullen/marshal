@@ -120,7 +120,7 @@ void main() {
 
     // The dialog starts in the first project the fleet lists, and its Project
     // chip offers the rest.
-    expect(find.text('Start a new agent'), findsOneWidget);
+    expect(find.text('New conversation'), findsOneWidget);
   });
 
   testWidgets('⌘1 opens Now', (tester) async {
@@ -242,7 +242,7 @@ void main() {
     await tester.pump();
     await sendMeta(tester, LogicalKeyboardKey.keyN);
 
-    expect(find.text('Start a new agent'), findsNothing);
+    expect(find.text('New conversation'), findsNothing);
   });
 
   testWidgets('New in the bar opens with the composer focused', (tester) async {
@@ -311,9 +311,11 @@ void main() {
       find.descendant(of: find.byType(TopBar), matching: find.byTooltip('New')),
     );
     await tester.pump();
+    await tester.tap(find.text('New conversation'));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('Start a new agent'), findsOneWidget);
+    expect(find.text('New conversation'), findsOneWidget);
   });
 
   testWidgets("a thread's New opens with the composer focused", (tester) async {
@@ -389,7 +391,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('Start a new agent'), findsOneWidget);
+    expect(find.text('New conversation'), findsOneWidget);
   });
 
   testWidgets('⌘2 does nothing while a composer has focus', (tester) async {

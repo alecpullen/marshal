@@ -288,13 +288,14 @@ Future<void> main([List<String> args = const []]) async {
   //
   // The plan-usage readings the Studio's floor indicator, Settings › Usage and
   // Connections read (usage UI design §2.6). One model for the window: it reads
-  // every host in the shell's scope on construction and each minute, and a host
-  // that is not listed yet answers with the same failing client every other
-  // read uses, which the model keeps as that host's failure rather than taking
-  // the window down.
+  // every host in the shell's scope on construction, when a host is first
+  // listed, and each minute, and a host that is not listed yet answers with the
+  // same failing client every other read uses, which the model keeps as that
+  // host's failure rather than taking the window down.
   final planUsage = ProviderUsageModel(
     clientFor: (name) => _maybeClientFor(hosts, name),
     allHosts: () => [for (final host in hosts.hosts) host.name],
+    hostsChanged: hosts,
   );
   // The phone's push adapter, made once: a UnifiedPush distributor reaches
   // the daemon the way a browser's worker does (native apps D4, plan 4 task

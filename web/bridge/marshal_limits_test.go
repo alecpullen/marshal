@@ -215,15 +215,15 @@ func TestMarshalRetryWithRoundsAsks(t *testing.T) {
 	}
 	// The rule itself, with nothing between it and the caller.
 	cmd := FactoryCommand{Kind: "retry", AdditionalRounds: 1}
-	if marshalMayActAlone(item, cmd, nil, time.Now().UTC()) {
+	if marshalMayActAlone(item, cmd, "", nil, time.Now().UTC()) {
 		t.Error("marshalMayActAlone admitted a retry granting extra rounds")
 	}
 	cmd = FactoryCommand{Kind: "retry", AdditionalMerges: 1}
-	if marshalMayActAlone(item, cmd, nil, time.Now().UTC()) {
+	if marshalMayActAlone(item, cmd, "", nil, time.Now().UTC()) {
 		t.Error("marshalMayActAlone admitted a retry granting extra merges")
 	}
 	cmd = FactoryCommand{Kind: "retry", ReviewerRouting: []byte(`{"model":"x"}`)}
-	if marshalMayActAlone(item, cmd, nil, time.Now().UTC()) {
+	if marshalMayActAlone(item, cmd, "", nil, time.Now().UTC()) {
 		t.Error("marshalMayActAlone admitted a retry that moves the route")
 	}
 }

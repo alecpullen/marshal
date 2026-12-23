@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -243,7 +244,7 @@ func (c *FactoryController) scheduleHeldItem(ctx context.Context, i FactoryItem)
 		// push): the owner is asked once, and the hold stays in force.
 		at := now
 		updated, err := c.internalUpdate(i, "hold_overdue", func(dst *FactoryItem) error {
-			if dst.Hold == nil || dst.Hold.AskedAt != nil {
+			if !factoryHoldOverdue(*dst, now) {
 				return ErrFactoryConflict
 			}
 			dst.Hold.AskedAt = &at
@@ -251,10 +252,12 @@ func (c *FactoryController) scheduleHeldItem(ctx context.Context, i FactoryItem)
 				Message: factoryHoldOverdueWords(*dst, dst.Hold)})
 			return nil
 		})
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrFactoryConflict) {
 			return err
 		}
-		i = updated
+		if err == nil {
+			i = updated
+		}
 	}
 	r := c.observeFor(ctx, i)
 	if r.skipped {
@@ -698,13 +701,20 @@ func factoryApplyReleaseHold(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return fmt.Errorf("%w: the branch could not be read, so the hold stays", ErrFactoryConflict)
 	}
 	if forward {
-		observed := i.PRs[len(i.PRs)-1]
-		if ev.PR != nil && factoryPRMatches(*i, *ev.PR) && ev.PR.State == "open" {
-			observed = *ev.PR
-		}
-		observed.HeadSHA = ev.RemoteHead
 		commits := ev.CommitCount
-		factoryAdoptForwardHead(i, observed, now)
+		if len(i.PRs) == 0 {
+			// No pull request has been opened yet, so there is no pull request
+			// head to adopt: the round takes the pushed head and the item goes
+			// on from its state to open its pull request.
+			factoryRoundAdoptsHead(i, ev.RemoteHead)
+		} else {
+			observed := i.PRs[len(i.PRs)-1]
+			if ev.PR != nil && factoryPRMatches(*i, *ev.PR) && ev.PR.State == "open" {
+				observed = *ev.PR
+			}
+			observed.HeadSHA = ev.RemoteHead
+			factoryAdoptForwardHead(i, observed, now)
+		}
 		i.History = append(i.History, FactoryEvent{At: now, Kind: "hold_head_adopted",
 			Message: fmt.Sprintf("%s pushed %d commits while holding the item: adopted head %s, replacing %s",
 				owner, commits, factorySeedShortSHA(ev.RemoteHead), factorySeedShortSHA(hold.Head))})
@@ -736,14 +746,27 @@ func factoryApplyReleaseHold(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 	return nil
 }
 
+// factoryHoldEventID names one hold event for the occurrence ledger, so two
+// releases of one item are two announcements.
+func factoryHoldEventID(itemID string, ev FactoryEvent) string {
+	return fmt.Sprintf("%s:%s:%d", itemID, ev.Kind, ev.At.UnixNano())
+}
+
 // factoryHoldReleaseRecorded journals the release of a hold, with the owner, the
 // reason and the commits the owner added for the prompt that follows.
 func factoryHoldReleaseRecorded(i *FactoryItem, hold contract.FactoryItemHold, owner string, ev *factoryHoldReleaseEvidence, p *factoryPrincipal, now time.Time) {
 	message := fmt.Sprintf("released the hold held by %s: %s", owner, hold.Reason)
-	if p != nil && p.Actor.Kind != "" && !factoryHoldOwnedBy(hold, factoryPrincipalActor(p)) {
+	caller := contract.Actor{Kind: contract.ActorUnidentified}
+	if p != nil && p.Actor.Kind != "" {
+		caller = factoryPrincipalActor(p)
+	}
+	// An unnamed owner's hold let go by an unnamed caller cannot be told apart
+	// from the owner's own release, so it is worded as the owner's.
+	bothUnidentified := hold.Owner.Kind == contract.ActorUnidentified && caller.Kind == contract.ActorUnidentified
+	if p != nil && p.Actor.Kind != "" && !bothUnidentified && !factoryHoldOwnedBy(hold, caller) {
 		// The release was someone else's rather than the owner's: the words
 		// name them too, so the previous owner can read who let it go.
-		message = fmt.Sprintf("%s released the hold held by %s: %s", factoryActorLabel(factoryPrincipalActor(p)), owner, hold.Reason)
+		message = fmt.Sprintf("%s released the hold held by %s: %s", factoryActorLabel(caller), owner, hold.Reason)
 	}
 	if len(ev.Commits) > 0 {
 		message += "\n\ncommits added while held:\n```\n" + strings.Join(ev.Commits, "\n") + "\n```"

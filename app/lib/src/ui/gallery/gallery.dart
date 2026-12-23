@@ -523,7 +523,7 @@ class _GalleryState extends State<Gallery> {
 
   /// Marshal's mark and the sidebar's search.
   List<Widget> _brand() => [
-    const BrandMark(),
+    const Align(alignment: Alignment.centerLeft, child: BrandMark()),
     _narrow(
       Layout.sidebarLabelled,
       SearchButton(
@@ -544,7 +544,9 @@ class _GalleryState extends State<Gallery> {
         tooltip: 'Row actions',
         builder: (context, trailing) => Row(
           children: [
-            const Expanded(child: Text('A row whose fact gives way to ⋯')),
+            const Expanded(
+              child: Text('A row whose fact gives way to its menu'),
+            ),
             trailing(const Text('6h')),
           ],
         ),

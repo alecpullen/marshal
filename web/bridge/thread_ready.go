@@ -1,0 +1,1191 @@
+package bridge
+
+// thread_ready.go is a thread's card of ready plans: the agent marks them with
+// thread_ready, the daemon checks them and keeps one card in the thread's
+// folder, and a person's press creates the drafts and, for start, approves them
+// (T26 to T29).
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+const (
+	threadReadyName        = "ready.json"
+	threadToolReady        = "thread_ready"
+	threadReadyMaxPlans    = 16
+	threadReadyCheckWindow = 15 * time.Second
+)
+
+var (
+	errThreadReadyUnknown = errors.New("bridge: unknown card")
+	errThreadReadyChanged = errors.New("bridge: the plans changed since the card was shown")
+	errThreadReadyPressed = errors.New("bridge: the card was pressed already")
+)
+
+// threadReadyPlanArgs is one plan as the agent names it.
+type threadReadyPlanArgs struct {
+	Document           string                       `json:"document"` // a plan document's ID
+	Key                string                       `json:"key"`
+	ProjectID          string                       `json:"projectId,omitempty"` // may be left out with one project
+	Config             json.RawMessage              `json:"config"`              // as factory_create_draft takes it
+	Needs              []string                     `json:"needs,omitempty"`
+	NotAlongside       []string                     `json:"notAlongside,omitempty"`
+	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+}
+
+// threadReadyRecord is what ready.json holds: the card as it was made, the
+// arguments its drafts are built from, and what a press did so far.
+type threadReadyRecord struct {
+	Version  int                   `json:"version"`
+	Card     contract.ThreadReady  `json:"card"`
+	Args     []threadReadyPlanArgs `json:"args"`
+	Settings map[string]string     `json:"settings"` // project ID to settings version
+	Closed   bool                  `json:"closed,omitempty"`
+}
+
+// threadReadyRefusal is a card refusal worded for the agent: it carries the
+// failure the tool answers with.
+type threadReadyRefusal struct{ failure factoryToolFailure }
+
+func (e threadReadyRefusal) Error() string { return e.failure.Message }
+
+func threadReadyInvalid(message string) error {
+	return threadReadyRefusal{failure: factoryToolFailure{Code: factoryCodeInvalidInput, Message: message}}
+}
+
+// threadReadyProblemText is the refusal text of one factory error as a plan's
+// Problem.
+func threadReadyProblemText(err error) string {
+	if err == nil {
+		return ""
+	}
+	if refusal, ok := factoryRefusalOf(err); ok && strings.TrimSpace(refusal.Reason) != "" {
+		return refusal.Reason
+	}
+	return err.Error()
+}
+
+// ---------------------------------------------------------------------------
+// Store: ready.json and a document's item
+// ---------------------------------------------------------------------------
+
+func (s *threadStore) readyPath(threadID string) string {
+	return filepath.Join(s.dir, threadID, threadReadyName)
+}
+
+// Ready reads a thread's card record.
+func (s *threadStore) Ready(threadID string) (threadReadyRecord, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.records[threadID]; !ok {
+		return threadReadyRecord{}, false, errThreadNotFound
+	}
+	return s.readReadyLocked(threadID)
+}
+
+func (s *threadStore) readReadyLocked(threadID string) (threadReadyRecord, bool, error) {
+	data, err := os.ReadFile(s.readyPath(threadID))
+	if errors.Is(err, os.ErrNotExist) {
+		return threadReadyRecord{}, false, nil
+	}
+	if err != nil {
+		return threadReadyRecord{}, false, fmt.Errorf("%w: read thread card: %v", ErrCoordinatorUnavailable, err)
+	}
+	var rec threadReadyRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return threadReadyRecord{}, false, fmt.Errorf("%w: decode thread card: %v", ErrCoordinatorUnavailable, err)
+	}
+	return rec, true, nil
+}
+
+// PutReady stores a thread's card record.
+func (s *threadStore) PutReady(threadID string, rec threadReadyRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.records[threadID]; !ok {
+		return errThreadNotFound
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("%w: encode thread card: %v", ErrCoordinatorUnavailable, err)
+	}
+	return coordinatorWriteAtomic(s.readyPath(threadID), data)
+}
+
+// RemoveReady drops a thread's card record.
+func (s *threadStore) RemoveReady(threadID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.Remove(s.readyPath(threadID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: remove thread card: %v", ErrCoordinatorUnavailable, err)
+	}
+	return nil
+}
+
+// SetDocumentItem records the item a document was made into.
+func (s *threadStore) SetDocumentItem(threadID, docID, itemID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.records[threadID]; !ok {
+		return errThreadNotFound
+	}
+	if !validThreadDocumentID(docID) {
+		return errThreadDocumentUnknown
+	}
+	entry, err := s.readDocumentEntryLocked(threadID, docID)
+	if err != nil {
+		return err
+	}
+	if entry.ItemID == itemID {
+		return nil
+	}
+	entry.ItemID = itemID
+	data, err := json.Marshal(entry)
+	if err != nil {
+		return fmt.Errorf("%w: encode thread document: %v", ErrCoordinatorUnavailable, err)
+	}
+	return coordinatorWriteAtomic(filepath.Join(s.documentDir(threadID, docID), threadDocumentEntryName), data)
+}
+
+// ---------------------------------------------------------------------------
+// Fingerprint and submissions
+// ---------------------------------------------------------------------------
+
+type threadReadyFingerprintPlan struct {
+	Key          string                       `json:"key"`
+	DocumentID   string                       `json:"documentId"`
+	Version      int                          `json:"version"`
+	SHA256       string                       `json:"sha256"`
+	ProjectID    string                       `json:"projectId"`
+	Config       json.RawMessage              `json:"config"`
+	Needs        []string                     `json:"needs,omitempty"`
+	NotAlongside []string                     `json:"notAlongside,omitempty"`
+	Criteria     []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+}
+
+// threadReadyFingerprint covers the title, the spec's and each plan's
+// document, version and SHA-256, and each plan's key, project, resolved config,
+// edges and criteria, in order.
+func threadReadyFingerprint(rec threadReadyRecord) string {
+	type specPart struct {
+		ID      string `json:"id"`
+		Version int    `json:"version"`
+		SHA256  string `json:"sha256"`
+	}
+	var spec *specPart
+	if rec.Card.Spec != nil {
+		spec = &specPart{ID: rec.Card.Spec.ID, Version: rec.Card.Spec.Version, SHA256: rec.Card.Spec.SHA256}
+	}
+	plans := make([]threadReadyFingerprintPlan, 0, len(rec.Card.Plans))
+	for i, p := range rec.Card.Plans {
+		config, _ := json.Marshal(p.Config)
+		var criteria []FactoryAcceptanceCriterion
+		if i < len(rec.Args) {
+			criteria = rec.Args[i].AcceptanceCriteria
+		}
+		plans = append(plans, threadReadyFingerprintPlan{
+			Key: p.Key, DocumentID: p.DocumentID, Version: p.Version, SHA256: p.SHA256,
+			ProjectID: p.ProjectID, Config: config, Needs: p.Needs, NotAlongside: p.NotAlongside,
+			Criteria: criteria,
+		})
+	}
+	payload, _ := json.Marshal(struct {
+		Title string                       `json:"title"`
+		Spec  *specPart                    `json:"spec,omitempty"`
+		Plans []threadReadyFingerprintPlan `json:"plans"`
+	}{Title: rec.Card.Title, Spec: spec, Plans: plans})
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+// threadReadySubmission is one project's plans, with the indices in the card
+// they come from.
+type threadReadySubmission struct {
+	projectID string
+	indexes   []int
+	sub       factorySubmission
+}
+
+// threadReadySubmissions rebuilds one submission per project, in the card's
+// order, from the stored versions of the documents. It answers the same bytes
+// each time it is called.
+func (s *Server) threadReadySubmissions(rec threadRecord, ready threadReadyRecord) ([]threadReadySubmission, error) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return nil, err
+	}
+	specText := ""
+	if ready.Card.Spec != nil {
+		specDoc, text, derr := svc.store.Document(rec.ID, ready.Card.Spec.ID, ready.Card.Spec.Version)
+		if derr != nil {
+			return nil, derr
+		}
+		if specDoc.SHA256 != ready.Card.Spec.SHA256 && ready.Card.Spec.SHA256 != "" {
+			return nil, errThreadReadyChanged
+		}
+		specText = text
+	}
+	var order []string
+	groups := map[string]*threadReadySubmission{}
+	for at, plan := range ready.Card.Plans {
+		doc, text, derr := svc.store.Document(rec.ID, plan.DocumentID, plan.Version)
+		if derr != nil {
+			return nil, derr
+		}
+		if plan.SHA256 != "" && doc.SHA256 != plan.SHA256 {
+			return nil, errThreadReadyChanged
+		}
+		var criteria []FactoryAcceptanceCriterion
+		if at < len(ready.Args) {
+			criteria = ready.Args[at].AcceptanceCriteria
+		}
+		create := FactoryCreate{
+			RequestID:          factorySubmissionPlanRequest(ready.Card.ID+":"+plan.ProjectID, plan.Key),
+			Title:              plan.Title,
+			Plan:               text,
+			Spec:               specText,
+			Config:             plan.Config,
+			Needs:              append([]string(nil), plan.Needs...),
+			NotAlongside:       append([]string(nil), plan.NotAlongside...),
+			AcceptanceCriteria: criteria,
+		}
+		group := groups[plan.ProjectID]
+		if group == nil {
+			group = &threadReadySubmission{projectID: plan.ProjectID}
+			groups[plan.ProjectID] = group
+			order = append(order, plan.ProjectID)
+		}
+		group.indexes = append(group.indexes, at)
+		group.sub.Plans = append(group.sub.Plans, factorySubmissionPlan{
+			Key:          plan.Key,
+			Create:       create,
+			Resolved:     create,
+			Needs:        append([]string(nil), plan.Needs...),
+			NotAlongside: append([]string(nil), plan.NotAlongside...),
+		})
+	}
+	out := make([]threadReadySubmission, 0, len(order))
+	for _, projectID := range order {
+		group := groups[projectID]
+		group.sub.RequestID = ready.Card.ID + ":" + projectID
+		group.sub.Title = ready.Card.Title
+		out = append(out, *group)
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------------------
+// The card's state
+// ---------------------------------------------------------------------------
+
+// threadSettingsVersion reads a project's settings version, or "" when the
+// factory service is not present or cannot answer.
+func (s *Server) threadSettingsVersion(root string) (string, error) {
+	reader, ok := s.factory.(interface {
+		FactorySettingsVersion(string) (string, error)
+	})
+	if !ok || reader == nil {
+		return "", nil
+	}
+	return reader.FactorySettingsVersion(root)
+}
+
+// threadReadyCardView works out the card's state now from the record and the
+// documents as they are.
+func (s *Server) threadReadyCardView(rec threadRecord, stored threadReadyRecord) contract.ThreadReady {
+	card := stored.Card
+	card.Plans = append([]contract.ThreadReadyPlan(nil), stored.Card.Plans...)
+	if stored.Card.Spec != nil {
+		spec := *stored.Card.Spec
+		card.Spec = &spec
+	}
+	if stored.Closed || rec.Closed {
+		card.State = contract.ThreadReadyClosed
+		return card
+	}
+	svc, err := s.threadAvailable()
+	if err != nil || svc.store == nil {
+		card.State = stored.Card.State
+		return card
+	}
+	if card.Press == "" {
+		changed := s.threadReadyChanged(rec, stored)
+		card.Changed = changed
+		if len(changed) > 0 {
+			card.State = contract.ThreadReadyChanged
+		} else {
+			card.State = contract.ThreadReadyOpen
+		}
+		return card
+	}
+	// Pressed: done when every plan has an item and, for start, is started or
+	// changed on the Work page since; else partial.
+	done := true
+	for i := range card.Plans {
+		plan := &card.Plans[i]
+		if plan.ItemID == "" {
+			done = false
+			continue
+		}
+		if card.Press != contract.ThreadPressStart {
+			continue
+		}
+		if plan.Started {
+			continue
+		}
+		if plan.Problem == threadReadyEditedDraft {
+			continue
+		}
+		if s.factory != nil {
+			if item, ierr := s.factory.Get(plan.ItemID); ierr == nil {
+				if item.State != "draft" {
+					plan.Started = true
+					continue
+				}
+			}
+		}
+		done = false
+	}
+	if done {
+		card.State = contract.ThreadReadyDone
+	} else {
+		card.State = contract.ThreadReadyPartial
+	}
+	return card
+}
+
+const threadReadyEditedDraft = "The draft was changed. Approve it on the Work page."
+
+// threadReadyChanged names the documents (and "settings") that moved since the
+// card was made.
+func (s *Server) threadReadyChanged(rec threadRecord, stored threadReadyRecord) []string {
+	svc, err := s.threadAvailable()
+	if err != nil || svc.store == nil {
+		return nil
+	}
+	changed := []string{}
+	seen := map[string]bool{}
+	add := func(name string) {
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		changed = append(changed, name)
+	}
+	if spec := stored.Card.Spec; spec != nil {
+		doc, _, derr := svc.store.Document(rec.ID, spec.ID, 0)
+		if derr != nil || doc.Version != spec.Version || doc.SHA256 != spec.SHA256 {
+			add(spec.ID)
+		}
+	}
+	for _, plan := range stored.Card.Plans {
+		doc, _, derr := svc.store.Document(rec.ID, plan.DocumentID, 0)
+		if derr != nil || doc.Version != plan.Version || doc.SHA256 != plan.SHA256 {
+			add(plan.DocumentID)
+		}
+	}
+	projectIDs := make([]string, 0, len(stored.Settings))
+	for projectID := range stored.Settings {
+		projectIDs = append(projectIDs, projectID)
+	}
+	sort.Strings(projectIDs)
+	for _, projectID := range projectIDs {
+		root := ""
+		if s.fleet != nil && s.fleet.ws != nil {
+			if r, ok := s.fleet.ws.ProjectRootByID(projectID); ok {
+				root = r
+			}
+		}
+		version, verr := s.threadSettingsVersion(root)
+		if verr != nil || version != stored.Settings[projectID] {
+			add("settings")
+			break
+		}
+	}
+	return changed
+}
+
+// threadReadyView is the stored card with its state worked out now, nil when
+// there is none or it is closed. It reads documents and settings versions, and
+// starts nothing.
+func (s *Server) threadReadyView(rec threadRecord) *contract.ThreadReady {
+	svc, err := s.threadAvailable()
+	if err != nil || svc.store == nil {
+		return nil
+	}
+	stored, ok, rerr := svc.store.Ready(rec.ID)
+	if rerr != nil || !ok || stored.Closed || rec.Closed {
+		return nil
+	}
+	card := s.threadReadyCardView(rec, stored)
+	return &card
+}
+
+// ---------------------------------------------------------------------------
+// thread_ready: the card is made
+// ---------------------------------------------------------------------------
+
+// threadBindingFor builds a thread's verified binding for one project.
+func (s *Server) threadBindingFor(rec threadRecord, projectID string) (MarshalSessionBinding, bool) {
+	instanceID, generation, ok := s.marshalInstance()
+	if !ok || strings.TrimSpace(rec.SessionID) == "" {
+		return MarshalSessionBinding{}, false
+	}
+	if s.fleet == nil || s.fleet.ws == nil {
+		return MarshalSessionBinding{}, false
+	}
+	if _, ok := s.fleet.ws.ProjectRootByID(projectID); !ok {
+		return MarshalSessionBinding{}, false
+	}
+	return MarshalSessionBinding{
+		InstanceID: instanceID,
+		ProjectID:  projectID,
+		SessionID:  rec.SessionID,
+		Generation: generation,
+		ThreadID:   rec.ID,
+	}, true
+}
+
+type threadReadyCheckedPlan struct {
+	args      threadReadyPlanArgs
+	doc       contract.ThreadDocument
+	text      string
+	projectID string
+	title     string
+	config    FactoryConfig
+	key       string
+}
+
+// threadReadyMake checks the plans and stores the card, in place of an earlier
+// one that was not pressed. When a plan cannot be a card it stores nothing and
+// answers a factoryToolFailure whose message says, plan by plan, what to fix.
+func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title string, plans []threadReadyPlanArgs) (contract.ThreadReady, error) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return contract.ThreadReady{}, err
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return contract.ThreadReady{}, threadReadyInvalid("The card needs a title.")
+	}
+	// A card that was pressed and is not done cannot be replaced.
+	if stored, ok, rerr := svc.store.Ready(rec.ID); rerr == nil && ok && !stored.Closed {
+		view := s.threadReadyCardView(rec, stored)
+		if view.State == contract.ThreadReadyPartial {
+			return contract.ThreadReady{}, threadReadyInvalid("The person's last press is not finished.")
+		}
+	}
+
+	var problems []string
+	if len(plans) == 0 {
+		problems = append(problems, "Name at least one plan.")
+	}
+	if len(plans) > threadReadyMaxPlans {
+		problems = append(problems, fmt.Sprintf("A card holds at most %d plans, and %d were named.", threadReadyMaxPlans, len(plans)))
+		return contract.ThreadReady{}, threadReadyInvalid("The card was not made: " + strings.Join(problems, " "))
+	}
+
+	allowed := map[string]bool{}
+	threadProjects := s.threadProjectsFor(rec)
+	for _, id := range threadProjects {
+		allowed[id] = true
+	}
+
+	// The spec every plan carries.
+	var specDoc *contract.ThreadDocument
+	specText := ""
+	if docs, derr := svc.store.Documents(rec.ID); derr == nil {
+		for i := range docs {
+			if docs[i].Kind == contract.ThreadSpec {
+				if _, text, terr := svc.store.Document(rec.ID, docs[i].ID, 0); terr == nil {
+					d := docs[i]
+					specDoc = &d
+					specText = text
+				}
+				break
+			}
+		}
+	}
+
+	seenDocs := map[string]int{}
+	seenKeys := map[string]int{}
+	checked := make([]threadReadyCheckedPlan, 0, len(plans))
+	for at, a := range plans {
+		label := fmt.Sprintf("Plan %d", at+1)
+		key := strings.TrimSpace(a.Key)
+		if key != "" {
+			label = fmt.Sprintf("Plan %q", key)
+		}
+		doc, text, derr := svc.store.Document(rec.ID, strings.TrimSpace(a.Document), 0)
+		if derr != nil {
+			problems = append(problems, fmt.Sprintf("%s names a document that is not in this thread.", label))
+			continue
+		}
+		if doc.Kind != contract.ThreadPlan {
+			problems = append(problems, fmt.Sprintf("%s is not a plan document.", doc.Title))
+			continue
+		}
+		if first, dup := seenDocs[doc.ID]; dup {
+			problems = append(problems, fmt.Sprintf("%s uses %q, which Plan %d already names.", label, doc.Title, first+1))
+			continue
+		}
+		seenDocs[doc.ID] = at
+		if doc.ItemID != "" {
+			problems = append(problems, fmt.Sprintf("It is already item %s. Change that draft with factory_update_draft.", doc.ItemID))
+			continue
+		}
+		if key == "" {
+			problems = append(problems, fmt.Sprintf("%s has no key.", label))
+			continue
+		}
+		if first, dup := seenKeys[key]; dup {
+			problems = append(problems, fmt.Sprintf("Key %q is used by more than one plan (Plan %d and %s).", key, first+1, label))
+			continue
+		}
+		seenKeys[key] = at
+		projectID := strings.TrimSpace(a.ProjectID)
+		if projectID == "" {
+			if len(threadProjects) == 1 {
+				projectID = threadProjects[0]
+			} else {
+				problems = append(problems, fmt.Sprintf("%s names no project.", label))
+				continue
+			}
+		}
+		if !allowed[projectID] {
+			problems = append(problems, fmt.Sprintf("%s names a project this thread does not have.", label))
+			continue
+		}
+		checked = append(checked, threadReadyCheckedPlan{args: a, doc: doc, text: text, projectID: projectID, title: doc.Title, key: key})
+	}
+
+	// A key: need on a plan of another project is refused.
+	byIndexKey := map[string]int{}
+	for at, p := range checked {
+		byIndexKey[p.key] = at
+	}
+	for _, p := range checked {
+		for _, need := range p.args.Needs {
+			target, isKey := factorySubmissionKeyTarget(need)
+			if !isKey {
+				continue
+			}
+			other, ok := byIndexKey[target]
+			if ok && checked[other].projectID != p.projectID {
+				problems = append(problems, fmt.Sprintf("Plan %q needs key %q: A plan can wait only for plans of its own project.", p.key, target))
+			}
+		}
+	}
+
+	if len(problems) > 0 {
+		return contract.ThreadReady{}, threadReadyInvalid("The card was not made:\n- " + strings.Join(problems, "\n- "))
+	}
+
+	// Keys and edges, with the shape check, per project.
+	groupOrder := []string{}
+	grouped := map[string][]int{}
+	for at, p := range checked {
+		if grouped[p.projectID] == nil {
+			groupOrder = append(groupOrder, p.projectID)
+		}
+		grouped[p.projectID] = append(grouped[p.projectID], at)
+	}
+	for _, projectID := range groupOrder {
+		indexes := grouped[projectID]
+		sub := factorySubmission{Title: title}
+		for _, at := range indexes {
+			p := checked[at]
+			sub.Plans = append(sub.Plans, factorySubmissionPlan{
+				Key: p.key,
+				Create: FactoryCreate{
+					Title: p.title, Plan: p.text, Spec: specText, Config: p.config,
+					Needs: append([]string(nil), p.args.Needs...), NotAlongside: append([]string(nil), p.args.NotAlongside...),
+				},
+				Needs:        append([]string(nil), p.args.Needs...),
+				NotAlongside: append([]string(nil), p.args.NotAlongside...),
+			})
+		}
+		if serr := factoryCheckSubmissionShape(sub); serr != nil {
+			problems = append(problems, strings.TrimPrefix(serr.Error(), ErrFactoryConflict.Error()+": "))
+		}
+	}
+	if len(problems) > 0 {
+		return contract.ThreadReady{}, threadReadyInvalid("The card was not made:\n- " + strings.Join(problems, "\n- "))
+	}
+
+	// createDraft must be allowed in each project.
+	for _, projectID := range groupOrder {
+		binding, ok := s.threadBindingFor(rec, projectID)
+		if !ok || s.factoryAuth == nil {
+			problems = append(problems, "Marshal may not create drafts in one of this card's projects.")
+			continue
+		}
+		if aerr := s.factoryAuth.AuthorizeMarshalCapability(binding, "", factoryCapabilityCreateDraft); aerr != nil {
+			problems = append(problems, "Marshal may not create drafts in this card's project.")
+		}
+	}
+	if len(problems) > 0 {
+		return contract.ThreadReady{}, threadReadyInvalid("The card was not made:\n- " + strings.Join(problems, "\n- "))
+	}
+
+	// Resolve each plan: proposal, edges, prepare, and the CI choice settled.
+	resolved := make([]FactoryCreate, len(checked))
+	for at, p := range checked {
+		req, perr := s.factoryToolProposal(p.projectID, rec.ID+":"+p.key, p.title, p.text, specText, "",
+			nil, nil, p.args.Config, p.args.Needs, p.args.NotAlongside, p.args.AcceptanceCriteria)
+		if perr != nil {
+			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(perr)))
+			continue
+		}
+		if eerr := s.factoryToolCheckEdges(FactoryItem{RepoID: req.Config.RepoID},
+			factorySubmissionItemEdges(p.args.Needs), factorySubmissionItemEdges(p.args.NotAlongside)); eerr != nil {
+			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(eerr)))
+			continue
+		}
+		if s.factory == nil {
+			problems = append(problems, fmt.Sprintf("Plan %q: the factory is unavailable.", p.key))
+			continue
+		}
+		prepared, derr := s.factory.PrepareDraft(req)
+		if derr != nil {
+			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(derr)))
+			continue
+		}
+		if !factoryChecksSettled(prepared.Config) {
+			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, factoryChecksRefusalText))
+			continue
+		}
+		resolved[at] = prepared
+		checked[at].config = prepared.Config
+	}
+	if len(problems) > 0 {
+		return contract.ThreadReady{}, threadReadyInvalid("The card was not made:\n- " + strings.Join(problems, "\n- "))
+	}
+
+	// Plan checks: one per plan, against an unstored draft, 15s each.
+	missingByPlan := make([][]contract.FactoryPlanCheckName, len(checked))
+	uncheckedByPlan := make([]bool, len(checked))
+	textByKey := map[string]string{}
+	needsByKey := map[string][]string{}
+	for _, p := range checked {
+		textByKey[p.key] = p.text
+		needsByKey[p.key] = p.args.Needs
+	}
+	for at, p := range checked {
+		concrete, ok := s.factory.(*factoryAPI)
+		if !ok || concrete == nil {
+			uncheckedByPlan[at] = true
+			continue
+		}
+		item := FactoryItem{Draft: resolved[at]}
+		checkCtx, cancel := context.WithTimeout(ctx, threadReadyCheckWindow)
+		check, cerr := concrete.PlanCheck(checkCtx, item)
+		cancel()
+		if cerr != nil {
+			uncheckedByPlan[at] = true
+			continue
+		}
+		// Drop a missing name that a plan this one waits for, directly or
+		// through others, mentions in its text.
+		neededText := threadReadyNeededTexts(p.key, needsByKey, textByKey)
+		for _, missing := range check.Missing {
+			covered := false
+			for _, text := range neededText {
+				if strings.Contains(text, missing.Name) {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				missingByPlan[at] = append(missingByPlan[at], missing)
+			}
+		}
+	}
+
+	// The settings version of each project at the card's making.
+	settings := map[string]string{}
+	for _, projectID := range groupOrder {
+		root := ""
+		if s.fleet != nil && s.fleet.ws != nil {
+			root, _ = s.fleet.ws.ProjectRootByID(projectID)
+		}
+		version, verr := s.threadSettingsVersion(root)
+		if verr != nil {
+			return contract.ThreadReady{}, threadReadyInvalid(fmt.Sprintf("The card was not made:\n- The project's settings version could not be read: %s", verr.Error()))
+		}
+		settings[projectID] = version
+	}
+
+	id, iderr := coordinatorRandomID()
+	if iderr != nil {
+		return contract.ThreadReady{}, iderr
+	}
+	card := contract.ThreadReady{
+		ID:        id,
+		Title:     title,
+		Spec:      specDoc,
+		Plans:     make([]contract.ThreadReadyPlan, 0, len(checked)),
+		CreatedAt: svc.now().UTC(),
+	}
+	for at, p := range checked {
+		card.Plans = append(card.Plans, contract.ThreadReadyPlan{
+			Key:          p.key,
+			DocumentID:   p.doc.ID,
+			Version:      p.doc.Version,
+			SHA256:       p.doc.SHA256,
+			Title:        p.title,
+			ProjectID:    p.projectID,
+			Config:       p.config,
+			Needs:        append([]string(nil), p.args.Needs...),
+			NotAlongside: append([]string(nil), p.args.NotAlongside...),
+			Missing:      missingByPlan[at],
+			Unchecked:    uncheckedByPlan[at],
+		})
+	}
+	record := threadReadyRecord{Version: 1, Card: card, Args: append([]threadReadyPlanArgs(nil), plans...), Settings: settings}
+	record.Card.Fingerprint = threadReadyFingerprint(record)
+	if perr := svc.store.PutReady(rec.ID, record); perr != nil {
+		return contract.ThreadReady{}, perr
+	}
+	s.threadUpdated()
+	return record.Card, nil
+}
+
+// threadReadyNeededTexts returns the texts of the plans key waits for, directly
+// or through others.
+func threadReadyNeededTexts(key string, needsByKey map[string][]string, textByKey map[string]string) []string {
+	var out []string
+	seen := map[string]bool{}
+	var walk func(k string)
+	walk = func(k string) {
+		for _, need := range needsByKey[k] {
+			target, isKey := factorySubmissionKeyTarget(need)
+			if !isKey || seen[target] {
+				continue
+			}
+			seen[target] = true
+			if text, ok := textByKey[target]; ok {
+				out = append(out, text)
+			}
+			walk(target)
+		}
+	}
+	walk(key)
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// The press
+// ---------------------------------------------------------------------------
+
+type threadReadyPressable interface {
+	SubmitAuthorized(factorySubmission, factoryPrincipal) ([]FactoryItem, error)
+}
+
+// threadReadyPress does what the person chose, or the rest of it. The caller
+// holds the thread's lock.
+func (s *Server) threadReadyPress(ctx context.Context, rec threadRecord, card string, req contract.ThreadPressRequest, by *contract.Actor) (contract.ThreadReady, error) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return contract.ThreadReady{}, err
+	}
+	stored, ok, rerr := svc.store.Ready(rec.ID)
+	if rerr != nil {
+		return contract.ThreadReady{}, rerr
+	}
+	if !ok || stored.Card.ID != card {
+		return contract.ThreadReady{}, errThreadReadyUnknown
+	}
+	if stored.Closed || rec.Closed {
+		return contract.ThreadReady{}, errThreadClosed
+	}
+	if req.Press != contract.ThreadPressStart && req.Press != contract.ThreadPressDrafts {
+		return contract.ThreadReady{}, threadReadyInvalid("press must be start or drafts")
+	}
+	if stored.Card.Press == "" {
+		if req.Fingerprint != stored.Card.Fingerprint || threadReadyFingerprint(stored) != stored.Card.Fingerprint {
+			return contract.ThreadReady{}, errThreadReadyChanged
+		}
+		if changed := s.threadReadyChanged(rec, stored); len(changed) > 0 {
+			return contract.ThreadReady{}, errThreadReadyChanged
+		}
+		if len(stored.Settings) > 0 {
+			for projectID, want := range stored.Settings {
+				root := ""
+				if s.fleet != nil && s.fleet.ws != nil {
+					root, _ = s.fleet.ws.ProjectRootByID(projectID)
+				}
+				version, verr := s.threadSettingsVersion(root)
+				if verr != nil || version != want {
+					return contract.ThreadReady{}, errThreadReadyChanged
+				}
+			}
+		}
+		now := svc.now().UTC()
+		stored.Card.Press = req.Press
+		actor := contract.Actor{}
+		if by != nil {
+			actor = *by
+		}
+		stored.Card.PressedBy = &actor
+		stored.Card.PressedAt = &now
+		if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+			return contract.ThreadReady{}, perr
+		}
+		s.threadUpdated()
+	} else {
+		if stored.Card.Press != req.Press || req.Fingerprint != stored.Card.Fingerprint {
+			return contract.ThreadReady{}, errThreadReadyPressed
+		}
+	}
+
+	// From here the card's versions are fixed.
+	subs, serr := s.threadReadySubmissions(rec, stored)
+	if serr != nil {
+		return contract.ThreadReady{}, serr
+	}
+	submitter, ok := s.factory.(threadReadyPressable)
+	if !ok || s.factory == nil {
+		return contract.ThreadReady{}, ErrFactoryUnavailable
+	}
+	// Clear the problems of an earlier attempt, then try what is left.
+	for i := range stored.Card.Plans {
+		stored.Card.Plans[i].Problem = ""
+	}
+	if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+		return contract.ThreadReady{}, perr
+	}
+	actor := contract.Actor{}
+	if by != nil {
+		actor = *by
+	}
+	projectIndex := map[string][]int{}
+	for _, sub := range subs {
+		projectIndex[sub.projectID] = sub.indexes
+	}
+	for _, sub := range subs {
+		principal := factoryPrincipal{
+			ClientID:  "thread:" + rec.ID,
+			ProjectID: sub.projectID,
+			Action:    factoryCapabilityCreateDraft,
+			ThreadID:  rec.ID,
+			Actor:     actor,
+		}
+		items, ierr := submitter.SubmitAuthorized(sub.sub, principal)
+		if ierr != nil {
+			problem := threadReadyProblemText(ierr)
+			for _, at := range sub.indexes {
+				stored.Card.Plans[at].Problem = problem
+			}
+			// Every plan after this project's too: they were not reached.
+			for at := range stored.Card.Plans {
+				if stored.Card.Plans[at].ItemID == "" && stored.Card.Plans[at].Problem == "" {
+					stored.Card.Plans[at].Problem = problem
+				}
+			}
+			if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+				return contract.ThreadReady{}, perr
+			}
+			s.threadUpdated()
+			break
+		}
+		for i, at := range sub.indexes {
+			if i >= len(items) {
+				break
+			}
+			itemID := items[i].ID
+			stored.Card.Plans[at].ItemID = itemID
+			if derr := svc.store.SetDocumentItem(rec.ID, stored.Card.Plans[at].DocumentID, itemID); derr != nil {
+				slog.Default().Warn("webbridge: thread document item could not be recorded", "thread", rec.ID, "document", stored.Card.Plans[at].DocumentID, "item", itemID, "err", derr)
+			}
+			if _, uerr := svc.store.Update(rec.ID, func(r *threadRecord) bool {
+				for _, held := range r.ItemIDs {
+					if held == itemID {
+						return false
+					}
+				}
+				r.ItemIDs = append(r.ItemIDs, itemID)
+				return true
+			}); uerr != nil {
+				slog.Default().Warn("webbridge: thread item could not be recorded", "thread", rec.ID, "item", itemID, "err", uerr)
+			}
+		}
+		if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+			return contract.ThreadReady{}, perr
+		}
+		s.threadUpdated()
+	}
+
+	if stored.Card.Press == contract.ThreadPressStart {
+		// Approve each plan in card order, and the plans that wait for one that
+		// was not started.
+		blockedBy := map[string]string{} // key -> title of the plan it waits for
+		keyByIndex := map[int]string{}
+		for at, plan := range stored.Card.Plans {
+			keyByIndex[at] = plan.Key
+		}
+		for at := range stored.Card.Plans {
+			p := &stored.Card.Plans[at]
+			// A plan waiting for one that did not start is not tried.
+			waiting := false
+			for _, need := range p.Needs {
+				if target, isKey := factorySubmissionKeyTarget(need); isKey {
+					if title, blocked := blockedBy[target]; blocked {
+						p.Problem = fmt.Sprintf("Waits for %s, which was not started.", title)
+						blockedBy[p.Key] = p.Title
+						waiting = true
+						break
+					}
+				}
+			}
+			if waiting {
+				if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+					return contract.ThreadReady{}, perr
+				}
+				continue
+			}
+			if p.ItemID == "" {
+				if p.Key != "" && p.Problem != "" {
+					blockedBy[p.Key] = p.Title
+				}
+				continue
+			}
+			if p.Started {
+				continue
+			}
+			item, gerr := s.factory.Get(p.ItemID)
+			if gerr != nil {
+				p.Problem = threadReadyProblemText(gerr)
+				blockedBy[p.Key] = p.Title
+				if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+					return contract.ThreadReady{}, perr
+				}
+				continue
+			}
+			if item.State != "draft" {
+				p.Started = true
+				if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+					return contract.ThreadReady{}, perr
+				}
+				continue
+			}
+			planText, specText, terr := s.threadReadyPlanTexts(rec, stored, at)
+			if terr != nil {
+				p.Problem = threadReadyProblemText(terr)
+				blockedBy[p.Key] = p.Title
+				if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+					return contract.ThreadReady{}, perr
+				}
+				continue
+			}
+			if item.Draft.Plan != planText || item.Draft.Spec != specText {
+				p.Problem = threadReadyEditedDraft
+				blockedBy[p.Key] = p.Title
+				if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+					return contract.ThreadReady{}, perr
+				}
+				continue
+			}
+			cmd := FactoryCommand{
+				RequestID:       stored.Card.ID + ":" + p.Key + ":approve",
+				Kind:            "approve",
+				ExpectedVersion: item.Version,
+				SettingsVersion: stored.Settings[p.ProjectID],
+			}
+			if _, cerr := s.factory.Command(ctx, item.ID, cmd); cerr != nil {
+				p.Problem = threadReadyProblemText(cerr)
+				blockedBy[p.Key] = p.Title
+				if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+					return contract.ThreadReady{}, perr
+				}
+				continue
+			}
+			p.Started = true
+			if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+				return contract.ThreadReady{}, perr
+			}
+		}
+	}
+	if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+		return contract.ThreadReady{}, perr
+	}
+	s.threadUpdated()
+	return s.threadReadyCardView(rec, stored), nil
+}
+
+// threadReadyPlanTexts reads the card's versions of one plan and the spec.
+func (s *Server) threadReadyPlanTexts(rec threadRecord, stored threadReadyRecord, at int) (string, string, error) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return "", "", err
+	}
+	plan := stored.Card.Plans[at]
+	_, planText, derr := svc.store.Document(rec.ID, plan.DocumentID, plan.Version)
+	if derr != nil {
+		return "", "", derr
+	}
+	specText := ""
+	if stored.Card.Spec != nil {
+		_, specText, derr = svc.store.Document(rec.ID, stored.Card.Spec.ID, stored.Card.Spec.Version)
+		if derr != nil {
+			return "", "", derr
+		}
+	}
+	return planText, specText, nil
+}
+
+// threadReadyClose is "keep talking": it closes a card that was not pressed.
+func (s *Server) threadReadyClose(rec threadRecord, card string) error {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return err
+	}
+	stored, ok, rerr := svc.store.Ready(rec.ID)
+	if rerr != nil {
+		return rerr
+	}
+	if !ok || stored.Card.ID != card {
+		return errThreadReadyUnknown
+	}
+	if stored.Card.Press != "" {
+		return errThreadReadyPressed
+	}
+	if stored.Closed {
+		return nil
+	}
+	stored.Closed = true
+	if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+		return perr
+	}
+	s.threadUpdated()
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+// threadReadyRefusesAgent refuses a request that carries an MCP client's or a
+// thread's credential: a person presses the card, never an agent.
+func (s *Server) threadReadyRefusesAgent(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := s.authenticateMCPPrincipal(r); ok {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not_allowed"})
+		return true
+	}
+	return false
+}
+
+// threadReadyPressRoute is POST /api/threads/{id}/ready/{card}/press.
+func (s *Server) threadReadyPressRoute(w http.ResponseWriter, r *http.Request) {
+	if s.threadReadyRefusesAgent(w, r) {
+		return
+	}
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	var body contract.ThreadPressRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	id := r.PathValue("id")
+	release := svc.lockThread(id)
+	defer release()
+	rec, err := svc.store.Get(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	by := requestActor(r.Context())
+	if _, err := s.threadReadyPress(r.Context(), rec, r.PathValue("card"), body, by); err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	rec, err = svc.store.Get(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.threadView(rec))
+}
+
+// threadReadyCloseRoute is POST /api/threads/{id}/ready/{card}/close.
+func (s *Server) threadReadyCloseRoute(w http.ResponseWriter, r *http.Request) {
+	if s.threadReadyRefusesAgent(w, r) {
+		return
+	}
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	id := r.PathValue("id")
+	release := svc.lockThread(id)
+	defer release()
+	rec, err := svc.store.Get(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	if err := s.threadReadyClose(rec, r.PathValue("card")); err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	rec, err = svc.store.Get(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.threadView(rec))
+}
+
+// threadReadyToolDefinitions is the thread_ready tool's definition.
+func threadReadyToolDefinitions() []map[string]any {
+	return []map[string]any{{
+		"name":        threadToolReady,
+		"description": "Show the person your finished plans as one card, in build order. They choose to start them, to keep them as drafts, or to go on talking. Call it once the person agrees with the documents. Call it again after you change one.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"title": map[string]any{"type": "string", "description": "The card's title"},
+				"plans": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"document":     map[string]any{"type": "string", "description": "A plan document's id"},
+							"key":          map[string]any{"type": "string", "description": "Names this plan in another plan's needs"},
+							"projectId":    map[string]any{"type": "string", "description": "The project; may be left out with one project"},
+							"config":       map[string]any{"type": "object", "description": "As factory_create_draft takes it"},
+							"needs":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+							"notAlongside": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+							"acceptanceCriteria": map[string]any{
+								"type":  "array",
+								"items": map[string]any{"type": "object"},
+							},
+						},
+						"required":             []string{"document", "key"},
+						"additionalProperties": false,
+					},
+				},
+			},
+			"required":             []string{"title", "plans"},
+			"additionalProperties": false,
+		},
+	}}
+}

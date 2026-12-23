@@ -197,6 +197,9 @@ func (s *threadStore) SaveDocument(threadID, id string, kind contract.ThreadDocu
 		SHA256:  hex.EncodeToString(sum[:]),
 		SavedAt: s.now().UTC(),
 	}
+	if current != nil {
+		doc.ItemID = current.ItemID
+	}
 	dir := s.documentDir(threadID, id)
 	if err := os.MkdirAll(dir, coordinatorDirMode); err != nil {
 		return contract.ThreadDocument{}, fmt.Errorf("%w: create thread document directory: %v", ErrCoordinatorUnavailable, err)
@@ -360,7 +363,22 @@ func (s *Server) threadDocumentsList(w http.ResponseWriter, r *http.Request) {
 	if docs == nil {
 		docs = []contract.ThreadDocument{}
 	}
-	writeJSON(w, http.StatusOK, contract.ThreadDocuments{Documents: docs})
+	out := contract.ThreadDocuments{Documents: docs}
+	if card := s.threadReadyViewFromStore(svc, r.PathValue("id")); card != nil {
+		state := card.State
+		out.Ready = &state
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// threadReadyViewFromStore answers the card's state for a thread id without
+// needing its record.
+func (s *Server) threadReadyViewFromStore(svc *threadService, threadID string) *contract.ThreadReady {
+	rec, err := svc.store.Get(threadID)
+	if err != nil {
+		return nil
+	}
+	return s.threadReadyView(rec)
 }
 
 // threadDocumentGet is GET /api/threads/{id}/documents/{document}, with

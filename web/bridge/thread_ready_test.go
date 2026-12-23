@@ -1,0 +1,498 @@
+package bridge
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"marshal/web/bridge/contract"
+)
+
+// newThreadReadyFixture is a thread with a real factory journal, one project,
+// a thread credential and a repository that cannot be reached (so a plan check
+// fails fast and the card says it was unchecked).
+func newThreadReadyFixture(t *testing.T) *threadAccessFixture {
+	t.Helper()
+	fx := newThreadAccessFixture(t)
+	if err := fx.fleet.ws.PutRepo(Repo{
+		ID:      "repo-1",
+		URL:     filepath.Join(t.TempDir(), "missing.git"),
+		Branch:  "main",
+		OwnerID: DefaultOwnerID,
+		Forge:   "github",
+		CredRef: "test-pat",
+	}); err != nil {
+		t.Fatalf("put repo: %v", err)
+	}
+	return fx
+}
+
+func threadReadyPlanConfig() map[string]any {
+	return map[string]any{
+		"repoId":                   "repo-1",
+		"targetBranch":             "main",
+		"native":                   true,
+		"implementerRouting":       json.RawMessage(`{"model":"test/model"}`),
+		"reviewerRouting":          json.RawMessage(`{"model":"test/model"}`),
+		"noRequiredCIAcknowledged": true,
+	}
+}
+
+func (fx *threadAccessFixture) saveReadyDoc(t *testing.T, token, kind, title, text string, order int) string {
+	t.Helper()
+	args := map[string]any{"kind": kind, "title": title, "text": text}
+	if kind == "plan" {
+		args["order"] = order
+	}
+	return fx.saveDocument(t, token, args)
+}
+
+func readyPlan(doc, key string, extra map[string]any) map[string]any {
+	plan := map[string]any{
+		"document": doc,
+		"key":      key,
+		"config":   threadReadyPlanConfig(),
+	}
+	for k, v := range extra {
+		plan[k] = v
+	}
+	return plan
+}
+
+// clearPending drops a thread's waiting first message so its state is the card's.
+func (fx *threadAccessFixture) clearPending(t *testing.T, rec threadRecord) {
+	t.Helper()
+	if pc := fx.fleet.projectChild(fx.threads().store.WorkDir(rec.ID)); pc != nil {
+		pc.stop()
+		fx.fleet.forgetProjectChild(pc)
+	}
+	if _, err := fx.threads().store.Update(rec.ID, func(r *threadRecord) bool {
+		if r.Failure == "" {
+			return false
+		}
+		r.Failure = ""
+		return true
+	}); err != nil {
+		t.Fatalf("clear failure: %v", err)
+	}
+	msg, ok, err := fx.threads().store.Pending(rec.ID)
+	if err != nil || !ok {
+		return
+	}
+	if err := fx.threads().store.DropPending(rec.ID, msg.RequestID); err != nil {
+		t.Fatalf("drop pending: %v", err)
+	}
+	if _, still, err := fx.threads().store.Pending(rec.ID); err != nil || still {
+		t.Fatalf("pending after drop = %v, %v", still, err)
+	}
+}
+
+// threadReadyCard makes a card and answers it.
+func (fx *threadAccessFixture) makeReadyCard(t *testing.T, token, title string, plans ...map[string]any) map[string]any {
+	t.Helper()
+	return fx.ok(t, token, threadToolReady, map[string]any{"title": title, "plans": plans})
+}
+
+func TestThreadReadyMakesACard(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	specID := fx.saveReadyDoc(t, token, "spec", "Spec", "the specification", 0)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+
+	result := fx.makeReadyCard(t, token, "Add the thing",
+		readyPlan(plan1, "one", nil),
+		readyPlan(plan2, "two", map[string]any{"needs": []string{"key:one"}}),
+	)
+	card, _ := result["card"].(map[string]any)
+	if card == nil || card["id"] == "" {
+		t.Fatalf("thread_ready result = %v, want a card", result)
+	}
+	if msg, _ := result["message"].(string); msg != "The card is shown. Say in one line what it holds, and stop." {
+		t.Fatalf("message = %q", msg)
+	}
+	plans, _ := card["plans"].([]any)
+	if len(plans) != 2 {
+		t.Fatalf("card plans = %v, want 2", card["plans"])
+	}
+	first, _ := plans[0].(map[string]any)
+	second, _ := plans[1].(map[string]any)
+	if first["key"] != "one" || second["key"] != "two" {
+		t.Fatalf("plan order = %v, %v", first["key"], second["key"])
+	}
+	if first["documentId"] != plan1 || second["documentId"] != plan2 {
+		t.Fatalf("document ids = %v, %v", first["documentId"], second["documentId"])
+	}
+	if first["sha256"] == "" || second["sha256"] == "" {
+		t.Fatalf("plan hashes missing: %v", plans)
+	}
+	if first["projectId"] != fx.projectID {
+		t.Fatalf("project id = %v, want %s", first["projectId"], fx.projectID)
+	}
+	config, _ := first["config"].(map[string]any)
+	if config["repoId"] != "repo-1" {
+		t.Fatalf("resolved config = %v", config)
+	}
+	needs, _ := second["needs"].([]any)
+	if len(needs) != 1 || needs[0] != "key:one" {
+		t.Fatalf("second needs = %v", second["needs"])
+	}
+	spec, _ := card["spec"].(map[string]any)
+	if spec == nil || spec["id"] != specID {
+		t.Fatalf("card spec = %v, want %s", card["spec"], specID)
+	}
+	if fp, _ := card["fingerprint"].(string); fp == "" {
+		t.Fatal("card has no fingerprint")
+	}
+
+	// The thread view carries the card and says plans are ready.
+	fx.clearPending(t, rec)
+	resp := doReq(t, fx.srv, http.MethodGet, "/api/threads/"+rec.ID, nil, nil)
+	var view contract.Thread
+	decodeBody(t, resp, &view)
+	if view.Ready == nil || view.Ready.ID != card["id"] {
+		t.Fatalf("thread ready = %+v", view.Ready)
+	}
+	if view.State != contract.ThreadPlansReady || view.Line != "2 plans ready for you" {
+		t.Fatalf("thread state = %q %q", view.State, view.Line)
+	}
+}
+
+func TestThreadReadyRefusals(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	specID := fx.saveReadyDoc(t, token, "spec", "Spec", "the specification", 0)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+	_ = specID
+
+	good := fx.makeReadyCard(t, token, "Good", readyPlan(plan1, "one", nil))
+	goodCard, _ := good["card"].(map[string]any)
+	goodID, _ := goodCard["id"].(string)
+
+	cases := []struct {
+		name  string
+		plans []map[string]any
+		want  string
+	}{
+		{"no plans", nil, "at least one plan"},
+		{"unknown document", []map[string]any{readyPlan("no-such", "one", nil)}, "not in this thread"},
+		{"a spec as a plan", []map[string]any{readyPlan(specID, "one", nil)}, "not a plan"},
+		{"same document twice", []map[string]any{
+			readyPlan(plan1, "one", nil), readyPlan(plan1, "two", nil),
+		}, "already names"},
+		{"forward key need", []map[string]any{
+			readyPlan(plan1, "one", map[string]any{"needs": []string{"key:two"}}),
+			readyPlan(plan2, "two", nil),
+		}, "earlier plan"},
+		{"unsettled checks", []map[string]any{{
+			"document": plan1, "key": "one",
+			"config": map[string]any{
+				"repoId": "repo-1", "targetBranch": "main", "native": true,
+				"implementerRouting": json.RawMessage(`{"model":"test/model"}`),
+				"reviewerRouting":    json.RawMessage(`{"model":"test/model"}`),
+			},
+		}}, "expected CI checks"},
+		{"bad config", []map[string]any{{
+			"document": plan1, "key": "one",
+			"config": map[string]any{
+				"repoId": "missing-repo", "targetBranch": "main", "native": true,
+				"implementerRouting":       json.RawMessage(`{"model":"test/model"}`),
+				"reviewerRouting":          json.RawMessage(`{"model":"test/model"}`),
+				"noRequiredCIAcknowledged": true,
+			},
+		}}, "Plan \"one\""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code := factoryToolErrorCode(t, fx.srv, token, threadToolReady, map[string]any{
+				"title": "Bad", "plans": tc.plans,
+			})
+			if code == "" {
+				t.Fatalf("%s: the card was not refused", tc.name)
+			}
+		})
+	}
+
+	// Two wrong plans are both named in one answer.
+	failure := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "Bad",
+		"plans": []map[string]any{
+			readyPlan("no-such-one", "one", nil),
+			readyPlan("no-such-two", "two", nil),
+		},
+	})
+	if !strings.Contains(failure, "one") || !strings.Contains(failure, "two") {
+		t.Fatalf("failure names both plans? %q", failure)
+	}
+
+	// A project that denies Marshal createDraft gets no card.
+	fx.setDefault(t, MarshalFactoryAccess{Read: boolPtr(true), CreateDraft: boolPtr(false)})
+	if code := factoryToolErrorCode(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "Denied", "plans": []map[string]any{readyPlan(plan2, "two", nil)},
+	}); code == "" {
+		t.Fatal("a denied project accepted a card")
+	}
+	fx.setDefault(t, MarshalFactoryAccess{Read: boolPtr(true), CreateDraft: boolPtr(true)})
+
+	// The earlier card is untouched by every refusal.
+	stored, ok, err := fx.threads().store.Ready(rec.ID)
+	if err != nil || !ok {
+		t.Fatalf("ready after refusals = (%v, %v)", ok, err)
+	}
+	if stored.Card.ID != goodID {
+		t.Fatalf("card was replaced: %s, want %s", stored.Card.ID, goodID)
+	}
+}
+
+func TestThreadReadyRefusesADocumentWithAnItem(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	created := fx.ok(t, token, factoryToolCreateDraft, threadTestProposal(fx.projectID, "create-1", map[string]any{
+		"planDocument": plan1, "spec": "the spec",
+	}))
+	itemID, _ := created["itemId"].(string)
+	if itemID == "" {
+		t.Fatal("create made no item")
+	}
+	failure := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "Card", "plans": []map[string]any{readyPlan(plan1, "one", nil)},
+	})
+	if !strings.Contains(failure, itemID) || !strings.Contains(failure, "factory_update_draft") {
+		t.Fatalf("refusal = %q, want the item id and factory_update_draft", failure)
+	}
+}
+
+func TestThreadReadyReplacesAnOpenCard(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+
+	first := fx.makeReadyCard(t, token, "First", readyPlan(plan1, "one", nil))
+	firstCard, _ := first["card"].(map[string]any)
+	firstID, _ := firstCard["id"].(string)
+	second := fx.makeReadyCard(t, token, "Second", readyPlan(plan2, "two", nil))
+	secondCard, _ := second["card"].(map[string]any)
+	secondID, _ := secondCard["id"].(string)
+	if firstID == secondID {
+		t.Fatalf("replacement reused the card id %s", firstID)
+	}
+	// The old card is gone.
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+firstID+"/press",
+		contract.ThreadPressRequest{Press: contract.ThreadPressDrafts, Fingerprint: "x"}, nil)
+	if resp.Code != http.StatusNotFound {
+		t.Fatalf("old card press = %d %s, want 404", resp.Code, resp.Body.String())
+	}
+}
+
+func TestThreadReadyWithoutASpec(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	result := fx.makeReadyCard(t, token, "No spec", readyPlan(plan1, "one", nil))
+	card, _ := result["card"].(map[string]any)
+	if card["spec"] != nil {
+		t.Fatalf("card spec = %v, want nil", card["spec"])
+	}
+}
+
+func TestThreadReadyIsNotForOthers(t *testing.T) {
+	// thread_ready is not offered to any other tool list.
+	for _, def := range mcpToolDefinitions() {
+		if def["name"] == threadToolReady {
+			t.Fatal("thread_ready is in the general tool list")
+		}
+	}
+	for _, def := range factoryMCPToolDefinitions() {
+		if def["name"] == threadToolReady {
+			t.Fatal("thread_ready is in the factory tool list")
+		}
+	}
+	offered := false
+	for _, def := range threadMCPToolDefinitions() {
+		if def["name"] == threadToolReady {
+			offered = true
+		}
+	}
+	if !offered {
+		t.Fatal("thread_ready is not offered to a thread")
+	}
+
+}
+
+func TestCreateDraftMarksItsDocument(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	created := fx.ok(t, token, factoryToolCreateDraft, threadTestProposal(fx.projectID, "mark-1", map[string]any{
+		"planDocument": plan1, "spec": "the spec",
+	}))
+	itemID, _ := created["itemId"].(string)
+	if itemID == "" {
+		t.Fatal("create made no item")
+	}
+	docs := fx.ok(t, token, threadToolDocuments, map[string]any{})
+	raw, _ := json.Marshal(docs)
+	var list contract.ThreadDocuments
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatalf("documents = %v", docs)
+	}
+	if len(list.Documents) != 1 || list.Documents[0].ItemID != itemID {
+		t.Fatalf("document itemId = %+v, want %s", list.Documents, itemID)
+	}
+}
+
+// TestThreadReadyMissingNames checks the plan check's missing names and the
+// plans they are dropped for.
+func TestThreadReadyMissingNames(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/git"); err != nil {
+		t.Skip("git not installed")
+	}
+	src := newSourceFixtureFor(t)
+	fx := newThreadAccessFixture(t)
+	if err := fx.fleet.ws.PutRepo(Repo{
+		ID: "repo-1", URL: src.bare, Branch: "main", OwnerID: DefaultOwnerID,
+		Forge: "github", CredRef: "test-pat",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	src.commit(t, "main", map[string]string{
+		"web/bridge/present.go": "package bridge\n\nfunc existingFunc() {}\n",
+	})
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	specID := fx.saveReadyDoc(t, token, "spec", "Spec", "the specification", 0)
+	_ = specID
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1",
+		"## Files\n\n- `web/bridge/present.go`\n- `existingFunc`\n- `web/bridge/missing_a.go`\n- `laterFunc` is added here\n", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2",
+		"## Files\n\n- `laterFunc`\n- `web/bridge/missing_b.go`\n", 2)
+	plan3 := fx.saveReadyDoc(t, token, "plan", "Plan 3",
+		"## Files\n\n- `laterFunc`\n", 3)
+
+	result := fx.makeReadyCard(t, token, "Missing", readyPlan(plan1, "one", nil),
+		readyPlan(plan2, "two", map[string]any{"needs": []string{"key:one"}}),
+		readyPlan(plan3, "three", nil))
+	card, _ := result["card"].(map[string]any)
+	plans, _ := card["plans"].([]any)
+	if len(plans) != 3 {
+		t.Fatalf("plans = %v", card["plans"])
+	}
+	missingOf := func(plan map[string]any) []string {
+		raw, _ := json.Marshal(plan["missing"])
+		var names []contract.FactoryPlanCheckName
+		_ = json.Unmarshal(raw, &names)
+		out := []string{}
+		for _, n := range names {
+			out = append(out, n.Name)
+		}
+		return out
+	}
+	p1, _ := plans[0].(map[string]any)
+	p2, _ := plans[1].(map[string]any)
+	p3, _ := plans[2].(map[string]any)
+	if got := missingOf(p1); strings.Join(got, ",") != "web/bridge/missing_a.go,laterFunc" {
+		t.Fatalf("plan 1 missing = %v, want missing_a.go and laterFunc", got)
+	}
+	if got := missingOf(p2); strings.Join(got, ",") != "web/bridge/missing_b.go" {
+		t.Fatalf("plan 2 missing = %v, want only missing_b.go (laterFunc is added by its need)", got)
+	}
+	if got := missingOf(p3); strings.Join(got, ",") != "laterFunc" {
+		t.Fatalf("plan 3 missing = %v, want laterFunc (it does not need plan 1)", got)
+	}
+}
+
+func threadReadyFailureText(t *testing.T, srv *Server, token, tool string, args any) string {
+	t.Helper()
+	reply, value := runFactoryTool(t, srv, token, tool, args)
+	if !reply.IsError {
+		t.Fatalf("%s: succeeded, want a domain failure: %v", tool, value)
+	}
+	msg, _ := value["message"].(string)
+	return msg
+}
+
+func TestThreadReadyStates(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	specID := fx.saveReadyDoc(t, token, "spec", "Spec", "the specification", 0)
+	_ = specID
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+	fx.makeReadyCard(t, token, "Two", readyPlan(plan1, "one", nil), readyPlan(plan2, "two", nil))
+	fx.clearPending(t, rec)
+
+	viewOf := func() contract.Thread {
+		t.Helper()
+		resp := doReq(t, fx.srv, http.MethodGet, "/api/threads/"+rec.ID, nil, nil)
+		var view contract.Thread
+		decodeBody(t, resp, &view)
+		return view
+	}
+	if view := viewOf(); view.State != contract.ThreadPlansReady || view.Line != "2 plans ready for you" {
+		t.Fatalf("open = %q %q", view.State, view.Line)
+	}
+	// A changed plan makes the card changed.
+	if _, err := fx.threads().store.SaveDocument(rec.ID, plan1, contract.ThreadPlan, "Plan 1", "changed", 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if view := viewOf(); view.State != contract.ThreadPlansReady || view.Line != "The plans changed since they were shown" {
+		t.Fatalf("changed = %q %q", view.State, view.Line)
+	}
+	if view := viewOf(); view.Ready == nil || view.Ready.State != contract.ThreadReadyChanged {
+		t.Fatalf("card state = %+v", view.Ready)
+	}
+	// A partly submitted card says so, and thread_ready is refused while it is.
+	stored, _, _ := fx.threads().store.Ready(rec.ID)
+	stored.Card.Press = contract.ThreadPressDrafts
+	stored.Card.PressedBy = &contract.Actor{Kind: ActorOwner}
+	stored.Card.Plans[0].ItemID = "item-x"
+	if err := fx.threads().store.PutReady(rec.ID, stored); err != nil {
+		t.Fatal(err)
+	}
+	if view := viewOf(); view.State != contract.ThreadPlansReady || view.Line != "1 of 2 plans submitted" {
+		t.Fatalf("partial = %q %q", view.State, view.Line)
+	}
+	msg := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "Again", "plans": []map[string]any{readyPlan(plan2, "two", nil)},
+	})
+	if !strings.Contains(msg, "last press is not finished") {
+		t.Fatalf("partial refusal = %q", msg)
+	}
+	// A done drafts card is idle and says what was created.
+	stored.Card.Plans[1].ItemID = "item-y"
+	if err := fx.threads().store.PutReady(rec.ID, stored); err != nil {
+		t.Fatal(err)
+	}
+	if view := viewOf(); view.State != contract.ThreadIdle || view.Line != "Created 2 drafts" {
+		t.Fatalf("done drafts = %q %q", view.State, view.Line)
+	}
+}
+
+func TestThreadReadyListStartsNothing(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	fx.makeReadyCard(t, token, "Card", readyPlan(plan1, "one", nil))
+	fx.clearPending(t, rec)
+	resp := doReq(t, fx.srv, http.MethodGet, "/api/threads", nil, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("GET /api/threads = %d %s", resp.Code, resp.Body.String())
+	}
+	if pc := fx.fleet.projectChild(fx.threads().store.WorkDir(rec.ID)); pc != nil {
+		t.Fatalf("listing started a child: %+v", pc)
+	}
+}

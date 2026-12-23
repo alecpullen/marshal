@@ -1541,6 +1541,13 @@ func factoryMergedWhenReady(i FactoryItem, p FactoryPR) bool {
 	if last == nil || last.Kind != "set_ready" || last.Status != "completed" {
 		return false
 	}
+	// Only a set_ready the derivation would itself take as making the item
+	// ready counts: the step must have confirmed its head without error, and its
+	// approval revision must still be the work in force. A newer revision that
+	// approves more work has to be decided by the person, not dropped.
+	if last.Outcome == nil || !last.Outcome.Confirmed || last.Outcome.Error != "" || !factoryRevisionCurrent(i, last.ApprovalRevision) {
+		return false
+	}
 	if expected := strings.TrimSpace(last.ExpectedHead); expected == "" || expected != head {
 		return false
 	}

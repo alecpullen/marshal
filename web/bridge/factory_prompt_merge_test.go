@@ -145,3 +145,40 @@ func TestMergeWithAnOpenQuestionStillAsks(t *testing.T) {
 		t.Fatalf("the open question was not superseded: %+v", got.History)
 	}
 }
+
+// TestMergeAfterANewApprovalRevisionStillAsks covers a set_ready completed under
+// revision 1, after which revision 2 approved more work before the state became
+// ready: the ready step no longer stands for the approved work in force, so the
+// person must decide what happens to the new work rather than the item closing.
+func TestMergeAfterANewApprovalRevisionStillAsks(t *testing.T) {
+	now := time.Date(2026, 12, 23, 5, 20, 30, 0, time.UTC)
+	s, item := readyMergeJournal(t, now, func(dst *FactoryItem) {
+		next := dst.Approvals[0]
+		next.Revision = 2
+		next.Plan = next.Plan + "\nmore work"
+		next.PlanHash = FactoryPlanHash(next.Plan, next.Spec)
+		next.ApprovedAt = now
+		dst.Approvals = append(dst.Approvals, next)
+	})
+	_, got := readyMergeTick(t, s, item, mergedReadyObservation(item.PRs[0], now), now)
+	if got.State != "needs_input" || got.Decision == nil || got.Decision.Kind != "delivery_decision" {
+		t.Fatalf("a merge after a new approval revision = %s %+v, want the delivery question", got.State, got.Decision)
+	}
+}
+
+// TestMergeAfterARouteOnlyRevisionStillCloses covers a revision that only moved
+// a route: it approves the same work, so the completed set_ready still stands
+// and the merge closes the item as before.
+func TestMergeAfterARouteOnlyRevisionStillCloses(t *testing.T) {
+	now := time.Date(2026, 12, 23, 5, 20, 30, 0, time.UTC)
+	s, item := readyMergeJournal(t, now, func(dst *FactoryItem) {
+		next := dst.Approvals[0]
+		next.Revision = 2
+		next.RouteOnly = true
+		dst.Approvals = append(dst.Approvals, next)
+	})
+	_, got := readyMergeTick(t, s, item, mergedReadyObservation(item.PRs[0], now), now)
+	if got.State != "closed" || got.Decision != nil {
+		t.Fatalf("a merge after a route-only revision = %s %+v, want closed with no decision", got.State, got.Decision)
+	}
+}

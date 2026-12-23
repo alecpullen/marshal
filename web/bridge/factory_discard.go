@@ -170,6 +170,9 @@ func factoryApplyDiscardState(i *FactoryItem, reason string, p *factoryPrincipal
 	// what stops a rank that was set before the discard from placing it among
 	// the items that are.
 	i.Rank = ""
+	// A discard ends the hold as a forge close does: a terminal item is not
+	// held, and dependents do not wait on an owner of a discarded item.
+	i.Hold = nil
 	message := reason
 	if message == "" {
 		message = "draft discarded"
@@ -314,6 +317,11 @@ func (s *FactoryStore) Discard(req FactoryDiscardRequest, p *factoryPrincipal, n
 		if err := factoryDiscardStateRefusal(next); err != nil {
 			// The refusal names the item in the request that could not go, so a
 			// transport can say which one the caller must drop or include.
+			return nil, &factoryDiscardItemError{itemID: entry.ID, err: err}
+		}
+		if err := factoryHoldAdmits(next, FactoryCommand{Kind: "discard"}, p); err != nil {
+			// A held draft is changed by its owner alone (D6), and this route
+			// reaches the store without the controller's command path.
 			return nil, &factoryDiscardItemError{itemID: entry.ID, err: err}
 		}
 		factoryApplyDiscardState(&next, reason, p, now)

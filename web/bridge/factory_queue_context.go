@@ -625,7 +625,7 @@ func (q *factoryQueueContext) laneClaimants() []factoryLaneClaimant {
 // step gate applies before a lane, in the order it applies them; the lane count
 // itself is left to the caller.
 func (q *factoryQueueContext) laneClaimant(i FactoryItem) (factoryLaneClaimant, bool) {
-	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) || q.lanesH[i.ID] || factoryEffectInFlight(i) {
+	if !factoryOwnsState(i.State) || factoryWorkPaused(i) || q.lanesH[i.ID] || factoryEffectInFlight(i) {
 		return factoryLaneClaimant{}, false
 	}
 	// A decision, and a worker parked on a request only a person answers, are
@@ -862,7 +862,7 @@ func (q *factoryQueueContext) notAlongsideBlocked(i FactoryItem) []string {
 // that is not held. A draft is never approved by this pass, and a paused item or
 // one whose provider is held is left for the scheduler's own gates.
 func (q *factoryQueueContext) backfillEligible(i FactoryItem) bool {
-	if q == nil || i.State != "queued" || factoryRevisionWorkPaused(i) || factoryEffectInFlight(i) {
+	if q == nil || i.State != "queued" || factoryWorkPaused(i) || factoryEffectInFlight(i) {
 		return false
 	}
 	if len(i.Needs) > 0 {
@@ -1078,6 +1078,18 @@ func (q *factoryQueueContext) waiting(i FactoryItem) (string, []string) {
 // every item from one journal.
 func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, time.Time) {
 	c := q.c
+	// A held item waits on its hold, never on the person: the owner has the
+	// next move, and what the item might otherwise be asking waits. This comes
+	// before the state check, because a held draft or paused item is still
+	// held; a closed or discarded item has no hold, and a stale one is not a
+	// wait.
+	if factoryHeld(i) && i.State != "closed" && i.State != "discarded" && !(factoryNeedMerged(i) && i.Decision == nil) {
+		since := i.Hold.Since
+		if since.IsZero() {
+			since = i.UpdatedAt
+		}
+		return contract.FactoryWaitingHeld, since
+	}
 	// A merged delivery pull request is over as far as the factory is
 	// concerned, exactly as a closed one is. An item whose own run choice
 	// continued it is the exception: it holds the decision asking what the

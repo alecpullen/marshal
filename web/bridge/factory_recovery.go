@@ -1436,6 +1436,13 @@ func factoryNoEffectInFlight(item FactoryItem) bool {
 }
 
 func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, attest bool, reason string) (FactoryItem, error) {
+	if factoryHeld(item) && item.State != "stopping" {
+		// A held item starts nothing and raises no recovery decision: an
+		// effect in flight stays recorded as the hold leaves it, and is
+		// settled when the hold is released (H2). A stop already recorded
+		// still settles below, so a held stopping item is never wedged.
+		return item, nil
+	}
 	for _, w := range item.Workers {
 		if w.Parked {
 			continue

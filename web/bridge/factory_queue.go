@@ -454,6 +454,23 @@ func factoryNeedStateOf(need FactoryItem, ok bool) factoryNeedState {
 		return factoryNeedMet
 	}
 	switch need.State {
+	case "closed", "discarded":
+		// A closed or discarded item ended, whatever its hold says: a
+		// discarded draft never runs, so it will never satisfy the item that
+		// needs it. The discard rule refuses to leave a live item pointing at a
+		// discarded draft, so this is only reachable from a journal written by
+		// hand — and it is read as the failure it is, rather than as a need that
+		// might still arrive. A closed need ended without its delivery pull
+		// request merging, so it fails the dependent as it always did. A stale
+		// hold on an ended item is no wait.
+		return factoryNeedFailed
+	}
+	// A held item is not done, whatever its state: its branch may still move.
+	// Only a merged delivery pull request meets a need.
+	if factoryHeld(need) {
+		return factoryNeedWaiting
+	}
+	switch need.State {
 	case "ready":
 		return factoryNeedMet
 	case "stopped":
@@ -461,14 +478,6 @@ func factoryNeedStateOf(need FactoryItem, ok bool) factoryNeedState {
 		// wait for it, exactly as they wait for a need that has not arrived
 		// yet, so it is a wait and never a failure.
 		return factoryNeedWaiting
-	case "closed", "discarded":
-		// A discarded draft never runs, so it will never satisfy the item that
-		// needs it. The discard rule refuses to leave a live item pointing at a
-		// discarded draft, so this is only reachable from a journal written by
-		// hand — and it is read as the failure it is, rather than as a need that
-		// might still arrive. A closed need ended without its delivery pull
-		// request merging, so it fails the dependent as it always did.
-		return factoryNeedFailed
 	}
 	return factoryNeedWaiting
 }
@@ -664,6 +673,32 @@ func factoryNeedPausedReason(view factoryItemView, id string) string {
 		}
 	}
 	return fmt.Sprintf("need %s is paused; resume it or drop the need", name)
+}
+
+// factoryHeldNeed is the need an item waits on that is held, unless that need's
+// pull request merged, and whether it has one.
+func factoryHeldNeed(view factoryItemView, i FactoryItem) (string, bool) {
+	for _, id := range i.Needs {
+		need, ok := factoryEdgeTarget(view, id)
+		if ok && factoryHeld(need) && !factoryNeedMerged(need) {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// factoryNeedHeldReason words a wait on a held need for the status line.
+func factoryNeedHeldReason(view factoryItemView, id string) string {
+	title, owner := id, "someone"
+	if need, ok := factoryEdgeTarget(view, id); ok {
+		if t := strings.TrimSpace(need.Title); t != "" {
+			title = t
+		}
+		if h := factoryHoldHolder(need.Hold); h != "" {
+			owner = h
+		}
+	}
+	return fmt.Sprintf("Waiting for %s, held by %s", title, owner)
 }
 
 // factoryPausedNeed is the need an item waits on that is paused: the first of

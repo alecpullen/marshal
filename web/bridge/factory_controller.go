@@ -847,6 +847,11 @@ func factoryLanesHeld(items []FactoryItem) int {
 	return n
 }
 func factoryDecision(i *FactoryItem, kind, reason string, now time.Time) {
+	if factoryHeld(*i) {
+		// A hold leaves the factory as it was: an effect it leaves uncertain
+		// stays recorded and raises no decision while the item is held.
+		return
+	}
 	i.State = "needs_input"
 	i.Decision = &FactoryDecision{ID: fmt.Sprintf("decision-%s-%d", i.ID, len(i.History)+len(i.Effects)+1), Kind: kind, Reason: reason, CreatedAt: now}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: kind, Message: reason})
@@ -1564,6 +1569,11 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time) {
 	last := len(i.PRs) - 1
 	recorded := i.PRs[last].State
 	i.PRs[last].State = p.State
+	if factoryHeld(*i) {
+		// A merge or close on the forge ends the item as usual and removes
+		// the hold; the person's work is no longer waiting to be picked up.
+		i.Hold = nil
+	}
 	switch factoryClosureModeOf(*i, p) {
 	case factoryClosureFinishes:
 		// The completion's record shows Complete and merge, and its own batch
@@ -1736,6 +1746,23 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	}
 	if len(i.PRs) > 0 && observed.PR != nil && (observed.PR.State == "closed" || observed.PR.State == "merged") && i.State != "closed" && i.State != "stopping" {
 		factoryBeginClosure(&i, *observed.PR, now)
+		return i, nil, nil
+	}
+	// A held item starts nothing new and raises no decision. The pull request is
+	// still read: a head that moved under the hold is recorded in PushedAt and
+	// is not adopted, and a merge or close above still closes the item.
+	if factoryHeld(i) {
+		if len(i.PRs) > 0 && observed.PR != nil {
+			p := i.PRs[len(i.PRs)-1]
+			if observed.PR.HeadSHA != "" && observed.PR.HeadSHA != p.HeadSHA &&
+				observed.PR.HeadSHA != i.Hold.PushedHead {
+				at := now
+				i.Hold.PushedAt = &at
+				i.Hold.PushedHead = observed.PR.HeadSHA
+				i.History = append(i.History, FactoryEvent{At: now, Kind: "hold_pushed",
+					Message: fmt.Sprintf("the branch moved to %s while %s held it", factorySeedShortSHA(observed.PR.HeadSHA), factoryHoldHolder(i.Hold))})
+			}
+		}
 		return i, nil, nil
 	}
 	if i.Decision != nil || i.State == "draft" || i.State == "stopped" || i.State == "stopping" || i.State == "recovering" || i.State == "closed" || i.State == "discarded" {
@@ -5479,7 +5506,7 @@ func (c *FactoryController) answerRecommendedQuestions(ctx context.Context) erro
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if item.Decision == nil || !factoryOwnsState(item.State) {
+		if item.Decision == nil || !factoryOwnsState(item.State) || factoryHeld(item) {
 			continue
 		}
 		if _, err := c.answerRecommendedQuestion(item); err != nil {
@@ -7023,12 +7050,22 @@ func (c *FactoryController) prefetchTickObservations(ctx context.Context, items 
 	if len(targets) == 0 {
 		return
 	}
-	if len(targets) == 1 {
-		// One target needs no worker: the read runs inline, with no goroutine
-		// overhead and nothing to wait for.
-		if ctx.Err() == nil && !c.observationPaused() {
-			c.observeFor(ctx, targets[0])
+	if ctx.Err() != nil || c.observationPaused() {
+		return
+	}
+	if len(targets) > 1 && !factoryEffectInFlight(targets[0]) {
+		// Items with no effect in flight are read one at a time: a rate limit
+		// the first meets must pause the rest before another asks the forge.
+		for _, item := range targets {
+			if ctx.Err() != nil || c.observationPaused() {
+				return
+			}
+			c.observeFor(ctx, item)
 		}
+		return
+	}
+	if len(targets) == 1 {
+		c.observeFor(ctx, targets[0])
 		return
 	}
 	workers := factoryObserveConcurrency
@@ -7530,17 +7567,22 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// for it, and it does not hold up the items behind it.
 		return nil
 	}
-	for _, w := range i.Workers {
-		if !w.Parked || (w.Retired && i.State == "stopped") {
-			continue
-		}
-		if updated, err := c.repreparePausedWorkerCheckout(ctx, i, w); err != nil {
-			return err
-		} else if updated.Version != i.Version {
-			// A retired worker's checkout is prepared again from the item's
-			// branch before the scheduler resumes it (factory pause and close
-			// D1). The write is this pass's whole work for the item.
-			return nil
+	if handled, err := c.settleHoldTaking(ctx, i); handled {
+		return err
+	}
+	if !factoryHeld(i) {
+		for _, w := range i.Workers {
+			if !w.Parked || (w.Retired && i.State == "stopped") {
+				continue
+			}
+			if updated, err := c.repreparePausedWorkerCheckout(ctx, i, w); err != nil {
+				return err
+			} else if updated.Version != i.Version {
+				// A retired worker's checkout is prepared again from the item's
+				// branch before the scheduler resumes it (factory pause and close
+				// D1). The write is this pass's whole work for the item.
+				return nil
+			}
 		}
 	}
 	if host := factoryPlacedHost(i); host != "" {
@@ -7550,6 +7592,12 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			// design H7, decision 1).
 			return nil
 		}
+	}
+	if factoryHeld(i) && i.State != "stopping" {
+		// A stopping held item still settles its stop below: its workers are
+		// parked and the item becomes stopped or closed. A hold is beside the
+		// state, never a reason the stop never completes.
+		return c.scheduleHeldItem(ctx, i)
 	}
 	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) {
 		// A paused item is not dispatchable work: the scheduler starts nothing
@@ -7817,6 +7865,11 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 					kind = "pr_closed"
 					message = "the delivery pull request was " + p.State + "; the item is closed"
 				}
+			}
+			if dst.State == "closed" {
+				// A terminal item is not held: a hold taken while the stop was
+				// settling ends with the item it held (H1 task 3).
+				dst.Hold = nil
 			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: kind, Message: message})
 			return nil
@@ -9283,6 +9336,9 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 //
 // The caller holds c.mu.
 func (c *FactoryController) settleStreamStalled(item FactoryItem, e FactoryEffect, cause, checkpoint string) error {
+	if factoryHeld(item) {
+		return nil
+	}
 	_, err := c.internalUpdate(item, "stall_retry", func(dst *FactoryItem) error {
 		last := &dst.Effects[len(dst.Effects)-1]
 		if last.ID != e.ID || last.Status != "dispatched" {
@@ -9491,6 +9547,9 @@ func factoryRetryTransientReport(dst *FactoryItem, step FactoryEffect, w Factory
 // retry.
 func (c *FactoryController) retryTransientReport(item FactoryItem, e FactoryEffect, cause error) (int, bool, error) {
 	attempts := factoryReportRetryCount(item, e.Kind, e.Round)
+	if factoryHeld(item) {
+		return attempts, false, nil
+	}
 	if e.Worker == nil || attempts >= factoryTransientReportRetries {
 		// Nothing is written when there is no retry to journal: the decision
 		// the caller raises after this reads the journal exactly as it stands.
@@ -9735,6 +9794,11 @@ func (c *FactoryController) CommandAuthorized(ctx context.Context, itemID string
 }
 
 func (c *FactoryController) command(ctx context.Context, itemID string, cmd FactoryCommand, p *factoryPrincipal) (FactoryItem, error) {
+	if before, err := c.store.Get(itemID); err == nil {
+		if err := factoryHoldAdmits(before, cmd, p); err != nil {
+			return FactoryItem{}, err
+		}
+	}
 	if cmd.Kind == "stop_worker" {
 		return c.stopWorker(ctx, itemID, cmd, p)
 	}
@@ -9898,7 +9962,7 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 				return i, stopErr
 			}
 		}
-		if cmd.Kind == "stop" && before.Version == cmd.ExpectedVersion {
+		if (cmd.Kind == "stop" || (cmd.Kind == "hold" && cmd.Hold != nil && cmd.Hold.StopStep)) && before.Version == cmd.ExpectedVersion {
 			if canceler, ok := c.effects.(interface {
 				Cancel(context.Context, FactoryItem) error
 			}); ok {
@@ -10030,6 +10094,11 @@ func factoryApplyCommand(i *FactoryItem, c FactoryCommand, now time.Time) error 
 // lock: an approval reads where the queue ends from them, and the queue
 // commands read the neighbour they name.
 func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, autoAssess bool, evidence *factoryCompletionEvidence, view factoryItemView, items factoryItems, now time.Time) error {
+	// Every command a held item takes passes the one hold gate before any path
+	// applies it.
+	if err := factoryHoldAdmits(*i, c, p); err != nil {
+		return err
+	}
 	// A person's decision about the item revokes a merge the batch carries
 	// forward on its own (factory_merge_target.go).
 	factoryCancelCarriedMerge(i, c.Kind, now)
@@ -10045,6 +10114,14 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 	}
 	switch c.Kind {
+	case "hold":
+		return factoryApplyHold(i, c, p, now)
+	case "take_over":
+		return factoryApplyTakeOver(i, c, p, now)
+	case "extend_hold":
+		return factoryApplyExtendHold(i, c, p, now)
+	case "release_hold":
+		return fmt.Errorf("%w: releasing a hold is not available yet", ErrFactoryConflict)
 	case "approve":
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be approved", ErrFactoryConflict, i.State)

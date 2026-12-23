@@ -11,6 +11,7 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart'
     show PushConfig, PushDevice, PushKey, PushRegistration, PushSubscription;
 import '../client/push.dart';
+import 'inbox_model.dart' show AskLink;
 import 'place.dart';
 import 'route_translation.dart';
 
@@ -70,7 +71,44 @@ PushDelivery? parsePushDelivery(List<int> content, {required bool decrypted}) {
   if (title is! String || body is! String || url is! String || tag is! String) {
     return null;
   }
-  return PushDelivery(title: title, body: body, url: url, tag: tag);
+  var actions = const <String>[];
+  final rawActions = decoded['actions'];
+  if (rawActions is List && rawActions.length <= 2) {
+    final parsed = <String>[];
+    var valid = true;
+    for (final action in rawActions) {
+      if (action is String && action.trim().isNotEmpty) {
+        parsed.add(action);
+      } else {
+        valid = false;
+        break;
+      }
+    }
+    if (valid) actions = parsed;
+  }
+  return PushDelivery(
+    title: title,
+    body: body,
+    url: url,
+    tag: tag,
+    actions: actions,
+  );
+}
+
+/// The place a tap opens (T9): the deck at the ask [link] names, or [place]
+/// when it names none the deck can hold.
+Place triagePlaceOf(Place place, Uri link) {
+  final ask = AskLink.parse(link);
+  if (ask != null &&
+      (ask.kind == 'approval' || ask.kind == 'question') &&
+      place.kind == PlaceKind.thread) {
+    return Place.now(host: place.host, id: ask.requestID, show: 'triage');
+  }
+  final item = place.floorItem;
+  if (item != null) {
+    return Place.now(host: item.host, id: item.id, show: 'triage');
+  }
+  return place;
 }
 
 /// The host and place a notification opens, matched to a host the app knows.
@@ -161,13 +199,16 @@ class DevicePush {
     required PushAdapter push,
     required Iterable<DevicePushHost> Function() hosts,
     required void Function(Place place) open,
+    void Function(String host, String id, String label)? answer,
   }) : _push = push,
        _hosts = hosts,
-       _open = open;
+       _open = open,
+       _answer = answer;
 
   final PushAdapter _push;
   final Iterable<DevicePushHost> Function() _hosts;
   final void Function(Place place) _open;
+  final void Function(String host, String id, String label)? _answer;
 
   bool _listening = false;
 
@@ -187,8 +228,8 @@ class DevicePush {
     );
     await _push.check();
     if (!openOnTap) return;
-    final payload = await _push.launchPayload();
-    if (payload != null && payload.isNotEmpty) openTap(payload);
+    final tap = await _push.launchTap();
+    if (tap != null && tap.payload.isNotEmpty) openTap(tap);
   }
 
   /// A new endpoint from the distributor replaces the subscription on every
@@ -249,22 +290,40 @@ class DevicePush {
     if (delivery == null) return;
     final link = linkOf(delivery, _hosts());
     if (link == null) return;
-    unawaited(_push.show(delivery, channel: pushChannelOf(delivery.tag)));
+    unawaited(
+      _push.show(
+        delivery,
+        channel: pushChannelOf(delivery.tag),
+        group: link.host,
+      ),
+    );
   }
 
   /// A tap on a notification opens the host and place its link names, the
-  /// way the Studio's place links open them. A link for a host the app no
-  /// longer knows, or one this build cannot open, is dropped.
-  void openTap(String payload) {
-    final uri = Uri.tryParse(payload);
+  /// way the Studio's place links open them, and answers a question whose
+  /// button was pressed. A link for a host the app no longer knows, or one
+  /// this build cannot open, is dropped.
+  void openTap(PushTap tap) {
+    final uri = Uri.tryParse(tap.payload);
     if (uri == null) return;
     final origin = originOf(uri);
     if (origin == null) return;
+    final action = tap.action;
     for (final host in _hosts()) {
       if (originOf(host.url) != origin) continue;
       final place = placeOfLink(host.url, uri);
       if (place == null) return;
-      _open(_withKnownHost(place, host.name));
+      final known = _withKnownHost(place, host.name);
+      final target = triagePlaceOf(known, uri);
+      _open(target);
+      if (action == null || action.isEmpty) return;
+      final link = AskLink.parse(uri);
+      if (link != null && link.kind == 'question') {
+        final answer = _answer;
+        if (answer != null) {
+          answer(target.host ?? host.name, link.requestID, action);
+        }
+      }
       return;
     }
   }

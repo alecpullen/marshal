@@ -50,13 +50,13 @@ class FakePush implements PushAdapter {
   /// The callbacks [listen] registered.
   Future<void> Function(PushSubscriptionData subscription)? onEndpoint;
   void Function(List<int> content, bool decrypted)? onMessage;
-  void Function(String payload)? onTap;
+  void Function(PushTap tap)? onTap;
 
   /// Each notification [show] showed, in the channel and with the words.
-  final shown = <({String channel, PushDelivery delivery})>[];
+  final shown = <({String channel, String? group, PushDelivery delivery})>[];
 
-  /// The payload [launchPayload] answers, when the app was launched by a tap.
-  String? launch;
+  /// The tap [launchTap] answers, when the app was launched by a tap.
+  PushTap? launch;
 
   @override
   PushPermission get permission => _permission;
@@ -111,7 +111,7 @@ class FakePush implements PushAdapter {
     required Future<void> Function(PushSubscriptionData subscription)
     onEndpoint,
     required void Function(List<int> content, bool decrypted) onMessage,
-    required void Function(String payload) onTap,
+    required void Function(PushTap tap) onTap,
   }) {
     this.onEndpoint = onEndpoint;
     this.onMessage = onMessage;
@@ -119,10 +119,14 @@ class FakePush implements PushAdapter {
   }
 
   @override
-  Future<void> show(PushDelivery delivery, {required String channel}) async {
-    shown.add((channel: channel, delivery: delivery));
+  Future<void> show(
+    PushDelivery delivery, {
+    required String channel,
+    String? group,
+  }) async {
+    shown.add((channel: channel, group: group, delivery: delivery));
   }
 
   @override
-  Future<String?> launchPayload() async => launch;
+  Future<PushTap?> launchTap() async => launch;
 }

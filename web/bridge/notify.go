@@ -186,6 +186,9 @@ type notification struct {
 	// Ask is the pending decision in the ask's own words, unclipped by the
 	// title: a receiver shows its own line.
 	Ask string `json:"ask,omitempty"`
+	// Actions are the choice labels a device may show as buttons (T10). They
+	// never reach a webhook's body: only a push payload carries them.
+	Actions []string `json:"-"`
 }
 
 type notifier struct {

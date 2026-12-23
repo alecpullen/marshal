@@ -334,6 +334,9 @@ class Place {
   /// Whether Now is asked to show only *Needs you*: `?show=needs` (D9).
   bool get showNeeds => kind == PlaceKind.now && show == 'needs';
 
+  /// Whether Now is asked for the deck: `?show=triage` (T2).
+  bool get showTriage => kind == PlaceKind.now && show == 'triage';
+
   /// The section of Automations, Library or Settings a link names, in the
   /// vocabulary those places use for it ([automationsSections] and its
   /// siblings). Null is the place's first section.

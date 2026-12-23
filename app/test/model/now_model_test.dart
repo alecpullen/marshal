@@ -5,6 +5,7 @@ import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' show Ask, AskKind;
 import 'package:marshal_app/src/model/now_model.dart';
+import 'package:marshal_app/src/model/thread_ref.dart';
 
 import 'support.dart';
 
@@ -257,6 +258,51 @@ void main() {
       nowSummary(groups),
       '1 need you · 1 stopped · 1 running · 1 ready to merge',
     );
+  });
+
+  test("nowEntryNamed prefers the entry's own id", () {
+    final direct = NowEntry(
+      host: 'local',
+      id: 'x',
+      kind: NowGroupKind.needsYou,
+      title: 'Direct',
+      sentence: 's',
+    );
+    final viaItem = NowEntry(
+      host: 'local',
+      id: 'other',
+      kind: NowGroupKind.needsYou,
+      title: 'Via thread',
+      sentence: 's',
+      ask: Ask(
+        host: 'local',
+        id: 'other',
+        kind: AskKind.question,
+        thread: ThreadRef(
+          host: 'local',
+          id: 'x',
+          project: '/home/u/alpha',
+          title: 'Work item x',
+          kind: ThreadKind.workItem,
+          status: ThreadStatus.needsYou,
+          headline: '',
+          lastActive: now,
+        ),
+        title: 'Via thread',
+        body: '',
+        actions: const [],
+        since: now,
+        source: AskSource.fleet,
+        scope: AskScope.everyone,
+      ),
+    );
+    final groups = [
+      NowGroup(NowGroupKind.needsYou, [direct, viaItem]),
+      NowGroup(NowGroupKind.stopped, const []),
+    ];
+    expect(nowEntryNamed(groups, 'local', 'x'), direct);
+    expect(nowEntryNamed(groups, 'local', 'other'), viaItem);
+    expect(nowEntryNamed(groups, 'elsewhere', 'x'), isNull);
   });
 
   test("the sentence is the bridge's line, unchanged", () {

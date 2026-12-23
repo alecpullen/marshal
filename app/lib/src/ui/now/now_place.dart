@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../model/floor_model.dart' show FloorOrderSummary;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
+import '../../model/triage_model.dart';
 import '../../model/work_item_model.dart' show WorkItemView;
 import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
@@ -12,6 +13,7 @@ import 'now_asks.dart';
 import 'now_detail.dart';
 import 'now_list.dart';
 import 'now_phone.dart';
+import 'now_triage.dart';
 
 export 'now_asks.dart' show NowAnswer, NowItemAsks;
 
@@ -32,6 +34,10 @@ class NowPlace extends StatefulWidget {
     this.host,
     this.id,
     this.showNeeds = false,
+    this.triage = false,
+    this.onTriage,
+    this.mode = 'list',
+    this.onMode,
     this.spendToday,
     this.state,
     this.staleAge,
@@ -71,6 +77,18 @@ class NowPlace extends StatefulWidget {
 
   /// Whether `/now?show=needs` asks for *Needs you* alone.
   final bool showNeeds;
+
+  /// Whether `/now?show=triage` asks for the deck (T2).
+  final bool triage;
+
+  /// Opens Now's deck, from the list's *Go through N* (T3).
+  final VoidCallback? onTriage;
+
+  /// The device's choice of Now's view on a phone: 'list' or 'triage' (T3).
+  final String mode;
+
+  /// Writes that choice.
+  final ValueChanged<String>? onMode;
 
   /// Today's spend, formatted ("$4.20 today"), or null when no host reported
   /// one.
@@ -160,12 +178,20 @@ class _NowPlaceState extends State<NowPlace> {
   final _listKey = GlobalKey();
   final _detailKeys = <String, GlobalKey>{};
 
+  /// The deck's order and position on a phone (T1, T6, T7).
+  final _triage = TriageModel();
+
+  /// The link the deck was last opened at, so coming back from *Full item*
+  /// stays on the card it left.
+  ({String host, String id})? _lastOpenLink;
+
   GlobalKey _detailKey(NowEntry entry) =>
       _detailKeys.putIfAbsent('${entry.host}/${entry.id}', GlobalKey.new);
 
   @override
   void dispose() {
     _ownDesk?.dispose();
+    _triage.dispose();
     super.dispose();
   }
 
@@ -243,15 +269,18 @@ class _NowPlaceState extends State<NowPlace> {
       // A phone has no pane beside the list: the card opens over it, unless
       // the selected entry's page already draws it.
       phone: phone ? context : null,
-      pageOpen: widget.id != null,
+      pageOpen: widget.id != null && !widget.triage,
       draftFor: widget.draftFor,
       holdFor: widget.holdFor,
       itemAsksFor: widget.itemAsksFor,
       orders: widget.orders,
       statuses: widget.statuses,
+      asks: widget.asks,
       now: widget.now,
       onAnswer: widget.onAnswer,
-      onSelect: _select,
+      // In the deck, *Answer* opens the item's full page: the list selection
+      // it would otherwise make has the list as its Back.
+      onSelect: widget.triage ? widget.onOpenFullPage : _select,
       onOpenFullPage: widget.onOpenFullPage,
       onOpenItem: widget.onOpenItem,
     );
@@ -362,6 +391,31 @@ class _NowPlaceState extends State<NowPlace> {
     List<NowGroup> all, {
     required bool blocked,
   }) {
+    final loaded =
+        widget.state == null ||
+        widget.state == StateKind.empty ||
+        widget.state == StateKind.stale;
+    _triage.update(all, loaded: loaded);
+    if (widget.triage) {
+      final host = widget.host;
+      final id = widget.id;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (host != null && id != null) {
+          final link = (host: host, id: id);
+          if (_lastOpenLink != link) {
+            _lastOpenLink = link;
+            _triage.openAt(host, id);
+          }
+        }
+        final missing = _triage.takeMissing();
+        if (missing == null) return;
+        if (widget.itemPageFor?.call(missing.host, missing.id) == null) {
+          return;
+        }
+        widget.onOpenItem?.call(missing.host, missing.id);
+      });
+    }
     final entries = [for (final group in all) ...group.entries];
     final groups = [
       for (final group in all)
@@ -399,8 +453,51 @@ class _NowPlaceState extends State<NowPlace> {
       state: blocked ? _stateMessage(widget.state!) : null,
       onSelect: widget.onSelect,
       onNewWork: widget.onNewWork,
+      triageCount: _triage.deck.length,
+      onTriage: widget.onTriage == null
+          ? null
+          : () {
+              _triage.restart();
+              widget.onTriage!();
+            },
+      mode: widget.mode,
+      onMode: widget.onMode,
+      triage: ListenableBuilder(
+        listenable: _triage,
+        builder: (context, _) => NowTriageView(
+          model: _triage,
+          desk: _desk,
+          groups: all,
+          now: widget.now,
+          downHosts: widget.downHosts,
+          onOpen: (entry) => _triage.openAt(entry.host, entry.id),
+          onList: () => widget.onMode?.call('list'),
+        ),
+      ),
     );
-    final page = blocked ? null : _page(context, all);
+    final Widget? page;
+    if (widget.triage) {
+      final state = blocked ? _stateMessage(widget.state!) : null;
+      page = ListenableBuilder(
+        listenable: _triage,
+        builder: (context, _) => TriagePage(
+          model: _triage,
+          desk: _desk,
+          groups: all,
+          now: widget.now,
+          onBack: widget.onClose == null
+              ? null
+              : () {
+                  _lastOpenLink = null;
+                  widget.onClose!();
+                },
+          onFullItem: widget.onOpenFullPage,
+          state: state,
+        ),
+      );
+    } else {
+      page = blocked ? null : _page(context, all);
+    }
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -480,6 +577,18 @@ class _NowPlaceState extends State<NowPlace> {
     final host = widget.host;
     final id = widget.id;
     if (host == null || id == null) return null;
+    if (widget.triage) {
+      return nowEntryNamed(
+        [
+          for (final group in groups)
+            if (group.kind == NowGroupKind.needsYou ||
+                group.kind == NowGroupKind.stopped)
+              group,
+        ],
+        host,
+        id,
+      );
+    }
     for (final group in groups) {
       for (final entry in group.entries) {
         if (entry.host == host && entry.id == id) return entry;

@@ -49,6 +49,21 @@ void main() {
     expect(formatPlace(place), '/now?show=needs');
   });
 
+  test('round-trips show=triage', () {
+    for (final path in [
+      '/now?show=triage',
+      '/now/studio-box/q-1?show=triage',
+    ]) {
+      final place = parsePlace(path);
+      expect(place.showTriage, isTrue, reason: path);
+      expect(formatPlace(place), path);
+    }
+    expect(
+      parsePlace('/now/studio-box/q-1?show=triage'),
+      Place.now(host: 'studio-box', id: 'q-1', show: 'triage'),
+    );
+  });
+
   test('a project root that needs encoding round trips', () {
     const roots = [
       '/home/u/alpha beta', // a space

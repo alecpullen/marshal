@@ -1313,6 +1313,8 @@ class _GalleryState extends State<Gallery> {
           actions: [
             AskAction('Drop it · recommended', primary: true, onTap: _noop),
             AskAction('Keep the shim', onTap: _noop),
+          ],
+          footer: [
             AskAction('Answer in words', onTap: _noop),
             AskAction('Skip for now', onTap: _noop),
           ],
@@ -1347,6 +1349,33 @@ class _GalleryState extends State<Gallery> {
             AskAction('Leave it stopped', onTap: _noop),
           ],
           status: Status.failed,
+        ),
+      ),
+    ),
+    _narrow(
+      Layout.phone,
+      TriageDeck(
+        position: 2,
+        total: 3,
+        next: const SizedBox(height: Space.s12),
+        card: TriageCard(
+          eyebrow: 'Question · implementer',
+          age: '1h',
+          context: 'Restack the capture branch · marshal',
+          title: 'Which branch should this land on?',
+          body:
+              'The plan touches the release notes, so the base decides what '
+              'else changes.',
+          minHeight: 400,
+          actions: [
+            AskAction('main', primary: true, onTap: _noop),
+            AskAction('release', onTap: _noop),
+          ],
+          footer: [
+            AskAction('Answer in words', onTap: _noop),
+            AskAction('Skip for now', onTap: _noop),
+          ],
+          status: Status.needsYou,
         ),
       ),
     ),

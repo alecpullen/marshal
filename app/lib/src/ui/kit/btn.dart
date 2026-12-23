@@ -23,6 +23,7 @@ class Btn extends StatelessWidget {
     this.selected = false,
     this.pill = false,
     this.tall = false,
+    this.height,
   }) : primary = false;
 
   /// The one primary action in its group: filled with `accent`.
@@ -34,6 +35,7 @@ class Btn extends StatelessWidget {
     this.expand = false,
     this.pill = false,
     this.tall = false,
+    this.height,
   }) : primary = true,
        selected = false;
 
@@ -64,6 +66,9 @@ class Btn extends StatelessWidget {
   /// Drawn as a phone row's pill: `Sizes.pill` tall and fully round.
   final bool pill;
 
+  /// The least height, when a deck card asks for more than the usual one.
+  final double? height;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -81,11 +86,13 @@ class Btn extends StatelessWidget {
           // At least 28; taller only when the text is scaled up — or when it is
           // the narrow layout's full-width action.
           constraints: BoxConstraints(
-            minHeight: expand || tall
-                ? Sizes.touch
-                : pill
-                ? Sizes.pill
-                : Sizes.control,
+            minHeight:
+                height ??
+                (expand || tall
+                    ? Sizes.touch
+                    : pill
+                    ? Sizes.pill
+                    : Sizes.control),
           ),
           width: expand ? double.infinity : null,
           padding: EdgeInsets.symmetric(

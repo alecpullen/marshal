@@ -633,13 +633,16 @@ func (p *pushStore) needsYouDevices() []*pushDevice {
 }
 
 // pushPayload is what the service worker receives: the words a notification
-// shows, the place it opens, and the tag it replaces. It carries no request and
-// no token, so a notification can never answer anything.
+// shows, the place it opens, the tag it replaces, and the choice labels a
+// notification may show as buttons. It carries no request and no token, so a
+// notification can never answer anything: the app answers under its own
+// sign-in.
 type pushPayload struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
-	URL   string `json:"url"`
-	Tag   string `json:"tag"`
+	Title   string   `json:"title"`
+	Body    string   `json:"body"`
+	URL     string   `json:"url"`
+	Tag     string   `json:"tag"`
+	Actions []string `json:"actions,omitempty"`
 }
 
 // consider queues one event for every device that hears it. It never blocks:
@@ -714,6 +717,7 @@ func (p *pushStore) deliverPush(n *notifier, job notifyJob) {
 	}
 	payload, err := json.Marshal(pushPayload{
 		Title: job.body.Title, Body: job.body.Text, URL: job.body.URL, Tag: tag,
+		Actions: job.body.Actions,
 	})
 	if err != nil {
 		n.settleOccurrence(job, contract.NotifyDeliveryFailed, "the notification could not be encoded")

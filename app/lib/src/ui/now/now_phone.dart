@@ -30,6 +30,11 @@ class NowPhoneList extends StatefulWidget {
     this.state,
     this.onSelect,
     this.onNewWork,
+    this.onTriage,
+    this.triageCount = 0,
+    this.mode = 'list',
+    this.onMode,
+    this.triage,
   });
 
   /// The groups as filtered.
@@ -62,6 +67,18 @@ class NowPhoneList extends StatefulWidget {
 
   final ValueChanged<NowEntry>? onSelect;
   final VoidCallback? onNewWork;
+
+  /// Opens Now's deck at its first card (T3), offered when [triageCount] is
+  /// more than one.
+  final VoidCallback? onTriage;
+  final int triageCount;
+
+  /// The device's choice of Now's view on a phone: 'list' or 'triage' (T3).
+  final String mode;
+  final ValueChanged<String>? onMode;
+
+  /// Now's Triage view, when [mode] is 'triage'.
+  final Widget? triage;
 
   @override
   State<NowPhoneList> createState() => _NowPhoneListState();
@@ -112,6 +129,15 @@ class _NowPhoneListState extends State<NowPhoneList> {
     final state = widget.state;
     final many = _named.length > 1;
     final manyHosts = _hostsNamed.length > 1;
+    final goThrough = widget.onTriage != null && widget.triageCount > 1
+        ? widget.groups.any(
+                (group) =>
+                    group.kind == NowGroupKind.needsYou &&
+                    group.entries.isNotEmpty,
+              )
+              ? NowGroupKind.needsYou
+              : NowGroupKind.stopped
+        : null;
     return LargeTitleScaffold(
       title: 'Now',
       scrollKey: const PageStorageKey<String>('now-list'),
@@ -132,28 +158,41 @@ class _NowPhoneListState extends State<NowPhoneList> {
                 ? [_inset(state)]
                 : [
                     _summary(context),
-                    _filterLine(context),
-                    if (widget.staleAge case final age?)
-                      _inset(
-                        StateMessage.stale(
-                          age: age,
-                          detail:
-                              'The fleet has not answered; this is what it '
-                              'last said.',
+                    if (widget.onMode != null) _modeTabs(context),
+                    if (widget.mode == 'triage')
+                      widget.triage ?? const SizedBox.shrink()
+                    else ...[
+                      _filterLine(context),
+                      if (widget.staleAge case final age?)
+                        _inset(
+                          StateMessage.stale(
+                            age: age,
+                            detail:
+                                'The fleet has not answered; this is what it '
+                                'last said.',
+                          ),
                         ),
-                      ),
-                    if (widget.empty ||
-                        !widget.groups.any(
-                          (group) =>
-                              group.kind == NowGroupKind.needsYou ||
-                              group.kind == NowGroupKind.stopped,
-                        ))
-                      _inset(
-                        const StateMessage.empty(message: 'Nothing needs you'),
-                      ),
-                    for (final group in widget.groups)
-                      _group(context, group, many: many, hosts: manyHosts),
-                    const SizedBox(height: Space.s32),
+                      if (widget.empty ||
+                          !widget.groups.any(
+                            (group) =>
+                                group.kind == NowGroupKind.needsYou ||
+                                group.kind == NowGroupKind.stopped,
+                          ))
+                        _inset(
+                          const StateMessage.empty(
+                            message: 'Nothing needs you',
+                          ),
+                        ),
+                      for (final group in widget.groups)
+                        _group(
+                          context,
+                          group,
+                          many: many,
+                          hosts: manyHosts,
+                          goThrough: group.kind == goThrough,
+                        ),
+                      const SizedBox(height: Space.s32),
+                    ],
                   ],
           ),
         ),
@@ -167,6 +206,15 @@ class _NowPhoneListState extends State<NowPhoneList> {
       vertical: Space.s8,
     ),
     child: child,
+  );
+
+  Widget _modeTabs(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
+    child: Tabs(
+      tabs: const [TabItem('List'), TabItem('Triage')],
+      index: widget.mode == 'triage' ? 1 : 0,
+      onChanged: (index) => widget.onMode?.call(index == 1 ? 'triage' : 'list'),
+    ),
   );
 
   /// "3 need you · 1 stopped · 4 running · build-arm down", each part in its
@@ -233,6 +281,7 @@ class _NowPhoneListState extends State<NowPhoneList> {
     NowGroup group, {
     required bool many,
     required bool hosts,
+    bool goThrough = false,
   }) {
     final e = Ember.of(context);
     final folded = _collapsed.contains(group.kind);
@@ -240,30 +289,57 @@ class _NowPhoneListState extends State<NowPhoneList> {
       key: group.kind == NowGroupKind.needsYou ? _needs : null,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Press(
-          onTap: () => setState(
-            () => folded
-                ? _collapsed.remove(group.kind)
-                : _collapsed.add(group.kind),
-          ),
-          builder: (context, state) => Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s16,
-              Space.s16,
-              Space.s16,
-              Space.s6,
-            ),
-            child: Row(
-              children: [
-                Text(
-                  nowGroupTitle(group.kind),
-                  style: e.label.tint(nowGroupColour(e, group.kind)),
+        Row(
+          children: [
+            Expanded(
+              child: Press(
+                onTap: () => setState(
+                  () => folded
+                      ? _collapsed.remove(group.kind)
+                      : _collapsed.add(group.kind),
                 ),
-                const SizedBox(width: Space.s6),
-                Text('${group.entries.length}', style: e.caption.tint(e.muted)),
-              ],
+                builder: (context, state) => Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    Space.s16,
+                    Space.s16,
+                    Space.s8,
+                    Space.s6,
+                  ),
+                  child: Row(
+                    children: [
+                      Text(
+                        nowGroupTitle(group.kind),
+                        style: e.label.tint(nowGroupColour(e, group.kind)),
+                      ),
+                      const SizedBox(width: Space.s6),
+                      Text(
+                        '${group.entries.length}',
+                        style: e.caption.tint(e.muted),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
-          ),
+            if (goThrough)
+              Padding(
+                padding: const EdgeInsets.only(right: Space.s16),
+                child: Press(
+                  onTap: widget.onTriage,
+                  semanticLabel: 'Go through ${widget.triageCount}',
+                  builder: (context, state) => Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Space.s4,
+                      vertical: Space.s4,
+                    ),
+                    child: Text(
+                      'Go through ${widget.triageCount}',
+                      style: e.body.tint(e.accent),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
         if (!folded) ...[
           const Hairline(),

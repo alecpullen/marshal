@@ -51,6 +51,16 @@ void main() {
     expect(item.back, const Place.floor());
   });
 
+  test('the triage deck is not a tab root, and Back returns to Now', () {
+    const deck = Place.now(show: 'triage');
+    expect(PhoneTabs.isRoot(deck), isFalse);
+    final tabs = PhoneTabs()
+      ..visit(const Place.now())
+      ..visit(deck);
+    expect(tabs.current, PhoneTab.now);
+    expect(tabs.back, const Place.now());
+  });
+
   test('visiting the root again closes what was pushed', () {
     final tabs = PhoneTabs()
       ..visit(const Place.now())

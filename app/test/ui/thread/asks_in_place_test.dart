@@ -179,7 +179,9 @@ void main() {
       now: _now,
     );
 
-    final lastY = tester.getTopLeft(find.textContaining('4 steps')).dy;
+    final lastY = tester
+        .getTopLeft(find.text('Step number 3 mapped the fixtures'))
+        .dy;
     final cardY = tester.getTopLeft(find.byType(AskCard)).dy;
     expect(cardY, greaterThan(lastY));
 
@@ -249,7 +251,9 @@ void main() {
     );
     expect(
       third,
-      greaterThan(tester.getTopLeft(find.textContaining('4 steps')).dy),
+      greaterThan(
+        tester.getTopLeft(find.text('Step number 3 mapped the fixtures')).dy,
+      ),
     );
     expect(first, lessThan(second));
     expect(second, lessThan(third));
@@ -413,7 +417,9 @@ void main() {
     );
 
     expect(find.byType(AskCard), findsOneWidget);
-    final lastY = tester.getTopLeft(find.textContaining('4 steps')).dy;
+    final lastY = tester
+        .getTopLeft(find.text('Step number 3 mapped the fixtures'))
+        .dy;
     final cardY = tester.getTopLeft(find.byType(AskCard)).dy;
     expect(cardY, greaterThan(lastY));
 

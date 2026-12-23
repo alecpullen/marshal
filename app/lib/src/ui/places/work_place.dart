@@ -38,6 +38,7 @@ import '../floor/transcript_modal.dart';
 import '../kit/kit.dart';
 import '../scope/studio_scope.dart';
 import '../shell/shell.dart' show PlaceNavigation;
+import '../thread/link_scope.dart';
 import '../thread/thread_composer.dart';
 import '../thread/transcript.dart' show Transcript;
 
@@ -1090,7 +1091,11 @@ class WorkPlace extends StatelessWidget {
       hostIsProfile: _hostIsProfile(context, host),
     );
     final childStore = StudioScope.of(context).fleet.subagentStore;
+    // The popup is above the Studio's scope, so what its transcript reads the
+    // work item from is handed to it.
+    final factory = StudioScope.of(context).factory.factory;
     Widget liveBody(model.ThreadRef thread) => TranscriptModalBody(
+      factory: factory,
       thread: thread,
       now: StudioScope.of(context).fleet.store.now,
       density: StudioScope.of(context).preferences.density,
@@ -1141,7 +1146,6 @@ class WorkPlace extends StatelessWidget {
             (worker.state == WorkerState.parked ||
                 worker.state == WorkerState.finished ||
                 worker.state == WorkerState.failed));
-    final factory = StudioScope.of(context).factory.factory;
     await Sheet.showLive<void>(
       context,
       listenable: Listenable.merge([
@@ -1165,23 +1169,34 @@ class WorkPlace extends StatelessWidget {
                   navigation.go(Place(PlaceKind.thread, host: host, id: id));
                 },
           onClose: () => Navigator.of(context).maybePop(),
-          transcript: !stored
-              ? liveBody(thread)
-              : parkedFor == null
-              ? Center(
-                  child: StateMessage.unreadable(
-                    what: 'The saved transcript',
-                    reason: 'This Studio cannot read a parked worker.',
+          transcript: LinkScope.carry(
+            context,
+            sheetContext,
+            child: !stored
+                ? liveBody(thread)
+                : parkedFor == null
+                ? Center(
+                    child: StateMessage.unreadable(
+                      what: 'The saved transcript',
+                      reason: 'This Studio cannot read a parked worker.',
+                    ),
+                  )
+                : ParkedModalTranscript(
+                    build: () => parkedFor(host, worker?.agentID ?? id),
+                    density: StudioScope.of(context).preferences.density,
+                    now: StudioScope.of(context).fleet.store.now,
+                    host: host,
+                    unreachableHost: unreachableHost,
+                    factory: factory,
+                    onOpenChanges: (host, itemID) {
+                      Navigator.of(sheetContext).maybePop();
+                      navigation.go(
+                        Place(PlaceKind.thread, host: host, id: itemID),
+                      );
+                    },
+                    live: () => liveBody(resolve()),
                   ),
-                )
-              : ParkedModalTranscript(
-                  build: () => parkedFor(host, worker?.agentID ?? id),
-                  density: StudioScope.of(context).preferences.density,
-                  now: StudioScope.of(context).fleet.store.now,
-                  host: host,
-                  unreachableHost: unreachableHost,
-                  live: () => liveBody(resolve()),
-                ),
+          ),
         );
       },
     );
@@ -1852,7 +1867,12 @@ class ParkedModalTranscript extends StatefulWidget {
     required this.host,
     required this.live,
     this.unreachableHost,
+    this.factory,
+    this.onOpenChanges,
   });
+
+  final FactoryStore? factory;
+  final void Function(String host, String itemID)? onOpenChanges;
 
   final ParkedTranscriptStore Function() build;
   final Density density;
@@ -1886,6 +1906,8 @@ class _ParkedModalTranscriptState extends State<ParkedModalTranscript> {
     host: widget.host,
     live: widget.live,
     unreachableHost: widget.unreachableHost,
+    factory: widget.factory,
+    onOpenChanges: widget.onOpenChanges,
   );
 }
 
@@ -1898,7 +1920,10 @@ class TranscriptModalBody extends StatefulWidget {
     this.threadStore,
     this.composerFor,
     this.onOpenSubagent,
+    this.factory,
   });
+
+  final FactoryStore? factory;
 
   final model.ThreadRef thread;
   final DateTime now;
@@ -2017,7 +2042,14 @@ class _TranscriptModalBodyState extends State<TranscriptModalBody> {
         now: widget.now,
         onOpenTask: _openTask,
         onOpenSubagent: widget.onOpenSubagent,
-        transcript: Transcript(store: store, view: _view, now: widget.now),
+        transcript: Transcript(
+          store: store,
+          view: _view,
+          now: widget.now,
+          running: _turnRunning,
+          factory: widget.factory,
+          home: (host: widget.thread.host, project: widget.thread.project),
+        ),
         composer: composer == null
             ? null
             : ThreadComposer(model: composer, view: _view),

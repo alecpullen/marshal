@@ -33,7 +33,7 @@ void main() {
     WidgetTester tester,
     model.ThreadRef threadRef, {
     double width = 1200,
-    Density density = Density.comfortable,
+    Density density = Density.reading,
     void Function(Density)? onDensityChanged,
   }) async {
     tester.view.physicalSize = Size(width, 200);
@@ -150,29 +150,28 @@ void main() {
     );
   });
 
-  testWidgets('the header control offers Conversation, Activity and Detailed', (
+  testWidgets('the header control offers Reading and Everything', (
     tester,
   ) async {
     final chosen = <Density>[];
     await pumpHeader(
       tester,
       thread(),
-      density: Density.comfortable,
+      density: Density.reading,
       onDensityChanged: chosen.add,
     );
 
-    // The visible label in force is the current level's word.
-    expect(find.text('Activity'), findsOneWidget);
+    // The visible label in force is the current view's word.
+    expect(find.text('Reading'), findsOneWidget);
 
-    await tester.tap(find.text('Activity'));
+    await tester.tap(find.text('Reading'));
     await tester.pump();
     await tester.pump();
 
-    // All three visible labels are offered.
-    expect(find.text('Conversation'), findsOneWidget);
-    expect(find.text('Detailed'), findsOneWidget);
+    // Both views are offered.
+    expect(find.text('Everything'), findsOneWidget);
 
-    await tester.tap(find.text('Detailed'));
+    await tester.tap(find.text('Everything'));
     await tester.pump();
     await tester.pump();
     expect(chosen, [Density.full]);

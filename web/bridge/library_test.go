@@ -382,6 +382,68 @@ func TestSuggestionRoutesForwardToTheAgent(t *testing.T) {
 	}
 }
 
+func TestSuggestionEvidenceHTTPProjectScope(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	root := t.TempDir()
+	agent.results["session/suggestion_evidence"] = map[string]any{
+		"available": true, "role": "user", "text": "the exact cited turn",
+	}
+	path := "/api/library/suggestions/7/evidence?project=" + root + "&sourceIndex=1&citationIndex=2"
+	rec := doReq(t, s, http.MethodGet, path, nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"text":"the exact cited turn"`) {
+		t.Fatalf("evidence: %d %s", rec.Code, rec.Body.String())
+	}
+	got := agent.calls("session/suggestion_evidence")
+	if len(got) != 1 || !strings.Contains(got[0], `"sessionId":"s-2"`) ||
+		!strings.Contains(got[0], `"id":7`) || !strings.Contains(got[0], `"sourceIndex":1`) ||
+		!strings.Contains(got[0], `"citationIndex":2`) {
+		t.Fatalf("evidence params = %v", got)
+	}
+	// A client cannot select a source session or generation.
+	rec = doReq(t, s, http.MethodGet, path+"&sessionId=evil&generation=evil", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("evidence with extra query: %d %s", rec.Code, rec.Body.String())
+	}
+	got = agent.calls("session/suggestion_evidence")
+	if len(got) != 2 || strings.Contains(got[1], "evil") {
+		t.Fatalf("client-supplied source fields reached the agent: %v", got)
+	}
+
+	// Bad input never reaches the agent.
+	before := len(agent.calls("session/suggestion_evidence"))
+	badPaths := []string{
+		"/api/library/suggestions/7/evidence?project=" + root + "&citationIndex=0",
+		"/api/library/suggestions/7/evidence?project=" + root + "&sourceIndex=0",
+		"/api/library/suggestions/7/evidence?project=" + root + "&sourceIndex=-1&citationIndex=0",
+		"/api/library/suggestions/7/evidence?project=" + root + "&sourceIndex=0&citationIndex=abc",
+		"/api/library/suggestions/7/evidence?sourceIndex=0&citationIndex=0",
+		"/api/library/suggestions/abc/evidence?project=" + root + "&sourceIndex=0&citationIndex=0",
+	}
+	for _, p := range badPaths {
+		if rec := doReq(t, s, http.MethodGet, p, nil, nil); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s, want 400", p, rec.Code, rec.Body.String())
+		}
+	}
+	if n := len(agent.calls("session/suggestion_evidence")); n != before {
+		t.Fatalf("bad input reached the agent (%d calls)", n-before)
+	}
+
+	// A host without the method answers feature unavailable, without text.
+	agent.handler = func(m string, _ json.RawMessage) (any, *rpcError, bool) {
+		if m == "session/suggestion_evidence" {
+			return nil, &rpcError{Code: -32601, Message: "method not found"}, true
+		}
+		return nil, nil, false
+	}
+	rec = doReq(t, s, http.MethodGet, path, nil, nil)
+	if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), "suggestion_evidence_unsupported") {
+		t.Fatalf("unsupported evidence: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "the exact cited turn") {
+		t.Fatalf("unavailable reply exposed source text: %s", rec.Body.String())
+	}
+}
+
 func TestSuggestionRoutesRefuseAnUnknownSessionOrLedger(t *testing.T) {
 	s, f, agent := libraryServer(t)
 	root := t.TempDir()

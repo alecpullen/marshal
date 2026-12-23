@@ -10,6 +10,9 @@ const (
 	MethodSuggestionUndo    = "session/suggestion_undo"
 )
 
+// MethodSuggestionEvidence fetches one exact recorded citation or refuses it.
+const MethodSuggestionEvidence = "session/suggestion_evidence"
+
 // SuggestionCitation is one cited source turn, with whether the agent side
 // could resolve it just now.
 type SuggestionCitation struct {
@@ -21,11 +24,12 @@ type SuggestionCitation struct {
 // SuggestionSource is one suggestion's immutable provenance. Rationale is
 // untrusted display text.
 type SuggestionSource struct {
-	ReflectionID int64                `json:"reflectionId,omitempty"`
-	SessionID    string               `json:"sessionId,omitempty"`
-	Generation   string               `json:"generation,omitempty"`
-	Rationale    string               `json:"rationale,omitempty"`
-	Citations    []SuggestionCitation `json:"citations,omitempty"`
+	ReflectionID     int64                `json:"reflectionId,omitempty"`
+	SessionID        string               `json:"sessionId,omitempty"`
+	Generation       string               `json:"generation,omitempty"`
+	Rationale        string               `json:"rationale,omitempty"`
+	Citations        []SuggestionCitation `json:"citations,omitempty"`
+	EvidenceVerified bool                 `json:"evidenceVerified,omitempty"`
 }
 
 // SuggestionEntry is one suggestion on the wire. SourceAvailable is the agent
@@ -40,6 +44,7 @@ type SuggestionEntry struct {
 	Revision        int64              `json:"revision"`
 	Sources         []SuggestionSource `json:"sources,omitempty"`
 	MemoryID        int64              `json:"memoryId,omitempty"`
+	MemoryStatus    string             `json:"memoryStatus,omitempty"`
 	SourceAvailable bool               `json:"sourceAvailable"`
 	CreatedAt       int64              `json:"createdAt,omitempty"`
 	UpdatedAt       int64              `json:"updatedAt,omitempty"`
@@ -79,4 +84,21 @@ type SuggestionDecisionParams struct {
 type SuggestionUndoParams struct {
 	SessionID string `json:"sessionId"`
 	ID        int64  `json:"id"`
+}
+
+// SuggestionEvidenceParams selects a citation by its position in the stored row.
+// A missing row, index out of range, or pending row does not resolve.
+type SuggestionEvidenceParams struct {
+	SessionID     string `json:"sessionId"`
+	ID            int64  `json:"id"`
+	SourceIndex   *int   `json:"sourceIndex"`
+	CitationIndex *int   `json:"citationIndex"`
+}
+
+// SuggestionEvidence carries only the verified turn, without surrounding text.
+// An unavailable source returns Available=false and no text or metadata.
+type SuggestionEvidence struct {
+	Available bool   `json:"available"`
+	Role      string `json:"role,omitempty"`
+	Text      string `json:"text,omitempty"`
 }

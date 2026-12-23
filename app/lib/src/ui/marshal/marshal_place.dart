@@ -8,6 +8,7 @@ import '../../model/place.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
+import '../thread/link_scope.dart';
 import '../thread/transcript.dart';
 import 'decision_card.dart';
 import 'first_use.dart';
@@ -148,7 +149,7 @@ class _MarshalPlaceState extends State<MarshalPlace> {
           fullHeightNarrow: true,
           scrollable: false,
           maxWidth: Layout.palette,
-          child: _panel(),
+          child: LinkScope.carry(this.context, context, child: _panel()),
         ),
       ).whenComplete(() {
         _sheetOpen = false;

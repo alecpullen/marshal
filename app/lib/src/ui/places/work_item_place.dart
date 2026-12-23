@@ -39,7 +39,7 @@ class WorkItemPlace extends StatefulWidget {
     this.threadStore,
     this.composerFor,
     this.now,
-    this.density = Density.comfortable,
+    this.density = Density.reading,
     this.onRetry,
     this.onOpenItem,
     this.readModels,

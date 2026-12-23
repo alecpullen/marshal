@@ -360,7 +360,7 @@ class _SelectableRowState extends State<SelectableRow> {
           selection: scope.selection,
           nodeId: widget.nodeId,
           order: scope.widget.order,
-          text: scope.widget.store.plainText(widget.nodeId),
+          text: scope.selection.textFor(widget.nodeId),
         ),
         child: child,
       ),

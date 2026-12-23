@@ -128,6 +128,7 @@ import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/session_access_model.dart';
+import 'package:marshal_app/src/model/factory_job.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
@@ -154,6 +155,7 @@ import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
+import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/ui/floor/work_desk.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/library/learn_tab.dart';
@@ -253,6 +255,7 @@ import 'floor_list.dart'
 import 'marshal_screens.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
+import 'reading_fixtures.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -1545,7 +1548,44 @@ const _approvedSuggestion = suggestions.SuggestionEntry(
   lesson: 'use the shared cache',
   revision: 2,
   memoryID: 9,
+  memoryStatus: 'as_approved',
+  sources: [
+    suggestions.SuggestionSource(
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      rationale: 'user asked and the test passed',
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 1', accessible: true),
+      ],
+      evidenceVerified: true,
+    ),
+  ],
   sourceAvailable: true,
+  createdAt: '2026-11-17T03:00:00Z',
+  updatedAt: '2026-11-17T03:05:00Z',
+  resolvedAt: '2026-11-17T03:06:00Z',
+);
+
+/// One resolved suggestion whose only cited turn is unavailable, with a
+/// legacy rationale the model must not show.
+const _unavailableResolvedSuggestion = suggestions.SuggestionEntry(
+  id: 7,
+  kind: 'fact',
+  state: 'dismissed',
+  originalLesson: 'remove the stale cache',
+  lesson: 'remove the stale cache',
+  revision: 2,
+  sources: [
+    suggestions.SuggestionSource(
+      sessionID: 'sess-1',
+      generation: 'gen-1',
+      rationale: 'legacy rationale that must stay hidden',
+      citations: [
+        suggestions.SuggestionCitation(turn: 'Turns 2', accessible: false),
+      ],
+    ),
+  ],
+  sourceAvailable: false,
   createdAt: '2026-11-17T03:00:00Z',
   updatedAt: '2026-11-17T03:05:00Z',
   resolvedAt: '2026-11-17T03:06:00Z',
@@ -1597,19 +1637,23 @@ Widget _suggestions({
   List<suggestions.SuggestionEntry> pending = const [_pendingSuggestion],
   List<suggestions.SuggestionEntry> resolved = const [_approvedSuggestion],
   String? error,
+  bool? fresh,
 }) {
   final model = suggestions.SuggestionsModel.fixture(
     pending,
     resolved,
     project: '/home/u/marshal',
     error: error,
+    // A failed read leaves the model unfresh unless a case says otherwise: a
+    // refused mutation followed by a successful reload has an error and is
+    // still fresh.
+    fresh: fresh ?? error == null,
   );
-  return EmberApp(
-    brightness: Brightness.light,
-    home: SingleChildScrollView(
-      padding: const EdgeInsets.all(Space.s20),
-      child: SuggestionsSection(model: model, state: state),
-    ),
+  // The harness wraps every case in EmberApp(brightness: the shot's), so
+  // returning the page itself keeps the dark pass dark.
+  return SingleChildScrollView(
+    padding: const EdgeInsets.all(Space.s20),
+    child: SuggestionsSection(model: model, state: state),
   );
 }
 
@@ -1619,9 +1663,15 @@ ScreenCase _suggestionsCase(
   List<suggestions.SuggestionEntry> pending = const [_pendingSuggestion],
   List<suggestions.SuggestionEntry> resolved = const [_approvedSuggestion],
   String? error,
+  bool? fresh,
 }) => ScreenCase(
   name: name,
-  ready: () => _suggestions(pending: pending, resolved: resolved, error: error),
+  ready: () => _suggestions(
+    pending: pending,
+    resolved: resolved,
+    error: error,
+    fresh: fresh,
+  ),
   states: {
     for (final kind in requiredStates)
       kind: () => _suggestions(
@@ -1629,9 +1679,117 @@ ScreenCase _suggestionsCase(
         pending: pending,
         resolved: resolved,
         error: error,
+        fresh: fresh,
       ),
   },
 );
+
+/// One approved suggestion whose linked memory has the given [status].
+suggestions.SuggestionEntry _approvedWithStatus(String status, {int id = 31}) =>
+    suggestions.SuggestionEntry(
+      id: id,
+      kind: 'decision',
+      state: 'approved',
+      originalLesson: 'use the shared cache',
+      lesson: 'use the shared cache',
+      revision: 2,
+      memoryID: 9,
+      memoryStatus: status,
+      sourceAvailable: true,
+      createdAt: '2026-11-17T03:00:00Z',
+      updatedAt: '2026-11-17T03:05:00Z',
+      resolvedAt: '2026-11-17T03:06:00Z',
+    );
+
+/// A section that opens one resolved suggestion's detail on its first frame,
+/// so the registered case renders the sheet and its citation states.
+class _OpenedSuggestion extends StatefulWidget {
+  const _OpenedSuggestion({required this.model, required this.id});
+
+  final suggestions.SuggestionsModel model;
+  final int id;
+
+  @override
+  State<_OpenedSuggestion> createState() => _OpenedSuggestionState();
+}
+
+class _OpenedSuggestionState extends State<_OpenedSuggestion> {
+  bool _opened = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _opened) return;
+      _opened = true;
+      unawaited(showSuggestionDetail(context, widget.model, widget.id));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => SuggestionsSection(model: widget.model);
+}
+
+suggestions.SuggestionsModel _detailModel({
+  required List<suggestions.SuggestionEntry> resolved,
+  bool fresh = true,
+  suggestions.SuggestionEvidence? evidence,
+  bool evidenceLoading = false,
+  String? evidenceError,
+  int? evidenceID,
+}) => suggestions.SuggestionsModel.fixture(
+  const [],
+  resolved,
+  project: '/home/u/marshal',
+  fresh: fresh,
+  evidence: evidence,
+  evidenceLoading: evidenceLoading,
+  evidenceError: evidenceError,
+  evidenceID: evidenceID,
+  evidenceSourceIndex: evidenceID == null ? null : 0,
+  evidenceCitationIndex: evidenceID == null ? null : 0,
+);
+
+/// One registered resolved-detail case: the sheet opened with the given
+/// citation state.
+ScreenCase _suggestionDetailCase(
+  String name, {
+  required List<suggestions.SuggestionEntry> resolved,
+  bool fresh = true,
+  suggestions.SuggestionEvidence? evidence,
+  bool evidenceLoading = false,
+  String? evidenceError,
+}) {
+  final id = resolved.first.id;
+  Widget ready() {
+    final model = _detailModel(
+      resolved: resolved,
+      fresh: fresh,
+      evidence: evidence,
+      evidenceLoading: evidenceLoading,
+      evidenceError: evidenceError,
+      evidenceID: id,
+    );
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(Space.s20),
+      child: _OpenedSuggestion(model: model, id: id),
+    );
+  }
+
+  Widget state(StateKind kind) => SingleChildScrollView(
+    padding: const EdgeInsets.all(Space.s20),
+    child: SuggestionsSection(
+      model: _detailModel(resolved: resolved, fresh: fresh),
+      state: kind,
+    ),
+  );
+
+  return ScreenCase(
+    name: name,
+    ready: ready,
+    states: {for (final kind in requiredStates) kind: () => state(kind)},
+  );
+}
 
 /// One pending preference proposal: cited turns that resolve, with its
 /// original model wording and rationale.
@@ -4333,6 +4491,68 @@ final screens = <ScreenCase>[
           _parkedTranscript(ParkedTranscriptStatus.unauthorized),
     },
   ),
+  ScreenCase(
+    name: 'transcript · factory review',
+    ready: () => _reading(reviewSnapshot(), job: reviewJob()),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · a long prompt, folded',
+    ready: () => _reading(reviewSnapshot(failing: true, edited: true)),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · stopped, with its work open',
+    ready: () => _reading(
+      reviewSnapshot(answered: false, endNote: 'Agent turn cancelled.'),
+    ),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  ScreenCase(
+    name: 'transcript · a running turn',
+    ready: () => _reading(runningSnapshot(), running: true),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
   // A worker's session on a host the home cannot reach: the last transcript
   // the home can read, marked stale, and each state it can be in
   // (multi-host factory design H9, decision 3).
@@ -5690,12 +5910,68 @@ final screens = <ScreenCase>[
     resolved: const [],
   ),
   _suggestionsCase(
+    'library · suggestions · resolved source unavailable',
+    pending: const [],
+    resolved: const [_unavailableResolvedSuggestion],
+  ),
+  _suggestionsCase(
+    'library · suggestions · stale claims',
+    pending: const [],
+    resolved: const [_approvedSuggestion],
+    fresh: false,
+  ),
+  _suggestionsCase(
+    'library · suggestions · approved changed memory',
+    pending: const [],
+    resolved: [_approvedWithStatus('changed')],
+  ),
+  _suggestionsCase(
+    'library · suggestions · approved missing memory',
+    pending: const [],
+    resolved: [_approvedWithStatus('missing')],
+  ),
+  _suggestionsCase(
+    'library · suggestions · approved unverified memory',
+    pending: const [],
+    resolved: [_approvedWithStatus('unverified')],
+  ),
+  _suggestionsCase(
     'library · suggestions · stale revision',
     error: 'suggestion revision is stale',
+    fresh: true,
   ),
   _suggestionsCase(
     'library · suggestions · unavailable ledger',
     error: 'The daemon has no database for this project.',
+  ),
+  _suggestionDetailCase(
+    'library · suggestions · resolved detail',
+    resolved: const [_approvedSuggestion],
+    evidence: const suggestions.SuggestionEvidence(
+      available: true,
+      role: 'user',
+      text: 'remember to check the shared cache before reading the package',
+    ),
+  ),
+  _suggestionDetailCase(
+    'library · suggestions · resolved detail · citation loading',
+    resolved: const [_approvedSuggestion],
+    evidenceLoading: true,
+  ),
+  _suggestionDetailCase(
+    'library · suggestions · resolved detail · citation error',
+    resolved: const [_approvedSuggestion],
+    evidenceError: 'The cited turn could not be read.',
+  ),
+  _suggestionDetailCase(
+    'library · suggestions · resolved detail · source unavailable',
+    resolved: const [_unavailableResolvedSuggestion],
+    evidence: const suggestions.SuggestionEvidence(available: false),
+  ),
+  _suggestionDetailCase(
+    'library · suggestions · resolved detail · stale memory',
+    resolved: const [_approvedSuggestion],
+    fresh: false,
   ),
   _preferencesCase('library · preferences'),
   _preferencesCase(
@@ -12831,7 +13107,7 @@ Widget _parkedTranscript(
         },
         readAt: held ? DateTime.utc(2026, 12, 10, 9, 26) : null,
       ),
-      density: Density.comfortable,
+      density: Density.reading,
       now: DateTime.utc(2026, 12, 10, 9, 30),
       host: 'studio-box',
       unreachableHost: unreachableHost,
@@ -12839,6 +13115,23 @@ Widget _parkedTranscript(
     ),
   );
 }
+
+/// A transcript in the Reading view (studio-transcripts).
+Widget _reading(
+  StackSnapshot snapshot, {
+  bool running = false,
+  FactoryJob? job,
+}) => SizedBox(
+  height: 700,
+  child: Transcript(
+    store: readingStore(snapshot),
+    view: ThreadViewState(),
+    running: running,
+    job: job,
+    onOpenChanges: (_, _) {},
+    now: DateTime.utc(2026, 12, 10, 9, 30),
+  ),
+);
 
 /// Settings › Factory's grants (multi-host factory design H4, H9): the factory
 /// work this host's owner grants other homes, per origin and project, in each

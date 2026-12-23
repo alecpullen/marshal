@@ -6,8 +6,9 @@ import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
 import 'factory_hold.dart';
+import 'factory_priority.dart';
 import 'floor_list_model.dart'
-    show floorNowLine, floorWaitGroupOf, FloorWaitGroup;
+    show floorNowLine, floorWaitGroupOf, FloorWaitGroup, rowPriorityOf;
 import 'floor_model.dart' show FloorOrderSummary;
 import 'inbox_model.dart' show Ask;
 import 'nav_model.dart' show projectName;
@@ -38,6 +39,8 @@ class NowEntry {
     this.stages = 5,
     this.round,
     this.blocking = false,
+    this.item,
+    this.priority = const PriorityInfo.normal(),
   });
 
   /// The host whose fleet reported it.
@@ -66,6 +69,12 @@ class NowEntry {
   /// The order this row is, if it is an item.
   final FloorOrderSummary? order;
 
+  /// The work item the row is about: [order], or the item an ask is on.
+  final FloorOrderSummary? item;
+
+  /// That item's priority, as the bridge derived it.
+  final PriorityInfo priority;
+
   /// The 0-based current stage, or null when not an item.
   final int? stage;
 
@@ -77,6 +86,25 @@ class NowEntry {
 
   /// Blocks other work: sorts first in [NowGroupKind.needsYou].
   final bool blocking;
+
+  /// This entry, listed under [kind].
+  NowEntry _in(NowGroupKind kind) => NowEntry(
+    host: host,
+    id: id,
+    kind: kind,
+    title: title,
+    sentence: sentence,
+    where: where,
+    since: since,
+    ask: ask,
+    order: order,
+    item: item,
+    priority: priority,
+    stage: stage,
+    stages: stages,
+    round: round,
+    blocking: blocking,
+  );
 }
 
 /// One group of Now: its kind and its entries (D9).
@@ -123,6 +151,11 @@ List<NowGroup> nowGroups({
   // A stopped item carries its ask, which is then not also in Needs you.
   final consumedAsks = <String>{};
   final askList = List<Ask>.of(asks);
+  final titles = <String, String>{
+    for (final order in orders) order.item.id: _titleOf(order),
+  };
+  PriorityInfo priorityOf(FloorOrderSummary order) =>
+      rowPriorityOf(order, statuses[(order.host, order.item.id)], titles);
   List<Ask> asksForOrder(FloorOrderSummary order) {
     final matched = <Ask>[];
     for (final ask in askList) {
@@ -157,6 +190,8 @@ List<NowGroup> nowGroups({
           where: where,
           since: holdTime(order.item.hold?.since),
           order: order,
+          item: order,
+          priority: priorityOf(order),
           stage: stageIndex < 0 ? null : stageIndex,
           round: round,
         ),
@@ -177,6 +212,8 @@ List<NowGroup> nowGroups({
           since: since,
           ask: matched.isEmpty ? null : matched.first,
           order: order,
+          item: order,
+          priority: priorityOf(order),
           stage: stageIndex < 0 ? null : stageIndex,
           round: round,
         ),
@@ -193,55 +230,18 @@ List<NowGroup> nowGroups({
       where: where,
       since: since,
       order: order,
+      item: order,
+      priority: priorityOf(order),
       stage: stageIndex < 0 ? null : stageIndex,
       round: round,
     );
     switch (group) {
       case FloorWaitGroup.working || FloorWaitGroup.checks:
-        running.add(
-          NowEntry(
-            host: entry.host,
-            id: entry.id,
-            kind: NowGroupKind.running,
-            title: entry.title,
-            sentence: entry.sentence,
-            where: entry.where,
-            since: entry.since,
-            order: entry.order,
-            stage: entry.stage,
-            round: entry.round,
-          ),
-        );
+        running.add(entry);
       case FloorWaitGroup.ready:
-        ready.add(
-          NowEntry(
-            host: entry.host,
-            id: entry.id,
-            kind: NowGroupKind.ready,
-            title: entry.title,
-            sentence: entry.sentence,
-            where: entry.where,
-            since: entry.since,
-            order: entry.order,
-            stage: entry.stage,
-            round: entry.round,
-          ),
-        );
+        ready.add(entry._in(NowGroupKind.ready));
       case FloorWaitGroup.merged:
-        doneToday.add(
-          NowEntry(
-            host: entry.host,
-            id: entry.id,
-            kind: NowGroupKind.doneToday,
-            title: entry.title,
-            sentence: entry.sentence,
-            where: entry.where,
-            since: entry.since,
-            order: entry.order,
-            stage: entry.stage,
-            round: entry.round,
-          ),
-        );
+        doneToday.add(entry._in(NowGroupKind.doneToday));
       case FloorWaitGroup.you ||
           FloorWaitGroup.queued ||
           FloorWaitGroup.working ||
@@ -260,6 +260,7 @@ List<NowGroup> nowGroups({
   for (final ask in askList) {
     if (consumedAsks.contains(ask.key)) continue;
     final item = _itemNameOf(ask, orders);
+    final about = orders.where((order) => askIsSubject(ask, order)).firstOrNull;
     needsYou.add(
       NowEntry(
         host: ask.host,
@@ -273,6 +274,10 @@ List<NowGroup> nowGroups({
         since: ask.since,
         ask: ask,
         blocking: ask.blocking,
+        item: about,
+        priority: about == null
+            ? const PriorityInfo.normal()
+            : priorityOf(about),
       ),
     );
   }

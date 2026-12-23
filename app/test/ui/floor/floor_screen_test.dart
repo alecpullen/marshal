@@ -232,10 +232,11 @@ void main() {
     expect(find.text('Timeline'), findsOneWidget);
     expect(find.text('Queue'), findsOneWidget);
     expect(find.byType(FloorList), findsOneWidget);
-    // The grouping is one dropdown in the list's header, not three chips.
+    // The grouping is three tabs in the list's header, all in sight.
     expect(find.text('Group by'), findsNothing);
-    expect(find.text('Waiting on \u25BE'), findsOneWidget);
-    expect(find.text('Programme \u25BE'), findsNothing);
+    for (final grouping in const ['Waiting on', 'Programme', 'Stage']) {
+      expect(find.text(grouping), findsOneWidget);
+    }
     for (final title in const [
       'Draft intake workflow',
       'Stacked PR DAG & conduits',

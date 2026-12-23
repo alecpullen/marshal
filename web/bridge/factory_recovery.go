@@ -1473,6 +1473,16 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			if factoryDrainRefusedDispatch(item, e) && !c.executing(e.ID) {
 				return c.settleDrainRefusal(item, e)
 			}
+			// A park recorded as uncertain while its worker was still busy did
+			// nothing to the worker; once the worker is seen idle the step goes
+			// back to be tried rather than leaving the item on the question. An
+			// observation that already proves the worker parked completes the
+			// park below instead.
+			if e.Kind == "park" && e.Status == "uncertain" && item.State != "stopping" && !c.executing(e.ID) && obs.Error == "" && recoveryStopConfirmed(item, obs) {
+				if _, complete := c.recoveryOutcome(ctx, item, e, obs, factoryContinuationEvidence{}); !complete {
+					return c.settleBusyPark(item, e)
+				}
+			}
 			// A turn the worker's model provider refused with a limit ended
 			// without an outcome to doubt. Older journals recorded it as
 			// uncertain with a recovery decision, which a retry refuses and an

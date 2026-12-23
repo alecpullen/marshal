@@ -305,6 +305,27 @@ List<NowGroup> nowGroups({
   return List.unmodifiable(groups);
 }
 
+/// The device's choice of Now's view on a phone: 'list' (the default) or
+/// 'triage'.
+const nowModePreference = 'now.mode';
+
+/// The entry [id] on [host] names: by the entry's own id first, then by the
+/// work item its order or its ask's thread is. Null when no group holds it.
+NowEntry? nowEntryNamed(List<NowGroup> groups, String host, String id) {
+  NowEntry? byItem;
+  for (final group in groups) {
+    for (final entry in group.entries) {
+      if (entry.host != host) continue;
+      if (entry.id == id) return entry;
+      if (byItem == null &&
+          (entry.order?.item.id == id || entry.ask?.thread?.id == id)) {
+        byItem = entry;
+      }
+    }
+  }
+  return byItem;
+}
+
 /// "3 need you · 1 stopped · 4 running · 1 ready to merge"; a zero is left
 /// out. Done today is not counted (D5).
 String nowSummary(List<NowGroup> groups) {

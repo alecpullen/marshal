@@ -408,10 +408,10 @@ func (e *Engine) ensure(ctx context.Context) error {
 		e.root == root && e.key.same(key)
 	e.mu.Unlock()
 
-	e.cfg = cfg
-	e.title = title
 	e.binding = binding
 	e.mu.Lock()
+	e.cfg = cfg
+	e.title = title
 	e.kind = kind
 	e.mu.Unlock()
 	if live {
@@ -794,11 +794,23 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 	return e.optionsWith(offered, next), nil
 }
 
+// titleNow is the title the engine currently names its agent by.
+func (e *Engine) titleNow() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.title
+}
+
+// cfgNow is the config the engine's current process was started from.
+func (e *Engine) cfgNow() config.ExternalAgentConfig {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cfg
+}
+
 // optionTitleNow is the agent's name for a refusal.
 func (e *Engine) optionTitleNow() string {
-	e.mu.Lock()
-	title := e.title
-	e.mu.Unlock()
+	title := e.titleNow()
 	if title != "" {
 		return title
 	}
@@ -833,7 +845,7 @@ func (e *Engine) turn(ctx context.Context, text string) (turnOutcome, error) {
 		text = e.restartText(text)
 		e.restartPending = false
 	}
-	tr := newTranscript(e.deps.State, e.title, e.now)
+	tr := newTranscript(e.deps.State, e.titleNow(), e.now)
 	tr.onOptions = e.observeOptions
 	e.mu.Lock()
 	tr.kind = e.kind
@@ -886,14 +898,15 @@ func (e *Engine) applyMode(ctx context.Context) error {
 	}
 
 	asking := e.deps.State.InteractionState().Mode == interaction.ModeAsk
-	want := e.cfg.ActMode
+	cfg := e.cfgNow()
+	want := cfg.ActMode
 	if asking {
-		want = e.cfg.AskMode
+		want = cfg.AskMode
 	}
 	if want == "" {
 		if asking {
 			return &refusal{
-				message: fmt.Sprintf("%s has no mode set for asking first. Set one, or switch to Act.", e.title),
+				message: fmt.Sprintf("%s has no mode set for asking first. Set one, or switch to Act.", e.titleNow()),
 				cause:   ErrMode,
 			}
 		}
@@ -903,7 +916,7 @@ func (e *Engine) applyMode(ctx context.Context) error {
 
 	if known && !offers(set, want) {
 		return &refusal{
-			message: fmt.Sprintf("%s has no mode %q (it offers %s)", e.title, want, offerList(set)),
+			message: fmt.Sprintf("%s has no mode %q (it offers %s)", e.titleNow(), want, offerList(set)),
 			cause:   ErrMode,
 		}
 	}
@@ -932,7 +945,7 @@ func (e *Engine) applyMode(ctx context.Context) error {
 			return err
 		}
 		return &refusal{
-			message: fmt.Sprintf("%s could not change to mode %q: %v", e.title, want, err),
+			message: fmt.Sprintf("%s could not change to mode %q: %v", e.titleNow(), want, err),
 			cause:   ErrMode,
 		}
 	}
@@ -974,7 +987,7 @@ func (e *Engine) applyOptions(ctx context.Context) error {
 	}
 	if len(dropped) > 0 {
 		for _, value := range dropped {
-			e.notice(fmt.Sprintf("%s does not offer %s any more, so this turn runs without it.", e.title, value))
+			e.notice(fmt.Sprintf("%s does not offer %s any more, so this turn runs without it.", e.titleNow(), value))
 		}
 		e.syncRoute()
 	}
@@ -1002,7 +1015,7 @@ func (e *Engine) applyOptions(ctx context.Context) error {
 				continue
 			}
 			e.notice(fmt.Sprintf("%s does not offer %s any more, so this turn runs on %s.",
-				e.title, choice, optionCurrentName(option)))
+				e.titleNow(), choice, optionCurrentName(option)))
 			e.syncRoute()
 			i++
 			continue
@@ -1020,7 +1033,7 @@ func (e *Engine) applyOptions(ctx context.Context) error {
 				e.closeConn()
 				return err
 			}
-			e.notice(fmt.Sprintf("%s could not change its %s: %v.", e.title, optionName(option, option.ID), err))
+			e.notice(fmt.Sprintf("%s could not change its %s: %v.", e.titleNow(), optionName(option, option.ID), err))
 			i++
 			continue
 		}
@@ -1211,7 +1224,7 @@ func (e *Engine) prompt(ctx context.Context, text string) (turnOutcome, string, 
 		c.cancel(id)
 		e.closeConn()
 		return turnCancelled, fmt.Sprintf("%s tried to use %s, which is not one of Marshal's tools. The turn was stopped.",
-			e.title, toolUsePhrase(name)), nil
+			e.titleNow(), toolUsePhrase(name)), nil
 	case <-ctx.Done():
 		c.cancel(id)
 		timer := time.NewTimer(e.cancelBound)
@@ -1248,11 +1261,11 @@ func (e *Engine) endOfTurn(stop string, err error, stderr func() string) (turnOu
 		// The agent cancelled the turn itself: nothing was lost.
 		return turnCancelled, "", nil
 	case "max_tokens", "max_turn_requests", "refusal":
-		return turnEnded, fmt.Sprintf("%s stopped this turn early: %s.", e.title, stopReasonText(stop)), nil
+		return turnEnded, fmt.Sprintf("%s stopped this turn early: %s.", e.titleNow(), stopReasonText(stop)), nil
 	}
 	// A stop reason this engine does not know is still reported: an agent that
 	// stopped for a reason of its own has not answered normally.
-	return turnEnded, fmt.Sprintf("%s stopped this turn early: %s.", e.title, stopReasonText(stop)), nil
+	return turnEnded, fmt.Sprintf("%s stopped this turn early: %s.", e.titleNow(), stopReasonText(stop)), nil
 }
 
 // lostTurn is a turn that did not end: either the agent answered with an error
@@ -1276,10 +1289,11 @@ func (e *Engine) lostTurn(err error, stderr func() string) (turnOutcome, string,
 	// The connection ended: Marshal cannot say what the turn did, and it is
 	// never sent again.
 	e.closeConn()
-	notice := fmt.Sprintf("%s stopped before answering. Its last turn may have changed files, and was not sent again.", e.title)
-	detail := fmt.Sprintf("%s stopped before answering.", e.title)
+	title := e.titleNow()
+	notice := fmt.Sprintf("%s stopped before answering. Its last turn may have changed files, and was not sent again.", title)
+	detail := fmt.Sprintf("%s stopped before answering.", title)
 	if line := lastStderrLine(stderr); line != "" {
-		detail = fmt.Sprintf("%s stopped before answering: %s", e.title, line)
+		detail = fmt.Sprintf("%s stopped before answering: %s", title, line)
 	}
 	return turnLost, notice, &refusal{message: detail, cause: ErrUncertain}
 }
@@ -1514,7 +1528,7 @@ func (e *Engine) restartText(text string) string {
 func (e *Engine) bindingWith(lastMessageID int64) db.ExternalAgentSession {
 	binding := e.binding
 	binding.Agent = e.deps.Name
-	binding.Title = e.title
+	binding.Title = e.titleNow()
 	binding.LastMessageID = lastMessageID
 	return binding
 }

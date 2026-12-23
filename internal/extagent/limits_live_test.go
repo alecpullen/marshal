@@ -28,6 +28,11 @@ func TestLiveLimitedClaude(t *testing.T) {
 	if os.Getenv("MARSHAL_CLAUDE_LIVE_TEST") != "1" {
 		t.Skip("set MARSHAL_CLAUDE_LIVE_TEST=1 to run the live check against Claude")
 	}
+	// TestMain isolates HOME for the package's tests. The agent needs the home
+	// folder that holds the sign-in the person already made, so put it back.
+	if home := os.Getenv("MARSHAL_CLAUDE_HOME"); home != "" {
+		t.Setenv("HOME", home)
+	}
 	adapter := os.Getenv("MARSHAL_CLAUDE_COMMAND")
 	if adapter == "" {
 		path, err := exec.LookPath("claude-agent-acp")

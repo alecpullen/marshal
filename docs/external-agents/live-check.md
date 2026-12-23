@@ -135,10 +135,15 @@ root:
 
 ```
 MARSHAL_CLAUDE_LIVE_TEST=1 \
+  MARSHAL_CLAUDE_HOME=$HOME \
   MARSHAL_CLAUDE_COMMAND=/path/to/claude-agent-acp \
   MARSHAL_CLAUDE_PROGRAM=claude \
   CGO_ENABLED=1 go test -tags integration ./internal/extagent -run TestLiveLimitedClaude -v -count=1
 ```
+
+`MARSHAL_CLAUDE_HOME` is the home folder that holds the sign-in: the package's
+own test setup points `HOME` at an empty folder, so without it the agent cannot
+find the account and the check fails with "Authentication required".
 
 `MARSHAL_CLAUDE_COMMAND` defaults to `claude-agent-acp` on `PATH`.
 `MARSHAL_CLAUDE_PROGRAM` is optional: set it to the `claude` CLI the adapter is

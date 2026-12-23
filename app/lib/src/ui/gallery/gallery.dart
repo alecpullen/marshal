@@ -116,6 +116,9 @@ class _GalleryState extends State<Gallery> {
         ..._section('RankedList', _rankedLists()),
         ..._section('NavRow', _navRows()),
         ..._section('NavPanel', _navPanels()),
+        ..._section('BrandMark, SearchButton', _brand()),
+        ..._section('SplitFrame, ListHeader', _splitFrames()),
+        ..._section('HoverMenu', _hoverMenus()),
         ..._section('AskCard', _asks()),
         ..._section('WhyBlock', _whyBlocks()),
         ..._section('DetailPane', _detailPanes()),
@@ -510,6 +513,52 @@ class _GalleryState extends State<Gallery> {
     Meter(label: 'studio-box', value: '6 of 8 slots', fraction: 0.75),
     Meter(label: 'Local daemon', value: '1 of 2 slots', fraction: 0.5),
     Meter.fault(label: 'vps-syd', value: 'unreachable 4m', fraction: 0),
+    Meter(label: 'week', value: '40%', fraction: 0.4, onTap: _nothing),
+  ];
+
+  static void _nothing() {}
+
+  /// Marshal's mark and the sidebar's search.
+  List<Widget> _brand() => [
+    const BrandMark(),
+    _narrow(
+      Layout.sidebarLabelled,
+      SearchButton(
+        label: 'Search or run a command',
+        shortcut: '⌘K',
+        onTap: _nothing,
+      ),
+    ),
+  ];
+
+  List<Widget> _hoverMenus() => [
+    _narrow(
+      Layout.workList,
+      HoverMenu(
+        choices: const [
+          MenuChoice('Hold', 'Keep it from starting', onSelect: null),
+        ],
+        tooltip: 'Row actions',
+        builder: (context, trailing) => Row(
+          children: [
+            const Expanded(child: Text('A row whose fact gives way to ⋯')),
+            trailing(const Text('6h')),
+          ],
+        ),
+      ),
+    ),
+  ];
+
+  /// A list column beside its page, with the column's head.
+  List<Widget> _splitFrames() => [
+    _narrow(Layout.workList, const ListHeader(title: 'Work', count: 4)),
+    SizedBox(
+      height: Space.s32 * 4,
+      child: SplitFrame(
+        list: const ListHeader(title: 'Conversations'),
+        page: const Center(child: Text('Choose a conversation')),
+      ),
+    ),
   ];
 
   /// The one chart: a single series in `fg`, and bars whose height is a
@@ -871,6 +920,18 @@ class _GalleryState extends State<Gallery> {
   ];
 
   List<Widget> _workRows() => [
+    _narrow(
+      Layout.workList,
+      WorkRow(
+        status: Status.running,
+        title: 'Checks station on the assembly line',
+        sentence: 'Implementer is working · step 4 of 7',
+        age: '40m',
+        onTap: _noop,
+        selected: true,
+        form: WorkRowForm.list,
+      ),
+    ),
     LayoutBuilder(
       builder: (context, box) {
         final form = box.maxWidth < Layout.narrow
@@ -1746,6 +1807,23 @@ class _GalleryState extends State<Gallery> {
             icon: Glyphs.gear,
             label: 'Settings',
             indent: true,
+            onTap: () {},
+          ),
+          NavRow(
+            label: 'go-service',
+            mark: Status.running,
+            count: 2,
+            menu: const [
+              MenuChoice('Project page', 'Open the project', onSelect: null),
+            ],
+            menuTooltip: 'Project actions',
+            onTap: () {},
+          ),
+          NavRow(
+            icon: Glyphs.arrow_merge,
+            label: 'Pull requests',
+            note: '1 ready',
+            noteTone: Status.ready,
             onTap: () {},
           ),
         ],

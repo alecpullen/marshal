@@ -22,6 +22,8 @@ ThreadRef _agentThread({
   String? model,
   String? provider,
   String? preset,
+  String? agent,
+  String? effort,
   DateTime? lastActive,
   List<WorkerSubagent>? subagents,
 }) => ThreadRef(
@@ -41,6 +43,8 @@ ThreadRef _agentThread({
   model: model,
   provider: provider,
   preset: preset,
+  agent: agent,
+  effort: effort,
   subagents: subagents,
 );
 
@@ -810,6 +814,27 @@ void main() {
       ).single;
 
       expect(slot.childrenLine, isNull);
+    });
+
+    test('an external agent route names the agent and its model', () {
+      final external = _agentThread(
+        id: 'a-impl',
+        agent: 'Claude Agent',
+        model: 'Opus 5.6',
+        provider: 'ollama-cloud',
+        preset: 'ollama-cloud/deepseek-v4.1-flash',
+      );
+      expect(routeLineOf(external), 'Claude Agent · Opus 5.6');
+      expect(
+        routeLineOf(_agentThread(id: 'a-impl', agent: 'Claude Agent')),
+        'Claude Agent',
+      );
+      expect(
+        routeLineOf(
+          _agentThread(id: 'a-impl', model: 'qwen3', provider: 'local'),
+        ),
+        'qwen3 · local',
+      );
     });
   });
 }

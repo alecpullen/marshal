@@ -495,6 +495,11 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	if err != nil {
 		return contract.ThreadReady{}, err
 	}
+	// The card is read, checked and written under the thread's lock, as the
+	// press and close routes are, so a press that lands while the plans are
+	// being checked is seen by the state check below and never overwritten.
+	release := svc.lockThread(rec.ID)
+	defer release()
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return contract.ThreadReady{}, threadReadyInvalid("The card needs a title.")

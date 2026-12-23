@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -581,5 +582,42 @@ func TestThreadReadyListStartsNothing(t *testing.T) {
 	}
 	if pc := fx.fleet.projectChild(fx.threads().store.WorkDir(rec.ID)); pc != nil {
 		t.Fatalf("listing started a child: %+v", pc)
+	}
+}
+
+func TestThreadReadyWaitsForTheThreadLock(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	raw, err := json.Marshal(threadReadyPlanConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release := fx.threads().lockThread(rec.ID)
+	done := make(chan error, 1)
+	go func() {
+		_, err := fx.srv.threadReadyMake(context.Background(), rec, "Card", []threadReadyPlanArgs{{
+			Document: plan1,
+			Key:      "one",
+			Config:   raw,
+		}})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		release()
+		t.Fatalf("thread_ready ran while the thread was locked: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("thread_ready: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("thread_ready did not finish after the lock was released")
 	}
 }

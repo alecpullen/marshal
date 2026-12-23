@@ -33,12 +33,16 @@ _RecallFailureKind _classifyFailure(Object error) {
       return _RecallFailureKind.accessDenied;
     }
     if (error.code == 'access_denied') return _RecallFailureKind.accessDenied;
-    if (error.code == 'source_unavailable' || error.status == 404) {
+    if (error.code == 'source_unavailable') {
       return _RecallFailureKind.sourceUnavailable;
     }
     if (error.status == 501 || error.code == 'unavailable') {
       return _RecallFailureKind.capabilityUnavailable;
     }
+    // An uncoded 404 is a host whose route does not exist (an older daemon, or
+    // a bridge that is not a daemon): the capability is missing there, not the
+    // turn. Only the coded answer above may claim a source is gone.
+    if (error.status == 404) return _RecallFailureKind.capabilityUnavailable;
   }
   return _RecallFailureKind.retryable;
 }
@@ -285,7 +289,10 @@ class ProjectRecallModel extends ChangeNotifier {
         ..._hits,
         ...(res.hits ?? const <RecallHit>[]),
       ]);
-      _unavailable = List.unmodifiable(res.unavailable ?? const <String>[]);
+      _unavailable = List.unmodifiable({
+        ..._unavailable,
+        ...(res.unavailable ?? const <String>[]),
+      });
       _nextCursor = res.nextCursor;
       notifyListeners();
     } catch (error) {
@@ -354,11 +361,11 @@ class ProjectRecallModel extends ChangeNotifier {
         loadMore: direction,
       );
       if (_disposed || gen != _detailGen) return;
+      _loadingDetail = false;
       final shown = _detail;
       if (shown == null) return;
       final shownTurns = shown.turns ?? const <RecallTurn>[];
       final added = res.turns ?? const <RecallTurn>[];
-      _loadingDetail = false;
       _detail = RecallContextResponse(
         ref: shown.ref,
         turns: List.unmodifiable(

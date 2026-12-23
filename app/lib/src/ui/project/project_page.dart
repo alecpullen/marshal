@@ -168,12 +168,10 @@ class _ProjectPageState extends State<ProjectPage> {
 
   late int _tab = _clamped(widget.initialTab);
 
-  /// The project Recall model, bound to this page's host and project root.
-  /// Built when the view first opens and disposed when the scope changes.
+  /// The open sheet's project Recall model, bound to this page's host and
+  /// project root. Built fresh for each opening and disposed when the sheet
+  /// closes or the scope changes.
   ProjectRecallModel? _recall;
-
-  /// The host/project scope the recall model was built for.
-  String _recallScope = '';
 
   String _scopeOf(ProjectPage page) => '${page.hostLabel}\n${page.model.root}';
 
@@ -212,7 +210,6 @@ class _ProjectPageState extends State<ProjectPage> {
         oldWidget.recallFor != widget.recallFor) {
       _recall?.dispose();
       _recall = null;
-      _recallScope = '';
     }
   }
 
@@ -222,6 +219,7 @@ class _ProjectPageState extends State<ProjectPage> {
     widget.model.removeListener(_changed);
     widget.access?.removeListener(_changed);
     _recall?.dispose();
+    _recall = null;
     super.dispose();
   }
 
@@ -327,17 +325,15 @@ class _ProjectPageState extends State<ProjectPage> {
   }
 
   /// Opens the read-only project Recall view under this page's host and
-  /// project. The model is built once per scope and disposed when it changes.
+  /// project. Each opening gets a fresh model, so the sheet starts with an
+  /// empty field and the closed sheet keeps no phrase, results or fetched
+  /// transcript text in memory; the model is disposed when the sheet closes.
   void _openRecall() {
     final build = widget.recallFor;
     if (build == null) return;
-    final scope = _scopeOf(widget);
-    if (_recall == null || _recallScope != scope) {
-      _recall?.dispose();
-      _recall = build(widget.hostLabel, widget.model.root);
-      _recallScope = scope;
-    }
-    final recall = _recall!;
+    _recall?.dispose();
+    final recall = build(widget.hostLabel, widget.model.root);
+    _recall = recall;
     unawaited(
       Sheet.show<void>(
         context,
@@ -350,7 +346,12 @@ class _ProjectPageState extends State<ProjectPage> {
             projectLabel: widget.model.name,
           ),
         ),
-      ),
+      ).whenComplete(() {
+        if (identical(_recall, recall)) {
+          _recall = null;
+          recall.dispose();
+        }
+      }),
     );
   }
 

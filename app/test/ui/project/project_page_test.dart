@@ -1769,7 +1769,6 @@ void main() {
     await _pumpTall(
       tester,
       ProjectPage(
-        key: const ValueKey('a'),
         model: _model(root: '/home/u/alpha', name: 'alpha'),
         hostLabel: 'box',
         now: _now,
@@ -1782,15 +1781,16 @@ void main() {
     expect(built, ['box:/home/u/alpha']);
     expect(find.textContaining('alpha · box'), findsWidgets);
     expect(find.text('Search conversations'), findsOneWidget);
-    await tester.tap(find.byTooltip('Close'));
-    await tester.pumpAndSettle();
+    expect(
+      tester.widget<EditableText>(find.byType(EditableText)).controller.text,
+      '',
+    );
 
-    // Switching the page to another host and project rebuilds the model for
-    // the new scope, discarding the old one.
+    // Switching the same page to another host and project disposes the open
+    // scope's model, discarding its query, results and pending reads.
     await _pumpTall(
       tester,
       ProjectPage(
-        key: const ValueKey('b'),
         model: _model(root: '/home/u/beta', name: 'beta'),
         hostLabel: 'studio',
         now: _now,
@@ -1798,10 +1798,33 @@ void main() {
       ),
     );
     await tester.pump();
+    expect(() => models.first.addListener(() {}), throwsFlutterError);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(() => models.first.addListener(() {}), throwsFlutterError);
+
+    // Reopening in the new scope builds its own model and starts empty.
     await tester.tap(find.text('Search past conversations'));
     await tester.pumpAndSettle();
     expect(built, ['box:/home/u/alpha', 'studio:/home/u/beta']);
     expect(models, hasLength(2));
     expect(find.textContaining('beta · studio'), findsWidgets);
+    expect(
+      tester.widget<EditableText>(find.byType(EditableText)).controller.text,
+      '',
+    );
+
+    // Closing and reopening the same scope builds a fresh model, so the sheet
+    // always starts with an empty field.
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(() => models.last.addListener(() {}), throwsFlutterError);
+    await tester.tap(find.text('Search past conversations'));
+    await tester.pumpAndSettle();
+    expect(models, hasLength(3));
+    expect(
+      tester.widget<EditableText>(find.byType(EditableText)).controller.text,
+      '',
+    );
   });
 }

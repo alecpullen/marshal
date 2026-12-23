@@ -234,14 +234,14 @@ func TestProjectRecallDriverRefusesViewerAndForeignRef(t *testing.T) {
 	var viewerRes acpwire.RecallResult
 	if err := viewerConn.Call(ctx, acpwire.MethodProjectRecall, acpwire.ProjectRecallParams{
 		Query: "project recall quartz",
-	}, &viewerRes); err == nil {
-		t.Fatal("viewer project/recall returned no error")
+	}, &viewerRes); err == nil || !strings.Contains(err.Error(), "a viewer connection cannot start or load a session") {
+		t.Fatalf("viewer project/recall = %v, want the viewer's lifecycle refusal", err)
 	}
 	var viewerCtx acpwire.RecallContext
 	if err := viewerConn.Call(ctx, acpwire.MethodProjectRecallContext, acpwire.ProjectRecallContextParams{
 		Ref: acpwire.RecallRef{SessionID: "closed", MessageID: 1, Role: "user", Live: true},
-	}, &viewerCtx); err == nil {
-		t.Fatal("viewer project/recall_context returned no error")
+	}, &viewerCtx); err == nil || !strings.Contains(err.Error(), "a viewer connection cannot start or load a session") {
+		t.Fatalf("viewer project/recall_context = %v, want the viewer's lifecycle refusal", err)
 	}
 	if viewerStarts.Load() != 0 {
 		t.Errorf("viewer refusal started %d runtimes", viewerStarts.Load())

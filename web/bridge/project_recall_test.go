@@ -263,6 +263,17 @@ func TestProjectRecallHTTPBoundReads(t *testing.T) {
 		t.Fatalf("unsupported child: %d %s", rec.Code, rec.Body.String())
 	}
 
+	// A failed upstream read that does not name a missing source is retryable.
+	agents[rootA].refusals = map[string]*childError{
+		"project/recall": {Code: -32000, Message: "history read failed"},
+	}
+	rec = doReq(t, s, http.MethodPost, "/api/projects/recall", map[string]any{
+		"project": rootA, "query": "my phrase",
+	}, nil)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "retryable") {
+		t.Fatalf("failed upstream read: %d %s", rec.Code, rec.Body.String())
+	}
+
 	// Unregistered projects are refused with no child at all.
 	rec = doReq(t, s, http.MethodPost, "/api/projects/recall", map[string]any{
 		"project": filepath.Join(t.TempDir(), "nope"), "query": "my phrase",

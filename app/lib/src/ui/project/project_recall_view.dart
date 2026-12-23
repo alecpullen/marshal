@@ -112,25 +112,27 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
     if (forced != null) return _stateMessage(forced);
     if (m.accessDenied) {
       return StateMessage.unreadable(
-        what: 'Access denied',
+        what: 'Access to past conversations',
         reason:
-            'This project\'s past conversations are not available to you on '
-            '${widget.hostLabel}.',
+            'Access denied for this project on ${widget.hostLabel}. You no '
+            'longer have access to its stored conversations.',
       );
     }
     if (m.featureUnavailable) {
       return StateMessage.unreadable(
-        what: 'Project Recall is not available on ${widget.hostLabel}',
-        reason: 'This host does not support searching past conversations.',
+        what: 'Project Recall',
+        reason:
+            'Not available on ${widget.hostLabel}: this host does not support '
+            'searching past conversations.',
       );
     }
     if (m.disconnected) {
       final phrase = m.submitted;
       return StateMessage.unreadable(
-        what: 'Disconnected from ${widget.hostLabel}',
+        what: 'The connection to ${widget.hostLabel}',
         reason: phrase.isEmpty
-            ? 'The connection closed.'
-            : 'Search "$phrase" again to reload the results.',
+            ? 'Disconnected. The connection closed.'
+            : 'Disconnected. Search "$phrase" again to reload the results.',
         action: phrase.isEmpty ? null : StateAction('Try again', onTap: _retry),
       );
     }
@@ -194,10 +196,10 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
         ],
         if (m.sourceUnavailable) ...[
           const StateMessage.unreadable(
-            what: 'Source unavailable',
+            what: 'This turn',
             reason:
-                'That turn is no longer in this project\'s history. Run the '
-                'search again to refresh the matches.',
+                'Source unavailable: that turn is no longer in this project\'s '
+                'history. Run the search again to refresh the matches.',
           ),
           const SizedBox(height: Space.s8),
         ],
@@ -256,7 +258,7 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
   ) {
     final e = Ember.of(context);
     final turns = ctx.turns ?? const <RecallTurn>[];
-    var matched = 0;
+    var matched = -1;
     for (var i = 0; i < turns.length; i++) {
       if (turns[i].matched == true) matched = i;
     }
@@ -297,10 +299,12 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
                 Text(
                   '${i == matched
                       ? 'Match'
+                      : matched < 0
+                      ? 'Turn'
                       : i < matched
                       ? 'Before'
                       : 'After'}'
-                  ' · ${turns[i].ref.role} · ${_meta(turns[i].ref)}',
+                  ' · ${_meta(turns[i].ref)}',
                   style: e.caption.tint(e.muted),
                 ),
                 const SizedBox(height: Space.s4),

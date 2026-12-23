@@ -407,6 +407,85 @@ void main() {
     expect(find.textContaining('we gone match'), findsNothing);
     expect(find.textContaining('we kept match'), findsOneWidget);
     expect(find.textContaining('Source unavailable'), findsOneWidget);
+    expect(find.textContaining('This turn is not available'), findsOneWidget);
+  });
+
+  testWidgets('uncoded 404 is unavailable capability, not a vanished source', (
+    tester,
+  ) async {
+    final model = ProjectRecallModel(
+      client: BridgeClient(
+        _RecallTransport(
+          (request) async => _json({'error': 'not a daemon'}, status: 404),
+        ),
+      ),
+      project: '/home/u/alpha',
+    );
+    await _pump(tester, model);
+    await _submit(tester, 'phrase');
+    expect(model.featureUnavailable, isTrue);
+    expect(model.sourceUnavailable, isFalse);
+    expect(
+      find.textContaining('Project Recall is not available'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('whitespace submission makes no request', (tester) async {
+    final transport = _RecallTransport(
+      (request) async => _json({'hits': <Object?>[], 'total': 0}),
+    );
+    final model = ProjectRecallModel(
+      client: BridgeClient(transport),
+      project: '/home/u/alpha',
+    );
+    await _pump(tester, model);
+    await _submit(tester, '   ');
+    await tester.pump();
+    expect(transport.requests, isEmpty);
+    expect(model.submitted, '');
+  });
+
+  testWidgets('complete empty search shows no matches', (tester) async {
+    final model = ProjectRecallModel(
+      client: BridgeClient(
+        _RecallTransport(
+          (request) async => _json({
+            'hits': <Object?>[],
+            'unavailable': <String>[],
+            'total': 0,
+          }),
+        ),
+      ),
+      project: '/home/u/alpha',
+    );
+    await _pump(tester, model);
+    await _submit(tester, 'phrase');
+    expect(model.completeEmpty, isTrue);
+    expect(
+      find.textContaining(
+        "No matches in this project's live transcripts and archived generations",
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('live hit metadata names the live turn', (tester) async {
+    final model = ProjectRecallModel(
+      client: BridgeClient(
+        _RecallTransport(
+          (request) async => _json({
+            'hits': [_hitJson(_ref(3, live: true), 'live match')],
+            'total': 1,
+          }),
+        ),
+      ),
+      project: '/home/u/alpha',
+    );
+    await _pump(tester, model);
+    await _submit(tester, 'phrase');
+    expect(find.textContaining('live turn 3'), findsOneWidget);
+    expect(find.textContaining('generation'), findsNothing);
   });
 
   testWidgets('detail and expansion use the exact edge', (tester) async {
@@ -517,7 +596,8 @@ void main() {
     expect(model.disconnected, isTrue);
     expect(model.hits, isEmpty);
     expect(model.submitted, 'phrase');
-    expect(find.textContaining('Disconnected from local'), findsOneWidget);
+    expect(find.textContaining('The connection to local'), findsOneWidget);
+    expect(find.textContaining('Disconnected.'), findsOneWidget);
     fail = false;
     await tester.tap(find.text('Try again'));
     await tester.pump();
@@ -562,7 +642,14 @@ void main() {
     await _submit(tester, 'phrase');
     expect(unavailable.featureUnavailable, isTrue);
     expect(
-      find.textContaining('Project Recall is not available on local'),
+      find.textContaining('Project Recall is not available'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining(
+        'Not available on local: this host does not support searching past '
+        'conversations.',
+      ),
       findsOneWidget,
     );
 

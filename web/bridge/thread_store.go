@@ -65,14 +65,18 @@ type threadRecord struct {
 	Failure     string            `json:"failure,omitempty"` // the last failure's reason
 	RestartedAt *time.Time        `json:"restartedAt,omitempty"`
 	// NoticeRequestID is the pending request the restart notice was added to,
-	// kept so a retry after a crash fingerprints the same body.
-	NoticeRequestID string          `json:"noticeRequestId,omitempty"`
-	StartedBy       *contract.Actor `json:"startedBy,omitempty"`
-	RequestID       string          `json:"requestId"`
-	Digest          string          `json:"digest"` // of the create request
-	Revision        uint64          `json:"revision"`
-	CreatedAt       time.Time       `json:"createdAt"`
-	ActiveAt        time.Time       `json:"activeAt"`
+	// and NoticeFingerprint is the digest of that noticed body. Both are kept so
+	// a retry after a crash fingerprints the same body, and so a duplicate of a
+	// delivered noticed message is proven by the receipt rather than
+	// reconstructed from the recent list.
+	NoticeRequestID   string          `json:"noticeRequestId,omitempty"`
+	NoticeFingerprint string          `json:"noticeFingerprint,omitempty"`
+	StartedBy         *contract.Actor `json:"startedBy,omitempty"`
+	RequestID         string          `json:"requestId"`
+	Digest            string          `json:"digest"` // of the create request
+	Revision          uint64          `json:"revision"`
+	CreatedAt         time.Time       `json:"createdAt"`
+	ActiveAt          time.Time       `json:"activeAt"`
 }
 
 // threadStore owns threads on disk. Every mutation is serialized under one
@@ -449,6 +453,55 @@ func (s *threadStore) DropPending(id, requestID string) error {
 	}
 	if !ok || msg.RequestID != requestID {
 		return nil
+	}
+	path := filepath.Join(s.dir, id, threadPendingName)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: remove pending message: %v", ErrCoordinatorUnavailable, err)
+	}
+	return nil
+}
+
+// ResolveDeliveredPending removes the waiting message when its request ID is
+// requestID, adding its text to the recent messages unless that text is already
+// among them. It is for a message whose delivery a receipt proves and whose
+// clear may or may not have run before a crash. It is idempotent.
+func (s *threadStore) ResolveDeliveredPending(id, requestID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.records[id]; !ok {
+		return errThreadNotFound
+	}
+	msg, ok, err := s.readPendingLocked(id)
+	if err != nil {
+		return err
+	}
+	if !ok || msg.RequestID != requestID {
+		return nil
+	}
+	text := truncateThreadText(msg.Text, threadRecentLimit)
+	recent, err := s.readRecentLocked(id)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, prior := range recent {
+		if prior == text {
+			found = true
+			break
+		}
+	}
+	if !found {
+		recent = append(recent, text)
+		if len(recent) > threadRecentCount {
+			recent = recent[len(recent)-threadRecentCount:]
+		}
+		data, err := json.Marshal(recent)
+		if err != nil {
+			return fmt.Errorf("%w: encode recent messages: %v", ErrCoordinatorUnavailable, err)
+		}
+		if err := coordinatorWriteAtomic(filepath.Join(s.dir, id, threadRecentName), data); err != nil {
+			return err
+		}
 	}
 	path := filepath.Join(s.dir, id, threadPendingName)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

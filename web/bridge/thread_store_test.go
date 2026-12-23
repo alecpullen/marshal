@@ -175,6 +175,51 @@ func TestThreadStoreDropsOnlyItsOwnMessage(t *testing.T) {
 	}
 }
 
+// TestThreadStoreResolvesADeliveredPending pins that a proven delivery removes
+// the waiting message, records its text once even across a repeat, and ignores
+// a foreign request ID.
+func TestThreadStoreResolvesADeliveredPending(t *testing.T) {
+	store, _, _ := newThreadStoreFixture(t)
+	rec, _, err := store.Create(contract.ThreadCreateRequest{
+		Message: contract.PromptRequest{RequestID: "req-1", Text: "the first message"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := store.ResolveDeliveredPending(rec.ID, "someone-else"); err != nil {
+		t.Fatalf("ResolveDeliveredPending with another id: %v", err)
+	}
+	if msg, ok, err := store.Pending(rec.ID); err != nil || !ok || msg.RequestID != "req-1" {
+		t.Fatalf("pending after foreign resolve = (%+v, %v, %v), want it still waiting", msg, ok, err)
+	}
+	if recent, err := store.Recent(rec.ID); err != nil || len(recent) != 0 {
+		t.Fatalf("recent after foreign resolve = (%+v, %v), want none", recent, err)
+	}
+	if err := store.ResolveDeliveredPending(rec.ID, "req-1"); err != nil {
+		t.Fatalf("ResolveDeliveredPending: %v", err)
+	}
+	if _, ok, err := store.Pending(rec.ID); err != nil || ok {
+		t.Fatalf("pending after resolve = (%v, %v), want none", ok, err)
+	}
+	recent, err := store.Recent(rec.ID)
+	if err != nil {
+		t.Fatalf("Recent: %v", err)
+	}
+	if len(recent) != 1 || recent[0] != "the first message" {
+		t.Fatalf("recent after resolve = %+v, want the message once", recent)
+	}
+	// A retry that put the same message back resolves without a second entry.
+	if err := store.PutPending(rec.ID, contract.PromptRequest{RequestID: "req-1", Text: "the first message"}); err != nil {
+		t.Fatalf("PutPending again: %v", err)
+	}
+	if err := store.ResolveDeliveredPending(rec.ID, "req-1"); err != nil {
+		t.Fatalf("ResolveDeliveredPending again: %v", err)
+	}
+	if recent, err := store.Recent(rec.ID); err != nil || len(recent) != 1 {
+		t.Fatalf("recent after repeat resolve = (%+v, %v), want one entry", recent, err)
+	}
+}
+
 func TestThreadStoreClearsOnlyItsOwnMessage(t *testing.T) {
 	store, _, _ := newThreadStoreFixture(t)
 	rec, _, err := store.Create(contract.ThreadCreateRequest{

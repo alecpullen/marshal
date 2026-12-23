@@ -790,6 +790,72 @@ func TestThreadRetriedNoticedMessageStaysHealthy(t *testing.T) {
 	}
 }
 
+// TestThreadRetriedNoticedMessageAfterALaterMessageStaysHealthy pins that the
+// notice proof does not depend on the recent list: a duplicate of the noticed
+// message that arrives after a later message was delivered still resolves
+// quietly.
+func TestThreadRetriedNoticedMessageAfterALaterMessageStaysHealthy(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	child := fx.child(workDir)
+	child.mu.Lock()
+	child.refusals = map[string]*childError{
+		"session/resume": {Code: rpcServerError, Message: "unknown session: s-1"},
+	}
+	child.mu.Unlock()
+	pc := fx.f.projectChild(workDir)
+	pc.mu.Lock()
+	reg := pc.reg
+	pc.mu.Unlock()
+	current, _ := fx.store().Get(rec.ID)
+	reg.forget(current.SessionID)
+
+	// The noticed message, then a later message.
+	fx.now = fx.now.Add(time.Minute)
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+		t.Fatalf("PutPending noticed: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the noticed message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok && len(child.calls("session/prompt")) == 2
+	})
+	fx.now = fx.now.Add(time.Minute)
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-3", Text: "third"}); err != nil {
+		t.Fatalf("PutPending later: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the later message to clear", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok && len(child.calls("session/prompt")) == 3
+	})
+	// The person's client retries the noticed message after the later one.
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+		t.Fatalf("PutPending retry: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the retried message to resolve", func() bool {
+		_, ok, _ := fx.store().Pending(rec.ID)
+		return !ok
+	})
+	current, _ = fx.store().Get(rec.ID)
+	if current.Failure != "" {
+		t.Fatalf("failure after the retry = %q, want empty", current.Failure)
+	}
+	if got := len(child.calls("session/prompt")); got != 3 {
+		t.Fatalf("session/prompt sent %d times, want 3", got)
+	}
+}
+
 // TestThreadTitleFollowsTheSession pins that the generated title replaces the
 // first line, and never a title the person gave.
 func TestThreadTitleFollowsTheSession(t *testing.T) {

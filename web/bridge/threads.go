@@ -376,6 +376,7 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 			r.SessionID = replacement
 			r.RestartedAt = &now
 			r.NoticeRequestID = ""
+			r.NoticeFingerprint = ""
 			return true
 		})
 		if uerr != nil {
@@ -433,7 +434,6 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	// so a retry after a crash hashes the same body as the receipt it wrote.
 	noticeWanted := current.NoticeRequestID == msg.RequestID ||
 		(current.RestartedAt != nil && current.ActiveAt.Before(*current.RestartedAt))
-	noticeApplied := false
 	if noticeWanted {
 		recent, rerr := svc.store.Recent(id)
 		if rerr != nil {
@@ -455,43 +455,36 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 			return
 		}
 		body.Text = composeThreadNotice(recent, msg.Text)
-		noticeApplied = true
+		// Record the noticed body's digest before the send, so a crash at any
+		// later point leaves a receipt whose fingerprint can be matched against
+		// a durable fact rather than against the mutable recent list.
+		fingerprint := sendFingerprint(contract.SendOperationPrompt, body)
+		if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
+			if r.NoticeRequestID == msg.RequestID && r.NoticeFingerprint == fingerprint {
+				return false
+			}
+			r.NoticeRequestID = msg.RequestID
+			r.NoticeFingerprint = fingerprint
+			return true
+		}); uerr != nil {
+			slog.Default().Warn("webbridge: thread notice marker could not be recorded", "thread", id, "err", uerr)
+		}
 	}
 	admission, err := s.admitPrompt(reg, current.SessionID, body, current.StartedBy)
 	if err != nil {
 		switch {
 		case errors.Is(err, errSendRequestConflict):
 			// A duplicate of a message that was delivered with the restart
-			// notice: the receipt holds the notice-composed body, so recompose
-			// it and compare before calling this a real conflict.
-			if current.RestartedAt != nil && admission.receipt.Fingerprint != "" {
-				if recent, rerr := svc.store.Recent(id); rerr == nil {
-					// The message itself may already be at the tail of the
-					// recent list, from the clear that recorded its delivery;
-					// the notice body was composed before that.
-					if n := len(recent); n > 0 && recent[n-1] == truncateThreadText(msg.Text, threadRecentLimit) {
-						recent = recent[:n-1]
-					}
-					noticed := msg
-					noticed.Text = composeThreadNotice(recent, msg.Text)
-					if sendFingerprint(contract.SendOperationPrompt, noticed) == admission.receipt.Fingerprint {
-						if derr := svc.store.DropPending(id, msg.RequestID); derr != nil {
-							slog.Default().Warn("webbridge: thread message could not be dropped", "thread", id, "err", derr)
-						}
-						if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
-							if r.NoticeRequestID != msg.RequestID {
-								return false
-							}
-							r.NoticeRequestID = ""
-							return true
-						}); uerr != nil {
-							slog.Default().Warn("webbridge: thread notice marker could not be cleared", "thread", id, "err", uerr)
-						}
-						svc.reset(id)
-						s.threadUpdated()
-						return
-					}
+			// notice: the receipt's fingerprint matches the noticed body
+			// recorded in the thread, so the send already happened.
+			if current.NoticeRequestID == msg.RequestID && current.NoticeFingerprint != "" &&
+				current.NoticeFingerprint == admission.receipt.Fingerprint {
+				if derr := svc.store.ResolveDeliveredPending(id, msg.RequestID); derr != nil {
+					slog.Default().Warn("webbridge: thread message could not be resolved", "thread", id, "err", derr)
 				}
+				svc.reset(id)
+				s.threadUpdated()
+				return
 			}
 			// A receipt already holds this request ID for different content, so
 			// nothing proves this message was sent. Record why, then drop the
@@ -539,10 +532,6 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 			s.threadTurnEnded(id, current.SessionID, requestID)
 		}()
 	}
-	noticeID := ""
-	if noticeApplied {
-		noticeID = msg.RequestID
-	}
 	if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
 		if r.Closed {
 			return false
@@ -550,10 +539,6 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 		changed := false
 		if r.Failure != "" {
 			r.Failure = ""
-			changed = true
-		}
-		if r.NoticeRequestID != noticeID {
-			r.NoticeRequestID = noticeID
 			changed = true
 		}
 		r.ActiveAt = svc.now().UTC()
@@ -564,18 +549,6 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	}
 	if err := svc.store.ClearPending(id, msg.RequestID); err != nil {
 		slog.Default().Warn("webbridge: thread message could not be cleared", "thread", id, "err", err)
-	} else if noticeApplied {
-		// The pending message is gone, so the notice marker has served its
-		// purpose; clearing it keeps a later request ID from inheriting it.
-		if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
-			if r.NoticeRequestID != msg.RequestID {
-				return false
-			}
-			r.NoticeRequestID = ""
-			return true
-		}); uerr != nil {
-			slog.Default().Warn("webbridge: thread notice marker could not be cleared", "thread", id, "err", uerr)
-		}
 	}
 	svc.reset(id)
 	s.threadUpdated()

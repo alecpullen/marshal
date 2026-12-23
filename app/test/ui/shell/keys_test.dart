@@ -8,8 +8,8 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/now/now_place.dart';
+import 'package:marshal_app/src/ui/places/work_place.dart';
 import 'package:marshal_app/src/ui/shell/keys.dart';
-import 'package:marshal_app/src/ui/shell/search_popover.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
@@ -18,11 +18,11 @@ import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
 import '../../support/fake_services.dart';
 
-/// The shell's keys (F9 decision 6, Studio redesign D5): `⌘N` starts work
-/// from anywhere, `⌘1` opens Now, `⌘2` opens Needs you in Now, and none of
-/// them fires while a composer has the keyboard. The key table is also
-/// checked on its own, so renaming a place's visible words can never quietly
-/// move a shortcut.
+/// The shell's keys (F9 decision 6, Studio redesign D5, R7): `⌘N` starts work
+/// from anywhere, `⌘1` opens Now, `⌘2` opens Work, `⌘K` opens the command
+/// palette, and none of `⌘N`/`⌘2` fires while a composer has the keyboard. The
+/// key table is also checked on its own, so renaming a place's visible words
+/// can never quietly move a shortcut.
 StackSnapshot _snapshot() => const StackSnapshot(
   sessionID: 'a-1',
   rev: 1,
@@ -154,7 +154,7 @@ void main() {
     expect(tester.widget<NowPlace>(find.byType(NowPlace)).showNeeds, isFalse);
   });
 
-  testWidgets('⌘2 opens Needs you in Now', (tester) async {
+  testWidgets('⌘2 opens Work', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -171,17 +171,20 @@ void main() {
         brightness: Brightness.light,
         home: Studio(
           services: fakeServices(store: fixture.store, inbox: inboxModel),
-          initialPlace: const Place.floor(),
+          initialPlace: const Place.now(),
         ),
       ),
     );
     await settleIo(tester);
-    expect(find.byType(NowPlace), findsNothing);
+    expect(find.byType(NowPlace), findsOneWidget);
+    expect(find.byType(WorkPlace), findsNothing);
 
     await sendMeta(tester, LogicalKeyboardKey.digit2);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
 
-    expect(find.byType(NowPlace), findsOneWidget);
-    expect(tester.widget<NowPlace>(find.byType(NowPlace)).showNeeds, isTrue);
+    expect(find.byType(WorkPlace), findsOneWidget);
+    expect(find.byType(NowPlace), findsNothing);
   });
 
   testWidgets('⌘N does nothing while a composer has focus', (tester) async {
@@ -431,7 +434,7 @@ void main() {
     await settleIo(tester);
 
     // `⌘2` typed into a focused composer belongs to the field, not to the
-    // shell: the thread stays on screen instead of navigating to Needs you
+    // shell: the thread stays on screen instead of navigating to Work
     // mid-sentence.
     await tester.tap(
       find.descendant(
@@ -443,10 +446,11 @@ void main() {
     await sendMeta(tester, LogicalKeyboardKey.digit2);
 
     expect(find.byType(NowPlace), findsNothing);
+    expect(find.byType(WorkPlace), findsNothing);
     expect(find.byType(ThreadComposer), findsOneWidget);
   });
 
-  testWidgets('⌘K focuses search', (tester) async {
+  testWidgets('⌘K opens the palette and escape closes it', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -468,29 +472,27 @@ void main() {
       ),
     );
     await settleIo(tester);
-
-    // The bar's search field holds no keyboard until it is asked for, and the
-    // sidebar has no field of its own.
-    final search = find.descendant(
-      of: find.byType(SearchPopover),
-      matching: find.byType(EditableText),
-    );
-    expect(tester.widget<EditableText>(search).focusNode.hasFocus, isFalse);
-    expect(
-      find.descendant(
-        of: find.byType(Sidebar),
-        matching: find.byType(EditableText),
-      ),
-      findsNothing,
-    );
+    expect(find.byType(CommandPalette), findsNothing);
 
     await sendMeta(tester, LogicalKeyboardKey.keyK);
 
-    // `⌘K` is the search's own key wherever a person is (f9-parity decision 6).
-    expect(tester.widget<EditableText>(search).focusNode.hasFocus, isTrue);
+    expect(find.byType(CommandPalette), findsOneWidget);
+    // The palette lists places and the two commands, and the list's own field
+    // holds the keyboard.
+    expect(find.text('Now'), findsWidgets);
+    final field = find.descendant(
+      of: find.byType(CommandPalette),
+      matching: find.byType(EditableText),
+    );
+    expect(tester.widget<EditableText>(field).focusNode.hasFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+
+    expect(find.byType(CommandPalette), findsNothing);
   });
 
-  testWidgets('⌘K from the composer keeps draft and does not navigate', (
+  testWidgets('⌘K from the composer keeps draft, and escape returns focus', (
     tester,
   ) async {
     // At or above Layout.medium the search is in the labelled sidebar; below
@@ -545,15 +547,28 @@ void main() {
     expect(tester.widget<EditableText>(composer).focusNode.hasFocus, isTrue);
 
     await sendMeta(tester, LogicalKeyboardKey.keyK);
+    await tester.pump();
 
-    // `⌘K` never navigates away from the thread and preserves the draft.
+    // `⌘K` never navigates away from the thread and preserves the draft: the
+    // palette opens over it, with its own field focused.
+    expect(find.byType(CommandPalette), findsOneWidget);
     expect(find.byType(ThreadComposer), findsOneWidget);
     expect(find.text('half a thought'), findsOneWidget);
-    final search = find.descendant(
-      of: find.byType(SearchPopover),
+    final paletteField = find.descendant(
+      of: find.byType(CommandPalette),
       matching: find.byType(EditableText),
     );
-    expect(tester.widget<EditableText>(search).focusNode.hasFocus, isTrue);
+    expect(
+      tester.widget<EditableText>(paletteField).focusNode.hasFocus,
+      isTrue,
+    );
+
+    // Escape closes the palette and gives the keyboard back to the composer.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(CommandPalette), findsNothing);
+    expect(tester.widget<EditableText>(composer).focusNode.hasFocus, isTrue);
   });
 
   testWidgets('opening a thread reads its access', (tester) async {
@@ -613,9 +628,9 @@ void main() {
   });
 
   test('the shortcuts keep their destinations', () {
-    // Studio redesign D5, task 6: ⌘1 opens Now, ⌘2 opens Needs you in Now,
-    // and ⌘3 opens Pull requests, and the intents are the ones the shell
-    // answers (f9-parity decision 6, FF-5).
+    // Studio redesign D5 and R7: ⌘1 opens Now, ⌘2 opens Work, ⌘3 opens Pull
+    // requests, and ⌘K opens the command palette; the intents are the ones
+    // the shell answers (f9-parity decision 6, FF-5).
     expect(
       shellShortcuts[const SingleActivator(
         LogicalKeyboardKey.digit1,
@@ -628,7 +643,7 @@ void main() {
         LogicalKeyboardKey.digit2,
         meta: true,
       )],
-      isA<GoInboxIntent>(),
+      isA<GoFloorIntent>(),
     );
     expect(
       shellShortcuts[const SingleActivator(
@@ -636,6 +651,13 @@ void main() {
         meta: true,
       )],
       isA<GoPullsIntent>(),
+    );
+    expect(
+      shellShortcuts[const SingleActivator(
+        LogicalKeyboardKey.keyK,
+        meta: true,
+      )],
+      isA<OpenPaletteIntent>(),
     );
   });
 

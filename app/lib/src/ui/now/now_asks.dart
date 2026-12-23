@@ -251,6 +251,77 @@ class NowAskDesk {
     ];
   }
 
+  /// Every action [entry] admits right now, for the palette (R7): the item's
+  /// own asks through its [ItemAskController] (every action, not only the two
+  /// a row draws), or the inbox ask's own actions as its card offers them —
+  /// all of them, not only the one or two a row has room for.
+  ///
+  /// An action that needs words or collected fields (a reply, a multi-question
+  /// answer) selects the row, where the pane's card collects them, rather than
+  /// posting an empty answer. Everything else presses the same answer path the
+  /// card does.
+  List<AskAction> allActions(BuildContext context, NowEntry entry) {
+    final controller = controllerFor(entry);
+    if (controller != null) {
+      final all = controller.allActions(context);
+      return all.isEmpty ? [answerAction(entry)] : all;
+    }
+    final ask = entry.ask;
+    if (ask == null || entry.kind != NowGroupKind.needsYou) {
+      return rowActions(context, entry);
+    }
+    final sending = ask.state == inbox.AskState.sending;
+    final offered = ask.answeredInThread
+        ? [
+            for (final action in ask.actions)
+              if (action.kind == inbox.AskActionKind.open) action,
+          ]
+        : ask.actions;
+    if (offered.isEmpty) return [answerAction(entry)];
+    return [
+      for (final action in offered)
+        AskAction(
+          action.label,
+          primary: action.primary,
+          note: action.note,
+          onTap: sending ? null : _allActionTap(entry, ask, action),
+        ),
+    ];
+  }
+
+  /// What one inbox ask action does when the palette runs it: an `open` opens
+  /// what it names, a reply or a multi-question answer selects the row so the
+  /// pane collects it, and every other action posts through the one answer
+  /// path the card uses.
+  VoidCallback? _allActionTap(
+    NowEntry entry,
+    inbox.Ask ask,
+    inbox.AskAction action,
+  ) {
+    switch (action.kind) {
+      case inbox.AskActionKind.open:
+        final opens = action.opens;
+        if (opens != null && opens.isNotEmpty) {
+          final openItem = _onOpenItem;
+          return openItem == null ? null : () => openItem(entry.host, opens);
+        }
+        final openPage = _onOpenFullPage;
+        return openPage == null ? null : () => openPage(entry);
+      case inbox.AskActionKind.reply:
+      case inbox.AskActionKind.answer:
+        final select = _onSelect;
+        return select == null ? null : () => select(entry);
+      case inbox.AskActionKind.option:
+      case inbox.AskActionKind.decline:
+      case inbox.AskActionKind.retry:
+      case inbox.AskActionKind.dismiss:
+      case inbox.AskActionKind.overrideBudget:
+        final post = _onAnswer;
+        if (post == null) return null;
+        return () => unawaited(post(ask, action));
+    }
+  }
+
   /// *Answer*: it selects the row, where the pane collects the answer.
   AskAction answerAction(NowEntry entry, {String label = 'Answer'}) =>
       AskAction(label, primary: true, onTap: () => _onSelect?.call(entry));

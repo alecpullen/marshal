@@ -85,6 +85,13 @@ func runHelperChild(mode string) {
 		runHelperListener(addr)
 		return
 	}
+	if mode == "stubborn" {
+		// Survive the SIGTERM a recycle sends, so ending this generation takes
+		// the escalation to SIGKILL. This must run before the ready line below:
+		// TestRecycleEscalatesAStubbornGeneration signals as soon as it reads
+		// that line, so a later Ignore would lose the race.
+		signal.Ignore(syscall.SIGTERM)
+	}
 	fmt.Fprintln(os.Stderr, "helper ready")
 	// "orphan-pipe" spawns a grandchild that inherits this process's stdout
 	// — the bridge's stdout pipe — and keeps it open, records both pids on
@@ -117,11 +124,6 @@ func runHelperChild(mode string) {
 	if mode == "hold-pipe" {
 		time.Sleep(30 * time.Second)
 		return
-	}
-	if mode == "stubborn" {
-		// Survive the SIGTERM a recycle sends, so ending this generation
-		// takes the escalation to SIGKILL.
-		signal.Ignore(syscall.SIGTERM)
 	}
 	if mode == "notify" {
 		fmt.Println(`{"jsonrpc":"2.0","method":"helper/ready","params":{"pid":1}}`)

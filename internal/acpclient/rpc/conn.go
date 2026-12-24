@@ -185,6 +185,8 @@ func (c *Conn) Err() error {
 type Error struct {
 	Code    int
 	Message string
+	// Data is the error's structured payload, or nil when it carried none.
+	Data json.RawMessage
 }
 
 // Error returns the message.
@@ -434,6 +436,11 @@ func Errorf(code int, format string, args ...any) error {
 	return &codeError{code: code, message: fmt.Sprintf(format, args...)}
 }
 
+// DataError is Errorf with a structured payload, for a handler's answer.
+func DataError(code int, message string, data json.RawMessage) error {
+	return &codeError{code: code, message: message, data: data}
+}
+
 // answerError shapes a handler's error as the agent reads errors: an
 // *acpwire.Error travels as -32000 with its own encoding as data, a coded
 // error keeps its code, and anything else is an internal error.
@@ -448,10 +455,14 @@ func answerError(err error) map[string]any {
 			"data":    wired,
 		}
 	case errors.As(err, &coded):
-		return map[string]any{
+		frame := map[string]any{
 			"code":    coded.code,
 			"message": coded.message,
 		}
+		if len(coded.data) > 0 {
+			frame["data"] = coded.data
+		}
+		return frame
 	default:
 		return map[string]any{
 			"code":    -32603,
@@ -480,13 +491,18 @@ func decodeResponseError(raw json.RawMessage) error {
 			return &wired
 		}
 	}
-	return &Error{Code: obj.Code, Message: obj.Message}
+	var data json.RawMessage
+	if len(obj.Data) > 0 && string(bytes.TrimSpace(obj.Data)) != "null" {
+		data = obj.Data
+	}
+	return &Error{Code: obj.Code, Message: obj.Message, Data: data}
 }
 
 // codeError is an error with a JSON-RPC code but no acpwire code.
 type codeError struct {
 	code    int
 	message string
+	data    json.RawMessage
 }
 
 // Error returns the message.

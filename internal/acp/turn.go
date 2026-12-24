@@ -17,6 +17,7 @@ import (
 	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/db"
+	"marshal/internal/extagent"
 	"marshal/internal/interaction"
 	"marshal/internal/llm/routing"
 	"marshal/internal/oauth"
@@ -1630,6 +1631,18 @@ func resultOrError(runErr error, slot *activeTurn) (any, error) {
 		// server-generated, so they are safe to expose per F-SEC-37 —
 		// without this the client gets an opaque -32603 "internal error"
 		// and the actual cause exists only in the server's stderr log.
+		var limit *extagent.LimitError
+		if errors.As(runErr, &limit) {
+			// An external agent's account or service refused the turn for
+			// now: the failure keeps its sentence, and carries the structured
+			// limit so a supervising client can pause the agent by its own
+			// data rather than by its wording.
+			if data, err := json.Marshal(struct {
+				AgentLimit acpwire.AgentLimit `json:"agentLimit"`
+			}{limit.Limit}); err == nil {
+				return nil, &jsonRPCError{Code: serverError, Message: fmt.Sprintf("turn failed: %v", runErr), Data: data}
+			}
+		}
 		return nil, serverErrorf("turn failed: %v", runErr)
 	}
 	return PromptTurnResult{StopReason: "end_turn"}, nil

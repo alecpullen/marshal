@@ -460,10 +460,15 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
 /// [running] is whether the session is working, when the caller knows: false
 /// means every turn has finished, true that the last one is running until its
 /// answer lands, and null that only the tree's own live nodes say.
+///
+/// [waiting] is whether the last turn is waiting for the person. Such a turn
+/// has not ended: its last step is drawn as the current one, with its text,
+/// and it is not the running turn.
 ({List<ReadingEntry> entries, String? runningTurn}) readingLayout(
   StackStore store,
   ThreadViewState view, {
   bool? running,
+  bool waiting = false,
 }) {
   final entries = <ReadingEntry>[];
   String? runningTurn;
@@ -477,9 +482,13 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
       return running == true && turn.answer == null && turn.end == null;
     }
 
-    turn.sort(running: isRunning);
+    bool hasNotEnded(_Turn turn) => turn.answer == null && turn.end == null;
+    bool waitingNow(_Turn turn) =>
+        waiting && last && running != true && hasNotEnded(turn);
+    turn.sort(running: (t) => isRunning(t) || waitingNow(t));
     final live = isRunning(turn);
     if (live) runningTurn = turnId;
+    final waits = !live && waitingNow(turn);
 
     ReadingEntry entry(
       ReadingKind kind,
@@ -614,7 +623,7 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
     }
 
     final held = view.held(turnId);
-    if (live || held) {
+    if (live || held || waits) {
       final steps = turn.steps;
       final current = steps.isEmpty ? null : steps.last;
       final finished = steps.isEmpty

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
+
 import '../../model/age.dart';
 import '../../model/factory_job.dart';
 import '../../model/factory_store.dart';
@@ -287,6 +289,7 @@ class Transcript extends StatefulWidget {
     this.turnHeader,
     this.turnFooter,
     this.tail,
+    this.empty,
     this.restAtTail = false,
     this.workHeading,
     this.links,
@@ -393,6 +396,11 @@ class Transcript extends StatefulWidget {
 
   /// What is drawn after the last turn, or alone when there is none.
   final Widget? tail;
+
+  /// What is drawn in place of the rows when there are none, above any asks
+  /// and [tail]: a transcript that could not be read says why while the
+  /// thread's card and asks stay reachable (spec F4).
+  final Widget? empty;
 
   /// Whether [tail] is what the transcript opens on: a finished one is then
   /// put at its end rather than at its last answer.
@@ -565,14 +573,24 @@ class _TranscriptState extends State<Transcript> {
       ];
       return;
     }
-    var layout = readingLayout(widget.store, view, running: widget.running);
+    var layout = readingLayout(
+      widget.store,
+      view,
+      running: widget.running,
+      waiting: widget.asks.isNotEmpty,
+    );
     final before = _runningTurn;
     if (before != null &&
         layout.runningTurn != before &&
         !view.held(before) &&
         (!view.following || _openedStepIn(before))) {
       view.hold(before);
-      layout = readingLayout(widget.store, view, running: widget.running);
+      layout = readingLayout(
+        widget.store,
+        view,
+        running: widget.running,
+        waiting: widget.asks.isNotEmpty,
+      );
     }
     _runningTurn = layout.runningTurn;
     _entries = layout.entries;
@@ -850,7 +868,11 @@ class _TranscriptState extends State<Transcript> {
         _recompute();
       }
     }
-    if (widget.running == false &&
+    if (widget.empty != null) {
+      // A reason standing in place of the rows is read at the top, whatever
+      // the thread is doing: it must not be scrolled out above a tall tail.
+      _restSoon();
+    } else if (widget.running == false &&
         widget.view.following &&
         widget.view.scrollOffset == null &&
         widget.view.anchor == null &&
@@ -895,13 +917,20 @@ class _TranscriptState extends State<Transcript> {
         widget.view.following = true;
       }
     }
+    // A waiting turn's layout follows the asks, which come from another model
+    // than the thread's running flag: a question arriving must reopen the
+    // last step even when the thread already reads as not running.
+    if (!listEquals(old.asks, widget.asks)) _recompute();
     if (old.job != widget.job || old.store != widget.store) {
       if (old.store != widget.store) _releaseItem();
       _readJob();
     }
     // What a caller draws after a turn arrives without a row of its own, so a
-    // person at the live end is kept there.
-    if (widget.view.following &&
+    // person at the live end is kept there. A reason standing in place of the
+    // rows instead rests at the top, where it can be read above the tail.
+    if (widget.empty != null) {
+      if (old.empty == null) _restSoon();
+    } else if (widget.view.following &&
         (widget.turnFooter != null || widget.tail != null)) {
       _followSoon();
     }
@@ -936,9 +965,14 @@ class _TranscriptState extends State<Transcript> {
     _recompute();
     _readJob();
     final grew = _rows.length != before || _entries.length != drawn;
-    // A new turn is the person's own next message: it is followed again.
-    if (_rested && !replay && widget.store.roots.length > roots && roots > 0) {
+    // A new turn is the person's own next message: it is followed again. So
+    // is the first tree to arrive after an empty state (a failed open that
+    // was retried): its list rested at the top awaiting it.
+    if (_rested &&
+        (!replay || roots == 0) &&
+        widget.store.roots.length > roots) {
       _rested = false;
+      _restedAt = null;
       widget.view.following = true;
     }
     setState(() {});
@@ -1117,7 +1151,17 @@ class _TranscriptState extends State<Transcript> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_controller.hasClients) return;
       final position = _controller.position;
-      if (position.maxScrollExtent <= 0) return;
+      if (position.maxScrollExtent <= 0) {
+        // A reason over a list too short to scroll still rests at the top, so
+        // it stays in view when what follows it grows.
+        if (widget.empty != null) {
+          widget.view.following = false;
+          _rested = true;
+          _restedAt = 0;
+          setState(() {});
+        }
+        return;
+      }
       if (widget.store.roots.length <= 1) {
         _controller.jumpTo(0);
         widget.view.following = false;
@@ -1699,10 +1743,13 @@ class _TranscriptState extends State<Transcript> {
 
   /// The asks alone, when the transcript has no row to pin them to: the same
   /// [_PinnedAsk] the rows carry, so a thread that has not happened yet still
-  /// offers what is waiting on the person.
+  /// offers what is waiting on the person. What [Transcript.empty] says, when
+  /// the rows are missing rather than not written yet, leads them.
   Widget _asksAlone() {
     final asks = _allAsks;
     final tail = widget.tail;
+    final empty = widget.empty;
+    final lead = empty == null ? 0 : 1;
     return ListView.builder(
       key: _listKey,
       controller: _controller,
@@ -1710,9 +1757,22 @@ class _TranscriptState extends State<Transcript> {
         horizontal: Layout.pageSide,
         vertical: Space.s12,
       ),
-      itemCount: asks.length + (tail == null ? 0 : 1),
+      itemCount: lead + asks.length + (tail == null ? 0 : 1),
       itemBuilder: (context, index) {
-        if (index == asks.length) {
+        if (index < lead) {
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: Layout.reading),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: Space.s24),
+                child: empty,
+              ),
+            ),
+          );
+        }
+        final at = index - lead;
+        if (at == asks.length) {
           return Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
@@ -1721,7 +1781,7 @@ class _TranscriptState extends State<Transcript> {
             ),
           );
         }
-        final ask = asks[index];
+        final ask = asks[at];
         return Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(

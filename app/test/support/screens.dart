@@ -3711,6 +3711,24 @@ List<HostPlanUsage> _planHosts({bool stale = false}) => [
             ),
           ],
         ),
+        contract.ProviderUsage(
+          provider: 'agent:claude',
+          plan: 'pro',
+          observedAt: _planTime(shellNow.subtract(const Duration(minutes: 3))),
+          source: 'poll',
+          windows: [
+            contract.UsageWindow(
+              label: '5 hours',
+              used: .48,
+              resetAt: _planTime(shellNow.add(const Duration(hours: 7))),
+            ),
+            contract.UsageWindow(
+              label: 'week',
+              used: .341,
+              resetAt: _planTime(shellNow.add(const Duration(days: 3))),
+            ),
+          ],
+        ),
       ],
     ),
   ),
@@ -15099,7 +15117,7 @@ RouteChangeReport _routeChangeReport() => const RouteChangeReport(
 Widget _usageMenuScreen({StateKind? state}) {
   const rows = [
     UsageMenuRow(
-      provider: 'ollama-cloud',
+      provider: 'Ollama Cloud',
       age: '4m',
       windows: [
         UsageMenuWindow(label: '5 hours', fraction: .72, resetAt: '14:00'),
@@ -15107,7 +15125,7 @@ Widget _usageMenuScreen({StateKind? state}) {
       ],
     ),
     UsageMenuRow(
-      provider: 'ollama-cloud-pro',
+      provider: 'Ollama Cloud Pro',
       plan: 'pro',
       age: '4m',
       windows: [
@@ -15119,12 +15137,21 @@ Widget _usageMenuScreen({StateKind? state}) {
       ],
     ),
     UsageMenuRow(
-      provider: 'chatgpt',
+      provider: 'Chatgpt',
       plan: 'plus',
       age: '2m',
       windows: [
         UsageMenuWindow(label: '5 hours', fraction: .94, resetAt: '12:41'),
         UsageMenuWindow(label: 'week', fraction: .5, resetAt: 'Wed'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'Claude agent',
+      plan: 'pro',
+      age: '3m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .48, resetAt: '16:20'),
+        UsageMenuWindow(label: 'week', fraction: .341, resetAt: 'Sun'),
       ],
     ),
   ];

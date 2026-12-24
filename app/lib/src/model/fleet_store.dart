@@ -59,6 +59,8 @@ class FleetStore extends ChangeNotifier {
   final _states = <String, _HostState>{};
   final _wiring = <String, _HostWiring>{};
   final _read = <String>{};
+  final _identities = <String, CallerIdentity>{};
+  final _identityReads = <String, Future<CallerIdentity?>>{};
   bool _sawDiscovery = false;
   bool _disposed = false;
 
@@ -287,6 +289,43 @@ class FleetStore extends ChangeNotifier {
       if (group.root == root) return group.error;
     }
     return null;
+  }
+
+  /// Who [host]'s daemon attributes this caller to (`GET /api/identity`), read
+  /// once for the whole app and shared by every picker that suggests an
+  /// account. A failed read is not remembered, so a later ask tries again;
+  /// an older daemon answers null.
+  Future<CallerIdentity?> identity(String host) {
+    final known = _identities[host];
+    if (known != null) return Future.value(known);
+    final pending = _identityReads[host];
+    if (pending != null) return pending;
+    final owner = _ownerOf(host);
+    if (owner == null) return Future.value(null);
+    final read = () async {
+      try {
+        final value = await owner.client.identity();
+        if (_isCurrentOwner(owner)) _identities[host] = value;
+        return _isCurrentOwner(owner) ? value : null;
+      } catch (_) {
+        return null;
+      } finally {
+        _identityReads.remove(host);
+      }
+    }();
+    _identityReads[host] = read;
+    return read;
+  }
+
+  /// The login of the person asking on [host], for suggesting their account:
+  /// the identity's trusted name, or null when it names nobody, is not trusted
+  /// or the caller is the daemon's owner.
+  Future<String?> person(String host) async {
+    final id = await identity(host);
+    if (id == null || !id.trusted) return null;
+    if (id.actor.kind == 'owner') return null;
+    final name = (id.actor.name ?? '').trim();
+    return name.isEmpty ? null : name;
   }
 
   /// What the app can reach of [host] now. A host nothing discovered is

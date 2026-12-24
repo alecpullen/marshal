@@ -8,6 +8,14 @@ void main() {
     expect(providerDisplayName('agent:claude/opus'), 'Claude agent (opus)');
   });
 
+  test("an account's usage is named", () {
+    expect(providerDisplayName('agent:claude@sam'), 'Claude agent (sam)');
+    expect(
+      providerDisplayName('agent:claude@sam/opus'),
+      'Claude agent (sam, opus)',
+    );
+  });
+
   test('an agent name edge case keeps its shape', () {
     expect(providerDisplayName('agent:claude/'), 'Claude agent');
     expect(

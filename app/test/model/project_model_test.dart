@@ -82,6 +82,7 @@ class Scripted {
 
   ProjectModel model({
     Future<ExternalAgents> Function()? readAgents,
+    Future<String?> Function()? person,
     Future<List<ModelChoice>> Function()? readModels,
   }) => ProjectModel(
     root: '/home/u/alpha',
@@ -98,9 +99,34 @@ class Scripted {
       return ProjectSettingsVersion(settings: settings, etag: currentTag);
     },
     readAgents: readAgents,
+    person: person,
     readModels: readModels,
   );
 }
+
+/// A host whose Claude agent has two accounts, Sam's and Bob's.
+ExternalAgents claudeAccounts() => ExternalAgents.fromJson({
+  'agents': {
+    'claude': {'command': 'claude', 'title': 'Claude Agent', 'plans': true},
+    'claude@sam': {
+      'command': 'claude',
+      'title': 'Claude Agent (Sam)',
+      'plans': true,
+      'accountOf': 'claude',
+      'person': 'sam@example.com',
+    },
+    'claude@bob': {
+      'command': 'claude',
+      'title': 'Claude Agent (Bob)',
+      'plans': true,
+      'accountOf': 'claude',
+      'person': 'bob@example.com',
+    },
+  },
+  'detected': <Object?>[],
+  'projects': <Object?>[],
+  'keyStore': 'keychain',
+});
 
 /// One host's configured external agents, as the bridge lists them: the
 /// catalog's title for a known program, and the entry's name beside it.
@@ -303,6 +329,41 @@ void main() {
     expect((written['routing'] as Map<String, dynamic>)['model'], 'kept');
     expect(model.draft!.agent, 'claude');
     expect(model.dirty, isFalse);
+  });
+
+  test(
+    'the account that belongs to you is preferred for the agent row',
+    () async {
+      final fixture = Scripted(settings: stored(agent: 'claude'));
+      final model = fixture.model(
+        readAgents: () async => claudeAccounts(),
+        person: () async => 'sam@example.com',
+      );
+      addTearDown(model.dispose);
+      await model.load();
+
+      expect(model.draft!.agent, 'claude@sam');
+      expect(
+        [for (final agent in model.configuredAgents) (agent.name, agent.title)],
+        [
+          ('claude', 'Claude Agent'),
+          ('claude@bob', 'Claude Agent (Bob)'),
+          ('claude@sam', 'Claude Agent (Sam)'),
+        ],
+      );
+    },
+  );
+
+  test("a draft's own account is not replaced", () async {
+    final fixture = Scripted(settings: stored(agent: 'claude@bob'));
+    final model = fixture.model(
+      readAgents: () async => claudeAccounts(),
+      person: () async => 'sam@example.com',
+    );
+    addTearDown(model.dispose);
+    await model.load();
+
+    expect(model.draft!.agent, 'claude@bob');
   });
 
   test('an unrelated save keeps an agent this host does not have', () async {

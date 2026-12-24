@@ -92,6 +92,29 @@ void main() {
     ),
   ]);
 
+  test('the identity is read once for the whole app', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    fixture.bridges['local']!.reply(
+      'GET',
+      '/api/identity',
+      const FakeReply(
+        200,
+        headers: {'content-type': 'application/json'},
+        body:
+            '{"actor":{"kind":"user","name":"sam@example.com"},'
+            '"configured":true,"trusted":true}',
+      ),
+    );
+
+    expect(await fixture.store.person('local'), 'sam@example.com');
+    expect(await fixture.store.person('local'), 'sam@example.com');
+    final reads = fixture
+        .requests('local')
+        .where((request) => request.uri == '/api/identity');
+    expect(reads, hasLength(1));
+  });
+
   test('snapshot populates', () async {
     final fixture = await fixtureWith();
     await fixture.refresh();

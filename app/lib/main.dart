@@ -601,7 +601,16 @@ Future<void> main([List<String> args = const []]) async {
             if (drafts != null && draft != null) {
               drafts.adopt(draft);
             }
+            var agents = const <String, ExternalAgent>{};
+            try {
+              agents = Map.unmodifiable((await client.externalAgents()).agents);
+            } catch (_) {
+              // A host whose agents cannot be read suggests none.
+            }
+            final person = await store.person(host);
             return HandoffModel(
+              agents: agents,
+              person: person,
               defaults: defaults,
               projectRoot: project,
               title: title,
@@ -713,6 +722,7 @@ Future<void> main([List<String> args = const []]) async {
             host: host,
             setup: store.setup(host),
             setupOf: store.setup,
+            person: () => store.person(host),
           );
         }
         // The thread's host opens it, then the first live host — which is
@@ -910,6 +920,9 @@ Future<void> main([List<String> args = const []]) async {
           // The Defaults tab's Agent row offers this host's configured
           // agents, read from the same client as the rest of the page.
           readAgents: () => client.externalAgents(root: root),
+          // The identity Access reads, shared once for the app, for
+          // suggesting the person's own account.
+          person: () => store.person(host),
           // The Defaults tab's model pickers offer the refs this host
           // serves, read the same way the retry card reads them.
           readModels: () => retryModelChoices(client),
@@ -1291,7 +1304,11 @@ Map<String, NewWorkRoutes> _newWorkRoutes(
     if (!live) continue;
     final projects = store.projects(host: owner.name);
     if (projects.isEmpty) continue;
-    routes[owner.name] = NewWorkRoutes.forProject(projects.first, owner.client);
+    routes[owner.name] = NewWorkRoutes.forProject(
+      projects.first,
+      owner.client,
+      person: () => store.person(owner.name),
+    );
   }
   return routes;
 }

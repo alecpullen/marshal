@@ -15,12 +15,19 @@ String providerDisplayName(String provider) {
   if (provider.startsWith(agentPrefix)) {
     final rest = provider.substring(agentPrefix.length);
     final slash = rest.indexOf('/');
-    final agent = slash < 0 ? rest : rest.substring(0, slash);
+    final fullAgent = slash < 0 ? rest : rest.substring(0, slash);
     final model = slash < 0 ? '' : rest.substring(slash + 1);
+    final at = fullAgent.indexOf('@');
+    final agent = at < 0 ? fullAgent : fullAgent.substring(0, at);
+    final account = at < 0 ? '' : fullAgent.substring(at + 1);
     final name = providerDisplayName(agent);
-    if (name.isEmpty) return provider;
+    if (name.isEmpty && account.isEmpty) return provider;
     final base = '$name agent';
-    return model.isEmpty ? base : '$base ($model)';
+    final detail = [
+      if (account.isNotEmpty) account,
+      if (model.isNotEmpty) model,
+    ];
+    return detail.isEmpty ? base : '$base (${detail.join(', ')})';
   }
   final host = RegExp(r'^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$')
       .hasMatch(provider);

@@ -139,9 +139,13 @@ HandoffModel _handoff({
     FactoryCreate request,
   )?
   handoffSnapshot,
+  Map<String, ExternalAgent> agents = const {},
+  String? person,
 }) {
   final drafts_ = created ?? <FactoryCreate>[];
   return HandoffModel(
+    agents: agents,
+    person: person,
     defaults: defaults,
     projectRoot: '/home/u/marshal',
     title: title,
@@ -818,6 +822,34 @@ void main() {
       });
     },
   );
+
+  test('an inherited agent route starts on your account', () {
+    final model = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        implementerRouting: {'agent': 'claude'},
+        expectedChecks: _build,
+      ),
+      agents: const {
+        'claude': ExternalAgent(
+          command: 'claude',
+          title: 'Claude Agent',
+          plans: true,
+        ),
+        'claude@sam': ExternalAgent(
+          command: 'claude',
+          title: 'Claude Agent (Sam)',
+          plans: true,
+          accountOf: 'claude',
+          person: 'sam@example.com',
+        ),
+      },
+      person: 'sam@example.com',
+    );
+    addTearDown(model.dispose);
+
+    expect(model.draft.config.implementerRouting, {'agent': 'claude@sam'});
+  });
 
   test('the environment is the host when the project has no workspace', () {
     final model = _handoff(defaults: _approvable());

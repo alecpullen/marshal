@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart' show ProjectSettingsVersion;
 import '../client/contract.g.dart';
 import '../client/transport.dart' show BridgeFailure;
+import 'agent_accounts.dart';
 import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'handoff_model.dart' show FieldSource, OcrProfile, ocrDisclosureOf;
@@ -806,6 +807,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     Future<List<Schedule>> Function()? readSchedules,
     Future<List<WatchInfo>> Function()? readWatches,
     Future<ExternalAgents> Function()? readAgents,
+    Future<String?> Function()? person,
     Future<List<ModelChoice>> Function()? readModels,
     Future<List<Repo>> Function()? readRepos,
     Future<CommitStatusContexts> Function(String repoID, String? branch)?
@@ -820,6 +822,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
        _readSchedules = readSchedules,
        _readWatches = readWatches,
        _readAgents = readAgents,
+       _readPerson = person,
        _readModels = readModels,
        _readRepos = readRepos,
        _readStatusContexts = readStatusContexts,
@@ -859,6 +862,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// The host's external agents, read for the Defaults tab's Agent row. Null
   /// leaves the row offering Marshal alone.
   final Future<ExternalAgents> Function()? _readAgents;
+
+  /// Who is asking on this host, for suggesting their account when the Agent
+  /// row starts on an agent they have not chosen here before.
+  final Future<String?> Function()? _readPerson;
 
   /// The models the host serves, read for the Defaults tab's model pickers.
   /// Null leaves each picker offering the ref it already holds, which is what
@@ -917,6 +924,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// Agent row offers them. Empty until a read answers, and after one that
   /// fails: the row then offers Marshal alone.
   List<ProjectAgent> _agents = const [];
+  Map<String, ExternalAgent> _agentEntries = const {};
   List<ModelChoice> _models = const [];
 
   /// The Open Code Review profiles the host offered on the last settings read.
@@ -1214,6 +1222,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     if (read == null) return;
     try {
       final answer = await read();
+      _agentEntries = Map.unmodifiable(answer.agents);
       _agents = List.unmodifiable(
         [
           for (final entry in answer.agents.entries)
@@ -1227,10 +1236,33 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
           (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
         ),
       );
+      String? person;
+      try {
+        person = await _readPerson?.call();
+      } catch (_) {
+        person = null;
+      }
+      _preferAccount(person);
     } catch (_) {
       _agents = const [];
+      _agentEntries = const {};
     }
     notifyListeners();
+  }
+
+  /// When the draft holds the project's agent default untouched, and that
+  /// default names an agent rather than one of its accounts, starts the picker
+  /// on the account that belongs to the person asking. A draft's own account,
+  /// or a name the person edited, is kept as it is.
+  void _preferAccount(String? person) {
+    final draft = _draft;
+    final stored = _stored;
+    if (draft == null || stored == null) return;
+    final held = draft.agent.trim();
+    if (held.isEmpty || held != (stored.agent ?? '').trim()) return;
+    final next = preferredAccount(_agentEntries, held, person);
+    if (next == held) return;
+    _draft = draft.copyWith(agent: next);
   }
 
   /// Reads the project's schedules and its agents' watches, each filtered to

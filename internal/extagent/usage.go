@@ -2,6 +2,7 @@ package extagent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -71,7 +72,7 @@ type promptUsage struct {
 // reported: nothing here fails a turn.
 func decodePromptUsage(rawUsage, rawModelUsage json.RawMessage) promptUsage {
 	var out promptUsage
-	if len(rawUsage) > 0 {
+	if usageReported(rawUsage) {
 		if err := json.Unmarshal(rawUsage, &out.usage); err == nil {
 			out.hasUsage = true
 		}
@@ -82,6 +83,26 @@ func decodePromptUsage(rawUsage, rawModelUsage json.RawMessage) promptUsage {
 		}
 	}
 	return out
+}
+
+// usageReported reports whether the answer's usage part is an object carrying
+// at least one token count. JSON null — which an adapter writes when it has
+// nothing to report — and an empty object are both "not reported": unmarshalling
+// null into a struct would otherwise leave a zeroed value and read as a known zero.
+func usageReported(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return false
+	}
+	for _, key := range []string{"inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens"} {
+		if v, ok := fields[key]; ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return true
+		}
+	}
+	return false
 }
 
 // modelUsageOf reads the model_usage rows out of an answer's _meta: nil when

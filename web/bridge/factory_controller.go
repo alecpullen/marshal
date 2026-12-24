@@ -6617,6 +6617,12 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if err := c.passStep("refuseWorkerRequests", func() error { return c.refuseWorkerRequests(ctx) }); err != nil {
 		return err
 	}
+	// A worker waiting on a person's permission is a person's time. The journal
+	// records when the pass saw the wait start and end, after the factory has
+	// answered the requests that are its own, so those never read as a wait.
+	if err := c.passStep("recordWorkerPermissions", func() error { return c.recordWorkerPermissions(ctx) }); err != nil {
+		return err
+	}
 	// A merge declined for a moved target goes ahead on the updated head once
 	// it is ready again, when nothing revoked it (factory_merge_target.go).
 	if err := c.passStep("carryMergeRequests", func() error { return c.carryMergeRequests(ctx) }); err != nil {

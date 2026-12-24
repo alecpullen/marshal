@@ -21,6 +21,8 @@ import (
 
 func TestEnvironmentPassesOnlyTheList(t *testing.T) {
 	const key = "ANTHROPIC_API_KEY"
+	// A factory worker runs this repository's tests with the variable set.
+	t.Setenv(agentEnvVar, "")
 	t.Setenv(key, "sk-ant-a-key-marshal-keeps-for-itself")
 	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
 
@@ -48,6 +50,42 @@ func TestEnvironmentPassesOnlyTheList(t *testing.T) {
 		if !slices.Contains(named, want) {
 			t.Errorf("Environment with EnvPass does not pass %q; it answered %q", want, named)
 		}
+	}
+}
+
+// Environment passes the variables a worker's environment lists for its agent,
+// and never a MARSHAL_ name or the listing variable itself.
+func TestEnvironmentPassesWhatTheWorkerWasGiven(t *testing.T) {
+	t.Setenv(agentEnvVar, "GOFLAGS,GOTMPDIR,MARSHAL_DATA_DIR,,TMPDIR")
+	t.Setenv("GOFLAGS", "-trimpath")
+	t.Setenv("GOTMPDIR", "/tmp/worker-gotmp")
+	t.Setenv("TMPDIR", "/tmp/worker-tmp")
+	t.Setenv("MARSHAL_DATA_DIR", "/tmp/marshal-data")
+
+	env := Environment(config.ExternalAgentConfig{}, os.LookupEnv)
+	for _, want := range []string{"GOFLAGS=-trimpath", "GOTMPDIR=/tmp/worker-gotmp", "TMPDIR=/tmp/worker-tmp"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("Environment does not pass %q; it answered %q", want, env)
+		}
+	}
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "MARSHAL_") {
+			t.Errorf("Environment passed a MARSHAL_ variable %q", entry)
+		}
+	}
+}
+
+// The agent's own configured settings beat what the worker was given.
+func TestTheAgentsOwnSettingsBeatTheWorkers(t *testing.T) {
+	t.Setenv(agentEnvVar, "GOFLAGS")
+	t.Setenv("GOFLAGS", "-trimpath")
+	cfg := config.ExternalAgentConfig{Env: map[string]string{"GOFLAGS": "-mod=vendor"}}
+	env := Environment(cfg, os.LookupEnv)
+	if !slices.Contains(env, "GOFLAGS=-mod=vendor") {
+		t.Errorf("the agent's own GOFLAGS did not win; it answered %q", env)
+	}
+	if slices.Contains(env, "GOFLAGS=-trimpath") {
+		t.Errorf("the worker's GOFLAGS was passed beside the agent's own")
 	}
 }
 

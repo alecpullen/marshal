@@ -634,6 +634,21 @@ void main() {
       );
     });
 
+    test('a worker permission wait reads as the person’s', () {
+      expect(
+        entryOf('worker_permission', 'Run go test?').text,
+        'The worker asked for your permission: Run go test?',
+      );
+      expect(
+        entryOf('worker_permission', '').text,
+        'The worker asked for your permission',
+      );
+      expect(
+        entryOf('worker_permission_settled', '').text,
+        "The worker's permission request was answered",
+      );
+    });
+
     test('an unknown kind keeps the bridge’s words', () {
       final entry = entryOf(
         'a_kind_from_a_newer_bridge',

@@ -312,6 +312,10 @@ type MarshalSessionBinding struct {
 	// binding that names one has no CoordinatorTaskID and reaches only the
 	// thread's own projects.
 	ThreadID string `json:"threadId,omitempty"`
+	// External says an external agent runs this session. It only narrows the
+	// access: an external binding is held to externalTools and never carries
+	// the person's decisions.
+	External bool `json:"external,omitempty"`
 }
 
 // MarshalConnectionStatus is what the control plane reports about one built-in

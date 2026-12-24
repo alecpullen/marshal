@@ -740,12 +740,19 @@ type MarshalEnrollment struct {
 	Status    MarshalStatus
 	Token     string
 	ExpiresAt time.Time
+	// External is whether the daemon's binding was limited as an external
+	// agent's session. An answer that does not say it is an older daemon that
+	// would give the full access.
+	External bool
 }
 
 // marshalEnrollRequest is the enrollment request body.
 type marshalEnrollRequest struct {
 	ProjectRoot string `json:"projectRoot,omitempty"`
 	SessionID   string `json:"sessionId"`
+	// External says an external agent runs this session. It only narrows the
+	// access.
+	External bool `json:"external,omitempty"`
 }
 
 // marshalEnrollAnswer is the bridge's answer, field for field.
@@ -761,6 +768,8 @@ type marshalEnrollAnswer struct {
 	Token      string   `json:"token,omitempty"`
 	ExpiresAt  string   `json:"expiresAt,omitempty"`
 	Candidates []string `json:"candidates,omitempty"`
+	// External is the binding being limited, as the server accepted it.
+	External bool `json:"external,omitempty"`
 }
 
 // DiscoverMarshal reads the instance this client talks to: its identity, the
@@ -792,16 +801,17 @@ func (c *Client) marshalInstanceOf(info Info) (MarshalInstance, error) {
 // EnrollMarshal asks this instance to bind one session. root is the project root
 // the caller resolved (Marshal's project identity anchors at the git root), not
 // a path a model supplied; the instance resolves the rest of the association
-// itself.
+// itself. external says an external agent runs the session, which only narrows
+// the access.
 //
 // The route is served on the daemon's owner-only socket, where only the owner
 // can reach it. Every failure this returns leaves the session that asked
 // working.
-func (c *Client) EnrollMarshal(ctx context.Context, root, sessionID string) (MarshalEnrollment, error) {
+func (c *Client) EnrollMarshal(ctx context.Context, root, sessionID string, external bool) (MarshalEnrollment, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return MarshalEnrollment{}, fmt.Errorf("%w: no session to enroll", ErrMarshalUnsupported)
 	}
-	body, err := json.Marshal(marshalEnrollRequest{ProjectRoot: root, SessionID: sessionID})
+	body, err := json.Marshal(marshalEnrollRequest{ProjectRoot: root, SessionID: sessionID, External: external})
 	if err != nil {
 		return MarshalEnrollment{}, fmt.Errorf("encode enrollment request: %w", err)
 	}
@@ -869,7 +879,8 @@ func (c *Client) EnrollMarshal(ctx context.Context, root, sessionID string) (Mar
 			Role:       out.Role,
 			Candidates: out.Candidates,
 		},
-		Token: out.Token,
+		Token:    out.Token,
+		External: out.External,
 	}
 	if out.ExpiresAt != "" {
 		if expiresAt, err := time.Parse(time.RFC3339, out.ExpiresAt); err == nil {

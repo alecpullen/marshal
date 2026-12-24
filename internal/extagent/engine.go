@@ -54,6 +54,10 @@ type Deps struct {
 	// Limits holds the session to Marshal's own tools over one MCP server. nil
 	// is an ordinary session.
 	Limits *Limits
+	// Server is the one MCP server an ordinary session's agent is given:
+	// Marshal's tools, limited to the session's project and access. Limits
+	// wins when both are set.
+	Server *Server
 }
 
 // Option changes what New builds beyond its Deps.
@@ -159,6 +163,15 @@ type Engine struct {
 	// the restart text. The run goroutine alone touches it.
 	restartPending bool
 
+	// turnCtx is the context of the turn now running, nil between turns. A
+	// tool call that changes something is only admitted inside a turn, and
+	// ends with it. Guarded by mu.
+	turnCtx context.Context
+
+	// serverNotices are the sentences an ordinary session's server has already
+	// said about itself, so a later process does not repeat one. Guarded by mu.
+	serverNotices map[string]bool
+
 	// The binding is what the Store holds, as this engine last read or wrote
 	// it. The run goroutine alone touches it, as it does the config the running
 	// process was started from and the title the agent is named by.
@@ -179,6 +192,11 @@ func New(d Deps, opts ...Option) *Engine {
 	logger := d.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if d.Limits != nil {
+		// A limited session has its own server declaration; a Server given
+		// beside it is ignored so the two cannot disagree.
+		d.Server = nil
 	}
 	e := &Engine{
 		deps:        d,
@@ -352,6 +370,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 	// A limited session is held to Marshal's tools: the agent must be one whose
 	// adapter the limits were proved on, and its version must be new enough.
 	limited := e.deps.Limits != nil
+	server := e.deps.Server
 	kind := ""
 	var known Known
 	if limited {
@@ -364,6 +383,13 @@ func (e *Engine) ensure(ctx context.Context) error {
 		}
 		known = found
 		kind = found.Limits
+	} else if server != nil {
+		// An ordinary session keeps the agent's own tools. Its limits form is
+		// still read when the agent has one, so a Marshal tool's own name can
+		// be read from the adapter's _meta.
+		if found, ok := catalogForCommand(cfg.Command); ok {
+			kind = found.Limits
+		}
 	}
 
 	binding, ok, err := e.load()
@@ -428,6 +454,14 @@ func (e *Engine) ensure(ctx context.Context) error {
 	spec, err := key.spec(title, cfg, e.deps.Secrets)
 	if err != nil {
 		return err
+	}
+	// Marshal's tools are prepared before the agent starts: a server that
+	// cannot be prepared never fails the session, it says so once.
+	if server != nil && server.Prepare != nil {
+		prepareCtx, cancelPrepare := context.WithTimeout(ctx, serverPrepareBound)
+		sentence := server.Prepare(prepareCtx)
+		cancelPrepare()
+		e.noticeOnce(sentence)
 	}
 	transport, stderr, err := e.dial(ctx, spec, root)
 	if err != nil {
@@ -505,7 +539,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 	loaded := false
 	var result sessionResult
 	if binding.SessionID != "" && init.AgentCapabilities.LoadSession {
-		loadedResult, err := c.loadSession(ctx, binding.SessionID, root, e.deps.Limits, kind)
+		loadedResult, err := c.loadSession(ctx, binding.SessionID, root, e.deps.Limits, server, kind)
 		if err != nil {
 			e.log.Debug("external agent: the agent could not load its session; starting one",
 				"agent", e.deps.Name, "error", err)
@@ -516,7 +550,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 		}
 	}
 	if sessionID == "" {
-		created, err := c.newSession(ctx, root, e.deps.Limits, kind)
+		created, err := c.newSession(ctx, root, e.deps.Limits, server, kind)
 		if err != nil {
 			e.closeConn()
 			return err
@@ -540,6 +574,17 @@ func (e *Engine) ensure(ctx context.Context) error {
 		if connectedErr != nil {
 			e.closeConn()
 			return fmt.Errorf("%s did not connect to Marshal's tools, so nothing was sent.", title)
+		}
+	}
+	// An ordinary session goes on even when its agent never lists Marshal's
+	// tools: the person's own agent works without them, and the transcript
+	// says so once.
+	if !limited && server != nil && server.Connected != nil {
+		waitCtx, cancelWait := context.WithTimeout(ctx, serverConnectBound)
+		connectedErr := server.Connected(waitCtx)
+		cancelWait()
+		if connectedErr != nil {
+			e.noticeOnce(fmt.Sprintf("%s did not connect to Marshal's tools, so it works without them.", title))
 		}
 	}
 	set := modesOf(result)
@@ -851,11 +896,20 @@ func (e *Engine) turn(ctx context.Context, text string) (turnOutcome, error) {
 	tr.kind = e.kind
 	e.mu.Unlock()
 	tr.limited = e.deps.Limits != nil
+	tr.marshal = tr.limited || e.deps.Server != nil
 	if tr.limited {
 		tr.onViolation = e.stopForTool
 	}
 	e.beginTurn()
 	defer e.endTurn()
+	e.mu.Lock()
+	e.turnCtx = ctx
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.turnCtx = nil
+		e.mu.Unlock()
+	}()
 	e.setTranscript(tr)
 
 	if err := e.applyMode(ctx); err != nil {
@@ -1372,6 +1426,11 @@ func (e *Engine) request(ctx context.Context, method string, params json.RawMess
 	if e.deps.Limits != nil && method == methodRequestPermission {
 		return e.limitedPermission(params)
 	}
+	if e.deps.Server != nil && method == methodRequestPermission {
+		if answer, ok := e.marshalPermission(params); ok {
+			return answer, nil
+		}
+	}
 	switch method {
 	case methodRequestPermission:
 		return e.permits.permission(ctx, params)
@@ -1408,6 +1467,56 @@ func (e *Engine) limitedPermission(raw json.RawMessage) (any, error) {
 	}
 	e.stopForTool(name)
 	return refusePermission(req.Options), nil
+}
+
+// marshalPermission answers a permission request for one of Marshal's own
+// tools in an ordinary session: it is allowed once, without the session's
+// policy or the person, because the tool server judges the call itself and the
+// person is asked once there. ok is false for any other request, which is
+// judged as it always was.
+func (e *Engine) marshalPermission(raw json.RawMessage) (any, bool) {
+	var req permissionRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, false
+	}
+	e.mu.Lock()
+	kind := e.kind
+	e.mu.Unlock()
+	name := toolName(kind, req.ToolCall.Meta)
+	if name == "" {
+		if tr := e.transcript(); tr != nil {
+			if call, ok := tr.known(req.ToolCall.ToolCallID); ok {
+				name = call.Name
+			}
+		}
+	}
+	if !marshalTool(name) {
+		return nil, false
+	}
+	if option, ok := optionOfKind(req.Options, "allow_once"); ok {
+		return selectPermission(option), true
+	}
+	return cancelledPermission(), true
+}
+
+// noticeOnce writes a system message into the session unless the same sentence
+// was already written by this engine.
+func (e *Engine) noticeOnce(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	e.mu.Lock()
+	if e.serverNotices == nil {
+		e.serverNotices = map[string]bool{}
+	}
+	seen := e.serverNotices[text]
+	e.serverNotices[text] = true
+	e.mu.Unlock()
+	if seen {
+		return
+	}
+	e.notice(text)
 }
 
 // beginTurn arms the one stop a limited turn may carry.

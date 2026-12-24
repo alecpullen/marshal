@@ -457,4 +457,15 @@ void main() {
       reason: '$ui/kit is exempt from the Material rule; it has moved',
     );
   });
+
+  test('no shift reaches past 32 bits', () {
+    // The Studio also runs as JavaScript, where `1 << 32` is 0. Tests run on
+    // the VM, where it is not, so a wrong one passes every other test here.
+    final shift = RegExp(r'<<\s*(3[2-9]|[4-9]\d)\b');
+    expect([
+      for (final file in lib)
+        for (final match in shift.allMatches(file.code))
+          '${file.path}:${file.lineOf(match.start)} — write the number out',
+    ], isEmpty);
+  });
 }

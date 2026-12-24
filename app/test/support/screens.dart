@@ -14353,6 +14353,7 @@ contract.RecallRef _recallRef(int turnSeq) => contract.RecallRef(
   turnSeq: turnSeq,
   role: 'user',
   createdAt: '2026-12-21T10:00:00Z',
+  title: 'Daemon reconnect decision',
 );
 
 contract.RecallHit _recallHit(int turnSeq, String match) => contract.RecallHit(
@@ -14408,6 +14409,7 @@ Widget _recall({
     quoteFailure: quoteFailure,
   ),
   state: state,
+  now: DateTime.utc(2026, 12, 21, 10, 5),
 );
 
 Map<StateKind, Widget Function()> _recallStates() => {
@@ -14422,6 +14424,7 @@ RecallRef _projectRecallRef(int turnSeq) => RecallRef(
   turnSeq: turnSeq,
   role: 'user',
   createdAt: '2026-12-21T10:00:00Z',
+  title: 'Daemon reconnect decision',
 );
 
 RecallHit _projectRecallHit(int turnSeq, String match) => RecallHit(
@@ -14496,6 +14499,7 @@ Widget _projectRecall({
   hostLabel: 'local',
   projectLabel: 'alpha',
   state: state,
+  now: DateTime.utc(2026, 12, 21, 10, 5),
 );
 
 Map<StateKind, Widget Function()> _projectRecallStates() => {

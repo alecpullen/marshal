@@ -422,6 +422,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
         source: source,
         draft: () => widget.view.draft,
         onQuote: (text) => widget.view.draft = text,
+        openSessionID: widget.store.sessionId,
+        now: widget.now,
       ).whenComplete(() => _recallOpen = false),
     );
   }
@@ -444,7 +446,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
             ),
           ),
           const SizedBox(width: Space.s12),
-          Btn('Recall', onTap: () => _openRecall(source)),
+          Btn('Search history', onTap: () => _openRecall(source)),
         ],
       ),
     );

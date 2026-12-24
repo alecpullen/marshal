@@ -31,6 +31,11 @@ void main() {
           used.add('${file.path} ${literal.text}');
           continue;
         }
+        // The search-history spec (S1) names a recall result's conversation
+        // in these two phrases; no other screen may say it.
+        if (_searchHistory[file.path]?.contains(literal.text) ?? false) {
+          continue;
+        }
         found.add(
           '${file.path}:${file.lineOf(literal.offset)}: ${literal.text}',
         );
@@ -52,6 +57,15 @@ void main() {
     expect([for (final s in file.strings) s.text], ['in', 'one § two']);
   });
 }
+
+/// The two phrases the search-history spec (S1) requires on screen for a
+/// recall result's conversation; everywhere else the word stays banned.
+const _searchHistory = <String, Set<String>>{
+  'lib/src/ui/recall/recall_meta.dart': {
+    'This conversation',
+    'Untitled conversation',
+  },
+};
 
 const _unseen = <String, Set<String>>{
   'lib/src/model/composer_model.dart': {'session'},

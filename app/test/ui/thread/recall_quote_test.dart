@@ -17,6 +17,7 @@ RecallRef _ref(int turnSeq) => RecallRef(
   turnSeq: turnSeq,
   role: 'user',
   createdAt: '2026-12-21T10:00:00Z',
+  title: 'Daemon reconnect decision',
 );
 
 RecallHit _hit(int turnSeq, String match) => RecallHit(
@@ -67,19 +68,20 @@ Future<void> _pumpThread(
         store: fixtureStore(),
         view: view,
         recall: source,
+        now: DateTime.utc(2026, 12, 21, 10, 5),
       ),
     ),
   );
   await tester.pumpAndSettle();
 }
 
-/// Opens Recall, searches for [phrase] and waits for the hits.
+/// Opens Search history, searches for [phrase] and waits for the hits.
 Future<void> _recall(
   WidgetTester tester,
   ThreadViewState view,
   String phrase,
 ) async {
-  await tester.tap(find.text('Recall'));
+  await tester.tap(find.text('Search history'));
   await tester.pumpAndSettle();
   await tester.enterText(find.byType(EditableText), phrase);
   await tester.pump();
@@ -91,6 +93,29 @@ Future<void> _recall(
 }
 
 void main() {
+  testWidgets('the button says Search history', (tester) async {
+    final view = ThreadViewState();
+    await _pumpThread(tester, view: view, source: _source());
+    expect(find.text('Search history'), findsOneWidget);
+    await tester.tap(find.text('Search history'));
+    await tester.pumpAndSettle();
+    expect(find.text('Search history'), findsWidgets);
+  });
+
+  testWidgets('a result in the open conversation says This conversation', (
+    tester,
+  ) async {
+    final view = ThreadViewState()..draft = '';
+    await _pumpThread(tester, view: view, source: _source());
+    await _recall(tester, view, 'daemon reconnect');
+    expect(
+      find.text('This conversation · You · 5m'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Daemon reconnect decision'), findsNothing);
+    expect(find.textContaining('s-1'), findsNothing);
+  });
+
   testWidgets('Quote to draft keeps the existing draft and appends the quote', (
     tester,
   ) async {

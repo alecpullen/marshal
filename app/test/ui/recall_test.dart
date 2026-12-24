@@ -3,22 +3,33 @@ import 'package:marshal_app/src/model/recall_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 
+import '../support/kit.dart';
+
 /// The Recall panel (ML-05): the opening prompt makes no call, a literal
 /// phrase lists its matches with their source, a partial search warns beside
 /// the hits, an empty result names the corpus searched, a failed search is an
 /// error state with a retry, and opening a hit labels the match and its
 /// neighbours with load-more on each side.
-RecallRef _ref(int turnSeq) => RecallRef(
+RecallRef _ref(
+  int turnSeq, {
+  String? title = 'Daemon reconnect decision',
+  String role = 'user',
+}) => RecallRef(
   sessionID: 's-1',
   generationID: 'g-1',
   generationSeq: 2,
   turnSeq: turnSeq,
-  role: 'user',
+  role: role,
   createdAt: '2026-12-21T10:00:00Z',
+  title: title,
 );
 
-RecallHit _hit(int turnSeq, String match) => RecallHit(
-  ref: _ref(turnSeq),
+RecallHit _hit(
+  int turnSeq,
+  String match, {
+  String? title = 'Daemon reconnect decision',
+}) => RecallHit(
+  ref: _ref(turnSeq, title: title),
   snippet: RecallSnippet(
     before: 'we ',
     match: match,
@@ -44,6 +55,7 @@ Future<void> _pump(
   required RecallSource source,
   String Function()? draft,
   void Function(String text)? onQuote,
+  String? openSessionID,
 }) async {
   await tester.pumpWidget(
     EmberApp(
@@ -52,6 +64,8 @@ Future<void> _pump(
         source: source,
         draft: draft ?? () => '',
         onQuote: onQuote ?? (_) {},
+        openSessionID: openSessionID,
+        now: DateTime.utc(2026, 12, 21, 10, 5),
       ),
     ),
   );
@@ -93,9 +107,79 @@ void main() {
     );
     await _submit(tester, 'daemon reconnect');
     expect(find.textContaining('we daemon reconnect'), findsOneWidget);
-    expect(find.textContaining('transcript s-1'), findsOneWidget);
-    expect(find.textContaining('generation 2 · turn 3'), findsOneWidget);
+    expect(
+      find.text('Daemon reconnect decision · You · 5m'),
+      findsOneWidget,
+    );
+    expect(
+      hasTip(
+        tester,
+        find.text('Daemon reconnect decision · You · 5m'),
+        '2026-12-21 10:00 UTC',
+      ),
+      isTrue,
+    );
     expect(find.textContaining('…'), findsWidgets);
+  });
+
+  testWidgets('a result is named by its conversation', (tester) async {
+    await _pump(
+      tester,
+      source: _source(
+        search: (query, cursor) async =>
+            RecallResponse(hits: [_hit(3, 'daemon reconnect')], total: 1),
+      ),
+    );
+    await _submit(tester, 'daemon reconnect');
+    expect(
+      find.text('Daemon reconnect decision · You · 5m'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('an untitled one says so', (tester) async {
+    await _pump(
+      tester,
+      source: _source(
+        search: (query, cursor) async => RecallResponse(
+          hits: [_hit(3, 'daemon reconnect', title: null)],
+          total: 1,
+        ),
+      ),
+    );
+    await _submit(tester, 'daemon reconnect');
+    expect(find.text('Untitled conversation · You · 5m'), findsOneWidget);
+  });
+
+  testWidgets('no id is shown', (tester) async {
+    await _pump(
+      tester,
+      source: _source(
+        search: (query, cursor) async =>
+            RecallResponse(hits: [_hit(3, 'daemon reconnect')], total: 1),
+        inspect: (ref, loadMore) async => RecallContextResponse(
+          ref: ref,
+          turns: [
+            RecallTurn(
+              ref: _ref(3),
+              content: 'the matching turn',
+              matched: true,
+            ),
+          ],
+        ),
+      ),
+    );
+    await _submit(tester, 'daemon reconnect');
+    await tester.tap(find.text('Open'));
+    await tester.pump();
+    await tester.pump();
+    for (final text in tester.widgetList<Text>(find.byType(Text))) {
+      final drawn = text.data ?? text.textSpan?.toPlainText() ?? '';
+      expect(drawn, isNot(contains('s-1')));
+    }
+    for (final tip in tester.widgetList<Tip>(find.byType(Tip))) {
+      expect(tip.message, isNot(contains('s-1')));
+    }
   });
 
   testWidgets('a partial search warns beside the hits', (tester) async {
@@ -171,9 +255,9 @@ void main() {
     await tester.tap(find.text('Open'));
     await tester.pump();
     await tester.pump();
-    expect(find.textContaining('Match ·'), findsOneWidget);
-    expect(find.textContaining('Before ·'), findsOneWidget);
-    expect(find.textContaining('After ·'), findsOneWidget);
+    expect(find.text('Match'), findsOneWidget);
+    expect(find.text('Before'), findsOneWidget);
+    expect(find.text('After'), findsOneWidget);
     expect(find.textContaining('the matching turn'), findsOneWidget);
     expect(find.text('Load earlier turns'), findsOneWidget);
     expect(find.text('Load later turns'), findsOneWidget);

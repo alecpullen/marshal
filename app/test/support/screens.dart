@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:marshal_app/src/ui/factory/hold_sheets.dart';
 import 'package:marshal_app/src/ui/floor/worker_page.dart';
+import 'package:marshal_app/src/model/item_overview_store.dart';
 import 'package:marshal_app/src/model/factory_hold.dart';
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
 import 'package:marshal_app/src/client/contract.g.dart'
@@ -262,6 +263,7 @@ import '../ui/floor/rack_fixture.dart'
 import 'floor_list.dart'
     show factoryStatusOf, floorGroupsOf, floorItemBuilder, floorItemFor;
 import 'marshal_screens.dart';
+import 'overview_fixtures.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
 import 'reading_fixtures.dart';
@@ -5433,6 +5435,24 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _workItemScreen(state: kind),
+    },
+  ),
+  // The page with the daemon's overview (work-item-overview): the read's own
+  // loading, stale and error stand in the page; nothing to show and a host
+  // that cannot serve the item are the page's.
+  ScreenCase(
+    name: 'work item · overview',
+    ready: () => overviewScreen(OverviewStage.review),
+    states: {
+      StateKind.loading: () => _overviewAt(ItemOverviewStatus.loading),
+      StateKind.stale: () => _overviewAt(ItemOverviewStatus.stale),
+      StateKind.error: () => _overviewAt(ItemOverviewStatus.error),
+      StateKind.empty: () =>
+          overviewScreen(OverviewStage.review, state: StateKind.empty),
+      StateKind.unavailable: () =>
+          overviewScreen(OverviewStage.review, state: StateKind.unavailable),
+      StateKind.unauthorized: () =>
+          overviewScreen(OverviewStage.review, state: StateKind.unauthorized),
     },
   ),
   // A held item's page (factory hold D18): who has it comes first, in each of
@@ -14843,3 +14863,8 @@ class _OpenUsageMenuState extends State<_OpenUsageMenu> {
   @override
   Widget build(BuildContext context) => widget.child;
 }
+
+Widget _overviewAt(ItemOverviewStatus status) => overviewScreen(
+  OverviewStage.review,
+  overview: overviewView(OverviewStage.review, status: status),
+);

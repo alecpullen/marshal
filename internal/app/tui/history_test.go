@@ -268,3 +268,49 @@ func TestPromptRecordedToDBAndLoadedOnStartup(t *testing.T) {
 		t.Fatalf("startup history = %v, want [remember me]", m2.history)
 	}
 }
+
+func TestAnUpdateIsNotInTheMessageHistory(t *testing.T) {
+	database, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+	if err := database.Migrate(); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	projectID, err := database.GetOrCreateProject("/repo", "repo")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject: %v", err)
+	}
+	if err := database.SavePrompt(projectID, threadUpdateExample, time.Unix(50, 0)); err != nil {
+		t.Fatalf("SavePrompt(update): %v", err)
+	}
+	if err := database.SavePrompt(projectID, "my question", time.Unix(100, 0)); err != nil {
+		t.Fatalf("SavePrompt: %v", err)
+	}
+
+	state := session.New(config.Default(), t.TempDir(), time.Unix(100, 0),
+		session.Persistence{DB: database, SessionID: "sess-1"})
+	m := testModelWith(t, service.Deps{State: state, ProjectID: projectID})
+	if len(m.history) != 1 || m.history[0] != "my question" {
+		t.Fatalf("startup history = %v, want only the person's prompt", m.history)
+	}
+	m.recordPrompt(threadUpdateExample)
+	if len(m.history) != 1 || m.history[0] != "my question" {
+		t.Fatalf("history after an update = %v, want it left out", m.history)
+	}
+
+	// The prompts offered for a rewind are the person's turns only.
+	stateOf(m).AddMessage(session.RoleUser, threadUpdateExample, session.ContentTypePlain)
+	stateOf(m).AddMessage(session.RoleUser, "first question", session.ContentTypePlain)
+	stateOf(m).AddMessage(session.RoleUser, "second question", session.ContentTypePlain)
+	items := m.rewindPickerItems()
+	if len(items) != 2 {
+		t.Fatalf("rewind items = %d, want 2", len(items))
+	}
+	for _, item := range items {
+		if strings.Contains(item.Detail, "marshal-thread-update") || strings.Contains(item.Detail, "work item") {
+			t.Fatalf("an update was offered for a rewind: %+v", items)
+		}
+	}
+}

@@ -6,10 +6,32 @@ import (
 	"strings"
 	"time"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/db"
 	"marshal/internal/strutil"
 )
+
+// isUserTurn reports whether m is a user turn the person took. A subagent
+// completion report, watch report and mid-turn steering message are stored
+// under RoleUser so history replays them, and a daemon thread-update prompt is
+// stored as if the person wrote it, but none of them is a turn the person
+// took: they are not drawn as the person's prompt, not offered for a rewind,
+// and not stations on the timeline. Every surface that lists the person's
+// turns goes through here so they cannot drift.
+func isUserTurn(m session.Message) bool {
+	if m.Role != session.RoleUser {
+		return false
+	}
+	switch m.ContentType {
+	case session.ContentTypeSubagentReport, session.ContentTypeWatchReport, session.ContentTypeSteering:
+		return false
+	}
+	if _, isUpdate := acpwire.ThreadUpdateWords(m.Content); isUpdate {
+		return false
+	}
+	return true
+}
 
 // TimelineEntry is one station on the timeline: a user turn, plus the
 // snapshot the working tree was at when that turn began.
@@ -37,13 +59,10 @@ func BuildTimeline(msgs []session.Message, snaps []db.SnapshotRow, leafID int64)
 	si := 0
 	var cur *db.SnapshotRow
 	for _, m := range msgs {
-		if m.Role != session.RoleUser {
-			continue
-		}
 		// A subagent completion report is stored under RoleUser so history
 		// replays it, but it is not a turn the user took. Same for watch
-		// reports and mid-turn steering messages.
-		if m.ContentType == session.ContentTypeSubagentReport || m.ContentType == session.ContentTypeWatchReport || m.ContentType == session.ContentTypeSteering {
+		// reports, mid-turn steering messages, and daemon thread updates.
+		if !isUserTurn(m) {
 			continue
 		}
 		// Advance through the snapshot series to the last one at or before

@@ -2,7 +2,9 @@
 // the live conversation for one that is, and following it between the two.
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
@@ -17,6 +19,7 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
 import '../../support/fake_services.dart';
+import '../../support/studio_app.dart';
 
 StackSnapshot _saved() => StackSnapshot(
   sessionID: 'sess-impl',
@@ -146,6 +149,7 @@ Future<_Studio> _open(
   Place? place,
   Size size = const Size(1440, 900),
   StackSnapshot? saved,
+  bool routed = false,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -169,35 +173,35 @@ Future<_Studio> _open(
   final studio = _Studio(fixture, factory)..route = route;
   if (saved != null) studio.saved = saved;
 
-  await tester.pumpWidget(
-    EmberApp(
-      brightness: Brightness.light,
-      home: Studio(
-        services: fakeServices(
-          store: fixture.store,
-          inbox: inbox,
-          factory: factory,
-          threadStore: (thread) {
-            studio.sessionReads.add(thread.id);
-            return _emptyStore(thread.id);
-          },
-          parkedTranscriptFor: (host, agentId) => ParkedTranscriptStore(
-            () async => FactoryWorkerTranscript(
-              agentID: agentId,
-              state: studio.route,
-              reason: studio.route == 'unavailable'
-                  ? 'the worker ran in a container'
-                  : null,
-              stack: studio.route == 'parked' ? studio.saved : null,
-              readAt: '2026-11-17T11:56:00Z',
-            ),
-          ),
-        ),
-        initialPlace:
-            place ??
-            const Place(PlaceKind.thread, host: 'local', id: 'wo-impl'),
+  final services = fakeServices(
+    store: fixture.store,
+    inbox: inbox,
+    factory: factory,
+    threadStore: (thread) {
+      studio.sessionReads.add(thread.id);
+      return _emptyStore(thread.id);
+    },
+    parkedTranscriptFor: (host, agentId) => ParkedTranscriptStore(
+      () async => FactoryWorkerTranscript(
+        agentID: agentId,
+        state: studio.route,
+        reason: studio.route == 'unavailable'
+            ? 'the worker ran in a container'
+            : null,
+        stack: studio.route == 'parked' ? studio.saved : null,
+        readAt: '2026-11-17T11:56:00Z',
       ),
     ),
+  );
+  final initial =
+      place ?? const Place(PlaceKind.thread, host: 'local', id: 'wo-impl');
+  await tester.pumpWidget(
+    routed
+        ? studioRouted(services: services, initialPlace: initial)
+        : EmberApp(
+            brightness: Brightness.light,
+            home: Studio(services: services, initialPlace: initial),
+          ),
   );
   await _settle(tester);
   return studio;
@@ -318,5 +322,49 @@ void main() {
     // The factory's own card stands where the worker's prompt was.
     expect(find.textContaining('Carry out the approved plan'), findsWidgets);
     expect(find.byType(Transcript), findsOneWidget);
+  });
+
+  testWidgets('a running worker on a phone has one way back', (tester) async {
+    await _open(tester, _item(), route: 'live', size: const Size(390, 844));
+    await _openWorker(tester, 'The implementer');
+
+    expect(find.text('Back to activity'), findsNothing);
+    expect(find.byTooltip('Back'), findsOneWidget);
+    await tester.tap(find.byTooltip('Back'));
+    await _settle(tester);
+    expect(find.text('The implementer'), findsOneWidget);
+    expect(find.text('Starting'), findsNothing);
+  });
+
+  testWidgets('the browser\u2019s Back closes an open worker and stays on '
+      'the item', (tester) async {
+    await _open(tester, _item(parked: true), routed: true);
+    await _openWorker(tester, 'The implementer');
+    expect(find.textContaining('parked before'), findsOneWidget);
+    final router = GoRouter.of(tester.element(find.byType(Studio)));
+    String address() => router.routeInformationProvider.value.uri.toString();
+    expect(address(), '/work/local/wo-impl?worker=ag-impl');
+
+    // What a browser sends when its Back returns to the address before.
+    await router.routeInformationProvider.didPushRouteInformation(
+      RouteInformation(uri: Uri.parse('/work/local/wo-impl')),
+    );
+    await _settle(tester);
+    expect(find.textContaining('parked before'), findsNothing);
+    expect(find.text('The implementer'), findsOneWidget);
+  });
+
+  testWidgets('Android\u2019s Back closes an open worker', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await _open(tester, _item(parked: true));
+      await _openWorker(tester, 'The implementer');
+      await tester.binding.handlePopRoute();
+      await _settle(tester);
+      expect(find.textContaining('parked before'), findsNothing);
+      expect(find.text('The implementer'), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 }

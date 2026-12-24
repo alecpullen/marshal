@@ -2576,6 +2576,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     );
   }
 
+  /// Closes the worker open on an item's page. The address is replaced rather
+  /// than added to, so Back does not open the worker again.
+  void _closeWorker() {
+    if (_place.worker == null) return;
+    _go(_place.withWorker(null));
+  }
+
   /// What Android's back gesture does from this place, or null when there is
   /// nothing behind it and the gesture should leave the app.
   ///
@@ -2592,6 +2599,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   VoidCallback? _backAction() {
     if (kIsWeb) return null;
     if (defaultTargetPlatform != TargetPlatform.android) return null;
+    if (_place.worker != null) return _closeWorker;
     // A phone goes back through its tab's pages, then to Now, then out.
     if (_phone) {
       if (!PhoneTabs.isRoot(_place)) {
@@ -2620,6 +2628,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// asked for it: one path, so every entry point clears the notice and sets
   /// the place the same way (f9-parity decision 6).
   void _go(Place next) {
+    // Closing a worker replaces its address, so Back does not open it again.
+    final closing = _place.worker != null && next == _place.withWorker(null);
     _remember(next);
     setState(() {
       // The notice was about the link that opened the screen, not about the
@@ -2643,7 +2653,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       _floorSelection = next.floorItem;
       _floorView = _workViewOf(next) ?? _floorView;
     });
-    _writeAddress(next);
+    _writeAddress(next, replace: closing);
   }
 
   /// The view a Work place names, as the screen's own enum: null when the place
@@ -3937,6 +3947,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       onOpenWork: _phone ? null : () => navigation.go(const Place.floor()),
       // The item is in no list once it is discarded, so the page gives way
       // to the Floor and says how many drafts went with it.
+      // The open worker is part of the place, so Back closes it.
+      worker: _place.worker,
+      onWorker: (agentID) => agentID == null
+          ? _closeWorker()
+          : navigation.go(_place.withWorker(agentID)),
       onDiscarded: (count) {
         navigation.go(const Place.floor());
         setState(() {

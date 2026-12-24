@@ -29,7 +29,9 @@ import 'support/screens.dart';
 /// - `UI_SHOTS_WIDTHS` — comma-separated logical widths, default `1440`.
 /// - `UI_SHOTS_HEIGHT` — logical height, default `900`. This is the viewport:
 ///   a screen taller than it is shot as the user sees it, scrollbar included.
-/// - `UI_SHOTS_BRIGHTNESS` — `light` (default) or `dark`.
+/// - `UI_SHOTS_BRIGHTNESS` — `light` (default), `dark`, or `both`. With
+///   `both` every file name ends in `--light` or `--dark`; with one
+///   brightness the names stay as they are.
 void main() {
   final dir = Platform.environment['UI_SHOTS_DIR']?.trim() ?? '';
   if (dir.isEmpty) {
@@ -56,19 +58,23 @@ void main() {
   if (widths.isEmpty) widths.add(1440);
   final height =
       int.tryParse(Platform.environment['UI_SHOTS_HEIGHT'] ?? '') ?? 900;
-  final brightness =
-      (Platform.environment['UI_SHOTS_BRIGHTNESS'] ?? '').toLowerCase() ==
-          'dark'
-      ? Brightness.dark
-      : Brightness.light;
+  final brightnessWord = (Platform.environment['UI_SHOTS_BRIGHTNESS'] ?? '')
+      .toLowerCase();
+  final brightnesses = brightnessWord == 'both'
+      ? const [Brightness.light, Brightness.dark]
+      : <Brightness>[
+          brightnessWord == 'dark' ? Brightness.dark : Brightness.light,
+        ];
+  final nameBrightness = brightnesses.length > 1;
 
-  final shots = <(String, String, int, Widget Function())>[
+  final shots = <(String, String, int, Brightness, Widget Function())>[
     for (final screen in screens)
       if (filter.isEmpty || filter.any(screen.name.toLowerCase().contains))
         for (final entry in screen.cases.entries)
           if (_wantsCase(entry.key, caseWords))
             for (final width in widths)
-              (screen.name, entry.key, width, entry.value),
+              for (final brightness in brightnesses)
+                (screen.name, entry.key, width, brightness, entry.value),
   ];
 
   if (shots.isEmpty) {
@@ -80,9 +86,15 @@ void main() {
     return;
   }
 
-  for (final (name, caseName, width, build) in shots) {
-    final file = File('$dir/${_slug(name)}--$caseName--${width}px.png');
-    testWidgets('$name · $caseName at ${width}px', (tester) async {
+  for (final (name, caseName, width, brightness, build) in shots) {
+    final suffix = nameBrightness
+        ? (brightness == Brightness.dark ? '--dark' : '--light')
+        : '';
+    final file = File('$dir/${_slug(name)}--$caseName--${width}px$suffix.png');
+    final label = nameBrightness
+        ? ' at ${width}px ${brightness == Brightness.dark ? 'dark' : 'light'}'
+        : ' at ${width}px';
+    testWidgets('$name · $caseName$label', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width.toDouble(), height.toDouble());
       tester.platformDispatcher.accessibilityFeaturesTestValue =

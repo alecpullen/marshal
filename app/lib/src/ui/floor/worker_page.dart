@@ -42,7 +42,13 @@ class WorkerPage extends StatelessWidget {
     this.live,
     this.onOpenChanges,
     this.barless = false,
+    this.onBack,
   });
+
+  /// Closes the worker inside a work item's page. It is drawn as *Back to
+  /// activity*, except on a phone over a running worker, whose conversation
+  /// has its own top bar and Back.
+  final VoidCallback? onBack;
 
   /// Whether nothing above this page draws a running worker's name and state:
   /// inside a work item's page a wide window keeps the item's own top bar.
@@ -88,6 +94,39 @@ class WorkerPage extends StatelessWidget {
     );
   }
 
+  /// [child] under the way back to the item, when there is one to draw.
+  Widget _closable(BuildContext context, Widget child, {bool live = false}) {
+    final back = onBack;
+    final phone = MediaQuery.sizeOf(context).width < Layout.narrow;
+    // The button keeps its place in the tree when it goes, so a worker that
+    // starts or parks keeps the body's state.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (back == null || live && phone)
+          const SizedBox.shrink()
+        else
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Layout.pageSide,
+              Layout.pageTop,
+              Layout.pageSide,
+              Space.s8,
+            ),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Btn(
+                'Back to activity',
+                icon: Glyphs.chevron_left,
+                onTap: back,
+              ),
+            ),
+          ),
+        Expanded(child: child),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final record = factory == null
@@ -96,9 +135,15 @@ class WorkerPage extends StatelessWidget {
     final agentID = record?.worker.agentID ?? id;
     final parked = parkedTranscriptFor;
     if (parked == null) {
-      return record != null && recordedStateOf(record) == WorkerState.working
-          ? _live(record)
-          : _unreadable('This Studio cannot read a worker’s transcript.');
+      final running =
+          record != null && recordedStateOf(record) == WorkerState.working;
+      return _closable(
+        context,
+        running
+            ? _live(record)
+            : _unreadable('This Studio cannot read a worker’s transcript.'),
+        live: running,
+      );
     }
     return FollowedWorker(
       key: ValueKey('followed-worker:$host/$agentID'),
@@ -113,7 +158,7 @@ class WorkerPage extends StatelessWidget {
         final record = follower.record;
         final isLive = store.status == ParkedTranscriptStatus.live;
         final placed = (record?.item.placement?.name ?? '').trim();
-        return Column(
+        final page = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (record != null &&
@@ -141,6 +186,7 @@ class WorkerPage extends StatelessWidget {
             ),
           ],
         );
+        return onBack == null ? page : _closable(context, page, live: isLive);
       },
     );
   }

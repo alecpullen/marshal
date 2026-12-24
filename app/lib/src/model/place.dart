@@ -108,6 +108,10 @@ const linkTabKey = 't';
 /// (agent control, decision 1).
 const linkSubagentKey = 'subagent';
 
+/// The query key a work item's link names its open worker under: the same
+/// place with that worker's transcript in it, so Back returns to the item.
+const linkWorkerKey = 'worker';
+
 /// The query key a Floor link names its open item under (floor-attention D10):
 /// `/floor?item=<id>`, or `/floor?item=<host>/<id>` for another host, so a
 /// notification lands on the ask it is about.
@@ -408,6 +412,16 @@ class Place {
     );
   }
 
+  /// The worker whose transcript a work item's place has open, or null.
+  String? get worker => query[linkWorkerKey];
+
+  /// This place with [worker]'s transcript open, or with none for null.
+  Place withWorker(String? worker) => withQuery({
+    for (final entry in query.entries)
+      if (entry.key != linkWorkerKey) entry.key: entry.value,
+    linkWorkerKey: ?worker,
+  });
+
   /// This place on [host] instead of the one it names: what a host switcher
   /// asks when the place pins a host of its own.
   ///
@@ -599,6 +613,7 @@ Map<String, String> linkQuery(String path) {
       linkWidthKey,
       linkTabKey,
       linkSubagentKey,
+      linkWorkerKey,
       linkItemKey,
       linkShowKey,
       linkViewKey,

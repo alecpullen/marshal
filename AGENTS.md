@@ -348,7 +348,9 @@ These are load-bearing; code comments and tests point back at them.
 ## The Studio's UI (`app/lib/src/ui/`)
 
 Before changing anything under `app/lib/src/ui/`, read
-`docs/studio-flutter/design-system.md`; it is normative there. In short:
+`docs/studio-flutter/design-system.md`; it is normative there, and
+`.marshal/skills/marshal-building-screens.md` gives the order of work and the
+faults to look for. In short:
 
 - Build screens only from the kit (`app/lib/src/ui/kit/kit.dart`). A screen
   imports nothing from Material or Cupertino.

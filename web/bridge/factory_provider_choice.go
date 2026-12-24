@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"strings"
 	"time"
 
 	"marshal/web/bridge/contract"
@@ -51,6 +52,21 @@ func factoryPoolUnlimited(route FactoryProviderPoolRoute, budgets map[string]Fac
 	return budgets[factoryPoolRouteProfile(route)].Kind == contract.FactoryProviderUnlimited
 }
 
+// factoryPoolOrder is the order pool states for tier, and nil when it states
+// none. Urgent falls back to high's.
+func factoryPoolOrder(pool FactoryProviderPool, tier string) []string {
+	canonical := factoryPriorityTier(tier)
+	if order := pool.Orders[canonical]; len(order) > 0 {
+		return order
+	}
+	if canonical == contract.FactoryPriorityUrgent {
+		if order := pool.Orders[contract.FactoryPriorityHigh]; len(order) > 0 {
+			return order
+		}
+	}
+	return nil
+}
+
 // factoryPlannedRoute is one route a turn may try, in order. FullSpeed is true
 // when it may only be taken while a full-speed lane is free.
 type factoryPlannedRoute struct {
@@ -58,18 +74,64 @@ type factoryPlannedRoute struct {
 	FullSpeed bool
 }
 
+// factoryOrderedRoutes is the approved routes order names, in its order. It
+// answers all of them, as they were, when order is empty or names none of them,
+// so an item approved before a settings change never waits for ever.
+func factoryOrderedRoutes(routes []FactoryProviderPoolRoute, order []string) (ordered []FactoryProviderPoolRoute, applied bool) {
+	if len(order) == 0 {
+		return routes, false
+	}
+	byModel := make(map[string]FactoryProviderPoolRoute, len(routes))
+	for _, route := range routes {
+		byModel[strings.TrimSpace(route.Model)] = route
+	}
+	out := make([]FactoryProviderPoolRoute, 0, len(order))
+	for _, name := range order {
+		if route, ok := byModel[strings.TrimSpace(name)]; ok {
+			out = append(out, route)
+		}
+	}
+	if len(out) == 0 {
+		return routes, false
+	}
+	return out, true
+}
+
+// factoryPoolOrderFor returns the order the named host pool states for tier,
+// or nil when the host defines no such pool or it states none.
+func factoryPoolOrderFor(settings FactoryHostSettings, name, tier string) []string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	for _, pool := range settings.ProviderPools {
+		if pool.Name == name {
+			return factoryPoolOrder(pool, tier)
+		}
+	}
+	return nil
+}
+
 // factoryPlanPoolRoutes is the order a turn of tier tries its approved routes
-// in (R2 to R6). A route may appear twice: once at full speed, and once as
-// extra work. It never adds a route the approval did not freeze.
+// in (R2 to R6, R15 to R18). A route may appear twice: once at full speed, and
+// once as extra work. It never adds a route the approval did not freeze.
 //
-// The routes whose provider does not take the tier are dropped first; when
-// that would drop them all, none are dropped, so an item approved before a
-// settings change never waits for ever (R5). High and urgent turns, and a pool
-// with no unlimited provider, try the rest in the pool's order (R2, R6).
-// Normal and low turns try unlimited routes at full speed, then metered
-// providers under the spill percentage, then the unlimited routes as extra
-// slower work, that third step left out when waitForFullSpeed is set (R3, R4).
-func factoryPlanPoolRoutes(routes []FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget, tier string, waitForFullSpeed bool, maySpill func(profile string) bool) []factoryPlannedRoute {
+// When order applies, it replaces the priorities filter and the pool's own
+// order with the routes it names, in its order (R15 to R17). Otherwise the
+// routes whose provider does not take the tier are dropped first; when that
+// would drop them all, none are dropped, so an item approved before a settings
+// change never waits for ever (R5). High and urgent turns, and a pool with no
+// unlimited provider, try the rest in the pool's order (R2, R6). Normal and low
+// turns try unlimited routes at full speed, then metered providers under the
+// spill percentage, then the unlimited routes as extra slower work, that third
+// step left out when waitForFullSpeed is set (R3, R4). Across an order, normal
+// and low turns go down it once, unlimited at full speed and metered under the
+// spill percentage, then the unlimited routes again as slower work (R17).
+func factoryPlanPoolRoutes(routes []FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget, tier string, order []string, waitForFullSpeed bool, maySpill func(profile string) bool) []factoryPlannedRoute {
+	canonical := factoryPriorityTier(tier)
+	if ordered, applied := factoryOrderedRoutes(routes, order); applied {
+		return factoryPlanOrderedRoutes(ordered, budgets, canonical, waitForFullSpeed, maySpill)
+	}
 	kept := make([]FactoryProviderPoolRoute, 0, len(routes))
 	for _, route := range routes {
 		if factoryTakesTier(budgets[factoryPoolRouteProfile(route)], tier) {
@@ -83,7 +145,6 @@ func factoryPlanPoolRoutes(routes []FactoryProviderPoolRoute, budgets map[string
 	for _, route := range kept {
 		inOrder = append(inOrder, factoryPlannedRoute{Route: route})
 	}
-	canonical := factoryPriorityTier(tier)
 	if canonical != contract.FactoryPriorityNormal && canonical != contract.FactoryPriorityLow {
 		return inOrder
 	}
@@ -115,11 +176,58 @@ func factoryPlanPoolRoutes(routes []FactoryProviderPoolRoute, budgets map[string
 	return planned
 }
 
-// factoryPoolChoiceReason is the sentence recorded with a chosen route (R8):
-// "<tier> priority", and "<tier> priority, on a busy provider" for extra work.
-func factoryPoolChoiceReason(tier string, extra bool) string {
+// factoryPlanOrderedRoutes plans a turn whose pool states an order (R15 to
+// R17). High and urgent turns go down it once. Normal and low turns go down it
+// once, unlimited routes at full speed and metered routes under the spill
+// percentage, then the unlimited routes again as slower work unless
+// waitForFullSpeed; an order with no unlimited route keeps its listed order
+// (R6).
+func factoryPlanOrderedRoutes(ordered []FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget, canonical string, waitForFullSpeed bool, maySpill func(profile string) bool) []factoryPlannedRoute {
+	inOrder := make([]factoryPlannedRoute, 0, len(ordered))
+	for _, route := range ordered {
+		inOrder = append(inOrder, factoryPlannedRoute{Route: route})
+	}
+	if canonical != contract.FactoryPriorityNormal && canonical != contract.FactoryPriorityLow {
+		return inOrder
+	}
+	hasUnlimited := false
+	for _, route := range ordered {
+		if factoryPoolUnlimited(route, budgets) {
+			hasUnlimited = true
+			break
+		}
+	}
+	if !hasUnlimited {
+		return inOrder
+	}
+	planned := make([]factoryPlannedRoute, 0, len(ordered)*2)
+	for _, route := range ordered {
+		if factoryPoolUnlimited(route, budgets) {
+			planned = append(planned, factoryPlannedRoute{Route: route, FullSpeed: true})
+		} else if maySpill != nil && maySpill(factoryPoolRouteProfile(route)) {
+			planned = append(planned, factoryPlannedRoute{Route: route})
+		}
+	}
+	if !waitForFullSpeed {
+		for _, route := range ordered {
+			if factoryPoolUnlimited(route, budgets) {
+				planned = append(planned, factoryPlannedRoute{Route: route})
+			}
+		}
+	}
+	return planned
+}
+
+// factoryPoolChoiceReason is the sentence recorded with a chosen route (R8,
+// R19): "<tier> priority", "<tier> priority, <missed> had no room" when the
+// first provider in the turn's order was not taken, and "<tier> priority, on a
+// busy provider" for extra work.
+func factoryPoolChoiceReason(tier, missed string, extra bool) string {
 	if extra {
 		return tier + " priority, on a busy provider"
+	}
+	if missed != "" {
+		return tier + " priority, " + missed + " had no room"
 	}
 	return tier + " priority"
 }

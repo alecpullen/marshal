@@ -1582,3 +1582,199 @@ func TestAnItemWithNoReviewerPoolReviewsAsToday(t *testing.T) {
 		t.Fatalf("a review with no reviewer pool is %s on %+v with reason %q, want it dispatched with no pool route", e.Status, e.PoolRoute, e.PoolReason)
 	}
 }
+
+// TestAnOrderChangeAppliesToApprovedWork pins R18: the order is read when a
+// turn starts, so the next turn of an already approved item uses a new order.
+func TestAnOrderChangeAppliesToApprovedWork(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	settings := FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{
+			{Name: "pilot", Routes: schedulePoolRoutes()},
+		},
+		ProviderBudgets: map[string]FactoryProviderBudget{
+			"alpha": {Turns: 4, Kind: contract.FactoryProviderMetered},
+			"beta":  {Turns: 4, Kind: contract.FactoryProviderMetered},
+		},
+	}
+	if _, _, err := s.PutHostSettings(settings, ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+
+	item := schedulePoolItem(t, s, "ordered-turn", schedulePoolRoutes(), clock.now())
+	dispatchPoolTurn(t, c, s, fx, item.ID)
+	first := getItem(t, s, item.ID).Effects[1]
+	if first.PoolRoute == nil || first.PoolRoute.Model != "alpha/model" {
+		t.Fatalf("the first turn ran on %+v, want the pool order's alpha/model", first.PoolRoute)
+	}
+
+	// The host states a new normal order after the approval; the item's frozen
+	// routes are unchanged.
+	settings.ProviderPools = []FactoryProviderPool{{
+		Name:   "pilot",
+		Routes: schedulePoolRoutes(),
+		Orders: map[string][]string{
+			contract.FactoryPriorityNormal: {"beta/model", "alpha/model"},
+		},
+	}}
+	if _, _, err := s.PutHostSettings(settings, ""); err != nil {
+		t.Fatalf("update the host order: %v", err)
+	}
+	stored := getItem(t, s, item.ID)
+	if _, err := s.Update(item.ID, "append-second-turn", stored.Version, json.RawMessage(`{"second":true}`), func(dst *FactoryItem) error {
+		firstEffect := &dst.Effects[1]
+		firstEffect.Status = "completed"
+		firstEffect.Outcome = &FactoryOutcome{EffectID: firstEffect.ID, Confirmed: true}
+		w := dst.Workers[0]
+		dst.Effects = append(dst.Effects, FactoryEffect{
+			ID: "second-implement", Kind: "implement", Status: "prepared", WorkerRole: "implementer",
+			Round: 2, ApprovalRevision: 1, ExpectedBase: "base", Worker: &w, CreatedAt: clock.now(),
+		})
+		return nil
+	}, clock.now()); err != nil {
+		t.Fatalf("append the next turn: %v", err)
+	}
+	dispatchPoolTurn(t, c, s, fx, item.ID)
+	stored = getItem(t, s, item.ID)
+	second := stored.Effects[len(stored.Effects)-1]
+	if second.Status != "dispatched" || second.PoolRoute == nil || second.PoolRoute.Model != "beta/model" {
+		t.Fatalf("the next turn is %s on %+v, want the new order's beta/model", second.Status, second.PoolRoute)
+	}
+}
+
+// TestAReviewFollowsItsOwnPoolsOrder pins R9 and R15 to R17: a review uses the
+// order of its reviewer pool, not the implementer pool's.
+func TestAReviewFollowsItsOwnPoolsOrder(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	settings := FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{
+			{Name: "implementers", Routes: schedulePoolRoutes()},
+			{Name: "reviewers", Routes: schedulePoolRoutes(), Orders: map[string][]string{
+				contract.FactoryPriorityNormal: {"beta/model", "alpha/model"},
+			}},
+		},
+		ProviderBudgets: map[string]FactoryProviderBudget{
+			"alpha": {Turns: 4, Kind: contract.FactoryProviderMetered},
+			"beta":  {Turns: 4, Kind: contract.FactoryProviderMetered},
+		},
+	}
+	if _, _, err := s.PutHostSettings(settings, ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+
+	req := factoryReq()
+	req.RequestID = "create-review-order"
+	req.Title = "review-order"
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerPool = "implementers"
+	req.Config.ReviewerPool = "reviewers"
+	req.Config.ReviewerRouting = factoryModelRouting("test/model", "")
+	created, err := s.Create(req, clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := FactoryWorker{AgentID: "reviewer-order", SessionID: "review-order", Role: "reviewer", SpawnEffectID: created.ID + "-1"}
+	item, err := s.Update(created.ID, "shape-review-order", created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "reviewing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.ApprovedAt = clock.now()
+		dst.Approvals = []FactoryApproval{{
+			Revision:              1,
+			Plan:                  req.Plan,
+			Spec:                  req.Spec,
+			PlanHash:              FactoryPlanHash(req.Plan, req.Spec),
+			Config:                req.Config,
+			ApprovedAt:            clock.now(),
+			ImplementerPoolRoutes: schedulePoolRoutes(),
+			ReviewerPoolRoutes:    schedulePoolRoutes(),
+		}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: created.ID + "-0", HeadSHA: "head", BaseSHA: "base", StartedAt: clock.now()}}
+		dst.Effects = []FactoryEffect{
+			{ID: created.ID + "-1", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1, CreatedAt: clock.now(), Outcome: &FactoryOutcome{EffectID: created.ID + "-1", Confirmed: true, Worker: &w}},
+			{ID: created.ID + "-2", Kind: "review", Status: "prepared", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head", Worker: &w, CreatedAt: clock.now()},
+		}
+		return nil
+	}, clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatchPoolTurn(t, c, s, fx, item.ID)
+	stored := getItem(t, s, item.ID)
+	e := stored.Effects[len(stored.Effects)-1]
+	if e.Status != "dispatched" || e.PoolRoute == nil || e.PoolRoute.Model != "beta/model" {
+		t.Fatalf("the review is %s on %+v, want the reviewer pool order's beta/model", e.Status, e.PoolRoute)
+	}
+}
+
+// TestTheReasonNamesTheProviderWithNoRoom pins R19: a turn that did not get
+// the first provider in its order records that provider in its reason.
+func TestTheReasonNamesTheProviderWithNoRoom(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	settings := FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{{
+			Name:   "pilot",
+			Routes: schedulePoolRoutes(),
+			Orders: map[string][]string{
+				contract.FactoryPriorityHigh: {"alpha/model", "beta/model"},
+			},
+		}},
+		ProviderBudgets: map[string]FactoryProviderBudget{
+			"alpha": {Turns: 1, Kind: contract.FactoryProviderMetered},
+			"beta":  {Turns: 4, Kind: contract.FactoryProviderMetered},
+		},
+	}
+	if _, _, err := s.PutHostSettings(settings, ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+
+	first := schedulePoolItem(t, s, "first-high", schedulePoolRoutes(), clock.now())
+	second := schedulePoolItem(t, s, "second-high", schedulePoolRoutes(), clock.now())
+	for _, id := range []string{first.ID, second.ID} {
+		stored := getItem(t, s, id)
+		if _, err := s.Update(id, "high-"+id, stored.Version, json.RawMessage(`{"high":true}`), func(dst *FactoryItem) error {
+			dst.Priority = contract.FactoryPriorityHigh
+			return nil
+		}, clock.now()); err != nil {
+			t.Fatalf("set %s high: %v", id, err)
+		}
+	}
+	dispatchPoolTurn(t, c, s, fx, first.ID)
+	dispatchPoolTurn(t, c, s, fx, second.ID)
+	stored := getItem(t, s, second.ID)
+	e := stored.Effects[len(stored.Effects)-1]
+	if e.Status != "dispatched" || e.PoolRoute == nil || e.PoolRoute.Model != "beta/model" {
+		t.Fatalf("the second high turn is %s on %+v, want beta/model with alpha full", e.Status, e.PoolRoute)
+	}
+	if want := "high priority, alpha had no room"; e.PoolReason != want {
+		t.Fatalf("reason = %q, want %q", e.PoolReason, want)
+	}
+}

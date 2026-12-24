@@ -17732,10 +17732,17 @@ class FactoryProviderPool {
   const FactoryProviderPool({
     required this.name,
     required this.routes,
+    this.orders,
   });
 
   final String name;
   final List<FactoryProviderPoolRoute> routes;
+  /// Orders is the order each priority tier tries this pool's models in, by tier
+  /// ("urgent", "high", "normal", "low"), as canonical "&lt;provider&gt;/&lt;model&gt;"
+  /// references. A model an order leaves out is not used for that tier. A tier
+  /// with no order follows the pool's own order and its providers' Priorities
+  /// (priority routing R15, R16).
+  final Map<String, List<String>>? orders;
 
   factory FactoryProviderPool.fromJson(Map<String, dynamic> json) {
     return FactoryProviderPool(
@@ -17743,6 +17750,10 @@ class FactoryProviderPool {
       routes: _list(
         json['routes'],
         (value) => _object(value, FactoryProviderPoolRoute.fromJson),
+      ),
+      orders: _mapOrNull(
+        json['orders'],
+        (value) => _list(value, (value) => value as String),
       ),
     );
   }
@@ -17753,6 +17764,9 @@ class FactoryProviderPool {
     json['routes'] = [
       for (final value in routes) value.toJson(),
     ];
+    if (orders != null) {
+      json['orders'] = orders!;
+    }
     return json;
   }
 }

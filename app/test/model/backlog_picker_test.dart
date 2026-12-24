@@ -119,6 +119,9 @@ void main() {
     expect(model.chosen.length, backlogPickLimit);
     expect(model.limitWords, contains('at most 25'));
     expect(model.limitWords, contains('not all'));
+    // Full, the file's button takes back what it chose.
+    expect(model.fileChosen(needs), isTrue);
+    expect(model.fileChosenCount(needs), 19);
 
     model.toggle(BacklogPick.written(fixtureWritten.first));
     expect(model.chosen.length, backlogPickLimit);

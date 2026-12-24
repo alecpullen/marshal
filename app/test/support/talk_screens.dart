@@ -435,7 +435,7 @@ List<String> threadMessages(TalkDesk desk) => [
 
 /// A new thread over [backlog]'s entries and notes.
 Widget newTalkScreenOver(Transport backlog, {TalkDesk? desk}) =>
-    NewTalkPage(desk: desk ?? talkDeskOver(backlog));
+    NewTalkPage(desk: desk ?? talkDeskOver(backlog), onOpen: (_) {});
 
 TalkDesk talkDeskOver(
   Transport backlog, {

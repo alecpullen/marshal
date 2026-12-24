@@ -462,7 +462,7 @@ class _BodyState extends State<_Body> {
     final all = model.fileChosen(path);
     final room = model.fileRoom(path);
     final label = all
-        ? 'Clear these ${rows.clamp(0, backlogPickLimit)}'
+        ? 'Clear these ${model.fileChosenCount(path)}'
         : room > 0 && room < rows
         ? 'Choose $room of these $rows'
         : 'Choose all $rows';

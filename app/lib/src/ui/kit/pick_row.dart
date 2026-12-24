@@ -229,7 +229,13 @@ class GroupRow extends StatelessWidget {
               ),
               if (warn != null) ...[
                 const SizedBox(width: Space.s8),
-                Flexible(child: Text(warn, style: e.small.tint(e.warn))),
+                // As wide as its words, and wrapped once they are large.
+                ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: Sizes.propertyLabel,
+                  ),
+                  child: Text(warn, style: e.small.tint(e.warn)),
+                ),
               ],
               const SizedBox(width: Space.s8),
               Icon(Glyphs.chevron_right, size: Sizes.iconRow, color: e.muted),

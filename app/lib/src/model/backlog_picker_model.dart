@@ -419,17 +419,20 @@ class BacklogPickerModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Whether every row of [path] that can be chosen is: all of them, or as
-  /// many as the limit allows with nothing else chosen from another file.
+  /// How many of [path]'s rows are chosen.
+  int fileChosenCount(String path) =>
+      _chosen.values.where((p) => p.note && p.path == path).length;
+
+  /// Whether a press of [path]'s button takes its rows back: all of them are
+  /// chosen, or some are and no more can be.
   bool fileChosen(String path) {
-    final mine = _chosen.values.where((p) => p.note && p.path == path).length;
-    return mine > 0 && mine >= fileRows(path).clamp(0, backlogPickLimit);
+    final mine = fileChosenCount(path);
+    return mine > 0 && (mine >= fileRows(path) || full);
   }
 
   /// How many of [path]'s rows a press of its button would add.
   int fileRoom(String path) {
-    final mine = _chosen.values.where((p) => p.note && p.path == path).length;
-    final left = fileRows(path) - mine;
+    final left = fileRows(path) - fileChosenCount(path);
     final room = backlogPickLimit - _chosen.length;
     return left < room ? left : room;
   }

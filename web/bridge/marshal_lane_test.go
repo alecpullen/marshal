@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -131,6 +132,41 @@ func TestTheMarshalLaneIsFreedWhenItsTurnEnds(t *testing.T) {
 	if !ok || route.Model != "beta/model" || extra {
 		t.Fatalf("selected %+v extra=%v ok=%v, want beta/model at full speed after the Marshal turn ended", route, extra, ok)
 	}
+}
+
+// TestMarshalSlotPassReadsOnTheFleetContext pins that the model configuration
+// read a pass starts outlives the pass that started it: the coordinator worker
+// cancels its pass context as soon as the pass returns, and the read must still
+// finish so the Marshal slot's provider is learned (R7).
+func TestMarshalSlotPassReadsOnTheFleetContext(t *testing.T) {
+	ctl := newFakeAgent()
+	ctl.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method == "config/get" {
+			return map[string]any{"models": map[string]any{"marshal": "beta/model"}}, nil, true
+		}
+		return nil, nil, false
+	}
+	f := ctlFleet(t, ctl)
+	srv := NewServer(f, noCoordinatorWorker{})
+	svc, err := srv.coordinatorAvailable()
+	if err != nil {
+		t.Fatalf("coordinator unavailable: %v", err)
+	}
+	task, _, err := svc.store.EnsurePrimary()
+	if err != nil {
+		t.Fatalf("EnsurePrimary: %v", err)
+	}
+	if _, err := svc.store.SetTaskSession(task.ID, "s-primary"); err != nil {
+		t.Fatalf("SetTaskSession: %v", err)
+	}
+
+	// The pass returns at once, as the coordinator worker's pass does, and its
+	// own context is cancelled then. The read must not be cancelled with it.
+	srv.marshalSlotPass()
+	waitFor(t, 5*time.Second, "the Marshal slot's provider to be read", func() bool {
+		p := srv.marshalSlotProvider.Load()
+		return p != nil && *p == "beta"
+	})
 }
 
 // TestAnUnknownMarshalProviderTakesNone pins that a Marshal turn whose provider

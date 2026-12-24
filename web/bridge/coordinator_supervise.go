@@ -212,7 +212,7 @@ func (s *Server) coordinatorSuperviseOnce(ctx context.Context) {
 	// A pass in a ctx already cancelled is left to the worker's next pass.
 	if ctx.Err() == nil {
 		s.coordinatorWatchPass(s.coordinatorNow())
-		s.marshalLanePass(ctx)
+		s.marshalLanePass()
 	}
 	tasks, err := svc.store.List()
 	if err != nil {

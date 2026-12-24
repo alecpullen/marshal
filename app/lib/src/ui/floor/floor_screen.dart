@@ -1265,7 +1265,9 @@ class _FloorScreenState extends State<FloorScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ?place,
-          Expanded(child: quiet(page)),
+          Expanded(
+            child: FadeOnChange(on: target, child: quiet(page)),
+          ),
         ],
       );
     }
@@ -1348,12 +1350,16 @@ class _FloorScreenState extends State<FloorScreen> {
         ? list
         : SplitFrame(
             list: list,
-            page: blank != null
-                ? _centeredState(blank)
-                : quiet(
-                    page ??
-                        _centeredState(_stateMessage(StateKind.empty, model)),
-                  ),
+            // The page of another item fades in; the list stays as it is.
+            page: FadeOnChange(
+              on: target ?? 'none',
+              child: blank != null
+                  ? _centeredState(blank)
+                  : quiet(
+                      page ??
+                          _centeredState(_stateMessage(StateKind.empty, model)),
+                    ),
+            ),
           );
     if (place == null) return body;
     return Column(
@@ -2057,17 +2063,19 @@ class _FloorScreenState extends State<FloorScreen> {
           child: TapRegion(
             groupId: info.tapRegionGroupId,
             onTapOutside: (_) => _usageMenu.close(),
-            child: AnimatedBuilder(
-              animation: usageModel,
-              builder: (context, _) => UsageMenu(
-                maxHeight: (info.overlaySize.height - below.dy - Space.s16)
-                    .clamp(0.0, double.infinity),
-                rows: planUsageRows(usageModel),
-                loading: !usageModel.loaded && usageModel.error == null,
-                error: usageModel.error,
-                onRetry: () => unawaited(usageModel.read()),
-                stale: usageModel.stale,
-                staleAge: usageModel.oldestAge ?? '10m',
+            child: Appear(
+              child: AnimatedBuilder(
+                animation: usageModel,
+                builder: (context, _) => UsageMenu(
+                  maxHeight: (info.overlaySize.height - below.dy - Space.s16)
+                      .clamp(0.0, double.infinity),
+                  rows: planUsageRows(usageModel),
+                  loading: !usageModel.loaded && usageModel.error == null,
+                  error: usageModel.error,
+                  onRetry: () => unawaited(usageModel.read()),
+                  stale: usageModel.stale,
+                  staleAge: usageModel.oldestAge ?? '10m',
+                ),
               ),
             ),
           ),
@@ -2830,6 +2838,8 @@ class _FloorScreenState extends State<FloorScreen> {
       onPick: _togglePick,
       pickFailure: (row) => _pickFailures[(row.order.host, row.order.item.id)],
       selectionBar: _selecting ? _selectionBar(groups) : null,
+      motionScope: (model.projectFilter, model.hosts.join(','), widget.state),
+      still: widget.state == StateKind.stale,
       groups: groups,
       rowKey: _rowKey,
       grouping: widget.grouping,

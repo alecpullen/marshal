@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../tokens.dart';
 import 'brand_mark.dart';
 import 'hairline.dart';
+import 'motion.dart';
 import 'press.dart';
 
 /// One bottom tab: its label, its icon and, optionally, a count.
@@ -67,34 +68,52 @@ class TabBarBottom extends StatelessWidget {
                         selected: i == current,
                         semanticLabel: tab.label,
                         builder: (context, state) {
-                          final ink = i == current ? e.accent : e.muted;
+                          // The colour follows the selection across the bar.
+                          Widget inked(Widget Function(Color ink) build) =>
+                              TweenAnimationBuilder<Color?>(
+                                tween: ColorTween(
+                                  end: i == current ? e.accent : e.muted,
+                                ),
+                                duration: Motion.of(context, Motion.fast),
+                                curve: Motion.curve,
+                                builder: (context, ink, _) => build(ink!),
+                              );
                           return Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Stack(
                                 clipBehavior: Clip.none,
                                 children: [
-                                  tab.draw?.call(Sizes.iconTab, ink) ??
-                                      Icon(
-                                        tab.icon,
-                                        size: Sizes.iconTab,
-                                        color: ink,
-                                      ),
+                                  inked(
+                                    (ink) =>
+                                        tab.draw?.call(Sizes.iconTab, ink) ??
+                                        Icon(
+                                          tab.icon,
+                                          size: Sizes.iconTab,
+                                          color: ink,
+                                        ),
+                                  ),
                                   if (tab.badge case final badge?)
                                     Positioned(
                                       top: -Space.s4,
                                       right: -Space.s8,
-                                      child: _badge(e, badge),
+                                      child: FadeOnChange(
+                                        on: badge,
+                                        duration: Motion.base,
+                                        child: _badge(e, badge),
+                                      ),
                                     ),
                                 ],
                               ),
                               const SizedBox(height: Space.s2),
                               Flexible(
-                                child: Text(
-                                  tab.label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: e.caption.tint(ink),
+                                child: inked(
+                                  (ink) => Text(
+                                    tab.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: e.caption.tint(ink),
+                                  ),
                                 ),
                               ),
                             ],

@@ -127,6 +127,9 @@ class _SidebarState extends State<Sidebar> {
   /// starts closed: it is there to be found, not to be read.
   late final _openEarlier = widget.openEarlier ?? <String>{};
 
+  /// What moves as threads and projects come and go.
+  late final _changes = RowChanges(onSettled: () => setState(() {}));
+
   @override
   Widget build(BuildContext context) {
     if (widget.place.kind == PlaceKind.settings) return _settings();
@@ -172,7 +175,7 @@ class _SidebarState extends State<Sidebar> {
                   ? null
                   : StateAction('Add a project', onTap: widget.onAddProject!),
             ),
-          for (final project in tree) ..._project(project),
+          ..._projects(tree),
         ],
       );
     }
@@ -284,7 +287,7 @@ class _SidebarState extends State<Sidebar> {
                     ? null
                     : StateAction('Add a project', onTap: widget.onAddProject!),
               ),
-            for (final project in tree) ..._project(project),
+            ..._projects(tree),
           ],
         ),
       ),
@@ -434,14 +437,32 @@ class _SidebarState extends State<Sidebar> {
     ];
   }
 
-  List<Widget> _project(NavProject project) {
+  /// The tree of projects and their threads, as the column and the phone's
+  /// page draw it.
+  List<Widget> _projects(List<NavProject> tree) => _changes.draw(
+    context,
+    [for (final project in tree) _project(project)],
+    scope: widget.host,
+    still: widget.stateMessage != null,
+    lazy: true,
+  );
+
+  MotionGroup _project(NavProject project) {
     final open = !_closed.contains(project.id);
-    final earlier = project.earlier > 0;
     final earlierOpen =
         _openEarlier.contains(project.id) ||
         project.earlierThreads.any(_isOpen);
-    return [
-      NavRow(
+    MotionRow thread(model.ThreadRef thread, double indent) => MotionRow(
+      (thread.host, thread.id),
+      Padding(
+        padding: EdgeInsets.only(left: indent),
+        child: _threadRow(thread),
+      ),
+    );
+    return MotionGroup(
+      project.id,
+      open: open,
+      heading: NavRow(
         label: project.name,
         selected: project.active,
         expanded: open,
@@ -450,42 +471,42 @@ class _SidebarState extends State<Sidebar> {
         }),
         onTap: () => _open(Place(PlaceKind.project, id: project.id)),
       ),
-      if (open) ...[
+      items: [
         if (widget.column &&
             widget.place.kind == PlaceKind.project &&
             widget.place.conversation &&
             widget.place.id == project.id)
-          const Padding(
-            padding: EdgeInsets.only(left: Space.s16),
-            child: TalkRow(
-              title: 'New agent',
-              line: 'Not started',
-              selected: true,
+          const MotionRow(
+            'new-agent',
+            Padding(
+              padding: EdgeInsets.only(left: Space.s16),
+              child: TalkRow(
+                title: 'New agent',
+                line: 'Not started',
+                selected: true,
+              ),
             ),
           ),
-        for (final thread in project.current)
-          Padding(
-            padding: const EdgeInsets.only(left: Space.s16),
-            child: _threadRow(thread),
+        for (final each in project.current) thread(each, Space.s16),
+        if (project.earlier > 0)
+          MotionGroup(
+            'earlier',
+            open: earlierOpen,
+            heading: NavRow(
+              label: 'Earlier',
+              count: project.earlier,
+              indent: true,
+              expanded: earlierOpen,
+              onToggle: () => _toggleEarlier(project.id),
+              onTap: () => _toggleEarlier(project.id),
+            ),
+            items: [
+              for (final each in project.earlierThreads)
+                thread(each, Space.s32),
+            ],
           ),
-        if (earlier) ...[
-          NavRow(
-            label: 'Earlier',
-            count: project.earlier,
-            indent: true,
-            expanded: earlierOpen,
-            onToggle: () => _toggleEarlier(project.id),
-            onTap: () => _toggleEarlier(project.id),
-          ),
-          if (earlierOpen)
-            for (final thread in project.earlierThreads)
-              Padding(
-                padding: const EdgeInsets.only(left: Space.s32),
-                child: _threadRow(thread),
-              ),
-        ],
       ],
-    ];
+    );
   }
 
   /// One of a project's threads as the tree draws it: a thread opens itself.

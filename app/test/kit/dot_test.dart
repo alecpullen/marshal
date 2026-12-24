@@ -7,12 +7,15 @@ import '../support/kit.dart';
 void main() {
   final e = tokens();
 
+  // The outer fade is the pulse; the one inside it fades a changed status in.
   double opacity(WidgetTester tester) => tester
       .widget<FadeTransition>(
-        find.descendant(
-          of: find.byType(Dot),
-          matching: find.byType(FadeTransition),
-        ),
+        find
+            .descendant(
+              of: find.byType(Dot),
+              matching: find.byType(FadeTransition),
+            )
+            .first,
       )
       .opacity
       .value;
@@ -88,7 +91,7 @@ void main() {
     expect(opacity(tester), lessThan(start));
 
     await pumpKit(tester, const Dot(Status.ready));
-    await tester.pump(const Duration(milliseconds: 550));
+    await tester.pumpAndSettle();
     expect(opacity(tester), 1);
     expect(tester.hasRunningAnimations, isFalse);
   });
@@ -105,6 +108,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await pumpKit(tester, const Dot(Status.ready));
     expect(opacity(tester), 1);
+    await tester.pumpAndSettle();
     expect(tester.hasRunningAnimations, isFalse);
   });
 }

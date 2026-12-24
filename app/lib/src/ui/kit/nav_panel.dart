@@ -4,6 +4,7 @@ import '../tokens.dart';
 import 'brand_mark.dart';
 import 'hairline.dart';
 import 'label.dart';
+import 'motion.dart';
 import 'nav_row.dart';
 import 'press.dart';
 import 'surface.dart';
@@ -343,7 +344,9 @@ class _IconItem extends StatelessWidget {
         builder: (context, state) => Stack(
           clipBehavior: Clip.none,
           children: [
-            Container(
+            AnimatedContainer(
+              duration: Motion.of(context, Motion.fast),
+              curve: Motion.curve,
               width: Layout.rail - 2 * Space.s8 - Sizes.border,
               height: Sizes.row,
               decoration: BoxDecoration(
@@ -359,14 +362,21 @@ class _IconItem extends StatelessWidget {
               Positioned(
                 top: -Space.s2,
                 right: -Space.s4,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: countTone.color(e),
-                    borderRadius: BorderRadius.circular(Radii.full),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: Space.s4),
-                    child: Text('$count', style: e.monoSmall.tint(e.onAccent)),
+                child: FadeOnChange(
+                  on: count,
+                  duration: Motion.base,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: countTone.color(e),
+                      borderRadius: BorderRadius.circular(Radii.full),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: Space.s4),
+                      child: Text(
+                        '$count',
+                        style: e.monoSmall.tint(e.onAccent),
+                      ),
+                    ),
                   ),
                 ),
               ),

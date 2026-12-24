@@ -74,7 +74,7 @@ class TalkPlaceHost extends StatelessWidget {
               .where((i) => i.state != 'closed' && i.state != 'discarded')
               .length,
         );
-        final Widget page = switch (shown.talk) {
+        final Widget open = switch (shown.talk) {
           '' => NewTalkPage(desk: desk, onOpen: navigation.go),
           final id? => TalkPage(
             key: ValueKey('talk/${shown.host}/$id'),
@@ -90,6 +90,9 @@ class TalkPlaceHost extends StatelessWidget {
           ),
           null => watch(shown),
         };
+        // Another thread fades in, and so does the thread a new one's box
+        // becomes.
+        final page = FadeOnChange(on: (shown.talk, shown.id), child: open);
         if (split) return SplitFrame(list: list, page: page);
         if (!_bare(shown)) return page;
         final compact = MediaQuery.sizeOf(context).width < Layout.narrow;

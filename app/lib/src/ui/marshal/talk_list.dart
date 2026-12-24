@@ -215,6 +215,9 @@ class TalkList extends StatefulWidget {
 class _TalkListState extends State<TalkList> {
   bool _earlier = false;
 
+  /// What moves as threads come and go.
+  late final _changes = RowChanges(onSettled: () => setState(() {}));
+
   String get _watchLine {
     final watch = widget.desk.watch(widget.watchHost);
     if (watch == null) return 'What the factory is doing';
@@ -263,24 +266,29 @@ class _TalkListState extends State<TalkList> {
         place.id == null &&
         (place.host != null || place.draft != null);
 
-    Widget row(TalkEntry entry) {
+    MotionRow row(TalkEntry entry) {
       final thread = entry.thread;
       final at = DateTime.tryParse(thread.activeAt);
-      return TalkRow(
-        key: ValueKey('${entry.host}/${thread.id}'),
-        title: thread.title,
-        line: several ? '${entry.host} · ${thread.line}' : thread.line,
-        status: talkStatus(thread),
-        age: at == null ? null : relativeAge(at, widget.now),
-        selected: place.talk == thread.id,
-        onTap: () => widget.onOpen(Place.talk(host: entry.host, id: thread.id)),
-        choices: talkChoices(
-          context,
-          threads,
-          entry,
-          onDeleted: () {
-            if (place.talk == thread.id) widget.onOpen(const Place.talk());
-          },
+      final id = '${entry.host}/${thread.id}';
+      return MotionRow(
+        id,
+        TalkRow(
+          key: ValueKey(id),
+          title: thread.title,
+          line: several ? '${entry.host} · ${thread.line}' : thread.line,
+          status: talkStatus(thread),
+          age: at == null ? null : relativeAge(at, widget.now),
+          selected: place.talk == thread.id,
+          onTap: () =>
+              widget.onOpen(Place.talk(host: entry.host, id: thread.id)),
+          choices: talkChoices(
+            context,
+            threads,
+            entry,
+            onDeleted: () {
+              if (place.talk == thread.id) widget.onOpen(const Place.talk());
+            },
+          ),
         ),
       );
     }
@@ -381,36 +389,59 @@ class _TalkListState extends State<TalkList> {
               ),
             ),
           ),
-        for (final each in recent) row(each),
-        if (old.isNotEmpty || tasks.isNotEmpty) ...[
-          const SizedBox(height: Space.s12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Btn(
-              'Earlier',
-              icon: _earlier ? Glyphs.chevron_down : Glyphs.chevron_right,
-              onTap: () => setState(() => _earlier = !_earlier),
-            ),
-          ),
-          if (_earlier) ...[
-            for (final each in old) row(each),
-            for (final task in tasks)
-              TalkRow(
-                title: (task.title ?? '').trim().isEmpty
-                    ? 'Earlier talk'
-                    : task.title!.trim(),
-                line: 'Read only',
-                age: switch (DateTime.tryParse(task.updatedAt)) {
-                  final at? => relativeAge(at, widget.now),
-                  null => null,
-                },
-                selected: place.id == task.id,
-                onTap: () => widget.onOpen(
-                  Place.marshal(host: widget.watchHost, id: task.id),
+        ..._changes.draw(
+          context,
+          [
+            for (final each in recent) row(each),
+            if (old.isNotEmpty || tasks.isNotEmpty)
+              MotionGroup(
+                'earlier',
+                open: _earlier,
+                heading: Padding(
+                  padding: const EdgeInsets.only(top: Space.s12),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Btn(
+                      'Earlier',
+                      icon: _earlier
+                          ? Glyphs.chevron_down
+                          : Glyphs.chevron_right,
+                      onTap: () => setState(() => _earlier = !_earlier),
+                    ),
+                  ),
                 ),
+                items: [
+                  for (final each in old) row(each),
+                  for (final task in tasks)
+                    MotionRow(
+                      'task/${task.id}',
+                      TalkRow(
+                        title: (task.title ?? '').trim().isEmpty
+                            ? 'Earlier talk'
+                            : task.title!.trim(),
+                        line: 'Read only',
+                        age: switch (DateTime.tryParse(task.updatedAt)) {
+                          final at? => relativeAge(at, widget.now),
+                          null => null,
+                        },
+                        selected: place.id == task.id,
+                        onTap: () => widget.onOpen(
+                          Place.marshal(host: widget.watchHost, id: task.id),
+                        ),
+                      ),
+                    ),
+                ],
               ),
           ],
-        ],
+          // A host that stops or starts answering replaces the list.
+          scope: (
+            widget.watchHost,
+            [for (final host in down) host.name].join(','),
+            state,
+          ),
+          still: state == StateKind.stale || threads.loading,
+          lazy: true,
+        ),
       ],
     );
   }

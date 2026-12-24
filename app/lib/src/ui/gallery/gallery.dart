@@ -93,6 +93,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Dot', _dots(e)),
         ..._section('RunningBar', _runningBars()),
         ..._section('RowMotion, Announcer', _rowMotions()),
+        ..._section('MotionColumn, Disclose, Appear, FadeOnChange', _motion(e)),
         ..._section('Label', _labels()),
         ..._section('Tabs', _tabs()),
         ..._section('Segments', _segments()),
@@ -444,6 +445,29 @@ class _GalleryState extends State<Gallery> {
         move: RowMove.rest,
         child: Text('A row that can move to another group'),
       ),
+    ),
+  ];
+
+  List<Widget> _motion(Ember e) => [
+    const MotionColumn(
+      items: [
+        MotionGroup(
+          'ready',
+          heading: Label('Ready to merge', count: 1),
+          items: [
+            MotionRow('one', Text('A list whose rows open and close up')),
+          ],
+        ),
+      ],
+    ),
+    Disclose(
+      open: true,
+      child: Text('What a disclosure holds', style: e.small.tint(e.muted)),
+    ),
+    const Appear(child: Text('A menu fades in as it opens')),
+    const FadeOnChange(
+      on: Status.ready,
+      child: Text('What has changed fades in'),
     ),
   ];
 

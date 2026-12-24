@@ -236,7 +236,10 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `ChoiceRow` | A setting that inherits, is on or is off | Its name, what it does, the value in force and where that value comes from, then Inherit / On / Off as plain buttons. The current choice is the one the value names; choosing it again changes nothing. Never a two-state toggle for a value that can inherit |
 | `Dot` | A status dot | The five statuses only; tooltip names the status |
 | `RunningBar` | A 2px (`Space.s2`) sweeping activity bar (`kit/running_bar.dart`) | Drawn in `active` exclusively on `Status.running` cards/nodes/rows; stops on reduced motion |
-| `RowMotion` | A list row moving to another group (`kit/row_motion.dart`) | Leaving, it fades and closes up at `Motion.emphasized`; arriving, it opens and fades in the same way. At rest it draws its child unchanged. Under Reduce Motion nothing moves |
+| `RowMotion` | A list row joining, leaving or moving between groups (`kit/row_motion.dart`) | Leaving, it fades and closes up; arriving, it opens and fades in the same way; at `Motion.emphasized` for a merge and `Motion.base` otherwise. At rest it draws its child unchanged and holds no controller. Under Reduce Motion nothing moves |
+| `RowChanges`, `MotionColumn` | What moves in a list (`kit/row_motion.dart`) | The list's rows and groups go through it, each with a stable key, and it wraps them in `RowMotion`; `MotionColumn` is the same for a column with no state to keep it in. See "Motion in lists and panes" in §10 |
+| `Disclose` | What a group or a disclosure holds (`kit/motion.dart`) | Opens and closes by size and opacity at `Motion.base`. Closed and at rest it builds nothing |
+| `FadeOnChange`, `Appear` | A change, or a popover, fading in (`kit/motion.dart`) | `FadeOnChange` fades its child in when what it stands for changes, never on first draw or to or from nothing. `Appear` fades a popover in as it opens. Neither delays a press |
 | `Announcer` | Words for assistive technology alone (`kit/announcer.dart`) | One above every screen, fed by the model; each message is said once, politely |
 | `Label` | A section label, sentence case | Optional count and one trailing link |
 | `Tabs` | Underlined text tabs | Views of one object. Never used for navigation between objects. `spread` spaces them across the width, `Space.s8` apart at least, so a phone's five stay on one row. `oneLine` is for tabs at the head of a column: they sit `Space.s12` apart and, where that is still too wide, are drawn smaller and whole rather than wrapped or cut. A tab may have a tooltip, and with one focused the left and right arrows go to the one beside it |
@@ -670,16 +673,29 @@ rebuilds never reaches it:
   shown in tooltips.
 - **Motion.** Running work animates through three subtle, functional cues: the pulsing `Dot`, flowing active `DagCanvas` conduits, and `RunningBar`'s sweeping track. Motion tokens `Motion.fast` (120 ms), `Motion.base` (200 ms), `Motion.emphasized` (300 ms) and the one standard curve (`Curves.easeOutCubic`) cover the rest:
 
-  | Moment | Motion |
-  |---|---|
-  | A group expands or collapses | Size, `base` |
-  | A row is inserted or removed (a new ask, an answered ask leaving) | Fade and size, `base` |
-  | The detail pane changes item | Crossfade, `fast` |
-  | The deck advances | The card slides out and the next rises from the lip, `emphasized` |
-  | An answer is sent | The button shows *sending*, then the row leaves |
-  | A merge lands | The row says *Merged* where it is for two seconds, then leaves (`RowMotion`, `emphasized`) and arrives under *Merged today* |
+  | Moment | Motion | Drawn by |
+  |---|---|---|
+  | A group or a disclosure opens or closes (Now, Work, the Agents tree, Marshal's *Earlier*) | Size and fade, `base` | `Disclose` |
+  | A row is added or removed (a new ask, an answered one leaving, a new thread, a pull request) | Size and fade, `base` | `RowChanges` |
+  | A row changes group (Running to Needs you, In progress to Ready) | It closes up where it was and opens where it went, `base` | `RowChanges` |
+  | A merge lands | The row says *Merged* where it is for two seconds, then leaves and arrives under *Merged today*, `emphasized` | `RowMotion` |
+  | The page beside a list changes (Work, Marshal, Agents), and a new thread's box becomes its thread | The new page fades in, `fast` | `FadeOnChange` |
+  | Now's detail pane changes item | Crossfade, `fast` | `NowPlace` |
+  | A status dot or chip changes state | The new mark fades in, `base` | `Dot`, `Pill` |
+  | A navigation count or badge changes number | The new number fades in, `fast` (badge: `base`) | `NavRow`, `NavPanel`, `TabBarBottom` |
+  | The selection moves in the rail, the sidebar, the tab bar or tabs | Fill, ink or underline, `fast` | `NavRow`, `NavPanel`, `TabBarBottom`, `Tabs` |
+  | A menu, popover or the command palette opens | Fade, `fast` | `Appear` |
+  | A sheet or dialog opens | Fade with its scrim, `base`; a phone's also rises a little. It closes at once | `Sheet` |
+  | The place changes | The page slides, `base` | `PlaceSlide` |
+  | The deck advances | The card slides out and the next rises from the lip, `emphasized` | `TriageDeck` |
+  | An answer is sent | The button shows *sending*, then the row leaves | |
 
   Under Reduce Motion (`MediaQuery.disableAnimationsOf`), `Motion.of` returns `Duration.zero`, so every one of these becomes an immediate change with the same end state; the three running-work cues stop immediately too. A `SwipeRow`'s revealed action snaps with `Motion.base` and `Motion.curve`; under Reduce Motion a drag of any length opens it with no slide.
+- **When nothing moves.** A first load, a reconnect, stale data, a changed
+  filter, search or grouping, and a list replaced at once are drawn as they
+  are. Nothing loops but the running-work cues, nothing overshoots, and no
+  motion makes a person wait to read or press: what is arriving takes presses,
+  what is closing takes none, and whatever is dismissed goes at once.
 - **A merge never moves a row by itself.** From the press until the merge is
   confirmed the item stays in *Ready to merge*, in its place, and no *needs
   you* count includes it. The row says *Merging…*, or *Waiting its turn to
@@ -1128,6 +1144,44 @@ A merged item leaves *Ready to merge* for *Merged today*. `RowMotion` is the one
 piece that draws it, so the list closes up smoothly instead of jumping, and
 `Announcer` says it once however many places draw the item. Neither chooses
 when: the factory store times the steps.
+
+### Motion in lists and panes (added for the shell's polish)
+
+What it is: the pieces that move when a list, a group or a pane changes, so
+that a screen says what changed and draws nothing of its own.
+
+- **`RowChanges`** is kept by the state that draws a list. Each draw it is
+  given every row, in groups (`MotionGroup`) or alone (`MotionRow`), each with
+  a key that stays the same while it is the same thing, and it answers with the
+  widgets to draw. A row that is new opens, a row that has gone closes up
+  where it was, and a row whose group changed does both. A folded group still
+  lists its rows, so folding adds and removes none.
+- **Its limits.** Nothing moves on the first draw, out of a list with no rows,
+  when the `scope` the caller passes differs (filters, grouping, which hosts
+  answer), while the caller says the data is `still` (stale, or not read), or
+  when more than four rows come and go at once. Rows that only change order do
+  not move.
+- **Cost.** A row holds a controller only while it moves. In a lazy list a
+  group of more than 30 rows opens at once rather than as one block, so its
+  rows are still built as they are seen.
+- **Keys.** A key only one copy of a row may carry (a `GlobalKey` to scroll
+  to) goes on through `MotionRow.wrap`, which the copy that is leaving does
+  not have.
+
+When to use it: a list of things that come and go by themselves, such as work,
+asks, threads and pull requests.
+
+What it must not be used for:
+
+- A transcript or a log, which grows at its end and keeps its scroll there.
+- A list a person is editing or searching, where each keystroke replaces it.
+- Arrivals that must be noticed: motion is never the only sign of a change.
+  The words, the count or the `Announcer` say it.
+
+`FadeOnChange` is for a change in place (a mark, a number, the page a
+selection shows). It fades in only, so there are never two of anything. It is
+not for loading giving way to content, which is a first load, nor for text that
+changes while it is being read, such as streaming output.
 
 ## 11. Enforcement
 

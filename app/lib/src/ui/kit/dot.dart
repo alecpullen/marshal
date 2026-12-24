@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'motion.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
@@ -72,27 +73,32 @@ class _DotState extends State<Dot> with SingleTickerProviderStateMixin {
         child: FadeTransition(
           // 1 → 0.45 and back: a breath, not a blink.
           opacity: _pulse.drive(Tween(begin: 1, end: 0.45)),
-          // design-system.md §6: Ready is a check and Failed a cross, so the
-          // two read apart without their hue.
-          child: switch (widget.status) {
-            Status.ready => Icon(
-              Glyphs.checkmark,
-              size: Dot.size,
-              color: color,
-            ),
-            Status.failed => Icon(Glyphs.xmark, size: Dot.size, color: color),
-            _ => Container(
-              width: Dot.size,
-              height: Dot.size,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: hollow ? null : color,
-                border: hollow
-                    ? Border.all(color: color, width: Sizes.border)
-                    : null,
+          // A status that changes fades in as what it has become. design-system
+          // §6: Ready is a check and Failed a cross, so the two read apart
+          // without their hue.
+          child: FadeOnChange(
+            on: widget.status,
+            duration: Motion.base,
+            child: switch (widget.status) {
+              Status.ready => Icon(
+                Glyphs.checkmark,
+                size: Dot.size,
+                color: color,
               ),
-            ),
-          },
+              Status.failed => Icon(Glyphs.xmark, size: Dot.size, color: color),
+              _ => Container(
+                width: Dot.size,
+                height: Dot.size,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: hollow ? null : color,
+                  border: hollow
+                      ? Border.all(color: color, width: Sizes.border)
+                      : null,
+                ),
+              ),
+            },
+          ),
         ),
       ),
     );

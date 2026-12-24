@@ -4,6 +4,7 @@ import '../tokens.dart';
 import 'brand_mark.dart';
 import 'hover_menu.dart';
 import 'menu.dart';
+import 'motion.dart';
 import 'press.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -101,7 +102,9 @@ class NavRow extends StatelessWidget {
       builder: (context, trailing) => Press(
         onTap: onTap,
         selected: selected,
-        builder: (context, state) => Container(
+        builder: (context, state) => AnimatedContainer(
+          duration: Motion.of(context, Motion.fast),
+          curve: Motion.curve,
           constraints: const BoxConstraints(minHeight: Sizes.row),
           padding: EdgeInsets.only(
             left: indent ? Space.s16 : Space.s4,
@@ -163,7 +166,7 @@ class NavRow extends StatelessWidget {
               ),
               if (note != null || count != null || menu != null) ...[
                 const SizedBox(width: Space.s8),
-                trailing(_trailing(e)),
+                trailing(FadeOnChange(on: note ?? count, child: _trailing(e))),
               ],
             ],
           ),

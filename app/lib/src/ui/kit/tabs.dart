@@ -177,7 +177,9 @@ class Tabs extends StatelessWidget {
               builder: (context, state) {
                 final current = i == index;
                 final count = tabs[i].count;
-                return Container(
+                return AnimatedContainer(
+                  duration: Motion.of(context, Motion.fast),
+                  curve: Motion.curve,
                   padding: const EdgeInsets.only(
                     top: Space.s8,
                     bottom: Space.s6,

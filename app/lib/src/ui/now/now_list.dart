@@ -36,7 +36,12 @@ class NowList extends StatefulWidget {
     this.projectFilter,
     this.onClearProject,
     this.moved,
+    this.motionScope,
   });
+
+  /// What the list is narrowed to and which hosts answer: a change of it
+  /// redraws the list at once, with nothing moving.
+  final Object? motionScope;
 
   /// The *Moved* mark of a row's item. Now draws the marks Work latched; it
   /// latches none of its own.
@@ -110,6 +115,9 @@ class _NowListState extends State<NowList> {
 
   /// The groups whose rows are hidden.
   final _collapsed = <NowGroupKind>{};
+
+  /// What moves as rows come, go and change group.
+  late final _changes = RowChanges(onSettled: () => setState(() {}));
 
   @override
   void dispose() {
@@ -366,48 +374,39 @@ class _NowListState extends State<NowList> {
                     ),
                     child: StateMessage.empty(message: 'Nothing needs you'),
                   ),
-                for (final (index, group) in groups.indexed) ...[
-                  if (index > 0) const SizedBox(height: Space.s20),
-                  RowMotion(
-                    key: _keys[group.kind],
-                    move: groupMoveOf(group),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _heading(context, group),
-                        _groupBody(context, group),
-                      ],
-                    ),
-                  ),
-                ],
+                ..._changes.draw(
+                  context,
+                  [
+                    for (final (index, group) in groups.indexed)
+                      MotionGroup(
+                        group.kind,
+                        move: groupMoveOf(group),
+                        open: !_collapsed.contains(group.kind),
+                        heading: KeyedSubtree(
+                          key: _keys[group.kind],
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (index > 0) const SizedBox(height: Space.s20),
+                              _heading(context, group),
+                            ],
+                          ),
+                        ),
+                        items: [
+                          for (final entry in group.entries)
+                            _row(context, entry),
+                        ],
+                      ),
+                  ],
+                  scope: widget.motionScope,
+                  still: widget.staleAge != null,
+                ),
                 const SizedBox(height: Space.s32),
               ],
             ),
           ),
         ),
       );
-
-  /// A group's rows: collapsed to nothing when [NowList] hides it, expanding
-  /// with a size transition at [Motion.base]. Under Reduce Motion the change
-  /// is immediate (design-system §9): an `AnimatedSize` of zero duration
-  /// marks itself for layout while it is being laid out, which a frame
-  /// rejects.
-  Widget _groupBody(BuildContext context, NowGroup group) {
-    final duration = Motion.of(context, Motion.base);
-    final child = _collapsed.contains(group.kind)
-        ? const SizedBox.shrink()
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [for (final entry in group.entries) _row(context, entry)],
-          );
-    if (duration == Duration.zero) return child;
-    return AnimatedSize(
-      duration: duration,
-      curve: Motion.curve,
-      alignment: Alignment.topCenter,
-      child: child,
-    );
-  }
 
   /// What Now puts in the bar (D8): the summary sentence as its fact, and the
   /// project filter in force as its one action.
@@ -515,7 +514,7 @@ class _NowListState extends State<NowList> {
     );
   }
 
-  Widget _row(BuildContext context, NowEntry entry) {
+  MotionRow _row(BuildContext context, NowEntry entry) {
     final status = nowStatusOf(entry.kind);
     final since = entry.since;
     final stage = entry.stage;
@@ -529,47 +528,46 @@ class _NowListState extends State<NowList> {
         widget.selectedHost == entry.host && widget.selectedId == entry.id;
     final rowKey = _rowKeys.putIfAbsent((entry.host, entry.id), GlobalKey.new);
     final parts = nowRowParts(entry, nowSentenceOf(entry), widget.moved);
-    return KeyedSubtree(
-      key: rowKey,
-      child: RowMotion(
-        move: rowMoveOf(entry.merge),
-        child: LayoutBuilder(
-          builder: (context, constraints) => WorkRow(
-            status: status,
-            title: entry.title,
-            sentence: parts.sentence,
-            tail: parts.tail,
-            warning: parts.warning,
-            stage: stage == null
-                ? null
-                : StageMarker(
-                    stages: entry.stages,
-                    current: stage,
-                    status: status,
-                    tooltip: tooltip,
-                  ),
-            where: entry.where,
-            age: since == null ? '' : relativeAge(since, widget.now),
-            actions: widget.actionsFor?.call(context, entry) ?? const [],
-            menu:
-                WorkRow.fitsMenu(
-                  context,
-                  constraints.maxWidth,
-                  constraints.maxWidth < Layout.narrow
-                      ? WorkRowForm.narrow
-                      : WorkRowForm.wide,
-                )
-                ? widget.menuFor?.call(context, entry)
-                : null,
-            selected: selected,
-            onTap: () {
-              _focus.requestFocus();
-              widget.onSelect?.call(entry);
-            },
-            form: constraints.maxWidth < Layout.narrow
-                ? WorkRowForm.narrow
-                : WorkRowForm.wide,
-          ),
+    return MotionRow(
+      (entry.host, entry.id),
+      move: rowMoveOf(entry.merge),
+      wrap: (row) => KeyedSubtree(key: rowKey, child: row),
+      LayoutBuilder(
+        builder: (context, constraints) => WorkRow(
+          status: status,
+          title: entry.title,
+          sentence: parts.sentence,
+          tail: parts.tail,
+          warning: parts.warning,
+          stage: stage == null
+              ? null
+              : StageMarker(
+                  stages: entry.stages,
+                  current: stage,
+                  status: status,
+                  tooltip: tooltip,
+                ),
+          where: entry.where,
+          age: since == null ? '' : relativeAge(since, widget.now),
+          actions: widget.actionsFor?.call(context, entry) ?? const [],
+          menu:
+              WorkRow.fitsMenu(
+                context,
+                constraints.maxWidth,
+                constraints.maxWidth < Layout.narrow
+                    ? WorkRowForm.narrow
+                    : WorkRowForm.wide,
+              )
+              ? widget.menuFor?.call(context, entry)
+              : null,
+          selected: selected,
+          onTap: () {
+            _focus.requestFocus();
+            widget.onSelect?.call(entry);
+          },
+          form: constraints.maxWidth < Layout.narrow
+              ? WorkRowForm.narrow
+              : WorkRowForm.wide,
         ),
       ),
     );

@@ -3045,14 +3045,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     WorkItemView view, {
     required Future<void> Function(Future<Object?> Function() action) command,
     String? error,
-  }) => nowItemAsks(
-    store,
-    view,
-    context: context,
-    now: widget.services.fleet.store.now,
-    command: command,
-    error: error,
-  );
+  }) {
+    final talks = widget.services.talks;
+    final inside = (_place.talk ?? '').trim();
+    return nowItemAsks(
+      store,
+      view,
+      context: context,
+      now: widget.services.fleet.store.now,
+      command: command,
+      error: error,
+      planChangeThreadTitle: (threadID) =>
+          talks?.threads.entry(null, threadID)?.thread.title,
+      onOpenPlanChangeThread: (threadID) {
+        final host = talks?.threads.entry(null, threadID)?.host ?? view.host;
+        _go(Place.talk(host: host, id: threadID));
+      },
+      insideThreadID: inside.isEmpty ? null : inside,
+    );
+  }
 
   StateKind? _state(FleetStore store) {
     final hosts = store.hosts;
@@ -3919,6 +3930,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       now: widget.services.fleet.store.now,
       density: widget.services.preferences.density,
       parkedTranscriptFor: widget.services.fleet.parkedTranscriptFor,
+      // A plan change a thread proposed names that thread and opens it, as
+      // Now's card does: the same thread lookup and the same move.
+      planChangeThreadTitle: (threadID) =>
+          widget.services.talks?.threads.entry(null, threadID)?.thread.title,
+      onOpenPlanChangeThread: (threadID) {
+        final talks = widget.services.talks;
+        final host = talks?.threads.entry(null, threadID)?.host ?? thread.host;
+        _go(Place.talk(host: host, id: threadID));
+      },
       onRetry: () => unawaited(factory.refresh(thread.host)),
       // A worker's request is answered here as it is in Needs you: the
       // inbox owns the ask, and the item's status is asked for again once

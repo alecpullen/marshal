@@ -4416,6 +4416,17 @@ final screens = <ScreenCase>[
         kind: () => talkItemsScreen(state: kind),
     },
   ),
+  // A thread with a work item that waits on the person for a plan change: the
+  // one card, drawn in the thread, saying why and linking to the thread only
+  // when it came from elsewhere.
+  ScreenCase(
+    name: 'threads · a waiting plan change',
+    ready: () => talkItemsScreen(planChange: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkItemsScreen(state: kind, planChange: true),
+    },
+  ),
   // What else a thread's items can look like, each in every state too.
   for (final (name, screen) in <(String, Widget Function({StateKind? state}))>[
     ('one item', ({state}) => talkItemsScreen(state: state, count: 1)),
@@ -12789,6 +12800,9 @@ Widget _floorPlanChange({StateKind? state}) {
           required onOpenItem,
           onTogglePin,
           onClose,
+          planChangeThreadTitle,
+          onOpenPlanChangeThread,
+          insideThreadID,
         }) => floorItemFor(
           order,
           now: shellNow,
@@ -12844,6 +12858,9 @@ Widget _floorWorkerAsk({required bool question, StateKind? state}) {
       required onOpenItem,
       onTogglePin,
       onClose,
+      planChangeThreadTitle,
+      onOpenPlanChangeThread,
+      insideThreadID,
     }) => _workerAskPanelView(order, question: question),
     onRetry: () {},
     onNewWorkOrder: () {},

@@ -80,6 +80,9 @@ typedef FloorItemWidgetBuilder = Widget Function(
   required void Function(String host, String id)? onOpenItem,
   VoidCallback? onTogglePin,
   VoidCallback? onClose,
+  String? Function(String threadID)? planChangeThreadTitle,
+  void Function(String threadID)? onOpenPlanChangeThread,
+  String? insideThreadID,
 });
 
 /// One work item, drawn in the order floor-attention D5 sets: the ask first,
@@ -131,6 +134,9 @@ class FloorItemView extends StatefulWidget {
     this.onRejectPlanChange,
     this.onWithdrawPlanChange,
     this.onReproposePlanChange,
+    this.planChangeThreadTitle,
+    this.onOpenPlanChangeThread,
+    this.insideThreadID,
     this.onDropNeed,
     this.onSetPriority,
     this.onOpenTranscript,
@@ -240,6 +246,15 @@ class FloorItemView extends StatefulWidget {
   final Future<void> Function()? onRejectPlanChange;
   final Future<void> Function()? onWithdrawPlanChange;
   final Future<void> Function()? onReproposePlanChange;
+
+  /// The title of a thread that proposed a plan change, by its id, and how to
+  /// open it: the card names the thread and links it, as on the item page.
+  final String? Function(String threadID)? planChangeThreadTitle;
+  final void Function(String threadID)? onOpenPlanChangeThread;
+
+  /// The thread the Floor is showing an item inside, when it is one: the card
+  /// names that thread without a link.
+  final String? insideThreadID;
   final Future<void> Function(String needID)? onDropNeed;
 
   /// Sets the item's own priority (factory queue priority D5, D8). Null leaves
@@ -640,6 +655,21 @@ class _FloorItemViewState extends State<FloorItemView> {
             PlanChangeCard(
               change: planChange,
               now: widget.now,
+              threadTitle: planChange.proposedByThreadId == null
+                  ? null
+                  : widget.planChangeThreadTitle?.call(
+                      planChange.proposedByThreadId!,
+                    ),
+              insideThread:
+                  planChange.proposedByThreadId != null &&
+                  widget.insideThreadID == planChange.proposedByThreadId,
+              onOpenThread:
+                  widget.onOpenPlanChangeThread == null ||
+                      planChange.proposedByThreadId == null
+                  ? null
+                  : () => widget.onOpenPlanChangeThread!(
+                      planChange.proposedByThreadId!,
+                    ),
               itemStopped:
                   (item?.asks.isNotEmpty ?? false) ||
                   (item?.decisionKind.isNotEmpty ?? false),

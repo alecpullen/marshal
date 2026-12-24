@@ -492,6 +492,18 @@ class WorkPlace extends StatelessWidget {
               ? null
               : (host, id) => HoldCommands.of(factory, host, id),
           itemPageFor: itemPageFor,
+          // A plan change a thread proposed names that thread and opens it,
+          // as the item page's and Now's cards do.
+          planChangeThreadTitle: (threadID) =>
+              services.talks?.threads.entry(null, threadID)?.thread.title,
+          onOpenPlanChangeThread: (threadID) {
+            final host =
+                services.talks?.threads.entry(null, threadID)?.host ??
+                floorSelection?.host ??
+                hostFilter ??
+                queueHost;
+            go(Place.talk(host: host, id: threadID));
+          },
           model: floorModel,
           now: store.now,
           seen: services.places.seen,

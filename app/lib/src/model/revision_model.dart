@@ -235,6 +235,9 @@ class PlanChangeView {
     required this.createdAt,
     required this.approved,
     required this.proposed,
+    this.approvedSpec = '',
+    this.proposedSpec = '',
+    this.reason = '',
   });
 
   /// The proposal's id: what every revision command names.
@@ -272,6 +275,27 @@ class PlanChangeView {
   /// The plan in force, and the plan as it is proposed.
   final String approved;
   final String proposed;
+
+  /// The specification in force, and the specification as it is proposed.
+  final String approvedSpec;
+  final String proposedSpec;
+
+  /// Why the change is proposed, in one or two sentences, empty when nobody
+  /// said. It is shown to the person and never part of the candidate hash.
+  final String reason;
+
+  /// The thread that proposed the change, when a thread did
+  /// (`thread:<id>`).
+  String? get proposedByThreadId {
+    const prefix = 'thread:';
+    final who = createdBy.trim();
+    if (!who.startsWith(prefix)) return null;
+    final id = who.substring(prefix.length).trim();
+    return id.isEmpty ? null : id;
+  }
+
+  /// The changed lines of the specification, or empty when it did not change.
+  String get specDiff => planChangeDiff(approvedSpec, proposedSpec);
 
   /// Whether the person still has this change to decide.
   bool get awaitingPerson =>
@@ -340,6 +364,9 @@ class PlanChangeView {
         // never approved reads from its own text.
         approved: approval?.plan ?? item.draft.plan,
         proposed: proposal.plan,
+        approvedSpec: approval?.spec ?? item.draft.spec,
+        proposedSpec: proposal.spec,
+        reason: (proposal.reason ?? '').trim(),
       );
     }
     return null;

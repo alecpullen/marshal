@@ -2381,6 +2381,7 @@ class FactoryStore extends ChangeNotifier {
     required String spec,
     required int baseRevision,
     required String baseHash,
+    String reason = '',
     bool autoAssess = true,
     List<FactoryAcceptanceCriterion>? acceptanceCriteria,
   }) => command(
@@ -2393,6 +2394,7 @@ class FactoryStore extends ChangeNotifier {
         'spec': spec,
         'baseRevision': baseRevision,
         'baseHash': baseHash,
+        if (reason.trim().isNotEmpty) 'reason': reason,
         'autoAssess': autoAssess,
         if (acceptanceCriteria != null)
           'acceptanceCriteria': [

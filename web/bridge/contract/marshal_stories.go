@@ -50,6 +50,9 @@ const (
 	MarshalStoryClosed    = "closed"
 	MarshalStoryMarshal   = "marshal"
 	MarshalStoryScheduler = "scheduler"
+	// A started plan's change, as the person answered it: approved or declined.
+	MarshalStoryPlanChangeApproved = "plan_change_approved"
+	MarshalStoryPlanChangeDeclined = "plan_change_declined"
 )
 
 // Who a line was by.

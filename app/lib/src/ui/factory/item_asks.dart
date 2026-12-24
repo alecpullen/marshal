@@ -7,11 +7,13 @@ import '../../model/merge_order.dart';
 import '../../model/merge_target.dart';
 import '../../model/model_choices.dart';
 import '../../model/factory_hold.dart';
+import '../../model/revision_model.dart' show PlanChangeView;
 import '../../model/work_item_model.dart';
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import 'adopt_head_sheet.dart';
 import 'convergence_card.dart';
+import 'plan_change_card.dart';
 import 'delivery_choice_sheet.dart';
 import 'merge_run_sheet.dart';
 import 'reason_sheet.dart';
@@ -29,14 +31,61 @@ ItemAsks nowItemAsks(
   required DateTime now,
   required Future<void> Function(Future<Object?> Function() action) command,
   String? error,
+  String? Function(String threadID)? planChangeThreadTitle,
+  void Function(String threadID)? onOpenPlanChangeThread,
+  String? insideThreadID,
 }) {
   final host = view.host;
   final id = view.id;
+  final change = view.planChange;
   return ItemAsks(
     item: view,
     now: now,
     conflict: error ?? store.conflictOf(host, id),
     outcome: store.outcomeOf(host, id),
+    drawsPlanChange: true,
+    onAuthorizePlanChange: change == null
+        ? null
+        : (routing, strategy) => store.authorizeRevision(
+            host,
+            id,
+            proposalId: change.id,
+            proposalVersion: change.version,
+            baseRevision: change.baseRevision,
+            baseHash: change.baseHash,
+            candidateHash: change.candidateHash,
+            routing: routing,
+            strategy: strategy,
+          ),
+    onRejectPlanChange: change == null
+        ? null
+        : () => store.rejectRevision(
+            host,
+            id,
+            proposalId: change.id,
+            proposalVersion: change.version,
+          ),
+    onWithdrawPlanChange: change == null
+        ? null
+        : () => store.withdrawRevision(
+            host,
+            id,
+            proposalId: change.id,
+            proposalVersion: change.version,
+          ),
+    onReproposePlanChange: change == null
+        ? null
+        : () => store.proposeRevision(
+            host,
+            id,
+            plan: change.proposed,
+            spec: change.proposedSpec,
+            baseRevision: view.revision,
+            baseHash: view.baseHash,
+          ),
+    planChangeThreadTitle: planChangeThreadTitle,
+    onOpenPlanChangeThread: onOpenPlanChangeThread,
+    insideThreadID: insideThreadID,
     onApprove: () => command(() => store.approve(host, id)),
     onAnswer: (answer) => command(
       () => store.answerDecision(
@@ -156,7 +205,36 @@ class ItemAsks extends StatefulWidget {
     this.controller,
     this.liftHeader = false,
     this.reason,
+    this.drawsPlanChange = false,
+    this.onAuthorizePlanChange,
+    this.onRejectPlanChange,
+    this.onWithdrawPlanChange,
+    this.onReproposePlanChange,
+    this.planChangeThreadTitle,
+    this.onOpenPlanChangeThread,
+    this.insideThreadID,
   });
+
+  /// Whether this card draws a waiting plan change itself. The item's own page
+  /// and the Floor draw it above their asks, so they leave it to the page; Now
+  /// and a thread draw it here, from the same one card.
+  final bool drawsPlanChange;
+
+  /// The plan change's commands, as the item's page sends them.
+  final Future<void> Function(String routing, String strategy)?
+  onAuthorizePlanChange;
+  final Future<void> Function()? onRejectPlanChange;
+  final Future<void> Function()? onWithdrawPlanChange;
+  final Future<void> Function()? onReproposePlanChange;
+
+  /// The title of a thread that proposed a plan change, by its id, and what
+  /// opens that thread. Null draws the thread's name as plain text.
+  final String? Function(String threadID)? planChangeThreadTitle;
+  final void Function(String threadID)? onOpenPlanChangeThread;
+
+  /// The thread whose page this card is drawn in, so the change it proposed
+  /// names it without linking to the page the person is already on.
+  final String? insideThreadID;
 
   /// The reason the item stopped, when it also waits on a person: the card
   /// then draws as one box with it (the kit's `WhyBlock`) and not as a second
@@ -662,15 +740,57 @@ class ItemAskController extends ChangeNotifier {
     }
   }
 
+  /// The plan change card, when this card draws a waiting change itself. It is
+  /// the one card the item's page and the Floor draw, with the same commands,
+  /// so approving it in a thread or on Now sends the same request.
+  Widget _planChangeCard(BuildContext context, PlanChangeView change) {
+    final threadID = change.proposedByThreadId;
+    final title = threadID == null
+        ? null
+        : _w.planChangeThreadTitle?.call(threadID);
+    final open = threadID == null ? null : _w.onOpenPlanChangeThread;
+    return PlanChangeCard(
+      change: change,
+      now: _w.now,
+      itemStopped: _w.item.asks.isNotEmpty || _w.item.decisionKind.isNotEmpty,
+      threadTitle: title,
+      insideThread: threadID != null && _w.insideThreadID == threadID,
+      onOpenThread: open == null || threadID == null
+          ? null
+          : () => open(threadID),
+      onAuthorize: _w.onAuthorizePlanChange,
+      onReject: _w.onRejectPlanChange,
+      onWithdraw: _w.onWithdrawPlanChange,
+      onRepropose: _w.onReproposePlanChange,
+      onRetry: change.authorizedNotApplied && _w.onRetryWork != null
+          ? () => _run(change.id, () async {
+              await _w.onRetryWork!(const RecoveryChoice());
+            })
+          : null,
+    );
+  }
+
   /// The cards, the receipt and the refusals of the last action.
   Widget view(BuildContext context) {
-    final asks = _w.item.asks;
+    final all = _w.item.asks;
+    // A plan change is drawn by its one card, not also as a generic ask: the
+    // item's page and the Floor draw it above their asks, and Now and a thread
+    // draw it here.
+    final asks = [
+      for (final ask in all)
+        if (ask.kind != model.AskKind.planChange) ask,
+    ];
+    final change = _w.drawsPlanChange ? _w.item.planChange : null;
     final receipt = asks.isEmpty ? _w.item.completionReceipt : null;
     final conflict = _w.conflict;
     final outcome = _w.outcome;
     final hasConflict = conflict != null && conflict.isNotEmpty;
     final hasOutcome = outcome != null && outcome.isNotEmpty;
-    if (asks.isEmpty && receipt == null && !hasConflict && !hasOutcome) {
+    if (asks.isEmpty &&
+        change == null &&
+        receipt == null &&
+        !hasConflict &&
+        !hasOutcome) {
       return const SizedBox.shrink();
     }
     // A refusal for order is the bridge's sentence about branches; the Studio
@@ -689,15 +809,22 @@ class ItemAskController extends ChangeNotifier {
             const SizedBox(height: Space.s2),
             Text(refusal.bridge, style: e.small.tint(e.muted)),
           ],
-          if (hasOutcome || asks.isNotEmpty || receipt != null)
+          if (hasOutcome ||
+              asks.isNotEmpty ||
+              change != null ||
+              receipt != null)
             const SizedBox(height: Space.s8),
         ],
         // A command the bridge took but that changed nothing says so, muted:
         // it is a fact about the answer, not a failure (factory-legibility D5).
         if (hasOutcome) ...[
           Text(outcome, style: e.small.tint(e.muted)),
-          if (asks.isNotEmpty || receipt != null)
+          if (asks.isNotEmpty || change != null || receipt != null)
             const SizedBox(height: Space.s8),
+        ],
+        if (change != null) ...[
+          _planChangeCard(context, change),
+          const SizedBox(height: Space.s16),
         ],
         for (final ask in asks) ...[
           _card(context, ask),

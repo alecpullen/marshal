@@ -3040,14 +3040,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     WorkItemView view, {
     required Future<void> Function(Future<Object?> Function() action) command,
     String? error,
-  }) => nowItemAsks(
-    store,
-    view,
-    context: context,
-    now: widget.services.fleet.store.now,
-    command: command,
-    error: error,
-  );
+  }) {
+    final talks = widget.services.talks;
+    final inside = (_place.talk ?? '').trim();
+    return nowItemAsks(
+      store,
+      view,
+      context: context,
+      now: widget.services.fleet.store.now,
+      command: command,
+      error: error,
+      planChangeThreadTitle: (threadID) =>
+          talks?.threads.entry(null, threadID)?.thread.title,
+      onOpenPlanChangeThread: (threadID) {
+        final host = talks?.threads.entry(null, threadID)?.host ?? view.host;
+        _go(Place.talk(host: host, id: threadID));
+      },
+      insideThreadID: inside.isEmpty ? null : inside,
+    );
+  }
 
   StateKind? _state(FleetStore store) {
     final hosts = store.hosts;

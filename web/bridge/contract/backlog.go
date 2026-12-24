@@ -86,7 +86,10 @@ type BacklogEntryUpdate struct {
 	// stored as empty. A pointer because absent and set to normal are different
 	// edits.
 	Priority *string `json:"priority,omitempty"`
-	State    string  `json:"state,omitempty"` // open | dropped
-	Before   string  `json:"before,omitempty"`
-	After    string  `json:"after,omitempty"`
+	// Note says why the entry is dropped. It is accepted only with State
+	// dropped, at most 500 characters. Reopening an entry clears it.
+	Note   *string `json:"note,omitempty"`
+	State  string  `json:"state,omitempty"` // open | dropped
+	Before string  `json:"before,omitempty"`
+	After  string  `json:"after,omitempty"`
 }

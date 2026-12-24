@@ -2311,6 +2311,7 @@ class BacklogEntryUpdate {
     this.tags,
     this.links,
     this.priority,
+    this.note,
     this.state,
     this.before,
     this.after,
@@ -2326,6 +2327,9 @@ class BacklogEntryUpdate {
   /// stored as empty. A pointer because absent and set to normal are different
   /// edits.
   final String? priority;
+  /// Note says why the entry is dropped. It is accepted only with State
+  /// dropped, at most 500 characters. Reopening an entry clears it.
+  final String? note;
   /// open | dropped
   final String? state;
   final String? before;
@@ -2346,6 +2350,7 @@ class BacklogEntryUpdate {
         (value) => _object(value, BacklogLink.fromJson),
       ),
       priority: json['priority'] as String?,
+      note: json['note'] as String?,
       state: json['state'] as String?,
       before: json['before'] as String?,
       after: json['after'] as String?,
@@ -2372,6 +2377,9 @@ class BacklogEntryUpdate {
     }
     if (priority != null) {
       json['priority'] = priority;
+    }
+    if (note != null) {
+      json['note'] = note;
     }
     if (state != null) {
       json['state'] = state;

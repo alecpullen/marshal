@@ -3,7 +3,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart' show BridgeFailure;
 import 'package:marshal_app/src/model/factory_hold.dart';
 import 'package:marshal_app/src/model/work_item_model.dart'
-    show Stage, statusOfItem;
+    show Stage, completeLabel, statusOfItem;
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/dag_model.dart' show FloorDag;
 import 'package:marshal_app/src/ui/factory/hold_sheets.dart';
@@ -314,6 +314,35 @@ void main() {
     expect(find.text(holdSheetTitle(HoldAsk.take)), findsOneWidget);
   });
 
+  testWidgets('a held, ready item has one main button', (tester) async {
+    await _screen(tester, 'work item · held, ready to finish');
+    final primaries = tester
+        .widgetList<Btn>(find.byType(Btn))
+        .where((button) => button.primary)
+        .toList();
+    expect(primaries, hasLength(1));
+    expect(primaries.single.label, releaseLabel);
+  });
+
+  testWidgets('the finish is still offered', (tester) async {
+    await _screen(tester, 'work item · held, ready to finish');
+    final finish = find.widgetWithText(Btn, completeLabel);
+    expect(finish, findsOneWidget);
+    expect(tester.widget<Btn>(finish).onTap, isNotNull);
+    expect(tester.widget<Btn>(finish).primary, isFalse);
+  });
+
+  testWidgets('a ready item that is not held keeps its main button', (
+    tester,
+  ) async {
+    await _screen(tester, 'work item · nothing left for a person');
+    final primaries = tester
+        .widgetList<Btn>(find.byType(Btn))
+        .where((button) => button.primary)
+        .toList();
+    expect(primaries.map((button) => button.label), contains(completeLabel));
+  });
+
   testWidgets('a held item\u2019s decision is disabled for anyone else', (
     tester,
   ) async {
@@ -328,3 +357,4 @@ void main() {
     );
   });
 }
+

@@ -5437,6 +5437,17 @@ final screens = <ScreenCase>[
           state: () => _heldScreen(held, state: state),
       },
     ),
+  // A held, ready item (W2): the hold's Release… is its page's one main button,
+  // and the finish that is ready beside it is still offered without a primary
+  // of its own.
+  ScreenCase(
+    name: 'work item · held, ready to finish',
+    ready: () => _heldScreen(const _HeldCase()),
+    states: {
+      for (final state in requiredStates)
+        state: () => _heldScreen(const _HeldCase(), state: state),
+    },
+  ),
   // A release onto a rewritten or missing branch is an ordinary question, with
   // both heads named (D11).
   ScreenCase(

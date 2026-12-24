@@ -793,6 +793,18 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     return column;
   }
 
+  /// Whether the page draws a HoldBlock whose release is primary (W2): the
+  /// item is held by the reader, the page has the commands, and the bridge
+  /// admits releasing it. A held item the reader may not release gives the
+  /// asks their primary action back.
+  bool _holdReleaseLeads(WorkItemView item) {
+    final held = item.itemHold;
+    if (item.state == 'discarded' || held == null || widget.holds == null) {
+      return false;
+    }
+    return held.mine && held.holdNote('release_hold') == null;
+  }
+
   /// The asks' card, and the binding of the controller to what the screen now
   /// holds. The controller is bound on every build so the header, whichever
   /// tab is showing, offers the decisions of the item as it is now.
@@ -801,6 +813,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       controller: _asks,
       // A held item's decisions stay on their card, disabled in words.
       liftHeader: item.itemHold == null,
+      // While the hold's Release… is the page's main button, the asks and
+      // the finish card keep every action but drop the primary emphasis (W2).
+      quietPrimary: _holdReleaseLeads(item),
       reason: _reasonOf(item),
       item: item,
       now: _now,

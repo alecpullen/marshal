@@ -128,7 +128,6 @@ class _InferenceButtonState extends State<InferenceButton> {
           listenable: widget.model,
           build: (context) => Sheet(
             title: 'Inference',
-            actions: [Btn('Close', onTap: () => Navigator.maybePop(context))],
             child: _content(
               framed: false,
               close: () => Navigator.of(context, rootNavigator: true).pop(),

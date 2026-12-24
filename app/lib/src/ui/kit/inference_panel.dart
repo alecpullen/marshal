@@ -116,7 +116,10 @@ class InferencePanel extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: Space.s8),
-                  Flexible(
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxWidth: Space.s32 * 6,
+                    ),
                     child: Text(
                       fact,
                       maxLines: 1,

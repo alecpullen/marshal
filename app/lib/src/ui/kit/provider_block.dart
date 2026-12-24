@@ -74,7 +74,8 @@ class ProviderBlock extends StatelessWidget {
             ),
             if (reading.tag.isNotEmpty) ...[
               const SizedBox(width: Space.s8),
-              Flexible(
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: Space.s32 * 5),
                 child: Text(
                   reading.tag,
                   maxLines: 1,

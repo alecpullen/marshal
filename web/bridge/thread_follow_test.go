@@ -185,6 +185,37 @@ func TestThreadIsWokenForAQuestion(t *testing.T) {
 	}
 }
 
+// TestUpdateAfterALostSessionKeepsItsPrefix pins that a wake-up whose thread
+// lost its session still opens with the update prefix: the restart notice
+// follows the first line instead of pushing it out of first place.
+func TestUpdateAfterALostSessionKeepsItsPrefix(t *testing.T) {
+	fx := newThreadFollowFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.makeThread(t)
+	restarted := fx.now
+	if _, err := fx.store().Update(rec.ID, func(r *threadRecord) bool {
+		r.RestartedAt = &restarted
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	at := fx.now.Add(-2 * time.Minute)
+	fx.seedFollowItem(t, rec.ID, "Plan 1 item", "needs_input",
+		questionDecision("dec-1", "Which branch?", at, "main"), at, nil)
+
+	fx.srv.threadFollowPass(ctx, fx.now)
+	calls := fx.waitPrompts(t, rec, 1)
+	text := promptText(t, calls[0])
+	if !strings.HasPrefix(text, contract.ThreadUpdatePrefix) {
+		t.Fatalf("prompt after a lost session = %q, want the update prefix first", text)
+	}
+	for _, want := range []string{threadRestartNotice, "Which branch?"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("prompt after a lost session lacks %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestThreadIsWokenOnce(t *testing.T) {
 	fx := newThreadFollowFixture(t)
 	ctx := ctlContext(t)
@@ -199,7 +230,7 @@ func TestThreadIsWokenOnce(t *testing.T) {
 		_, ok, _ := fx.store().Pending(rec.ID)
 		return !ok
 	})
-	fx.now = fx.now.Add(5 * time.Minute)
+	fx.advanceNow(5 * time.Minute)
 	fx.srv.threadFollowPass(ctx, fx.now)
 	fx.noMorePrompts(t, rec, 1)
 
@@ -210,7 +241,7 @@ func TestThreadIsWokenOnce(t *testing.T) {
 		t.Fatalf("reopen thread store: %v", err)
 	}
 	svc.store = reopened
-	fx.now = fx.now.Add(5 * time.Minute)
+	fx.advanceNow(5 * time.Minute)
 	fx.srv.threadFollowPass(ctx, fx.now)
 	fx.noMorePrompts(t, rec, 1)
 	told, err := reopened.Follow(rec.ID)
@@ -276,7 +307,7 @@ func TestThreadIsNotWokenDuringATurn(t *testing.T) {
 
 	fx.seedFollowItem(t, rec.ID, "Second item", "needs_input",
 		questionDecision("dec-2", "Second question?", at, "yes"), at, nil)
-	fx.now = fx.now.Add(10 * time.Minute)
+	fx.advanceNow(10 * time.Minute)
 	fx.srv.threadFollowPass(ctx, fx.now)
 	fx.noMorePrompts(t, rec, 1)
 
@@ -285,7 +316,7 @@ func TestThreadIsNotWokenDuringATurn(t *testing.T) {
 	info.Busy = false
 	reg.sessions[current.SessionID] = info
 	reg.mu.Unlock()
-	fx.now = fx.now.Add(2 * time.Minute)
+	fx.advanceNow(2 * time.Minute)
 	fx.srv.threadFollowPass(ctx, fx.now)
 	calls := fx.waitPrompts(t, rec, 2)
 	if text := promptText(t, calls[1]); !strings.Contains(text, "Second question?") {
@@ -364,7 +395,7 @@ func TestAPersonsMessageReplacesAnUpdate(t *testing.T) {
 	at := fx.now.Add(-2 * time.Minute)
 	fx.seedFollowItem(t, rec.ID, "Plan item", "needs_input",
 		questionDecision("dec-1", "Which branch?", at, "main"), at, nil)
-	fx.now = fx.now.Add(10 * time.Minute)
+	fx.advanceNow(10 * time.Minute)
 	fx.srv.threadFollowPass(ctx, fx.now)
 	calls = fx.waitPrompts(t, rec, 2)
 	if text := promptText(t, calls[1]); !strings.HasPrefix(text, contract.ThreadUpdatePrefix) {
@@ -451,7 +482,7 @@ func TestAnUpdateSurvivesACrash(t *testing.T) {
 	}
 	svc.store = reopened
 
-	fx.now = fx.now.Add(5 * time.Minute)
+	fx.advanceNow(5 * time.Minute)
 	fx.srv.threadPass(ctx)
 	waitFor(t, 5*time.Second, "the replayed update to clear", func() bool {
 		_, ok, _ := fx.store().Pending(rec.ID)
@@ -520,7 +551,7 @@ func TestThreadItemsAnnounceChanges(t *testing.T) {
 	if got := count(); got != 1 {
 		t.Fatalf("an item's change emitted %d deltas, want 1", got)
 	}
-	fx.now = fx.now.Add(time.Minute)
+	fx.advanceNow(time.Minute)
 	fx.srv.threadFollowPass(ctx, fx.now)
 	if got := count(); got != 1 {
 		t.Fatalf("a pass without a change emitted a delta: total %d, want 1", got)

@@ -1116,12 +1116,20 @@ func (s *marshalWatchStore) WatcherApply(fn func(w *marshalWatcherEdit) (wrote, 
 		return false, errMarshalWatchUnavailable
 	}
 	edit := marshalWatcherEdit{Watcher: &s.watcher, Watching: &s.watching}
+	prevWatcher := copyWatcherState(s.watcher)
+	prevWatching := s.watching
+	prevWatching.Updates = append([]contract.MarshalUpdate(nil), s.watching.Updates...)
 	wrote, visible := fn(&edit)
 	if !wrote {
 		s.mu.Unlock()
 		return false, nil
 	}
 	if err := s.writeLocked(s.documentLocked()); err != nil {
+		// The write did not land, so the document on disk still holds what was
+		// there before: memory must not keep the state the pass computed, or
+		// the next pass would see no change and never write it.
+		s.watcher = prevWatcher
+		s.watching = prevWatching
 		s.mu.Unlock()
 		return false, err
 	}

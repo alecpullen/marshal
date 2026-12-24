@@ -47,6 +47,18 @@ func composeThreadNotice(recent []string, text string, hasDocuments bool) string
 	return threadnotice.Compose(recent, text, hasDocuments)
 }
 
+// composeThreadUpdateNotice is composeThreadNotice for a follow update: the
+// update's first line stays first so a client draws the turn as an update
+// (contract.ThreadUpdatePrefix), and the restart notice follows it, in front of
+// the rest of the prompt.
+func composeThreadUpdateNotice(recent []string, text string, hasDocuments bool) string {
+	prefix, rest, ok := strings.Cut(text, "\n")
+	if !ok || !strings.HasPrefix(prefix, contract.ThreadUpdatePrefix) {
+		return composeThreadNotice(recent, text, hasDocuments)
+	}
+	return prefix + "\n" + threadnotice.Compose(recent, rest, hasDocuments)
+}
+
 // threadRetry is one thread's delivery backoff after a failed attempt.
 type threadRetry struct {
 	failures int
@@ -588,7 +600,11 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 		if docs, derr := svc.store.Documents(id); derr == nil && len(docs) > 0 {
 			hasDocuments = true
 		}
-		body.Text = composeThreadNotice(recent, msg.Text, hasDocuments)
+		if update {
+			body.Text = composeThreadUpdateNotice(recent, msg.Text, hasDocuments)
+		} else {
+			body.Text = composeThreadNotice(recent, msg.Text, hasDocuments)
+		}
 		text := body.Text
 		// Store the whole composed text and the person's own fingerprint before
 		// the send, and never rewrite them for this request ID. If the write

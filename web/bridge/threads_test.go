@@ -27,7 +27,10 @@ type threadFixture struct {
 
 	rootA, rootB       string
 	projectA, projectB string
-	now                time.Time
+	// now is read by the fleet's clock from delivery goroutines and moved by the
+	// test, so it is kept under nowMu and moved through advanceNow.
+	nowMu sync.Mutex
+	now   time.Time
 
 	mu       sync.Mutex
 	children map[string]*fakeProjectChild
@@ -43,7 +46,7 @@ func newThreadFixture(t *testing.T) *threadFixture {
 		failures: map[string]error{},
 	}
 	fx.f = testFleet(t)
-	fx.f.clock = func() time.Time { return fx.now }
+	fx.f.clock = fx.clockNow
 	fx.f.lingerDur = 50 * time.Millisecond
 	fx.ws = fx.f.ws
 	fx.rootA = t.TempDir()
@@ -77,6 +80,21 @@ func newThreadFixture(t *testing.T) *threadFixture {
 	fx.srv = NewServer(fx.f, noCoordinatorWorker{})
 	fx.srv.SetDaemonInfo(testMarshalInstance(testMarshalPID, testMarshalStarted))
 	return fx
+}
+
+// clockNow is the fleet's clock: it reads the fixture's time under the same
+// lock advanceNow writes it with.
+func (fx *threadFixture) clockNow() time.Time {
+	fx.nowMu.Lock()
+	defer fx.nowMu.Unlock()
+	return fx.now
+}
+
+// advanceNow moves the fixture's clock forward by d.
+func (fx *threadFixture) advanceNow(d time.Duration) {
+	fx.nowMu.Lock()
+	fx.now = fx.now.Add(d)
+	fx.nowMu.Unlock()
 }
 
 func (fx *threadFixture) child(root string) *fakeProjectChild {
@@ -611,7 +629,7 @@ func TestThreadStartsAgainWhenTheSessionIsGone(t *testing.T) {
 	current, _ := fx.store().Get(rec.ID)
 	reg.forget(current.SessionID)
 
-	fx.now = fx.now.Add(time.Minute)
+	fx.advanceNow(time.Minute)
 	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
 		t.Fatalf("PutPending second: %v", err)
 	}
@@ -640,7 +658,7 @@ func TestThreadStartsAgainWhenTheSessionIsGone(t *testing.T) {
 		_, ok, _ := fx.store().Pending(rec.ID)
 		return !ok
 	})
-	fx.now = fx.now.Add(time.Minute)
+	fx.advanceNow(time.Minute)
 	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-3", Text: "third"}); err != nil {
 		t.Fatalf("PutPending third: %v", err)
 	}
@@ -681,7 +699,7 @@ func TestThreadKeepsAMessageItCouldNotDeliver(t *testing.T) {
 	}
 
 	fx.failRoot(workDir, nil)
-	fx.now = fx.now.Add(6 * time.Second)
+	fx.advanceNow(6 * time.Second)
 	fx.srv.threadPass(ctx)
 	waitFor(t, 5*time.Second, "the waiting message to go", func() bool {
 		fx.mu.Lock()
@@ -779,7 +797,7 @@ func TestThreadRetriedNoticedMessageStaysHealthy(t *testing.T) {
 	current, _ := fx.store().Get(rec.ID)
 	reg.forget(current.SessionID)
 
-	fx.now = fx.now.Add(time.Minute)
+	fx.advanceNow(time.Minute)
 	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
 		t.Fatalf("PutPending second: %v", err)
 	}
@@ -839,7 +857,7 @@ func TestThreadRetriedNoticedMessageAfterALaterMessageStaysHealthy(t *testing.T)
 	reg.forget(current.SessionID)
 
 	// The noticed message, then a later message.
-	fx.now = fx.now.Add(time.Minute)
+	fx.advanceNow(time.Minute)
 	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
 		t.Fatalf("PutPending noticed: %v", err)
 	}
@@ -848,7 +866,7 @@ func TestThreadRetriedNoticedMessageAfterALaterMessageStaysHealthy(t *testing.T)
 		_, ok, _ := fx.store().Pending(rec.ID)
 		return !ok && len(child.calls("session/prompt")) == 2
 	})
-	fx.now = fx.now.Add(time.Minute)
+	fx.advanceNow(time.Minute)
 	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-3", Text: "third"}); err != nil {
 		t.Fatalf("PutPending later: %v", err)
 	}
@@ -904,7 +922,7 @@ func TestThreadNoticedMessageResentTwiceStaysHealthy(t *testing.T) {
 	current, _ := fx.store().Get(rec.ID)
 	reg.forget(current.SessionID)
 
-	fx.now = fx.now.Add(time.Minute)
+	fx.advanceNow(time.Minute)
 	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
 		t.Fatalf("PutPending noticed: %v", err)
 	}
@@ -913,7 +931,7 @@ func TestThreadNoticedMessageResentTwiceStaysHealthy(t *testing.T) {
 		_, ok, _ := fx.store().Pending(rec.ID)
 		return !ok && len(child.calls("session/prompt")) == 2
 	})
-	fx.now = fx.now.Add(time.Minute)
+	fx.advanceNow(time.Minute)
 	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-3", Text: "third"}); err != nil {
 		t.Fatalf("PutPending later: %v", err)
 	}
@@ -979,7 +997,7 @@ func TestThreadNoticedRequestIDReusedWithDifferentText(t *testing.T) {
 	current, _ := fx.store().Get(rec.ID)
 	reg.forget(current.SessionID)
 
-	fx.now = fx.now.Add(time.Minute)
+	fx.advanceNow(time.Minute)
 	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
 		t.Fatalf("PutPending noticed: %v", err)
 	}
@@ -1053,7 +1071,7 @@ func TestThreadDeliversStoredNoticeText(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Update notice fields: %v", err)
 	}
-	fx.now = fx.now.Add(time.Minute)
+	fx.advanceNow(time.Minute)
 	fx.srv.threadDeliver(ctx, rec.ID)
 	child := fx.child(workDir)
 	waitFor(t, 5*time.Second, "the stored notice text to be sent", func() bool {
@@ -1111,7 +1129,7 @@ func TestThreadTitleFollowsTheSession(t *testing.T) {
 		"sessionId": "s-1",
 		"title":     "Another generated title",
 	})
-	fx.now = fx.now.Add(time.Minute)
+	fx.advanceNow(time.Minute)
 	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
 		t.Fatalf("PutPending: %v", err)
 	}

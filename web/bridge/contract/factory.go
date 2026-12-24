@@ -2557,6 +2557,11 @@ type FactoryHostSettings struct {
 	// bytes it had.
 	WorkerEnv map[string]string `json:"workerEnv,omitempty"`
 
+	// WaitForFullSpeed makes a normal or low turn wait for a full-speed lane
+	// rather than start as extra, slower work on an unlimited provider (priority
+	// routing R4).
+	WaitForFullSpeed bool `json:"waitForFullSpeed,omitempty"`
+
 	// BacklogCheck is the background check of review notes. Absent is off.
 	BacklogCheck *FactoryBacklogCheck `json:"backlogCheck,omitempty"`
 }
@@ -2614,6 +2619,13 @@ type FactoryProviderBudget struct {
 	// lanes (background lanes D1). Nothing is inferred from the provider's
 	// name.
 	Kind string `json:"kind,omitempty"`
+	// FullSpeedTurns is how many of Turns this provider runs at full speed. More
+	// than that may start, up to Turns, and run slower (priority routing R3).
+	// Absent (0) means all of Turns.
+	FullSpeedTurns int `json:"fullSpeedTurns,omitempty"`
+	// Priorities are the priority tiers this provider takes work of. Empty is
+	// every tier (priority routing R5).
+	Priorities []string `json:"priorities,omitempty"`
 }
 
 // FactoryProviderBudget.Kind values: a metered provider spends a quota, and an

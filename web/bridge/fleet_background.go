@@ -52,6 +52,25 @@ func (f *Fleet) tryGoBackground(run func(ctx context.Context)) bool {
 	return true
 }
 
+// backgroundContext returns the context the fleet's background loops run on,
+// which ends when the fleet closes. Nil means the fleet has already closed: no
+// new background work can start.
+func (f *Fleet) backgroundContext() context.Context {
+	if f == nil {
+		return nil
+	}
+	st := &f.bg
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.closed {
+		return nil
+	}
+	if st.ctx == nil {
+		st.ctx, st.cancel = context.WithCancel(context.Background())
+	}
+	return st.ctx
+}
+
 // waitBackground waits for every loop goBackground started and then for the
 // notifier's deliveries in flight, for at most limit. It answers false when the
 // time runs out.

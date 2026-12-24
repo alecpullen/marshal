@@ -47,6 +47,12 @@ String _settings({
   List<Map<String, Object?>>? pools,
   Map<String, Object?>? budgets,
   int? reserveSlotsForPriority,
+  int? providerSpillPercent,
+  int? providerLimitPercent,
+  String? diskFloor,
+  int? checkoutGrace,
+  Map<String, String>? workerEnv,
+  bool? waitForFullSpeed,
 }) {
   final laneCeiling = ceiling ?? slotLimit;
   return jsonEncode({
@@ -55,6 +61,12 @@ String _settings({
       'providerPools': ?pools,
       'providerBudgets': ?budgets,
       'reserveSlotsForPriority': ?reserveSlotsForPriority,
+      'providerSpillPercent': ?providerSpillPercent,
+      'providerLimitPercent': ?providerLimitPercent,
+      'diskFloor': ?diskFloor,
+      'checkoutGrace': ?checkoutGrace,
+      'workerEnv': ?workerEnv,
+      'waitForFullSpeed': ?waitForFullSpeed,
     },
     'slotLimit': slotLimit,
     'effective': lanes.clamp(1, laneCeiling),
@@ -373,6 +385,61 @@ void main() {
     expect(body.providerBudgets?.keys, ['openscale']);
     expect(model.providerPools, hasLength(1));
     expect(model.providerBudgets.keys, ['openscale']);
+  });
+
+  testWidgets('saving the lanes keeps every other host setting', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/factory/host-settings': [
+        Response(
+          status: 200,
+          body: _settings(
+            lanes: 4,
+            etag: 'v1',
+            providerSpillPercent: 35,
+            providerLimitPercent: 80,
+            diskFloor: '10%',
+            checkoutGrace: 3600,
+            workerEnv: {'HTTP_PROXY': 'http://proxy.local'},
+            waitForFullSpeed: true,
+          ),
+        ),
+      ],
+      'PUT /api/factory/host-settings': [
+        Response(
+          status: 200,
+          body: _settings(
+            lanes: 5,
+            etag: 'v2',
+            providerSpillPercent: 35,
+            providerLimitPercent: 80,
+            diskFloor: '10%',
+            checkoutGrace: 3600,
+            workerEnv: {'HTTP_PROXY': 'http://proxy.local'},
+            waitForFullSpeed: true,
+          ),
+        ),
+      ],
+    });
+    final model = FactorySettingsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+    model.choose(5);
+    await model.save();
+
+    // The section edits the lanes alone: every other host setting is sent back
+    // as it was read, so saving the lanes never clears one.
+    final written = transport.requests.where((r) => r.method == 'PUT').toList();
+    expect(written, hasLength(1));
+    final body = written.first.body as FactoryHostSettings;
+    expect(body.lanes, 5);
+    expect(body.providerSpillPercent, 35);
+    expect(body.providerLimitPercent, 80);
+    expect(body.diskFloor, '10%');
+    expect(body.checkoutGrace, 3600);
+    expect(body.workerEnv, {'HTTP_PROXY': 'http://proxy.local'});
+    expect(body.waitForFullSpeed, true);
   });
 
   testWidgets('saving the lanes keeps the slots reserved for priority', (

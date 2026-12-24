@@ -8,6 +8,8 @@ package bridge
 // watch.json, and the impure half of the work.
 
 import (
+	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"time"
@@ -357,7 +359,158 @@ func (s *Server) coordinatorPrimaryConversation(svc *coordinatorService) (coordi
 	if !ready || reg == nil {
 		return coordinatorConversation{}, false
 	}
+	// A turn starting or ending on the primary session changes whether the
+	// always-on Marshal thread holds a provider lane (priority routing R7).
+	reg.SetTurnObserver(func(string, bool) { s.refreshMarshalTurn() })
 	return coordinatorConversation{Task: primary, Session: strings.TrimSpace(primary.SessionID), Reg: reg}, true
+}
+
+// marshalSlotRefreshInterval bounds how often the host's model configuration is
+// read to learn the provider of the Marshal thread's model slot (priority
+// routing R7).
+const marshalSlotRefreshInterval = time.Minute
+
+// marshalLaneSetup installs the factory's Marshal-turn seam and refreshes the
+// provider the always-on Marshal thread is running on. It runs where the server
+// has both the fleet and the coordinator.
+func (s *Server) marshalLaneSetup(fleet *Fleet) {
+	if s == nil || fleet == nil {
+		return
+	}
+	controller := fleet.factory
+	if controller == nil {
+		if api, ok := s.factory.(*factoryAPI); ok {
+			controller = api.controller
+		}
+	}
+	if controller != nil {
+		controller.SetMarshalTurn(s.marshalTurnNow)
+	}
+	s.refreshMarshalTurn()
+}
+
+// marshalTurnNow is the factory's seam: it reads only the atomic answer, never
+// the coordinator store or a registry, because the controller calls it under
+// its own lock.
+func (s *Server) marshalTurnNow() string {
+	if s == nil {
+		return ""
+	}
+	p := s.marshalTurnProvider.Load()
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+// marshalLanePass runs beside the watch pass: it refreshes whether the Marshal
+// thread holds a lane now, and starts a model configuration read when one is
+// due.
+func (s *Server) marshalLanePass() {
+	if s == nil {
+		return
+	}
+	s.refreshMarshalTurn()
+	s.marshalSlotPass()
+}
+
+// refreshMarshalTurn answers whether the always-on Marshal thread has a turn
+// running and, if so, the provider of its model slot, and stores the answer for
+// the factory's seam. The coordinator's store and the registry's lock are read
+// here, never in the seam.
+func (s *Server) refreshMarshalTurn() {
+	if s == nil {
+		return
+	}
+	provider := ""
+	if svc, err := s.coordinatorAvailable(); err == nil {
+		if conversation, ok := s.coordinatorPrimaryConversation(svc); ok && registrySessionBusy(conversation.Reg, conversation.Session) {
+			if p := s.marshalSlotProvider.Load(); p != nil {
+				provider = *p
+			}
+		}
+	}
+	s.marshalTurnProvider.Store(&provider)
+}
+
+// marshalThreadExists reports whether the coordinator holds a primary
+// conversation with a session: only then can the always-on Marshal thread be
+// running a turn.
+func (s *Server) marshalThreadExists() bool {
+	svc, err := s.coordinatorAvailable()
+	if err != nil {
+		return false
+	}
+	tasks, err := svc.store.List()
+	if err != nil {
+		return false
+	}
+	for _, task := range tasks {
+		if task.Primary && strings.TrimSpace(task.SessionID) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// marshalSlotPass reads the host's model configuration at most once a minute,
+// on its own goroutine, one read at a time, keeping the last answer when a read
+// fails. It keeps the provider of the marshal slot, or of the default when that
+// is empty.
+func (s *Server) marshalSlotPass() {
+	if s == nil || s.fleet == nil {
+		return
+	}
+	// The read outlives the pass that started it, so it runs on the fleet's
+	// background context (which ends when the fleet closes), never on a pass's
+	// own timeout: the pass returns and cancels its context at once.
+	base := s.fleet.backgroundContext()
+	if base == nil {
+		return
+	}
+	if !s.marshalThreadExists() {
+		// No always-on Marshal conversation exists, so no turn can hold a
+		// lane: reading the model configuration would start the control
+		// agent for an answer nothing can use.
+		return
+	}
+	now := s.coordinatorNow()
+	s.marshalSlotMu.Lock()
+	if s.marshalSlotReading || (!s.marshalSlotReadAt.IsZero() && now.Sub(s.marshalSlotReadAt) < marshalSlotRefreshInterval) {
+		s.marshalSlotMu.Unlock()
+		return
+	}
+	s.marshalSlotReading = true
+	s.marshalSlotMu.Unlock()
+	go func() {
+		defer func() {
+			s.marshalSlotMu.Lock()
+			s.marshalSlotReading = false
+			s.marshalSlotReadAt = s.coordinatorNow()
+			s.marshalSlotMu.Unlock()
+		}()
+		readCtx, cancel := context.WithTimeout(base, factoryEffectiveRoutingTimeout)
+		defer cancel()
+		raw, err := s.fleet.controlCall(readCtx, "config/get", nil, false)
+		if err != nil {
+			// Keep the last answer when a read fails.
+			return
+		}
+		var cfg factoryModelConfig
+		if json.Unmarshal(raw, &cfg) != nil {
+			return
+		}
+		ref := strings.TrimSpace(cfg.Models.Marshal)
+		if ref == "" {
+			ref = strings.TrimSpace(cfg.Models.Default)
+		}
+		provider := ""
+		if p, _, ok := parseBridgeModelRef(ref); ok {
+			provider = p
+		}
+		s.marshalSlotProvider.Store(&provider)
+		s.refreshMarshalTurn()
+	}()
 }
 
 // registrySessionBusy reports whether one tracked session has a turn in

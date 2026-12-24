@@ -292,7 +292,9 @@ func (s *Server) backlogList(w http.ResponseWriter, r *http.Request, store *Back
 
 // backlogNotesList answers one page of a registered project's review notes,
 // grouped by area of the code. The parameters are project, area, severity, q,
-// state, after and limit; an absent state means open.
+// state, after, limit, path (one file), collapse (1 makes notes that say the
+// same about a file one row) and group (file keeps each file's rows together);
+// an absent state means open.
 func (s *Server) backlogNotesList(w http.ResponseWriter, r *http.Request, store *BacklogStore) {
 	if store == nil {
 		backlogWriteError(w, ErrFactoryUnavailable, nil)
@@ -314,6 +316,9 @@ func (s *Server) backlogNotesList(w http.ResponseWriter, r *http.Request, store 
 		Text:     query.Get("q"),
 		State:    strings.TrimSpace(query.Get("state")),
 		After:    strings.TrimSpace(query.Get("after")),
+		Path:     query.Get("path"),
+		Collapse: query.Get("collapse") == "1",
+		ByFile:   query.Get("group") == "file",
 	}
 	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
 		limit, err := strconv.Atoi(raw)

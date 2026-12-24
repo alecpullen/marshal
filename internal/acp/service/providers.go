@@ -236,7 +236,8 @@ func (h *Host) providerUsage(ctx context.Context, only string, poll bool) (acpwi
 	if st == nil {
 		return acpwire.ProviderUsageResult{}, errors.New("provider usage: the session has no state")
 	}
-	providers := st.ConfigSnapshot().Providers
+	snapshot := st.ConfigSnapshot()
+	providers := snapshot.Providers
 	names := make([]string, 0, len(providers))
 	if only != "" {
 		if _, ok := providers[only]; !ok {
@@ -290,6 +291,9 @@ func (h *Host) providerUsage(ctx context.Context, only string, poll bool) (acpwi
 		entry.Windows = usageWindowsWire(newest.Windows)
 		entry.Balances = usageBalancesWire(newest.Balances)
 		out = append(out, entry)
+	}
+	if poll && only == "" && h.agentUsage != nil {
+		out = append(out, h.agentUsage.read(ctx, snapshot)...)
 	}
 	return acpwire.ProviderUsageResult{Providers: out}, nil
 }

@@ -819,6 +819,31 @@ What it must not be used for:
 - A choice among more than three, or a choice that is navigation, which is
   `Tabs`.
 
+### `PickRow`, `ChoiceMark` and `GroupRow` (added for the backlog picker)
+
+What they are: `PickRow` is a row a person can both choose and open: a square
+mark (`ChoiceMark`), a title, one line of facts with an optional word ahead of
+it in `warn`, a chevron, and, once open, its details under it. The mark
+chooses and the rest of the row opens. The details are disclosed with
+`Disclose`, so they appear at once under Reduce Motion. `GroupRow` is a row
+that opens a group: its name, how much it holds, a count in `warn` where there
+is something to mind, and a chevron. Both are drawn without a `Box`, with a
+`Hairline` between rows, and both wrap rather than cut their words.
+
+When to use it: a long list from which several things are chosen for one
+action, where each may need reading first — today the backlog picker.
+`ChoiceMark` is also the mark of any other choose-several list; a
+choose-one list wants a round mark, which is a change to this section first.
+
+What they must not be used for:
+
+- A setting, which is `ChoiceRow` or a `RowItem`.
+- Navigation that chooses nothing, which is `Rows`.
+- An action that happens at once, which is a `Btn`.
+
+A mark at its limit is drawn disabled and its tooltip says why; the screen
+also says the limit in words.
+
 ### `Chart` (added for F7's Usage section)
 
 What it is: a row of vertical bars, each labelled directly underneath with its

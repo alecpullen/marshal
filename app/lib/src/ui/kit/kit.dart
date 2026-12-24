@@ -74,6 +74,7 @@ export 'page_bar.dart';
 export 'page_body.dart';
 export 'picture_pair.dart';
 export 'phase_bar.dart';
+export 'pick_row.dart';
 export 'pill.dart';
 export 'plan_checklist.dart';
 export 'plans_card.dart';

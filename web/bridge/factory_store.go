@@ -1786,6 +1786,9 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if err := factoryValidateProviderBudgets(v.ProviderBudgets); err != nil {
 		return err
 	}
+	if err := factoryValidateProviderPoolCoverage(v.ProviderPools, v.ProviderBudgets); err != nil {
+		return err
+	}
 	if bc := v.BacklogCheck; bc != nil {
 		if bc.Model != strings.TrimSpace(bc.Model) {
 			return fmt.Errorf("host settings backlog check model %q has surrounding whitespace", bc.Model)

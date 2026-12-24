@@ -120,6 +120,9 @@ type BacklogNote struct {
 	Path     string       `json:"path,omitempty"`
 	Line     int          `json:"line,omitempty"`
 	Severity string       `json:"severity,omitempty"` // nit | should-fix | blocking
+	// Also names the other notes that say the same about the same file, when
+	// the request asked for them to be collapsed into this one.
+	Also []string `json:"also,omitempty"`
 }
 
 // BacklogNoteArea is one area of the code and how many open notes it has.
@@ -127,6 +130,16 @@ type BacklogNoteArea struct {
 	Area      string `json:"area"`
 	Open      int    `json:"open"`
 	ShouldFix int    `json:"shouldFix"`
+	// Files is how many files the open notes are about. A note that names no
+	// file counts as none.
+	Files int `json:"files,omitempty"`
+}
+
+// BacklogNoteFile is one file of a request grouped by file, and how many of
+// its rows match the request across every page.
+type BacklogNoteFile struct {
+	Path string `json:"path,omitempty"`
+	Rows int    `json:"rows"`
 }
 
 // BacklogNotes is GET /api/factory/backlog/notes: every area with an open note,
@@ -137,6 +150,9 @@ type BacklogNotes struct {
 	Notes []BacklogNote     `json:"notes"`
 	Total int               `json:"total"`
 	Next  string            `json:"next,omitempty"`
+	// Files is filled when the request groups by file: one entry for each file
+	// that has a row on this page.
+	Files []BacklogNoteFile `json:"files,omitempty"`
 }
 
 // BacklogNotesClose is POST /api/factory/backlog/notes/close: up to 500 open

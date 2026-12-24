@@ -29,7 +29,6 @@ class FactorySettingsModel extends ChangeNotifier {
     String? reason,
     List<FactoryProviderPool> providerPools = const [],
     Map<String, FactoryProviderBudget> providerBudgets = const {},
-    int? reserveSlotsForPriority,
     Map<String, int> hostLanes = const {},
   }) : _client = null,
        _eTag = 'v1',
@@ -40,7 +39,6 @@ class FactorySettingsModel extends ChangeNotifier {
     _effectiveReason = reason;
     _providerPools = providerPools;
     _providerBudgets = providerBudgets;
-    _reserveSlotsForPriority = reserveSlotsForPriority;
     _hostLanes = Map.unmodifiable(hostLanes);
     _hostChosen = Map.of(hostLanes);
     _hostOpened = Map.of(hostLanes);
@@ -65,11 +63,12 @@ class FactorySettingsModel extends ChangeNotifier {
   List<FactoryProviderPool> _providerPools = const [];
   Map<String, FactoryProviderBudget> _providerBudgets = const {};
 
-  /// The agent slots the host keeps free for higher-priority work as they were
-  /// read, or null when it keeps none. The section edits the lanes alone, so the
-  /// reserve travels back as it was read rather than being written as zero: it is
-  /// omitted on the wire when null or zero, the way the bridge omits it.
-  int? _reserveSlotsForPriority;
+  /// The host settings record as the bridge last answered it. The section
+  /// edits the lanes alone, so a save sends this record back with only the
+  /// lanes and per-host lanes replaced: every other host setting this app
+  /// knows — pools, budgets, the spill and limit percentages, the disk floor,
+  /// the checkout grace, the worker environment — is kept as it was read.
+  FactoryHostSettings? _host;
 
   /// The lanes the home stores per host as they were read, and the ones on
   /// screen. A home that never stored per-host lanes has none: its lanes are
@@ -295,25 +294,7 @@ class FactorySettingsModel extends ChangeNotifier {
         _note = _saved(chosen);
       } else {
         _apply(
-          await client.putFactoryHostSettings(
-            FactoryHostSettings(
-              lanes: chosen,
-              // Each host's count is sent as the operator set it: a home that
-              // stores none per host keeps no entries (multi-host factory
-              // design H5, H6, H9 decision 5).
-              hostLanes: _hostChosen.isEmpty ? null : Map.of(_hostChosen),
-              // The section edits the lanes alone: the host's pools, caps and
-              // the slots it keeps free for higher-priority work are sent back
-              // as they were read, so saving the lanes never clears a pool, a
-              // cap or a reserve.
-              providerPools: _providerPools.isEmpty ? null : _providerPools,
-              providerBudgets: _providerBudgets.isEmpty
-                  ? null
-                  : _providerBudgets,
-              reserveSlotsForPriority: _reserveWire,
-            ),
-            _eTag,
-          ),
+          await client.putFactoryHostSettings(_settingsToSave(chosen), _eTag),
         );
         _note = _saved(chosen);
       }
@@ -341,11 +322,27 @@ class FactorySettingsModel extends ChangeNotifier {
   static String _saved(int lanes) =>
       'Saved: this host runs $lanes ${lanes == 1 ? 'lane' : 'lanes'}.';
 
-  /// The reserve as the wire carries it: omitted when the host keeps none, so a
-  /// host that never wrote one keeps the bytes it had.
-  int? get _reserveWire {
-    final reserve = _reserveSlotsForPriority;
-    return reserve == null || reserve <= 0 ? null : reserve;
+  /// The host settings to write when the lanes are saved: the record last read
+  /// with only the lanes and per-host lanes replaced, so every other host
+  /// setting travels back unchanged.
+  FactoryHostSettings _settingsToSave(int lanes) {
+    final host = _host;
+    if (host == null) {
+      // Without the record last read there is nothing to send back: a bare
+      // record would replace the stored one and clear every setting the
+      // section does not edit.
+      throw StateError('the host settings were not loaded');
+    }
+    final base = host.toJson();
+    base['lanes'] = lanes;
+    if (_hostChosen.isEmpty) {
+      // A home that stores none per host keeps no entries (multi-host factory
+      // design H5, H6, H9 decision 5).
+      base.remove('hostLanes');
+    } else {
+      base['hostLanes'] = Map.of(_hostChosen);
+    }
+    return FactoryHostSettings.fromJson(base);
   }
 
   /// [lanes] kept between one and the lanes the host can run.
@@ -358,6 +355,7 @@ class FactorySettingsModel extends ChangeNotifier {
 
   /// The settings the bridge answered.
   void _apply(FactoryHostSettingsState state) {
+    _host = state.settings;
     _lanes = state.settings.lanes;
     final hosts = state.settings.hostLanes ?? const <String, int>{};
     _hostLanes = Map.unmodifiable(hosts);
@@ -365,7 +363,6 @@ class FactorySettingsModel extends ChangeNotifier {
     _hostOpened = Map.of(hosts);
     _providerPools = state.settings.providerPools ?? const [];
     _providerBudgets = state.settings.providerBudgets ?? const {};
-    _reserveSlotsForPriority = state.settings.reserveSlotsForPriority;
     _slotLimit = state.slotLimit;
     // A bridge that reports no ceiling sends 0 — the zero value, omitted on the
     // wire — and then the slots are the limit, which is the rule the section

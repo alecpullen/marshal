@@ -127,6 +127,15 @@ class _FixtureThreads extends ThreadsModel {
     _ => [for (final thread in threads) (host: 'local', thread: thread)],
   };
 
+  /// The threads asked for, in order; each is answered with the first one.
+  final created = <ThreadCreateRequest>[];
+
+  @override
+  Future<Thread> create(String host, ThreadCreateRequest request) async {
+    created.add(request);
+    return threads.first;
+  }
+
   @override
   bool get loading => state == StateKind.loading;
 
@@ -295,7 +304,10 @@ ProviderUsageAnswer talkLimitedUsage() => ProviderUsageAnswer(
 );
 
 class TalkTransport implements Transport {
-  TalkTransport({this.models, this.usage});
+  TalkTransport({this.models, this.usage, this.backlog});
+
+  /// Answers the backlog's routes, when a test brings its own.
+  final Transport? backlog;
 
   final ModelSlots? models;
   final ProviderUsageAnswer? usage;
@@ -303,6 +315,10 @@ class TalkTransport implements Transport {
   @override
   Future<Response> send(Request request) async {
     final parts = request.path.split('/');
+    if (backlog case final backlog?
+        when request.path.startsWith('/api/factory/backlog')) {
+      return backlog.send(request);
+    }
     if (request.method == 'GET' &&
         parts.length >= 5 &&
         parts[4] == 'documents') {
@@ -410,6 +426,28 @@ Widget talkListScreen({StateKind? state}) {
     page: const SizedBox.shrink(),
   );
 }
+
+/// The text of each thread's first message [desk] asked for.
+List<String> threadMessages(TalkDesk desk) => [
+  for (final request in (desk.threads as _FixtureThreads).created)
+    request.message.text,
+];
+
+/// A new thread over [backlog]'s entries and notes.
+Widget newTalkScreenOver(Transport backlog, {TalkDesk? desk}) =>
+    NewTalkPage(desk: desk ?? talkDeskOver(backlog), onOpen: (_) {});
+
+TalkDesk talkDeskOver(
+  Transport backlog, {
+  void Function(String key, String value)? write,
+  String? Function(String key)? read,
+}) => TalkDesk(
+  store: TalkFixtureStore(),
+  clientFor: (_) => BridgeClient(TalkTransport(backlog: backlog)),
+  threads: _FixtureThreads(null, talkThreads),
+  readPreference: read,
+  writePreference: write,
+);
 
 Widget newTalkScreen({
   StateKind? state,

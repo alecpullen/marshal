@@ -1427,7 +1427,11 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		} else {
 			b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		}
-		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
+		if _, isAgent := factoryAgentRouteOf(a.Config.ImplementerRouting); !isAgent {
+			// Marshal's subagent settings do not reach an external agent (D7):
+			// its prompt has no delegation section.
+			b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
+		}
 		if checkoutBehind == "" {
 			// The worker's live read already names both heads when it could not
 			// fast-forward the checkout onto the adopted head; the recorded

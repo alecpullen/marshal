@@ -263,6 +263,10 @@ func factoryRouteInheritingModel(route, projectRoute, defaultRoute json.RawMessa
 	if len(route) == 0 {
 		return route
 	}
+	if _, isAgent := factoryAgentRouteOf(route); isAgent {
+		// An agent route names no model to inherit: it is returned unchanged.
+		return route
+	}
 	var read factoryRouteRead
 	if json.Unmarshal(route, &read) != nil || strings.TrimSpace(read.Model) != "" || strings.TrimSpace(read.Thinking) == "" {
 		return route
@@ -610,6 +614,11 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 func factoryValidateDefaultRoute(route json.RawMessage) error {
 	if len(route) == 0 {
 		return nil
+	}
+	if _, isAgent := factoryAgentRouteOf(route); isAgent {
+		// A project default or an escalation fallback names a model; an
+		// external agent is chosen on the work item.
+		return fmt.Errorf("must name a model; an external agent is chosen on the work item")
 	}
 	var read factoryRouteRead
 	if err := json.Unmarshal(route, &read); err != nil {

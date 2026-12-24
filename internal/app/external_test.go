@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -676,5 +677,248 @@ func TestAnOrdinarySessionHasNoExternalAgent(t *testing.T) {
 	}
 	if specs := dial.Specs(); len(specs) != 0 {
 		t.Fatalf("an ordinary session dialled an agent: %+v", specs)
+	}
+}
+
+// checkoutProjectConfig gives dir the project config trust applies to.
+func checkoutProjectConfig(t *testing.T, dir string) {
+	t.Helper()
+	path := filepath.Join(dir, ".marshal")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatalf("create .marshal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "config.toml"), []byte("[project]\nname = \"checkout-test\"\n"), 0o644); err != nil {
+		t.Fatalf("write project config: %v", err)
+	}
+}
+
+// agentCheckout makes the factory worker checkout the bridge would cut for
+// project, under the daemon's state work directory, with the bridge's project
+// record beside it, and answers the checkout's path.
+func agentCheckout(t *testing.T, home, project string) string {
+	t.Helper()
+	checkout := filepath.Join(config.DaemonDir(home), "state", "work", filepath.Base(t.TempDir()))
+	if err := os.MkdirAll(checkout, 0o700); err != nil {
+		t.Fatalf("create checkout: %v", err)
+	}
+	writeAgentProjectNote(t, checkout, project)
+	return checkout
+}
+
+// writeAgentProjectNote writes the bridge's record pairing a checkout with the
+// project it was cut for, as web/bridge/agent_project.go writes it.
+func writeAgentProjectNote(t *testing.T, checkout, project string) {
+	t.Helper()
+	body, err := json.Marshal(struct {
+		Checkout string `json:"checkout"`
+		Project  string `json:"project"`
+	}{Checkout: filepath.Clean(checkout), Project: filepath.Clean(project)})
+	if err != nil {
+		t.Fatalf("encode agent project note: %v", err)
+	}
+	if err := os.WriteFile(checkout+".project", body, 0o600); err != nil {
+		t.Fatalf("write agent project note: %v", err)
+	}
+}
+
+func TestACheckoutRunsItsProjectsAgent(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	checkout := agentCheckout(t, home, project)
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	if err := trust.NewAgentProjects(config.DataDir(home)).Allow(project); err != nil {
+		t.Fatalf("allow project: %v", err)
+	}
+	rt := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	// Premise: the checkout itself is neither trusted nor allowed.
+	if rt.State.Trusted() {
+		t.Fatal("premise broken: the checkout is trusted")
+	}
+	if onList, err := trust.NewAgentProjects(rt.DataDir).Allowed(checkout); err != nil || onList {
+		t.Fatalf("premise broken: checkout allowed = %v, %v", onList, err)
+	}
+	if err := runTurn(t, rt, "build it"); err != nil {
+		t.Fatalf("turn in a checkout of an allowed project: %v", err)
+	}
+	if !agentSaw(agent, "build it") {
+		t.Fatal("the agent never received the turn")
+	}
+}
+
+func TestACheckoutOfATrustedProjectRunsItsAgent(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	checkout := agentCheckout(t, home, project)
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	store := trust.NewStore(config.DataDir(home))
+	hash, err := trust.ConfigHashFor(project)
+	if err != nil {
+		t.Fatalf("ConfigHashFor: %v", err)
+	}
+	if err := store.SetTrust(trust.Canonicalize(project), true, hash); err != nil {
+		t.Fatalf("trust project: %v", err)
+	}
+	rt := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	if err := runTurn(t, rt, "build it"); err != nil {
+		t.Fatalf("turn in a checkout of a trusted project: %v", err)
+	}
+	if !agentSaw(agent, "build it") {
+		t.Fatal("the agent never received the turn")
+	}
+}
+
+func TestACheckoutRefusesWhenItsProjectIsNotAllowed(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	checkout := agentCheckout(t, home, project)
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	rt := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	err := runTurn(t, rt, "build it")
+	if !errors.Is(err, extagent.ErrNotAllowed) {
+		t.Fatalf("turn error = %v, want ErrNotAllowed", err)
+	}
+	if agentSaw(agent, "build it") {
+		t.Fatal("the agent ran without permission")
+	}
+	if !strings.Contains(err.Error(), project) {
+		t.Fatalf("refusal %q does not name the project's root %q", err, project)
+	}
+	if strings.Contains(err.Error(), checkout) {
+		t.Fatalf("refusal %q names the checkout %q, want the project", err, checkout)
+	}
+}
+
+// TestASessionCannotBorrowAProjectItIsNotTheCheckoutOf: an ACP client naming a
+// trusted project for a directory the bridge did not pair it with does not get
+// that project's permission (D5).
+func TestASessionCannotBorrowAProjectItIsNotTheCheckoutOf(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	other := t.TempDir()
+	checkoutProjectConfig(t, other)
+	// The bridge cut this checkout for another project, not the named one.
+	checkout := agentCheckout(t, home, other)
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	if err := trust.NewAgentProjects(config.DataDir(home)).Allow(project); err != nil {
+		t.Fatalf("allow project: %v", err)
+	}
+	rt := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	err := runTurn(t, rt, "build it")
+	if !errors.Is(err, extagent.ErrNotAllowed) {
+		t.Fatalf("turn error = %v, want ErrNotAllowed for a checkout paired with another project", err)
+	}
+	if agentSaw(agent, "build it") {
+		t.Fatal("the agent ran in a checkout the bridge did not pair with the named project")
+	}
+}
+
+// TestASessionCannotBorrowAProjectFromAnOrdinaryDirectory: a directory outside
+// the daemon's state work tree is refused even when a project record sits
+// beside it, since the bridge only ever cuts worker checkouts under its state
+// directory.
+func TestASessionCannotBorrowAProjectFromAnOrdinaryDirectory(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	checkout := t.TempDir()
+	writeAgentProjectNote(t, checkout, project)
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	if err := trust.NewAgentProjects(config.DataDir(home)).Allow(project); err != nil {
+		t.Fatalf("allow project: %v", err)
+	}
+	rt := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	err := runTurn(t, rt, "build it")
+	if !errors.Is(err, extagent.ErrNotAllowed) {
+		t.Fatalf("turn error = %v, want ErrNotAllowed for a directory outside the state work tree", err)
+	}
+	if agentSaw(agent, "build it") {
+		t.Fatal("the agent ran in a directory the bridge does not manage as a checkout")
+	}
+}
+
+func TestWithdrawingTheProjectsPermissionStopsTheNextTurn(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	checkout := agentCheckout(t, home, project)
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	projects := trust.NewAgentProjects(config.DataDir(home))
+	if err := projects.Allow(project); err != nil {
+		t.Fatalf("allow project: %v", err)
+	}
+	rt := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	if err := runTurn(t, rt, "first"); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if err := projects.Revoke(project); err != nil {
+		t.Fatalf("revoke project: %v", err)
+	}
+	if err := runTurn(t, rt, "second"); !errors.Is(err, extagent.ErrNotAllowed) {
+		t.Fatalf("turn after revoke = %v, want ErrNotAllowed", err)
+	}
+	if agentSaw(agent, "second") {
+		t.Fatal("the agent ran after the project's permission was withdrawn")
+	}
+}
+
+func TestAResumedCheckoutKeepsItsProject(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	checkout := agentCheckout(t, home, project)
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	if err := trust.NewAgentProjects(config.DataDir(home)).Allow(project); err != nil {
+		t.Fatalf("allow project: %v", err)
+	}
+	first := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	if err := runTurn(t, first, "before the restart"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	sessionID := first.SessionID
+	if err := first.Close(context.Background()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	resumed, err := StartRuntime(context.Background(),
+		WithWorkingDir(checkout),
+		WithHomeDir(home),
+		WithExistingSession(sessionID),
+		WithExternalAgentDial(dial.Dial),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionDontTrust}),
+	)
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	defer func() { _ = resumed.Close(context.Background()) }()
+	if err := runTurn(t, resumed, "after the restart"); err != nil {
+		t.Fatalf("turn after the restart: %v", err)
+	}
+	if !agentSaw(agent, "after the restart") {
+		t.Fatal("the resumed session did not run its project's agent")
 	}
 }

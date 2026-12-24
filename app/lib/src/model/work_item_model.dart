@@ -2648,7 +2648,9 @@ String workerModelOf(
   if (role == 'implementer') {
     final route = status?.route?.model.trim() ?? '';
     if (route.isNotEmpty) return route;
-    return RouteSpec.of(config.implementerRouting).model;
+    final spec = RouteSpec.of(config.implementerRouting);
+    if (spec.agent.isNotEmpty) return spec.label;
+    return spec.model;
   }
   if (role == 'reviewer') return RouteSpec.of(config.reviewerRouting).model;
   return '';

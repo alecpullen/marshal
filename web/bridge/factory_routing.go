@@ -115,6 +115,9 @@ func factoryThinkingValid(thinking string) bool {
 // before direct models names a preset profile instead and is labelled by it; a
 // route that names nothing reads "-".
 func factoryRouteLabel(route json.RawMessage) string {
+	if agent, ok := factoryAgentRouteOf(route); ok {
+		return agent.label()
+	}
 	var read factoryRouteRead
 	if json.Unmarshal(route, &read) != nil {
 		return "-"
@@ -170,10 +173,18 @@ func factoryUnsetRoute(route json.RawMessage) json.RawMessage {
 //
 // A route that is not an object, or absent, or a role the factory does not
 // own, is returned as it is: nothing was approved to name a role in.
+//
+// A route that names an external agent answers nil: its result is Marshal's
+// own model selection, and an external agent's session runs on the agent with
+// no routing of Marshal's. That is what keeps a restored worker's session/load
+// free of an agent route.
 func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
 	route = factoryUnsetRoute(route)
 	if len(route) == 0 || (role != "implementer" && role != "reviewer") {
 		return route
+	}
+	if _, ok := factoryAgentRouteOf(route); ok {
+		return nil
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(route, &fields) != nil || fields == nil {
@@ -336,6 +347,13 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 			return err
 		}
 	}
+	if c.Escalation != nil {
+		if _, isAgent := factoryAgentRouteOf(factoryUnsetRoute(c.Escalation.ImplementerFallback)); isAgent {
+			// An escalation fallback is a project-wide default: an external
+			// agent is chosen on the work item.
+			return factoryConfigRefusal("config.escalation", "must name a model; an external agent is chosen on the work item", nil)
+		}
+	}
 	for _, spec := range []struct {
 		role     string
 		field    string
@@ -355,6 +373,12 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 			continue
 		}
 		if spec.optional && len(route) == 0 {
+			continue
+		}
+		if _, isAgent := factoryAgentRouteOf(route); isAgent {
+			if err := a.factoryValidateAgentRoute(ctx, role, field, route, c); err != nil {
+				return err
+			}
 			continue
 		}
 		var read factoryRouteRead
@@ -432,6 +456,12 @@ func (a *factoryAPI) factoryValidateRouteSelection(ctx context.Context, sel fact
 	} {
 		if !spec.named {
 			continue
+		}
+		if _, isAgent := factoryAgentRouteOf(spec.route); isAgent {
+			// The bulk change re-points every item in flight at one route; an
+			// external agent is a per-item choice, with its own project and
+			// permission to check.
+			return factoryConfigRefusal(spec.field, "an external agent is set on named items with set_route, not on every item in flight", nil)
 		}
 		if err := a.factoryValidateRoute(ctx, spec.role, spec.field, spec.route, false); err != nil {
 			return err

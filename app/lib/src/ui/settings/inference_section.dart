@@ -28,7 +28,16 @@ class InferenceSection extends StatelessWidget {
   final StateKind? state;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => _OnOpen(
+    // Each visit reads the tokens and the lists again.
+    onOpen: () {
+      unawaited(usage.load());
+      unawaited(order.load());
+    },
+    child: _page(context),
+  );
+
+  Widget _page(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([model, model.tab, usage, order]),
     builder: (context, _) {
       final tab = model.tab.value;
@@ -604,4 +613,28 @@ class _Message extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Runs [onOpen] once, after the first frame that shows [child].
+class _OnOpen extends StatefulWidget {
+  const _OnOpen({required this.onOpen, required this.child});
+
+  final VoidCallback onOpen;
+  final Widget child;
+
+  @override
+  State<_OnOpen> createState() => _OnOpenState();
+}
+
+class _OnOpenState extends State<_OnOpen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onOpen();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

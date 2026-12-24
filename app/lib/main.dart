@@ -2131,9 +2131,7 @@ class _Settings {
     // The lanes are one setting, not a list of rows, so they load beside the
     // sections rather than in their loop.
     unawaited(factory.load());
-    // The Inference page's two tabs, and the Factory page's disk.
-    unawaited(usage.load());
-    unawaited(order.load());
+    // The Factory page's disk. The Inference page reads its own on each visit.
     unawaited(disk.load());
     // The review statistics are a read-only table beside the lanes.
     unawaited(reviewStats.load());

@@ -350,11 +350,16 @@ func factoryDefaultProblems(d *FactoryDefaults) []string {
 // stood for.
 //
 // An absent route answers nothing, and so does one that resolves to no model at
-// all: an entry with an empty model is not a route a client can send.
+// all: an entry with an empty model is not a route a client can send. A route
+// that names an external agent answers the agent and its options with Model
+// empty.
 func factoryEffectiveRoute(route json.RawMessage, role string, m factoryModelConfig) *FactoryEffectiveRoute {
 	route = factoryUnsetRoute(route)
 	if len(route) == 0 {
 		return nil
+	}
+	if agent, ok := factoryAgentRouteOf(route); ok {
+		return &FactoryEffectiveRoute{Agent: agent.Agent, Options: agent.Options}
 	}
 	var read factoryRouteRead
 	if json.Unmarshal(route, &read) != nil {

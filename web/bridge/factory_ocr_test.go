@@ -1557,6 +1557,32 @@ func TestUnreadFilesWidenTheNextReview(t *testing.T) {
 	}
 }
 
+// TestUnreadFilesSurviveAnUnavailableRound pins that an unavailable run after
+// an unread review (no coverage recorded) does not lose the unread files: the
+// next review still widens to the whole own change.
+func TestUnreadFilesSurviveAnUnavailableRound(t *testing.T) {
+	item := FactoryItem{Rounds: []FactoryRound{
+		{ApprovalRevision: 1, OCRRun: &FactoryOCRRun{
+			ApprovalRevision: 1,
+			State:            factoryOCRStatePartial,
+			Coverage: &FactoryOCRCoverage{
+				Selected: 2, Completed: 1, Failed: 1,
+				FailedItems: []FactoryOCRFailedItem{{Path: "unread.go", Classification: "budget"}},
+			},
+		}},
+		{ApprovalRevision: 1, OCRRun: &FactoryOCRRun{
+			ApprovalRevision: 1,
+			State:            factoryOCRStateUnavailable,
+			ReasonCode:       "interrupted",
+		}},
+	}}
+	effect := FactoryEffect{ApprovalRevision: 1}
+	got := factoryOCRUnread(item, effect)
+	if len(got) != 1 || got[0] != "unread.go" {
+		t.Fatalf("factoryOCRUnread = %v, want the unread file from the partial run", got)
+	}
+}
+
 // TestACompleteReviewIsStillFollowedByTheRepairOnly pins that an unread-free
 // complete review still narrows the next automated review to the repair.
 func TestACompleteReviewIsStillFollowedByTheRepairOnly(t *testing.T) {

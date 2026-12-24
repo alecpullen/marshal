@@ -1737,7 +1737,10 @@ func factoryOCRUnread(item FactoryItem, effect FactoryEffect) []string {
 		}
 		run := r.OCRRun
 		if run.Coverage == nil {
-			return nil
+			// An unavailable run (interrupted, cancelled, deadline) records no
+			// coverage: the unread files of the last run that did are still
+			// owed to the next review (C4).
+			continue
 		}
 		return factoryOCRFailedBudgetPaths(run.Coverage.FailedItems)
 	}

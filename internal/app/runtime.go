@@ -136,6 +136,12 @@ type Runtime struct {
 	// guarded by mu and travels with External, so a reader of one never sees
 	// the other's value.
 	externalAgent string
+	// externalAgentProject is the project root the session's external agent
+	// works for, "" when it works in the session's own working directory. It
+	// is guarded by mu and travels with External: when the working directory is
+	// a checkout of this project, the agent may run in it when it may run in
+	// that project.
+	externalAgentProject string
 	// externalDial is how an external agent's process is started: nil is
 	// extagent.StartProcess, which tests replace with a scripted agent. It is
 	// a construction-time value, fixed for the runtime's life.
@@ -2392,6 +2398,10 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// Marshal's own: the one the caller asked for, or the one a resumed
 	// session is bound to.
 	externalAgent := runOpts.externalAgent
+	// externalAgentProject is the project root the agent works for, "" for the
+	// session's own working directory: the one the caller asked for, or the one
+	// a resumed session recorded.
+	externalAgentProject := runOpts.externalAgentProject
 
 	if runOpts.existingSessionID != "" {
 		// ── Existing-session mode ────────────────────────────────────
@@ -2434,6 +2444,14 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 				return nil, fmt.Errorf("load external agent binding: the session names no agent")
 			}
 			externalAgent = binding.Agent
+			// The project the agent works for travels with the binding: a
+			// checkout resumed from disk is still working for its project.
+			project, perr := database.LoadExternalAgentProject(sessionID)
+			if perr != nil {
+				_ = database.Close()
+				return nil, fmt.Errorf("load external agent project: %w", perr)
+			}
+			externalAgentProject = project
 		}
 		// A resumed session keeps the routing it began with. The routing a
 		// client names at session/new is a property of the session, not of
@@ -2497,6 +2515,13 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 					_, _ = database.DeleteSession(context.Background(), sessionID)
 					_ = database.Close()
 					return nil, fmt.Errorf("save external agent options: %w", serr)
+				}
+			}
+			if runOpts.externalAgentProject != "" {
+				if serr := database.SaveExternalAgentProject(sessionID, runOpts.externalAgentProject); serr != nil {
+					_, _ = database.DeleteSession(context.Background(), sessionID)
+					_ = database.Close()
+					return nil, fmt.Errorf("save external agent project: %w", serr)
 				}
 			}
 			externalAgent = runOpts.externalAgent
@@ -2729,6 +2754,7 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		workCtx:              workCtx,
 		workCancel:           workCancel,
 		externalDial:         runOpts.externalDial,
+		externalAgentProject: externalAgentProject,
 	}
 	// The runtime owns the ledger from here on: its Close closes it with
 	// the project database, so the startup failure defer must not.
@@ -3359,6 +3385,18 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 		if err := db.SaveExternalAgentSession(sessionID, newExternalBinding(externalAgent)); err != nil {
 			_, _ = db.DeleteSession(context.Background(), sessionID)
 			return nil, fmt.Errorf("save external agent binding: %w", err)
+		}
+		// The replacement keeps the project its agent works for, so a session
+		// started again in the same runtime runs in the same checkout for the
+		// same project.
+		rt.mu.Lock()
+		externalAgentProject := rt.externalAgentProject
+		rt.mu.Unlock()
+		if externalAgentProject != "" {
+			if err := db.SaveExternalAgentProject(sessionID, externalAgentProject); err != nil {
+				_, _ = db.DeleteSession(context.Background(), sessionID)
+				return nil, fmt.Errorf("save external agent project: %w", err)
+			}
 		}
 	}
 

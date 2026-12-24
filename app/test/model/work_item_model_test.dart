@@ -2811,21 +2811,36 @@ void main() {
       int eligible = 0,
       int reviewed = 0,
       int reused = 0,
+      bool budgetExceeded = false,
     }) => WorkItemOcr(
       state: OcrRunState.partial,
       reason: reason,
       eligible: eligible,
       reviewed: reviewed,
       reused: reused,
+      budgetExceeded: budgetExceeded,
     );
 
-    expect(
-      runOf('incomplete_coverage', eligible: 14, reviewed: 5).reasonWords,
-      'Read 5 of 14 files before its token budget ran out',
-    );
+    // A budget stop is named by its counts; incomplete_coverage only says so
+    // when the run itself exceeded its budget (waived files and other failures
+    // get a neutral sentence).
     expect(
       runOf('budget', eligible: 14, reviewed: 4, reused: 1).reasonWords,
       'Read 5 of 14 files before its token budget ran out',
+    );
+    expect(
+      runOf('budget', eligible: 1, reviewed: 1).reasonWords,
+      'Read 1 of 1 file before its token budget ran out',
+    );
+    expect(
+      runOf('incomplete_coverage', eligible: 14, reviewed: 5,
+              budgetExceeded: true)
+          .reasonWords,
+      'Read 5 of 14 files before its token budget ran out',
+    );
+    expect(
+      runOf('incomplete_coverage', eligible: 14, reviewed: 5).reasonWords,
+      'Not every eligible file was reviewed',
     );
     expect(
       runOf('waiting').reasonWords,
@@ -2840,15 +2855,51 @@ void main() {
       "The branch's history changed",
     );
     expect(
+      runOf('base_unavailable').reasonWords,
+      'Its starting point could not be read',
+    );
+    expect(
       runOf('unavailable').reasonWords,
+      'the host could not run it',
+    );
+    expect(runOf('exit_failure').reasonWords, 'The review tool failed');
+    expect(
+      runOf('invalid_result').reasonWords,
       'The review tool failed',
     );
+    expect(
+      runOf('payload_too_large').reasonWords,
+      'The review tool failed',
+    );
+    expect(runOf('cancelled').reasonWords, 'the work was cancelled');
     // A code this build does not know keeps today's words.
     expect(runOf('some_future_code').reasonWords, 'some_future_code');
     expect(
       const WorkItemOcr(state: OcrRunState.running, reason: 'waiting')
           .summaryWords,
       'Waiting for another automated review.',
+    );
+  });
+
+  test('an implementer on an agent is named by it', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    config['implementerRouting'] = {
+      'agent': 'claude',
+      'options': {'model': 'haiku', 'effort': 'low'},
+    };
+    final item = FactoryItem.fromJson(raw);
+    expect(
+      workerModelOf('implementer', item.draft.config, null),
+      'claude (haiku, low)',
+    );
+
+    // A model route is named by its model, as it always was.
+    config['implementerRouting'] = {'model': 'local/qwen3'};
+    final modelItem = FactoryItem.fromJson(raw);
+    expect(
+      workerModelOf('implementer', modelItem.draft.config, null),
+      'local/qwen3',
     );
   });
 }

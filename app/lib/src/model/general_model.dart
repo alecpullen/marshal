@@ -396,7 +396,7 @@ class GeneralModel extends SectionModel<GeneralSetting> {
     GeneralSetting(
       id: 'density',
       name: 'Transcript density',
-      description: 'Which view a thread opens with',
+      description: 'Which view a transcript opens with',
       value: preferences.density.name,
       choices: const [
         GeneralChoice(
@@ -411,16 +411,16 @@ class GeneralModel extends SectionModel<GeneralSetting> {
         ),
       ],
       note:
-          'A thread keeps its own switch, so this is what a thread opens with '
+          'Each transcript keeps its own switch, so this is what one opens with '
           'rather than a rule. $deviceOnly',
     ),
     GeneralSetting(
       id: 'keyboard',
       name: 'Keyboard map',
-      description: 'Every key a thread answers',
+      description: 'Every key a transcript answers',
       value: '${keyboard.length} keys',
       lines: [for (final (key, what) in keyboard) GeneralLine(key, what)],
-      note: 'The thread screen reads this same list to bind its keys.',
+      note: 'The transcript reads this same list to bind its keys.',
     ),
     GeneralSetting(
       id: 'daemon',

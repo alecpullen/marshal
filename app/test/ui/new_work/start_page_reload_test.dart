@@ -102,7 +102,9 @@ void main() {
 
     expect(find.byType(ProjectComposer), findsOneWidget);
     expect(find.text('local did not answer.'), findsNothing);
-    final send = tester.widget<Btn>(find.widgetWithText(Btn, 'Send'));
+    final send = tester.widget<Btn>(
+      find.byWidgetPredicate((w) => w is Btn && w.semanticLabel == 'Send'),
+    );
     expect(send.onTap, isNotNull);
   });
 

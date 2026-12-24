@@ -69,4 +69,13 @@ void main() {
     expect(tabs.back, isNull);
     expect(tabs.pages, isNot(contains((PhoneTab.now, PlaceKind.thread))));
   });
+
+  test('Marshal is a tab of its own, and pull requests are under More', () {
+    final tabs = PhoneTabs()..visit(const Place.marshal());
+    expect(tabs.current, PhoneTab.marshal);
+    expect(PhoneTabs.isRoot(const Place.marshal()), isTrue);
+    expect(PhoneTabs.isRoot(const Place.talk()), isFalse);
+    tabs.visit(const Place(PlaceKind.pulls));
+    expect(tabs.current, PhoneTab.more);
+  });
 }

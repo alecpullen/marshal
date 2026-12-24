@@ -14,6 +14,7 @@ import '../client/contract.g.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'place.dart';
 import 'thread_view_state.dart';
+import 'threads_model.dart' show TalkRefusal;
 
 /// Where an independent send stands once the daemon has answered it, when the
 /// answer was not a plain acceptance (durable restart, plan 6 task 3).
@@ -1191,7 +1192,7 @@ class ComposerModel extends ChangeNotifier {
     if (record == null && recordRequest == null) {
       // A composer given receipt lookups but no record routes — a partial
       // wiring no screen builds — sends the plain way rather than failing.
-      _failure = 'this thread cannot record a send';
+      _failure = 'this agent cannot record a send';
       notifyListeners();
       return;
     }
@@ -1571,5 +1572,6 @@ class ComposerModel extends ChangeNotifier {
     super.dispose();
   }
 
-  static String _words(Object error) => describeFailure(error);
+  static String _words(Object error) =>
+      error is TalkRefusal ? error.words : describeFailure(error);
 }

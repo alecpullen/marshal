@@ -31,6 +31,9 @@ type fakeAgent struct {
 	// is consulted first and may return an rpc error.
 	results map[string]any
 	handler func(method string, params json.RawMessage) (any, *rpcError, bool)
+	// hold, when set and it returns a channel, leaves that request unanswered
+	// until the channel closes, so a turn stays running while the agent asks.
+	hold func(method string, params json.RawMessage) <-chan struct{}
 	// refusals answers a method with an error that carries data, as the
 	// registry's config methods name a refusal by code.
 	refusals map[string]*childError
@@ -133,8 +136,17 @@ func (a *fakeAgent) reply(w io.Writer, id json.RawMessage, method string, params
 		a.writeMu.Unlock()
 	}
 	a.mu.Lock()
-	h := a.handler
+	h, hold := a.handler, a.hold
 	a.mu.Unlock()
+	if hold != nil {
+		if release := hold(method, params); release != nil {
+			go func() {
+				<-release
+				send(map[string]any{"result": map[string]any{}})
+			}()
+			return
+		}
+	}
 	if h != nil {
 		if res, rerr, ok := h(method, params); ok {
 			if rerr != nil {

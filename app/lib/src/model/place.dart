@@ -67,6 +67,11 @@ const marshalNewSegment = 'new';
 /// task id is ever this word.
 const marshalHomeSegment = 'home';
 
+/// What names a thread of Marshal's: `/marshal/thread` is one not started yet,
+/// and `/marshal/thread/<host>/<id>` is one. It is reserved as
+/// [marshalNewSegment] is.
+const marshalThreadSegment = 'thread';
+
 /// The path segment of the Agents place: `/agents` is the place itself,
 /// `/agents/<host>/<root>` (or `/agents/<root>`, for no named host) a project's
 /// new agent, and `/agents/new` that entry before a project is chosen.
@@ -141,6 +146,7 @@ class Place {
     this.conversation = false,
     this.draft,
     this.show,
+    this.talk,
   }) : assert(
          kind != PlaceKind.project || id != null || conversation,
          'a project place names its project, unless it is the conversation '
@@ -218,6 +224,15 @@ class Place {
   /// sidebar's entry, which restores the selected host's last task.
   const Place.marshal({String? host, String? id})
     : this(PlaceKind.marshal, host: host, id: id);
+
+  /// A talk with Marshal (marshal-threads T11): the thread [id] on [host], or
+  /// with no [id] one not started yet.
+  const Place.talk({String? host, String? id})
+    : this(PlaceKind.marshal, host: host, talk: id ?? '');
+
+  /// The thread a Marshal place shows: its id, empty for one not started, or
+  /// null for any other place.
+  final String? talk;
 
   /// A Marshal conversation that has no task yet: what New opens, and what Ask
   /// Marshal starts when no conversation is open on the item's host.
@@ -379,6 +394,7 @@ class Place {
       query: Map<String, String>.unmodifiable(rest),
       conversation: conversation,
       draft: draft,
+      talk: talk,
       show: kind == PlaceKind.now ? (show ?? this.show) : this.show,
     );
   }
@@ -399,6 +415,7 @@ class Place {
     conversation: conversation,
     draft: draft,
     show: show,
+    talk: talk,
   );
 
   @override
@@ -410,6 +427,7 @@ class Place {
       other.section == section &&
       other.conversation == conversation &&
       other.draft == draft &&
+      other.talk == talk &&
       other.show == show &&
       mapEquals(other.query, query);
 
@@ -422,6 +440,7 @@ class Place {
     conversation,
     draft,
     show,
+    talk,
     Object.hashAllUnordered(
       query.entries.map((entry) => Object.hash(entry.key, entry.value)),
     ),
@@ -433,6 +452,7 @@ class Place {
       '${host == null ? '' : ', $host'}'
       '${id == null ? '' : ', $id'}'
       '${draft == null ? '' : ', draft $draft'}'
+      '${talk == null ? '' : ', thread $talk'}'
       '${show == null ? '' : ', show $show'}'
       '${section == null ? '' : ', $section'}'
       '${query.isEmpty ? '' : ', $query'})';
@@ -661,6 +681,12 @@ Place _placeOf(List<String> parts) {
       // that host's own conversation, for a link that knows the host and no
       // task.
       if (parts.length == 1) return const Place.marshal();
+      if (parts[1] == marshalThreadSegment) {
+        if (parts.length == 2) return const Place.talk();
+        return parts.length == 4
+            ? Place.talk(host: parts[2], id: parts[3])
+            : _unknown;
+      }
       if (parts.length == 2) return Place.marshal(id: parts[1]);
       if (parts.length == 3) {
         return parts[1] == marshalNewSegment
@@ -787,6 +813,13 @@ String _conversationPath(Place place) {
 /// `/marshal/<task>` or `/marshal/<host>/<task>`: the path [parsePlace] reads
 /// back as a Marshal place.
 String _marshalPath(Place place) {
+  final talk = place.talk;
+  if (talk != null) {
+    final base = '/$marshalSegment/$marshalThreadSegment';
+    final host = place.host;
+    if (talk.isEmpty || host == null) return base;
+    return '$base/${Uri.encodeComponent(host)}/${Uri.encodeComponent(talk)}';
+  }
   final draft = place.draft;
   final host = place.host;
   if (draft != null) {

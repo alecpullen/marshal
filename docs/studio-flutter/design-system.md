@@ -222,6 +222,8 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Hairline` | A one-pixel divider | Between rows in a `Box`, between regions of the shell |
 | `Btn` | A text button | Primary or plain. **At most one primary in any group of actions**; it is first. Destructive actions are plain and confirm |
 | `IconBtn` | An icon-only button | Tooltip is required by its constructor |
+| `SplitBtn` | A button and its menu in one outline | The main part does what its label says, or what was asked last; the chevron opens a `Menu` of the other choices, with the current one marked. The two parts are one control high inside one border, split by a line; on a phone each still takes the 44 target. An empty `label` draws the icon alone, named by `semanticLabel`. It is the one *New* control (see "The top bar above every page" in §10) |
+| `TalkRow` | A thread with Marshal in the Marshal page's list | A status dot, the title, the age in `monoSm` and one line saying where it stands. The selected row is filled. Its menu (rename, close, delete) offers only what the daemon allows. A thread not started reads "New thread" and "Not started", with no age; the same row stands for an agent not started in the Agents list |
 | `Pill` | A small outlined chip | A fact or a setting, never an action that leaves the screen |
 | `ChoiceRow` | A setting that inherits, is on or is off | Its name, what it does, the value in force and where that value comes from, then Inherit / On / Off as plain buttons. The current choice is the one the value names; choosing it again changes nothing. Never a two-state toggle for a value that can inherit |
 | `Dot` | A status dot | The five statuses only; tooltip names the status |
@@ -270,11 +272,11 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `LiveRow` | The row work is happening on | One running dot, the headline, the latest line. The only row that moves |
 | `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7) |
 | `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`). `autofocus` puts the keyboard in the field when it opens. `Field.secret` draws what is typed as dots, for a key or a token; it is never for text a person reads, and the keyboard's suggestions never learn its value |
-| `Menu` | A popover of choices | Each item is a name and one line of explanation. A choice with no `onSelect` is disabled: its name is `muted` and its line says why. The value in use carries a check, and an optional `footer` line sits under the choices ("Applies from your next message") |
+| `Menu` | A popover of choices | Each item is a name and one line of explanation. A choice with no `onSelect` is disabled: its name is `muted` and its line says why. The value in use carries a check, and an optional `footer` line sits under the choices ("Applies from your next message"). A `wide` menu takes `Layout.menuWide`, so a longer line stays on one, and `alignEnd` puts its right edge on its anchor's: the *New* button's menu does both |
 | `UsageMenu` | The plan-usage popover the floor's indicator opens | One block per provider: its name, a `Meter` per window (`Meter.fault` when the window is limited or at 90% or more), a line per balance, the reading's age and its error sentence. Loading, empty, stale and error are `StateMessage`s; a stale reading keeps its numbers under the stale marker |
 | `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Its selection stays visible when the list scrolls (eight rows). Empty says `No matches`; still loading says `Loading…`. Not a menu of commands to run from a page — that is `Menu` |
 | `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most. Below `Layout.narrow` it sits along the bottom edge and takes its own height; with `fullHeightNarrow` it takes the height under the safe area less `Space.s32`, draws a 40 × 5 handle in `faint` above its title, and a swipe down on that handle past a quarter of its height closes it. A swipe anywhere else scrolls the body and never closes it, and its Close button is always drawn (§9) |
-| `Composer` | The field a thread is driven from | The draft, the mode, model and effort chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known. A model or effort chip the agent offers is always drawn; when the value in use is not known it names the option alone ("Model", "Effort") and its menu marks nothing. A model or effort chip with choices opens a `Menu`; on a conversation on an external agent they are the agent's own model and effort, named in their tooltips ("Claude Agent's model"). A read-only session is one line saying why. The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
+| `Composer` | The field a thread is driven from | The draft, the mode, model and effort chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known. A model or effort chip the agent offers is always drawn; when the value in use is not known it names the option alone ("Model", "Effort") and its menu marks nothing. A model or effort chip with choices opens a `Menu`; on a conversation on an external agent they are the agent's own model and effort, named in their tooltips ("Claude Agent's model"). A read-only session is one line saying why. A thread with Marshal, and the box of one not started (`talk`), is a card: who runs it, where, and with what model and effort are `picks`, pill-shaped chips each with a tooltip and a menu (the model and effort of a started thread are drawn the same way; a phone's blank box joins them into one, "Opus · High"), and Send is an icon button named Send or Steer (`sendBlocked` says why it cannot). The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
 | `NavPanel` | The one navigation panel, slim (52) or expanded (252) | The same `NavPanelItem`s in both states: a labelled `NavRow` expanded, an icon with a required tooltip and a count badge slim. It has no head of its own: the mark that folds it, the workspace name and the search are the `StudioBar`'s, above it. With `onToggle` it draws the toggle first (the phone and the gallery). Expanded adds a `header` and a `body` below the items and a pinned `footer`; slim draws the items alone. The app's places and Settings' sections are both drawn by it, so they share width, padding, row height, type and selection. Never draws a second column beside itself |
 | `SplitFrame` | A list column beside the page of its open row | The list is `Layout.workList` wide with a `Hairline` to the page. The page is told the room it has, and never less than `Layout.narrow`, so it does not draw itself as a phone. `SplitFrame.fits` says when there is room |
@@ -282,7 +284,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `HoverMenu` | A row's menu where no button fits | `⋯` takes the trailing fact's place on hover or keyboard focus; a secondary click or long press opens the same `Menu`. With no choices the row is drawn as it is |
 | `SearchButton` | The bar's search | Looks like a field: the label and the platform's shortcut. It opens the command palette, where the typing happens |
 | `BrandMark` | Marshal's mark | A `Space.s20` square of `fg`, radius `Radii.control` |
-| `StudioBar` | The one bar across a wide window, above the sidebar | 48 tall. Left to right: `BrandToggle` with the name while the sidebar is unfolded, over the sidebar's width; the title path (the page heading), the page's view switch (`PageViews`: `Tabs` while the title keeps some room beside them, otherwise a `Btn` naming the view on screen that opens them as a menu) and its facts; the search, centred in the window; the page's actions; the shell's fixed group (`LineMeter`, today's spend, the needs-you tray with its count, *New*). Search and the fixed group sit where the window's width puts them on every page (see "The top bar above every page" in §10) |
+| `StudioBar` | The one bar across a wide window, above the sidebar | 48 tall. Left to right: `BrandToggle` with the name while the sidebar is unfolded, over the sidebar's width; the title path (the page heading), the page's view switch (`PageViews`: `Tabs` while the title keeps some room beside them, otherwise a `Btn` naming the view on screen that opens them as a menu) and its facts; the search, centred in the window; the page's actions; the shell's fixed group (`LineMeter`, today's spend, the needs-you tray with its count, the *New* `SplitBtn`). Search and the fixed group sit where the window's width puts them on every page (see "The top bar above every page" in §10) |
 | `PageBarEntry` | A page's contribution to the `StudioBar` | Draws nothing: it hands the shell's `PageBarController` the page's `PageBarData` (title, parent, views, facts, actions), keyed by the page (`PageBarScope`), and the bar is told after the frame |
 | `FitRow` | A row that draws only what fits | Children in order up to the first that would not fit, so nothing overflows or is cut in half; a `lead` is always drawn, narrowed; `more` takes the place of what is hidden |
 | `BarFilter` | A page's filter in the bar | A `Pill` naming the filter and an `IconBtn` that clears it. With `choices` the name is a button that offers them, and the clear is drawn only while something is filtered. `onShown` tells the page whether the bar drew it, so a page whose filter is only in the `⋯` says it itself |
@@ -315,8 +317,9 @@ columns of navigation side by side.
 default, and a person's collapse to the rail is kept. On **Work** and
 **Agents**, which have a list column of their own, it opens as the rail
 unless expanded there, and that choice is remembered apart. Its places read
-Now, **Work** (open items), **Agents**, **Pull requests** ("1 ready"),
-**Marshal** and **Library**; **Automations** and **Settings** sit at the foot.
+Now, **Work** (open items), **Marshal**, **Agents**, **Pull requests**
+("1 ready") and **Library**; **Automations** and **Settings** sit at the foot
+of the labelled sidebar, and follow Library in the rail.
 The floor is named *Work* (R4): it opens at `/work`, and an old `/floor` link
 redirects to it.
 
@@ -366,14 +369,16 @@ Back leaves Settings for the place it was opened from.
 
 Below `Layout.narrow` there is no panel: the Studio is a phone app (D15–D18).
 
-- A `TabBarBottom` holds **Now** (with the needs-you count), **Work**, **PRs**,
-  **Agents** and **More**. Each tab keeps its own stack of pages and their
+- A `TabBarBottom` holds **Now** (with the needs-you count), **Work**,
+  **Marshal**, **Agents** and **More**. Each tab keeps its own stack of pages and their
   scroll positions; tapping the current tab returns to its root. **More** holds
-  search, Marshal, Library, Automations, Settings, the hosts and *Open Fleet in
-  TUI*; **Agents** holds the projects and their threads.
+  search, Pull requests, Library, Automations, Settings, the hosts and *Open
+  Fleet in TUI*; **Agents** holds the projects and their agents.
 - A tab's own page has a large title (`LargeTitleScaffold`). Filters sit in a
   sheet behind one button.
-- A work item, a thread, Settings, Library, Automations and Marshal are pushed
+- **Marshal** opens on its list of threads; a thread, Factory watch or an
+  agent's transcript is pushed.
+- A work item, an agent, Settings, Library and Automations are pushed
   over the tabs, with a way back and no tab bar. A project's composer keeps the
   bar. Settings' sections are one menu beside the host switcher.
 - The work-item page is one column under a compact header and spread `Tabs`,
@@ -1011,13 +1016,18 @@ right before the sidebar and the page.
 Below `Layout.narrow` nothing changes: each page draws its own `TopBar` or
 large title, with `TelemetryUsage` as its plan-usage indicator.
 
-Every `New` control (the bar's button and the phone's Agents title button) opens
-one `Menu`: **New agent** ("Start an agent and
-talk to it", also `⌘N`) and **New work item** ("Hand a plan to the factory",
-left out when a work item cannot be started). Every `New work item` button, on
-any page and in the palette, opens the work item form in a sheet. A `Menu`
-whose anchor is an icon button says so (`icon: true`), and `TopBar` keeps it on
-the title's row as it does an `IconBtn`.
+Every `New` control (the bar's, the phone's Now, Work and Marshal headers) is
+one `SplitBtn` with two choices: **New thread** ("Talk a feature through with
+Marshal") and **New agent** ("A coding agent working in a project"). The main
+part starts an agent on the Agents pages and a thread everywhere else; `⌘N`
+does the same, and the palette lists both. Below `Layout.narrow` the main part
+reads *New*. Neither sends anything until the first message. Every
+`New work item` button, on the Work page and in the palette, opens the work
+item form in a sheet until the form is retired. A `Menu` whose anchor is an
+icon button says so (`icon: true`), and `TopBar` keeps it on the title's row as
+it does an `IconBtn`. The *New* button stays on the title's row even when the
+page's other facts take a second one; only at enlarged text, too narrow in text
+units, does it move down with the other actions.
 
 What it must not be used for:
 

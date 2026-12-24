@@ -152,8 +152,8 @@ void main() {
 
     // A second press before the first answers is not a second ask: the button
     // is disabled, and the model refuses it as well.
-    await tester.tap(find.text('Send'));
-    await tester.tap(find.text('Send'), warnIfMissed: false);
+    await tester.tap(find.byTooltip('Send'));
+    await tester.tap(find.byTooltip('Send'), warnIfMissed: false);
     await settleIo(tester);
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -232,17 +232,17 @@ void main() {
       );
       await settleIo(tester);
       await openComposer(tester, 'Fix the login redirect');
-      await tester.tap(find.text('Send'));
+      await tester.tap(find.byTooltip('Send'));
       await settleIo(tester);
 
       // The draft survives the uncertainty, and the composer says so.
-      expect(find.text('New agent'), findsOneWidget);
+      expect(find.text('Start a coding agent'), findsOneWidget);
       expect(find.text('Fix the login redirect'), findsOneWidget);
       expect(find.textContaining('did not confirm'), findsOneWidget);
 
       // Sending it again resolves the original request, so both requests carry
       // one ID — and the thread it started opens.
-      await tester.tap(find.text('Send'));
+      await tester.tap(find.byTooltip('Send'));
       await settleIo(tester);
       await tester.pump(const Duration(milliseconds: 400));
       final sent = spawns(bridge);
@@ -321,7 +321,7 @@ void main() {
     );
     await settleIo(tester);
     await openComposer(tester, 'Fix the login redirect');
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await settleIo(tester);
 
     // A definite rejection lets the draft be edited: the text stays, and the
@@ -340,7 +340,7 @@ void main() {
       'Fix the signup redirect',
     );
     await tester.pump();
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await settleIo(tester);
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -412,7 +412,7 @@ void main() {
     // Natural language, not the explicit "Plan first" kind: the agent is asked
     // to discuss before it changes anything.
     await openComposer(tester, 'Plan how to fix the login redirect first');
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await settleIo(tester);
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -488,7 +488,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('Plan first'));
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await settleIo(tester);
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -500,7 +500,7 @@ void main() {
 
     // The composer closed onto the thread it started, not the one it opened
     // from.
-    expect(find.text('New agent'), findsNothing);
+    expect(find.text('Start a coding agent'), findsNothing);
     expect(find.text('Step in the new thread'), findsOneWidget);
     expect(find.text('Step in the first thread'), findsNothing);
   });
@@ -580,7 +580,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     // The page hands the bar its title, which the bar draws a frame later.
     await tester.pump();
-    expect(find.text('New agent'), findsOneWidget);
+    expect(find.text('Start a coding agent'), findsOneWidget);
 
     // The bar's search sits above the page and inside the composer's subtree,
     // so the composer's own field is the last one drawn.
@@ -594,7 +594,7 @@ void main() {
       'Fix the login redirect',
     );
     await tester.pump();
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await settleIo(tester);
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -608,7 +608,7 @@ void main() {
 
     // …and the composer closed onto the thread it started
     // (`onStarted` in ui/shell/shell.dart), not the one it opened from.
-    expect(find.text('New agent'), findsNothing);
+    expect(find.text('Start a coding agent'), findsNothing);
     expect(find.text('Step in the new thread'), findsOneWidget);
     expect(find.text('Step in the first thread'), findsNothing);
   });
@@ -730,7 +730,7 @@ void main() {
       'Fix the studio redirect',
     );
     await tester.pump();
-    await tester.tap(find.text('Send'));
+    await tester.tap(find.byTooltip('Send'));
     await settleIo(tester);
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -750,7 +750,7 @@ void main() {
 
     // …and the composer closed onto the thread it started there, not onto the
     // thread on the host it opened from.
-    expect(find.text('New agent'), findsNothing);
+    expect(find.text('Start a coding agent'), findsNothing);
     expect(find.text('Step in the studio thread'), findsOneWidget);
     expect(find.text('Step in the first thread'), findsNothing);
   });

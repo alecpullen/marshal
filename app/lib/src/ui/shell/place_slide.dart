@@ -9,12 +9,12 @@ import '../tokens.dart';
 int placeRank(PlaceKind kind) => switch (kind) {
   PlaceKind.now => 0,
   PlaceKind.floor => 1,
-  PlaceKind.pulls => 2,
-  PlaceKind.marshal => 3,
+  PlaceKind.marshal => 2,
+  PlaceKind.pulls => 3,
   _ => 10 + kind.index,
 };
 
-bool _listed(int rank) => rank <= placeRank(PlaceKind.marshal);
+bool _listed(int rank) => rank <= placeRank(PlaceKind.pulls);
 
 /// Slides the shell's content across when the place changes kind, and does
 /// nothing when it only changes what it shows: selecting an item, opening a

@@ -17,6 +17,13 @@
 /// seeded bridge and asserts what came back.
 const Map<String, String> clientCalls = {
   'access': 'live/fleet_test.dart',
+  'closeThread': 'requests only: the fixture runs no agent for a thread',
+  'createThread': 'requests only: the fixture runs no agent for a thread',
+  'deleteThread': 'requests only: the fixture runs no agent for a thread',
+  'openThread': 'requests only: the fixture runs no agent for a thread',
+  'renameThread': 'requests only: the fixture runs no agent for a thread',
+  'sendThreadMessage': 'requests only: the fixture runs no agent for a thread',
+  'threads': 'requests only: the fixture runs no agent for a thread',
   'addHost': 'requests only: writes fleet.toml on the daemon host',
   'addReviewComment': 'live/inspector_test.dart',
   'agentInstall': 'requests only: no install is in progress in the fixture',

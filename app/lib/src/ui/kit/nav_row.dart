@@ -184,7 +184,7 @@ class NavRow extends StatelessWidget {
   /// The chevron that opens and closes a project. It has no words, so its
   /// tooltip names it (§9).
   Widget _disclosure(Ember e, bool open) {
-    final message = open ? 'Hide its threads' : 'Show its threads';
+    final message = open ? 'Hide its agents' : 'Show its agents';
     return Tip(
       message: message,
       child: Press(

@@ -184,7 +184,7 @@ void main() {
       hasTip(
         tester,
         find.text('studio-box 2'),
-        'studio-box (live): 2 threads, 3 lanes (1 held)',
+        'studio-box (live): 2 agents, 3 lanes (1 held)',
       ),
       isTrue,
     );

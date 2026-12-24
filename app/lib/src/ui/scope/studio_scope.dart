@@ -1,3 +1,5 @@
+import '../../model/talk_desk.dart';
+
 import 'package:flutter/widgets.dart';
 
 import 'services.dart';
@@ -13,7 +15,12 @@ class StudioServices {
     required this.marshal,
     required this.places,
     required this.preferences,
+    this.talks,
   });
+
+  /// The threads with Marshal, or null in a build that wires none: the Marshal
+  /// page is then Factory watch alone.
+  final TalkDesk? talks;
 
   final FleetServices fleet;
   final FactoryServices factory;
@@ -30,6 +37,9 @@ class StudioScope extends InheritedWidget {
   const StudioScope({super.key, required this.services, required super.child});
 
   final StudioServices services;
+
+  static StudioServices? maybeOf(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<StudioScope>()?.services;
 
   static StudioServices of(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<StudioScope>();

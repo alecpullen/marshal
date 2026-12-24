@@ -418,7 +418,7 @@ class NewWorkModel extends ChangeNotifier {
   /// in Ask whatever the project's defaults are, and the thread is where the
   /// person changes it.
   static const planModeNote =
-      'A plan starts in Ask. You can change it in the thread.';
+      'A plan starts in Ask. You can change it in the transcript.';
 
   /// The code a spawn refused for D5's permission carries (contract/spawn.go).
   static const agentNotAllowed = 'agent_not_allowed';
@@ -1144,7 +1144,7 @@ class NewWorkModel extends ChangeNotifier {
 
   static const _promptRequired =
       'Write what it should do first, or start an Agent and tell it '
-      'in its thread.';
+      'in its transcript.';
 
   /// The agent the last [start] made, if it made one.
   SpawnResult? get started => _started;

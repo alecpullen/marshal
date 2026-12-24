@@ -58,13 +58,8 @@ String placeTitle(Place place, NavModel nav) => _about(place, nav).$1;
             'per-host bridge',
       );
     case PlaceKind.marshal:
-      // Marshal's screen is built (agent-first Studio, task 5): a place that
-      // falls here names a host whose bridge the shell does not hold, which is
-      // what the note says rather than promising a later phase.
-      return (
-        'Marshal',
-        'Marshal is built; it opens once the shell wires the host’s bridge',
-      );
+      // A place that falls here names no host to read: none is connected.
+      return ('Marshal', 'This opens once a host is connected.');
     case PlaceKind.automations:
       return (
         'Automations',
@@ -84,7 +79,7 @@ String placeTitle(Place place, NavModel nav) => _about(place, nav).$1;
       final name = _projectName(id, nav);
       return (
         name,
-        'A project’s own page arrives in F3; its threads are in the sidebar',
+        'A project’s own page arrives in F3; its agents are in the sidebar',
       );
     case PlaceKind.chats:
       return ('Agents', 'Agents opens in the main shell');
@@ -98,16 +93,16 @@ String placeTitle(Place place, NavModel nav) => _about(place, nav).$1;
       );
     case PlaceKind.thread:
       final thread = _thread(place, nav);
-      // The thread screen is built (F3), so a place this screen cannot open is
+      // The transcript is built (F3), so a place this screen cannot open is
       // never a phase's promise. When a hostless link or legacy `#runs/<id>`
       // names an id no host answers for, the honest line is that nothing
       // lists it.
       if (thread == null) {
-        return (place.id ?? '', 'No host in this fleet lists that thread');
+        return (place.id ?? '', 'No host in this fleet lists that agent');
       }
       return (
         thread.title,
-        'The thread screen is built; it opens once the shell wires the '
+        'The transcript is built; it opens once the shell wires the '
             'per-host bridge',
       );
   }

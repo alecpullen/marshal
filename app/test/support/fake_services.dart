@@ -33,6 +33,7 @@ import 'package:marshal_app/src/model/selection.dart' show ProjectMemory;
 import 'package:marshal_app/src/model/share_model.dart';
 import 'package:marshal_app/src/model/signals_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/model/talk_desk.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/scope/services.dart';
@@ -118,6 +119,7 @@ StudioServices fakeServices({
   Density density = Density.reading,
   String? Function(String key)? readPreference,
   void Function(String key, String value)? writePreference,
+  TalkDesk? talks,
 }) {
   final fleetStore =
       store ?? FleetStore(HostRegistry(discovery: () async => const []));
@@ -125,6 +127,7 @@ StudioServices fakeServices({
       inbox ??
       InboxModel(fleetStore, client: (_) => BridgeClient(_InertTransport()));
   return StudioServices(
+    talks: talks,
     fleet: FleetServices(
       store: fleetStore,
       threadStore: threadStore,

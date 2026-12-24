@@ -1018,7 +1018,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
           // what the Inbox holds. Only a thread with neither says so.
           child: _rowsOf(store).isEmpty && !_hasVisibleAsks
               ? StateMessage.empty(
-                  message: 'Nothing has happened in this thread yet.',
+                  message: 'Nothing has happened in this transcript yet.',
                   action: StateAction(
                     'Start an agent',
                     onTap: widget.onNewWork ?? () {},
@@ -1737,7 +1737,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   Widget _stateOnly(BuildContext context, StateKind state) => switch (state) {
     StateKind.loading => const StateMessage.loading(lines: 4),
     StateKind.empty => StateMessage.empty(
-      message: 'Nothing has happened in this thread yet.',
+      message: 'Nothing has happened in this transcript yet.',
       action: StateAction('Start an agent', onTap: () {}),
     ),
     StateKind.stale => const StateMessage.stale(
@@ -1756,7 +1756,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     ),
     StateKind.planned => StateMessage.planned(
       name: widget.thread.title,
-      note: 'This thread opens in a later phase',
+      note: 'This agent opens in a later phase',
     ),
   };
 }

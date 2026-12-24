@@ -26309,19 +26309,23 @@ class ModelOverridesUpdate {
 }
 
 /// ModelSlots is the flat slot view: what each slot runs, as a canonical
-/// "&lt;provider&gt;/&lt;model&gt;" reference or empty. Fast and Reviewer fall back to
-/// Default when empty.
+/// "&lt;provider&gt;/&lt;model&gt;" reference or empty. Fast, Reviewer and Marshal fall back
+/// to Default when empty.
 class ModelSlots {
   const ModelSlots({
     this.default_,
     this.fast,
     this.reviewer,
+    this.marshal,
     this.embedding,
   });
 
   final String? default_;
   final String? fast;
   final String? reviewer;
+  /// Marshal is what a thread with Marshal runs. A daemon older than the field
+  /// sends none.
+  final String? marshal;
   final String? embedding;
 
   factory ModelSlots.fromJson(Map<String, dynamic> json) {
@@ -26329,6 +26333,7 @@ class ModelSlots {
       default_: json['default'] as String?,
       fast: json['fast'] as String?,
       reviewer: json['reviewer'] as String?,
+      marshal: json['marshal'] as String?,
       embedding: json['embedding'] as String?,
     );
   }
@@ -26343,6 +26348,9 @@ class ModelSlots {
     }
     if (reviewer != null) {
       json['reviewer'] = reviewer;
+    }
+    if (marshal != null) {
+      json['marshal'] = marshal;
     }
     if (embedding != null) {
       json['embedding'] = embedding;
@@ -35210,6 +35218,7 @@ class Thread {
     this.sessionID,
     required this.state,
     required this.line,
+    this.pending,
     this.restartedAt,
     this.startedBy,
     this.host,
@@ -35234,6 +35243,9 @@ class Thread {
   final ThreadState state;
   /// Line says in one sentence where it stands.
   final String line;
+  /// Pending is the request the thread's agent is waiting on while State is asking,
+  /// so a list outside the thread can show the same ask and answer it.
+  final PendingRequest? pending;
   /// RestartedAt is when the agent's session was lost and a new one began, nil when
   /// it never was. A screen says so in the thread.
   final String? restartedAt;
@@ -35272,6 +35284,10 @@ class Thread {
       sessionID: json['sessionId'] as String?,
       state: state,
       line: json['line'] as String,
+      pending: _objectOrNull(
+        json['pending'],
+        PendingRequest.fromJson,
+      ),
       restartedAt: json['restartedAt'] as String?,
       startedBy: _objectOrNull(
         json['startedBy'],
@@ -35307,6 +35323,9 @@ class Thread {
     }
     json['state'] = rawEnums['state'] ?? state.wire;
     json['line'] = line;
+    if (pending != null) {
+      json['pending'] = pending!.toJson();
+    }
     if (restartedAt != null) {
       json['restartedAt'] = restartedAt;
     }

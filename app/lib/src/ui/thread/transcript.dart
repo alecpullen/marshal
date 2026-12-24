@@ -285,6 +285,7 @@ class Transcript extends StatefulWidget {
     this.tail,
     this.links,
     this.flush = false,
+    this.asksFlush = false,
     this.running,
     this.factory,
     this.job,
@@ -326,6 +327,11 @@ class Transcript extends StatefulWidget {
   /// The asks waiting in this thread, pinned at the step that raised each
   /// (spec decision 9).
   final List<model.Ask> asks;
+
+  /// Whether a pinned ask starts at the column's own edge, as a talk with
+  /// Marshal draws it. An agent's transcript sets it in under the row that
+  /// raised it.
+  final bool asksFlush;
 
   /// Answers an ask where it is pinned.
   final AnswerAsk? onAnswer;
@@ -1329,6 +1335,7 @@ class _TranscriptState extends State<Transcript> {
                                   _itemWidget(item),
                                   for (final ask in pinned)
                                     _PinnedAsk(
+                                      indent: widget.asksFlush ? 0 : Sizes.row,
                                       ask: ask,
                                       now: widget.now,
                                       onAnswer: widget.onAnswer,
@@ -1686,6 +1693,7 @@ class _TranscriptState extends State<Transcript> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: Layout.reading),
             child: _PinnedAsk(
+              indent: widget.asksFlush ? 0 : Sizes.row,
               ask: ask,
               now: widget.now,
               onAnswer: widget.onAnswer,
@@ -1831,12 +1839,12 @@ class _HandoffBandState extends State<HandoffBand> {
           const SizedBox(height: Space.s8),
           if (task == null)
             Text(
-              'Marshal is coordinating this thread’s work.',
+              'Marshal is coordinating this agent’s work.',
               style: e.small.tint(e.muted),
             )
           else
             Text(
-              'Marshal is coordinating this thread’s work in “${handoff.name}”.',
+              'Marshal is coordinating this agent’s work in “${handoff.name}”.',
               style: e.small.tint(e.muted),
             ),
           const SizedBox(height: Space.s8),
@@ -1909,7 +1917,7 @@ class _HandoffBandState extends State<HandoffBand> {
       parts.add(recovery.trim());
     }
     if (row.threadTitle.trim().isNotEmpty) {
-      parts.add('thread: ${row.threadTitle.trim()}');
+      parts.add('agent: ${row.threadTitle.trim()}');
     }
     if (row.blocked && row.askLine.isNotEmpty) {
       parts.add('ask: ${row.askLine}');
@@ -1922,7 +1930,14 @@ class _HandoffBandState extends State<HandoffBand> {
 /// `AskCard` the Inbox draws, so answering it here or there is one action
 /// (spec decision 9).
 class _PinnedAsk extends StatelessWidget {
-  const _PinnedAsk({required this.ask, this.now, this.onAnswer});
+  const _PinnedAsk({
+    required this.indent,
+    required this.ask,
+    this.now,
+    this.onAnswer,
+  });
+
+  final double indent;
 
   final model.Ask ask;
   final DateTime? now;
@@ -1931,7 +1946,7 @@ class _PinnedAsk extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(left: Sizes.row, bottom: Space.s12),
+      padding: EdgeInsets.only(left: indent, bottom: Space.s12),
       child: AnswerableAsk(
         // The card's own state — a reply field, what was typed, the last
         // action — belongs to this ask, not to this position: an ask answered

@@ -33,7 +33,7 @@ class Sidebar extends StatefulWidget {
     this.docked = true,
     this.projectsOnly = false,
     this.onNew,
-    this.onNewWorkItem,
+    this.onNewThread,
     this.stateMessage,
     this.projectFilter,
     this.onProjectFilter,
@@ -73,8 +73,8 @@ class Sidebar extends StatefulWidget {
   /// Starts new work, from the phone's *Agents* title row.
   final VoidCallback? onNew;
 
-  /// The New menu's *New work item*, left out when null.
-  final VoidCallback? onNewWorkItem;
+  /// The New control's *New thread*, left out when null.
+  final VoidCallback? onNewThread;
 
   final NavModel nav;
   final List<HostView> hosts;
@@ -145,16 +145,12 @@ class _SidebarState extends State<Sidebar> {
               tooltip: 'Add a project',
               onTap: widget.onAddProject,
             ),
-          if (widget.onNew case final conversation?)
-            newMenu(
-              onConversation: conversation,
-              onWorkItem: widget.onNewWorkItem,
-              anchor: (context, toggle) => TitleButton(
-                Glyphs.plus,
-                tooltip: 'New',
-                primary: true,
-                onTap: toggle,
-              ),
+          if (widget.onNew != null || widget.onNewThread != null)
+            newSplit(
+              agentFirst: true,
+              onThread: widget.onNewThread,
+              onAgent: widget.onNew,
+              short: true,
             ),
         ],
         children: [
@@ -450,6 +446,18 @@ class _SidebarState extends State<Sidebar> {
         onTap: () => _open(Place(PlaceKind.project, id: project.id)),
       ),
       if (open) ...[
+        if (widget.column &&
+            widget.place.kind == PlaceKind.project &&
+            widget.place.conversation &&
+            widget.place.id == project.id)
+          const Padding(
+            padding: EdgeInsets.only(left: Space.s16),
+            child: TalkRow(
+              title: 'New agent',
+              line: 'Not started',
+              selected: true,
+            ),
+          ),
         for (final thread in project.current)
           Padding(
             padding: const EdgeInsets.only(left: Space.s16),

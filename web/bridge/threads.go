@@ -782,6 +782,13 @@ func (s *Server) threadView(rec threadRecord) contract.Thread {
 	}
 	view.Ready = s.threadReadyView(rec)
 	view.State, view.Line = s.threadState(rec)
+	if view.State == contract.ThreadAsking {
+		if reg, ok := s.threadRegistry(rec); ok {
+			if req, ok := reg.PendingRequest(rec.SessionID); ok {
+				view.Pending = &req
+			}
+		}
+	}
 	return view
 }
 

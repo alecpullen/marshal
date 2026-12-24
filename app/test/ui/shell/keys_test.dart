@@ -122,7 +122,7 @@ void main() {
     // chip offers the rest. The page hands the bar its title, which the bar
     // draws a frame later.
     await tester.pump();
-    expect(find.text('New agent'), findsOneWidget);
+    expect(find.text('Start a coding agent'), findsOneWidget);
   });
 
   testWidgets('⌘1 opens Now', (tester) async {
@@ -244,7 +244,7 @@ void main() {
     await tester.pump();
     await sendMeta(tester, LogicalKeyboardKey.keyN);
 
-    expect(find.text('New agent'), findsNothing);
+    expect(find.text('Start a coding agent'), findsNothing);
   });
 
   testWidgets('New in the bar opens with the composer focused', (tester) async {
@@ -310,14 +310,15 @@ void main() {
     );
     await tester.pump();
     await tester.tap(
-      find.descendant(of: find.byType(TopBar), matching: find.byTooltip('New')),
+      find.descendant(
+        of: find.byType(TopBar),
+        matching: find.byTooltip('New agent'),
+      ),
     );
-    await tester.pump();
-    await tester.tap(find.text('New agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('New agent'), findsOneWidget);
+    expect(find.text('Start a coding agent'), findsOneWidget);
   });
 
   testWidgets("a thread's New opens with the composer focused", (tester) async {
@@ -393,7 +394,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('New agent'), findsOneWidget);
+    expect(find.text('Start a coding agent'), findsOneWidget);
   });
 
   testWidgets('⌘2 does nothing while a composer has focus', (tester) async {
@@ -730,7 +731,7 @@ void main() {
     await settleIo(tester);
 
     // Below 760 the fleet screens are the tab bar's.
-    for (final label in ['Now', 'PRs']) {
+    for (final label in ['Now', 'Marshal']) {
       expect(
         find.descendant(
           of: find.byType(TabBarBottom),
@@ -744,7 +745,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(TabBarBottom),
-        matching: find.text('PRs'),
+        matching: find.text('Marshal'),
       ),
     );
     await tester.pump();

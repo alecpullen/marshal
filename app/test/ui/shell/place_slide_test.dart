@@ -42,8 +42,8 @@ void main() {
     tester,
   ) async {
     expect(placeRank(PlaceKind.now), lessThan(placeRank(PlaceKind.floor)));
-    expect(placeRank(PlaceKind.floor), lessThan(placeRank(PlaceKind.pulls)));
-    expect(placeRank(PlaceKind.pulls), lessThan(placeRank(PlaceKind.marshal)));
+    expect(placeRank(PlaceKind.floor), lessThan(placeRank(PlaceKind.marshal)));
+    expect(placeRank(PlaceKind.marshal), lessThan(placeRank(PlaceKind.pulls)));
 
     await pumpSlide(tester, PlaceKind.now);
     await pumpSlide(tester, PlaceKind.floor);

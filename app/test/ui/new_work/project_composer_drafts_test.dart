@@ -132,11 +132,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Drafts'), findsNothing);
-    expect(
-      find.text('Recipes'),
-      findsOneWidget,
-      reason: 'the other prompt lists are still offered',
-    );
   });
 
   // The drafts belong to one project on one host, so either chip moving has to

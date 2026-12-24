@@ -35,8 +35,8 @@ Future<void> sendBackToAgent(
           ),
           const SizedBox(height: Space.s8),
           Text(
-            'The agent that shipped this pull request reads it in this '
-            'thread.',
+            'The agent that shipped this pull request reads it in its '
+            'transcript.',
             style: e.small.tint(e.muted),
           ),
         ],

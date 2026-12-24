@@ -20,6 +20,7 @@ import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
 import '../factory/route_change_sheet.dart';
 import '../kit/kit.dart';
+import '../shared/new_menu.dart';
 import '../shared/phone_back.dart';
 import '../shared/phone_filters_sheet.dart';
 import '../shell/plan_usage.dart';
@@ -1511,6 +1512,7 @@ class _FloorScreenState extends State<FloorScreen> {
   ) {
     final choices = _floorChoices(model);
     final newWork = widget.onNewWorkOrder;
+    final newControl = NewControlScope.maybeOf(context);
     return LargeTitleScaffold(
       title: 'Work',
       controller: _bodyScroll,
@@ -1527,11 +1529,12 @@ class _FloorScreenState extends State<FloorScreen> {
           ),
         if (newWork != null)
           TitleButton(
-            Glyphs.plus,
+            newControl == null ? Glyphs.plus : Glyphs.doc_text,
             tooltip: 'New work item',
-            primary: true,
+            primary: newControl == null,
             onTap: newWork,
           ),
+        ?newControl,
       ],
       slivers: [
         SliverToBoxAdapter(
@@ -3078,7 +3081,7 @@ String _hostTooltip(HostCapacity host, {int? lanes, int? held}) {
     'connecting' => 'connecting',
     _ => host.reach.name,
   };
-  final threads = host.threads == 1 ? '1 thread' : '${host.threads} threads';
+  final threads = host.threads == 1 ? '1 agent' : '${host.threads} agents';
   final needs = host.needsYou > 0 ? ', ${host.needsYou} needs you' : '';
   final laneWords = lanes == null
       ? ''

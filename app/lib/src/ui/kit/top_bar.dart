@@ -11,6 +11,7 @@ import 'icon_btn.dart';
 import 'menu.dart';
 import 'meter.dart';
 import 'press.dart';
+import 'split_btn.dart';
 import 'surface.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -253,25 +254,35 @@ class TopBar extends StatelessWidget {
   /// enlarged text that is too narrow in text units (`giveWay`) the second row
   /// keeps only the actions.
   Widget _compact(Ember e, TelemetryUsage? usage, {bool giveWay = false}) {
-    // Icons alone sit beside the title: a row of their own holding one `+`
-    // is a control wrapped for nothing.
+    // New always sits beside the title, as the phone's header draws it; at
+    // enlarged text the title keeps that room instead.
+    final beside = [if (!giveWay) ...actions.whereType<SplitBtn>()];
+    final rest = [
+      for (final action in actions)
+        if (!beside.contains(action)) action,
+    ];
+    // Icons alone sit there too: a row of their own holding one `+` is a
+    // control wrapped for nothing.
     final inline =
         subtitle == null &&
         extras.isEmpty &&
         facts.isEmpty &&
         usage == null &&
-        actions.every(
-          (action) => action is IconBtn || (action is Menu && action.icon),
+        rest.every(
+          (action) =>
+              action is IconBtn ||
+              action is SplitBtn ||
+              (action is Menu && action.icon),
         );
     final second = inline
         ? false
         : giveWay
-        ? actions.isNotEmpty
+        ? rest.isNotEmpty
         : subtitle != null ||
               extras.isNotEmpty ||
               facts.isNotEmpty ||
               usage != null ||
-              actions.isNotEmpty;
+              rest.isNotEmpty;
     return Surface.flush(
       level: SurfaceLevel.surface,
       bordered: false,
@@ -305,7 +316,8 @@ class TopBar extends StatelessWidget {
                     const SizedBox(width: Space.s6),
                     status!,
                   ],
-                  if (inline) ...actions,
+                  if (inline) ...rest,
+                  ...beside,
                 ],
               ),
             ),
@@ -333,7 +345,7 @@ class TopBar extends StatelessWidget {
                   if (!giveWay) ...extras,
                   if (!giveWay) ...facts,
                   if (usage != null && !giveWay) _UsageIndicator(usage),
-                  ...actions,
+                  if (!inline) ...rest,
                 ],
               ),
             ),

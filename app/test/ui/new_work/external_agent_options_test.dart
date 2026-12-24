@@ -113,7 +113,7 @@ void main() {
 
     await tester.tap(find.text('Opus 5.6'));
     await tester.pumpAndSettle();
-    expect(find.text('Model: Opus 5.6'), findsOneWidget);
+    expect(find.text('Opus 5.6'), findsOneWidget);
     expect(model.agentOptions.first.currentName, 'Opus 5.6');
   });
 

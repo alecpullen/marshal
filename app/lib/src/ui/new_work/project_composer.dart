@@ -5,6 +5,7 @@ import '../../model/drafts_model.dart';
 import '../../model/nav_model.dart' show projectName;
 import '../../model/new_work_model.dart';
 import '../kit/kit.dart';
+import '../shared/start_frame.dart';
 
 /// The project composer (agent-first Studio, task 2): the one entry a person
 /// starts ordinary work from.
@@ -178,6 +179,9 @@ class _ProjectComposerState extends State<ProjectComposer> {
         final promptHint = isWorkOrder
             ? 'Describe the goal, scope, and acceptance criteria'
             : 'Describe the work in a sentence or two';
+        // Outside a sheet an agent not started is a blank transcript, its box
+        // and chips and nothing else (marshal-threads T10).
+        if (!isWorkOrder && !widget.inSheet) return _blank(e, model);
         final children = <Widget>[
           if (state == StateKind.stale) ...[
             _staleNote(),
@@ -275,6 +279,120 @@ class _ProjectComposerState extends State<ProjectComposer> {
     );
   }
 
+  /// The chips the box carries; the rest stay under [ProjectComposer.
+  /// optionsLabel].
+  static const _boxChips = [
+    'Project',
+    NewWorkModel.agentChip,
+    'Model',
+    'Effort',
+    'Permission mode',
+  ];
+
+  List<ComposerPick> _picks(NewWorkModel model) => [
+    for (final name in _boxChips)
+      for (final chip in model.chips)
+        if (chip.name == name)
+          ComposerPick(
+            label: switch (name) {
+              'Project' => projectName(chip.value),
+              // "The agent's own" alone does not say what it is.
+              'Model' || 'Effort' when chip.value.startsWith('The agent') =>
+                '$name: ${chip.value}',
+              _ => chip.value,
+            },
+            // The whole root, so two projects of one name read as two.
+            tooltip: name == 'Project' ? chip.value : chip.note ?? chip.name,
+            choices: [
+              if (chip.chooseable)
+                for (final option in chip.options)
+                  MenuChoice(
+                    name == 'Project' ? projectName(option) : option,
+                    chip.details[option] ?? (name == 'Project' ? option : ''),
+                    selected: option == chip.value,
+                    onSelect: () => model.setChoice(chip.name, option),
+                  ),
+            ],
+          ),
+  ];
+
+  /// What the paperclip offers: everything that fills the box.
+  List<MenuChoice> _fillChoices(NewWorkModel model) => [
+    for (final issue in model.issues)
+      MenuChoice(
+        issue.title,
+        'Issue',
+        onSelect: () => model.prefill(issue.title),
+      ),
+    for (final recipe in model.recipes)
+      MenuChoice(
+        recipe.title ?? recipe.name,
+        'Recipe',
+        onSelect: () => model.prefill(recipe.prompt),
+      ),
+    for (final prompt in model.recentPrompts)
+      MenuChoice(prompt, 'Used before', onSelect: () => model.prefill(prompt)),
+  ];
+
+  Widget _blank(Ember e, NewWorkModel model) {
+    final state = widget.state;
+    final failure = model.failure;
+    final host = model.choices['Host'] ?? widget.host;
+    final blocked = model.startBlocked;
+    return StartFrame(
+      title: 'New agent',
+      heading: 'Start a coding agent',
+      text:
+          'It works in the project itself, in a folder of its own, and can '
+          'edit files and run commands.',
+      notes: [
+        if (state == StateKind.stale) _staleNote(),
+        if (model.promptError case final error?)
+          Text(error, style: e.small.tint(e.err)),
+        if (failure != null) Text(failure, style: e.small.tint(e.err)),
+        if (model.outcomeUnknown)
+          Text(
+            'The bridge did not confirm this request. Send it again. The same '
+            'request is resolved first, so it will not start a second agent.',
+            style: e.small.tint(e.muted),
+          ),
+        if (model.needsPermission != null) AgentPermissionBox(model: model),
+        if (model.startBlocker case final blocker?)
+          Text(blocker, style: e.small.tint(e.muted)),
+        if (model.starting) Text('Starting…', style: e.small.tint(e.muted)),
+      ],
+      composer: Composer(
+        controller: _prompt,
+        hint: model.promptOptional
+            ? 'What should it do? (optional)'
+            : 'What should it do?',
+        talk: true,
+        autofocus: true,
+        mode: null,
+        sendBlocked: blocked ? model.startBlocker : null,
+        picks: _picks(model),
+        attachChoices: _fillChoices(model),
+        onSend: blocked || model.starting ? null : () => unawaited(_send()),
+      ),
+      below: [
+        if (blocked && widget.onSetUpModel != null)
+          Btn('Set up a model', onTap: widget.onSetUpModel),
+        Btn(
+          ProjectComposer.optionsLabel,
+          icon: _options ? Glyphs.chevron_down : Glyphs.chevron_right,
+          onTap: () => setState(() => _options = !_options),
+        ),
+        if (_options) ...[
+          Text(
+            '${model.choices['Project'] ?? widget.project} on $host',
+            style: e.small.tint(e.muted),
+          ),
+          _optionsBody(e, model, blank: true),
+        ],
+      ],
+    );
+  }
+
   /// The project this conversation is in, above the input: its name, its root
   /// and the host that serves it, so two projects with the same name read as
   /// two projects.
@@ -291,7 +409,11 @@ class _ProjectComposerState extends State<ProjectComposer> {
 
   /// Everything the prompt is not: the kind (with the explicit Plan first and
   /// Work item paths), the overrides, and the lists that fill the prompt.
-  Widget _optionsBody(Ember e, NewWorkModel model) => Column(
+  Widget _optionsBody(
+    Ember e,
+    NewWorkModel model, {
+    bool blank = false,
+  }) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: [
@@ -322,92 +444,97 @@ class _ProjectComposerState extends State<ProjectComposer> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           for (final chip in model.chips)
-            chip.chooseable
-                ? Menu(
-                    choices: [
-                      for (final option in chip.options)
-                        MenuChoice(
-                          option,
-                          chip.details[option] ??
-                              (option == chip.value
-                                  ? 'The ${chip.name.toLowerCase()} this agent '
-                                        'starts with'
-                                  : 'Change the '
-                                        '${chip.name.toLowerCase()} to '
-                                        '$option'),
-                          selected: option == chip.value,
-                          onSelect: () => model.setChoice(chip.name, option),
-                        ),
-                    ],
-                    anchor: (context, toggle) => _chipAnchor(
-                      '${chip.name}: ${chip.value}',
-                      chip.note,
-                      toggle,
-                    ),
-                  )
-                : Pill('${chip.name}: ${chip.value}', tooltip: chip.note),
+            if (blank && _boxChips.contains(chip.name))
+              const SizedBox.shrink()
+            else
+              chip.chooseable
+                  ? Menu(
+                      choices: [
+                        for (final option in chip.options)
+                          MenuChoice(
+                            option,
+                            chip.details[option] ??
+                                (option == chip.value
+                                    ? 'The ${chip.name.toLowerCase()} this agent '
+                                          'starts with'
+                                    : 'Change the '
+                                          '${chip.name.toLowerCase()} to '
+                                          '$option'),
+                            selected: option == chip.value,
+                            onSelect: () => model.setChoice(chip.name, option),
+                          ),
+                      ],
+                      anchor: (context, toggle) => _chipAnchor(
+                        '${chip.name}: ${chip.value}',
+                        chip.note,
+                        toggle,
+                      ),
+                    )
+                  : Pill('${chip.name}: ${chip.value}', tooltip: chip.note),
         ],
       ),
-      const SizedBox(height: Space.s16),
-      Label('Fill the prompt'),
-      const SizedBox(height: Space.s8),
-      Wrap(
-        spacing: Space.s8,
-        runSpacing: Space.s8,
-        children: [
-          _fillMenu(
-            'Issues',
-            [
-              for (final issue in model.issues)
+      if (blank && widget.onOpenDraft != null) ...[
+        const SizedBox(height: Space.s16),
+        Align(alignment: Alignment.centerLeft, child: _draftsMenu()),
+      ],
+      if (!blank) ...[
+        const SizedBox(height: Space.s16),
+        Label('Fill the prompt'),
+        const SizedBox(height: Space.s8),
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            _fillMenu(
+              'Issues',
+              [
+                for (final issue in model.issues)
+                  MenuChoice(
+                    issue.title,
+                    'Fill the prompt from this issue',
+                    onSelect: () => model.prefill(issue.title),
+                  ),
+              ],
+              empty: model.issuesFromRepo
+                  ? 'No issues for this project'
+                  : 'No registered repo for this project',
+            ),
+            _fillMenu('Recent prompts', [
+              for (final prompt in model.recentPrompts)
                 MenuChoice(
-                  issue.title,
-                  'Fill the prompt from this issue',
-                  onSelect: () => model.prefill(issue.title),
+                  prompt,
+                  'Use this prompt again',
+                  onSelect: () => model.prefill(prompt),
                 ),
-            ],
-            empty: model.issuesFromRepo
-                ? 'No issues for this project'
-                : 'No registered repo for this project',
-          ),
-          _fillMenu('Recent prompts', [
-            for (final prompt in model.recentPrompts)
-              MenuChoice(
-                prompt,
-                'Use this prompt again',
-                onSelect: () => model.prefill(prompt),
-              ),
-          ], empty: 'No recent prompts'),
-          // Only where a host keeps drafts: a host whose `draftsFor` is null
-          // has no list to offer, and the menu's entries would no-op through a
-          // callback nobody gave. Such a composer looks as it did before.
-          if (widget.onOpenDraft != null)
-            _fillMenu('Drafts', [
-              for (final draft in widget.drafts)
+            ], empty: 'No recent prompts'),
+            if (widget.onOpenDraft != null) _draftsMenu(),
+            _fillMenu('Recipes', [
+              for (final recipe in model.recipes)
                 MenuChoice(
-                  draft.title.trim().isEmpty
-                      ? 'Untitled work'
-                      : draft.title.trim(),
-                  // Where the draft stands, in the same words the sheet uses: a
-                  // draft whose conversion the bridge has not finished says so
-                  // rather than offering the time it was last saved.
-                  draft.state == 'converting'
-                      ? 'Converting'
-                      : _savedWords(draft),
-                  onSelect: () => widget.onOpenDraft?.call(draft),
+                  recipe.title ?? recipe.name,
+                  'Fill the prompt from this recipe',
+                  onSelect: () => model.prefill(recipe.prompt),
                 ),
-            ], empty: 'No unfinished drafts'),
-          _fillMenu('Recipes', [
-            for (final recipe in model.recipes)
-              MenuChoice(
-                recipe.title ?? recipe.name,
-                'Fill the prompt from this recipe',
-                onSelect: () => model.prefill(recipe.prompt),
-              ),
-          ], empty: 'No recipes yet'),
-        ],
-      ),
+            ], empty: 'No recipes yet'),
+          ],
+        ),
+      ],
     ],
   );
+
+  /// Only drawn where a host keeps drafts: without `onOpenDraft` the
+  /// entries would do nothing.
+  Widget _draftsMenu() => _fillMenu('Drafts', [
+    for (final draft in widget.drafts)
+      MenuChoice(
+        draft.title.trim().isEmpty ? 'Untitled work' : draft.title.trim(),
+        // Where the draft stands, in the same words the sheet uses: a
+        // draft whose conversion the bridge has not finished says so
+        // rather than offering the time it was last saved.
+        draft.state == 'converting' ? 'Converting' : _savedWords(draft),
+        onSelect: () => widget.onOpenDraft?.call(draft),
+      ),
+  ], empty: 'No unfinished drafts');
 
   /// A chip's menu anchor: its value, and — where the chip has something to
   /// say before Start is pressed — the words as its tooltip.

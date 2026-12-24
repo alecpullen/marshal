@@ -34,7 +34,7 @@ Future<void> confirmMerge(
           const SizedBox(height: Space.s12),
           Text(
             '${pull.branch} is merged into ${pull.base} on the forge. The pull '
-            'request is not deleted, and nothing in this thread changes.',
+            'request is not deleted, and nothing in the agent’s transcript changes.',
             style: e.body,
           ),
         ],

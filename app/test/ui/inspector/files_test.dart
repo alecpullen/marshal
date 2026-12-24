@@ -66,7 +66,7 @@ void main() {
         .widgetList<Tip>(find.byType(Tip))
         .map((tip) => tip.message)
         .toList();
-    expect(tips.where((tip) => tip == 'Changed in this thread'), hasLength(1));
+    expect(tips.where((tip) => tip == 'Changed by this agent'), hasLength(1));
   });
 
   testWidgets('each §7 state is drawn', (tester) async {

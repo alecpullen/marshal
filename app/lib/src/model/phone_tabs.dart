@@ -2,7 +2,7 @@ import 'place.dart';
 
 /// The phone's five tabs, in the order the tab bar draws them (Studio redesign
 /// D15).
-enum PhoneTab { now, work, pulls, chats, more }
+enum PhoneTab { now, work, marshal, chats, more }
 
 /// Where a person is in each phone tab: each tab keeps its own stack of places,
 /// so switching tabs and coming back finds the page that was left.
@@ -25,7 +25,7 @@ class PhoneTabs {
   static Place root(PhoneTab tab) => switch (tab) {
     PhoneTab.now => const Place.now(),
     PhoneTab.work => const Place.floor(),
-    PhoneTab.pulls => const Place(PlaceKind.pulls),
+    PhoneTab.marshal => const Place.marshal(),
     PhoneTab.chats => const Place(PlaceKind.chats),
     PhoneTab.more => const Place(PlaceKind.more),
   };
@@ -39,6 +39,13 @@ class PhoneTabs {
     PlaceKind.thread || PlaceKind.run => (place.kind, place.host, place.id),
     PlaceKind.project => (place.kind, place.host, place.id, place.conversation),
     PlaceKind.overview || PlaceKind.inbox => PlaceKind.now,
+    PlaceKind.marshal => (
+      place.kind,
+      place.host,
+      place.id,
+      place.talk,
+      place.draft != null,
+    ),
     _ => place.kind,
   };
 
@@ -47,9 +54,13 @@ class PhoneTabs {
   static bool isRoot(Place place) => switch (place.kind) {
     PlaceKind.now => place.id == null && !place.showTriage,
     PlaceKind.floor => place.id == null,
+    PlaceKind.marshal =>
+      place.host == null &&
+          place.id == null &&
+          place.talk == null &&
+          place.draft == null,
     PlaceKind.overview ||
     PlaceKind.inbox ||
-    PlaceKind.pulls ||
     PlaceKind.chats ||
     PlaceKind.more => true,
     _ => false,
@@ -62,10 +73,10 @@ class PhoneTabs {
       switch (place.kind) {
         PlaceKind.now || PlaceKind.overview || PlaceKind.inbox => PhoneTab.now,
         PlaceKind.floor => PhoneTab.work,
-        PlaceKind.pulls => PhoneTab.pulls,
+        PlaceKind.marshal => PhoneTab.marshal,
         PlaceKind.chats => PhoneTab.chats,
         PlaceKind.more ||
-        PlaceKind.marshal ||
+        PlaceKind.pulls ||
         PlaceKind.library ||
         PlaceKind.automations ||
         PlaceKind.settings => PhoneTab.more,

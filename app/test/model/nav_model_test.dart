@@ -57,9 +57,9 @@ void main() {
       [
         'Now',
         'Work',
+        'Marshal',
         'Agents',
         'Pull requests',
-        'Marshal',
         'Library',
         'Automations',
         'Settings',
@@ -70,9 +70,9 @@ void main() {
       [
         PlaceKind.now,
         PlaceKind.floor,
+        PlaceKind.marshal,
         PlaceKind.chats,
         PlaceKind.pulls,
-        PlaceKind.marshal,
         PlaceKind.library,
         PlaceKind.automations,
         PlaceKind.settings,
@@ -350,7 +350,7 @@ void main() {
     // competing with the places above the projects.
     expect(
       [for (final row in fixed.take(navAboveProjects)) row.label],
-      ['Now', 'Work', 'Agents', 'Pull requests', 'Marshal', 'Library'],
+      ['Now', 'Work', 'Marshal', 'Agents', 'Pull requests', 'Library'],
     );
     expect(
       [for (final row in fixed.skip(navAboveProjects)) row.kind],

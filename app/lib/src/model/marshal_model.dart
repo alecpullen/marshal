@@ -226,7 +226,7 @@ class MarshalEntry {
     final place = this.place;
     if (place == null) return null;
     return switch (place.kind) {
-      PlaceKind.thread => 'Opens the thread the ask came from',
+      PlaceKind.thread => 'Opens the agent the ask came from',
       PlaceKind.now => 'Opens Now, where the asks are answered',
       PlaceKind.pulls => 'Opens Pull requests, where the reviews are',
       _ => 'Opens the source of this ask',

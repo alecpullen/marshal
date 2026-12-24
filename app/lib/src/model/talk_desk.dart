@@ -1,0 +1,326 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+
+import '../client/bridge_client.dart';
+import '../client/contract.g.dart';
+import 'agent_options_model.dart';
+import 'composer_model.dart';
+import 'fleet_store.dart' show FleetStore;
+import 'nav_model.dart' show projectName;
+import 'session_access_model.dart';
+import 'stack_store.dart';
+import 'talk_start_model.dart';
+import 'thread_view_state.dart';
+import 'threads_model.dart';
+
+/// Everything the Marshal page talks through, kept for the life of the
+/// window: the threads, the box of a thread not started, and the box and
+/// transcript of each one that is.
+class TalkDesk extends ChangeNotifier {
+  TalkDesk({
+    required this.store,
+    required BridgeClient Function(String host) clientFor,
+    ThreadsModel? threads,
+    this._pick,
+    this.readPreference,
+    this.writePreference,
+  }) : _clientFor = clientFor,
+       threads = threads ?? ThreadsModel.forFleet(store, clientFor);
+
+  static const _draftKey = 'talk-draft';
+
+  final FleetStore store;
+  final BridgeClient Function(String host) _clientFor;
+  final Future<({String name, Uint8List bytes})?> Function()? _pick;
+  final String? Function(String key)? readPreference;
+  final void Function(String key, String value)? writePreference;
+  final ThreadsModel threads;
+
+  /// Told the thread the first message made.
+  void Function(String host, Thread thread)? onStarted;
+
+  final _watches = <String, MarshalWatch>{};
+  final _earlier = <String, List<CoordinatorTask>>{};
+  final _watchAsked = <String, int>{};
+
+  TalkStartModel? _start;
+  ThreadViewState? _draft;
+  ComposerModel? _blank;
+  bool _disposed = false;
+
+  /// What Marshal watches on [host], read again when the host says it
+  /// changed; null until a daemon that can watch has answered.
+  MarshalWatch? watch(String host) {
+    _readWatch(host);
+    return _watches[host];
+  }
+
+  /// The read-only conversations [host] held before threads.
+  List<CoordinatorTask> earlier(String host) {
+    _readWatch(host);
+    return _earlier[host] ?? const [];
+  }
+
+  void _readWatch(String host) {
+    final version = store.marshalWatchVersion(host);
+    if (_watchAsked[host] == version) return;
+    _watchAsked[host] = version;
+    final client = _clientFor(host);
+    unawaited(() async {
+      try {
+        final watch = await client.marshalWatch();
+        if (_disposed) return;
+        _watches[host] = watch;
+        notifyListeners();
+      } catch (_) {
+        // A daemon that cannot watch leaves the card on its plain line.
+      }
+      try {
+        final list = await client.coordinatorTasks();
+        if (_disposed) return;
+        _earlier[host] = [
+          for (final task in list.tasks)
+            if (!(task.primary ?? false)) task,
+        ];
+        notifyListeners();
+      } catch (_) {
+        // No earlier conversations to offer.
+      }
+    }());
+  }
+
+  /// Every project of every host, and any project on each.
+  List<TalkPlace> get places {
+    final hosts = store.hosts;
+    return [
+      for (final host in hosts) ...[
+        TalkPlace(
+          host: host.name,
+          name: hosts.length > 1
+              ? 'Any project on ${host.name}'
+              : 'Any project',
+        ),
+        for (final project in store.projects(host: host.name))
+          if (SessionAccessModel.factoryId(project) case final id?)
+            TalkPlace(
+              host: host.name,
+              root: project.root,
+              projectId: id,
+              name: hosts.length > 1
+                  ? '${projectName(project.root)} on ${host.name}'
+                  : projectName(project.root),
+            ),
+      ],
+    ];
+  }
+
+  TalkRoutes _routes(String host) {
+    final client = _clientFor(host);
+    return TalkRoutes(
+      models: client.models,
+      externalAgents: () => client.externalAgents(),
+      recipes: () async => [
+        for (final recipe in await client.recipes())
+          TalkFill(recipe.title ?? recipe.name, recipe.prompt),
+      ],
+      issues: (root) async {
+        final repo = store
+            .projects(host: host)
+            .where((project) => project.root == root)
+            .firstOrNull
+            ?.repoID;
+        if (repo == null || repo.isEmpty) return const [];
+        return [
+          for (final issue in await client.issues(repo))
+            TalkFill(issue.title, issue.title),
+        ];
+      },
+      backlog: (root) async => [
+        for (final entry in await client.backlog(root))
+          // The list also holds what was started or dropped.
+          if (entry.state == 'open')
+            TalkFill(
+              entry.title,
+              (entry.notes ?? '').trim().isEmpty
+                  ? entry.title
+                  : '${entry.title}\n\n${entry.notes}',
+            ),
+      ],
+    );
+  }
+
+  /// The chips of the thread not started. [host] and [root] name the project
+  /// being looked at, which it takes when it is first built.
+  TalkStartModel start({String? host, String? root}) {
+    final existing = _start;
+    if (existing != null) return existing;
+    final model = TalkStartModel(
+      places: places,
+      routes: _routes,
+      host: host,
+      root: root,
+      read: readPreference,
+      write: writePreference,
+    );
+    store.addListener(_placesMoved);
+    unawaited(model.load());
+    return _start = model;
+  }
+
+  /// The chips follow the project a New was pressed on.
+  void viewing(String? host, String? root) {
+    if (root == null || root.isEmpty) return;
+    final model = _start;
+    if (model == null) {
+      start(host: host, root: root);
+      return;
+    }
+    for (final place in model.places) {
+      if (place.root == root && (host == null || place.host == host)) {
+        model.choosePlace(place);
+        return;
+      }
+    }
+  }
+
+  void _placesMoved() {
+    final model = _start;
+    if (model == null) return;
+    final next = places;
+    final same =
+        next.length == model.places.length &&
+        [for (var i = 0; i < next.length; i++) i].every(
+          (i) =>
+              next[i].key == model.places[i].key &&
+              next[i].projectId == model.places[i].projectId,
+        );
+    if (!same) model.setPlaces(next);
+  }
+
+  /// What was typed for a thread not started, kept on this device.
+  ThreadViewState get draft {
+    final existing = _draft;
+    if (existing != null) return existing;
+    final view = ThreadViewState()
+      ..draft = readPreference?.call(_draftKey) ?? '';
+    var saved = view.draft;
+    view.addListener(() {
+      if (view.draft == saved) return;
+      saved = view.draft;
+      writePreference?.call(_draftKey, saved);
+    });
+    return _draft = view;
+  }
+
+  /// The box of a thread not started: nothing reaches a daemon until its
+  /// first message is sent.
+  ComposerModel get blank => _blank ??= _composer(
+    view: draft,
+    send: (message) async {
+      final chips = start();
+      final host = chips.place?.host;
+      if (host == null) {
+        throw StateError('no host to start a thread on');
+      }
+      final thread = await threads.create(host, chips.request(message));
+      // The next New starts a box of its own: this one is sending.
+      _blank = null;
+      onStarted?.call(host, thread);
+    },
+  );
+
+  /// The box of a thread that has started.
+  ComposerModel composerFor(String host, Thread thread, ThreadViewState view) {
+    final sessionId = thread.sessionID ?? '';
+    final client = _clientFor(host);
+    return _composer(
+      view: view,
+      send: (message) => threads.send(host, thread.id, message),
+      steer: (text) => client.steer(sessionId, SteerRequest(text: text)),
+      cancel: () => client.cancel(sessionId),
+      running: thread.state == ThreadState.threadWorking,
+      host: host,
+    );
+  }
+
+  ComposerModel _composer({
+    required ThreadViewState view,
+    required Future<void> Function(PromptRequest message) send,
+    Future<void> Function(String text)? steer,
+    Future<void> Function()? cancel,
+    bool running = false,
+    String host = '',
+  }) {
+    // One request ID for one message, so a retry after a lost answer is the
+    // same send rather than a second one.
+    String? pending;
+    var requestID = '';
+    Future<void> post(PromptRequest message) async {
+      final content = message.toJson().toString();
+      if (pending != content) {
+        pending = content;
+        requestID = _mint();
+      }
+      try {
+        await send(
+          PromptRequest(
+            text: message.text,
+            requestID: requestID,
+            links: message.links,
+            attachments: message.attachments,
+          ),
+        );
+      } catch (error) {
+        throw TalkRefusal(talkFailureWords(error));
+      }
+      pending = null;
+    }
+
+    return ComposerModel(
+      prompt: (text) => post(PromptRequest(text: text)),
+      promptRequest: post,
+      steer: steer ?? (text) => post(PromptRequest(text: text)),
+      cancel: cancel ?? () async {},
+      setMode: (_) async {},
+      access: () async =>
+          const AccessState(mode: '', auto: false, system: false, revision: 0),
+      permissionMode: '',
+      running: running,
+      host: host,
+      view: view,
+      pick: _pick,
+    );
+  }
+
+  static final _random = Random();
+
+  static String _mint() =>
+      'talk-${DateTime.now().microsecondsSinceEpoch}-'
+      '${_random.nextInt(1 << 32).toRadixString(16)}';
+
+  /// The transcript of a thread. Its agent is started first, since an idle
+  /// one is closed.
+  StackStore storeFor(String host, String threadId, String sessionId) =>
+      StackStore(
+        _clientFor(host),
+        sessionId,
+        opener: () => threads.open(host, threadId),
+      );
+
+  AgentOptionsModel optionsFor(String host, String sessionId) =>
+      AgentOptionsModel.forSession(_clientFor(host), sessionId);
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    super.dispose();
+    _disposed = true;
+    store.removeListener(_placesMoved);
+    _start?.dispose();
+    _blank?.dispose();
+    _draft?.dispose();
+    threads.dispose();
+  }
+}

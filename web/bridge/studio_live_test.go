@@ -159,7 +159,14 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 		})
 		return map[string]any{}, nil, true
 	}
+	threadChild := studioThreadAgent(t)
 	f.fleet.newProjectChild = func(root, socket string) (*Child, error) {
+		// A thread with Marshal runs in a folder of its own, on its own child.
+		if svc, err := f.srv.threadAvailable(); err == nil {
+			if _, ok := svc.store.ByWorkDir(root); ok {
+				return &Child{Transport: threadChild}, nil
+			}
+		}
 		return &Child{Transport: child}, nil
 	}
 	f.fleet.newRuntime = func(a Agent) (*Child, error) {
@@ -190,7 +197,10 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 				"hasKey":      true,
 				"keySource":   "config",
 			}},
-			"models":  map[string]any{"default": "test/model", "fast": "test/model", "reviewer": "test/model"},
+			"models": map[string]any{
+				"default": "test/model", "fast": "test/model", "reviewer": "test/model",
+				"marshal": "test/marshal-model",
+			},
 			"budgets": budgets,
 		}
 	}
@@ -388,9 +398,9 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 		// Two agents are scripted: the project child the fleet and the thread
 		// run on, and the control agent the daemon's config routes go to.
 		writeJSON(w, http.StatusOK, studioAgentCallsAnswer{
-			Calls:          studioAgentCalls(child),
+			Calls:          append(studioAgentCalls(child), studioAgentCalls(threadChild)...),
 			Control:        studioAgentCalls(f.agent),
-			Answers:        child.answersSeen(),
+			Answers:        append(child.answersSeen(), threadChild.answersSeen()...),
 			ControlAnswers: f.agent.answersSeen(),
 			Frames:         studioAgentCalls(child),
 			Generations:    child.generations(),
@@ -401,6 +411,60 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Close() })
 	return socket, seeds
+}
+
+// studioThreadQuestion is the id of the question the thread's agent asks.
+const studioThreadQuestion = "thread-question-live"
+
+// studioThreadAgent is the agent behind the threads the live suite starts. A
+// message saying "ask me" gets a question back, and its turn stays running
+// until the person's answer arrives, as a real agent's does.
+func studioThreadAgent(t *testing.T) *fakeAgent {
+	t.Helper()
+	agent := newFakeAgent()
+	// Session ids apart from the other scripted agent's, which counts from one.
+	agent.sessions = 100
+	agent.results["session/list"] = map[string]any{"sessions": []any{}}
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	agent.hold = func(method string, params json.RawMessage) <-chan struct{} {
+		if method != "session/prompt" || !strings.Contains(string(params), "ask me") {
+			return nil
+		}
+		var req struct {
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.Unmarshal(params, &req)
+		release := make(chan struct{})
+		go func() {
+			defer close(release)
+			agent.request(studioThreadQuestion, "session/request_question", map[string]any{
+				"sessionId":  req.SessionID,
+				"questionId": studioThreadQuestion,
+				"questions": []map[string]any{{
+					"question": "Which columns should it have?",
+					"options": []map[string]any{
+						{"label": "All of them", "description": ""},
+						{"label": "Only the totals", "description": ""},
+					},
+				}},
+			})
+			for {
+				for _, answer := range agent.answersSeen() {
+					if answer.ID == studioThreadQuestion {
+						return
+					}
+				}
+				select {
+				case <-done:
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+		}()
+		return release
+	}
+	return agent
 }
 
 // studioLiveStack is the transcript the scripted agent answers session/stack

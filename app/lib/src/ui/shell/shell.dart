@@ -85,6 +85,7 @@ import '../routing/routes.dart';
 import '../scope/studio_scope.dart';
 import '../sections/unsaved_guard.dart';
 import '../settings/settings_place.dart';
+import '../places/talk_place.dart';
 import '../shared/new_menu.dart';
 import '../shared/item_link.dart';
 import '../shared/phone_back.dart';
@@ -222,6 +223,7 @@ class Shell extends StatefulWidget {
     this.signals,
     this.onAddProject,
     this.onNew,
+    this.onNewThread,
     this.onNewWorkItem,
     this.onOpenProject,
     this.onLeaveSettings,
@@ -324,6 +326,9 @@ class Shell extends StatefulWidget {
   /// plus both call it, so they start work the way the page headers do. Null
   /// leaves both out — there is no project to start work in.
   final VoidCallback? onNew;
+
+  /// Opens a thread not started yet (marshal-threads T6). Null offers none.
+  final VoidCallback? onNewThread;
 
   /// Opens the new work item sheet, leaving through the navigation it is
   /// given. Null leaves it out of the New menu and the palette.
@@ -584,6 +589,7 @@ class _ShellState extends State<Shell> {
         );
       },
       newWork: widget.onNew,
+      newThread: widget.onNewThread,
       newWorkItem: _newWorkItem,
       searchConversations: _searchConversations,
       desk: widget.paletteDesk,
@@ -706,7 +712,11 @@ class _ShellState extends State<Shell> {
   /// navigation is the slim rail unless a person expands it there
   /// (studio-work-layout W9), a choice kept apart from the other places'.
   bool get _onList => switch (widget.place.kind) {
-    PlaceKind.floor || PlaceKind.chats || PlaceKind.thread => true,
+    PlaceKind.floor ||
+    PlaceKind.chats ||
+    PlaceKind.thread ||
+    PlaceKind.marshal => true,
+    PlaceKind.project => widget.place.conversation,
     _ => false,
   };
 
@@ -728,7 +738,8 @@ class _ShellState extends State<Shell> {
     final place = widget.place;
     return PhoneTabs.isRoot(place) ||
         widget.missingItem ||
-        (place.kind == PlaceKind.project && place.conversation);
+        (place.kind == PlaceKind.project && place.conversation) ||
+        (place.kind == PlaceKind.marshal && place.talk != null);
   }
 
   /// The place Back returns to from the page on screen, and what to call it.
@@ -783,7 +794,7 @@ class _ShellState extends State<Shell> {
                 badge: needs == null || needs == 0 ? null : needs,
               ),
               const BottomTab('Work', Glyphs.square_grid_2x2),
-              const BottomTab('PRs', Glyphs.arrow_merge),
+              const BottomTab('Marshal', Glyphs.hexagon),
               const BottomTab('Agents', Glyphs.chat_bubble),
               const BottomTab('More', Glyphs.ellipsis),
             ],
@@ -994,6 +1005,25 @@ class _ShellState extends State<Shell> {
           facts: facts,
           actions: actions,
         );
+      // A thread and one not started are read inside Marshal, and an agent not
+      // started inside Agents: the path says which (marshal-threads T6).
+      case PlaceKind.marshal when place.talk != null:
+        return PageBarData(
+          parentLabel: 'Marshal',
+          onParent: () => _leave(() => widget.onSelect(const Place.marshal())),
+          title: place.talk!.isEmpty ? 'New thread' : page?.title ?? 'Thread',
+          facts: facts,
+          actions: actions,
+        );
+      case PlaceKind.project when place.conversation:
+        return PageBarData(
+          parentLabel: 'Agents',
+          onParent: () =>
+              _leave(() => widget.onSelect(const Place(PlaceKind.chats))),
+          title: 'New agent',
+          facts: facts,
+          actions: actions,
+        );
       case _:
         return PageBarData(
           parentLabel: page?.parentLabel,
@@ -1035,7 +1065,10 @@ class _ShellState extends State<Shell> {
     if (open != null) _leave(open);
   }
 
-  void _barNewWorkItem() => _newWorkItem?.call();
+  void _barNewThread() {
+    final open = widget.onNewThread;
+    if (open != null) _leave(open);
+  }
 
   Widget _fixedGroup(BuildContext context) {
     final spend = StudioBar.showsSpend(context) ? widget.spendToday : null;
@@ -1046,7 +1079,8 @@ class _ShellState extends State<Shell> {
       widget.spendTooltip,
       _needs,
       widget.onNew != null,
-      widget.onNewWorkItem != null,
+      widget.onNewThread != null,
+      newStartsAgent(widget.place.kind),
       newLabel,
     );
     if (key != _fixedKey) {
@@ -1057,8 +1091,9 @@ class _ShellState extends State<Shell> {
         spendTooltip: widget.spendTooltip,
         needsYou: _needs,
         onNeedsYou: _openNeeds,
-        onNewConversation: widget.onNew == null ? null : _barNewConversation,
-        onNewWorkItem: widget.onNewWorkItem == null ? null : _barNewWorkItem,
+        onNewAgent: widget.onNew == null ? null : _barNewConversation,
+        onNewThread: widget.onNewThread == null ? null : _barNewThread,
+        agentFirst: newStartsAgent(widget.place.kind),
         newLabel: newLabel,
       );
     }
@@ -1133,13 +1168,9 @@ class _ShellState extends State<Shell> {
       usage: usage,
       actions: [
         ...actions,
-        if (widget.onNew != null && !hasOwnNew(actions))
-          newMenu(
-            onConversation: () => _leave(widget.onNew!),
-            onWorkItem: _newWorkItem,
-            anchor: (context, toggle) =>
-                IconBtn(Glyphs.plus, tooltip: 'New', onTap: toggle),
-          ),
+        if ((widget.onNew != null || widget.onNewThread != null) &&
+            !hasOwnNew(actions))
+          _phoneNew(),
       ],
     );
   }
@@ -1358,15 +1389,31 @@ class _ShellState extends State<Shell> {
       projectsOnly: true,
       onAddProject: widget.onAddProject,
       onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
-      onNewWorkItem: _newWorkItem,
       stateMessage: _tabState(),
       onSelect: (place) => _leave(() => _select(place)),
     ),
     _ => null,
   };
 
-  /// The place's content, without the notice.
+  /// The place's content, with a phone's New control for the pages that draw
+  /// their own header.
   Widget _body() {
+    final content = _bodyContent();
+    if (_docked || (widget.onNew == null && widget.onNewThread == null)) {
+      return content;
+    }
+    return NewControlScope(control: _phoneNew(), child: content);
+  }
+
+  Widget _phoneNew() => newSplit(
+    agentFirst: newStartsAgent(widget.place.kind),
+    onThread: widget.onNewThread == null ? null : _barNewThread,
+    onAgent: widget.onNew == null ? null : _barNewConversation,
+    short: true,
+  );
+
+  /// The place's content, without the notice.
+  Widget _bodyContent() {
     final content = _tabPage() ?? _hostPlace() ?? _place();
     final state = widget.state;
     if (state == null) return content;
@@ -2367,6 +2414,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         animation: Listenable.merge([
           widget.services.fleet.store,
           widget.services.attention.inbox,
+          // A talk's address is known for one only once its list is read.
+          if (widget.services.talks case final talks?) talks.threads,
           if (widget.services.factory.factory != null)
             widget.services.factory.factory!,
           if (widget.services.attention.pulls != null)
@@ -2438,6 +2487,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             // the keyboard from a composer and a button that asked the key path
             // would do nothing while one held it.
             onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
+            onNewThread: widget.services.talks == null ? null : _newThread,
             onNewWorkItem: _canNewWorkItem
                 ? (navigation) => unawaited(
                     _openNewWorkItemSheet(navigation, selected: _openOrder()),
@@ -3035,10 +3085,42 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       if (_threadRef(place)?.kind == model.ThreadKind.workItem) return page;
       return _conversations(nav, navigation, page);
     }
+    // An agent not started is one of the list's own, beside the rest
+    // (marshal-threads T10).
+    if (!_phone && place.kind == PlaceKind.project && place.conversation) {
+      return _conversations(
+        nav,
+        navigation,
+        _placeContent(place, nav, navigation),
+      );
+    }
     return _placeContent(place, nav, navigation);
   }
 
+  /// Rewrites the address of a talk's agent as the talk's, after the frame:
+  /// an ask of its opens the thread it is asked in, never a second view of it
+  /// (marshal-threads T15).
+  bool _movedToTalk(Place place) {
+    if (place.kind != PlaceKind.thread) return false;
+    final talk = widget.services.talks?.threads.entries
+        .where(
+          (each) =>
+              each.thread.sessionID == place.id &&
+              (place.host == null || each.host == place.host),
+        )
+        .firstOrNull;
+    if (talk == null) return false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _place != place) return;
+      final next = Place.talk(host: talk.host, id: talk.thread.id);
+      setState(() => _place = next);
+      _writeAddress(next, replace: true);
+    });
+    return true;
+  }
+
   Widget _placeContent(Place place, NavModel nav, PlaceNavigation navigation) {
+    if (_movedToTalk(place)) return const SizedBox.shrink();
     if (place.kind == PlaceKind.floor) {
       return WorkPlace(
         navigation: navigation,
@@ -3115,8 +3197,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       );
     }
     if (place.kind == PlaceKind.marshal) {
-      return MarshalPlaceHost(
-        place: place,
+      Widget watch(Place at) => MarshalPlaceHost(
+        place: at,
         nav: nav,
         navigation: navigation,
         asks: _marshalAsks,
@@ -3125,6 +3207,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         canonicalProjectId: _canonicalProjectId,
         canonicalProjectIdForRepo: _canonicalProjectIdForRepo,
         soleHostOf: _soleHostOf,
+      );
+      final desk = widget.services.talks;
+      if (desk == null) return watch(place);
+      return TalkPlaceHost(
+        place: place,
+        desk: desk,
+        navigation: navigation,
+        watch: watch,
       );
     }
     if (place.kind == PlaceKind.now ||
@@ -3664,9 +3754,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           ? null
           : () => unawaited(_openNewProject(context)),
       onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
-      onNewWorkItem: _canNewWorkItem
-          ? () => unawaited(_openNewWorkItemSheet(navigation))
-          : null,
+      onNewThread: widget.services.talks == null ? null : _newThread,
       onSelect: navigation.go,
     );
     return ConversationsFrame(list: list, page: page);
@@ -3954,7 +4042,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// while a field held the keyboard: every button calls [_newWork] directly.
   void _newWorkFromKeys() {
     if (_editingText()) return;
-    _newWork();
+    if (newStartsAgent(_place.kind) || widget.services.talks == null) {
+      if (widget.services.compose.newWorkFor != null) _newWork();
+    } else {
+      _newThread();
+    }
+  }
+
+  /// Opens a thread not started yet, on the project being looked at when
+  /// there is one (marshal-threads T6, T8).
+  void _newThread() {
+    final filter = _floorProjectFilter;
+    if (_place.kind == PlaceKind.floor && filter != null) {
+      widget.services.talks?.viewing(null, filter);
+    }
+    _go(const Place.talk());
   }
 
   /// Opens the new-work composer (agent-first Studio, task 2): the sidebar's

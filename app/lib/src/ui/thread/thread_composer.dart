@@ -57,6 +57,10 @@ String sendStandingWords(PendingSend pending, {required bool delivered}) {
 /// derived here: this widget draws, and who a thread belongs to is the host's.
 class ThreadComposer extends StatefulWidget {
   const ThreadComposer({
+    this.talk = false,
+    this.picks = const [],
+    this.attachChoices = const [],
+    this.autofocus = false,
     super.key,
     required this.model,
     required this.view,
@@ -72,6 +76,13 @@ class ThreadComposer extends StatefulWidget {
     this.hint,
     this.consume,
   });
+
+  /// Drawn as a talk's box (marshal-threads T8): [picks] before the model,
+  /// more on the paperclip, and the keyboard taken when it opens.
+  final bool talk;
+  final List<ComposerPick> picks;
+  final List<MenuChoice> attachChoices;
+  final bool autofocus;
 
   final ComposerModel model;
   final ThreadViewState view;
@@ -301,6 +312,10 @@ class _ThreadComposerState extends State<ThreadComposer> {
               Composer(
                 controller: _text,
                 focusNode: _focus,
+                talk: widget.talk,
+                picks: widget.picks,
+                attachChoices: widget.attachChoices,
+                autofocus: widget.autofocus,
                 hint:
                     widget.hint ??
                     (model.running
@@ -309,7 +324,9 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 running: model.running,
                 readOnly: model.readOnly,
                 readOnlyReason: model.readOnlyReason,
-                mode: model.permissionMode,
+                mode: model.permissionMode.isEmpty
+                    ? null
+                    : model.permissionMode,
                 model: external
                     ? modelOption?.chipLabel
                     : (hasOptions

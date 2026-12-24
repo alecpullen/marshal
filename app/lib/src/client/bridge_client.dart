@@ -150,6 +150,52 @@ class BridgeClient {
     ProjectCreation.fromJson,
   );
 
+  /// GET /api/threads: the talks with Marshal this host holds.
+  Future<ThreadList> threads() =>
+      _objectOf('/api/threads', ThreadList.fromJson);
+
+  /// POST /api/threads: starts a thread with its first message. The message's
+  /// request ID makes a repeat answer the thread it already made.
+  Future<Thread> createThread(ThreadCreateRequest request) =>
+      _objectOf('/api/threads', Thread.fromJson, method: 'POST', body: request);
+
+  /// PATCH /api/threads/{id}: renames a thread.
+  Future<Thread> renameThread(String id, String title) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}',
+    Thread.fromJson,
+    method: 'PATCH',
+    body: ThreadRenameRequest(title: title),
+  );
+
+  /// POST /api/threads/{id}/messages: the next message of a thread.
+  Future<Thread> sendThreadMessage(String id, PromptRequest message) =>
+      _objectOf(
+        '/api/threads/${Uri.encodeComponent(id)}/messages',
+        Thread.fromJson,
+        method: 'POST',
+        body: message,
+      );
+
+  /// POST /api/threads/{id}/open: starts the thread's agent so its transcript
+  /// can be read. It runs no turn.
+  Future<Thread> openThread(String id) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}/open',
+    Thread.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/threads/{id}/close: stops a thread for good.
+  Future<Thread> closeThread(String id) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}/close',
+    Thread.fromJson,
+    method: 'POST',
+  );
+
+  /// DELETE /api/threads/{id}.
+  Future<void> deleteThread(String id) => _send(
+    Request(method: 'DELETE', path: '/api/threads/${Uri.encodeComponent(id)}'),
+  );
+
   /// GET /api/inbox: the needs-you queue and the groups behind it.
   Future<Inbox> inbox() => _objectOf('/api/inbox', Inbox.fromJson);
 

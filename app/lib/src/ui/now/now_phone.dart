@@ -3,6 +3,7 @@ import '../../model/age.dart';
 import '../../model/nav_model.dart' show projectName;
 import '../../model/now_model.dart';
 import '../kit/kit.dart';
+import '../shared/new_menu.dart';
 import '../kit/press.dart';
 import '../shared/phone_filters_sheet.dart';
 import '../shared/phone_row.dart';
@@ -148,7 +149,11 @@ class _NowPhoneListState extends State<NowPhoneList> {
       title: 'Now',
       scrollKey: const PageStorageKey<String>('now-list'),
       actions: [
-        if (widget.onNewWork != null)
+        // The window's New control takes the header's place for one: *New
+        // work item* is then Work's own.
+        if (NewControlScope.maybeOf(context) case final control?)
+          control
+        else if (widget.onNewWork != null)
           TitleButton(
             Glyphs.plus,
             tooltip: 'New work item',

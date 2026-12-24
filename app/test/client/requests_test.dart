@@ -1252,6 +1252,26 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('coordinatorPeerGrants', c.coordinatorPeerGrants);
   await r.call('marshalHome', c.marshalHome);
   await r.call('marshalWatch', c.marshalWatch);
+  await r.call('threads', c.threads);
+  await r.call(
+    'createThread',
+    () => c.createThread(
+      const ThreadCreateRequest(
+        message: PromptRequest(text: 'hi', requestID: 'talk-1'),
+      ),
+    ),
+  );
+  await r.call('renameThread', () => c.renameThread('thread-1', 'Accounts'));
+  await r.call(
+    'sendThreadMessage',
+    () => c.sendThreadMessage(
+      'thread-1',
+      const PromptRequest(text: 'hi', requestID: 'talk-2'),
+    ),
+  );
+  await r.call('openThread', () => c.openThread('thread-1'));
+  await r.call('closeThread', () => c.closeThread('thread-1'));
+  await r.call('deleteThread', () => c.deleteThread('thread-1'));
   await r.call(
     'answerMarshalDecision',
     () => c.answerMarshalDecision(

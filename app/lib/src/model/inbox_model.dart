@@ -1013,17 +1013,17 @@ class InboxModel extends ChangeNotifier {
   /// One collected answer, as the agent reads it: a typed option label
   /// becomes that option's wire value, and free text is kept as typed.
   ///
-  /// A question that accepts several is answered with commas, as the TUI
-  /// records it (internal/app/tui/question.go), so each part is mapped.
+  /// An answer naming an option's value, or a question that accepts several
+  /// (whose answer arrives already joined with its values in order and any
+  /// typed words last), is passed through whole: a comma in a label, a value
+  /// or typed words cannot split it. A whole answer matching an option's
+  /// value wins over matching another option's label.
   static String _wireValue(AskQuestion question, String answer) {
     final text = answer.trim();
     if (question.options.isEmpty) return text;
-    if (!question.multi) return _labelValue(question, text) ?? text;
-    return [
-      for (final part in text.split(','))
-        if (part.trim().isNotEmpty)
-          _labelValue(question, part.trim()) ?? part.trim(),
-    ].join(', ');
+    if (question.options.any((option) => option.value == text)) return text;
+    if (question.multi) return text;
+    return _labelValue(question, text) ?? text;
   }
 
   /// The wire value of the option [question] offers under [label].

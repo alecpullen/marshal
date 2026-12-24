@@ -69,6 +69,7 @@ export 'narration.dart';
 export 'nav_panel.dart';
 export 'nav_row.dart';
 export 'notice.dart';
+export 'option_list.dart';
 export 'output_block.dart';
 export 'page_bar.dart';
 export 'page_body.dart';

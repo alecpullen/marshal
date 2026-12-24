@@ -290,7 +290,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `OutputBlock` | Output the agent produced | The only filled block: `codeBg`, mono at every density. A capped block says so in words |
 | `LiveRow` | The row work is happening on | One running dot, the headline, the latest line. The only row that moves |
 | `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7) |
-| `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass; it alone takes a `focusNode` (`Field.search`'s), used instead of the field's own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`). `autofocus` puts the keyboard in the field when it opens. `Field.secret` draws what is typed as dots, for a key or a token; it is never for text a person reads, and the keyboard's suggestions never learn its value |
+| `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass. A field may be handed a `focusNode`, used instead of its own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`) and a card can put it in the field it has just opened. `autofocus` puts the keyboard in the field when it opens. `Field.secret` draws what is typed as dots, for a key or a token; it is never for text a person reads, and the keyboard's suggestions never learn its value |
 | `Menu` | A popover of choices | Each item is a name and one line of explanation. A choice with no `onSelect` is disabled: its name is `muted` and its line says why. The value in use carries a check, and an optional `footer` line sits under the choices ("Applies from your next message"). A `wide` menu takes `Layout.menuWide`, so a longer line stays on one, and `alignEnd` puts its right edge on its anchor's: both *New* controls' menus do both |
 | `UsageMenu` | The plan-usage popover the floor's indicator opens | One block per provider: its name, a `Meter` per window (`Meter.fault` when the window is limited or at 90% or more), a line per balance, the reading's age and its error sentence. Loading, empty, stale and error are `StateMessage`s; a stale reading keeps its numbers under the stale marker |
 | `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Its selection stays visible when the list scrolls (eight rows). Empty says `No matches`; still loading says `Loading…`. Not a menu of commands to run from a page — that is `Menu` |
@@ -818,6 +818,28 @@ What it must not be used for:
 - A setting with two states, which is a `RowItem` whose value is On or Off.
 - A choice among more than three, or a choice that is navigation, which is
   `Tabs`.
+
+### `OptionList` (added for a thread's first use)
+
+What it is: a list of answers a person chooses from — one row each, with the
+answer's label and its description in full, wrapping rather than truncating. A
+chosen row takes the `selected` fill and an `accent` border and its mark fills;
+one choice's mark is round and several choices' square, so colour is never the
+only sign. Each row is a button for assistive technology, naming its label,
+its description and whether it is chosen, and rows of a single choice are
+marked exclusive. Nothing is sent by choosing: the caller decides what a press
+does.
+
+When to use it: an agent's question with offered answers, in Needs you, its
+detail pane and a thread.
+
+What it must not be used for:
+
+- Settings, where the value in force and its source are part of the row: that
+  is a `ChoiceRow` or a `RowItem`.
+- Navigation, which is a `NavRow` or `Rows`.
+- An action that happens at once, which is a `Btn` — the caller may send on a
+  press, but a list of actions is still a row of buttons.
 
 ### `PickRow`, `ChoiceMark` and `GroupRow` (added for the backlog picker)
 

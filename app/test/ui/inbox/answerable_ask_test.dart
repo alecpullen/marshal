@@ -64,6 +64,73 @@ Widget _card(
   ),
 );
 
+const _plainActions = [
+  model.AskAction('Answer', primary: true, kind: model.AskActionKind.answer),
+  model.AskAction('Decline', kind: model.AskActionKind.decline),
+];
+
+const _optionActions = [
+  model.AskAction('main'),
+  model.AskAction('next'),
+  model.AskAction('Reply', kind: model.AskActionKind.reply),
+];
+
+model.Ask _twoQuestions({
+  List<model.AskQuestion>? questions,
+  model.AskState state = model.AskState.waiting,
+  String? error,
+}) => _ask(
+  id: 'q-2',
+  kind: model.AskKind.question,
+  title: 'Which branch?',
+  questions:
+      questions ??
+      const [
+        model.AskQuestion(
+          text: 'Which branch?',
+          options: [
+            model.AskOption('main'),
+            model.AskOption(
+              'next',
+              value: 'release/next',
+              description: 'The release branch',
+            ),
+          ],
+        ),
+        model.AskQuestion(text: 'When should it land?'),
+      ],
+  actions: _plainActions,
+  state: state,
+  error: error,
+);
+
+model.Ask _oneQuestion({
+  List<model.AskQuestion>? questions,
+  List<model.AskAction> actions = _optionActions,
+  model.AskState state = model.AskState.waiting,
+}) => _ask(
+  id: 'q-1',
+  kind: model.AskKind.question,
+  title: 'Which branch?',
+  questions:
+      questions ??
+      const [
+        model.AskQuestion(
+          text: 'Which branch?',
+          options: [
+            model.AskOption('main'),
+            model.AskOption(
+              'next',
+              value: 'release/next',
+              description: 'The release branch',
+            ),
+          ],
+        ),
+      ],
+  actions: actions,
+  state: state,
+);
+
 void main() {
   testWidgets('on a narrow layout the owning host is drawn above the actions', (
     tester,
@@ -137,54 +204,554 @@ void main() {
     expect(find.byType(Field), findsNothing);
   });
 
-  testWidgets('a multi-question ask posts one answer per question', (
+  testWidgets('an empty reply is not sent and leaves the field open', (
     tester,
   ) async {
-    List<String>? collected;
+    final posted = <String>[];
     await tester.pumpWidget(
       _card(
         _ask(
           kind: model.AskKind.question,
           title: 'Which branch?',
-          questions: const [
-            model.AskQuestion(
-              text: 'Which branch?',
-              options: [
-                model.AskOption('main'),
-                model.AskOption('next', value: 'release/next'),
-              ],
-            ),
-            model.AskQuestion(text: 'When should it land?'),
-          ],
           actions: const [
             model.AskAction(
-              'Answer',
+              'Reply',
               primary: true,
-              kind: model.AskActionKind.answer,
+              kind: model.AskActionKind.reply,
             ),
             model.AskAction('Decline', kind: model.AskActionKind.decline),
           ],
         ),
-        onAnswer: (ask, action, {reply, answers}) => collected = answers,
+        onAnswer: (ask, action, {reply, answers}) => posted.add(reply ?? ''),
       ),
     );
 
-    // One field per question.
-    expect(find.byType(Field), findsNWidgets(2));
-
-    // Nothing is sent until every question has an answer.
-    await tester.enterText(find.byType(Field).first, 'next');
+    await tester.tap(find.text('Reply'));
     await tester.pump();
-    await tester.tap(find.text('Answer'));
-    await tester.pump();
-    expect(collected, isNull, reason: 'one answer is not the whole request');
-
-    await tester.enterText(find.byType(Field).last, 'Friday');
-    await tester.pump();
-    await tester.tap(find.text('Answer'));
+    await tester.tap(find.text('Send'));
     await tester.pump();
 
-    expect(collected, ['next', 'Friday']);
+    expect(posted, isEmpty);
+    expect(find.byType(Field), findsOneWidget);
+    await tester.enterText(find.byType(Field), 'a topic branch');
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    expect(posted, ['a topic branch']);
+    expect(find.byType(Field), findsNothing);
+  });
+
+  group('several questions', () {
+    testWidgets('each question is written once', (tester) async {
+      await tester.pumpWidget(
+        _card(
+          _twoQuestions(
+            questions: const [
+              model.AskQuestion(
+                text: 'Which branch?',
+                options: [
+                  model.AskOption(
+                    'next',
+                    value: 'release/next',
+                    description: 'The release branch',
+                  ),
+                ],
+              ),
+              model.AskQuestion(text: 'When should it land?'),
+            ],
+          ),
+          onAnswer: (ask, action, {reply, answers}) {},
+        ),
+      );
+
+      expect(find.text('Which branch?'), findsOneWidget);
+      expect(find.text('When should it land?'), findsOneWidget);
+      expect(find.text('The release branch'), findsOneWidget);
+      expect(find.text('2 questions'), findsOneWidget);
+      expect(find.text('1 more question'), findsNothing);
+    });
+
+    testWidgets('choosing Something else puts the keyboard in that question’s '
+        'field', (tester) async {
+      tester.view.physicalSize = const Size(900, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _card(
+          _twoQuestions(
+            questions: const [
+              model.AskQuestion(
+                text: 'Which branch?',
+                options: [model.AskOption('main'), model.AskOption('next')],
+              ),
+              model.AskQuestion(
+                text: 'Which host?',
+                options: [model.AskOption('here'), model.AskOption('there')],
+              ),
+            ],
+          ),
+          onAnswer: (ask, action, {reply, answers}) {},
+        ),
+      );
+
+      bool focusedIn(WidgetTester tester, Finder field) {
+        final context = FocusManager.instance.primaryFocus?.context;
+        if (context == null) return false;
+        return find
+            .descendant(
+              of: field,
+              matching: find.byElementPredicate(
+                (element) => element == context,
+              ),
+            )
+            .evaluate()
+            .isNotEmpty;
+      }
+
+      // Opening the first question's field puts the keyboard in it.
+      await tester.tap(find.text('Something else').first);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(Field), findsOneWidget);
+      expect(focusedIn(tester, find.byType(Field).first), isTrue);
+
+      // Opening the second question's field moves the keyboard there, rather
+      // than leaving it in the first.
+      await tester.tap(find.text('Something else').last);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(Field), findsNWidgets(2));
+      expect(focusedIn(tester, find.byType(Field).last), isTrue);
+      expect(focusedIn(tester, find.byType(Field).first), isFalse);
+    });
+
+    testWidgets('choosing an option sends its description-bearing value', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _card(_twoQuestions(), onAnswer: (ask, action, {reply, answers}) {}),
+      );
+
+      expect(find.text('The release branch'), findsOneWidget);
+      expect(find.text('next'), findsOneWidget);
+    });
+
+    testWidgets('an option description is shown', (tester) async {
+      await tester.pumpWidget(
+        _card(_oneQuestion(), onAnswer: (ask, action, {reply, answers}) {}),
+      );
+
+      expect(find.text('next'), findsOneWidget);
+      expect(find.text('The release branch'), findsOneWidget);
+    });
+
+    testWidgets('choosing an option for every question sends their values in '
+        'order', (tester) async {
+      List<String>? collected;
+      model.AskAction? withAction;
+      await tester.pumpWidget(
+        _card(
+          _twoQuestions(
+            questions: const [
+              model.AskQuestion(
+                text: 'Which branch?',
+                options: [
+                  model.AskOption('main'),
+                  model.AskOption('next', value: 'release/next'),
+                ],
+              ),
+              model.AskQuestion(
+                text: 'Which host?',
+                options: [
+                  model.AskOption('here', value: 'local'),
+                  model.AskOption('there', value: 'studio-box'),
+                ],
+              ),
+            ],
+          ),
+          onAnswer: (ask, action, {reply, answers}) {
+            withAction = action;
+            collected = answers;
+          },
+        ),
+      );
+
+      final lists = find.byType(OptionList);
+      expect(lists, findsNWidgets(2));
+      await tester.tap(find.text('next'));
+      await tester.pump();
+      await tester.tap(find.text('there'));
+      await tester.pump();
+      await tester.tap(find.text('Answer'));
+      await tester.pump();
+
+      expect(withAction?.kind, model.AskActionKind.answer);
+      expect(collected, ['release/next', 'studio-box']);
+    });
+
+    testWidgets('Answer waits until every question has an answer', (
+      tester,
+    ) async {
+      List<String>? collected;
+      await tester.pumpWidget(
+        _card(
+          _twoQuestions(),
+          onAnswer: (ask, action, {reply, answers}) => collected = answers,
+        ),
+      );
+
+      await tester.tap(find.text('next'));
+      await tester.pump();
+      await tester.tap(find.text('Answer'));
+      await tester.pump();
+      expect(collected, isNull, reason: 'one answer is not the whole request');
+
+      await tester.enterText(find.byType(Field), 'Friday');
+      await tester.pump();
+      await tester.tap(find.text('Answer'));
+      await tester.pump();
+
+      expect(collected, ['release/next', 'Friday']);
+    });
+
+    testWidgets('Something else sends the typed words and an empty one is not '
+        'an answer', (tester) async {
+      List<String>? collected;
+      await tester.pumpWidget(
+        _card(
+          _twoQuestions(
+            questions: const [
+              model.AskQuestion(
+                text: 'Which branch?',
+                options: [model.AskOption('main')],
+              ),
+              model.AskQuestion(
+                text: 'When?',
+                options: [model.AskOption('today', value: 'today')],
+              ),
+            ],
+          ),
+          onAnswer: (ask, action, {reply, answers}) => collected = answers,
+        ),
+      );
+
+      await tester.tap(find.text('main'));
+      await tester.pump();
+      await tester.tap(find.text('Something else').last);
+      await tester.pump();
+
+      // Something else with no words is not an answer.
+      await tester.tap(find.text('Answer'));
+      await tester.pump();
+      expect(collected, isNull);
+
+      await tester.enterText(find.byType(Field), 'whenever it is green');
+      await tester.pump();
+      await tester.tap(find.text('Answer'));
+      await tester.pump();
+      expect(collected, ['main', 'whenever it is green']);
+    });
+
+    testWidgets('several answers are joined in the options’ order with typed '
+        'words last', (tester) async {
+      List<String>? collected;
+      await tester.pumpWidget(
+        _card(
+          _twoQuestions(
+            questions: const [
+              model.AskQuestion(
+                text: 'Which columns?',
+                multi: true,
+                options: [
+                  model.AskOption('one', value: 'one'),
+                  model.AskOption('two', value: 'two'),
+                  model.AskOption('three', value: 'three'),
+                ],
+              ),
+              model.AskQuestion(text: 'Why?'),
+            ],
+          ),
+          onAnswer: (ask, action, {reply, answers}) => collected = answers,
+        ),
+      );
+
+      await tester.tap(find.text('three'));
+      await tester.pump();
+      await tester.tap(find.text('one'));
+      await tester.pump();
+      await tester.tap(find.text('Something else'));
+      await tester.pump();
+      await tester.enterText(find.byType(Field).first, 'and another');
+      await tester.pump();
+      await tester.enterText(find.byType(Field).last, 'Monday');
+      await tester.pump();
+      await tester.tap(find.text('Answer'));
+      await tester.pump();
+
+      expect(collected, ['one, three, and another', 'Monday']);
+    });
+
+    testWidgets('a question without options keeps its field', (tester) async {
+      await tester.pumpWidget(
+        _card(
+          _twoQuestions(
+            questions: const [
+              model.AskQuestion(
+                text: 'Which branch?',
+                options: [model.AskOption('main')],
+              ),
+              model.AskQuestion(text: 'When should it land?'),
+            ],
+          ),
+          onAnswer: (ask, action, {reply, answers}) {},
+        ),
+      );
+
+      expect(find.text('When should it land?'), findsOneWidget);
+      expect(find.byType(Field), findsOneWidget);
+      expect(find.byType(OptionList), findsOneWidget);
+    });
+
+    testWidgets('a failed answer keeps the choices', (tester) async {
+      List<String>? collected;
+      final ask = _twoQuestions();
+      void record(
+        model.Ask ask,
+        model.AskAction action, {
+        String? reply,
+        List<String>? answers,
+      }) => collected = answers;
+
+      await tester.pumpWidget(_card(ask, onAnswer: record));
+      await tester.tap(find.text('next'));
+      await tester.pump();
+      await tester.enterText(find.byType(Field), 'Friday');
+      await tester.pump();
+      await tester.tap(find.text('Answer'));
+      await tester.pump();
+      expect(collected, ['release/next', 'Friday']);
+
+      await tester.pumpWidget(
+        _card(
+          ask.withState(model.AskState.failed, error: 'the daemon said no'),
+          onAnswer: record,
+        ),
+      );
+      expect(find.text('the daemon said no'), findsOneWidget);
+      expect(
+        tester.widget<OptionList>(find.byType(OptionList).first).chosen,
+        contains(1),
+      );
+
+      collected = null;
+      await tester.tap(find.text('Try again'));
+      await tester.pump();
+      expect(collected, ['release/next', 'Friday']);
+    });
+
+    testWidgets('a typed draft survives choosing an option and coming back', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _card(_twoQuestions(), onAnswer: (ask, action, {reply, answers}) {}),
+      );
+
+      await tester.tap(find.text('Something else').first);
+      await tester.pump();
+      await tester.enterText(find.byType(Field).first, 'a draft');
+      await tester.pump();
+      expect(find.text('a draft'), findsOneWidget);
+
+      await tester.tap(find.text('next'));
+      await tester.pump();
+      expect(find.byType(Field), findsOneWidget);
+
+      await tester.tap(find.text('Something else').first);
+      await tester.pump();
+      expect(find.text('a draft'), findsOneWidget);
+    });
+
+    testWidgets('a card handed a different ask starts with no choice', (
+      tester,
+    ) async {
+      model.Ask second() => _ask(
+        id: 'q-3',
+        kind: model.AskKind.question,
+        title: 'Which branch?',
+        questions: const [
+          model.AskQuestion(
+            text: 'Which branch?',
+            options: [model.AskOption('main'), model.AskOption('next')],
+          ),
+          model.AskQuestion(text: 'When should it land?'),
+        ],
+        actions: _plainActions,
+      );
+      await tester.pumpWidget(
+        _card(_twoQuestions(), onAnswer: (ask, action, {reply, answers}) {}),
+      );
+      await tester.tap(find.text('main'));
+      await tester.pump();
+      expect(tester.widget<OptionList>(find.byType(OptionList).first).chosen, {
+        0,
+      });
+
+      await tester.pumpWidget(
+        _card(second(), onAnswer: (ask, action, {reply, answers}) {}),
+      );
+      await tester.pump();
+
+      expect(
+        tester.widget<OptionList>(find.byType(OptionList).first).chosen,
+        isEmpty,
+      );
+      final answer = tester.widget<Btn>(find.widgetWithText(Btn, 'Answer'));
+      expect(answer.onTap, isNull);
+    });
+
+    testWidgets('without an answer path the rows cannot be pressed', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_card(_oneQuestion()));
+      final list = tester.widget<OptionList>(find.byType(OptionList));
+      expect(list.onChoose, isNull);
+
+      await tester.tap(find.text('next'));
+      await tester.pump();
+      expect(
+        tester.widget<OptionList>(find.byType(OptionList)).chosen,
+        isEmpty,
+      );
+    });
+
+    testWidgets('the Overview keeps buttons for one question', (tester) async {
+      model.AskAction? posted;
+      await tester.pumpWidget(
+        _card(
+          _oneQuestion(),
+          placement: AskPlacement.overview,
+          onAnswer: (ask, action, {reply, answers}) => posted = action,
+        ),
+      );
+
+      expect(find.byType(OptionList), findsNothing);
+      expect(find.text('The release branch'), findsNothing);
+      expect(find.widgetWithText(Btn, 'next'), findsOneWidget);
+      await tester.tap(find.text('next'));
+      await tester.pump();
+      expect(posted?.label, 'next');
+    });
+  });
+
+  group('one question offering answers', () {
+    testWidgets('draws its options as rows with their descriptions, once '
+        'each', (tester) async {
+      for (final placement in [
+        AskPlacement.inbox,
+        AskPlacement.detail,
+        AskPlacement.thread,
+      ]) {
+        await tester.pumpWidget(
+          _card(
+            _oneQuestion(),
+            placement: placement,
+            onAnswer: (ask, action, {reply, answers}) {},
+          ),
+        );
+
+        expect(find.text('Which branch?'), findsOneWidget);
+        expect(find.text('next'), findsOneWidget);
+        expect(find.text('The release branch'), findsOneWidget);
+        expect(find.text('Something else'), findsOneWidget);
+        expect(find.byType(OptionList), findsOneWidget);
+        expect(find.byType(Btn), findsNothing);
+      }
+    });
+
+    testWidgets('choosing the answer of a lone question sends its value at '
+        'once, and a second tap does nothing', (tester) async {
+      final posted = <model.AskAction>[];
+      await tester.pumpWidget(
+        _card(
+          _oneQuestion(),
+          onAnswer: (ask, action, {reply, answers}) => posted.add(action),
+        ),
+      );
+
+      await tester.tap(find.text('next'));
+      await tester.pump();
+      expect(posted, hasLength(1));
+      expect(posted.single.label, 'next');
+      expect(posted.single.kind, model.AskActionKind.option);
+
+      await tester.tap(find.text('next'));
+      await tester.pump();
+      expect(posted, hasLength(1));
+    });
+
+    testWidgets('Something else on a lone question sends the typed words', (
+      tester,
+    ) async {
+      String? replyText;
+      model.AskAction? withAction;
+      await tester.pumpWidget(
+        _card(
+          _oneQuestion(),
+          onAnswer: (ask, action, {reply, answers}) {
+            withAction = action;
+            replyText = reply;
+          },
+        ),
+      );
+
+      await tester.tap(find.text('Something else'));
+      await tester.pump();
+      expect(find.byType(Field), findsOneWidget);
+      expect(find.text('Your answer'), findsOneWidget);
+      await tester.enterText(find.byType(Field), 'a topic branch');
+      await tester.pump();
+      await tester.tap(find.text('Send'));
+      await tester.pump();
+
+      expect(withAction?.kind, model.AskActionKind.reply);
+      expect(replyText, 'a topic branch');
+    });
+
+    testWidgets('a lone question that takes several answers sends them all '
+        'with Answer', (tester) async {
+      String? replyText;
+      model.AskAction? withAction;
+      await tester.pumpWidget(
+        _card(
+          _oneQuestion(
+            questions: const [
+              model.AskQuestion(
+                text: 'Which columns?',
+                multi: true,
+                options: [
+                  model.AskOption('one'),
+                  model.AskOption('Clone, then push', value: 'clone-push'),
+                  model.AskOption('three'),
+                ],
+              ),
+            ],
+          ),
+          onAnswer: (ask, action, {reply, answers}) {
+            withAction = action;
+            replyText = reply;
+          },
+        ),
+      );
+
+      await tester.tap(find.text('three'));
+      await tester.pump();
+      await tester.tap(find.text('Clone, then push'));
+      await tester.pump();
+      await tester.tap(find.text('Answer'));
+      await tester.pump();
+
+      expect(withAction?.kind, model.AskActionKind.reply);
+      expect(replyText, 'clone-push, three');
+    });
   });
 
   testWidgets('a failed answer shows why and tries the same answer again', (

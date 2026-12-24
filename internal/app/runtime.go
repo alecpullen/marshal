@@ -1400,7 +1400,7 @@ func (rt *Runtime) setSessionModel(value string) ([]acpwire.AgentOption, error) 
 	// next message.
 	var active *session.RouteInfo
 	if _, running := rt.State.TurnRoute(); !running {
-		resolver := newRoutedProviderResolver(cfg, rt.DataDir, rt.AuthResolver).withSessionID(rt.State.SessionID())
+		resolver := newRoutedProviderResolver(cfg, rt.DataDir, rt.AuthResolver).withSessionID(rt.State.SessionID()).withTurnRole(rt.State.TurnRole())
 		route, rp, err := resolver.ResolveTurnModel(value, thinking, routing.RoleImplementer)
 		if err != nil {
 			return nil, err
@@ -2593,7 +2593,14 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 
 	pluginCommands := loadPluginContents(&cfg, skillIndex, homeDir, workingDir, projectTrusted, logger)
 
-	state := session.New(cfg, workingDir, now, session.Persistence{DB: database, SessionID: sessionID, Logger: logger}, sessionOptions(cfg, runOpts.subagentSettings)...)
+	role := conversationProject
+	switch {
+	case runOpts.threadRole:
+		role = conversationThread
+	case runOpts.coordinatorRole:
+		role = conversationCoordinator
+	}
+	state := session.New(cfg, workingDir, now, session.Persistence{DB: database, SessionID: sessionID, Logger: logger}, sessionOptions(cfg, runOpts.subagentSettings, role)...)
 	state.SetTrusted(projectTrusted)
 	// Surface the merged-config layering snapshot to commands and the TUI.
 	// startRuntime already produced `layers` via LoadLayers; copying it
@@ -2665,13 +2672,6 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// a prompt, a tool result or a reload can widen it, because the registry
 	// the runner is handed is the role's view and the standard tools never
 	// enter it.
-	role := conversationProject
-	switch {
-	case runOpts.threadRole:
-		role = conversationThread
-	case runOpts.coordinatorRole:
-		role = conversationCoordinator
-	}
 	if err == nil {
 		toolReg, err = composeConversation(role, planningProjects(runOpts.additionalDirs), cfg, runner, toolReg)
 	}
@@ -2772,7 +2772,7 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		rt.externalTools = rt.newExternalTools(marshalStudio)
 	}
 	if externalAgent != "" {
-		rt.External = rt.newExternalEngine(externalAgent, state, database, sessionID, runner)
+		rt.External = rt.newExternalEngine(externalAgent, state, database, projectID, sessionID, runner)
 		rt.externalAgent = externalAgent
 	}
 	// The store outlives any one session, so evict what no transcript names
@@ -3420,7 +3420,7 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	if settings, ok := rt.State.SubagentSettings(); ok {
 		carried = &settings
 	}
-	newState := session.New(rt.Config, rt.WorkingDir, now, session.Persistence{DB: db, SessionID: sessionID, Logger: rt.Logger}, sessionOptions(rt.Config, carried)...)
+	newState := session.New(rt.Config, rt.WorkingDir, now, session.Persistence{DB: db, SessionID: sessionID, Logger: rt.Logger}, sessionOptions(rt.Config, carried, rt.conversation)...)
 	if name != "" {
 		newState.SetTitleManual(name)
 		// Persist the manual flag; the title itself was written by
@@ -3541,7 +3541,7 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	// the new runner's. A runtime that runs on Marshal's own agent installs no
 	// engine, and the old one (there is none) stays nil.
 	if externalAgent != "" {
-		rt.External = rt.newExternalEngine(externalAgent, newState, db, sessionID, newRunner)
+		rt.External = rt.newExternalEngine(externalAgent, newState, db, rt.ProjectID, sessionID, newRunner)
 		rt.externalAgent = externalAgent
 	}
 	// A new session shares the runtime's snapshot-warning suppression state,
@@ -3702,10 +3702,13 @@ func resolveWorkingDir(override string) (string, error) {
 // and — when a client supplied one at creation — its resolved child-settings
 // snapshot, which replaces that cap and holds its own model for this session
 // only.
-func sessionOptions(cfg config.Config, settings *session.SubagentSettings) []session.Option {
+func sessionOptions(cfg config.Config, settings *session.SubagentSettings, role conversationRole) []session.Option {
 	opts := []session.Option{session.WithSubagentMaxConcurrency(cfg.Agent.MaxConcurrentSubagents)}
 	if settings != nil {
 		opts = append(opts, session.WithSubagentSettings(*settings))
+	}
+	if tr := role.turnRole(); tr != "" {
+		opts = append(opts, session.WithTurnRole(tr))
 	}
 	return opts
 }

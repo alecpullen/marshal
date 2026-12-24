@@ -39,11 +39,13 @@ void main() {
     final box = await socketBridge();
     bridge = box.bridge;
     client = BridgeClient(box.transport);
-    bridge.reply(
-      'GET',
-      '/api/projects/new',
-      _json({'projectsDir': '/home/u/projects', 'creations': []}),
-    );
+    bridge
+      ..reply(
+        'GET',
+        '/api/projects/new',
+        _json({'projectsDir': '/home/u/projects', 'creations': []}),
+      )
+      ..reply('GET', '/api/credentials', _json([]));
   });
 
   tearDown(() => bridge.close());
@@ -222,6 +224,162 @@ void main() {
 
     expect(model.host, 'strix');
     expect(model.path, '/srv/code/tool');
+  });
+
+  test('the host’s credentials are read with its projects folder', () async {
+    bridge.reply(
+      'GET',
+      '/api/credentials',
+      _json([
+        {'id': 'vault-1', 'kind': 'vault', 'ref': 'git/forgejo', 'set': true},
+        {
+          'id': 'ssh-1',
+          'kind': 'ssh',
+          'keyPath': '/home/u/.ssh/id',
+          'set': false,
+        },
+      ]),
+    );
+    final model = modelFor();
+    await model.load();
+
+    expect(model.credentials.map((c) => c.id), ['vault-1', 'ssh-1']);
+    expect(model.credential, isNull);
+    expect(model.credentialsFailure, isNull);
+  });
+
+  test('a chosen credential is sent as the clone’s credRef', () async {
+    bridge
+      ..reply(
+        'GET',
+        '/api/credentials',
+        _json([
+          {'id': 'forgejo', 'kind': 'vault', 'ref': 'git/forgejo', 'set': true},
+        ]),
+      )
+      ..reply('POST', '/api/projects/new', _json(_creation('ready'), 202));
+    final model = modelFor();
+    await model.load();
+    model
+      ..selectWay(NewProjectWay.clone)
+      ..setUrl('https://git.example/acme/tool.git');
+    model.selectCredential('forgejo');
+
+    await model.create();
+
+    expect(posted()['credRef'], 'forgejo');
+  });
+
+  test('a clone with no credential sends no credRef', () async {
+    bridge.reply('POST', '/api/projects/new', _json(_creation('ready'), 202));
+    final model = modelFor();
+    await model.load();
+    model
+      ..selectWay(NewProjectWay.clone)
+      ..setUrl('https://git.example/acme/tool.git');
+
+    await model.create();
+
+    expect(posted().containsKey('credRef'), isFalse);
+  });
+
+  test(
+    'selecting a credential the host does not have clears the selection',
+    () async {
+      bridge.reply(
+        'GET',
+        '/api/credentials',
+        _json([
+          {'id': 'forgejo', 'kind': 'vault', 'ref': 'git/forgejo', 'set': true},
+        ]),
+      );
+      final model = modelFor();
+      await model.load();
+      model.selectCredential('forgejo');
+      expect(model.credential, 'forgejo');
+
+      model.selectCredential('nope');
+      expect(model.credential, isNull);
+    },
+  );
+
+  test(
+    'switching host forgets the credential and reads the new host’s',
+    () async {
+      final other = await socketBridge('remote.sock');
+      other.bridge
+        ..reply(
+          'GET',
+          '/api/projects/new',
+          _json({'projectsDir': '/srv/code', 'creations': []}),
+        )
+        ..reply(
+          'GET',
+          '/api/credentials',
+          _json([
+            {'id': 'remote-key', 'kind': 'ssh', 'keyPath': '/k', 'set': true},
+          ]),
+        );
+      bridge.reply(
+        'GET',
+        '/api/credentials',
+        _json([
+          {'id': 'forgejo', 'kind': 'vault', 'ref': 'git/forgejo', 'set': true},
+        ]),
+      );
+      final model = modelFor(
+        clients: {'local': client, 'remote': BridgeClient(other.transport)},
+      );
+      await model.load();
+      model.selectCredential('forgejo');
+      expect(model.credential, 'forgejo');
+
+      await model.selectHost('remote');
+
+      expect(model.credential, isNull);
+      expect(model.credentials.map((c) => c.id), ['remote-key']);
+    },
+  );
+
+  test(
+    'credentials that cannot be read leave the clone on the host’s own git',
+    () async {
+      bridge.reply(
+        'GET',
+        '/api/credentials',
+        _json({'error': 'vault sealed'}, 502),
+      );
+      final model = modelFor();
+      await model.load();
+
+      expect(model.projectsDir, '/home/u/projects');
+      expect(model.credentialsFailure, isNotNull);
+      expect(model.credentials, isEmpty);
+      expect(model.loadFailure, isNull);
+      expect(model.problem, 'Name the project');
+    },
+  );
+
+  test('an auth refusal says what to do', () {
+    expect(
+      NewProjectModel.authHint(
+        "git clone: fatal: could not read Username for 'https://git.example': "
+        'terminal prompts disabled',
+        null,
+      ),
+      contains('git had no credential for this repository'),
+    );
+    final withCred = NewProjectModel.authHint(
+      "git clone: fatal: Authentication failed for "
+          "'https://git.example/acme/tool.git/'",
+      'forgejo',
+    );
+    expect(withCred, contains('git refused the credential'));
+    expect(withCred, contains('forgejo'));
+    expect(
+      NewProjectModel.authHint('git clone: fatal: repository not found', null),
+      isNull,
+    );
   });
 
   test('a Studio with no host says so instead of throwing', () async {

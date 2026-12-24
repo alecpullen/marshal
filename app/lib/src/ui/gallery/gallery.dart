@@ -93,11 +93,13 @@ class _GalleryState extends State<Gallery> {
         ..._section('Dot', _dots(e)),
         ..._section('RunningBar', _runningBars()),
         ..._section('RowMotion, Announcer', _rowMotions()),
+        ..._section('MotionColumn, Disclose, Appear, FadeOnChange', _motion(e)),
         ..._section('Label', _labels()),
         ..._section('Tabs', _tabs()),
         ..._section('Segments', _segments()),
         ..._section('StageMarker', _stageMarkers()),
         ..._section('ChoiceRow', _choiceRow()),
+        ..._section('ChoiceMark, PickRow, GroupRow', _pickRows()),
         ..._section('Activity', _activity()),
         ..._section('Lanes', _lanes()),
         ..._section('TaskGraph', _graphs()),
@@ -447,6 +449,29 @@ class _GalleryState extends State<Gallery> {
     ),
   ];
 
+  List<Widget> _motion(Ember e) => [
+    const MotionColumn(
+      items: [
+        MotionGroup(
+          'ready',
+          heading: Label('Ready to merge', count: 1),
+          items: [
+            MotionRow('one', Text('A list whose rows open and close up')),
+          ],
+        ),
+      ],
+    ),
+    Disclose(
+      open: true,
+      child: Text('What a disclosure holds', style: e.small.tint(e.muted)),
+    ),
+    const Appear(child: Text('A menu fades in as it opens')),
+    const FadeOnChange(
+      on: Status.ready,
+      child: Text('What has changed fades in'),
+    ),
+  ];
+
   List<Widget> _labels() => [
     const Label('Projects'),
     const Label('Needs you', count: 6),
@@ -527,6 +552,42 @@ class _GalleryState extends State<Gallery> {
     ),
   ];
 
+  List<Widget> _pickRows() => [
+    PickRow(
+      title: 'A tunnel dial has no timeout',
+      warn: 'Should-fix',
+      meta: 'internal/tunnels/forward.go:88',
+      chosen: false,
+      onChoose: () {},
+      expanded: false,
+      onExpand: () {},
+    ),
+    PickRow(
+      title: 'The retry timer outlives a failed dial',
+      meta: 'line 118',
+      chosen: true,
+      onChoose: () {},
+      expanded: true,
+      onExpand: () {},
+      details: const Text('The timer is stopped on the success path only.'),
+    ),
+    PickRow(
+      title: 'Past the limit',
+      meta: 'line 12',
+      chosen: false,
+      onChoose: null,
+      refusal: 'One thread takes at most 25',
+      expanded: false,
+      onExpand: () {},
+    ),
+    GroupRow(
+      name: 'internal/app/tui',
+      line: '412 notes in 96 files',
+      warn: '3 should-fix',
+      onTap: () {},
+    ),
+  ];
+
   List<Widget> _choiceRow() => const [
     ChoiceRow(
       name: 'Create a draft',
@@ -587,6 +648,13 @@ class _GalleryState extends State<Gallery> {
   /// Marshal's mark and the sidebar's search.
   List<Widget> _brand() => [
     const Align(alignment: Alignment.centerLeft, child: BrandMark()),
+    _row([
+      for (final size in [Sizes.iconNav, Sizes.iconTab])
+        Builder(
+          builder: (context) =>
+              MarshalIcon(size: size, color: Ember.of(context).muted),
+        ),
+    ]),
     _narrow(
       Layout.sidebarLabelled,
       SearchButton(
@@ -1678,7 +1746,7 @@ class _GalleryState extends State<Gallery> {
           TalkRow(
             title: 'Factory watch',
             line: 'Watching 3 items',
-            icon: Glyphs.hexagon,
+            draw: MarshalIcon.draw,
             card: true,
             onTap: _noop,
           ),
@@ -1709,7 +1777,7 @@ class _GalleryState extends State<Gallery> {
         tabs: const [
           BottomTab('Now', Glyphs.clock, badge: 3),
           BottomTab('Work', Glyphs.line_horizontal_3),
-          BottomTab('Marshal', Glyphs.hexagon),
+          BottomTab.drawn('Marshal', MarshalIcon.draw),
           BottomTab('Agents', Glyphs.text_bubble),
           BottomTab('More', Glyphs.ellipsis),
         ],

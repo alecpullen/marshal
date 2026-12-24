@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"marshal/internal/acp/service"
 	"marshal/internal/acpclient/rpc"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
@@ -58,6 +57,9 @@ type Deps struct {
 	// Marshal's tools, limited to the session's project and access. Limits
 	// wins when both are set.
 	Server *Server
+	// Report receives what each turn used, once, before Run returns. nil keeps
+	// nothing.
+	Report func(TurnReport)
 }
 
 // Option changes what New builds beyond its Deps.
@@ -179,9 +181,6 @@ type Engine struct {
 	cfg     config.ExternalAgentConfig
 	title   string
 }
-
-// Engine runs one turn per call; the assertion keeps service.Runner satisfied.
-var _ service.Runner = (*Engine)(nil)
 
 // New builds an engine.
 func New(d Deps, opts ...Option) *Engine {
@@ -374,7 +373,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 	kind := ""
 	var known Known
 	if limited {
-		found, ok := catalogForCommand(cfg.Command)
+		found, ok := CatalogFor(cfg.Command)
 		if !ok || found.Limits == "" {
 			return &refusal{
 				message: fmt.Sprintf("%s cannot run a thread: Marshal has not tested planning with this agent yet.", title),
@@ -387,7 +386,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 		// An ordinary session keeps the agent's own tools. Its limits form is
 		// still read when the agent has one, so a Marshal tool's own name can
 		// be read from the adapter's _meta.
-		if found, ok := catalogForCommand(cfg.Command); ok {
+		if found, ok := CatalogFor(cfg.Command); ok {
 			kind = found.Limits
 		}
 	}
@@ -923,7 +922,9 @@ func (e *Engine) turn(ctx context.Context, text string) (turnOutcome, error) {
 		return turnEnded, err
 	}
 
-	outcome, notice, err := e.prompt(ctx, text)
+	started := e.now()
+	end := e.prompt(ctx, text)
+	outcome, notice, err := end.outcome, end.notice, end.err
 	e.setTranscript(nil)
 	if mode := tr.agentMode(); mode != "" {
 		e.mu.Lock()
@@ -937,8 +938,43 @@ func (e *Engine) turn(ctx context.Context, text string) (turnOutcome, error) {
 	if saveErr := e.saveBinding(e.bindingWith(e.lastMessageID())); saveErr != nil && err == nil {
 		err = saveErr
 	}
+	e.reportTurn(ctx, started, end.usage, outcome)
 	e.deps.State.SetActivity(session.Activity{Kind: session.ActivityIdle})
 	return outcome, err
+}
+
+// reportTurn hands the turn's usage to the session's metrics, once, before
+// turn returns. A turn refused before the prompt reports nothing.
+func (e *Engine) reportTurn(ctx context.Context, started time.Time, usage promptUsage, outcome turnOutcome) {
+	if e.deps.Report == nil {
+		return
+	}
+	counts := usage.counts()
+	model := counts.model
+	if model == "" {
+		model = e.modelOptionName()
+	}
+	driver, _ := acpwire.UsageDriverFromContext(ctx)
+	e.deps.Report(TurnReport{
+		StartedAt:        started,
+		Duration:         e.now().Sub(started),
+		Model:            model,
+		PromptTokens:     counts.prompt,
+		CompletionTokens: counts.completion,
+		CacheReadTokens:  counts.cacheRead,
+		CacheWriteTokens: counts.cacheWrite,
+		Known:            counts.known,
+		Outcome:          outcomeWord(outcome),
+		Driver:           driver,
+	})
+}
+
+// modelOptionName is the model the session's agent option currently names, by
+// the agent's words; "" when the agent names no model option.
+func (e *Engine) modelOptionName() string {
+	offered, choices := e.offeredNow()
+	model, _ := optionRoute(e.optionsWith(offered, choices))
+	return model
 }
 
 // applyMode makes the agent's mode the session's, before the prompt.
@@ -1219,8 +1255,13 @@ func (e *Engine) syncRoute() {
 		return
 	}
 	offered, choices := e.offeredNow()
-	options := e.optionsWith(offered, choices)
-	model, effort := "", ""
+	model, effort := optionRoute(e.optionsWith(offered, choices))
+	e.deps.State.SetExternalRoute(model, effort)
+}
+
+// optionRoute is the model and effort the offered options currently name, by
+// the agent's own words.
+func optionRoute(options []acpwire.AgentOption) (model, effort string) {
 	for _, option := range options {
 		name := option.Current
 		for _, v := range option.Values {
@@ -1241,17 +1282,26 @@ func (e *Engine) syncRoute() {
 			effort = name
 		}
 	}
-	e.deps.State.SetExternalRoute(model, effort)
+	return model, effort
+}
+
+// promptEnd is what one prompt ended with: how it became, the sentence the
+// ending calls for, the error, and the usage the agent reported.
+type promptEnd struct {
+	outcome turnOutcome
+	notice  string
+	err     error
+	usage   promptUsage
 }
 
 // prompt sends one text block and answers how the turn ended, plus the system
-// message the ending calls for.
-func (e *Engine) prompt(ctx context.Context, text string) (turnOutcome, string, error) {
+// message the ending calls for and the usage the agent reported.
+func (e *Engine) prompt(ctx context.Context, text string) promptEnd {
 	e.mu.Lock()
 	c, id, stderr, stopCh := e.conn, e.sessionID, e.stderr, e.stopCh
 	e.mu.Unlock()
 	if c == nil || id == "" {
-		return turnLost, "", errClosed
+		return promptEnd{outcome: turnLost, err: errClosed}
 	}
 
 	// The prompt's own context is the engine's: a cancelled turn still has to
@@ -1260,33 +1310,39 @@ func (e *Engine) prompt(ctx context.Context, text string) (turnOutcome, string, 
 	defer stopCall()
 
 	type answer struct {
-		stop string
-		err  error
+		answer promptAnswer
+		err    error
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		stop, err := c.prompt(callCtx, id, text)
-		answered <- answer{stop: stop, err: err}
+		got, err := c.prompt(callCtx, id, text)
+		answered <- answer{answer: got, err: err}
 	}()
 
 	select {
 	case got := <-answered:
-		return e.endOfTurn(got.stop, got.err, stderr)
+		outcome, notice, err := e.endOfTurn(got.answer.StopReason, got.err, stderr)
+		return promptEnd{outcome: outcome, notice: notice, err: err, usage: got.answer.Usage}
 	case name := <-stopCh:
 		// A limited turn used a tool that is not Marshal's: the turn is
 		// stopped, and the agent's process with it.
 		c.cancel(id)
 		e.closeConn()
-		return turnCancelled, fmt.Sprintf("%s tried to use %s, which is not one of Marshal's tools. The turn was stopped.",
-			e.titleNow(), toolUsePhrase(name)), nil
+		return promptEnd{
+			outcome: turnCancelled,
+			notice: fmt.Sprintf("%s tried to use %s, which is not one of Marshal's tools. The turn was stopped.",
+				e.titleNow(), toolUsePhrase(name)),
+		}
 	case <-ctx.Done():
 		c.cancel(id)
+		var usage promptUsage
 		timer := time.NewTimer(e.cancelBound)
 		select {
 		case got := <-answered:
 			// The agent answered the cancel. An error here means its process
 			// is gone or unusable: drop it, so the next turn dials again
 			// instead of finding a dead connection live.
+			usage = got.answer.Usage
 			if got.err != nil {
 				e.log.Debug("external agent: the agent failed while answering a cancel; closing it", "agent", e.deps.Name, "error", got.err)
 				e.closeConn()
@@ -1299,7 +1355,7 @@ func (e *Engine) prompt(ctx context.Context, text string) (turnOutcome, string, 
 			e.closeConn()
 		}
 		timer.Stop()
-		return turnCancelled, "", ctx.Err()
+		return promptEnd{outcome: turnCancelled, err: ctx.Err(), usage: usage}
 	}
 }
 

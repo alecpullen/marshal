@@ -180,6 +180,13 @@ var factoryReadSurfaces = map[string]factorySurface{
 	// and a client asking for one reads the same set.
 	"GET /api/factory/backlog/{id}": {Tool: factoryToolBacklogList},
 
+	// Review notes are the entries the factory filed from a review (spec B1),
+	// read apart from the written backlog. The Studio's notes page reads one
+	// page grouped by area; an agent asks factory_backlog_list for kind notes.
+	"GET /api/factory/backlog/notes": {
+		StudioOnly: "the review notes page groups and pages notes by area; an agent lists them whole through factory_backlog_list with kind notes",
+	},
+
 	// One item's status is read out of the status tool's answer, which returns
 	// every item's status of the project: the same function derives both (fast
 	// statuses spec D1), so a client asking for one item reads the same set.

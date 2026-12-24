@@ -142,7 +142,8 @@ class _DeadTransport implements Transport {
 }
 
 /// The plan readings as a transport: `GET /api/models/usage` answers with one
-/// provider's week window, inside the plan until [hot] is set and at 94% after.
+/// provider's week window, inside the plan until [hot] is set and at 94% after,
+/// and Claude agent's two windows below it.
 class _UsageTransport implements Transport {
   bool hot = false;
 
@@ -150,10 +151,16 @@ class _UsageTransport implements Transport {
   Future<Response> send(Request request) async => Response(
     status: 200,
     body:
-        '{"providers":[{"provider":"chatgpt","plan":"plus",'
+        '{"providers":['
+        '{"provider":"chatgpt","plan":"plus",'
         '"windows":[{"label":"week","used":${hot ? 0.94 : 0.4}}],'
         '"observedAt":"2026-12-13T08:00:00Z","source":"response",'
-        '"ageSeconds":30}]}',
+        '"ageSeconds":30},'
+        '{"provider":"agent:claude","plan":"pro",'
+        '"windows":[{"label":"5 hours","used":0.2},'
+        '{"label":"week","used":0.1}],'
+        '"observedAt":"2026-12-13T08:00:00Z","source":"poll"}'
+        ']}',
   );
 
   @override
@@ -942,7 +949,10 @@ void main() {
     expect(find.text('Retire the old bridge'), findsNothing);
 
     await tester.tap(find.text('Earlier'));
+    // The group opens over `Motion.base`. A running thread's dot pulses on,
+    // so the frames are pumped rather than settled.
     await tester.pump();
+    await tester.pump(Motion.base);
 
     await tester.tap(find.text('Retire the old bridge'));
     await tester.pump();
@@ -1784,11 +1794,12 @@ void main() {
     await tester.pump();
     expect(find.text('94%'), findsOneWidget);
 
-    // Tapping the indicator opens the popover, listing the provider's window.
+    // Tapping the indicator opens the popover, listing the providers' windows.
     await tester.tap(find.text('⚡'));
     await tester.pump();
-    expect(find.text('chatgpt'), findsOneWidget);
-    expect(find.text('week'), findsOneWidget);
+    expect(find.text('Chatgpt'), findsOneWidget);
+    expect(find.text('Claude agent'), findsOneWidget);
+    expect(find.text('week'), findsNWidgets(2));
   });
 
   testWidgets(

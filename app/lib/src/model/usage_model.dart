@@ -6,6 +6,7 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import 'age.dart';
 import 'provider_usage_model.dart';
+import 'provider_words.dart';
 import 'section_model.dart';
 
 /// What one row of Usage and audit is (F7 decision 7).
@@ -376,7 +377,7 @@ UsageRow _planRow(
   return UsageRow(
     kind: UsageRowKind.plan,
     id: '${host.host}/${provider.provider}',
-    name: provider.provider,
+    name: providerDisplayName(provider.provider),
     description: host.host,
     value: value,
     facts: [

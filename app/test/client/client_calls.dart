@@ -17,6 +17,9 @@
 /// seeded bridge and asserts what came back.
 const Map<String, String> clientCalls = {
   'access': 'live/fleet_test.dart',
+  'closeBacklogNotes':
+      'requests only: the backlog store is per-project state the fixture '
+      'does not seed',
   'closeThread': 'live/threads_test.dart',
   'createThread': 'live/threads_test.dart',
   'deleteThread': 'live/threads_test.dart',
@@ -59,6 +62,12 @@ const Map<String, String> clientCalls = {
   'audit': 'live/settings_test.dart',
   'auditLog': 'live/settings_test.dart',
   'backlog':
+      'requests only: the backlog store is per-project state the fixture '
+      'does not seed',
+  'backlogEntry':
+      'requests only: the backlog store is per-project state the fixture '
+      'does not seed',
+  'backlogNotes':
       'requests only: the backlog store is per-project state the fixture '
       'does not seed',
   'budgets': 'live/settings_test.dart',
@@ -586,6 +595,9 @@ const Map<String, String> clientCalls = {
       'requests only: withdrawing needs a drain the daemon recorded',
   'workingDraft': 'live/factory_test.dart',
   'workingDrafts': 'live/factory_test.dart',
+  'writtenBacklog':
+      'requests only: the backlog store is per-project state the fixture '
+      'does not seed',
   'yieldDrain':
       'requests only: yielding needs a drain the daemon recorded '
       '(fast restart, R5)',

@@ -75,6 +75,7 @@ import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
 import 'package:marshal_app/src/client/preference_store.dart';
 import 'package:marshal_app/src/client/url_hosts.dart' show UrlHost, UrlHosts;
 import 'package:marshal_app/src/model/attention.dart';
+import 'package:marshal_app/src/model/backlog_picker_model.dart';
 import 'package:marshal_app/src/model/bots_model.dart';
 import 'package:marshal_app/src/model/clients_model.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
@@ -271,6 +272,7 @@ import 'overview_fixtures.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
 import 'reading_fixtures.dart';
+import 'backlog_fixtures.dart';
 import 'talk_items.dart';
 import 'talk_screens.dart';
 
@@ -3711,6 +3713,24 @@ List<HostPlanUsage> _planHosts({bool stale = false}) => [
             ),
           ],
         ),
+        contract.ProviderUsage(
+          provider: 'agent:claude',
+          plan: 'pro',
+          observedAt: _planTime(shellNow.subtract(const Duration(minutes: 3))),
+          source: 'poll',
+          windows: [
+            contract.UsageWindow(
+              label: '5 hours',
+              used: .48,
+              resetAt: _planTime(shellNow.add(const Duration(hours: 7))),
+            ),
+            contract.UsageWindow(
+              label: 'week',
+              used: .341,
+              resetAt: _planTime(shellNow.add(const Duration(days: 3))),
+            ),
+          ],
+        ),
       ],
     ),
   ),
@@ -4493,6 +4513,16 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => talkListScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'backlog picker',
+    ready: () => backlogPickerScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => backlogPickerScreen(state: kind),
+      StateKind.unauthorized: () =>
+          backlogPickerScreen(state: StateKind.unauthorized),
     },
   ),
   ScreenCase(
@@ -7979,6 +8009,27 @@ final screens = <ScreenCase>[
 /// loop pumps them at every width, scale and phone shape, which is what keeps
 /// a layout regression in a band this small from passing quietly.
 final views = <ScreenCase>[
+  ScreenCase(
+    name: 'backlog picker · an area',
+    ready: () =>
+        backlogPickerScreen(view: BacklogView.area, chosen: 6, expanded: 'n-1'),
+    states: const {},
+  ),
+  ScreenCase(
+    name: 'backlog picker · a search',
+    ready: () => backlogPickerScreen(query: 'timeout', expanded: 'n-2'),
+    states: const {},
+  ),
+  ScreenCase(
+    name: 'backlog picker · nothing written',
+    ready: () => backlogPickerScreen(nothingWritten: true),
+    states: const {},
+  ),
+  ScreenCase(
+    name: 'backlog picker · smaller areas',
+    ready: () => backlogPickerScreen(view: BacklogView.smallerAreas),
+    states: const {},
+  ),
   ScreenCase(name: 'first run', ready: _firstRunScreen, states: const {}),
   ScreenCase(
     name: 'command result',
@@ -15099,7 +15150,7 @@ RouteChangeReport _routeChangeReport() => const RouteChangeReport(
 Widget _usageMenuScreen({StateKind? state}) {
   const rows = [
     UsageMenuRow(
-      provider: 'ollama-cloud',
+      provider: 'Ollama Cloud',
       age: '4m',
       windows: [
         UsageMenuWindow(label: '5 hours', fraction: .72, resetAt: '14:00'),
@@ -15107,7 +15158,7 @@ Widget _usageMenuScreen({StateKind? state}) {
       ],
     ),
     UsageMenuRow(
-      provider: 'ollama-cloud-pro',
+      provider: 'Ollama Cloud Pro',
       plan: 'pro',
       age: '4m',
       windows: [
@@ -15119,12 +15170,21 @@ Widget _usageMenuScreen({StateKind? state}) {
       ],
     ),
     UsageMenuRow(
-      provider: 'chatgpt',
+      provider: 'Chatgpt',
       plan: 'plus',
       age: '2m',
       windows: [
         UsageMenuWindow(label: '5 hours', fraction: .94, resetAt: '12:41'),
         UsageMenuWindow(label: 'week', fraction: .5, resetAt: 'Wed'),
+      ],
+    ),
+    UsageMenuRow(
+      provider: 'Claude agent',
+      plan: 'pro',
+      age: '3m',
+      windows: [
+        UsageMenuWindow(label: '5 hours', fraction: .48, resetAt: '16:20'),
+        UsageMenuWindow(label: 'week', fraction: .341, resetAt: 'Sun'),
       ],
     ),
   ];

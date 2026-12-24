@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../model/provider_usage_model.dart';
+import '../../model/provider_words.dart';
 import '../kit/kit.dart';
 
 /// The plan-usage popover's rows: one per provider that reports, with each
@@ -31,7 +32,7 @@ List<UsageMenuRow> planUsageRows(ProviderUsageModel model) {
       ].join(' · ');
       rows.add(
         UsageMenuRow(
-          provider: provider.provider,
+          provider: providerDisplayName(provider.provider),
           plan: provider.plan,
           age: age,
           windows: [
@@ -120,19 +121,19 @@ class _PlanUsageIndicatorState extends State<PlanUsageIndicator> {
         child: TapRegion(
           groupId: info.tapRegionGroupId,
           onTapOutside: (_) => _menu.close(),
-          child: ListenableBuilder(
-            listenable: widget.model,
-            builder: (context, _) => UsageMenu(
-              maxHeight: (info.overlaySize.height - below.dy - Space.s16).clamp(
-                0.0,
-                double.infinity,
+          child: Appear(
+            child: ListenableBuilder(
+              listenable: widget.model,
+              builder: (context, _) => UsageMenu(
+                maxHeight: (info.overlaySize.height - below.dy - Space.s16)
+                    .clamp(0.0, double.infinity),
+                rows: planUsageRows(widget.model),
+                loading: !widget.model.loaded && widget.model.error == null,
+                error: widget.model.error,
+                onRetry: () => unawaited(widget.model.read()),
+                stale: widget.model.stale,
+                staleAge: widget.model.oldestAge ?? '10m',
               ),
-              rows: planUsageRows(widget.model),
-              loading: !widget.model.loaded && widget.model.error == null,
-              error: widget.model.error,
-              onRetry: () => unawaited(widget.model.read()),
-              stale: widget.model.stale,
-              staleAge: widget.model.oldestAge ?? '10m',
             ),
           ),
         ),

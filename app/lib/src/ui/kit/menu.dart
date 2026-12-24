@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'motion.dart';
 import 'press.dart';
 import 'vocabulary.dart';
 
@@ -142,58 +143,60 @@ class _MenuState extends State<Menu> {
                   },
                   child: FocusScope(
                     node: _panel,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: e.bg,
-                        border: Border.all(
-                          color: e.border,
-                          width: Sizes.border,
+                    child: Appear(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: e.bg,
+                          border: Border.all(
+                            color: e.border,
+                            width: Sizes.border,
+                          ),
+                          borderRadius: BorderRadius.circular(Radii.panel),
                         ),
-                        borderRadius: BorderRadius.circular(Radii.panel),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(Space.s4),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Flexible(
-                              child: RawScrollbar(
-                                child: SingleChildScrollView(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      for (final choice in widget.choices)
-                                        _Item(
-                                          choice,
-                                          onSelect: choice.onSelect == null
-                                              ? null
-                                              : () {
-                                                  _controller.close();
-                                                  choice.onSelect!();
-                                                },
-                                        ),
-                                    ],
+                        child: Padding(
+                          padding: const EdgeInsets.all(Space.s4),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Flexible(
+                                child: RawScrollbar(
+                                  child: SingleChildScrollView(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        for (final choice in widget.choices)
+                                          _Item(
+                                            choice,
+                                            onSelect: choice.onSelect == null
+                                                ? null
+                                                : () {
+                                                    _controller.close();
+                                                    choice.onSelect!();
+                                                  },
+                                          ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                            if ((widget.footer ?? '').trim().isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  Space.s8,
-                                  Space.s6,
-                                  Space.s8,
-                                  Space.s4,
+                              if ((widget.footer ?? '').trim().isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    Space.s8,
+                                    Space.s6,
+                                    Space.s8,
+                                    Space.s4,
+                                  ),
+                                  child: Text(
+                                    widget.footer!,
+                                    style: e.small.tint(e.muted),
+                                  ),
                                 ),
-                                child: Text(
-                                  widget.footer!,
-                                  style: e.small.tint(e.muted),
-                                ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),

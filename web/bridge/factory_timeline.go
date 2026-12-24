@@ -447,6 +447,20 @@ func factoryTimelineClosed(i FactoryItem) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// factoryTimelineEffectDispatched reports whether the effect is still in
+// flight: created and sent, with nothing yet to say it ended.
+func factoryTimelineEffectDispatched(i FactoryItem, effectID string) bool {
+	if effectID == "" {
+		return false
+	}
+	for _, e := range i.Effects {
+		if e.ID == effectID {
+			return e.Status == "dispatched"
+		}
+	}
+	return false
+}
+
 // factoryTimelineCompleted is the `effect_completed` entry naming an effect.
 func factoryTimelineCompleted(i FactoryItem, effectID string) (time.Time, bool) {
 	if effectID == "" {
@@ -520,6 +534,35 @@ func factoryTimelineDecisions(i FactoryItem) []contract.FactoryTimelineSpan {
 			// Neither an end nor a clear: the journal cannot say how long the
 			// person was waited on, so it is served as no span rather than as one
 			// that never closes.
+			continue
+		}
+		spans = append(spans, span)
+	}
+	// A worker's permission wait is the person's time, cut out of the step it
+	// was dispatched for. It ends when the journal saw the wait settle, or
+	// where the effect ended, whichever is first; with neither, it is open
+	// only while the effect is still dispatched.
+	for n, ev := range i.History {
+		if ev.Kind != factoryEventWorkerPermission {
+			continue
+		}
+		span := contract.FactoryTimelineSpan{Kind: contract.FactorySpanPerson, Start: ev.At, EffectID: ev.EffectID}
+		end, found := time.Time{}, false
+		for _, later := range i.History[n+1:] {
+			if later.Kind == factoryEventWorkerPermissionSettled && later.EffectID == ev.EffectID {
+				end, found = later.At, true
+				break
+			}
+		}
+		if completed, ok := factoryTimelineCompleted(i, ev.EffectID); ok && (!found || completed.Before(end)) {
+			end, found = completed, true
+		}
+		if found {
+			if !end.After(span.Start) {
+				continue
+			}
+			span.End = end
+		} else if !factoryTimelineEffectDispatched(i, ev.EffectID) {
 			continue
 		}
 		spans = append(spans, span)

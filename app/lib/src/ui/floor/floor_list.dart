@@ -130,7 +130,16 @@ class FloorList extends StatefulWidget {
     this.onPick,
     this.pickFailure,
     this.selectionBar,
+    this.motionScope,
+    this.still = false,
   });
+
+  /// What the list is narrowed to, how it is grouped and which hosts it
+  /// reads: a change of it redraws the list at once, with nothing moving.
+  final Object? motionScope;
+
+  /// The data is stale, so nothing moves.
+  final bool still;
 
   /// The list column beside an open page (studio-work-layout W2): narrow rows
   /// with no buttons, and no header of its own.
@@ -232,6 +241,9 @@ class _FloorListState extends State<FloorList> {
 
   /// One line shown after `a` declines a destructive or multi-choice row.
   String? _notice;
+
+  /// What moves as rows come, go and change group.
+  late final _changes = RowChanges(onSettled: () => setState(() {}));
 
   @override
   void initState() {
@@ -407,6 +419,9 @@ class _FloorListState extends State<FloorList> {
             ),
           ?widget.selectionBar,
           _FloorListView(
+            changes: _changes,
+            motionScope: (widget.motionScope, widget.grouping),
+            still: widget.still,
             groups: widget.groups,
             grouping: widget.grouping,
             folded: widget.folded,
@@ -443,6 +458,9 @@ class _FloorListState extends State<FloorList> {
 
 class _FloorListView extends StatelessWidget {
   const _FloorListView({
+    required this.changes,
+    required this.motionScope,
+    required this.still,
     required this.groups,
     required this.grouping,
     required this.folded,
@@ -466,6 +484,9 @@ class _FloorListView extends StatelessWidget {
     this.pickFailure,
   });
 
+  final RowChanges changes;
+  final Object motionScope;
+  final bool still;
   final bool phone;
   final bool column;
   final bool selecting;
@@ -545,8 +566,15 @@ class _FloorListView extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (!phone && !column) _header(context),
-            for (final group in _drawnFloorOrder(groups))
-              _group(context, group, narrow: narrow),
+            ...changes.draw(
+              context,
+              [
+                for (final group in _drawnFloorOrder(groups))
+                  _group(context, group, narrow: narrow),
+              ],
+              scope: motionScope,
+              still: still,
+            ),
           ],
         );
       },
@@ -584,7 +612,7 @@ class _FloorListView extends StatelessWidget {
 
   /// A group: its label, then its rows unless it is folded. Groups are
   /// separated by space and a coloured word, never a border or a box.
-  Widget _group(
+  MotionGroup _group(
     BuildContext context,
     FloorListGroup group, {
     required bool narrow,
@@ -596,43 +624,38 @@ class _FloorListView extends StatelessWidget {
         group.unreadable.isEmpty &&
         group.rows.isNotEmpty &&
         group.rows.every((row) => row.merge == MergePhase.leaving);
-    return RowMotion(
+    return MotionGroup(
+      group.key,
       move: leaving ? RowMove.leaving : RowMove.rest,
-      child: Padding(
-        padding: EdgeInsets.only(bottom: phone ? 0 : Space.s12),
-        child: Column(
-          key: ValueKey(group.key),
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _heading(context, group, folded: isFolded),
-            if (programme && !isFolded) _programmeLines(context, group),
-            if (phone && !isFolded) const Hairline(),
-            if (!isFolded)
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final row in group.rows)
-                    KeyedSubtree(
-                      key:
-                          rowKey?.call(row) ??
-                          ValueKey((row.order.host, row.order.item.id)),
-                      child: RowMotion(
-                        move: rowMoveOf(row.merge),
-                        child: KeyedSubtree(
-                          key: scrollKey?.call(row),
-                          child: _row(context, row, narrow: narrow),
-                        ),
-                      ),
-                    ),
-                  for (final row in group.unreadable)
-                    _unreadableRow(context, row),
-                ],
-              ),
-          ],
-        ),
+      open: !isFolded,
+      footer: phone ? null : const SizedBox(height: Space.s12),
+      heading: Column(
+        key: ValueKey(group.key),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _heading(context, group, folded: isFolded),
+          if (programme && !isFolded) _programmeLines(context, group),
+          if (phone && !isFolded) const Hairline(),
+        ],
       ),
+      items: [
+        for (final row in group.rows)
+          MotionRow(
+            (row.order.host, row.order.item.id),
+            move: rowMoveOf(row.merge),
+            _row(context, row, narrow: narrow),
+            // The screen's and the list's keys are the live row's alone.
+            wrap: (child) => KeyedSubtree(
+              key:
+                  rowKey?.call(row) ??
+                  ValueKey((row.order.host, row.order.item.id)),
+              child: KeyedSubtree(key: scrollKey?.call(row), child: child),
+            ),
+          ),
+        for (final (index, row) in group.unreadable.indexed)
+          MotionRow(('unreadable', index), _unreadableRow(context, row)),
+      ],
     );
   }
 

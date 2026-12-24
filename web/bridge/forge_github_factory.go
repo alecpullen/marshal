@@ -515,12 +515,13 @@ func githubRerunError(err error) error {
 // pushes is a synchronize event, and a new pull_request run tests it against
 // the target as it is now.
 //
-// The head GitHub reports after the update is what the factory journals like
-// any push. A branch the target was already in leaves the head where it was,
-// and the fresh run is the update's own push of nothing: GitHub's 422 "branch
-// cannot be updated" is a conflict the factory repairs itself, so it is
-// ErrFactoryCheckFreshUnsupported and the item goes back as it always did.
-// A 409 says another update is in progress, which is transient: it is left
+// GitHub answers 202 and pushes the merge seconds later, so the pull request is
+// read until its head moves: within that wait the answer is the moved head, and
+// if it has not appeared yet the answer is Pending — the request was accepted,
+// so the fresh run was asked for even though its head is late. A branch GitHub
+// refuses to update (422) is a conflict the factory repairs itself, so it is
+// ErrFactoryCheckFreshUnsupported and the item goes back as it always did. A
+// 409 says another update is in progress, which is transient: it is left
 // uncertain so the next pass asks again, not skipped for the round.
 func (g *githubForge) FreshFactoryCheck(ctx context.Context, repo Repo, pr FactoryPR, check CheckInfo, cred Credential) (FactoryFreshRun, error) {
 	if pr.Number <= 0 || pr.HeadSHA == "" {
@@ -549,16 +550,63 @@ func (g *githubForge) FreshFactoryCheck(ctx context.Context, repo Repo, pr Facto
 		}
 		return FactoryFreshRun{}, err
 	}
-	p, err := g.GetFactoryPR(ctx, repo, pr.Number, cred)
-	if err != nil {
-		return FactoryFreshRun{}, err
+	return g.awaitFreshHead(ctx, repo, pr, cred), nil
+}
+
+const (
+	// factoryFreshHeadPollInterval is how often the pull request is read while
+	// GitHub finishes pushing the merge update-branch accepted.
+	factoryFreshHeadPollInterval = 2 * time.Second
+	// factoryFreshHeadPollTimeout bounds that wait.
+	factoryFreshHeadPollTimeout = 20 * time.Second
+)
+
+// factoryFreshWaitKey is the context key carrying the wait used between reads
+// of a pull request whose fresh run's head is on its way. A test injects a wait
+// that returns at once through it, so the wait takes no time.
+type factoryFreshWaitKey struct{}
+
+// freshRunPoll waits d between reads of a pull request whose fresh run's head
+// has not appeared, or returns when the context ends.
+func freshRunPoll(ctx context.Context, d time.Duration) error {
+	if wait, ok := ctx.Value(factoryFreshWaitKey{}).(func(context.Context, time.Duration) error); ok && wait != nil {
+		return wait(ctx, d)
 	}
-	if p.HeadSHA == pr.HeadSHA {
-		// The branch already had the target in it: the update pushed nothing
-		// and the head stays where it was.
-		return FactoryFreshRun{BaseSHA: p.BaseSHA}, nil
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
 	}
-	return FactoryFreshRun{HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA}, nil
+}
+
+// awaitFreshHead reads the pull request until its head moves from pr.HeadSHA:
+// at once, then every two seconds, for at most twenty seconds. GitHub accepts
+// update-branch and pushes the merge later, so a head that has not appeared
+// within the wait is Pending, not a fresh run that was never asked for. A read
+// that fails during the wait is pending too: the request was accepted.
+func (g *githubForge) awaitFreshHead(ctx context.Context, repo Repo, pr FactoryPR, cred Credential) FactoryFreshRun {
+	base := ""
+	waited := time.Duration(0)
+	for {
+		p, err := g.GetFactoryPR(ctx, repo, pr.Number, cred)
+		if err != nil {
+			return FactoryFreshRun{BaseSHA: base, Pending: true}
+		}
+		base = p.BaseSHA
+		if p.HeadSHA != "" && p.HeadSHA != pr.HeadSHA {
+			return FactoryFreshRun{HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA}
+		}
+		if waited >= factoryFreshHeadPollTimeout {
+			return FactoryFreshRun{BaseSHA: base, Pending: true}
+		}
+		if err := freshRunPoll(ctx, factoryFreshHeadPollInterval); err != nil {
+			return FactoryFreshRun{BaseSHA: base, Pending: true}
+		}
+		waited += factoryFreshHeadPollInterval
+	}
 }
 
 // ReadFactoryCheck reads one check's conclusion on a commit that is not the

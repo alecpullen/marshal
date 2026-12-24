@@ -564,6 +564,10 @@ type State struct {
 	turnQuota *schema.QuotaInfo
 	title     string
 	titleSet  bool
+	// turnRole is the role this conversation's own turns are routed as, when
+	// the conversation has a model slot of its own. Empty routes each turn by
+	// its task class. Set once at construction and never changed.
+	turnRole routing.AgentRole
 
 	// Task 5: work gate for shutdown sequencing. workMu protects
 	// quiescing and is paired with workWG so BeginQuiesce can set the
@@ -995,6 +999,22 @@ func (s *State) restoreTitle() {
 // the default subagent nesting level (depth 0 = top-level agent) when
 // building a child session.
 type Option func(*State)
+
+// WithTurnRole names the role this session's own turns are routed as, for a
+// conversation that has a model slot of its own. Empty routes each turn by its
+// task class.
+func WithTurnRole(role routing.AgentRole) Option {
+	return func(s *State) {
+		s.turnRole = role
+	}
+}
+
+// TurnRole is the role set by WithTurnRole, or empty.
+func (s *State) TurnRole() routing.AgentRole {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.turnRole
+}
 
 // WithDepth sets the subagent nesting depth for a new State. The default
 // (zero value) is a top-level agent; a child subagent session passes its

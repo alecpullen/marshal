@@ -147,6 +147,42 @@ class _NewProjectFormState extends State<NewProjectForm> {
             onChanged: model.setUrl,
           ),
           const SizedBox(height: Space.s16),
+          Text('Credential', style: e.small.tint(e.muted)),
+          const SizedBox(height: Space.s6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Menu(
+              choices: [
+                MenuChoice(
+                  "Host's own git",
+                  'Clone with ${model.host}’s own SSH keys and credential '
+                      'helpers',
+                  onSelect: () => model.selectCredential(null),
+                ),
+                for (final choice in model.credentials)
+                  MenuChoice(
+                    choice.id,
+                    '${choice.kind}'
+                    '${choice.set ? '' : ' · its secret is missing'}',
+                    onSelect: () => model.selectCredential(choice.id),
+                  ),
+              ],
+              anchor: (context, toggle) => Btn(
+                model.credential ?? "Host's own git",
+                icon: Glyphs.chevron_down,
+                onTap: working ? null : toggle,
+              ),
+            ),
+          ),
+          if (model.credentialsFailure != null) ...[
+            const SizedBox(height: Space.s6),
+            Text(
+              '${model.host} did not list its credentials: '
+              '${model.credentialsFailure}. The clone uses its own git setup.',
+              style: e.small.tint(e.muted),
+            ),
+          ],
+          const SizedBox(height: Space.s16),
         ],
         if (way != NewProjectWay.existing) ...[
           Field(
@@ -181,7 +217,10 @@ class _NewProjectFormState extends State<NewProjectForm> {
           ),
         ],
         const SizedBox(height: Space.s12),
-        Text(_explain(way, model.host), style: e.small.tint(e.muted)),
+        Text(
+          _explain(way, model.host, model.credential),
+          style: e.small.tint(e.muted),
+        ),
         if (model.loading) ...[
           const SizedBox(height: Space.s12),
           Text(
@@ -212,6 +251,11 @@ class _NewProjectFormState extends State<NewProjectForm> {
         if (failure != null) ...[
           const SizedBox(height: Space.s12),
           Text(failure, style: e.small.tint(e.err)),
+          if (NewProjectModel.authHint(failure, model.credential)
+              case final hint?) ...[
+            const SizedBox(height: Space.s4),
+            Text(hint, style: e.small.tint(e.muted)),
+          ],
         ],
         const SizedBox(height: Space.s20),
         Row(
@@ -246,14 +290,19 @@ class _NewProjectFormState extends State<NewProjectForm> {
     NewProjectWay.existing => 'Add the folder on $host as a project',
   };
 
-  static String _explain(NewProjectWay way, String host) => switch (way) {
-    NewProjectWay.blank =>
-      'An empty git repository, with no commit yet. The folder must be new '
-          'or empty.',
-    NewProjectWay.clone =>
-      '$host clones with its own git setup: its SSH keys and credential '
-          'helpers. Closing this sheet does not stop the clone.',
-    NewProjectWay.existing =>
-      'The folder is added as it is: nothing in it is changed.',
-  };
+  static String _explain(NewProjectWay way, String host, String? credential) =>
+      switch (way) {
+        NewProjectWay.blank =>
+          'An empty git repository, with no commit yet. The folder must be new '
+              'or empty.',
+        NewProjectWay.clone when credential != null =>
+          '$host clones with the credential $credential: its own git config '
+              'and SSH keys are not used. Closing this sheet does not stop '
+              'the clone.',
+        NewProjectWay.clone =>
+          '$host clones with its own git setup: its SSH keys and credential '
+              'helpers. Closing this sheet does not stop the clone.',
+        NewProjectWay.existing =>
+          'The folder is added as it is: nothing in it is changed.',
+      };
 }

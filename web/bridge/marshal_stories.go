@@ -71,6 +71,8 @@ func marshalStoryEventLine(ev FactoryEvent, effects map[string]string) (contract
 			return contract.MarshalStoryLine{}, false
 		}
 		line.Kind, line.Text, line.By = contract.MarshalStoryReady, "Ready to merge", contract.MarshalStoryByFactory
+	case "ci_fresh_failed":
+		line.Kind, line.Text, line.By = contract.MarshalStoryChecks, "Its checks failed again after a fresh run, so it is being repaired", contract.MarshalStoryByFactory
 	case "completion_merge_confirmed":
 		line.Kind, line.Text, line.By = contract.MarshalStoryMerged, "Merged", contract.MarshalStoryByPerson
 	case "pr_closed":

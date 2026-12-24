@@ -259,6 +259,8 @@ type Host struct {
 	// survive a session swap.
 	usageStore *provider.UsageStore
 	usagePoll  *provider.UsagePoller
+	// agentUsage holds each configured external agent's newest plan reading.
+	agentUsage *agentUsages
 }
 
 // Session is one conversation over a session.State.
@@ -465,6 +467,12 @@ func New(d Deps) (*Host, *Session) {
 	if h.usagePoll == nil {
 		h.usagePoll = &provider.UsagePoller{}
 	}
+	h.agentUsage = newAgentUsages(func() string {
+		if st := h.currentState(); st != nil {
+			return st.WorkingDir
+		}
+		return ""
+	})
 	return h, sess
 }
 

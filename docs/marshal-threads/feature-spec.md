@@ -167,9 +167,11 @@ remembered the thread after its program was restarted.
   updates as they change. It can be closed and reopened. On the phone a row at the
   top, "Spec and 3 plans", opens it as a page.
 - **T22. Documents belong to the thread.** The daemon stores them in the thread's
-  own folder, each save as a new version. A thread needs no checkout. A document
-  has a kind (spec or plan), a title and Markdown text up to the factory's plan
-  size limit.
+  own folder, each save as a new version. A thread needs no checkout: when a
+  project has a registered repository it reads a clean copy of the branch the
+  factory builds from, fetched when its agent starts, and otherwise it reads the
+  project's folder. A document has a kind (spec or plan), a title and Markdown
+  text up to the factory's plan size limit.
 - **T23. Comments.** The person selects a line or paragraph and writes a comment.
   Comments collect in the message box as quoted lines and go with the next
   message, so Marshal answers them in the transcript. A comment is shown on the

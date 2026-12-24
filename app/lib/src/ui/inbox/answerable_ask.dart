@@ -79,9 +79,23 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   /// by question index.
   final _answers = <int, TextEditingController>{};
 
+  /// The chosen option indexes of each question, by question index. For a
+  /// question offering answers, the last index is "Something else".
+  final _chosen = <int, Set<int>>{};
+
+  /// Whether "Something else" is open for each question, by question index.
+  final _other = <int, bool>{};
+
   /// The action this ask was last answered with, so a failure's retry posts
   /// the same one rather than guessing.
   model.AskAction? _lastAction;
+
+  /// The words of the last free reply, so a failure's retry sends them again.
+  String? _lastReplyText;
+
+  /// Whether an answer this card sent is still in flight. It guards a second
+  /// tap before the ask's own state catches up.
+  bool _busy = false;
 
   @override
   void initState() {
@@ -91,6 +105,12 @@ class _AnswerableAskState extends State<AnswerableAsk> {
         widget.ask.actions.any(
           (action) => action.kind == model.AskActionKind.reply,
         );
+  }
+
+  @override
+  void didUpdateWidget(AnswerableAsk oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.ask.state != model.AskState.sending) _busy = false;
   }
 
   @override
@@ -107,11 +127,70 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   /// Whether the ask wants one answer per question, collected together.
   bool get _many => _ask.questions.length > 1;
 
+  /// Whether this placement draws a lone question's offered answers as rows.
+  bool get _listsHere => switch (widget.placement) {
+    AskPlacement.inbox || AskPlacement.detail || AskPlacement.thread => true,
+    AskPlacement.overview || AskPlacement.deck => false,
+  };
+
+  /// Whether [ask] is one question that offers answers, drawn as a list here.
+  bool _loneOptions(model.Ask ask) =>
+      ask.kind == model.AskKind.question &&
+      ask.questions.length == 1 &&
+      ask.questions.first.options.isNotEmpty &&
+      _listsHere;
+
+  /// Whether the ask's questions are drawn under the card as fields and lists.
+  bool _fieldsShown(model.Ask ask) =>
+      _many && widget.placement != AskPlacement.overview;
+
+  Set<int> _chosenAt(int index) => _chosen.putIfAbsent(index, () => <int>{});
+
+  bool _otherAt(int index) => _other[index] ?? false;
+
+  bool _sending(model.Ask ask) => ask.state == model.AskState.sending || _busy;
+
+  /// Whether [question] has an answer: a chosen row or words in its field.
+  bool _questionAnswered(model.AskQuestion question, int index) {
+    final text = _answerFields(index).text.trim();
+    if (question.options.isEmpty) return text.isNotEmpty;
+    final chosen = _chosen[index] ?? const <int>{};
+    if (question.multi) {
+      if (chosen.any((row) => row < question.options.length)) return true;
+      return _otherAt(index) && text.isNotEmpty;
+    }
+    if (chosen.isEmpty) return false;
+    final row = chosen.first;
+    if (row < question.options.length) return true;
+    return _otherAt(index) && text.isNotEmpty;
+  }
+
+  /// One question's answer as the agent reads it: chosen options' wire values
+  /// in the options' order, then the typed words as one more answer.
+  String _answerValue(model.AskQuestion question, int index) {
+    final text = _answerFields(index).text.trim();
+    if (question.options.isEmpty) return text;
+    final chosen = _chosen[index] ?? const <int>{};
+    if (question.multi) {
+      return [
+        for (var row = 0; row < question.options.length; row++)
+          if (chosen.contains(row)) question.options[row].value,
+        if (_otherAt(index) && text.isNotEmpty) text,
+      ].join(', ');
+    }
+    if (chosen.isEmpty) return '';
+    final row = chosen.first;
+    if (row < question.options.length) return question.options[row].value;
+    return _otherAt(index) ? text : '';
+  }
+
   @override
   Widget build(BuildContext context) {
     final ask = _ask;
     final sending = ask.state == model.AskState.sending;
     final failed = ask.state == model.AskState.failed;
+    final fields = _fieldsShown(ask);
+    final lone = _loneOptions(ask);
     // On a narrow layout the card's source line is the first thing ellipsized
     // away, and the host that owns the ask is the one fact an answer must not
     // lose (F13). It is drawn above the card, and so above the approval's
@@ -131,21 +210,20 @@ class _AnswerableAskState extends State<AnswerableAsk> {
           ),
         AskCard(
           kind: _kind(ask.kind),
-          title: ask.title,
-          body: ask.body.isEmpty ? null : ask.body,
+          title: fields ? '${ask.questions.length} questions' : ask.title,
+          body: fields || lone || ask.body.isEmpty ? null : ask.body,
           waiting: sending ? 'sending…' : relativeAge(ask.since, widget.now),
           waitingSince: ask.since.toLocal().toString(),
           source: ask.provenance,
           onOpenSource: widget.onOpenSource,
           placement: widget.placement,
           showHeader: widget.showHeader,
-          actions: _actions(ask),
+          actions: fields || lone ? const [] : _actions(ask),
         ),
         // The Overview has no room to collect them: it offers Open inbox
         // instead, so its fields are never drawn.
-        if (_many && widget.placement != AskPlacement.overview)
-          _questionFields(ask),
-        if (_replying) _replyField(ask),
+        if (fields) _questionFields(ask) else if (lone) _loneQuestion(ask),
+        if (!lone && _replying) _replyField(ask),
         if (failed) _failure(ask),
       ],
     );
@@ -225,10 +303,9 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   /// Every question is answered before anything is sent: the agent wants one
   /// answer per question, in the request's order, and reads a short list as
   /// a decline (`internal/acp/questions.go`), so a card that collected only
-  /// some of them would silently lose the whole request. The kit has no
-  /// single-select control (§10), so each answer is typed, with the request's
-  /// own options named as the field's hint; a typed label is sent as its
-  /// option's wire value.
+  /// some of them would silently lose the whole request. Each question's
+  /// offered answers are rows (design-system.md §10, `OptionList`) with
+  /// "Something else" last; a question that offers none keeps its field.
   Widget _questionFields(model.Ask ask) {
     return Padding(
       padding: const EdgeInsets.only(top: Space.s8, left: Space.s12),
@@ -237,13 +314,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
         children: [
           for (final (index, question) in ask.questions.indexed) ...[
             if (index > 0) const SizedBox(height: Space.s12),
-            Field(
-              label: question.text,
-              controller: _answerFields(index),
-              hint: _answerHint(question),
-              enabled: ask.state != model.AskState.sending,
-              onChanged: (_) => setState(() {}),
-            ),
+            _questionBlock(ask, question, index, showText: true),
           ],
           const SizedBox(height: Space.s12),
           Wrap(
@@ -259,6 +330,209 @@ class _AnswerableAskState extends State<AnswerableAsk> {
         ],
       ),
     );
+  }
+
+  /// One lone question that offers answers, with its rows under the card.
+  Widget _loneQuestion(model.Ask ask) {
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.s8, left: Space.s12),
+      child: _questionBlock(
+        ask,
+        ask.questions.first,
+        0,
+        showText: false,
+        lone: true,
+      ),
+    );
+  }
+
+  /// One question, drawn once: its words, its offered answers as rows with
+  /// "Something else" last, and the field its own words go in.
+  Widget _questionBlock(
+    model.Ask ask,
+    model.AskQuestion question,
+    int index, {
+    required bool showText,
+    bool lone = false,
+  }) {
+    final e = Ember.of(context);
+    final sending = _sending(ask);
+    if (question.options.isEmpty) {
+      return Field(
+        label: question.text,
+        controller: _answerFields(index),
+        enabled: !sending,
+        onChanged: (_) => setState(() {}),
+      );
+    }
+    final children = <Widget>[
+      if (showText) ...[
+        Text(question.text, style: e.body),
+        const SizedBox(height: Space.s8),
+      ],
+      OptionList(
+        options: [
+          for (final option in question.options)
+            OptionItem(option.label, description: option.description),
+          const OptionItem('Something else'),
+        ],
+        chosen: _chosenAt(index),
+        several: question.multi,
+        onChoose: sending
+            ? null
+            : (row) => _chooseRow(ask, question, index, row, lone: lone),
+      ),
+    ];
+    if (_otherAt(index)) {
+      children.add(const SizedBox(height: Space.s8));
+      children.add(
+        Field(
+          label: 'Your answer',
+          controller: _answerFields(index),
+          enabled: !sending,
+          autofocus: true,
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) {
+            if (lone && !question.multi) {
+              _sendSomethingElse(ask, question, index);
+            }
+          },
+        ),
+      );
+      if (lone && !question.multi) {
+        children.add(const SizedBox(height: Space.s8));
+        children.add(
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Btn.primary(
+              'Send',
+              onTap: sending || !_questionAnswered(question, index)
+                  ? null
+                  : () => _sendSomethingElse(ask, question, index),
+            ),
+          ),
+        );
+      }
+    }
+    if (lone && question.multi) {
+      children.add(const SizedBox(height: Space.s8));
+      children.add(
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Btn.primary(
+            'Answer',
+            onTap: sending || !_questionAnswered(question, index)
+                ? null
+                : () => _sendLoneMulti(ask, question, index),
+          ),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+
+  /// A row of one question's list was pressed: an offered answer or
+  /// "Something else".
+  void _chooseRow(
+    model.Ask ask,
+    model.AskQuestion question,
+    int index,
+    int row, {
+    required bool lone,
+  }) {
+    if (_sending(ask)) return;
+    final somethingElse = row >= question.options.length;
+    setState(() {
+      final chosen = _chosenAt(index);
+      if (somethingElse) {
+        if (question.multi) {
+          if (_otherAt(index)) {
+            _other[index] = false;
+            chosen.remove(row);
+          } else {
+            _other[index] = true;
+            chosen.add(row);
+          }
+        } else {
+          chosen
+            ..clear()
+            ..add(row);
+          _other[index] = true;
+        }
+      } else if (question.multi) {
+        if (!chosen.remove(row)) chosen.add(row);
+      } else {
+        chosen
+          ..clear()
+          ..add(row);
+        _other[index] = false;
+      }
+    });
+    if (lone && !question.multi && !somethingElse) {
+      _sendLoneOption(ask, question, row);
+    }
+  }
+
+  /// Choosing an answer of a lone single-choice question sends it at once,
+  /// through the option action its button used.
+  void _sendLoneOption(model.Ask ask, model.AskQuestion question, int row) {
+    if (_sending(ask)) return;
+    final option = question.options[row];
+    final action = ask.actions
+        .where(
+          (action) =>
+              action.kind == model.AskActionKind.option &&
+              action.label == option.label,
+        )
+        .firstOrNull;
+    if (action == null) return;
+    final tap = _tap(ask, action);
+    if (tap == null) return;
+    _markBusy();
+    tap();
+  }
+
+  /// "Something else" on a lone single-choice question sends its typed words
+  /// through the reply action.
+  void _sendSomethingElse(
+    model.Ask ask,
+    model.AskQuestion question,
+    int index,
+  ) {
+    if (_sending(ask)) return;
+    final text = _answerFields(index).text.trim();
+    if (text.isEmpty) return;
+    final reply = ask.actions
+        .where((action) => action.kind == model.AskActionKind.reply)
+        .firstOrNull;
+    if (reply == null) return;
+    _lastAction = reply;
+    _lastReplyText = text;
+    _markBusy();
+    widget.onAnswer?.call(ask, reply, reply: text);
+  }
+
+  /// A lone question that takes several answers sends them all, joined, as
+  /// one reply.
+  void _sendLoneMulti(model.Ask ask, model.AskQuestion question, int index) {
+    if (_sending(ask) || !_questionAnswered(question, index)) return;
+    final reply = ask.actions
+        .where((action) => action.kind == model.AskActionKind.reply)
+        .firstOrNull;
+    if (reply == null) return;
+    final text = _answerValue(question, index);
+    _lastAction = reply;
+    _lastReplyText = text;
+    _markBusy();
+    widget.onAnswer?.call(ask, reply, reply: text);
+  }
+
+  void _markBusy() {
+    if (!mounted) return;
+    setState(() => _busy = true);
   }
 
   /// What an open action leads to: the item it names when it names one, else
@@ -290,44 +564,37 @@ class _AnswerableAskState extends State<AnswerableAsk> {
       if (tap != null) return tap;
     }
     if (widget.onAnswer == null) return null;
-    if (ask.state == model.AskState.sending) return null;
+    if (_sending(ask)) return null;
     if (action.kind == model.AskActionKind.answer && !_complete(ask)) {
       return null;
     }
     return () => _choose(ask, action);
   }
 
-  /// The hint under a question's field: the answers the request offers, and
-  /// that several may be named.
-  static String? _answerHint(model.AskQuestion question) {
-    if (question.options.isEmpty) return null;
-    final labels = [for (final option in question.options) option.label];
-    final list = labels.join(' · ');
-    return question.multi ? '$list · several, comma-separated' : list;
-  }
-
   TextEditingController _answerFields(int index) =>
       _answers.putIfAbsent(index, TextEditingController.new);
 
-  /// The answer collected for one question.
-  String _answerAt(int index) => _answerFields(index).text.trim();
-
   /// Whether every question of [ask] has an answer.
-  bool _complete(model.Ask ask) =>
-      [for (var i = 0; i < ask.questions.length; i++) _answerAt(i)]
-          .every((answer) => answer.isNotEmpty);
+  bool _complete(model.Ask ask) => [
+    for (var i = 0; i < ask.questions.length; i++)
+      _questionAnswered(ask.questions[i], i),
+  ].every((answered) => answered);
 
   /// Posts the answer collected for every question, in the request's order.
   void _submit(model.Ask ask) {
     final action = ask.actions
         .where((action) => action.kind == model.AskActionKind.answer)
         .firstOrNull;
-    if (action == null || !_complete(ask)) return;
+    if (action == null || _sending(ask) || !_complete(ask)) return;
     _lastAction = action;
+    _markBusy();
     widget.onAnswer?.call(
       ask,
       action,
-      answers: [for (var i = 0; i < ask.questions.length; i++) _answerAt(i)],
+      answers: [
+        for (var i = 0; i < ask.questions.length; i++)
+          _answerValue(ask.questions[i], i),
+      ],
     );
   }
 
@@ -357,6 +624,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
       }
     }
     _lastAction = action;
+    _markBusy();
     widget.onAnswer?.call(ask, action);
   }
 
@@ -393,10 +661,14 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   }
 
   void _sendReply(model.Ask ask, model.AskAction? reply) {
-    if (reply == null) return;
+    if (reply == null || _sending(ask)) return;
     _lastAction = reply;
+    _lastReplyText = _reply.text;
+    setState(() {
+      _busy = true;
+      _replying = false;
+    });
     widget.onAnswer?.call(ask, reply, reply: _reply.text);
-    setState(() => _replying = false);
   }
 
   /// What went wrong, and the one action a failure offers: the same answer
@@ -432,9 +704,16 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     if (action.kind == model.AskActionKind.reply) {
       // A reply carries words, and the field still holds them: posting the
       // action alone would be an empty answer, which the model drops.
-      widget.onAnswer?.call(ask, action, reply: _reply.text);
+      final words = _lastReplyText ?? _reply.text;
+      if (words.trim().isEmpty) return;
+      _lastAction = action;
+      _lastReplyText = words;
+      _markBusy();
+      widget.onAnswer?.call(ask, action, reply: words);
       return;
     }
+    _lastAction = action;
+    _markBusy();
     widget.onAnswer?.call(ask, action);
   }
 

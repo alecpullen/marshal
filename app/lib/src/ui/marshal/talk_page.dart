@@ -347,7 +347,8 @@ class _TalkPageState extends State<TalkPage> {
 
   void _release() {
     _store
-      ?..stop()
+      ?..removeListener(_storeChanged)
+      ..stop()
       ..dispose();
     _composer?.dispose();
     _options?.dispose();
@@ -356,6 +357,12 @@ class _TalkPageState extends State<TalkPage> {
     _composer = null;
     _options = null;
     _view = null;
+  }
+
+  /// A store's status changed: what the page draws in place of an empty
+  /// transcript depends on it.
+  void _storeChanged() {
+    if (mounted) setState(() {});
   }
 
   /// Builds what reads the thread's session once it has one, and follows the
@@ -380,7 +387,9 @@ class _TalkPageState extends State<TalkPage> {
       final store =
           widget.storeFor?.call(session) ??
           widget.desk.storeFor(host, thread.id, session);
-      _store = store..start();
+      _store = store;
+      store.addListener(_storeChanged);
+      store.start();
       _options = widget.desk.optionsFor(host, session);
       unawaited(_options!.refresh());
     } else if (_running != running) {
@@ -814,12 +823,21 @@ class _TalkPageState extends State<TalkPage> {
     final progress = _progress;
     final lines = progress?.lines ?? const <ProgressEntry>[];
 
+    final failed = store != null && store.status == StackStatus.error;
+    final storeFailure = failed
+        ? store.failure ?? 'This thread could not be opened.'
+        : null;
+    final held = store != null && store.roots.isNotEmpty;
     final note = [
       if (thread.done ?? false) 'Every work item has merged or closed.',
       if (thread.restartedAt != null)
         'This thread was started again, and its earlier turns are gone.',
-      if (thread.state == ThreadState.threadFailed) thread.line,
+      if (thread.state == ThreadState.threadFailed &&
+          thread.line != storeFailure)
+        thread.line,
     ];
+    final opening =
+        store != null && store.status == StackStatus.loading && !held;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -830,6 +848,22 @@ class _TalkPageState extends State<TalkPage> {
                   child: thread.state == ThreadState.threadWorking
                       ? const StateMessage.loading()
                       : card ?? StateMessage.empty(message: thread.line),
+                )
+              : failed && !held
+              ? Padding(
+                  padding: const EdgeInsets.all(Space.s24),
+                  child: StateMessage.error(
+                    message: storeFailure!,
+                    retry: StateAction(
+                      'Try again',
+                      onTap: () => unawaited(store.reopen()),
+                    ),
+                  ),
+                )
+              : opening
+              ? const Padding(
+                  padding: EdgeInsets.all(Space.s24),
+                  child: StateMessage.loading(),
                 )
               : Transcript(
                   turnFooter: lines.isEmpty
@@ -877,6 +911,24 @@ class _TalkPageState extends State<TalkPage> {
                   ],
                   for (final line in note) ...[
                     Text(line, style: e.small.tint(e.muted)),
+                    const SizedBox(height: Space.s8),
+                  ],
+                  if (failed && held) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            storeFailure!,
+                            style: e.small.tint(e.err),
+                          ),
+                        ),
+                        const SizedBox(width: Space.s8),
+                        Btn(
+                          'Try again',
+                          onTap: () => unawaited(store.reopen()),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: Space.s8),
                   ],
                   if (progress?.loading ?? false) ...[

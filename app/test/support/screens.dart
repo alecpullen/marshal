@@ -4532,6 +4532,38 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'threads · waiting one question',
+    ready: () => talkWaitingScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkWaitingScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · waiting two questions',
+    ready: () => talkWaitingScreen(questions: 2),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkWaitingScreen(questions: 2, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · could not open',
+    ready: () => talkFailedScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkFailedScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · opening',
+    ready: () => talkOpeningScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkOpeningScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'threads · documents',
     ready: () => talkPlansScreen(),
     states: {

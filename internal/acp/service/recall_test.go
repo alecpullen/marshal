@@ -1010,3 +1010,103 @@ func TestProjectRecallContextSeparatesMissingFromReadError(t *testing.T) {
 		t.Errorf("storage failure = %v, must not read as ErrSourceUnavailable", err)
 	}
 }
+
+func TestRecallHitsCarryTheTitle(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, state := recallSession(t, database, projectID, "s1", clock.tick)
+	if err := database.UpdateSessionTitle("s1", "Daemon reconnect decision", false); err != nil {
+		t.Fatalf("UpdateSessionTitle: %v", err)
+	}
+	state.AddMessage(session.RoleUser, "the daemon reconnect decision", session.ContentTypePlain)
+	now := time.Now().UTC()
+	recallArchive(t, database, "gen-1", "s1", 1, []db.ArchivedTurn{
+		{TurnSeq: 1, Role: "user", Content: "archived daemon reconnect decision", CreatedAt: now},
+	})
+
+	res, err := sess.Recall(context.Background(), "daemon reconnect", "")
+	if err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if len(res.Hits) < 2 {
+		t.Fatalf("hits = %d, want live and archived: %v", len(res.Hits), hitContents(res.Hits))
+	}
+	for _, h := range res.Hits {
+		if h.Ref.Title != "Daemon reconnect decision" {
+			t.Errorf("hit %v title = %q, want %q", hitContents([]acpwire.RecallHit{h}), h.Ref.Title, "Daemon reconnect decision")
+		}
+	}
+
+	// A context answer carries the title on its own ref and every turn's ref.
+	ctxRes, err := sess.RecallContext(context.Background(), res.Hits[0].Ref, "")
+	if err != nil {
+		t.Fatalf("RecallContext: %v", err)
+	}
+	if ctxRes.Ref.Title != "Daemon reconnect decision" {
+		t.Errorf("context ref title = %q", ctxRes.Ref.Title)
+	}
+	for _, turn := range ctxRes.Turns {
+		if turn.Ref.Title != "Daemon reconnect decision" {
+			t.Errorf("context turn title = %q, want %q", turn.Ref.Title, "Daemon reconnect decision")
+		}
+	}
+}
+
+func TestARecallRefWithAnOldTitleStillOpens(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, state := recallSession(t, database, projectID, "s1", clock.tick)
+	if err := database.UpdateSessionTitle("s1", "Current title", false); err != nil {
+		t.Fatalf("UpdateSessionTitle: %v", err)
+	}
+	state.AddMessage(session.RoleUser, "the daemon reconnect decision", session.ContentTypePlain)
+
+	res, err := sess.Recall(context.Background(), "daemon reconnect", "")
+	if err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if len(res.Hits) != 1 {
+		t.Fatalf("hits = %d, want 1", len(res.Hits))
+	}
+	ref := res.Hits[0].Ref
+	ref.Title = "An older title"
+
+	ctxRes, err := sess.RecallContext(context.Background(), ref, "")
+	if err != nil {
+		t.Fatalf("RecallContext with an old title: %v", err)
+	}
+	if ctxRes.Ref.Title != "Current title" {
+		t.Errorf("context ref title = %q, want the current title", ctxRes.Ref.Title)
+	}
+	if _, err := sess.RecallQuote(context.Background(), []acpwire.RecallRef{ref}, ""); err != nil {
+		t.Fatalf("RecallQuote with an old title: %v", err)
+	}
+}
+
+func TestRecallWithoutTitlesStillAnswers(t *testing.T) {
+	database, projectID := openHistoryTestDB(t)
+	clock := newRecallClock()
+	sess, state := recallSession(t, database, projectID, "s1", clock.tick)
+	if err := database.UpdateSessionTitle("s1", "", false); err != nil {
+		t.Fatalf("UpdateSessionTitle: %v", err)
+	}
+	state.AddMessage(session.RoleUser, "an untitled daemon reconnect note", session.ContentTypePlain)
+
+	res, err := sess.Recall(context.Background(), "daemon reconnect", "")
+	if err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if len(res.Hits) != 1 {
+		t.Fatalf("hits = %d, want 1", len(res.Hits))
+	}
+	if res.Hits[0].Ref.Title != "" {
+		t.Errorf("title = %q, want empty", res.Hits[0].Ref.Title)
+	}
+	ctxRes, err := sess.RecallContext(context.Background(), res.Hits[0].Ref, "")
+	if err != nil {
+		t.Fatalf("RecallContext: %v", err)
+	}
+	if ctxRes.Ref.Title != "" {
+		t.Errorf("context title = %q, want empty", ctxRes.Ref.Title)
+	}
+}

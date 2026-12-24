@@ -1009,6 +1009,53 @@ func TestListSessionsToleratesAnUnreadableBinding(t *testing.T) {
 	}
 }
 
+// TestSessionTitles answers only the titled sessions of one project: an
+// untitled session, a missing session and another project's session are left
+// out.
+func TestSessionTitles(t *testing.T) {
+	db := newTestDB(t)
+	defer db.Close()
+	projectID, err := db.GetOrCreateProject("/proj-titles", "proj-titles")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject: %v", err)
+	}
+	otherProject, err := db.GetOrCreateProject("/proj-other", "proj-other")
+	if err != nil {
+		t.Fatalf("GetOrCreateProject other: %v", err)
+	}
+	now := time.Now().UTC()
+	for _, s := range []struct {
+		id        string
+		projectID int64
+		title     string
+	}{
+		{"s1", projectID, "First title"},
+		{"s2", projectID, ""},
+		{"s3", projectID, "  "},
+		{"s4", otherProject, "Other project"},
+	} {
+		if err := db.CreateSession(s.id, s.projectID, s.title, now); err != nil {
+			t.Fatalf("CreateSession %s: %v", s.id, err)
+		}
+	}
+
+	got, err := db.SessionTitles(projectID, []string{"s1", "s2", "s3", "s4", "missing"})
+	if err != nil {
+		t.Fatalf("SessionTitles: %v", err)
+	}
+	if len(got) != 1 || got["s1"] != "First title" {
+		t.Fatalf("SessionTitles = %v, want only s1:First title", got)
+	}
+
+	empty, err := db.SessionTitles(projectID, nil)
+	if err != nil {
+		t.Fatalf("SessionTitles(nil): %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("SessionTitles(nil) = %v, want empty", empty)
+	}
+}
+
 // TestWorkReportRequiresExactSessionAndReportType pins the report lookup: only
 // the exact (session_id, id) pair whose message carries the subagent-report
 // content type is returned; a wrong session, wrong id or wrong type is an

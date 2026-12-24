@@ -289,6 +289,7 @@ class Transcript extends StatefulWidget {
     this.turnHeader,
     this.turnFooter,
     this.tail,
+    this.empty,
     this.restAtTail = false,
     this.workHeading,
     this.links,
@@ -395,6 +396,11 @@ class Transcript extends StatefulWidget {
 
   /// What is drawn after the last turn, or alone when there is none.
   final Widget? tail;
+
+  /// What is drawn in place of the rows when there are none, above any asks
+  /// and [tail]: a transcript that could not be read says why while the
+  /// thread's card and asks stay reachable (spec F4).
+  final Widget? empty;
 
   /// Whether [tail] is what the transcript opens on: a finished one is then
   /// put at its end rather than at its last answer.
@@ -1715,10 +1721,13 @@ class _TranscriptState extends State<Transcript> {
 
   /// The asks alone, when the transcript has no row to pin them to: the same
   /// [_PinnedAsk] the rows carry, so a thread that has not happened yet still
-  /// offers what is waiting on the person.
+  /// offers what is waiting on the person. What [Transcript.empty] says, when
+  /// the rows are missing rather than not written yet, leads them.
   Widget _asksAlone() {
     final asks = _allAsks;
     final tail = widget.tail;
+    final empty = widget.empty;
+    final lead = empty == null ? 0 : 1;
     return ListView.builder(
       key: _listKey,
       controller: _controller,
@@ -1726,9 +1735,22 @@ class _TranscriptState extends State<Transcript> {
         horizontal: Layout.pageSide,
         vertical: Space.s12,
       ),
-      itemCount: asks.length + (tail == null ? 0 : 1),
+      itemCount: lead + asks.length + (tail == null ? 0 : 1),
       itemBuilder: (context, index) {
-        if (index == asks.length) {
+        if (index < lead) {
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: Layout.reading),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: Space.s24),
+                child: empty,
+              ),
+            ),
+          );
+        }
+        final at = index - lead;
+        if (at == asks.length) {
           return Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
@@ -1737,7 +1759,7 @@ class _TranscriptState extends State<Transcript> {
             ),
           );
         }
-        final ask = asks[index];
+        final ask = asks[at];
         return Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(

@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/transport.dart' show BridgeFailure;
+import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
 import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/model/talk_desk.dart';
 import 'package:marshal_app/src/model/threads_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/talk_page.dart';
@@ -25,12 +27,14 @@ void main() {
   TalkPage page({
     StackStore Function(String session)? storeFor,
     List<Thread>? threads,
+    List<inbox.Ask> asks = const [],
+    TalkDesk? desk,
   }) => TalkPage(
-    desk: talkDesk(threads: threads),
+    desk: desk ?? talkDesk(threads: threads),
     host: 'local',
     id: 't-1',
     now: talkNow,
-    asks: const [],
+    asks: asks,
     storeFor: storeFor,
     onOpen: (_) {},
   );
@@ -42,7 +46,20 @@ void main() {
 
     expect(find.text('This session belongs to someone else.'), findsOneWidget);
     expect(find.text('Try again'), findsOneWidget);
-    expect(find.byType(Transcript), findsNothing);
+    expect(find.byType(Transcript), findsOneWidget);
+  });
+
+  testWidgets('a thread that cannot be opened still offers what waits', (
+    tester,
+  ) async {
+    await pumpTalk(
+      tester,
+      page(storeFor: (_) => talkFailedStore(), asks: [talkWaitingAsk(1)]),
+    );
+
+    expect(find.text('This session belongs to someone else.'), findsOneWidget);
+    expect(find.text('Which columns should it have?'), findsOneWidget);
+    expect(find.text('Name and date'), findsOneWidget);
   });
 
   testWidgets('Try again opens it and draws the transcript', (tester) async {
@@ -115,7 +132,7 @@ void main() {
 
     expect(find.text('This agent was closed while idle.'), findsOneWidget);
     expect(find.text('Reopen'), findsOneWidget);
-    expect(find.byType(Transcript), findsNothing);
+    expect(find.byType(Transcript), findsOneWidget);
   });
 
   testWidgets('a host with no transcript says so instead of nothing', (
@@ -135,7 +152,7 @@ void main() {
 
     expect(find.text('This transcript is not available'), findsOneWidget);
     expect(find.text('This agent has no transcript to read.'), findsOneWidget);
-    expect(find.byType(Transcript), findsNothing);
+    expect(find.byType(Transcript), findsOneWidget);
   });
 
   testWidgets('the reason is written once', (tester) async {

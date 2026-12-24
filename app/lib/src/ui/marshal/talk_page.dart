@@ -844,6 +844,28 @@ class _TalkPageState extends State<TalkPage> {
     ];
     final opening =
         store != null && store.status == StackStatus.loading && !held;
+    // What stands in place of the rows when the transcript has none to draw:
+    // the reason a failed open gives, or the first read still running. The
+    // thread's card and asks are still drawn under it, so a plans approval
+    // or a pending ask does not vanish with the transcript.
+    final empty = store == null
+        ? null
+        : !held && storeReason != null
+        ? StateMessage.error(
+            message: storeReason,
+            retry: StateAction(
+              status == StackStatus.gone ? 'Reopen' : 'Try again',
+              onTap: () => unawaited(store.reopen()),
+            ),
+          )
+        : !held && unsupported
+        ? const StateMessage.unreadable(
+            what: 'This transcript',
+            reason: 'This agent has no transcript to read.',
+          )
+        : opening
+        ? const StateMessage.loading()
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -854,30 +876,6 @@ class _TalkPageState extends State<TalkPage> {
                   child: thread.state == ThreadState.threadWorking
                       ? const StateMessage.loading()
                       : card ?? StateMessage.empty(message: thread.line),
-                )
-              : !held && storeReason != null
-              ? Padding(
-                  padding: const EdgeInsets.all(Space.s24),
-                  child: StateMessage.error(
-                    message: storeReason,
-                    retry: StateAction(
-                      status == StackStatus.gone ? 'Reopen' : 'Try again',
-                      onTap: () => unawaited(store.reopen()),
-                    ),
-                  ),
-                )
-              : !held && unsupported
-              ? const Padding(
-                  padding: EdgeInsets.all(Space.s24),
-                  child: StateMessage.unreadable(
-                    what: 'This transcript',
-                    reason: 'This agent has no transcript to read.',
-                  ),
-                )
-              : opening
-              ? const Padding(
-                  padding: EdgeInsets.all(Space.s24),
-                  child: StateMessage.loading(),
                 )
               : Transcript(
                   turnFooter: lines.isEmpty
@@ -891,6 +889,7 @@ class _TalkPageState extends State<TalkPage> {
                     card: card,
                     waiting: waiting,
                   ),
+                  empty: empty,
                   restAtTail: card != null || waiting.isNotEmpty,
                   workHeading: (ids, duration) => _saved(ids, duration, beside),
                   store: store,

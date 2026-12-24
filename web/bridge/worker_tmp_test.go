@@ -699,3 +699,37 @@ func TestParkingRemovesTheRootInBothPlaces(t *testing.T) {
 		}
 	}
 }
+
+// A worker whose turn failed because a filesystem was full is swept in its own
+// root wherever that root is (S4, R4): a worker still building in the old place
+// after an update gets its stale go-build directories reclaimed too, so the
+// retry does not re-dispatch into the still-full filesystem.
+func TestSweepWorkerTmpForCoversTheOldPlace(t *testing.T) {
+	if procReferencedPaths() == nil {
+		t.Skip("cannot check whether a process holds a go-build directory on this system")
+	}
+	f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
+	f.UseShortWorkerTmp(t.TempDir())
+	if f.workerTmpRoot == "" {
+		t.Fatal("UseShortWorkerTmp did not set a short root")
+	}
+	at := time.Now().Add(-7 * time.Hour)
+	stale := map[string]string{}
+	for _, root := range f.workerTmpRoots() {
+		dir := filepath.Join(root, w.AgentID, "go-build-stale", "b001")
+		stale[root] = filepath.Join(root, w.AgentID, "go-build-stale")
+		workerTmpWriteFile(t, filepath.Join(dir, "x.go"), "failed build output")
+		if err := os.Chtimes(stale[root], at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, bytes := f.SweepWorkerTmpFor(w.AgentID)
+	if removed != len(stale) || bytes <= 0 {
+		t.Fatalf("SweepWorkerTmpFor removed %d dir(s) / %d bytes, want the stale go-build directory in each place", removed, bytes)
+	}
+	for root, dir := range stale {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("the stale go-build directory under %s outlived the sweep: %v", root, err)
+		}
+	}
+}

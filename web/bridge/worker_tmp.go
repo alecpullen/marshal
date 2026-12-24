@@ -283,10 +283,15 @@ func (f *Fleet) SweepWorkerTmpFor(agentID string) (removed int, bytes int64) {
 		referenced: procReferencedPaths(),
 	}
 	removed, bytes = sweep.run()
-	if agentID != "" && f.stateDir != "" && sweep.referenced != nil {
-		n, b := sweep.sweepGoBuild(f.workerTmpDir(agentID), time.Now())
-		removed += n
-		bytes += b
+	if agentID != "" && sweep.referenced != nil {
+		// A worker still running in the old place after an update builds
+		// there, so its own root is reclaimed wherever it is (S4).
+		now := time.Now()
+		for _, root := range f.workerTmpRoots() {
+			n, b := sweep.sweepGoBuild(filepath.Join(root, agentID), now)
+			removed += n
+			bytes += b
+		}
 	}
 	return removed, bytes
 }

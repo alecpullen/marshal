@@ -981,9 +981,12 @@ func (e *Engine) modelOptionName() string {
 // agent names none. It is the value a single model's weekly limit names, which
 // matches an agent route's own "model" option.
 func (e *Engine) modelOptionValue() string {
-	e.mu.Lock()
-	options := slices.Clone(e.options)
-	e.mu.Unlock()
+	// Resolved the way the engine's other readers of the model option resolve
+	// it (offeredNow plus the person's choice), so a session whose answer
+	// named no options yet, or whose change the agent refused, still sends the
+	// value the route pauses the agent under.
+	offered, choices := e.offeredNow()
+	options := e.optionsWith(offered, choices)
 	for _, option := range options {
 		if option.ID == "model" && option.Category == "model" && option.Current != "" {
 			return option.Current
@@ -1409,7 +1412,7 @@ func (e *Engine) lostTurn(err error, stderr func() string) (turnOutcome, string,
 		e.closeConn()
 		return turnLost, "", err
 	}
-	if limit := limitOf(err, e.now(), e.titleNow(), e.modelOptionValue()); limit != nil {
+	if limit := limitOf(err, e.now, e.titleNow, e.modelOptionValue); limit != nil {
 		// The agent's account or service refused the turn for now: the agent
 		// answered, so the turn is lost but not uncertain, and the connection
 		// stays open for the turn sent once the limit resets.

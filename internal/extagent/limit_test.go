@@ -3,11 +3,13 @@ package extagent_test
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"marshal/internal/acpclient/rpc"
+	"marshal/internal/acpwire"
 	"marshal/internal/extagent"
 	"marshal/internal/extagent/extagenttest"
 )
@@ -89,6 +91,45 @@ func TestAModelsOwnLimitNamesTheModel(t *testing.T) {
 				t.Fatalf("limit model = %q, want %q", limit.Limit.Model, tc.model)
 			}
 		})
+	}
+}
+
+// TestAModelsLimitNamesTheSessionsChoice: a session whose answer named no agent
+// options still names the remembered model option with the person's choice in
+// it, so a single model's weekly limit pauses that model only, under the same
+// value the route pauses the agent by.
+func TestAModelsLimitNamesTheSessionsChoice(t *testing.T) {
+	f := newFixture(t)
+	seen := extagent.NewSeenOptions(filepath.Join(f.dir, "agent-options.json"))
+	remembered := make([]acpwire.AgentOption, 0, len(modelAndEffort()))
+	for _, option := range modelAndEffort() {
+		values := make([]acpwire.AgentOptionValue, 0, len(option.Values))
+		for _, value := range option.Values {
+			values = append(values, acpwire.AgentOptionValue{Value: value.Value, Name: value.Name})
+		}
+		remembered = append(remembered, acpwire.AgentOption{
+			ID: option.ID, Category: option.Category, Name: option.Name, Values: values,
+		})
+	}
+	if err := seen.Set("claude-code", "claude", nil, remembered); err != nil {
+		t.Fatalf("Seen.Set: %v", err)
+	}
+	f.setChoice("model", "opus")
+	reset := time.Unix(1000, 0).Add(3 * time.Hour)
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		return "end_turn", rpc.DataError(-32003, "weekly limit", limitData(map[string]any{
+			"poolId":   "seven_day_opus",
+			"resetsAt": reset.UTC().Format(time.RFC3339),
+		}))
+	}
+
+	err := f.run("go")
+	var limit *extagent.LimitError
+	if !errors.As(err, &limit) {
+		t.Fatalf("Run = %v, want a LimitError", err)
+	}
+	if limit.Limit.Model != "opus" {
+		t.Fatalf("limit model = %q, want the session's choice %q", limit.Limit.Model, "opus")
 	}
 }
 

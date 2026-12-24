@@ -12626,6 +12626,7 @@ class FactoryRound {
     this.targetHead,
     this.stepCommits,
     this.freshRuns,
+    this.freshRunFrom,
   });
 
   final int number;
@@ -12693,6 +12694,9 @@ class FactoryRound {
   /// same check failing again is the work's own failure, however far the
   /// target branch has moved since.
   final List<FactoryCheckKey>? freshRuns;
+  /// FreshRunFrom is the head a fresh run was asked for while the head it
+  /// makes has not appeared. The head adopted in its place keeps FreshRuns.
+  final String? freshRunFrom;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -12754,6 +12758,7 @@ class FactoryRound {
         json['freshRuns'],
         (value) => _object(value, FactoryCheckKey.fromJson),
       ),
+      freshRunFrom: json['freshRunFrom'] as String?,
     );
   }
 
@@ -12810,6 +12815,9 @@ class FactoryRound {
       json['freshRuns'] = [
         for (final value in freshRuns!) value.toJson(),
       ];
+    }
+    if (freshRunFrom != null) {
+      json['freshRunFrom'] = freshRunFrom;
     }
     return json;
   }

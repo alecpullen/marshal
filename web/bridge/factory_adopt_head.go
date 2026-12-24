@@ -126,7 +126,17 @@ func factoryRoundAdoptsHead(i *FactoryItem, head string) {
 	if r.HeadSHA == head {
 		return
 	}
+	// A fresh run the forge accepted from this head made the head now being
+	// adopted: the memory of the checks that had their fresh run follows that
+	// head, and only that head may use it (spec N7). Any other adopted head
+	// starts again.
+	keepFresh := r.FreshRunFrom != "" && r.FreshRunFrom == r.HeadSHA
+	fresh := r.FreshRuns
 	factoryRoundMovesTo(r, head)
+	if keepFresh {
+		r.FreshRuns = fresh
+	}
+	r.FreshRunFrom = ""
 	r.TreeSHA = ""
 	r.CI = nil
 	r.CarriedReviewFrom = ""

@@ -164,6 +164,36 @@ func factoryRoundHadFreshRun(r FactoryRound, key FactoryCheckKey) bool {
 	return false
 }
 
+// factoryRoundPendingFreshSince answers when the pending fresh run on the
+// round's head completed, from the newest completed freshrun effect and the
+// journal entry that recorded its completion. The wait ends from that time,
+// so a fresh run whose head never appears does not wait forever.
+func factoryRoundPendingFreshSince(i FactoryItem, r FactoryRound) (time.Time, bool) {
+	if r.FreshRunFrom == "" {
+		return time.Time{}, false
+	}
+	var effectID string
+	at := time.Time{}
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind == "freshrun" && e.Status == "completed" {
+			effectID, at = e.ID, e.CreatedAt
+			break
+		}
+	}
+	if effectID == "" {
+		return time.Time{}, false
+	}
+	for n := len(i.History) - 1; n >= 0; n-- {
+		ev := i.History[n]
+		if ev.Kind == "effect_completed" && ev.EffectID == effectID {
+			at = ev.At
+			break
+		}
+	}
+	return at, true
+}
+
 // factoryRoundFlakyRecorded reports whether the round already records key as
 // flaky: a re-run passed and cleared it.
 func factoryRoundFlakyRecorded(r FactoryRound, key FactoryCheckKey) bool {
@@ -222,6 +252,9 @@ func factoryRoundHeadsMoved(i *FactoryItem, outcome FactoryOutcome, now time.Tim
 		r.Reruns = nil
 		r.TargetWait = nil
 		r.CarriedReviewFrom = ""
+		// A pending fresh run's head has now moved to this one: its memory of
+		// the checks that had the fresh run stays with the round (spec N7).
+		r.FreshRunFrom = ""
 		factoryRoundPrePushPassed(i, now, effectID, outcome)
 		if outcome.Report != nil && outcome.Report.HeadSHA != "" {
 			r.CarriedReviewFrom = outcome.Report.HeadSHA
@@ -354,6 +387,21 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	if len(failed) == 0 {
 		factoryRoundClearTargetWait(i, r, now, "the round's checks no longer fail; the wait on the target ends")
 		return false, ""
+	}
+	// A fresh run the forge accepted whose new head has not appeared yet: the
+	// item waits for the head that request makes and derives nothing for the
+	// head the run started from while the wait lasts. When the head has not
+	// moved for the item's checks-wait time after the effect completed, the
+	// wait ends and the failure goes on as one that had its fresh run (spec N6,
+	// N7).
+	if r.FreshRunFrom != "" && r.FreshRunFrom == r.HeadSHA {
+		conf := i.Approvals[len(i.Approvals)-1].Config
+		since, ok := factoryRoundPendingFreshSince(*i, *r)
+		if !ok || conf.CIWaitSeconds <= 0 || now.Sub(since) < time.Duration(conf.CIWaitSeconds)*time.Second {
+			i.State = "checking"
+			return true, ""
+		}
+		r.FreshRunFrom = ""
 	}
 	if observed.TargetCheckHead != "" {
 		r.TargetHead = observed.TargetCheckHead
@@ -4374,6 +4422,7 @@ func factoryRoundMovesTo(r *FactoryRound, head string) {
 		r.Reruns = nil
 		r.TargetWait = nil
 		r.FreshRuns = nil
+		r.FreshRunFrom = ""
 	}
 	r.HeadSHA = head
 }
@@ -4787,25 +4836,12 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 		}
 		factoryRoundHeadsMoved(&i, outcome, now, effectID, "the update merged the target branch's head and pushed it; the item waits on its checks")
 	case "freshrun":
-		if outcome.HeadSHA == "" || outcome.TreeSHA == "" || outcome.BaseSHA == "" {
-			// The forge could not ask for a fresh run: the check is recorded
-			// as skipped and the item goes back as it always did (design D6,
-			// fresh-ci-run).
-			if len(i.Rounds) == 0 {
-				return item, fmt.Errorf("factory: missing round")
-			}
-			r := &i.Rounds[len(i.Rounds)-1]
-			for _, rr := range outcome.Reruns {
-				if _, ok := factoryRoundRerun(*r, rr.Key); ok {
-					continue
-				}
-				r.Reruns = append(r.Reruns, rr)
-			}
-			i.State = "checking"
-			break
+		if len(i.Rounds) == 0 {
+			return item, fmt.Errorf("factory: missing round")
 		}
-		if len(i.Rounds) > 0 {
-			r := &i.Rounds[len(i.Rounds)-1]
+		r := &i.Rounds[len(i.Rounds)-1]
+		headMoved := outcome.HeadSHA != "" && outcome.TreeSHA != "" && outcome.BaseSHA != ""
+		if outcome.FreshRunPending || headMoved {
 			// One fresh run tests every failed check, so the head it made
 			// remembers each of them: failing again is the work's own failure
 			// and never put down to an older target again (spec N1). Read the
@@ -4816,6 +4852,28 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 				}
 				r.FreshRuns = append(r.FreshRuns, c.Key)
 			}
+		}
+		if outcome.FreshRunPending {
+			// The forge accepted the request and its new head has not appeared
+			// yet. Remember which head it was asked from, so the head it makes
+			// keeps FreshRuns when adopted and a later push starts again (spec
+			// N6, N7).
+			r.FreshRunFrom = r.HeadSHA
+			i.State = "checking"
+			break
+		}
+		if !headMoved {
+			// The forge could not ask for a fresh run: the check is recorded
+			// as skipped and the item goes back as it always did (design D6,
+			// fresh-ci-run).
+			for _, rr := range outcome.Reruns {
+				if _, ok := factoryRoundRerun(*r, rr.Key); ok {
+					continue
+				}
+				r.Reruns = append(r.Reruns, rr)
+			}
+			i.State = "checking"
+			break
 		}
 		factoryRoundHeadsMoved(&i, outcome, now, effectID, "the fresh run merged the target branch's head and pushed it; the item waits on its checks")
 	case "create_pr":

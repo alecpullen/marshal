@@ -178,6 +178,20 @@ func factoryOverviewInFlightEffect(item FactoryItem) *FactoryEffect {
 	return &e
 }
 
+// factoryOverviewEffectRound is the round an effect belongs to, or 0 when no
+// record names one. A review effect is journalled with round 0, so its round is
+// found from the records (factoryRoundForEffect); any other effect keeps its
+// journalled number.
+func factoryOverviewEffectRound(item FactoryItem, e FactoryEffect) int {
+	if e.Kind == "review" && e.Round == 0 {
+		if r, ok := factoryRoundForEffect(item, e); ok {
+			return r.Number
+		}
+		return 0
+	}
+	return e.Round
+}
+
 // factoryOverviewRoundCauses is a round's recorded causes, derived from the
 // journal when the record names none.
 func factoryOverviewRoundCauses(item FactoryItem, round int) []string {
@@ -246,10 +260,14 @@ func factoryOverviewNow(item FactoryItem, steps []factoryPlanStep, overviewSteps
 		return contract.FactoryOverviewNow{Kind: contract.FactoryOverviewNowWorking, Title: "Building the change", Detail: detail, Since: inFlight.CreatedAt}
 	}
 	if inFlight != nil && inFlight.Kind == "review" {
-		if r, ok := factoryRoundNumbered(item, inFlight.Round); ok && r.OCRRun != nil && r.OCRRun.State == factoryOCRStateRunning {
-			return contract.FactoryOverviewNow{Kind: contract.FactoryOverviewNowWorking, Title: fmt.Sprintf("Reviewing round %d: the automated review is running", inFlight.Round), Detail: "The reviewer starts when it is done.", Since: inFlight.CreatedAt}
+		round := factoryOverviewEffectRound(item, *inFlight)
+		if round == 0 {
+			return contract.FactoryOverviewNow{Kind: contract.FactoryOverviewNowWorking, Title: "Reviewing the change", Since: inFlight.CreatedAt}
 		}
-		return contract.FactoryOverviewNow{Kind: contract.FactoryOverviewNowWorking, Title: fmt.Sprintf("Reviewing round %d", inFlight.Round), Since: inFlight.CreatedAt}
+		if r, ok := factoryRoundNumbered(item, round); ok && r.OCRRun != nil && r.OCRRun.State == factoryOCRStateRunning {
+			return contract.FactoryOverviewNow{Kind: contract.FactoryOverviewNowWorking, Title: fmt.Sprintf("Reviewing round %d: the automated review is running", round), Detail: "The reviewer starts when it is done.", Since: inFlight.CreatedAt}
+		}
+		return contract.FactoryOverviewNow{Kind: contract.FactoryOverviewNowWorking, Title: fmt.Sprintf("Reviewing round %d", round), Since: inFlight.CreatedAt}
 	}
 	if inFlight != nil {
 		switch inFlight.Kind {
@@ -350,7 +368,9 @@ func factoryOverviewReadyDetail(item FactoryItem) string {
 				nits++
 			}
 		}
-		if nits > 0 {
+		if nits == 1 {
+			parts = append(parts, "1 small note was left open.")
+		} else if nits > 1 {
 			parts = append(parts, fmt.Sprintf("%d small notes were left open.", nits))
 		}
 		break
@@ -418,7 +438,7 @@ func factoryOverviewRounds(item FactoryItem, now time.Time) []contract.FactoryOv
 	}
 	effectRound := map[string]int{}
 	for _, e := range item.Effects {
-		effectRound[e.ID] = e.Round
+		effectRound[e.ID] = factoryOverviewEffectRound(item, e)
 	}
 	roundForStart := func(at time.Time) int {
 		best := 0
@@ -532,7 +552,7 @@ func factoryOverviewRoundLine(item FactoryItem, r FactoryRound, running bool) st
 						}
 					}
 					if len(titles) == 1 {
-						return "Sent back: 1 fault: " + titles[0]
+						return "Sent back: 1 fault. " + titles[0]
 					}
 					if len(titles) > 1 {
 						return fmt.Sprintf("Sent back: %d faults. The first: %s", len(titles), titles[0])
@@ -554,7 +574,10 @@ func factoryOverviewRoundLine(item FactoryItem, r FactoryRound, running bool) st
 				nits++
 			}
 		}
-		if nits > 0 {
+		switch {
+		case nits == 1:
+			return "Passed review with 1 small note."
+		case nits > 1:
 			return fmt.Sprintf("Passed review with %d small notes.", nits)
 		}
 		return "Passed review."
@@ -605,11 +628,12 @@ func factoryOverviewWorkers(item FactoryItem, steps []contract.FactoryOverviewSt
 			continue
 		}
 		for _, e := range effects {
-			if e.Round > row.Round {
-				row.Round = e.Round
+			if r := factoryOverviewEffectRound(item, e); r > row.Round {
+				row.Round = r
 			}
 		}
 		newest := effects[len(effects)-1]
+		newestRound := factoryOverviewEffectRound(item, newest)
 		if factoryTimelineInFlight(newest) {
 			row.State = contract.FactoryOverviewWorkerWorking
 			switch newest.Kind {
@@ -623,7 +647,7 @@ func factoryOverviewWorkers(item FactoryItem, steps []contract.FactoryOverviewSt
 				}
 			case "review":
 				row.Line = "Reviewing the change"
-				if r, ok := factoryRoundNumbered(item, newest.Round); ok && r.OCRRun != nil && r.OCRRun.State == factoryOCRStateRunning {
+				if r, ok := factoryRoundNumbered(item, newestRound); ok && newestRound > 0 && r.OCRRun != nil && r.OCRRun.State == factoryOCRStateRunning {
 					row.Line = "Waiting for the automated review"
 				}
 			default:
@@ -633,14 +657,19 @@ func factoryOverviewWorkers(item FactoryItem, steps []contract.FactoryOverviewSt
 			continue
 		}
 		row.State = contract.FactoryOverviewWorkerFinished
-		if newest.Kind == "review" {
-			if factoryReviewSentBack(item, newest.Round) {
+		switch {
+		case newest.Kind == "review" && newestRound == 0:
+			row.Line = "Finished the review"
+		case newest.Kind == "review":
+			if factoryReviewSentBack(item, newestRound) {
 				row.Line = "Finished, sent it back"
 			} else {
 				row.Line = "Finished, passed it"
 			}
-		} else {
-			row.Line = fmt.Sprintf("Finished round %d", newest.Round)
+		case newestRound > 0:
+			row.Line = fmt.Sprintf("Finished round %d", newestRound)
+		default:
+			row.Line = "Finished"
 		}
 		workers = append(workers, row)
 	}

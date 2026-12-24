@@ -10,7 +10,7 @@ import '../kit/kit.dart';
 
 /// The dot a thread is listed with.
 Status talkStatus(ThreadState state) => switch (state) {
-  ThreadState.threadAsking => Status.needsYou,
+  ThreadState.threadAsking || ThreadState.threadPlansReady => Status.needsYou,
   ThreadState.threadWorking => Status.running,
   ThreadState.threadFailed => Status.failed,
   ThreadState.threadIdle ||
@@ -335,19 +335,18 @@ class _TalkListState extends State<TalkList> {
             padding: const EdgeInsets.all(Space.s12),
             child: StateMessage.unavailable(host: host),
           ),
-        for (final MapEntry(key: host, value: why)
-            in threads.failures.entries)
+        for (final MapEntry(key: host, value: why) in threads.failures.entries)
           if (!silent.contains(host))
-          Padding(
-            padding: const EdgeInsets.all(Space.s12),
-            child: StateMessage.error(
-              message: several ? '$host: $why' : why,
-              retry: StateAction(
-                'Try again',
-                onTap: () => unawaited(threads.refresh(host)),
+            Padding(
+              padding: const EdgeInsets.all(Space.s12),
+              child: StateMessage.error(
+                message: several ? '$host: $why' : why,
+                retry: StateAction(
+                  'Try again',
+                  onTap: () => unawaited(threads.refresh(host)),
+                ),
               ),
             ),
-          ),
         if (threads.loading || state == StateKind.loading)
           const Padding(
             padding: EdgeInsets.all(Space.s12),

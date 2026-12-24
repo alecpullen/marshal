@@ -299,7 +299,7 @@ void main() {
           answered.add('${ask.id}:${action.label}'),
     );
 
-    expect(find.text('Nothing has happened in this thread yet.'), findsNothing);
+    expect(find.text('Nothing has happened in this transcript yet.'), findsNothing);
     expect(find.byType(AskCard), findsOneWidget);
     expect(find.text('Approve shell.run?'), findsOneWidget);
 
@@ -332,7 +332,7 @@ void main() {
     // The embedded shape: the field is there, and the ask reaches the person
     // above it instead of an empty transcript.
     expect(find.byType(ThreadComposer), findsOneWidget);
-    expect(find.text('Nothing has happened in this thread yet.'), findsNothing);
+    expect(find.text('Nothing has happened in this transcript yet.'), findsNothing);
     expect(find.byType(AskCard), findsOneWidget);
     expect(find.text('Approve shell.run?'), findsOneWidget);
 
@@ -448,7 +448,7 @@ void main() {
     // Nothing is waiting as of this clock, so the empty message is the honest
     // state rather than a blank transcript.
     expect(
-      find.text('Nothing has happened in this thread yet.'),
+      find.text('Nothing has happened in this transcript yet.'),
       findsOneWidget,
     );
     expect(find.byType(AskCard), findsNothing);

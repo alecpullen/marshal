@@ -4293,7 +4293,8 @@ final screens = <ScreenCase>[
     name: 'threads · list',
     ready: () => talkListScreen(),
     states: {
-      for (final kind in requiredStates) kind: () => talkListScreen(state: kind),
+      for (final kind in requiredStates)
+        kind: () => talkListScreen(state: kind),
     },
   ),
   ScreenCase(
@@ -4307,7 +4308,8 @@ final screens = <ScreenCase>[
     name: 'threads · one',
     ready: () => talkPageScreen(),
     states: {
-      for (final kind in requiredStates) kind: () => talkPageScreen(state: kind),
+      for (final kind in requiredStates)
+        kind: () => talkPageScreen(state: kind),
     },
   ),
   // The Recall panel (ML-05): each state the panel draws has its own case,

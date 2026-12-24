@@ -85,9 +85,8 @@ class SplitBtn extends StatelessWidget {
     // around it rather than inside it.
     final height = math.max(
       Sizes.control,
-      MediaQuery.textScalerOf(
-        context,
-      ).scale((e.body.fontSize ?? 0) * (e.body.height ?? 1)),
+      MediaQuery.textScalerOf(context)
+          .scale((e.body.fontSize ?? 0) * (e.body.height ?? 1)),
     );
     return Stack(
       children: [

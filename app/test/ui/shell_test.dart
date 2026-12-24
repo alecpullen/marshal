@@ -1100,7 +1100,7 @@ void main() {
     );
 
     expect(
-      find.textContaining('No host in this fleet lists that thread'),
+      find.textContaining('No host in this fleet lists that agent'),
       findsOneWidget,
     );
     expect(find.textContaining('arrives in F3'), findsNothing);
@@ -1436,7 +1436,7 @@ void main() {
     // New in its second row. The Now tab stands for the needs-you tray.
     expect(find.byType(TopBar), findsOneWidget);
     expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
-    expect(find.byTooltip('Projects and threads'), findsNothing);
+    expect(find.byTooltip('Projects and agents'), findsNothing);
     expect(find.byTooltip('Search'), findsOneWidget);
     expect(find.byTooltip('Needs you'), findsNothing);
     expect(find.byType(SplitBtn), findsOneWidget);

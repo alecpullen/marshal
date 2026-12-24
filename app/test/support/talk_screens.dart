@@ -2,7 +2,8 @@ import 'dart:convert';
 
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
-import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach, HostRegistry;
+import 'package:marshal_app/src/client/host.dart'
+    show HostKind, HostReach, HostRegistry;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
@@ -80,10 +81,7 @@ final talkThreads = [
 /// A fleet of one live host, read from nowhere.
 class TalkFixtureStore extends FleetStore {
   TalkFixtureStore()
-    : super(
-        HostRegistry(discovery: () async => const []),
-        now: () => talkNow,
-      );
+    : super(HostRegistry(discovery: () async => const []), now: () => talkNow);
 
   @override
   List<HostView> get hosts => [
@@ -206,8 +204,10 @@ Widget talkListScreen({StateKind? state}) {
   );
 }
 
-Widget newTalkScreen({StateKind? state}) =>
-    NewTalkPage(desk: talkDesk(state: state), state: state);
+Widget newTalkScreen({StateKind? state}) => NewTalkPage(
+  desk: talkDesk(state: state),
+  state: state,
+);
 
 const _transcript = StackSnapshot(
   sessionID: 's-1',

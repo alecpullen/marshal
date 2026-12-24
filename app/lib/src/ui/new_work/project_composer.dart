@@ -525,20 +525,16 @@ class _ProjectComposerState extends State<ProjectComposer> {
   /// Only drawn where a host keeps drafts: without `onOpenDraft` the
   /// entries would do nothing.
   Widget _draftsMenu() => _fillMenu('Drafts', [
-                for (final draft in widget.drafts)
-                  MenuChoice(
-                    draft.title.trim().isEmpty
-                        ? 'Untitled work'
-                        : draft.title.trim(),
-                    // Where the draft stands, in the same words the sheet uses: a
-                    // draft whose conversion the bridge has not finished says so
-                    // rather than offering the time it was last saved.
-                    draft.state == 'converting'
-                        ? 'Converting'
-                        : _savedWords(draft),
-                    onSelect: () => widget.onOpenDraft?.call(draft),
-                  ),
-              ], empty: 'No unfinished drafts');
+    for (final draft in widget.drafts)
+      MenuChoice(
+        draft.title.trim().isEmpty ? 'Untitled work' : draft.title.trim(),
+        // Where the draft stands, in the same words the sheet uses: a
+        // draft whose conversion the bridge has not finished says so
+        // rather than offering the time it was last saved.
+        draft.state == 'converting' ? 'Converting' : _savedWords(draft),
+        onSelect: () => widget.onOpenDraft?.call(draft),
+      ),
+  ], empty: 'No unfinished drafts');
 
   /// A chip's menu anchor: its value, and — where the chip has something to
   /// say before Start is pressed — the words as its tooltip.

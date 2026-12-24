@@ -12,8 +12,9 @@ import '../support/fake_bridge.dart';
 import '../support/talk_screens.dart';
 import 'support.dart';
 
-String _list(List<Thread> threads) =>
-    jsonEncode({'threads': [for (final t in threads) t.toJson()]});
+String _list(List<Thread> threads) => jsonEncode({
+  'threads': [for (final t in threads) t.toJson()],
+});
 
 Thread _asking() => Thread(
   id: 't-1',
@@ -187,10 +188,7 @@ void main() {
     addTearDown(next.dispose);
     await next.load();
     expect(next.runner, 'claude');
-    expect(
-      next.request(const PromptRequest(text: 'hi')).runner,
-      'claude',
-    );
+    expect(next.request(const PromptRequest(text: 'hi')).runner, 'claude');
   });
 
   test('a closed thread moves under Earlier after a week', () {

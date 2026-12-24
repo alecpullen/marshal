@@ -233,7 +233,8 @@ ThreadRef talkRef(String host, Thread thread) => ThreadRef(
   title: thread.title,
   kind: ThreadKind.session,
   status: switch (thread.state) {
-    ThreadState.threadAsking => ThreadStatus.needsYou,
+    ThreadState.threadAsking ||
+    ThreadState.threadPlansReady => ThreadStatus.needsYou,
     ThreadState.threadWorking => ThreadStatus.running,
     ThreadState.threadFailed => ThreadStatus.failed,
     ThreadState.threadIdle ||

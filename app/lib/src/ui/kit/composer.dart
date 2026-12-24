@@ -493,7 +493,8 @@ class Composer extends StatelessWidget {
                       Btn.primary(
                         '',
                         icon: Glyphs.arrow_up,
-                        semanticLabel: sendBlocked ?? (running ? 'Steer' : 'Send'),
+                        semanticLabel:
+                            sendBlocked ?? (running ? 'Steer' : 'Send'),
                         onTap: onSend,
                       )
                     else

@@ -118,7 +118,7 @@ void main() {
     await tester.tap(find.byTooltip('Share a read-only status link'));
     await settleIo(tester);
 
-    expect(find.text('Share this thread'), findsOneWidget);
+    expect(find.text('Share this agent'), findsOneWidget);
     // Nothing is minted until a person asks for a link, at the hours Settings
     // offers.
     expect(find.text(_url), findsNothing);

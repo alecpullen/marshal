@@ -265,7 +265,7 @@ void main() {
 
     expect(find.byType(TabBarBottom), findsOneWidget);
     expect(find.byType(NavPanel), findsNothing);
-    expect(find.byTooltip('Projects and threads'), findsNothing);
+    expect(find.byTooltip('Projects and agents'), findsNothing);
   });
 
   testWidgets('Settings on a phone is pushed, with its sections in a menu', (

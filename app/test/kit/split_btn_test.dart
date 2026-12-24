@@ -55,9 +55,6 @@ void main() {
 
   testWidgets('it is one control high', (tester) async {
     await pump(tester);
-    expect(
-      tester.getSize(find.byType(SplitBtn)).height,
-      Sizes.control,
-    );
+    expect(tester.getSize(find.byType(SplitBtn)).height, Sizes.control);
   });
 }

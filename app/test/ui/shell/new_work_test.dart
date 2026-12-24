@@ -139,11 +139,7 @@ void main() {
   testWidgets("Work's New work item opens the sheet on a phone", (
     tester,
   ) async {
-    await open(
-      tester,
-      place: const Place.floor(),
-      size: const Size(390, 844),
-    );
+    await open(tester, place: const Place.floor(), size: const Size(390, 844));
     await tap(tester, find.byTooltip('New work item'));
     expect(find.byType(Sheet), findsOneWidget);
     expect(find.text('Work item brief'), findsOneWidget);

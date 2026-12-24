@@ -97,7 +97,7 @@ void main() {
     expect(find.textContaining('Running'), findsWidgets);
     expect(find.textContaining('Failed:'), findsOneWidget);
     expect(
-      find.textContaining('thread: Accept the compat flags'),
+      find.textContaining('agent: Accept the compat flags'),
       findsOneWidget,
     );
 

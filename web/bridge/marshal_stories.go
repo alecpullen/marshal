@@ -80,6 +80,10 @@ func marshalStoryEventLine(ev FactoryEvent, effects map[string]string) (contract
 		}
 	case "closed_by_person":
 		line.Kind, line.Text, line.By = contract.MarshalStoryClosed, "Closed", contract.MarshalStoryByPerson
+	case "revision_authorized":
+		line.Kind, line.Text, line.By = contract.MarshalStoryPlanChangeApproved, "Plan change approved", marshalStoryBy(ev)
+	case "revision_rejected":
+		line.Kind, line.Text, line.By = contract.MarshalStoryPlanChangeDeclined, "Plan change declined", marshalStoryBy(ev)
 	default:
 		if ev.EffectID != "" || !factoryTimelineDecisionKinds[ev.Kind] {
 			return contract.MarshalStoryLine{}, false

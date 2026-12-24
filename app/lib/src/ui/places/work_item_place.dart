@@ -63,7 +63,17 @@ class WorkItemPlace extends StatefulWidget {
     this.desk,
     this.worker,
     this.onWorker,
+    this.planChangeThreadTitle,
+    this.onOpenPlanChangeThread,
   });
+
+  /// The title of a thread that proposed a plan change, by its id, for the
+  /// card the page draws. Null leaves the card naming it "a thread".
+  final String? Function(String threadID)? planChangeThreadTitle;
+
+  /// Opens a proposing thread's screen, for the card the page draws. Null
+  /// leaves the card's name plain text.
+  final void Function(String threadID)? onOpenPlanChangeThread;
 
   /// The worker whose transcript is open, as the place names it. It is read
   /// only with [onWorker].
@@ -366,6 +376,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       progress: store.progressOf(host, item.id),
       caller: store.callerOf(host),
       callerState: store.callerStateOf(host),
+      merge: store.mergePhaseFor(host, item.id),
     );
     // Who is asking decides what a held item offers (factory hold D18).
     if (item.hold != null && store.callerStateOf(host) == CallerState.loading) {
@@ -397,6 +408,9 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       askDraft: widget.askDraft,
       desk: widget.desk,
       factory: store,
+      planChangeThreadTitle: widget.planChangeThreadTitle,
+      onOpenPlanChangeThread: widget.onOpenPlanChangeThread,
+      insideThreadID: null,
       center: worker == null
           ? null
           : WorkerPage(
@@ -498,6 +512,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
               host,
               view,
               proposed: view.planChange!.proposed,
+              reason: view.planChange!.reason,
             ),
       // The files this draft was built from, re-read at the refs it recorded
       // (factory-authoring 4 D2). Only a draft with a recorded source offers it,
@@ -654,6 +669,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     String host,
     WorkItemView view, {
     String? proposed,
+    String reason = '',
   }) async {
     final profiles = await widget.factory.verificationProfiles(
       host,
@@ -675,6 +691,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+          reason: reason,
         );
       },
       submitWithCriteria: (plan, criteria) async {
@@ -685,6 +702,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+          reason: reason,
           acceptanceCriteria: criteria,
         );
       },

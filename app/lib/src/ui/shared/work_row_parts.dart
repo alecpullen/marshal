@@ -3,9 +3,25 @@
 
 import '../../model/factory_priority.dart';
 import '../../model/floor_seen_model.dart' show MovedMark;
+import '../../model/merge_phase.dart';
 import '../../model/now_model.dart';
 import '../../model/row_signals.dart';
 import '../kit/kit.dart';
+
+/// How a row moves for its merge: it leaves Ready to merge, and arrives
+/// under Merged today.
+RowMove rowMoveOf(MergePhase? merge) => switch (merge) {
+  MergePhase.leaving => RowMove.leaving,
+  MergePhase.arrived => RowMove.arriving,
+  _ => RowMove.rest,
+};
+
+/// How a Now group moves: with its last rows, when they all leave.
+RowMove groupMoveOf(NowGroup group) =>
+    group.entries.isNotEmpty &&
+        group.entries.every((entry) => entry.merge == MergePhase.leaving)
+    ? RowMove.leaving
+    : RowMove.rest;
 
 /// The row's tail: [priority] when it is worth a word and the item is not
 /// [finished], and the dot for [moved].

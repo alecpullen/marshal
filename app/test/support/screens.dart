@@ -201,6 +201,7 @@ import 'package:marshal_app/src/ui/inspector/preview_tab.dart';
 import 'package:marshal_app/src/ui/inspector/terminal_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/model/marshal_access_model.dart';
+import 'package:marshal_app/src/model/merge_phase.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/project/project_friction_view.dart';
@@ -253,6 +254,7 @@ import '../model/support.dart'
         factoryCheck,
         factoryCI,
         factoryEffect,
+        factoryEvent,
         factoryItem,
         factoryOcrRun,
         factoryPR,
@@ -613,6 +615,89 @@ contract.FactoryItemStatus _nowStatus(
   observedAt: shellNow.toIso8601String(),
 );
 
+/// A ready item at one step of its merge: `merging`, `waiting` its turn,
+/// `merged` and settling, or `failed`.
+contract.FactoryItem _mergeItem(String kind) {
+  final (title, number, batch, step) = switch (kind) {
+    'merging' => ('Search history reads plainly', 790, 'active', 'dispatched'),
+    'waiting' => (
+      'Threads on the phone, one row',
+      789,
+      'active',
+      'unattempted',
+    ),
+    'merged' => ('Name the review round', 794, 'complete', 'confirmed'),
+    _ => ('Reviewer on an external agent', 784, 'stopped', 'failed'),
+  };
+  final landed = kind == 'merged';
+  return factoryItem(
+    id: 'wo-merge-$kind',
+    title: title,
+    state: 'ready',
+    prs: [factoryPR(number: number, state: landed ? 'merged' : 'open')],
+    history: [
+      factoryEvent(
+        1,
+        'effect_completed',
+        'set_ready',
+        at: shellNow.subtract(const Duration(hours: 2)).toIso8601String(),
+      ),
+    ],
+    completion: contract.FactoryCompletion.fromJson({
+      'status': landed ? 'complete' : 'open',
+      'records': [
+        if (landed)
+          {
+            'id': 'completion-1',
+            'at': shellNow.toIso8601String(),
+            'actor': 'you',
+            'goal': title,
+            'criteria': '',
+            'links': <Object>[],
+          },
+      ],
+      'batch': {
+        'id': 'batch-$kind',
+        'requestId': 'req-$kind',
+        'state': batch,
+        'completeAfter': true,
+        'runChoice': '',
+        'steps': [
+          {
+            'repoId': 'repo-1',
+            'number': number,
+            'nodeId': 'node-412',
+            'headSha': 'head-412',
+            'baseRef': 'main',
+            'strategy': 'squash',
+            'state': step,
+            if (step == 'failed') 'result': 'a required check is failing',
+          },
+        ],
+      },
+    }),
+  );
+}
+
+/// The page of a [_mergeItem].
+Widget _mergeItemScreen(String kind, {StateKind? state}) => WorkItemScreen(
+  item: wmodel.WorkItemView.of(
+    'local',
+    _mergeItem(kind),
+    merge: switch (kind) {
+      'waiting' => MergePhase.waiting,
+      'merged' => MergePhase.merged,
+      _ => null,
+    },
+  ),
+  state: state,
+  now: shellNow,
+  onComplete: () async {},
+  onMergeAndComplete: (_) async {},
+  onReopen: () async {},
+  onSetPriority: (_) {},
+);
+
 /// The items, asks and statuses the Now and Work fixtures share, so the two
 /// screens draw the same items: a question, an approval, a stopped item with
 /// its retry actions, a running item, one ready to merge and one done today.
@@ -621,7 +706,11 @@ contract.FactoryItemStatus _nowStatus(
   FloorModel floor,
   Map<(String, String), contract.FactoryItemStatus> statuses,
 })
-_nowFixture({bool withQueued = false, bool withPaused = false}) {
+_nowFixture({
+  bool withQueued = false,
+  bool withPaused = false,
+  bool withMerges = false,
+}) {
   // The stopped item carries the bridge's own decision, so its ask is the one
   // the item's page draws: Retry and Change rounds or profile.
   final stopped = factoryItem(
@@ -768,6 +857,9 @@ _nowFixture({bool withQueued = false, bool withPaused = false}) {
           updatedAt: shellNow.subtract(const Duration(hours: 3)),
         ),
       ),
+    if (withMerges)
+      for (final kind in const ['merging', 'waiting', 'merged', 'failed'])
+        (host: 'local', item: _mergeItem(kind)),
     (
       host: 'local',
       item: factoryItem(
@@ -791,6 +883,13 @@ _nowFixture({bool withQueued = false, bool withPaused = false}) {
       waitingOn: 'person',
       since: shellNow.subtract(const Duration(hours: 1)),
     ),
+    if (withMerges)
+      for (final kind in const ['merging', 'waiting', 'merged', 'failed'])
+        ('local', 'wo-merge-$kind'): _nowStatus(
+          'wo-merge-$kind',
+          waitingOn: kind == 'failed' ? 'person' : 'worker',
+          since: shellNow.subtract(const Duration(minutes: 1)),
+        ),
     if (withPaused)
       ('local', 'wo-paused'): _nowStatus(
         'wo-paused',
@@ -807,6 +906,12 @@ _nowFixture({bool withQueued = false, bool withPaused = false}) {
     needsYouCount: asks.length,
     readyPullCount: 1,
     statuses: statuses,
+    // What the store knows beyond the items: one merge behind another, and
+    // one just confirmed.
+    merges: {
+      if (withMerges) ('local', 'wo-merge-waiting'): MergePhase.waiting,
+      if (withMerges) ('local', 'wo-merge-merged'): MergePhase.merged,
+    },
     now: shellNow,
   );
   return (asks: asks, floor: floor, statuses: statuses);
@@ -966,10 +1071,13 @@ Widget _work({
   // The whole page: each item's own page beside the list, as the Studio
   // builds it.
   bool pages = false,
+  // Rows at every step of a merge, beside one still to be merged.
+  bool merging = false,
 }) {
   final (:asks, :floor, :statuses) = _nowFixture(
     withQueued: true,
     withPaused: paused,
+    withMerges: merging,
   );
   final listed = [...floor.allOrders, ...floor.pausedOrders];
   return WorkDesk(
@@ -4416,6 +4524,17 @@ final screens = <ScreenCase>[
         kind: () => talkItemsScreen(state: kind),
     },
   ),
+  // A thread with a work item that waits on the person for a plan change: the
+  // one card, drawn in the thread, saying why and linking to the thread only
+  // when it came from elsewhere.
+  ScreenCase(
+    name: 'threads · a waiting plan change',
+    ready: () => talkItemsScreen(planChange: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkItemsScreen(state: kind, planChange: true),
+    },
+  ),
   // What else a thread's items can look like, each in every state too.
   for (final (name, screen) in <(String, Widget Function({StateKind? state}))>[
     ('one item', ({state}) => talkItemsScreen(state: state, count: 1)),
@@ -4832,6 +4951,30 @@ final screens = <ScreenCase>[
       states: {
         for (final kind in requiredStates)
           kind: () => _work(state: kind, grouping: grouping, paused: true),
+      },
+    ),
+  // Merging: two at once, one just merged and one that failed, on Work's list
+  // and on the item's own page.
+  ScreenCase(
+    name: 'work · merging',
+    ready: () => _work(merging: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _work(state: kind, merging: true),
+    },
+  ),
+  for (final (kind, label) in const [
+    ('merging', 'merging'),
+    ('waiting', 'waiting its turn to merge'),
+    ('merged', 'merged'),
+    ('failed', 'a failed merge'),
+  ])
+    ScreenCase(
+      name: 'work item · $label',
+      ready: () => _mergeItemScreen(kind),
+      states: {
+        for (final state in requiredStates)
+          state: () => _mergeItemScreen(kind, state: state),
       },
     ),
   // Work picking several rows at once (W4): the check before each row and the
@@ -12789,6 +12932,9 @@ Widget _floorPlanChange({StateKind? state}) {
           required onOpenItem,
           onTogglePin,
           onClose,
+          planChangeThreadTitle,
+          onOpenPlanChangeThread,
+          insideThreadID,
         }) => floorItemFor(
           order,
           now: shellNow,
@@ -12844,6 +12990,9 @@ Widget _floorWorkerAsk({required bool question, StateKind? state}) {
       required onOpenItem,
       onTogglePin,
       onClose,
+      planChangeThreadTitle,
+      onOpenPlanChangeThread,
+      insideThreadID,
     }) => _workerAskPanelView(order, question: question),
     onRetry: () {},
     onNewWorkOrder: () {},

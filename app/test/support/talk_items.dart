@@ -295,6 +295,73 @@ class TalkItemsTransport extends TalkTransport {
   }
 }
 
+/// A plan change waiting for the person on [id], as the journal holds it.
+FactoryItemStatus talkPendingStatus(
+  String id, {
+  String proposalID = 'rev-plan',
+  String status = 'awaiting_authorization',
+  String createdBy = 'thread:t-1',
+  bool pending = true,
+}) => FactoryItemStatus.fromJson({
+  'itemId': id,
+  'cause': '',
+  'next': '',
+  'nextRound': 0,
+  'retryNeedsRounds': false,
+  'unpushed': 0,
+  'unpushedKnown': false,
+  'observedAt': talkNow.toIso8601String(),
+  'waitingOn': 'person',
+  'waitingSince': talkNow
+      .subtract(const Duration(minutes: 12))
+      .toIso8601String(),
+  if (pending)
+    'pendingRevision': {
+      'id': proposalID,
+      'version': 3,
+      'baseRevision': 1,
+      'baseHash': 'hash-1',
+      'candidateHash': 'candidate-$proposalID',
+      'createdBy': createdBy,
+      'createdAt': '2026-11-17T04:10:00Z',
+      'status': status,
+      'assessmentState': 'not_requested',
+    },
+});
+
+/// One item carrying a waiting plan change proposed by a thread.
+FactoryItem talkPlanChangeItem({
+  String id = 'wi-plan',
+  String title = 'Ship the plan change',
+  String createdBy = 'thread:t-1',
+  String proposalStatus = 'awaiting_authorization',
+  String reason = 'The first plan missed the cache.',
+  String plan = '## Task 1\nRead it.\n## Task 2\nShip it later.\n',
+}) => factoryItem(
+  id: id,
+  title: title,
+  state: 'implementing',
+  project: '/home/u/marshal',
+  proposals: [
+    FactoryRevisionProposal.fromJson({
+      'id': 'rev-plan',
+      'version': 3,
+      'baseRevision': 1,
+      'baseHash': 'hash-1',
+      'plan': plan,
+      'spec': 'Ship the work item thread.',
+      'candidateHash': 'candidate-rev-plan',
+      'createdBy': createdBy,
+      'autoAssess': false,
+      'status': proposalStatus,
+      'assessmentState': 'not_requested',
+      'reason': reason,
+      'createdAt': '2026-11-17T04:10:00Z',
+      'updatedAt': '2026-11-17T04:10:00Z',
+    }),
+  ],
+);
+
 /// What the Studio holds about [items], with a press counted in [presses].
 TalkWork talkWork(
   List<FactoryItem> items, {
@@ -302,6 +369,11 @@ TalkWork talkWork(
   List<String>? presses,
   Future<void>? held,
   List<String>? opened,
+  Map<(String, String), FactoryItemStatus> statuses = const {},
+  String? insideThreadID,
+  String? Function(String threadID)? planChangeThreadTitle,
+  void Function(String threadID)? onOpenPlanChangeThread,
+  void Function(String what)? onPress,
 }) {
   final floor = buildFloorModel(
     items: [for (final item in items) (host: 'local', item: item)],
@@ -313,16 +385,22 @@ TalkWork talkWork(
   );
   Future<void> press(String what) async {
     presses?.add(what);
+    onPress?.call(what);
     await held;
   }
 
   return TalkWork(
     desk: desk ?? NowAskDesk(onChanged: () {}),
     orders: [...floor.allOrders, ...floor.pausedOrders],
-    statuses: const {},
+    statuses: statuses,
     asks: [
       for (final item in items)
-        for (final ask in asksOf('local', item, items: items))
+        for (final ask in asksOf(
+          'local',
+          item,
+          items: items,
+          status: statuses[('local', item.id)],
+        ))
           if (ask.kind != inbox.AskKind.completion) ask,
     ],
     now: talkNow,
@@ -331,6 +409,15 @@ TalkWork talkWork(
       item: view,
       now: talkNow,
       conflict: error,
+      drawsPlanChange: true,
+      insideThreadID: insideThreadID ?? 't-1',
+      planChangeThreadTitle: planChangeThreadTitle,
+      onOpenPlanChangeThread: onOpenPlanChangeThread,
+      onAuthorizePlanChange: (routing, strategy) =>
+          command(() => press('authorize:${view.id}:$routing/$strategy')),
+      onRejectPlanChange: () => command(() => press('reject:${view.id}')),
+      onWithdrawPlanChange: () => command(() => press('withdraw:${view.id}')),
+      onReproposePlanChange: () => command(() => press('repropose:${view.id}')),
       onAnswer: (answer) => command(() => press('answer:${view.id}')),
       onComplete: () => command(() => press('complete:${view.id}')),
       onMergeAndComplete: (choice) => command(() => press('merge:${view.id}')),
@@ -363,10 +450,16 @@ Widget talkItemsScreen({
   int count = 4,
   bool closed = false,
   bool done = false,
+  bool planChange = false,
   int progress = 200,
 }) {
-  final items = [for (var i = 0; i < count; i++) talkItem(done ? 3 : i)];
+  final items = planChange
+      ? [talkPlanChangeItem()]
+      : [for (var i = 0; i < count; i++) talkItem(done ? 3 : i)];
   final threadItems = [for (final item in items) talkThreadItem(item)];
+  final statuses = planChange
+      ? {('local', items.first.id): talkPendingStatus(items.first.id)}
+      : const <(String, String), FactoryItemStatus>{};
   final transport = TalkItemsTransport(
     progress: talkProgress(threadItems),
     status: progress,
@@ -390,7 +483,12 @@ Widget talkItemsScreen({
     id: 't-1',
     state: state,
     now: talkNow,
-    work: talkWork(items),
+    work: talkWork(
+      items,
+      statuses: statuses,
+      insideThreadID: 't-1',
+      planChangeThreadTitle: (_) => 'Switching accounts',
+    ),
     onOpen: (_) {},
   );
 }

@@ -271,7 +271,7 @@ func (f *Fleet) runBacklogCheckOnce(ctx context.Context) bool {
 		state.mu.Lock()
 		state.nextProject = (idx + 1) % len(roots)
 		state.mu.Unlock()
-		f.runBacklogCheckBatch(ctx, store, bc, root, mirror, commit, entries, openNotes, batch, now)
+		f.runBacklogCheckBatch(ctx, store, bc, root, mirror, commit, openNotes, batch, now)
 		return true
 	}
 	f.setBacklogCheckWaiting("No review note is due.")
@@ -467,16 +467,28 @@ func (f *Fleet) backlogCheckCallLane(ctx context.Context, call backlogCheckCall)
 
 // runBacklogCheckBatch answers one batch's notes: the ones needing no model
 // first, then one call for the rest.
-func (f *Fleet) runBacklogCheckBatch(ctx context.Context, store *BacklogStore, bc *FactoryBacklogCheck, root, mirror, commit string, entries []BacklogEntry, openNotes []BacklogNote, batch backlogCheckBatch, now time.Time) {
+func (f *Fleet) runBacklogCheckBatch(ctx context.Context, store *BacklogStore, bc *FactoryBacklogCheck, root, mirror, commit string, openNotes []BacklogNote, batch backlogCheckBatch, now time.Time) {
 	provider, _, _ := parseBridgeModelRef(strings.TrimSpace(bc.Model))
-	trusted := backlogCheckTrusted(entries)
-	closesAllowed := bc.Closes && trusted
 	record := func(note BacklogNote, check BacklogCheck) {
+		// Read the switch and the judged history when the answer is written,
+		// not when the batch started: the model call may run for minutes, and a
+		// person may have switched the check or closing off, or refused
+		// suggestions in the meantime. B9 and B10 ask closing to follow the
+		// switch and trust as they are at that moment.
+		settings, ok := f.backlogCheckHostSettings()
+		if !ok || settings.BacklogCheck == nil {
+			return
+		}
 		check.Commit = commit
 		check.Model = bc.Model
 		check.At = now
-		closeNote := closesAllowed && note.Severity == "nit" &&
-			check.Answer != backlogCheckAnswerStill && check.Answer != backlogCheckAnswerUnsure
+		closeNote := false
+		if settings.BacklogCheck.Closes && note.Severity == "nit" &&
+			check.Answer != backlogCheckAnswerStill && check.Answer != backlogCheckAnswerUnsure {
+			if entries, err := store.List(root); err == nil {
+				closeNote = backlogCheckTrusted(entries)
+			}
+		}
 		if _, err := store.RecordCheck(note.Entry.ID, note.Entry.Version, check, closeNote); err != nil {
 			slog.Default().Warn("webbridge: record backlog check answer", "project", root, "entry", note.Entry.ID, "err", err)
 		}

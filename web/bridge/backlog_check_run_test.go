@@ -466,3 +466,100 @@ func TestBacklogCheckStatusRoute(t *testing.T) {
 		t.Fatalf("status = %+v, want on with one checked", status)
 	}
 }
+
+func TestBacklogCheckRechecksClosingAtRecordTime(t *testing.T) {
+	fx := newBacklogCheckFixture(t)
+	fx.seedTrust()
+	fx.setSettings(&FactoryBacklogCheck{Model: "spare/model", Closes: true}, 2)
+	fx.addNote("n1", "A nit", "web/bridge/a.go", 4, "nit")
+	started := make(chan struct{})
+	proceed := make(chan struct{})
+	fx.onCall = func(p backlogCheckCall) (string, error) {
+		close(started)
+		<-proceed
+		return backlogReplyAll(p.Prompt, backlogCheckAnswerFixed, "value := compute()", "gone"), nil
+	}
+	done := make(chan bool, 1)
+	go func() { done <- fx.fleet.runBacklogCheckOnce(context.Background()) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the check never started its call")
+	}
+	// A person turns closing off while the call is in flight.
+	fx.setSettings(&FactoryBacklogCheck{Model: "spare/model"}, 2)
+	close(proceed)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the check did not finish its call")
+	}
+	entry, err := fx.store.Get(mustNoteID(t, fx, "A nit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.State != backlogOpen {
+		t.Fatalf("state = %q, want open after closing was switched off mid-call", entry.State)
+	}
+	if entry.Check == nil || entry.Check.Answer != backlogCheckAnswerFixed {
+		t.Fatalf("check = %+v, want the fixed suggestion recorded", entry.Check)
+	}
+}
+
+func TestBacklogCheckRechecksTrustAtRecordTime(t *testing.T) {
+	fx := newBacklogCheckFixture(t)
+	fx.seedTrust()
+	fx.setSettings(&FactoryBacklogCheck{Model: "spare/model", Closes: true}, 2)
+	fx.addNote("n1", "A nit", "web/bridge/a.go", 4, "nit")
+	started := make(chan struct{})
+	proceed := make(chan struct{})
+	fx.onCall = func(p backlogCheckCall) (string, error) {
+		close(started)
+		<-proceed
+		return backlogReplyAll(p.Prompt, backlogCheckAnswerFixed, "value := compute()", "gone"), nil
+	}
+	done := make(chan bool, 1)
+	go func() { done <- fx.fleet.runBacklogCheckOnce(context.Background()) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the check never started its call")
+	}
+	// A person refuses suggestions while the call is in flight, so the check
+	// loses trust before recording the batch.
+	entries, err := fx.store.List(fx.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := fx.now.Add(time.Minute)
+	refused := 0
+	for _, entry := range entries {
+		if refused >= 8 {
+			break
+		}
+		if !strings.HasPrefix(entry.Title, "Trust note ") {
+			continue
+		}
+		check := BacklogCheck{Answer: backlogCheckAnswerFixed, Judged: backlogCheckJudgedRefused, Commit: "abc", Model: "spare/model", At: later}
+		if _, err := fx.store.RecordCheck(entry.ID, entry.Version, check, false); err != nil {
+			t.Fatalf("record refused suggestion %q: %v", entry.ID, err)
+		}
+		refused++
+	}
+	if refused != 8 {
+		t.Fatalf("refused %d seeded suggestions, want 8", refused)
+	}
+	close(proceed)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the check did not finish its call")
+	}
+	entry, err := fx.store.Get(mustNoteID(t, fx, "A nit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.State != backlogOpen {
+		t.Fatalf("state = %q, want open after trust was lost mid-call", entry.State)
+	}
+}

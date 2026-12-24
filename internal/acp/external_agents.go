@@ -1,11 +1,12 @@
 package acp
 
-// This file serves the five config/* methods of external agents (plan 2,
-// task 4): a client lists them, writes them, tests one, allows a project and
-// sets a key. A terminal uses `marshal agents`; the Studio reaches these
-// through its bridge. host.go registers every one of them for a marshal
-// client, and answers the lifecycle refusal on a viewer connection: a
-// browser's session screen is not where the machine's agents are configured.
+// This file serves the six config/* methods of external agents (plan 2,
+// task 4): a client lists them, writes them, sets an account, tests one,
+// allows a project and sets a key. A terminal uses `marshal agents`; the
+// Studio reaches these through its bridge. host.go registers every one of
+// them for a marshal client, and answers the lifecycle refusal on a viewer
+// connection: a browser's session screen is not where the machine's agents
+// are configured.
 
 import (
 	"context"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,13 +42,14 @@ func (m *ConfigManager) externalAgentHandlers() []externalAgentHandler {
 	return []externalAgentHandler{
 		{"config/external_agents", m.ExternalAgents},
 		{"config/set_external_agents", m.SetExternalAgents},
+		{"config/set_external_agent_account", m.SetExternalAgentAccount},
 		{"config/probe_external_agent", m.ProbeExternalAgent},
 		{"config/allow_external_agents", m.AllowExternalAgents},
 		{"config/set_external_agent_secret", m.SetExternalAgentSecret},
 	}
 }
 
-// registerExternalAgents registers the five methods on srv. A viewer
+// registerExternalAgents registers the six methods on srv. A viewer
 // connection answers the lifecycle refusal instead: a terminal uses
 // `marshal agents`, and a viewer is a browser's session screen, which is not
 // where the machine's agents are configured (task 4, step 8).
@@ -105,6 +108,11 @@ type externalAgentView struct {
 	// Plans says this agent can run a thread, and PlansProblem is why not.
 	Plans        bool   `json:"plans"`
 	PlansProblem string `json:"plansProblem,omitempty"`
+	// AccountOf is the agent this entry is another account of. Such an entry
+	// is listed as "<agent>@<account>" and is not edited as an agent.
+	AccountOf string `json:"accountOf,omitempty"`
+	// Person is the login of the person whose sign-in it is, when known.
+	Person string `json:"person,omitempty"`
 }
 
 // detectedAgentView is one known agent as this machine has it.
@@ -311,6 +319,22 @@ func (m *ConfigManager) ExternalAgents(ctx context.Context, params json.RawMessa
 	}
 	for name, agent := range cfg.ExternalAgents {
 		res.Agents[name] = m.externalAgentView(cfg, name, agent)
+		accounts := make([]string, 0, len(agent.Accounts))
+		for account := range agent.Accounts {
+			accounts = append(accounts, account)
+		}
+		sort.Strings(accounts)
+		for _, account := range accounts {
+			full := name + "@" + account
+			resolved, err := cfg.ExternalAgent(full)
+			view := m.externalAgentView(cfg, full, agent)
+			if err == nil {
+				view = m.externalAgentView(cfg, full, resolved)
+			}
+			view.AccountOf = name
+			view.Person = agent.Accounts[account].Person
+			res.Agents[full] = view
+		}
 	}
 	projects, err := m.projects.List()
 	if err != nil {
@@ -339,7 +363,8 @@ func (m *ConfigManager) externalAgentView(cfg config.Config, name string, agent 
 		EnvNames: sortedAgentEnvNames(agent.Env), Secrets: sortedAgentStrings(agent.Secrets),
 		Program: agent.Program, ProgramEnv: agent.ProgramEnv,
 		AskMode: agent.AskMode, ActMode: agent.ActMode,
-		Title: agent.Title(name),
+		Title:  agent.Title(name),
+		Person: agent.Person,
 	}
 	// The catalog fills in what only it knows for a command it names: the keys
 	// Marshal may hold, whether the agent signs in with its own program, and
@@ -457,6 +482,13 @@ func (m *ConfigManager) SetExternalAgents(ctx context.Context, params json.RawMe
 	if p.Agents == nil {
 		return nil, invalidParamsError("config/set_external_agents requires agents")
 	}
+	// An account is listed as its own entry ("claude@sam"), and an older
+	// Studio sends back every entry it was given: leave the accounts out.
+	for name := range p.Agents {
+		if strings.Contains(name, "@") {
+			delete(p.Agents, name)
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cfg, err := m.load()
@@ -524,6 +556,92 @@ func (m *ConfigManager) SetExternalAgents(ctx context.Context, params json.RawMe
 		}
 	}
 	return map[string]any{}, nil
+}
+
+// SetExternalAgentAccount handles config/set_external_agent_account: one
+// account of an agent, added or changed, or removed with remove. A new
+// account's folder is made private; removing one keeps the folder because it
+// holds a person's sign-in and conversations.
+func (m *ConfigManager) SetExternalAgentAccount(ctx context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		Name    string  `json:"name"`
+		Account string  `json:"account"`
+		Label   *string `json:"label"`
+		Person  *string `json:"person"`
+		Remove  bool    `json:"remove"`
+	}
+	if err := decodeParams(params, &p, "config/set_external_agent_account"); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	if p.Name == "" || p.Account == "" {
+		return nil, invalidParamsError("config/set_external_agent_account requires name and account")
+	}
+	if !config.ValidExternalAgentName(p.Account) {
+		return nil, invalidParamsError("account name %q must be lower-case letters, digits and dashes", p.Account)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.load()
+	if err != nil {
+		return nil, serverErrorf("load config: %v", err)
+	}
+	if _, err := cfg.ExternalAgent(p.Name); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	held := cfg.ExternalAgents[p.Name]
+	if config.ExternalAgentAccountDir(held) == "" {
+		return nil, invalidParamsError("external agent %q has no account sign-in folder", p.Name)
+	}
+	next := make(map[string]config.ExternalAgentConfig, len(cfg.ExternalAgents))
+	for name, entry := range cfg.ExternalAgents {
+		next[name] = entry
+	}
+	accounts := make(map[string]config.ExternalAgentAccount, len(held.Accounts)+1)
+	for name, account := range held.Accounts {
+		accounts[name] = account
+	}
+	account, exists := accounts[p.Account]
+	if p.Remove {
+		if !exists {
+			return nil, invalidParamsError("external agent %q has no account %q", p.Name, p.Account)
+		}
+		delete(accounts, p.Account)
+		held.Accounts = accounts
+		next[p.Name] = held
+		if err := config.SaveUserConfigExternalAgents(m.path(), next); err != nil {
+			return nil, invalidParamsError("save external agents: %v", err)
+		}
+		m.reportWrite()
+		return map[string]any{"dir": account.Dir}, nil
+	}
+	if !exists {
+		account.Dir = config.ExternalAgentAccountPath(m.home, p.Name, p.Account)
+		if err := os.MkdirAll(account.Dir, 0o700); err != nil {
+			return nil, serverErrorf("make the account's folder: %v", err)
+		}
+		if err := os.Chmod(account.Dir, 0o700); err != nil {
+			return nil, serverErrorf("make the account's folder private: %v", err)
+		}
+	}
+	if p.Label != nil {
+		account.Label = *p.Label
+	}
+	if p.Person != nil {
+		account.Person = *p.Person
+	}
+	accounts[p.Account] = account
+	held.Accounts = accounts
+	next[p.Name] = held
+	validate := cfg
+	validate.ExternalAgents = next
+	if _, err := validate.ExternalAgent(p.Name + "@" + p.Account); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	if err := config.SaveUserConfigExternalAgents(m.path(), next); err != nil {
+		return nil, invalidParamsError("save external agents: %v", err)
+	}
+	m.reportWrite()
+	return map[string]any{"dir": account.Dir}, nil
 }
 
 // ProbeExternalAgent handles config/probe_external_agent with {name} or

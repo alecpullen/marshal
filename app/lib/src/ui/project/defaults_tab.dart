@@ -100,8 +100,8 @@ class DefaultsTab extends StatelessWidget {
           RowItem(
             name: 'Agent',
             description: 'The program a new agent starts on',
-            value: _agentWords(draft.agent),
-            onTap: () => _agent(context, draft.agent),
+            value: _agentWords(model.shownAgent),
+            onTap: () => _agent(context, model.shownAgent),
           ),
           RowItem(
             name: 'Default model',

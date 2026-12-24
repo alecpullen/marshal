@@ -9414,6 +9414,8 @@ class ExternalAgent {
     this.changed,
     required this.plans,
     this.plansProblem,
+    this.accountOf,
+    this.person,
   });
 
   /// Label is the name the person gave it; Title is what it is, which the
@@ -9451,6 +9453,11 @@ class ExternalAgent {
   /// Plans says this agent can run a thread, and PlansProblem is why not.
   final bool plans;
   final String? plansProblem;
+  /// AccountOf is the agent this entry is another account of. Such an entry is
+  /// listed as "&lt;agent&gt;@&lt;account&gt;" and is not edited as an agent.
+  final String? accountOf;
+  /// Person is the login of the person whose sign-in it is, when known.
+  final String? person;
 
   factory ExternalAgent.fromJson(Map<String, dynamic> json) {
     return ExternalAgent(
@@ -9492,6 +9499,8 @@ class ExternalAgent {
       changed: json['changed'] as bool?,
       plans: json['plans'] as bool,
       plansProblem: json['plansProblem'] as String?,
+      accountOf: json['accountOf'] as String?,
+      person: json['person'] as String?,
     );
   }
 
@@ -9552,6 +9561,12 @@ class ExternalAgent {
     json['plans'] = plans;
     if (plansProblem != null) {
       json['plansProblem'] = plansProblem;
+    }
+    if (accountOf != null) {
+      json['accountOf'] = accountOf;
+    }
+    if (person != null) {
+      json['person'] = person;
     }
     return json;
   }
@@ -10078,6 +10093,36 @@ class ExternalAgentSecret {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['value'] = value;
+    return json;
+  }
+}
+
+/// ExternalAgentAccountUpdate is PUT
+/// /api/external-agents/{name}/accounts/{account}'s body.
+class ExternalAgentAccountUpdate {
+  const ExternalAgentAccountUpdate({
+    this.label,
+    this.person,
+  });
+
+  final String? label;
+  final String? person;
+
+  factory ExternalAgentAccountUpdate.fromJson(Map<String, dynamic> json) {
+    return ExternalAgentAccountUpdate(
+      label: json['label'] as String?,
+      person: json['person'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (label != null) {
+      json['label'] = label;
+    }
+    if (person != null) {
+      json['person'] = person;
+    }
     return json;
   }
 }

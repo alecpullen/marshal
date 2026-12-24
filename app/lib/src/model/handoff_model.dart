@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
 import '../client/transport.dart' show BridgeFailure;
+import 'agent_accounts.dart';
 import 'drafts_model.dart';
 import 'expected_checks.dart';
 import 'factory_priority.dart';
@@ -370,6 +371,8 @@ class HandoffModel extends ChangeNotifier {
     handoffSnapshot,
     String? failure,
     String? failureField,
+    this.agents = const {},
+    this.person,
   }) : _title = title,
        _plan = plan,
        _spec = spec,
@@ -393,6 +396,15 @@ class HandoffModel extends ChangeNotifier {
 
   /// The project's factory defaults: what every unset field inherits.
   final ProjectDefaults defaults;
+
+  /// This host's configured external agents, by the name an entry is stored
+  /// under, for suggesting an account when a pass inherits a route that names
+  /// an agent.
+  final Map<String, ExternalAgent> agents;
+
+  /// Who is asking, for the account suggestion: the identity's trusted login,
+  /// or null when nobody is named.
+  final String? person;
 
   final String projectRoot;
 
@@ -822,9 +834,19 @@ class HandoffModel extends ChangeNotifier {
   /// `[models] default`, the reviewer on the reviewer slot.
   RouteSpec _defaultRoute(Object? routing, String fallbackModel) {
     final routed = RouteSpec.of(routing);
-    if (!routed.isEmpty) return routed;
-    if (!defaults.agentRoute.isEmpty) return defaults.agentRoute;
+    if (!routed.isEmpty) return _preferredRoute(routed);
+    if (!defaults.agentRoute.isEmpty) {
+      return _preferredRoute(defaults.agentRoute);
+    }
     return RouteSpec(model: fallbackModel);
+  }
+
+  /// A route that names an agent rather than one of its accounts starts on the
+  /// account that belongs to the person asking.
+  RouteSpec _preferredRoute(RouteSpec route) {
+    if (route.agent.isEmpty) return route;
+    final name = preferredRunnableAccount(agents, route.agent, person);
+    return name == route.agent ? route : route.copyWith(agent: name);
   }
 
   /// The chosen repository, when the host has one under that id.
@@ -1697,7 +1719,16 @@ class HandoffModel extends ChangeNotifier {
     if (!isOverridden(modelField) &&
         !isOverridden(thinkingField) &&
         stored != null) {
-      if (spec.isEmpty || RouteSpec.of(stored) == spec) return stored;
+      final routed = RouteSpec.of(stored);
+      if (spec.isEmpty || routed == spec) {
+        if (routed.agent.isNotEmpty) {
+          final name = preferredRunnableAccount(agents, routed.agent, person);
+          if (name != routed.agent) {
+            return routed.copyWith(agent: name).toJson();
+          }
+        }
+        return stored;
+      }
     }
     final json = spec.toJson();
     return json.isEmpty ? null : json;

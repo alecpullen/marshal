@@ -698,12 +698,14 @@ func TestAProvidersLimitIsOneLine(t *testing.T) {
 		t.Errorf("a provider with no words = %q, want it as it came", got)
 	}
 	// An external agent's pause name reads as the Studio reads it, with its
-	// model in parentheses when one is named.
+	// account and model in parentheses when one is named.
 	for provider, want := range map[string]string{
-		"agent:claude":      "Claude agent",
-		"agent:claude-code": "Claude Code agent",
-		"agent:claude/opus": "Claude agent (opus)",
-		"ollama-cloud":      "Ollama Cloud",
+		"agent:claude":          "Claude agent",
+		"agent:claude-code":     "Claude Code agent",
+		"agent:claude/opus":     "Claude agent (opus)",
+		"agent:claude@sam":      "Claude agent (sam)",
+		"agent:claude@sam/opus": "Claude agent (sam, opus)",
+		"ollama-cloud":          "Ollama Cloud",
 	} {
 		if got := floorProviderDisplayName(provider); got != want {
 			t.Errorf("floorProviderDisplayName(%q) = %q, want %q", provider, got, want)

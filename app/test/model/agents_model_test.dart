@@ -43,9 +43,13 @@ ExternalAgent _configured(
   String version = '',
   bool changed = false,
   bool plans = false,
+  String? accountOf,
+  String? person,
 }) => ExternalAgent(
   plans: plans,
   label: label,
+  accountOf: accountOf,
+  person: person,
   command: command,
   args: args,
   envPass: envPass,
@@ -294,6 +298,30 @@ void main() {
       expect(project.value, 'Allowed');
     },
   );
+
+  test('the agents settings do not edit an account', () async {
+    bridge.reply(
+      'GET',
+      '/api/external-agents',
+      _json(
+        _answer(
+          agents: {
+            'claude': _configured('Claude Agent'),
+            'claude@sam': _configured(
+              'Claude Agent (Sam)',
+              accountOf: 'claude',
+              person: 'sam@example.com',
+            ),
+          },
+        ).toJson(),
+      ),
+    );
+
+    await model.load();
+
+    expect(model.items.map((row) => row.id), ['claude']);
+    expect(model.items.single.title, 'Claude Agent');
+  });
 
   test('a daemon that cannot run external agents is unavailable', () async {
     bridge.reply(

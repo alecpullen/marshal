@@ -369,6 +369,23 @@ OpenCode `1.18.18` offers no `modes`; it offers `build` and `plan` as a config
 option named `mode`, and `session/set_config_option` changes it. `plan` is the
 mode it asks in and `build` the one it acts in.
 
+## Accounts
+
+One agent can hold several sign-ins: an account is a name, the person it belongs
+to and a folder of its own under `<data dir>/agent-accounts/<agent>/<account>`.
+
+```
+marshal agents account add claude sam --label Sam --person sam@example.com
+marshal agents login claude sam
+```
+
+`login` runs the agent's own sign-in program in this terminal with
+`CLAUDE_CONFIG_DIR` set to the account's folder and passes no arguments. Each
+account is listed after its agent as `claude@sam` and works wherever an agent is
+named. `marshal agents account remove claude sam` stops offering it and keeps
+its folder, because it holds a person's sign-in and conversations;
+`marshal agents list` shows each account under its agent.
+
 ## Allowing a project
 
 An external agent loads the project's own settings and hooks, and one driven by

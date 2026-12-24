@@ -30,6 +30,8 @@ func (s *Server) externalAgentRoutes() {
 	s.mux.HandleFunc("PUT /api/external-agents/projects", s.externalAgentsAllow)
 	s.mux.HandleFunc("PUT /api/external-agents/{name}/secrets/{variable}", s.externalAgentSecretSet)
 	s.mux.HandleFunc("DELETE /api/external-agents/{name}/secrets/{variable}", s.externalAgentSecretDelete)
+	s.mux.HandleFunc("PUT /api/external-agents/{name}/accounts/{account}", s.externalAgentAccountSet)
+	s.mux.HandleFunc("DELETE /api/external-agents/{name}/accounts/{account}", s.externalAgentAccountDelete)
 	s.externalAgentRegistryRoutes()
 }
 
@@ -392,10 +394,56 @@ func (s *Server) setExternalAgentSecret(w http.ResponseWriter, r *http.Request, 
 }
 
 // externalAgentNamePattern is the shape plan 1's engine accepts for an entry's
-// name: lower-case, digits and dashes, at most 32 characters. A project default
-// and a request are held to it because the engine would refuse the name they
-// spelled otherwise.
-var externalAgentNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+// name: lower-case, digits and dashes, at most 32 characters, optionally @ one
+// of its accounts. A project default and a request are held to it because the
+// engine would refuse the name they spelled otherwise.
+var externalAgentNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}(@[a-z0-9][a-z0-9-]{0,31})?$`)
+
+// externalAgentAccountSet answers PUT /api/external-agents/{name}/accounts/{account}.
+// A field the body omits is left as it was stored: decoding into pointers is
+// what tells an omitted field from an empty one.
+func (s *Server) externalAgentAccountSet(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Label  *string `json:"label"`
+		Person *string `json:"person"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	s.setExternalAgentAccount(w, r, body.Label, body.Person, false)
+}
+
+// externalAgentAccountDelete answers DELETE on the same path: it removes the
+// account from the config and keeps its folder.
+func (s *Server) externalAgentAccountDelete(w http.ResponseWriter, r *http.Request) {
+	s.setExternalAgentAccount(w, r, nil, nil, true)
+}
+
+// setExternalAgentAccount forwards one account write and records which account
+// it was. Only the fields the caller sent are forwarded.
+func (s *Server) setExternalAgentAccount(w http.ResponseWriter, r *http.Request, label, person *string, remove bool) {
+	name, account := r.PathValue("name"), r.PathValue("account")
+	params := map[string]any{"name": name, "account": account, "remove": remove}
+	if label != nil {
+		params["label"] = *label
+	}
+	if person != nil {
+		params["person"] = *person
+	}
+	s.fleet.routingMu.Lock()
+	raw, err := s.fleet.controlCall(r.Context(), "config/set_external_agent_account", params, false)
+	s.fleet.routingMu.Unlock()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	event := AuditExternalAgentAccountSet
+	if remove {
+		event = AuditExternalAgentAccountRemoved
+	}
+	s.fleet.auditf(AuditEvent{Event: event, OwnerID: DefaultOwnerID, Detail: name + "@" + account})
+	writeRaw(w, raw)
+}
 
 // ErrSpawnAgent is a spawn refused for its agent, before any side effect: the
 // code lets a client branch on the reason (permission, missing program, an old

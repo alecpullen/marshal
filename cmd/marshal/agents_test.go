@@ -43,6 +43,84 @@ func runAgentsCmd(t *testing.T, args ...string) (stdout, stderr string, err erro
 	return out.String(), errBuf.String(), err
 }
 
+// TestAgentsLoginRunsInTheAccountsFolder: `marshal agents login claude sam`
+// runs the agent's own sign-in program — never the real claude in a test — in
+// this terminal, with the account's folder in CLAUDE_CONFIG_DIR and no
+// arguments.
+func TestAgentsLoginRunsInTheAccountsFolder(t *testing.T) {
+	home := isolateHome(t)
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "seen")
+	script := "#!/bin/sh\n" +
+		"echo \"$CLAUDE_CONFIG_DIR|$#|$*\" > " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write the fake program: %v", err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	accountDir := config.ExternalAgentAccountPath(home, "claude", "sam")
+	if err := os.MkdirAll(accountDir, 0o700); err != nil {
+		t.Fatalf("make the account folder: %v", err)
+	}
+	if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+		"claude": {
+			Label: "Claude Agent", Command: "claude-agent-acp",
+			Program: "claude", ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
+			Accounts: map[string]config.ExternalAgentAccount{
+				"sam": {Label: "Sam", Dir: accountDir},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed the config: %v", err)
+	}
+
+	stdout, stderr, err := runAgentsCmd(t, "login", "claude", "sam")
+	if err != nil {
+		t.Fatalf("agents login claude sam: %v", err)
+	}
+	if stdout != "" || stderr != "" {
+		t.Errorf("the program wrote stdout %q and stderr %q", stdout, stderr)
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the sign-in program did not run: %v", err)
+	}
+	if got, want := strings.TrimSpace(string(data)), accountDir+"|0|"; got != want {
+		t.Fatalf("the program saw %q, want %q", got, want)
+	}
+}
+
+// TestAgentsLoginSplitsTheSignInCommand: an agent whose catalog sign-in is a
+// command line ("opencode auth login") runs its program with those arguments,
+// not a file named for the whole line.
+func TestAgentsLoginSplitsTheSignInCommand(t *testing.T) {
+	home := isolateHome(t)
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "seen")
+	script := "#!/bin/sh\n" +
+		"echo \"$#|$*\" > " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write the fake program: %v", err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+		"opencode": {Label: "OpenCode", Command: "opencode"},
+	}); err != nil {
+		t.Fatalf("seed the config: %v", err)
+	}
+
+	if _, _, err := runAgentsCmd(t, "login", "opencode"); err != nil {
+		t.Fatalf("agents login opencode: %v", err)
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the sign-in program did not run: %v", err)
+	}
+	if got, want := strings.TrimSpace(string(data)), "2|auth login"; got != want {
+		t.Fatalf("the program saw %q, want %q", got, want)
+	}
+}
+
 func TestAgentsAllowResolvesTheRepositoryRoot(t *testing.T) {
 	home := isolateHome(t)
 	root, sub := newAgentRepo(t)

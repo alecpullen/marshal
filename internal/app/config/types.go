@@ -1010,6 +1010,18 @@ type ProviderConfig struct {
 	TemperatureLocked bool `toml:"temperature_locked"`
 }
 
+// ExternalAgentAccount is one [external_agents.<name>.accounts.<account>]
+// table: another sign-in for the same agent.
+type ExternalAgentAccount struct {
+	// Label is the name shown beside the agent's; the account's own when empty.
+	Label string `toml:"label,omitempty" json:"label,omitempty"`
+	// Person is the login of the person it belongs to, as the identity header
+	// names them. It is a suggestion and never access control.
+	Person string `toml:"person,omitempty" json:"person,omitempty"`
+	// Dir is the absolute folder that holds this account's sign-in.
+	Dir string `toml:"dir" json:"dir"`
+}
+
 // ExternalAgentConfig is one [external_agents.<name>] table: a program that
 // speaks ACP v1 on its standard input and output. User-global only.
 type ExternalAgentConfig struct {
@@ -1029,6 +1041,43 @@ type ExternalAgentConfig struct {
 	// in this file. Names only: a value reaches the agent's process and
 	// nothing else.
 	Secrets []string `toml:"secrets,omitempty" json:"secrets,omitempty"`
+	// Person is whose sign-in the agent's own is, as in an account.
+	Person string `toml:"person,omitempty" json:"person,omitempty"`
+	// Accounts are its other sign-ins, by name.
+	Accounts map[string]ExternalAgentAccount `toml:"accounts,omitempty" json:"accounts,omitempty"`
+}
+
+// ExternalAgentAccountDir is the variable that moves the sign-in of the program
+// an agent runs, or "" when Marshal knows none: CLAUDE_CONFIG_DIR for claude.
+func ExternalAgentAccountDir(a ExternalAgentConfig) string {
+	program := a.Program
+	if program == "" {
+		program = a.Command
+	}
+	switch filepath.Base(program) {
+	case "claude":
+		return "CLAUDE_CONFIG_DIR"
+	}
+	return ""
+}
+
+// SplitExternalAgent splits "claude@sam" into "claude" and "sam". An agent's own
+// sign-in has no account.
+func SplitExternalAgent(name string) (agent, account string) {
+	agent, account, _ = strings.Cut(name, "@")
+	return agent, account
+}
+
+// ValidExternalAgentName reports whether name has the shape an agent's name,
+// or one of its accounts, takes.
+func ValidExternalAgentName(name string) bool {
+	return externalAgentName.MatchString(name)
+}
+
+// ExternalAgentAccountPath is the folder Marshal makes for a new account's
+// sign-in: <data dir>/agent-accounts/<agent>/<account>.
+func ExternalAgentAccountPath(home, agent, account string) string {
+	return filepath.Join(DataDir(home), "agent-accounts", agent, account)
 }
 
 // externalAgentName is the accepted shape of an [external_agents.<name>] key.
@@ -1093,46 +1142,96 @@ func (c Config) OCRProfile(name string) (OCRProfileConfig, error) {
 }
 
 // ExternalAgent is the named agent, when it is configured and usable: the
-// error says what is wrong with it.
+// error says what is wrong with it. A name of the form "<agent>@<account>"
+// resolves that account of the agent: the copy carries the account's folder
+// in the variable that moves the agent's sign-in, and its title names it.
 func (c Config) ExternalAgent(name string) (ExternalAgentConfig, error) {
-	if !externalAgentName.MatchString(name) {
-		return ExternalAgentConfig{}, fmt.Errorf("external agent name %q must be lower-case letters, digits and dashes", name)
+	agentName, accountName := SplitExternalAgent(name)
+	if !externalAgentName.MatchString(agentName) {
+		return ExternalAgentConfig{}, fmt.Errorf("external agent name %q must be lower-case letters, digits and dashes", agentName)
 	}
-	if name == "marshal" {
+	if agentName == "marshal" {
 		return ExternalAgentConfig{}, errors.New(`external agent name "marshal" is Marshal's own`)
 	}
-	a, ok := c.ExternalAgents[name]
+	a, ok := c.ExternalAgents[agentName]
 	if !ok {
-		return ExternalAgentConfig{}, fmt.Errorf("external agent %q is not configured", name)
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q is not configured", agentName)
 	}
 	if a.Command == "" {
-		return ExternalAgentConfig{}, fmt.Errorf("external agent %q has no command", name)
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q has no command", agentName)
 	}
-	if err := checkExternalAgentPath(name, "command", a.Command); err != nil {
+	if err := checkExternalAgentPath(agentName, "command", a.Command); err != nil {
 		return ExternalAgentConfig{}, err
 	}
 	if a.Program == "" && a.ProgramEnv != "" {
-		return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets program_env without program", name)
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets program_env without program", agentName)
 	}
 	if a.Program != "" && a.ProgramEnv == "" {
-		return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets program without program_env", name)
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets program without program_env", agentName)
 	}
 	if a.Program != "" {
-		if err := checkExternalAgentPath(name, "program", a.Program); err != nil {
+		if err := checkExternalAgentPath(agentName, "program", a.Program); err != nil {
 			return ExternalAgentConfig{}, err
 		}
 		if _, twice := a.Env[a.ProgramEnv]; twice {
-			return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets %s twice", name, a.ProgramEnv)
+			return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets %s twice", agentName, a.ProgramEnv)
 		}
 		for _, pass := range a.EnvPass {
 			if pass == a.ProgramEnv {
-				return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets %s twice", name, a.ProgramEnv)
+				return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets %s twice", agentName, a.ProgramEnv)
 			}
 		}
 	}
-	if err := checkExternalAgentSecrets(name, a); err != nil {
+	if err := checkExternalAgentSecrets(agentName, a); err != nil {
 		return ExternalAgentConfig{}, err
 	}
+	if accountName == "" {
+		return a, nil
+	}
+	return resolveExternalAgentAccount(agentName, a, accountName)
+}
+
+// resolveExternalAgentAccount is the copy of a that runs one account: the
+// account's folder in the variable that moves the agent's sign-in, and its
+// title naming the account. The agent's own environment is never changed.
+func resolveExternalAgentAccount(agentName string, a ExternalAgentConfig, accountName string) (ExternalAgentConfig, error) {
+	if !externalAgentName.MatchString(accountName) {
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q has no account %q", agentName, accountName)
+	}
+	dirVar := ExternalAgentAccountDir(a)
+	if dirVar == "" {
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q has no account sign-in folder", agentName)
+	}
+	account, ok := a.Accounts[accountName]
+	if !ok {
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q has no account %q", agentName, accountName)
+	}
+	if account.Dir == "" || !filepath.IsAbs(account.Dir) {
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q account %q: dir must be an absolute path", agentName, accountName)
+	}
+	env := make(map[string]string, len(a.Env)+1)
+	for name, value := range a.Env {
+		if name == dirVar {
+			continue
+		}
+		env[name] = value
+	}
+	env[dirVar] = account.Dir
+	envPass := make([]string, 0, len(a.EnvPass))
+	for _, name := range a.EnvPass {
+		if name == dirVar {
+			continue
+		}
+		envPass = append(envPass, name)
+	}
+	a.Env = env
+	a.EnvPass = envPass
+	label := account.Label
+	if label == "" {
+		label = accountName
+	}
+	a.Label = fmt.Sprintf("%s (%s)", a.Title(agentName), label)
+	a.Accounts = nil
 	return a, nil
 }
 

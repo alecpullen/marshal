@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
+import 'agent_accounts.dart';
 import 'agent_options_model.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'model_choices.dart';
@@ -152,6 +153,7 @@ class NewWorkRoutes {
     this.allowAgents,
     this.projectAgent,
     this.models,
+    this.person,
   });
 
   /// The routes one project's own bridge backs, as the dialog has built them
@@ -162,7 +164,11 @@ class NewWorkRoutes {
   /// `GET /api/repos/{id}/issues` is keyed by exactly that id. A project that
   /// names none (a local checkout with no remote) asks for nothing, and the
   /// list is then empty for a stated reason rather than an invented one.
-  factory NewWorkRoutes.forProject(ProjectStatus project, BridgeClient client) {
+  factory NewWorkRoutes.forProject(
+    ProjectStatus project,
+    BridgeClient client, {
+    Future<String?> Function()? person,
+  }) {
     final repoId = project.repoID;
     final fromRepo = repoId != null && repoId.isNotEmpty;
     return NewWorkRoutes(
@@ -216,6 +222,7 @@ class NewWorkRoutes {
       // override keys and what its providers last reported. A host too old to
       // answer leaves the Model chip as it was.
       models: () => client.models(),
+      person: person,
     );
   }
 
@@ -251,6 +258,11 @@ class NewWorkRoutes {
   /// composer loads. Null means the host cannot answer, and the Model chip
   /// stays the fixed pill it was.
   final Future<ModelsConfig> Function()? models;
+
+  /// Who is asking on this host, for suggesting their account when the chip
+  /// starts on an agent they have not chosen here before. Null starts as
+  /// before, on the agent's own sign-in.
+  final Future<String?> Function()? person;
 }
 
 /// One new-work dialog's state: the prompt, the kind, the chips, and the
@@ -278,6 +290,7 @@ class NewWorkModel extends ChangeNotifier {
     Future<void> Function(String project)? allowAgents,
     Future<String?> Function(String project)? projectAgent,
     Future<ModelsConfig> Function()? models,
+    Future<String?> Function()? person,
     HostSetup? setup,
     Map<String, HostSetup> setups = const {},
     HostSetup? Function(String host)? setupOf,
@@ -297,6 +310,7 @@ class NewWorkModel extends ChangeNotifier {
            allowAgents: allowAgents,
            projectAgent: projectAgent,
            models: models,
+           person: person,
          ),
        },
        _issuesFromRepo = issuesFromRepo,
@@ -324,9 +338,10 @@ class NewWorkModel extends ChangeNotifier {
     String host = 'local',
     HostSetup? setup,
     HostSetup? Function(String host)? setupOf,
+    Future<String?> Function()? person,
   }) => NewWorkModel.forHosts(
     host: host,
-    routes: {host: NewWorkRoutes.forProject(project, client)},
+    routes: {host: NewWorkRoutes.forProject(project, client, person: person)},
     project: project,
     setups: {host: ?setup},
     setupOf: setupOf,
@@ -359,6 +374,7 @@ class NewWorkModel extends ChangeNotifier {
       allowAgents: routes[opens]!.allowAgents,
       projectAgent: routes[opens]!.projectAgent,
       models: routes[opens]!.models,
+      person: routes[opens]!.person,
       // What each host still needs before its first agent can run, as the
       // caller read it: the Host chip reads the new host's steps from here.
       setups: setups,
@@ -550,6 +566,10 @@ class NewWorkModel extends ChangeNotifier {
   /// The agent the project's own settings name as its default, by entry name;
   /// null is Marshal's own.
   String? _projectAgent;
+
+  /// Who is asking on this host, read beside the agents, for suggesting their
+  /// account when the chip starts on an agent they have not chosen here.
+  String? _person;
 
   /// The person's chosen value per option id of the external agent the Agent
   /// chip holds. An option with no entry is the agent's own setting, which
@@ -1074,6 +1094,7 @@ class NewWorkModel extends ChangeNotifier {
       _agentList = const {};
       _agentsUnreadable = false;
       _projectAgent = null;
+      _person = null;
       _agentChosen = false;
       _choices[agentChip] = marshalAgent;
       return;
@@ -1094,10 +1115,17 @@ class NewWorkModel extends ChangeNotifier {
         fallback = null;
       }
     }
+    String? person;
+    try {
+      person = await routes.person?.call();
+    } catch (_) {
+      person = null;
+    }
     if (token != _agentRead || _disposed) return;
     _agentList = agents;
     _agentsUnreadable = failed;
     _projectAgent = failed ? null : fallback;
+    _person = person;
     _settleAgentChip();
     // A project change starts this read without awaiting it, so the chip and
     // the note must rebuild when the answer lands.
@@ -1105,9 +1133,17 @@ class NewWorkModel extends ChangeNotifier {
   }
 
   /// Puts the chip where the answer leaves it: on the person's own choice, or
-  /// on the project's default while they have not made one.
+  /// on the project's default while they have not made one — and, when that
+  /// default names an agent rather than one of its accounts, on the account
+  /// that belongs to the person asking.
   void _settleAgentChip() {
-    final chosen = _agentChosen ? _agentChoice : _projectAgent;
+    String? chosen = _agentChosen ? _agentChoice : _projectAgent;
+    if (!_agentChosen && chosen != null) {
+      // A preferred account this host cannot run is not worth settling on:
+      // keep the project's default (and its unavailable refusal, if that is
+      // what is broken) instead.
+      chosen = preferredRunnableAccount(_agentList, chosen, _person);
+    }
     final next = chosen == null ? marshalAgent : _agentValue(chosen);
     if (_choices[agentChip] != next) _optionChoices.clear();
     _choices[agentChip] = next;

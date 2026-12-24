@@ -554,7 +554,8 @@ class AgentsModel extends SectionModel<AgentRow> {
     final configured =
         [
           for (final entry in answer.agents.entries)
-            _configuredRow(entry.key, entry.value),
+            if ((entry.value.accountOf ?? '').isEmpty)
+              _configuredRow(entry.key, entry.value),
         ]..sort((a, b) {
           final bytitle = a.title.toLowerCase().compareTo(
             b.title.toLowerCase(),

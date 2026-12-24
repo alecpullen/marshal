@@ -197,6 +197,50 @@ func TestAgentUsageKeepsItsReadingWhenAnAskFails(t *testing.T) {
 	}
 }
 
+// TestUsageIsReadForEachAccount: every account of an agent that reports plan
+// usage is asked too, and reported as agent:<agent>@<account>.
+func TestUsageIsReadForEachAccount(t *testing.T) {
+	cfg := config.Default()
+	cfg.ExternalAgents = map[string]config.ExternalAgentConfig{
+		"claude": {
+			Command: "claude-agent-acp", Program: "claude", ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
+			Accounts: map[string]config.ExternalAgentAccount{
+				"sam": {Label: "Sam", Dir: t.TempDir()},
+			},
+		},
+	}
+	observed := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	calls := map[string]int{}
+	h := newAgentUsageTestHost(t, cfg, provider.NewUsageStore(),
+		func(_ context.Context, name string, _ config.ExternalAgentConfig, _ string) (*schema.UsageReading, error) {
+			mu.Lock()
+			calls[name]++
+			mu.Unlock()
+			return &schema.UsageReading{
+				Plan: "pro", ObservedAt: observed, Source: schema.UsageSourcePoll,
+				Windows: []schema.UsageWindow{{Label: "5 hours", Used: 0.4}},
+			}, nil
+		})
+
+	res, err := h.providerUsage(context.Background(), "", true)
+	if err != nil {
+		t.Fatalf("providerUsage: %v", err)
+	}
+	byProvider := map[string]int{}
+	for _, entry := range res.Providers {
+		byProvider[entry.Provider]++
+	}
+	if byProvider["agent:claude"] != 1 || byProvider["agent:claude@sam"] != 1 {
+		t.Fatalf("providers = %+v, want agent:claude and agent:claude@sam", res.Providers)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls["claude"] != 1 || calls["claude@sam"] != 1 {
+		t.Fatalf("asked %v, want claude and claude@sam once each", calls)
+	}
+}
+
 func TestAgentUsageIsNotPolledByAChild(t *testing.T) {
 	store := provider.NewUsageStore()
 	store.Record(schema.UsageReading{

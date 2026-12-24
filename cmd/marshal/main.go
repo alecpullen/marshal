@@ -209,7 +209,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return snapshotsRunner(ctx, args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "agents" {
-		return runAgents(args[1:], stdout)
+		return runAgents(ctx, args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "daemon" {
 		return daemonRunner(ctx, args[1:], stdin, stdout, stderr)

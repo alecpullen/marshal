@@ -4,6 +4,7 @@ import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
+import 'package:marshal_app/src/ui/inspector/session_overview.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../support/kit.dart';
@@ -58,29 +59,72 @@ void main() {
     ],
   );
 
-  Future<void> pumpParked(WidgetTester tester, ParkedTranscriptStore store) =>
-      pumpKit(
-        tester,
-        SizedBox(
-          height: 860,
-          child: ParkedTranscriptBody(
-            store: store,
-            density: Density.reading,
-            now: now,
-            host: 'studio-box',
-            live: () => const SizedBox.shrink(),
-          ),
-        ),
-        width: 900,
-        height: 900,
-      );
-
   ParkedTranscriptStore held(StackSnapshot snapshot) =>
       ParkedTranscriptStore.preset(
         status: ParkedTranscriptStatus.ready,
         snapshot: snapshot,
         readAt: DateTime.utc(2026, 12, 20, 11, 40),
       );
+
+  Future<void> openDetails(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('Details'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+  }
+
+  /// Pumps the parked page and opens its details, where the recorded plan,
+  /// subagents and session facts stand.
+  Future<void> pumpParked(
+    WidgetTester tester,
+    ParkedTranscriptStore store,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        height: 860,
+        child: ParkedTranscriptBody(
+          store: store,
+          density: Density.reading,
+          now: now,
+          host: 'studio-box',
+          live: () => const SizedBox.shrink(),
+        ),
+      ),
+      width: 900,
+      height: 900,
+    );
+    // A read that answered nothing has no details to open.
+    if (find.byTooltip('Details').evaluate().isEmpty) return;
+    await openDetails(tester);
+  }
+
+  testWidgets('the transcript comes first, with details a press away', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        height: 860,
+        child: ParkedTranscriptBody(
+          store: held(recorded()),
+          density: Density.reading,
+          now: now,
+          host: 'studio-box',
+          live: () => const SizedBox.shrink(),
+        ),
+      ),
+      width: 900,
+      height: 900,
+    );
+    expect(find.text('Subagents'), findsNothing);
+    expect(
+      tester.getTopLeft(find.textContaining('last words')).dy,
+      lessThan(300),
+    );
+    await openDetails(tester);
+    expect(find.byType(SessionOverviewPanel), findsOneWidget);
+    expect(find.text('Subagents'), findsNothing);
+  });
 
   testWidgets('a completed list reopens folded and expands to its timings', (
     tester,
@@ -222,7 +266,7 @@ void main() {
     expect(find.byType(Segments), findsNothing);
     // Its transcript and the Session facts are still drawn.
     expect(find.text('The worker’s last words.'), findsOneWidget);
-    expect(find.text('Subagents'), findsOneWidget);
+    expect(find.text('Subagents'), findsNothing);
     expect(find.text('Details'), findsOneWidget);
     expect(find.text('Transcript'), findsOneWidget);
     expect(find.text('Parked'), findsOneWidget);
@@ -360,14 +404,10 @@ void main() {
     });
     await pumpParked(tester, store);
     await tester.pump(const Duration(seconds: 1));
+    await openDetails(tester);
 
     expect(reads, 1, reason: 'one read of the stored transcript');
     expect(find.text('Read the callers'), findsOneWidget);
-    // A step link moves this transcript's cursor over a recorded beat, and
-    // reads nothing: the parked viewer opens no child stream.
-    await tester.tap(find.text('Read the callers'), warnIfMissed: false);
-    await tester.pump();
-    expect(reads, 1);
     // No composer, no steer and no stop is drawn anywhere in the body.
     expect(find.textContaining('Steer'), findsNothing);
     expect(find.textContaining('Stop'), findsNothing);
@@ -383,6 +423,12 @@ void main() {
     expect(row.onTap, isNull);
     await tester.tap(find.text('Scout'), warnIfMissed: false);
     await tester.pump();
+    expect(reads, 1);
+    // A step link moves this transcript's cursor over a recorded beat, and
+    // reads nothing: the parked viewer opens no child stream.
+    await tester.tap(find.text('Read the callers'), warnIfMissed: false);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(reads, 1);
     store.dispose();
   });

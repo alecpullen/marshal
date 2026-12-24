@@ -1882,6 +1882,10 @@ bool _retryOffersForm(String kind) => switch (kind) {
   _ => true,
 };
 
+/// The completion ask's title when nothing stands between the person and
+/// finishing: no need to merge first, no merge in flight and none failed.
+const readyAskTitle = 'The work is ready to finish';
+
 /// What the item waits on a person for, as the asks its thread pins at the
 /// top (F6 decision 5): a draft awaiting approval, a decision, a recovery, a
 /// completion assessment. At most one of each, and none for an item that is
@@ -2197,7 +2201,7 @@ List<Ask> asksOf(
             : activeMerge != null
             ? mergeActiveAskTitle
             : stoppedMergeOf(item) == null
-            ? 'The work is ready to finish'
+            ? readyAskTitle
             : mergeFailedAskTitle,
         body: [
           completionDetail(item),
@@ -4231,6 +4235,7 @@ class WorkItemView {
     this.planFrom,
     this.specFrom,
     this.leftForPerson = const [],
+    this.partOf = '',
     this.projectRoot = '',
     this.acceptanceCriteria = const [],
     this.priority = const PriorityInfo.normal(),
@@ -4316,6 +4321,9 @@ class WorkItemView {
   /// page lists them under their own heading and a ready item counts them
   /// beside Ready to merge, so nothing is forgotten after the merge.
   final List<String> leftForPerson;
+
+  /// The submission the item was handed over in, by its title, or empty.
+  final String partOf;
 
   /// Where the plan and the spec were read from, when the request named a file
   /// instead of sending text (factory-authoring 4 D2). Null on every draft and
@@ -4476,6 +4484,7 @@ class WorkItemView {
       activity: activityOf(item),
       now: nowOf(item, status, now ?? DateTime.now()),
       leftForPerson: item.leftForPerson ?? const [],
+      partOf: item.submission?.title.trim() ?? '',
       priority: _priorityOfItem(item, status, byID),
       canSetPriority: !const {
         'stopping',

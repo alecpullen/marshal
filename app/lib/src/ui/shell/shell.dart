@@ -3899,6 +3899,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       now: widget.services.fleet.store.now,
       density: widget.services.preferences.density,
       parkedTranscriptFor: widget.services.fleet.parkedTranscriptFor,
+      // A plan change a thread proposed names that thread and opens it, as
+      // Now's card does: the same thread lookup and the same move.
+      planChangeThreadTitle: (threadID) =>
+          widget.services.talks?.threads.entry(null, threadID)?.thread.title,
+      onOpenPlanChangeThread: (threadID) {
+        final talks = widget.services.talks;
+        final host =
+            talks?.threads.entry(null, threadID)?.host ?? thread.host;
+        _go(Place.talk(host: host, id: threadID));
+      },
       onRetry: () => unawaited(factory.refresh(thread.host)),
       // A worker's request is answered here as it is in Needs you: the
       // inbox owns the ask, and the item's status is asked for again once

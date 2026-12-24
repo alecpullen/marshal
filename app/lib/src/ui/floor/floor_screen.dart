@@ -113,7 +113,16 @@ class FloorScreen extends StatefulWidget {
     this.onPause,
     this.onResume,
     this.onOpenFullPage,
+    this.planChangeThreadTitle,
+    this.onOpenPlanChangeThread,
   });
+
+  /// The title of a thread that proposed a plan change, by its id, for the
+  /// item's plan-change card. Null leaves the card naming it "a thread".
+  final String? Function(String threadID)? planChangeThreadTitle;
+
+  /// Opens a proposing thread's screen. Null leaves the card's name plain text.
+  final void Function(String threadID)? onOpenPlanChangeThread;
 
   /// The shell's plan-usage readings, for the top bar's indicator and the
   /// popover it opens. Null draws no indicator: a build with no plan reader
@@ -2891,6 +2900,8 @@ class _FloorScreenState extends State<FloorScreen> {
           // the selection it keeps.
           onTogglePin: () => widget.onPinned?.call(false),
           onClose: () => widget.onCloseOrder?.call(),
+          planChangeThreadTitle: widget.planChangeThreadTitle,
+          onOpenPlanChangeThread: widget.onOpenPlanChangeThread,
         ),
       ),
     );
@@ -3019,6 +3030,8 @@ class _FloorScreenState extends State<FloorScreen> {
         onOpenItem: _openItemFromItem,
         onTogglePin: null,
         onClose: null,
+        planChangeThreadTitle: widget.planChangeThreadTitle,
+        onOpenPlanChangeThread: widget.onOpenPlanChangeThread,
       ),
     );
   }

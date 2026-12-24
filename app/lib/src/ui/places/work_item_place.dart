@@ -63,7 +63,17 @@ class WorkItemPlace extends StatefulWidget {
     this.desk,
     this.worker,
     this.onWorker,
+    this.planChangeThreadTitle,
+    this.onOpenPlanChangeThread,
   });
+
+  /// The title of a thread that proposed a plan change, by its id, for the
+  /// card the page draws. Null leaves the card naming it "a thread".
+  final String? Function(String threadID)? planChangeThreadTitle;
+
+  /// Opens a proposing thread's screen, for the card the page draws. Null
+  /// leaves the card's name plain text.
+  final void Function(String threadID)? onOpenPlanChangeThread;
 
   /// The worker whose transcript is open, as the place names it. It is read
   /// only with [onWorker].
@@ -397,6 +407,9 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       askDraft: widget.askDraft,
       desk: widget.desk,
       factory: store,
+      planChangeThreadTitle: widget.planChangeThreadTitle,
+      onOpenPlanChangeThread: widget.onOpenPlanChangeThread,
+      insideThreadID: widget.thread.id,
       center: worker == null
           ? null
           : WorkerPage(

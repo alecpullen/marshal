@@ -1137,11 +1137,18 @@ class ItemAskController extends ChangeNotifier {
     ],
   );
 
+  /// The item's asks apart from a waiting plan change, which its own card
+  /// draws and which never says why the item stopped.
+  List<model.Ask> get _genericAsks => [
+    for (final ask in _w.item.asks)
+      if (ask.kind != model.AskKind.planChange) ask,
+  ];
+
   /// Whether the card of the item's first ask is the one box that also says
   /// why the item stopped, so the page draws no second box for the reason.
   bool absorbsReason() {
     final reason = _w.reason;
-    final asks = _w.item.asks;
+    final asks = _genericAsks;
     if (reason == null || asks.isEmpty) return false;
     // A stop the bridge explained is drawn in its decision's card, which says
     // what happened and keeps the raw reason behind Details: the reason is
@@ -1162,7 +1169,7 @@ class ItemAskController extends ChangeNotifier {
     AskReason reason,
   ) {
     // Only the item's own first ask is its reason: any other is its own card.
-    final asks = _w.item.asks;
+    final asks = _genericAsks;
     if (asks.isEmpty || asks.first.id != ask.id) return null;
     if (_keepsChoices(ask)) return null;
     final said = reason.sentence.trim();

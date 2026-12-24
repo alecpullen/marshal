@@ -286,7 +286,16 @@ func runAgentsLogin(ctx context.Context, args []string, stdin io.Reader, stdout,
 	if len(fields) == 0 {
 		return fmt.Errorf("marshal agents login: Marshal knows no sign-in program for %q", fullName)
 	}
-	cmd := exec.CommandContext(ctx, fields[0], fields[1:]...)
+	// The entry may name its own copy of the program. Signing in runs that copy,
+	// the one Marshal starts the agent with, and not the first one on PATH.
+	program, err := extagent.ResolveProgram(resolved, resolved.Title(fullName))
+	if err != nil {
+		return fmt.Errorf("marshal agents login: %w", err)
+	}
+	if program == "" {
+		program = fields[0]
+	}
+	cmd := exec.CommandContext(ctx, program, fields[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	env := os.Environ()
 	if dirVar := config.ExternalAgentAccountDir(resolved); dirVar != "" {

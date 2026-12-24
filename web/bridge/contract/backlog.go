@@ -24,11 +24,11 @@ type BacklogEntry struct {
 	// queue's own vocabulary and normalisation: normal stores as empty, so an
 	// entry written before priorities existed keeps its bytes. It never
 	// reorders the backlog, which stays ranked by hand.
-	Priority  string        `json:"priority,omitempty"`
-	State     string        `json:"state"` // open | started | done | dropped
-	Source    BacklogSource `json:"source"`
-	Started   *BacklogStart `json:"started,omitempty"`
-	Note      string        `json:"note,omitempty"`
+	Priority string        `json:"priority,omitempty"`
+	State    string        `json:"state"` // open | started | done | dropped
+	Source   BacklogSource `json:"source"`
+	Started  *BacklogStart `json:"started,omitempty"`
+	Note     string        `json:"note,omitempty"`
 	// Check is the background check's latest answer about a review note.
 	Check     *BacklogCheck `json:"check,omitempty"`
 	Version   uint64        `json:"version"`

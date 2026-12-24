@@ -42,7 +42,7 @@ func (t *toolSet) repoSearchTool() registry.Tool {
 		Description: "Search workspace files for matching lines. Default mode=auto: bare words do a case-sensitive substring match, pattern-shaped queries are compiled as RE2. context adds 0-3 surrounding lines; results cap at 200 with guidance. Use symbols for declarations; use file.read for whole files.",
 		Schema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"path":{"type":"string","description":` +
 			t.pathDescription("directory or file to search, relative to the workspace") +
-			`},"max_results":{"type":"integer"},"mode":{"type":"string","enum":["auto","substring","regex"]},"include":{"type":"string"},"context":{"type":"integer"}},"required":["query"],"additionalProperties":false}`),
+			`},"max_results":{"type":"integer"},"mode":{"type":"string","enum":["auto","substring","regex"]},"include":{"type":"string","description":"glob matched against the path from the workspace root, also when path narrows the search; ** matches any number of folders. Examples: *.go, app/**/*.dart, internal/app"},"context":{"type":"integer"}},"required":["query"],"additionalProperties":false}`),
 		Risk: registry.RiskReadOnly,
 	}
 	tool.ResolvePath = t.resolveReadOnlyPathFunc
@@ -117,7 +117,7 @@ func (t *toolSet) repoSearchTool() registry.Tool {
 			}
 		}
 		if args.Include != "" {
-			if _, err := path.Match(args.Include, ""); err != nil {
+			if err := validateInclude(args.Include); err != nil {
 				return registry.ToolResult{}, fmt.Errorf("repo.search invalid include glob %q: %w", args.Include, err)
 			}
 		}
@@ -130,7 +130,7 @@ func (t *toolSet) repoSearchTool() registry.Tool {
 			}
 		}
 
-		matches, capped, walkErrs, symlinksSkipped, err := t.searchFiles(ctx, start, match, args.Include, args.Context, limit)
+		matches, capped, walkErrs, symlinksSkipped, includeFiles, err := t.searchFiles(ctx, start, match, args.Include, args.Context, limit)
 		if err != nil {
 			return registry.ToolResult{}, err
 		}
@@ -156,6 +156,8 @@ func (t *toolSet) repoSearchTool() registry.Tool {
 			// zero-match gets no footer and no notice.
 			footer := ""
 			switch {
+			case args.Include != "" && includeFiles == 0:
+				footer = fmt.Sprintf(`no matches; no file matches include %q`, args.Include)
 			case actualMode == "substring" && looksLikeRegex(args.Query):
 				footer = `no matches; query looks like a regex — retry with mode:"regex"`
 			case actualMode == "regex":
@@ -168,7 +170,7 @@ func (t *toolSet) repoSearchTool() registry.Tool {
 				if args.Query != "" {
 					literal := args.Query
 					litMatch := func(line string) bool { return strings.Contains(line, literal) }
-					if litHits, litCapped, _, _, lerr := t.searchFiles(ctx, start, litMatch, args.Include, 0, hardSearchMaxResults); lerr == nil && len(litHits) > 0 {
+					if litHits, litCapped, _, _, _, lerr := t.searchFiles(ctx, start, litMatch, args.Include, 0, hardSearchMaxResults); lerr == nil && len(litHits) > 0 {
 						if litCapped {
 							footer = fmt.Sprintf(`no matches; regex matched nothing, but the literal text matches at least %d line(s) — retry with mode:"substring"`, len(litHits))
 						} else {
@@ -245,23 +247,133 @@ func looksLikeRegex(q string) bool {
 	return strings.ContainsAny(q, `[]{}()\\^$|*+?.`)
 }
 
-// matchInclude reports whether rel (a slash-separated workspace-relative
-// path) matches the include glob. The pattern is tried against both the
-// full relative path and the base name, so "*.go" and "internal/*.go" both
-// behave the way grep --include users expect.
-func matchInclude(pattern, rel string) (bool, error) {
-	if ok, err := path.Match(pattern, rel); ok || err != nil {
-		return ok, err
+// cleanIncludePattern drops a leading "./" and trailing "/", and collapses
+// runs of "**" so a pattern of many cannot take exponential time to match.
+func cleanIncludePattern(pattern string) string {
+	for strings.HasPrefix(pattern, "./") {
+		pattern = pattern[2:]
 	}
-	return path.Match(pattern, path.Base(rel))
+	pattern = strings.TrimRight(pattern, "/")
+	if pattern == "" {
+		return ""
+	}
+	parts := strings.Split(pattern, "/")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = collapseIncludeStars(part)
+		if part == "**" && len(out) > 0 && out[len(out)-1] == "**" {
+			continue
+		}
+		out = append(out, part)
+	}
+	return strings.Join(out, "/")
 }
 
-func (t *toolSet) searchFiles(ctx context.Context, start string, match lineMatcher, include string, ctxLines int, limit int) ([]string, bool, []error, int, error) {
+// collapseIncludeStars turns a segment made only of stars into "**" and a run
+// of stars inside a longer segment into one "*".
+func collapseIncludeStars(segment string) string {
+	if len(segment) >= 2 && strings.Trim(segment, "*") == "" {
+		return "**"
+	}
+	var b strings.Builder
+	prevStar := false
+	for _, r := range segment {
+		if r == '*' {
+			if prevStar {
+				continue
+			}
+			prevStar = true
+		} else {
+			prevStar = false
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// validateInclude refuses a malformed include glob segment by segment, so a
+// bad pattern still fails with the same message the old path.Match check gave.
+func validateInclude(pattern string) error {
+	cleaned := cleanIncludePattern(pattern)
+	if cleaned == "" {
+		return nil
+	}
+	for _, segment := range strings.Split(cleaned, "/") {
+		if _, err := path.Match(segment, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// matchInclude reports whether rel (a slash-separated workspace-relative
+// path) matches the include pattern. It tries the whole path segment by
+// segment (where "**" stands for any number of segments, none included), then
+// the base name when the pattern has no "/", then the pattern as a folder
+// holding the file when it has no glob character.
+func matchInclude(pattern, rel string) (bool, error) {
+	cleaned := cleanIncludePattern(pattern)
+	if cleaned == "" {
+		return true, nil
+	}
+	if err := validateInclude(cleaned); err != nil {
+		return false, err
+	}
+	if matchIncludeSegments(strings.Split(cleaned, "/"), strings.Split(rel, "/")) {
+		return true, nil
+	}
+	if !strings.Contains(cleaned, "/") {
+		if ok, err := path.Match(cleaned, path.Base(rel)); ok || err != nil {
+			return ok, err
+		}
+	}
+	if !strings.ContainsAny(cleaned, `*?[\\`) {
+		if strings.HasPrefix(rel, cleaned+"/") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// matchIncludeSegments matches a pattern's segments against a path's segments,
+// where a "**" pattern segment consumes any number of path segments, none
+// included.
+func matchIncludeSegments(patterns, parts []string) bool {
+	m, n := len(patterns), len(parts)
+	match := make([][]bool, m+1)
+	for i := range match {
+		match[i] = make([]bool, n+1)
+	}
+	match[0][0] = true
+	for i := 0; i <= m; i++ {
+		for j := 0; j <= n; j++ {
+			if !match[i][j] || i == m {
+				continue
+			}
+			if patterns[i] == "**" {
+				match[i+1][j] = true
+				if j < n {
+					match[i][j+1] = true
+				}
+				continue
+			}
+			if j < n {
+				if ok, _ := path.Match(patterns[i], parts[j]); ok {
+					match[i+1][j+1] = true
+				}
+			}
+		}
+	}
+	return match[m][n]
+}
+
+func (t *toolSet) searchFiles(ctx context.Context, start string, match lineMatcher, include string, ctxLines int, limit int) ([]string, bool, []error, int, int, error) {
 	var walkErrs []error
 	var matches []string
 	matchCount := 0
 	capped := false
 	symlinksSkipped := 0
+	includeFiles := 0
 
 	// Anchor gitignore rules at the workspace root when the search is scoped
 	// to a subdirectory, so root-level patterns like "*.log" still apply.
@@ -314,7 +426,10 @@ func (t *toolSet) searchFiles(ctx context.Context, start string, match lineMatch
 			// resolves a symlink target and reports the workspace-relative
 			// path, and the include glob still filters it.
 			if entry.Type().IsRegular() || entry.Type()&os.ModeSymlink != 0 {
-				fileLines, n := t.searchFile(path, match, include, ctxLines, limit-matchCount)
+				fileLines, n, includeOK := t.searchFile(path, match, include, ctxLines, limit-matchCount)
+				if include != "" && includeOK {
+					includeFiles++
+				}
 				matches = append(matches, fileLines...)
 				matchCount += n
 				if matchCount >= limit {
@@ -377,7 +492,10 @@ func (t *toolSet) searchFiles(ctx context.Context, start string, match lineMatch
 			return nil
 		}
 		if entry.Type().IsRegular() {
-			fileLines, n := t.searchFile(path, match, include, ctxLines, limit-matchCount)
+			fileLines, n, includeOK := t.searchFile(path, match, include, ctxLines, limit-matchCount)
+			if include != "" && includeOK {
+				includeFiles++
+			}
 			matches = append(matches, fileLines...)
 			matchCount += n
 			if matchCount >= limit {
@@ -390,10 +508,10 @@ func (t *toolSet) searchFiles(ctx context.Context, start string, match lineMatch
 		err = nil
 	}
 	if err != nil {
-		return nil, false, walkErrs, 0, err
+		return nil, false, walkErrs, 0, 0, err
 	}
 
-	return matches, capped, walkErrs, symlinksSkipped, nil
+	return matches, capped, walkErrs, symlinksSkipped, includeFiles, nil
 }
 
 // contextLine is a remembered pre-match line, kept so it can be emitted as
@@ -406,21 +524,21 @@ type contextLine struct {
 // searchFile returns the formatted lines to emit (matches as
 // "rel:line:text", context as "rel-line-text") and the number of actual
 // matches, which is what counts against remaining.
-func (t *toolSet) searchFile(path string, match lineMatcher, include string, ctxLines int, remaining int) ([]string, int) {
+func (t *toolSet) searchFile(path string, match lineMatcher, include string, ctxLines int, remaining int) ([]string, int, bool) {
 	if remaining <= 0 {
-		return nil, 0
+		return nil, 0, false
 	}
 
 	// Skip files that exceed the configurable size cap for searching.
 	if t.maxSearchableFileBytes > 0 {
 		if info, err := os.Stat(path); err == nil && info.Size() > t.maxSearchableFileBytes {
-			return nil, 0
+			return nil, 0, false
 		}
 	}
 
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, 0
+		return nil, 0, false
 	}
 	defer file.Close()
 
@@ -433,7 +551,7 @@ func (t *toolSet) searchFile(path string, match lineMatcher, include string, ctx
 	// matches the resolved root that workspaceRel uses.
 	resolvedPath, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return nil, 0
+		return nil, 0, false
 	}
 	rel, err := workspaceRel(t.activeRoot(), resolvedPath)
 	if err != nil {
@@ -442,15 +560,16 @@ func (t *toolSet) searchFile(path string, match lineMatcher, include string, ctx
 		// absolute path so matches remain attributable. Without the flag
 		// this layered defense is unchanged.
 		if !t.systemAccess() {
-			return nil, 0
+			return nil, 0, false
 		}
 		rel = filepath.ToSlash(resolvedPath)
 	}
 
+	includeOK := true
 	if include != "" {
 		ok, err := matchInclude(include, rel)
 		if err != nil || !ok {
-			return nil, 0
+			return nil, 0, false
 		}
 	}
 
@@ -477,7 +596,7 @@ func (t *toolSet) searchFile(path string, match lineMatcher, include string, ctx
 			matchCount++
 			after = ctxLines
 			if matchCount >= remaining {
-				return lines, matchCount
+				return lines, matchCount, includeOK
 			}
 		} else if after > 0 {
 			lines = append(lines, fmt.Sprintf("%s-%d-%s", rel, lineNo, line))
@@ -492,5 +611,5 @@ func (t *toolSet) searchFile(path string, match lineMatcher, include string, ctx
 		}
 	}
 
-	return lines, matchCount
+	return lines, matchCount, includeOK
 }

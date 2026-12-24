@@ -2833,9 +2833,12 @@ void main() {
       'Read 1 of 1 file before its token budget ran out',
     );
     expect(
-      runOf('incomplete_coverage', eligible: 14, reviewed: 5,
-              budgetExceeded: true)
-          .reasonWords,
+      runOf(
+        'incomplete_coverage',
+        eligible: 14,
+        reviewed: 5,
+        budgetExceeded: true,
+      ).reasonWords,
       'Read 5 of 14 files before its token budget ran out',
     );
     expect(
@@ -2846,37 +2849,24 @@ void main() {
       runOf('waiting').reasonWords,
       'Waiting for another automated review',
     );
-    expect(
-      runOf('deadline').reasonWords,
-      'Took longer than its time limit',
-    );
-    expect(
-      runOf('not_ancestor').reasonWords,
-      "The branch's history changed",
-    );
+    expect(runOf('deadline').reasonWords, 'Took longer than its time limit');
+    expect(runOf('not_ancestor').reasonWords, "The branch's history changed");
     expect(
       runOf('base_unavailable').reasonWords,
       'Its starting point could not be read',
     );
-    expect(
-      runOf('unavailable').reasonWords,
-      'the host could not run it',
-    );
+    expect(runOf('unavailable').reasonWords, 'the host could not run it');
     expect(runOf('exit_failure').reasonWords, 'The review tool failed');
-    expect(
-      runOf('invalid_result').reasonWords,
-      'The review tool failed',
-    );
-    expect(
-      runOf('payload_too_large').reasonWords,
-      'The review tool failed',
-    );
+    expect(runOf('invalid_result').reasonWords, 'The review tool failed');
+    expect(runOf('payload_too_large').reasonWords, 'The review tool failed');
     expect(runOf('cancelled').reasonWords, 'the work was cancelled');
     // A code this build does not know keeps today's words.
     expect(runOf('some_future_code').reasonWords, 'some_future_code');
     expect(
-      const WorkItemOcr(state: OcrRunState.running, reason: 'waiting')
-          .summaryWords,
+      const WorkItemOcr(
+        state: OcrRunState.running,
+        reason: 'waiting',
+      ).summaryWords,
       'Waiting for another automated review.',
     );
   });

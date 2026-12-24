@@ -411,17 +411,28 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 		return
 	}
 	health := reader.Health()
+	handBacks := s.threadHandBacks()
 
 	var sendHeld []marshalNotable
+	firstPass := false
+	kept := false
 	if _, err := store.WatcherApply(func(w *marshalWatcherEdit) (wrote, visible bool) {
-		sendHeld, wrote, visible = s.coordinatorWatchAdvance(store, changes, health, now, w)
-		return wrote, visible
+		firstPass = !w.Watcher.FirstPassDone
+		sendHeld, kept, visible = s.coordinatorWatchAdvance(store, changes, health, handBacks, now, w)
+		return kept, visible
 	}); err != nil {
 		// The state the pass advanced was not kept: whatever it decided to
 		// hold stands as it was, and a send on it would tell a state the
 		// record does not carry.
 		slog.Default().Warn("webbridge: the watcher's state was not kept", "err", err)
 		return
+	}
+	if !firstPass && kept {
+		// A pass whose state was not kept has told nobody, so the hand-back is
+		// recorded only once the state it was added to is durable. WatcherApply
+		// answers wrote, not visible: a pass that computed the same state again
+		// wrote nothing, and the document on disk still lacks the hand-back.
+		s.threadMarkHandedBack(handBacks)
 	}
 	if len(sendHeld) == 0 {
 		return
@@ -435,7 +446,7 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 // mutex with the edit it may write. It answers what an update due right now
 // would carry, so the caller sends it only after the write is on disk; a nil
 // answer with a true wrote is a pass that kept its state and told nothing.
-func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes factoryChangesReader, health contract.FactoryHealth, now time.Time, w *marshalWatcherEdit) (sendHeld []marshalNotable, wrote, visibleChanged bool) {
+func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes factoryChangesReader, health contract.FactoryHealth, handBacks []threadHandBack, now time.Time, w *marshalWatcherEdit) (sendHeld []marshalNotable, wrote, visibleChanged bool) {
 	state := copyWatcherState(*w.Watcher)
 	visible := *w.Watching
 
@@ -475,7 +486,8 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 
 	// The notables this read makes: none at all on the first pass ever, where
 	// the states are only recorded (D5).
-	notables := marshalNotableChanges(prev, items, store.openCommitmentItemsLocked(), health)
+	committed := store.openCommitmentItemsLocked()
+	notables := marshalNotableChanges(prev, items, committed, health)
 	// A change the person made is held and told with the next update, and
 	// does not start one, unless it finishes an open commitment (M15). The
 	// same read decides whether an existing hold's item was moved by the
@@ -485,6 +497,21 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 		if item.ID != "" {
 			itemByID[item.ID] = item
 		}
+	}
+	// One owner each (T32): Factory watch leaves out what a thread is already
+	// reporting, unless the person asked Factory watch about that item.
+	if len(notables) > 0 {
+		kept := make([]marshalNotable, 0, len(notables))
+		for _, n := range notables {
+			id := strings.TrimSpace(n.ItemID)
+			if id != "" && !committed[id] {
+				if item, ok := itemByID[id]; ok && s.threadReports(item) {
+					continue
+				}
+			}
+			kept = append(kept, n)
+		}
+		notables = kept
 	}
 	openCommitments := store.openCommitmentItemListsLocked()
 	quietItems := make(map[string]bool, len(items))
@@ -504,6 +531,10 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 	}
 	if first {
 		notables = nil
+	} else {
+		for _, handBack := range handBacks {
+			notables = append(notables, handBack.notable)
+		}
 	}
 
 	// The scheduler's urgent change is told once until it clears (D5): what

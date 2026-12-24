@@ -44,6 +44,7 @@ var threadTools = map[string]bool{
 	threadToolSaveDocument:   true,
 	threadToolRemoveDocument: true,
 	threadToolReady:          true,
+	threadToolAnswer:         true,
 }
 
 var (
@@ -291,7 +292,7 @@ func threadItemOwnedBy(item FactoryItem, threadID string) bool {
 // whether the name was one.
 func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec threadRecord, name string, args json.RawMessage) bool {
 	switch name {
-	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument, threadToolReady:
+	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument, threadToolReady, threadToolAnswer:
 	default:
 		return false
 	}
@@ -398,6 +399,29 @@ func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec t
 			"plans":   card.Plans,
 			"message": "The card is shown. Say in one line what it holds, and stop.",
 		})
+	case threadToolAnswer:
+		var a struct {
+			ItemID     string `json:"itemId"`
+			DecisionID string `json:"decisionId"`
+			Answer     string `json:"answer"`
+		}
+		if err := decodeFactoryToolArgs(rawArgs, &a); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return true
+		}
+		if err := s.threadAnswer(context.Background(), rec, a.ItemID, a.DecisionID, a.Answer); err != nil {
+			var refusal threadFailure
+			switch {
+			case errors.As(err, &refusal):
+				writeFactoryToolFailure(w, id, refusal.failure)
+			case errors.Is(err, errThreadItemNotFound), errors.Is(err, errThreadClosed):
+				writeFactoryToolFailure(w, id, threadToolFailure(err))
+			default:
+				writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			}
+			return true
+		}
+		writeFactoryToolResult(w, id, map[string]any{"answered": true})
 	}
 	return true
 }
@@ -430,6 +454,7 @@ func threadMCPToolDefinitions() []map[string]any {
 	}
 	out = append(out, threadDocumentToolDefinitions()...)
 	out = append(out, threadReadyToolDefinitions()...)
+	out = append(out, threadAnswerToolDefinition())
 	return out
 }
 

@@ -47,6 +47,37 @@ type Thread struct {
 	ItemIDs []string `json:"itemIds,omitempty"`
 	// Ready is the thread's card of plans, absent for a closed card.
 	Ready *ThreadReady `json:"ready,omitempty"`
+	// Items are the work items this thread made, oldest first, without discarded ones.
+	Items []ThreadItem `json:"items,omitempty"`
+	// Done is true when the thread made at least one item and every one has merged or closed.
+	Done bool `json:"done,omitempty"`
+}
+
+// How a thread's item ended.
+const (
+	ThreadItemMerged = "merged"
+	ThreadItemClosed = "closed"
+)
+
+// ThreadItem is one work item a thread made, as it stands now.
+type ThreadItem struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// State is the factory's state of the item.
+	State string `json:"state"`
+	// Outcome is "merged" or "closed" once the item is closed, else "".
+	Outcome string `json:"outcome,omitempty"`
+	// Line is the newest line of the item's story, "" when it has none.
+	Line           string    `json:"line,omitempty"`
+	PullRequest    int       `json:"pullRequest,omitempty"`
+	PullRequestURL string    `json:"pullRequestUrl,omitempty"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+// ThreadProgress is GET /api/threads/{id}/progress: the story of each of the thread's items,
+// oldest item first, whatever its age.
+type ThreadProgress struct {
+	Stories []MarshalStory `json:"stories"`
 }
 
 // ThreadDocumentKind is what a thread document is.
@@ -107,6 +138,11 @@ type ThreadRenameRequest struct {
 
 // DeltaThreads is the fleet delta that says a thread changed.
 const DeltaThreads DeltaKind = "threads"
+
+// ThreadUpdatePrefix opens the first line of a prompt the daemon sent a thread about its
+// items: "[marshal-thread-update <id>]". A client draws that turn as an update, not as the
+// person's message.
+const ThreadUpdatePrefix = "[marshal-thread-update "
 
 // ThreadsDelta says the threads changed and should be read again.
 type ThreadsDelta struct {

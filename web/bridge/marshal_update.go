@@ -24,8 +24,9 @@ import (
 // marshalUpdatePrompt is the prompt one update carries. Everything the
 // factory said — titles, ids, reasons, the commitments' own words — is in the
 // fence and introduced as data; the only instruction is the bridge's own,
-// after it.
-func marshalUpdatePrompt(id string, held []marshalNotable, watch contract.MarshalWatch) string {
+// after it. threads are the open threads, for the section that says who looks
+// after what.
+func marshalUpdatePrompt(id string, held []marshalNotable, watch contract.MarshalWatch, threads []contract.Thread) string {
 	var b strings.Builder
 	// The one line a client draws the turn by (contract.MarshalUpdatePrefix).
 	b.WriteString(contract.MarshalUpdatePrefix + id + "]\n")
@@ -77,12 +78,63 @@ func marshalUpdatePrompt(id string, held []marshalNotable, watch contract.Marsha
 	if asked == 0 {
 		b.WriteString("(none)\n")
 	}
+	b.WriteString("Threads the person has open\n")
+	openThreads := make([]contract.Thread, 0, len(threads))
+	for _, thread := range threads {
+		if thread.State == contract.ThreadClosed {
+			continue
+		}
+		openThreads = append(openThreads, thread)
+	}
+	shownThreads := openThreads
+	moreThreads := 0
+	if len(shownThreads) > marshalNotableMax {
+		shownThreads, moreThreads = shownThreads[:marshalNotableMax], len(shownThreads)-marshalNotableMax
+	}
+	for _, thread := range shownThreads {
+		line := "- " + marshalUpdateQuote(thread.Title)
+		if threadLine := marshalUpdateQuote(thread.Line); threadLine != "" {
+			line += " — " + threadLine
+		}
+		if len(thread.Items) > 0 {
+			titles := make([]string, 0, len(thread.Items))
+			for _, item := range thread.Items {
+				titles = append(titles, marshalUpdateQuote(item.Title))
+			}
+			line += " — items: " + strings.Join(titles, ", ")
+		}
+		b.WriteString(line + "\n")
+	}
+	if len(openThreads) == 0 {
+		b.WriteString("(none)\n")
+	}
+	if moreThreads > 0 {
+		fmt.Fprintf(&b, "…and %d more\n", moreThreads)
+	}
 	b.WriteString("```\n")
 	b.WriteString("\n")
 	b.WriteString("Investigate what is unclear with your factory tools, and act within your limits: ")
 	b.WriteString("update the commitments this touches, raise a decision only if one is needed, ")
-	b.WriteString("and then write at most two sentences. The person already sees every change above in a list, so say only what the list cannot: a cause, a risk, what you did, or what you ask. Do not restate what is unchanged, and use titles and pull request numbers, never ids.\n")
+	b.WriteString("and then write at most two sentences. The person already sees every change above in a list, so say only what the list cannot: a cause, a risk, what you did, or what you ask. ")
+	b.WriteString("A thread looks after the questions about its own plans, so leave those to it unless one is listed above. ")
+	b.WriteString("Do not restate what is unchanged, and use titles and pull request numbers, never ids.\n")
 	return b.String()
+}
+
+// threadsForUpdate is every open thread as the update names them.
+func (s *Server) threadsForUpdate() []contract.Thread {
+	if s == nil || s.threads == nil || s.threads.store == nil {
+		return nil
+	}
+	recs := s.threads.store.List()
+	out := make([]contract.Thread, 0, len(recs))
+	for _, rec := range recs {
+		if rec.Closed {
+			continue
+		}
+		out = append(out, s.threadView(rec))
+	}
+	return out
 }
 
 // marshalNotableLine is one change in the prompt, the bridge's words for it
@@ -185,7 +237,7 @@ func (s *Server) marshalSendUpdate(svc *coordinatorService, store *marshalWatchS
 			return
 		}
 	}
-	prompt := marshalUpdatePrompt(id, held, store.Snapshot())
+	prompt := marshalUpdatePrompt(id, held, store.Snapshot(), s.threadsForUpdate())
 	// The bridge's own send: no person named it, so the actor is none.
 	admission, err := s.admitPrompt(conversation.Reg, conversation.Session,
 		contract.PromptRequest{RequestID: id, Text: prompt}, nil)

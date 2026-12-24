@@ -47,6 +47,18 @@ func composeThreadNotice(recent []string, text string, hasDocuments bool) string
 	return threadnotice.Compose(recent, text, hasDocuments)
 }
 
+// composeThreadUpdateNotice is composeThreadNotice for a follow update: the
+// update's first line stays first so a client draws the turn as an update
+// (contract.ThreadUpdatePrefix), and the restart notice follows it, in front of
+// the rest of the prompt.
+func composeThreadUpdateNotice(recent []string, text string, hasDocuments bool) string {
+	prefix, rest, ok := strings.Cut(text, "\n")
+	if !ok || !strings.HasPrefix(prefix, contract.ThreadUpdatePrefix) {
+		return composeThreadNotice(recent, text, hasDocuments)
+	}
+	return prefix + "\n" + threadnotice.Compose(recent, rest, hasDocuments)
+}
+
 // threadRetry is one thread's delivery backoff after a failed attempt.
 type threadRetry struct {
 	failures int
@@ -68,6 +80,11 @@ type threadService struct {
 	mu      sync.Mutex
 	locks   map[string]*sync.Mutex
 	retries map[string]*threadRetry
+
+	// items keeps each thread's work items between reads, and itemsSent is the
+	// revision the client was last told about, used only by threadFollowPass.
+	items     threadItemCache
+	itemsSent uint64
 
 	// openingMu guards opening, the threads whose session is being opened
 	// right now, so the enrollment the agent makes during session/new binds to
@@ -526,12 +543,21 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	if err != nil || !ok {
 		return
 	}
+	update := threadIsUpdateID(msg.RequestID)
 	reg, current, err := s.threadEnsure(ctx, rec)
 	if err != nil {
 		// A cancelled start or a draining daemon is not a failed attempt; the
 		// message waits for the next pass without a backoff.
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrIntakeDraining) {
 			svc.failed(id, now)
+			if update {
+				// The thread cannot take its update: drop it so it does not
+				// keep trying in place of Factory watch.
+				if derr := svc.store.DropPending(id, msg.RequestID); derr != nil {
+					slog.Default().Warn("webbridge: a thread update could not be dropped", "thread", id, "err", derr)
+				}
+				svc.reset(id)
+			}
 		}
 		s.threadUpdated()
 		return
@@ -574,7 +600,11 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 		if docs, derr := svc.store.Documents(id); derr == nil && len(docs) > 0 {
 			hasDocuments = true
 		}
-		body.Text = composeThreadNotice(recent, msg.Text, hasDocuments)
+		if update {
+			body.Text = composeThreadUpdateNotice(recent, msg.Text, hasDocuments)
+		} else {
+			body.Text = composeThreadNotice(recent, msg.Text, hasDocuments)
+		}
 		text := body.Text
 		// Store the whole composed text and the person's own fingerprint before
 		// the send, and never rewrite them for this request ID. If the write
@@ -602,6 +632,18 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	if err != nil {
 		switch {
 		case errors.Is(err, errSendRequestConflict):
+			if update {
+				// The same questions were already sent under this ID: the
+				// receipt proves it, so drop the waiting message and record no
+				// failure.
+				s.threadMarkTold(id, msg.RequestID)
+				if derr := svc.store.DropPending(id, msg.RequestID); derr != nil {
+					slog.Default().Warn("webbridge: a thread update could not be dropped", "thread", id, "err", derr)
+				}
+				svc.reset(id)
+				s.threadUpdated()
+				return
+			}
 			// A receipt already holds this request ID for different content, so
 			// nothing proves this message was sent. Record why, then drop the
 			// pending message without adding its text to the recent list.
@@ -637,6 +679,15 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 				slog.Default().Warn("webbridge: thread failure could not be recorded", "thread", id, "err", uerr)
 			}
 			svc.failed(id, now)
+			if update {
+				// The update cannot be delivered: drop it after the failure is
+				// recorded, so the thread does not keep trying in place of
+				// Factory watch.
+				if derr := svc.store.DropPending(id, msg.RequestID); derr != nil {
+					slog.Default().Warn("webbridge: a thread update could not be dropped", "thread", id, "err", derr)
+				}
+				svc.reset(id)
+			}
 			s.threadUpdated()
 			return
 		}
@@ -662,6 +713,12 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 		return changed
 	}); uerr != nil {
 		slog.Default().Warn("webbridge: thread activity could not be recorded", "thread", id, "err", uerr)
+	}
+	if update {
+		// Record that the update was handed to the thread before the pending
+		// message is cleared: a crash between the two sends the same ID again,
+		// and its receipt answers it.
+		s.threadMarkTold(id, msg.RequestID)
 	}
 	if admission.replay {
 		// A replay of a message already in a receipt must not add its text to
@@ -781,6 +838,14 @@ func (s *Server) threadView(rec threadRecord) contract.Thread {
 		}
 	}
 	view.Ready = s.threadReadyView(rec)
+	items := s.threadItemsFor(rec.ID)
+	if len(items) > 0 {
+		view.Items = make([]contract.ThreadItem, 0, len(items))
+		for _, item := range items {
+			view.Items = append(view.Items, item.view)
+		}
+		view.Done = threadItemsDone(items)
+	}
 	view.State, view.Line = s.threadState(rec)
 	if view.State == contract.ThreadAsking {
 		if reg, ok := s.threadRegistry(rec); ok {
@@ -846,6 +911,9 @@ func (s *Server) threadState(rec threadRecord) (contract.ThreadState, string) {
 			}
 			return contract.ThreadPlansReady, fmt.Sprintf("%d of %d plans submitted", submitted, len(card.Plans))
 		case contract.ThreadReadyDone:
+			if line := threadItemsLine(s.threadItemsFor(rec.ID)); line != "" {
+				return contract.ThreadIdle, line
+			}
 			started := 0
 			for _, plan := range card.Plans {
 				if plan.Started || plan.Problem == threadReadyEditedDraft {
@@ -857,6 +925,9 @@ func (s *Server) threadState(rec threadRecord) (contract.ThreadState, string) {
 			}
 			return contract.ThreadIdle, fmt.Sprintf("Created %d drafts", len(card.Plans))
 		}
+	}
+	if line := threadItemsLine(s.threadItemsFor(rec.ID)); line != "" {
+		return contract.ThreadIdle, line
 	}
 	return contract.ThreadIdle, "Waiting for your reply"
 }
@@ -902,6 +973,7 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("GET /api/threads/{id}", s.threadGet)
 	s.mux.HandleFunc("PATCH /api/threads/{id}", s.threadRename)
 	s.mux.HandleFunc("GET /api/threads/{id}/documents", s.threadDocumentsList)
+	s.mux.HandleFunc("GET /api/threads/{id}/progress", s.threadProgress)
 	s.mux.HandleFunc("GET /api/threads/{id}/documents/{document}", s.threadDocumentGet)
 	s.mux.HandleFunc("POST /api/threads/{id}/messages", s.threadMessage)
 	s.mux.HandleFunc("POST /api/threads/{id}/open", s.threadOpen)

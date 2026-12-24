@@ -302,8 +302,10 @@ func TestWatchStoreRefusesNewerVersion(t *testing.T) {
 		t.Fatal("a store was returned for a document it could not read")
 	}
 
-	// The route answers unavailable rather than an empty watch.
-	fx := newCoordinatorFixture(t)
+	// The route answers unavailable rather than an empty watch. No worker runs,
+	// so it cannot read the coordinator's watch fields beside the test setting
+	// them.
+	fx := newCoordinatorFixture(t, noCoordinatorWorker{})
 	fx.srv.coordinator.watch = nil
 	fx.srv.coordinator.watchErr = err
 	rec := doReq(t, fx.srv, http.MethodGet, "/api/marshal/watch", nil, nil)

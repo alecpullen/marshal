@@ -7,7 +7,8 @@ import 'fleet_store.dart' show describeFailure;
 
 // A creation's own type reaches the sheet through the model, so `ui/` reads
 // `model/` and never `client/` (test/boundary_test.dart).
-export '../client/contract.g.dart' show CreationState, ProjectCreation;
+export '../client/contract.g.dart'
+    show CreationState, ProjectCreation, Credential;
 
 /// The three ways a project is made from the Studio
 /// (docs/studio-flutter/new-project.md decision 1).
@@ -76,6 +77,9 @@ class NewProjectModel extends ChangeNotifier {
   String? _projectsDir;
   bool _loading = false;
   String? _loadFailure;
+  List<Credential> _credentials = const [];
+  String? _credential;
+  String? _credentialsFailure;
 
   bool _busy = false;
   String? _failure;
@@ -109,6 +113,19 @@ class NewProjectModel extends ChangeNotifier {
 
   /// Why the host's projects folder could not be read.
   String? get loadFailure => _loadFailure;
+
+  /// Every credential stored on the selected host, in the order the bridge
+  /// listed them. Empty before they are read, and when the host has none.
+  List<Credential> get credentials => List.unmodifiable(_credentials);
+
+  /// The credential a clone is asked to use, by id. Null means the host's own
+  /// git setup, which is the default.
+  String? get credential => _credential;
+
+  /// Why the host's credentials could not be read, or null when they were. The
+  /// projects folder still loads: a sheet with no credential list clones with
+  /// the host's own git, as it did before.
+  String? get credentialsFailure => _credentialsFailure;
 
   /// A creation is being asked for, or a clone is running.
   bool get busy => _busy;
@@ -186,6 +203,16 @@ class NewProjectModel extends ChangeNotifier {
       final options = await client.newProjectOptions();
       if (asked != _host) return;
       _projectsDir = options.projectsDir;
+      try {
+        final credentials = await client.credentials();
+        if (asked != _host) return;
+        _credentials = credentials;
+        _credentialsFailure = null;
+      } catch (error) {
+        if (asked != _host) return;
+        _credentials = const [];
+        _credentialsFailure = describeFailure(error);
+      }
     } catch (error) {
       if (asked != _host) return;
       _loadFailure = describeFailure(error);
@@ -203,6 +230,9 @@ class NewProjectModel extends ChangeNotifier {
     if (host == _host || !_clients.containsKey(host)) return;
     _host = host;
     _projectsDir = null;
+    _credentials = const [];
+    _credential = null;
+    _credentialsFailure = null;
     _failure = null;
     await load();
   }
@@ -244,6 +274,35 @@ class NewProjectModel extends ChangeNotifier {
     _notify();
   }
 
+  /// Points a clone at the credential [id] names, or at the host's own git
+  /// setup when [id] is null. An id the host's credentials do not name clears
+  /// the selection instead of sending a ref the bridge would refuse.
+  void selectCredential(String? id) {
+    _credential = id != null && _credentials.any((c) => c.id == id) ? id : null;
+    _failure = null;
+    _notify();
+  }
+
+  /// What to do about a clone git refused to authenticate, or null when the
+  /// failure is anything else. [credential] is the id the clone was given, or
+  /// null when it ran with the host's own git setup.
+  static String? authHint(String? failure, String? credential) {
+    if (failure == null) return null;
+    const authFailures = [
+      'could not read Username',
+      'could not read Password',
+      'Authentication failed',
+      'Permission denied (publickey)',
+    ];
+    if (!authFailures.any(failure.contains)) return null;
+    if (credential == null) {
+      return 'git had no credential for this repository: pick one under '
+          'Credential, or add it in Settings › Connections.';
+    }
+    return 'git refused the credential “$credential”: check it in '
+        'Settings › Connections.';
+  }
+
   /// The folder follows the projects folder and the name until it is edited.
   /// An existing folder starts as the projects folder itself, for the person
   /// to finish.
@@ -279,6 +338,7 @@ class NewProjectModel extends ChangeNotifier {
           branch: _way == NewProjectWay.clone && _branch.trim().isNotEmpty
               ? _branch.trim()
               : null,
+          credRef: _way == NewProjectWay.clone ? _credential : null,
         ),
       );
       _creation = creation;

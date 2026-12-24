@@ -229,6 +229,11 @@ func (r *backlogReconciler) fileReviews(item FactoryItem) error {
 	}
 	linked := make(map[string]bool)
 	filedTitles := make(map[string]bool)
+	// What the project's review notes already say, by the file they are about:
+	// an open note, or one closed as not worth doing. It is read once for the
+	// whole call and grows with what this call files, so two findings of the
+	// same review are compared with each other too.
+	notesByPath := make(map[string][]BacklogNote)
 	for _, entry := range entries {
 		for _, link := range entry.Links {
 			if link.Kind != backlogLinkFinding {
@@ -239,6 +244,15 @@ func (r *backlogReconciler) fileReviews(item FactoryItem) error {
 				filedTitles[backlogFoldTitle(entry.Title)] = true
 			}
 		}
+		if !backlogIsNote(entry) {
+			continue
+		}
+		if entry.State != backlogOpen &&
+			!(entry.State == backlogDropped && strings.HasPrefix(entry.Note, backlogClosedNotWorth)) {
+			continue
+		}
+		note := backlogNoteOf(entry)
+		notesByPath[note.Path] = append(notesByPath[note.Path], note)
 	}
 	var errs []error
 	for _, c := range candidates {
@@ -246,12 +260,48 @@ func (r *backlogReconciler) fileReviews(item FactoryItem) error {
 		if linked[backlogFindingRef(item.ID, c.Round.Number, c.Index)] || filedTitles[title] {
 			continue
 		}
+		if backlogReviewNit(c) && backlogNoteSaysAny(notesByPath, backlogFilingNote(c)) {
+			continue
+		}
 		// The title counts as filed before the write, so a later finding with
 		// the same title is not filed in place of one the store refused.
 		filedTitles[title] = true
-		if _, err := r.store.Create(backlogReviewCreate(item, c), BacklogSource{Kind: backlogSourceFactory}); err != nil {
+		created, err := r.store.Create(backlogReviewCreate(item, c), BacklogSource{Kind: backlogSourceFactory})
+		if err != nil {
 			errs = append(errs, fmt.Errorf("round %d finding %d: %w", c.Round.Number, c.Index, err))
+			continue
+		}
+		if backlogReviewNit(c) {
+			note := backlogNoteOf(created)
+			notesByPath[note.Path] = append(notesByPath[note.Path], note)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// backlogReviewNit reports whether a candidate is a review nit. Only nits are
+// skipped when a note already says the same; a should-fix, deferred or accepted
+// finding is always filed.
+func backlogReviewNit(c backlogReviewCandidate) bool {
+	return !c.Accepted && !c.Deferred && !c.OutsideRepair && c.Finding.Severity == "nit"
+}
+
+// backlogFilingNote is the note a candidate would file, as backlogSameNote
+// compares it: its title and the file it is about.
+func backlogFilingNote(c backlogReviewCandidate) BacklogNote {
+	return BacklogNote{
+		Entry: BacklogEntry{Title: backlogCutRunes(strings.TrimSpace(c.Finding.Title), backlogTitleRunes)},
+		Path:  strings.TrimSpace(c.Finding.Path),
+	}
+}
+
+// backlogNoteSaysAny reports whether any note about the same file says what
+// candidate says.
+func backlogNoteSaysAny(notesByPath map[string][]BacklogNote, candidate BacklogNote) bool {
+	for _, note := range notesByPath[candidate.Path] {
+		if backlogSameNote(note, candidate) {
+			return true
+		}
+	}
+	return false
 }

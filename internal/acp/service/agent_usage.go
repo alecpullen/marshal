@@ -180,29 +180,48 @@ func (u *agentUsages) entryFor(ctx context.Context, target agentUsageTarget) (ac
 			if u.dir != nil {
 				dir = u.dir()
 			}
-			askCtx, cancel := context.WithTimeout(ctx, agentUsageTimeout)
-			reading, err := u.ask(askCtx, target.name, target.cfg, dir)
-			cancel()
+			// The ask is not tied to the caller's request: a caller that
+			// hangs up says nothing about the program, so the ask runs to its
+			// own deadline and records its result for the next reader.
+			askCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentUsageTimeout)
+			go func() {
+				reading, err := u.ask(askCtx, target.name, target.cfg, dir)
+				cancel()
 
+				u.mu.Lock()
+				defer u.mu.Unlock()
+				if u.states[target.name] != state {
+					// Removed while asking: reconcile already closed wait.
+					return
+				}
+				if err != nil {
+					// A program that failed is reported; a caller's own
+					// cancellation never reaches here because the ask is
+					// detached from it.
+					state.failed = true
+				} else {
+					state.failed = false
+					if reading != nil {
+						copied := *reading
+						state.reading = &copied
+					} else {
+						state.reading = nil
+					}
+				}
+				close(wait)
+				state.inflight = nil
+			}()
+
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return acpwire.ProviderUsage{}, false
+			}
 			u.mu.Lock()
-			current := u.states[target.name]
-			if current != state {
+			if u.states[target.name] != state {
 				u.mu.Unlock()
 				return acpwire.ProviderUsage{}, false
 			}
-			if err != nil {
-				state.failed = true
-			} else {
-				state.failed = false
-				if reading != nil {
-					copied := *reading
-					state.reading = &copied
-				} else {
-					state.reading = nil
-				}
-			}
-			close(wait)
-			state.inflight = nil
 			entry, ok := agentUsageEntry(target, state)
 			u.mu.Unlock()
 			return entry, ok

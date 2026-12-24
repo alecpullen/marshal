@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -93,6 +94,14 @@ func (s *Server) backlogRoutes(store *BacklogStore, drafts *WorkingDraftStore) {
 	})
 	s.mux.HandleFunc("POST /api/factory/backlog", func(w http.ResponseWriter, r *http.Request) {
 		s.backlogCreate(w, r, store)
+	})
+	// Review notes are literal paths beside the entry routes, so they win over
+	// {id} and a note's id can never be mistaken for the word "notes".
+	s.mux.HandleFunc("GET /api/factory/backlog/notes", func(w http.ResponseWriter, r *http.Request) {
+		s.backlogNotesList(w, r, store)
+	})
+	s.mux.HandleFunc("POST /api/factory/backlog/notes/close", func(w http.ResponseWriter, r *http.Request) {
+		s.backlogNotesClose(w, r, store)
 	})
 	s.mux.HandleFunc("GET /api/factory/backlog/{id}", func(w http.ResponseWriter, r *http.Request) {
 		s.backlogGet(w, r, store)
@@ -232,7 +241,9 @@ func (s *Server) backlogCreate(w http.ResponseWriter, r *http.Request, store *Ba
 }
 
 // backlogList returns one registered project's entries in rank order, without
-// tombstones.
+// tombstones. Its optional kind picks the list: written (the backlog a person
+// wrote), notes (the review notes the factory filed), or all (the default, so
+// an older client sees what it did).
 func (s *Server) backlogList(w http.ResponseWriter, r *http.Request, store *BacklogStore) {
 	if store == nil {
 		backlogWriteError(w, ErrFactoryUnavailable, nil)
@@ -247,12 +258,180 @@ func (s *Server) backlogList(w http.ResponseWriter, r *http.Request, store *Back
 		backlogWriteError(w, err, nil)
 		return
 	}
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	switch kind {
+	case "", "all":
+		kind = "all"
+	case "written", "notes":
+	default:
+		backlogWriteError(w, fmt.Errorf("%w: kind %q is not one of written, notes, all", errBacklogInput, kind), nil)
+		return
+	}
 	entries, err := store.List(root)
 	if err != nil {
 		backlogWriteError(w, err, nil)
 		return
 	}
+	if kind != "all" {
+		filtered := make([]BacklogEntry, 0, len(entries))
+		for _, entry := range entries {
+			if (kind == "notes") == backlogIsNote(entry) {
+				filtered = append(filtered, entry)
+			}
+		}
+		entries = filtered
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+// backlogNotesList answers one page of a registered project's review notes,
+// grouped by area of the code. The parameters are project, area, severity, q,
+// state, after and limit; an absent state means open.
+func (s *Server) backlogNotesList(w http.ResponseWriter, r *http.Request, store *BacklogStore) {
+	if store == nil {
+		backlogWriteError(w, ErrFactoryUnavailable, nil)
+		return
+	}
+	query := r.URL.Query()
+	root := strings.TrimSpace(query.Get("project"))
+	if root == "" {
+		backlogWriteError(w, fmt.Errorf("%w: project required", errBacklogInput), nil)
+		return
+	}
+	if err := s.backlogScope(root); err != nil {
+		backlogWriteError(w, err, nil)
+		return
+	}
+	q := backlogNotesQuery{
+		Area:     strings.TrimSpace(query.Get("area")),
+		Severity: strings.TrimSpace(query.Get("severity")),
+		Text:     query.Get("q"),
+		State:    strings.TrimSpace(query.Get("state")),
+		After:    strings.TrimSpace(query.Get("after")),
+	}
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil {
+			backlogWriteError(w, fmt.Errorf("%w: limit %q is not a number", errBacklogInput, raw), nil)
+			return
+		}
+		// An explicit limit must be in range: zero is not the absent sentinel
+		// here, so it is refused rather than read as the default page.
+		if limit < 1 || limit > backlogNotesMaxLimit {
+			backlogWriteError(w, fmt.Errorf("%w: limit %d is not between 1 and %d", errBacklogInput, limit, backlogNotesMaxLimit), nil)
+			return
+		}
+		q.Limit = limit
+	}
+	entries, err := store.List(root)
+	if err != nil {
+		backlogWriteError(w, err, nil)
+		return
+	}
+	page, err := backlogNotesPage(entries, q)
+	if err != nil {
+		backlogWriteError(w, err, nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+// backlogNotesClose drops up to 500 open review notes of one registered
+// project for one reason. Each update's request ID is the body's, a colon and
+// the entry's id, so a repeat replays what it already closed and finishes what
+// a failure left.
+func (s *Server) backlogNotesClose(w http.ResponseWriter, r *http.Request, store *BacklogStore) {
+	if store == nil {
+		backlogWriteError(w, ErrFactoryUnavailable, nil)
+		return
+	}
+	var body BacklogNotesClose
+	if !backlogDecode(w, r, &body) {
+		return
+	}
+	if strings.TrimSpace(body.RequestID) == "" {
+		backlogWriteError(w, fmt.Errorf("%w: requestId required", errBacklogInput), nil)
+		return
+	}
+	root := strings.TrimSpace(body.ProjectRoot)
+	if root == "" {
+		backlogWriteError(w, fmt.Errorf("%w: projectRoot required", errBacklogInput), nil)
+		return
+	}
+	if err := s.backlogScope(root); err != nil {
+		backlogWriteError(w, err, nil)
+		return
+	}
+	if len(body.IDs) > backlogNotesCloseLimit {
+		backlogWriteError(w, fmt.Errorf("%w: at most %d notes may be closed at once", errBacklogInput, backlogNotesCloseLimit), nil)
+		return
+	}
+	reason := strings.TrimSpace(body.Reason)
+	answer := BacklogNotesClosed{Closed: []string{}, Skipped: []string{}}
+	for _, id := range body.IDs {
+		closed, err := s.backlogNoteClose(store, root, body.RequestID, reason, id)
+		if err != nil {
+			backlogWriteError(w, err, nil)
+			return
+		}
+		if closed {
+			answer.Closed = append(answer.Closed, id)
+		} else {
+			answer.Skipped = append(answer.Skipped, id)
+		}
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// backlogNoteClose drops one review note for one close request's reason. It
+// reports whether the note is now dropped: false when the id is missing, in
+// another project, not a review note or not open — except that a note this same
+// request already closed counts as closed. A stale version is read again once.
+func (s *Server) backlogNoteClose(store *BacklogStore, root, requestID, reason, id string) (bool, error) {
+	entry, err := store.Get(id)
+	if err != nil {
+		if errors.Is(err, ErrFactoryNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if entry.ProjectRoot != root || !backlogIsNote(entry) {
+		return false, nil
+	}
+	reqID := requestID + ":" + id
+	if entry.State != backlogOpen {
+		// A repeat of the same request closed it already; anything else left the
+		// note alone.
+		return store.requestedFor(reqID, id), nil
+	}
+	update := BacklogEntryUpdate{RequestID: reqID, ExpectedVersion: entry.Version, State: backlogDropped, Note: &reason}
+	dropped, err := store.Update(id, update)
+	if errors.Is(err, ErrFactoryConflict) {
+		// The entry moved since it was read: read it again once and close it if
+		// it is still an open note this request may close.
+		fresh, e := store.Get(id)
+		if e != nil {
+			if errors.Is(e, ErrFactoryNotFound) {
+				return false, nil
+			}
+			return false, e
+		}
+		if fresh.ProjectRoot != root || !backlogIsNote(fresh) {
+			return false, nil
+		}
+		if fresh.State != backlogOpen {
+			return store.requestedFor(reqID, id), nil
+		}
+		update.ExpectedVersion = fresh.Version
+		dropped, err = store.Update(id, update)
+		if errors.Is(err, ErrFactoryConflict) {
+			return false, nil
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	return dropped.State == backlogDropped, nil
 }
 
 // backlogGet returns one entry's current state, including a deleted tombstone so

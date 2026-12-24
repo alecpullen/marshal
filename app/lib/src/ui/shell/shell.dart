@@ -509,10 +509,13 @@ class _ShellState extends State<Shell> {
               barrierColor: null,
               transitionDuration: Duration.zero,
               reverseTransitionDuration: Duration.zero,
-              pageBuilder: (routeContext, _, _) => CommandPalette(
-                entries: entries,
-                onClose: () => _closePalette(routeContext),
-                hint: 'Search places, items and actions',
+              // It fades in, and takes the keyboard from the first frame.
+              pageBuilder: (routeContext, _, _) => Appear(
+                child: CommandPalette(
+                  entries: entries,
+                  onClose: () => _closePalette(routeContext),
+                  hint: 'Search places, items and actions',
+                ),
               ),
             ),
           )
@@ -798,7 +801,7 @@ class _ShellState extends State<Shell> {
                 badge: needs == null || needs == 0 ? null : needs,
               ),
               const BottomTab('Work', Glyphs.square_grid_2x2),
-              const BottomTab('Marshal', Glyphs.hexagon),
+              const BottomTab.drawn('Marshal', MarshalIcon.draw),
               const BottomTab('Agents', Glyphs.chat_bubble),
               const BottomTab('More', Glyphs.ellipsis),
             ],
@@ -3913,7 +3916,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       onNewThread: widget.services.talks == null ? null : _newThread,
       onSelect: navigation.go,
     );
-    return ConversationsFrame(list: list, page: page);
+    return ConversationsFrame(
+      list: list,
+      page: page,
+      pageKey: page == null ? null : (_place.host, _place.id),
+    );
   }
 
   final _closedProjects = <String>{};

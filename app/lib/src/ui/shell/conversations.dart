@@ -4,7 +4,15 @@ import '../kit/kit.dart';
 /// project's threads, beside [page], the open one. A window without room for
 /// both draws the page, or the list when none is open.
 class ConversationsFrame extends StatelessWidget {
-  const ConversationsFrame({super.key, required this.list, this.page});
+  const ConversationsFrame({
+    super.key,
+    required this.list,
+    this.page,
+    this.pageKey,
+  });
+
+  /// What [page] is of: another one fades in.
+  final Object? pageKey;
 
   final Widget list;
   final Widget? page;
@@ -15,14 +23,17 @@ class ConversationsFrame extends StatelessWidget {
       if (!SplitFrame.fits(box.maxWidth)) return page ?? list;
       return SplitFrame(
         list: list,
-        page:
-            page ??
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.all(Space.s24),
-                child: StateMessage.empty(message: 'Choose an agent'),
+        page: FadeOnChange(
+          on: pageKey ?? 'none',
+          child:
+              page ??
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(Space.s24),
+                  child: StateMessage.empty(message: 'Choose an agent'),
+                ),
               ),
-            ),
+        ),
       );
     },
   );

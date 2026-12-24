@@ -229,6 +229,69 @@ func TestAgentUsageIsNotPolledByAChild(t *testing.T) {
 	}
 }
 
+func TestAgentUsageCallerCancelDoesNotRecordAFailure(t *testing.T) {
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	h := newAgentUsageTestHost(t, agentUsageTestConfig(), provider.NewUsageStore(),
+		func(ctx context.Context, _ string, _ config.ExternalAgentConfig, _ string) (*schema.UsageReading, error) {
+			calls.Add(1)
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return &schema.UsageReading{Plan: "pro", ObservedAt: now, Source: schema.UsageSourcePoll,
+				Windows: []schema.UsageWindow{{Label: "week", Used: 0.35}}}, nil
+		})
+	h.agentUsage.now = func() time.Time { return now }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = h.providerUsage(ctx, "", true)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the ask never started")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancelled caller did not return")
+	}
+	close(release)
+
+	// The ask finishes in the background and its reading is there for the
+	// next reader, with no failure sentence.
+	deadline := time.After(5 * time.Second)
+	for {
+		res, err := h.providerUsage(context.Background(), "", true)
+		if err != nil {
+			t.Fatalf("providerUsage: %v", err)
+		}
+		if len(res.Providers) == 1 {
+			if res.Providers[0].Error != "" {
+				t.Fatalf("entry = %+v, want the reading with no error", res.Providers[0])
+			}
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("the detached ask never recorded its reading")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("asked %d times, want the one detached ask", got)
+	}
+}
+
 func TestAgentUsageAsksOnceForTwoCallers(t *testing.T) {
 	cfg := agentUsageTestConfig()
 	store := provider.NewUsageStore()

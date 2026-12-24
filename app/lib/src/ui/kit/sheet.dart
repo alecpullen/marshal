@@ -44,7 +44,8 @@ class Sheet extends StatelessWidget {
   final bool fullHeightNarrow;
 
   /// Shows [sheet] over the current screen: centred on a wide window, along
-  /// the bottom edge on a narrow one. Nothing animates (§9).
+  /// the bottom edge on a narrow one. It fades in, rising a little from the
+  /// bottom edge on a phone, and closes at once (§9).
   ///
   /// The sheet is built once, from what the caller held when it opened. Use
   /// it for a question whose content is the caller's own: a field being
@@ -83,33 +84,48 @@ class Sheet extends StatelessWidget {
     Widget Function(BuildContext context) content,
   ) {
     final e = Ember.of(context);
-    return showGeneralDialog<T>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Close',
-      barrierColor: e.scrim,
-      transitionDuration: Duration.zero,
-      pageBuilder: (context, _, _) {
-        final media = MediaQuery.of(context);
-        final narrow = media.size.width < Layout.narrow;
-        // A phone's keyboard is not part of the safe area, so a narrow sheet is
-        // lifted above it: the field being typed into, and the actions under it,
-        // stay reachable while a person answers an ask (D10, §9).
-        return SafeArea(
-          child: Padding(
-            padding: EdgeInsets.only(
-              bottom: narrow ? media.viewInsets.bottom : 0,
+    final rise = MediaQuery.sizeOf(context).width < Layout.narrow
+        ? const Offset(0, 0.04)
+        : Offset.zero;
+    return Navigator.of(context, rootNavigator: true).push<T>(
+      _SheetRoute<T>(
+        barrierDismissible: true,
+        barrierLabel: 'Close',
+        barrierColor: e.scrim,
+        transitionDuration: Motion.of(context, Motion.base),
+        transitionBuilder: (context, animation, _, child) {
+          final curved = animation.drive(CurveTween(curve: Motion.curve));
+          return FadeTransition(
+            opacity: curved,
+            alwaysIncludeSemantics: true,
+            child: SlideTransition(
+              position: curved.drive(Tween(begin: rise, end: Offset.zero)),
+              child: child,
             ),
-            child: Align(
-              alignment: narrow ? Alignment.bottomCenter : Alignment.center,
-              child: Padding(
-                padding: EdgeInsets.all(narrow ? 0 : Space.s24),
-                child: content(context),
+          );
+        },
+        pageBuilder: (context, _, _) {
+          final media = MediaQuery.of(context);
+          final narrow = media.size.width < Layout.narrow;
+          // A phone's keyboard is not part of the safe area, so a narrow sheet is
+          // lifted above it: the field being typed into, and the actions under it,
+          // stay reachable while a person answers an ask (D10, §9).
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.only(
+                bottom: narrow ? media.viewInsets.bottom : 0,
+              ),
+              child: Align(
+                alignment: narrow ? Alignment.bottomCenter : Alignment.center,
+                child: Padding(
+                  padding: EdgeInsets.all(narrow ? 0 : Space.s24),
+                  child: content(context),
+                ),
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
@@ -181,6 +197,22 @@ class Sheet extends StatelessWidget {
       ],
     );
   }
+}
+
+/// A sheet's route. It opens over [transitionDuration] and closes at once, so
+/// what is under it takes the next press without a wait.
+class _SheetRoute<T> extends RawDialogRoute<T> {
+  _SheetRoute({
+    required super.pageBuilder,
+    super.barrierDismissible,
+    super.barrierLabel,
+    super.barrierColor,
+    super.transitionDuration,
+    super.transitionBuilder,
+  });
+
+  @override
+  Duration get reverseTransitionDuration => Duration.zero;
 }
 
 /// The sheet's frame: the one background and a border. Along the bottom

@@ -95,6 +95,9 @@ class _NowPhoneListState extends State<NowPhoneList> {
   final _collapsed = <NowGroupKind>{NowGroupKind.doneToday};
   final _needs = GlobalKey();
 
+  /// What moves as rows come, go and change group.
+  late final _changes = RowChanges(onSettled: () => setState(() {}));
+
   @override
   void initState() {
     super.initState();
@@ -188,14 +191,25 @@ class _NowPhoneListState extends State<NowPhoneList> {
                             message: 'Nothing needs you',
                           ),
                         ),
-                      for (final group in widget.groups)
-                        _group(
-                          context,
-                          group,
-                          many: many,
-                          hosts: manyHosts,
-                          goThrough: group.kind == goThrough,
+                      ..._changes.draw(
+                        context,
+                        [
+                          for (final group in widget.groups)
+                            _group(
+                              context,
+                              group,
+                              many: many,
+                              hosts: manyHosts,
+                              goThrough: group.kind == goThrough,
+                            ),
+                        ],
+                        scope: (
+                          widget.host,
+                          widget.project,
+                          widget.downHosts.join(','),
                         ),
+                        still: widget.staleAge != null,
+                      ),
                       const SizedBox(height: Space.s32),
                     ],
                   ],
@@ -281,7 +295,7 @@ class _NowPhoneListState extends State<NowPhoneList> {
     );
   }
 
-  Widget _group(
+  MotionGroup _group(
     BuildContext context,
     NowGroup group, {
     required bool many,
@@ -290,10 +304,12 @@ class _NowPhoneListState extends State<NowPhoneList> {
   }) {
     final e = Ember.of(context);
     final folded = _collapsed.contains(group.kind);
-    return RowMotion(
-      key: group.kind == NowGroupKind.needsYou ? _needs : null,
+    return MotionGroup(
+      group.kind,
       move: groupMoveOf(group),
-      child: Column(
+      open: !folded,
+      heading: Column(
+        key: group.kind == NowGroupKind.needsYou ? _needs : null,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
@@ -348,17 +364,17 @@ class _NowPhoneListState extends State<NowPhoneList> {
                 ),
             ],
           ),
-          if (!folded) ...[
-            const Hairline(),
-            for (final entry in group.entries)
-              _row(context, entry, many: many, hosts: hosts),
-          ],
+          if (!folded) const Hairline(),
         ],
       ),
+      items: [
+        for (final entry in group.entries)
+          _row(context, entry, many: many, hosts: hosts),
+      ],
     );
   }
 
-  Widget _row(
+  MotionRow _row(
     BuildContext context,
     NowEntry entry, {
     required bool many,
@@ -367,10 +383,10 @@ class _NowPhoneListState extends State<NowPhoneList> {
     final project = many ? nowProjectOf(entry) : null;
     final since = entry.since;
     final parts = nowRowParts(entry, nowSentenceOf(entry), widget.moved);
-    return RowMotion(
-      key: ValueKey(('now-row', entry.host, entry.id)),
+    return MotionRow(
+      (entry.host, entry.id),
       move: rowMoveOf(entry.merge),
-      child: PhoneRow(
+      PhoneRow(
         status: nowStatusOf(entry.kind),
         title: entry.title,
         sentence: parts.sentence,

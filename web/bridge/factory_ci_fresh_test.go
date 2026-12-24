@@ -616,3 +616,349 @@ func TestFactoryStaleFailureRoundCostsNoRoundAndNoNoProgress(t *testing.T) {
 		t.Fatal("a repair that changed nothing after a check on the target as it is now raised no no_progress stop")
 	}
 }
+
+// freshRunOnMerged drives the first stale failure of a delivery item through
+// its fresh run and returns the item on the merged head, the time it completed
+// and the target the fresh run merged.
+func freshRunOnMerged(t *testing.T, runBase, target, checkID, checkURL, mergedHead string, at time.Time) (FactoryItem, time.Time) {
+	t.Helper()
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	obs := staleFailureObservation(i, runBase, target, checkID, checkURL)
+	got, e, err := AdvanceFactory(i, obs, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "freshrun" {
+		t.Fatalf("a stale failure derived %+v, want a fresh run", e)
+	}
+	merged, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{
+		EffectID: e.ID, Confirmed: true, HeadSHA: mergedHead, TreeSHA: mergedHead + "-tree", BaseSHA: target,
+	}, at.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !factoryRoundHadFreshRun(merged.Rounds[0], conflictCheck) {
+		t.Fatalf("the fresh run did not record its check on the round: %+v", merged.Rounds[0].FreshRuns)
+	}
+	// The review that ran beside the old head's checks describes the head the
+	// fresh run made, as a review of the merged head does.
+	if r := &merged.Rounds[0]; r.Review != nil {
+		r.Review.HeadSHA = mergedHead
+		r.Review.BaseSHA = target
+	}
+	return merged, at.Add(time.Minute)
+}
+
+func freshRunOutcomes(got FactoryItem) int {
+	n := 0
+	for _, e := range got.Effects {
+		if e.Kind == "freshrun" {
+			n++
+		}
+	}
+	return n
+}
+
+func freshRunRepair(got FactoryItem, e *FactoryEffect) bool {
+	if e == nil {
+		return false
+	}
+	return (e.Kind == "resume" && e.WorkerRole == "implementer") ||
+		(e.Kind == "implement" && e.WorkerRole == "implementer")
+}
+
+// TestFactoryFreshRunIsAskedOncePerCheck is spec N1 to N3: a check that failed
+// on an older target gets one fresh run, and when it fails again while the
+// target has moved once more, the next step is a re-run in place and then a
+// repair — never a second fresh run.
+func TestFactoryFreshRunIsAskedOncePerCheck(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	merged, at := freshRunOnMerged(t, "old-main", "main-now", "7", "https://ci.example/failed/7", "merged-head", at)
+	if freshRunOutcomes(merged) != 1 {
+		t.Fatalf("the fresh run was derived %d times, want once", freshRunOutcomes(merged))
+	}
+
+	// The check fails again on the merged head while the target has moved once
+	// more: the run merged main-now, which is no longer the target's head.
+	next := staleFailureObservation(merged, "main-now", "main-10", "8", "https://ci.example/failed/8")
+	got, e, err := AdvanceFactory(merged, next, at.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "rerun" {
+		t.Fatalf("a check failing again after its fresh run derived %+v, want a re-run in place and no second fresh run", e)
+	}
+	if freshRunOutcomes(got) != 1 {
+		t.Fatalf("a second fresh run was derived: %+v", got.Effects)
+	}
+
+	// The re-run failed too: the next step is a repair, still with no fresh run.
+	requested := at.Add(2 * time.Minute)
+	rerun, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{
+		EffectID: e.ID, Confirmed: true,
+		Reruns: []FactoryCheckRerun{{Key: conflictCheck, FailedID: "8", FailedURL: "https://ci.example/failed/8", RequestedAt: &requested}},
+	}, requested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := staleFailureObservation(rerun, "main-10", "main-10", "9", "https://ci.example/failed/9")
+	repaired, e2, err := AdvanceFactory(rerun, again, requested.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !freshRunRepair(repaired, e2) {
+		t.Fatalf("a check that failed again after its fresh run and re-run derived %+v, want a repair", e2)
+	}
+	if e2.Kind == "freshrun" || freshRunOutcomes(repaired) != 1 {
+		t.Fatalf("a second fresh run was derived after the re-run: %+v", repaired.Effects)
+	}
+	// The journal says once that the fresh run did not help.
+	noted := 0
+	for _, ev := range repaired.History {
+		if ev.Kind == "ci_fresh_failed" {
+			noted++
+			if !strings.Contains(ev.Message, "the check build failed again after a fresh run on") ||
+				!strings.Contains(ev.Message, "; it is repaired") {
+				t.Fatalf("the ci_fresh_failed entry reads %q", ev.Message)
+			}
+		}
+	}
+	if noted != 1 {
+		t.Fatalf("the fresh-run failure was journalled %d times, want once", noted)
+	}
+}
+
+// TestFactoryFreshRunFailureWithoutAReRunIsRepaired is spec N2 for a forge with
+// no in-place re-run: the check that failed after its fresh run is repaired
+// directly, on the target's head as it is now.
+func TestFactoryFreshRunFailureWithoutAReRunIsRepaired(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	merged, at := freshRunOnMerged(t, "old-main", "main-now", "7", "https://ci.example/failed/7", "merged-head", at)
+
+	next := staleFailureObservation(merged, "main-now", "main-10", "8", "https://ci.example/failed/8")
+	next.CheckReRunnable = false
+	got, e, err := AdvanceFactory(merged, next, at.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !freshRunRepair(got, e) {
+		t.Fatalf("a fresh-run failure on a forge with no re-run derived %+v, want a repair", e)
+	}
+	if freshRunOutcomes(got) != 1 {
+		t.Fatalf("a second fresh run was derived: %+v", got.Effects)
+	}
+}
+
+// TestFactoryRepairAfterAFreshRunIsACIRepair is spec N3: the repair is a ci
+// repair, not a merge of the target, and it spends the allowance.
+func TestFactoryRepairAfterAFreshRunIsACIRepair(t *testing.T) {
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	i := loopItem()
+	i.State = "repairing"
+	i.Rounds = []FactoryRound{{
+		Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", TreeSHA: "tree",
+		TargetHead: "main-now",
+		FreshRuns:  []FactoryCheckKey{conflictCheck},
+		CI: &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{
+			Key: conflictCheck, SHA: "head", Status: "completed", Conclusion: "failure", RunBase: "old-main", LogTail: "the suite failed",
+		}}},
+	}}
+	i.Effects = []FactoryEffect{{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+
+	if factoryRoundChecksStale(i.Rounds[0]) {
+		t.Fatal("a check that had its fresh run still reads as an old-target merge")
+	}
+	_ = factoryNext(&i, "implement", "implementer", 2, now)
+	causes := i.Rounds[1].Causes
+	if !factoryCausesContain(causes, contract.FactoryRoundCauseCI) || factoryCausesContain(causes, contract.FactoryRoundCauseConflict) {
+		t.Fatalf("causes = %v, want a ci repair and no conflict", causes)
+	}
+	if !factoryRoundSpends(causes) {
+		t.Fatalf("causes = %v, want the repair to spend the allowance", causes)
+	}
+}
+
+// TestFactoryFreshRunFailureTheTargetSharesStillWaits is spec N2's first rule:
+// a failure the target's head also has waits on the target, even when the check
+// already had its fresh run.
+func TestFactoryFreshRunFailureTheTargetSharesStillWaits(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	merged, at := freshRunOnMerged(t, "old-main", "main-now", "7", "https://ci.example/failed/7", "merged-head", at)
+
+	next := staleFailureObservation(merged, "main-now", "main-10", "8", "https://ci.example/failed/8")
+	next.TargetFailed = []FactoryCheckKey{conflictCheck}
+	got, e, err := AdvanceFactory(merged, next, at.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wait, ok := factoryRoundTargetWait(got); e != nil || !ok || wait.TargetHead != "main-10" || got.State != "checking" {
+		t.Fatalf("a failure the target shares derived effect=%+v decision=%+v wait=%+v ok=%v, want a wait on the target", e, got.Decision, wait, ok)
+	}
+	if factoryHistoryHas(got, "ci_fresh_failed") {
+		t.Fatalf("a wait on the target journalled the failure as repaired: %+v", got.History)
+	}
+}
+
+// TestFactoryAnotherCheckMayAskForItsOwnFreshRun is spec N4: a different check
+// failing for the first time may still ask for a fresh run.
+func TestFactoryAnotherCheckMayAskForItsOwnFreshRun(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	merged, at := freshRunOnMerged(t, "old-main", "main-now", "7", "https://ci.example/failed/7", "merged-head", at)
+
+	next := staleFailureObservation(merged, "main-now", "main-10", "8", "https://ci.example/failed/8")
+	next.CI.Checks[0].Key = FactoryCheckKey{Kind: "check_run", Name: "test", AppID: 1}
+	_, e, err := AdvanceFactory(merged, next, at.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "freshrun" {
+		t.Fatalf("a different check failing for the first time derived %+v, want its own fresh run", e)
+	}
+}
+
+// TestFactoryNewRoundMayAskForAFreshRunAgain is spec N5: a new round starts
+// with no fresh runs recorded, so the same check may ask again.
+func TestFactoryNewRoundMayAskForAFreshRunAgain(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	merged, at := freshRunOnMerged(t, "old-main", "main-now", "7", "https://ci.example/failed/7", "merged-head", at)
+
+	// The factory opens a new round for the repair: it has no fresh runs.
+	next := merged.Rounds[0]
+	next.Number = 2
+	next.FreshRuns = nil
+	next.Review = nil
+	next.HeadSHA, next.TreeSHA, next.BaseSHA = "repaired-head", "repaired-tree", "main-now"
+	next.CI = &FactoryCI{HeadSHA: "repaired-head", Complete: true, Checks: []FactoryCheck{{
+		Key: conflictCheck, ID: "9", SHA: "repaired-head", Status: "completed", Conclusion: "failure",
+		RunBase: "old-main", URL: "https://ci.example/failed/9", LogTail: "boom",
+	}}}
+	merged.Rounds = append(merged.Rounds, next)
+	if len(next.FreshRuns) != 0 {
+		t.Fatalf("a new round inherited fresh runs: %+v", next.FreshRuns)
+	}
+	merged.PRs[0].HeadSHA = "repaired-head"
+	merged.State = "checking"
+	obs := staleFailureObservation(merged, "old-main", "main-now", "9", "https://ci.example/failed/9")
+	_, e, err := AdvanceFactory(merged, obs, at.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "freshrun" {
+		t.Fatalf("a new round's stale failure derived %+v, want a fresh run", e)
+	}
+}
+
+// TestFactoryForeignHeadForgetsFreshRuns is spec N5: a head the factory did not
+// make starts again.
+func TestFactoryForeignHeadForgetsFreshRuns(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	merged, at := freshRunOnMerged(t, "old-main", "main-now", "7", "https://ci.example/failed/7", "merged-head", at)
+
+	factoryHeadAdopted(&merged, "foreign-head", "main-now", at.Add(time.Minute))
+	r := merged.Rounds[0]
+	if len(r.FreshRuns) != 0 {
+		t.Fatalf("a foreign head kept the fresh runs of the head it replaced: %+v", r.FreshRuns)
+	}
+	obs := staleFailureObservation(merged, "old-main", "main-20", "9", "https://ci.example/failed/9")
+	got, e, err := AdvanceFactory(merged, obs, at.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "freshrun" {
+		t.Fatalf("a foreign head's stale failure derived %+v, want a fresh run", e)
+	}
+	if freshRunOutcomes(got) == 0 {
+		t.Fatalf("no fresh run was derived for the foreign head: %+v", got.Effects)
+	}
+}
+
+// TestFactoryFreshRunsSurviveAnUpdateAndAReopenedStore is spec N1 and step 5:
+// fresh runs survive a head the factory moves itself by an update, and a round
+// read back from the journal.
+func TestFactoryFreshRunsSurviveAnUpdateAndAReopenedStore(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	merged, at := freshRunOnMerged(t, "old-main", "main-now", "7", "https://ci.example/failed/7", "merged-head", at)
+
+	merged.Effects = append(merged.Effects, FactoryEffect{ID: "update-1", Kind: "update", Status: "prepared", WorkerRole: "implementer", ApprovalRevision: 1})
+	updated, err := CompleteFactoryEffect(merged, "update-1", FactoryOutcome{
+		EffectID: "update-1", Confirmed: true, HeadSHA: "updated-head", TreeSHA: "updated-tree", BaseSHA: "main-10",
+	}, at.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := updated.Rounds[0]
+	if r.HeadSHA != "updated-head" || !factoryRoundHadFreshRun(r, conflictCheck) {
+		t.Fatalf("an update forgot the round's fresh runs: head=%s freshRuns=%+v", r.HeadSHA, r.FreshRuns)
+	}
+	reopened := factoryCopy(updated)
+	if !factoryRoundHadFreshRun(reopened.Rounds[0], conflictCheck) {
+		t.Fatalf("a reopened round lost its fresh runs: %+v", reopened.Rounds[0].FreshRuns)
+	}
+}
+
+// TestFactoryTargetMovingEveryRunStillReachesARepair is the live loop: the
+// target moves before each pass, and the factory still asks for one fresh run
+// in all and reaches a repair.
+func TestFactoryTargetMovingEveryRunStillReachesARepair(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	runBase, target := "old-main", "main-1"
+	merged := 0
+	repaired := false
+	for pass := 0; pass < 5; pass++ {
+		obs := staleFailureObservation(i, runBase, target, fmt.Sprintf("%d", 7+pass), fmt.Sprintf("https://ci.example/failed/%d", 7+pass))
+		got, e, err := AdvanceFactory(i, obs, at.Add(time.Duration(pass)*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e == nil {
+			if _, ok := factoryRoundTargetWait(got); ok {
+				t.Fatalf("pass %d: the item waited on the target unexpectedly", pass)
+			}
+			continue
+		}
+		switch e.Kind {
+		case "freshrun":
+			merged++
+			runBase = target
+			target = fmt.Sprintf("main-%d", pass+2)
+			completed, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{
+				EffectID: e.ID, Confirmed: true,
+				HeadSHA: fmt.Sprintf("merged-%d", pass+1), TreeSHA: fmt.Sprintf("merged-tree-%d", pass+1), BaseSHA: runBase,
+			}, at.Add(time.Duration(pass)*time.Minute+30*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r := &completed.Rounds[len(completed.Rounds)-1]; r.Review != nil {
+				r.Review.HeadSHA = r.HeadSHA
+				r.Review.BaseSHA = r.BaseSHA
+			}
+			i = completed
+		case "rerun":
+			requested := at.Add(time.Duration(pass)*time.Minute + 30*time.Second)
+			completed, err := CompleteFactoryEffect(got, e.ID, FactoryOutcome{
+				EffectID: e.ID, Confirmed: true,
+				Reruns: []FactoryCheckRerun{{Key: conflictCheck, FailedID: obs.CI.Checks[0].ID, FailedURL: obs.CI.Checks[0].URL, RequestedAt: &requested}},
+			}, requested)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i = completed
+		default:
+			if freshRunRepair(got, e) {
+				repaired = true
+			}
+		}
+		if repaired {
+			break
+		}
+	}
+	if merged != 1 {
+		t.Fatalf("the factory asked for %d fresh runs while the target kept moving, want 1", merged)
+	}
+	if !repaired {
+		t.Fatalf("the item never reached a repair within five passes: %+v", i.Effects)
+	}
+}

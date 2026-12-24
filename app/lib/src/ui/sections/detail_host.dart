@@ -48,7 +48,7 @@ class _DetailPage extends StatelessWidget {
   }
 }
 
-/// The pushed page: nothing animates (design-system.md §9).
+/// The pushed page: it does not animate.
 class _DetailRoute extends PageRouteBuilder<void> {
   _DetailRoute({
     required String title,

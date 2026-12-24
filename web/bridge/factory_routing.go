@@ -392,11 +392,21 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		if len(factoryUnsetRoute(c.ImplementerRouting)) != 0 {
 			return factoryConfigRefusal("config.implementerPool", "select either implementerPool or an implementer routing, not both", nil)
 		}
-		resolved, err := a.factoryResolvePoolRoutes(modelConfig, pool)
+		resolved, err := a.factoryResolvePoolRoutes(modelConfig, pool, "config.implementerPool", "implementer")
 		if err != nil {
 			return err
 		}
 		poolRoutes = resolved
+	}
+	if reviewerPool := strings.TrimSpace(c.ReviewerPool); reviewerPool != "" {
+		for _, route := range []json.RawMessage{c.ReviewerRouting, factoryUnsetRoute(c.FollowUpReviewerRouting)} {
+			if _, isAgent := factoryAgentRouteOf(route); isAgent {
+				return factoryConfigRefusal("config.reviewerPool", "an external agent reviews on its own; remove the reviewer pool", nil)
+			}
+		}
+		if _, err := a.factoryResolvePoolRoutes(modelConfig, reviewerPool, "config.reviewerPool", "reviewer"); err != nil {
+			return err
+		}
 	}
 	if c.Escalation != nil {
 		if _, isAgent := factoryAgentRouteOf(factoryUnsetRoute(c.Escalation.ImplementerFallback)); isAgent {
@@ -595,7 +605,7 @@ func factoryValidateRouteModel(modelConfig factoryModelConfig, field, role, mode
 // is, engine support included. A pool the host does not define, or one whose
 // routes the catalog refuses, is the configuration's refusal, never a silent
 // skip.
-func (a *factoryAPI) factoryResolvePoolRoutes(modelConfig factoryModelConfig, name string) ([]FactoryProviderPoolRoute, error) {
+func (a *factoryAPI) factoryResolvePoolRoutes(modelConfig factoryModelConfig, name, field, role string) ([]FactoryProviderPoolRoute, error) {
 	if a == nil || a.store == nil {
 		return nil, fmt.Errorf("%w: host provider pools unavailable", ErrFactoryUnavailable)
 	}
@@ -605,34 +615,44 @@ func (a *factoryAPI) factoryResolvePoolRoutes(modelConfig factoryModelConfig, na
 	}
 	routes, ok := factoryPoolByName(settings, name)
 	if !ok {
-		return nil, factoryConfigRefusal("config.implementerPool", "unknown implementer pool", nil)
+		return nil, factoryConfigRefusal(field, "unknown "+role+" pool", nil)
 	}
 	if len(routes) == 0 {
-		return nil, factoryConfigRefusal("config.implementerPool", "implementer pool has no routes", nil)
+		return nil, factoryConfigRefusal(field, role+" pool has no routes", nil)
 	}
 	for _, route := range routes {
-		if err := factoryValidateRouteModel(modelConfig, "config.implementerPool", "implementer", strings.TrimSpace(route.Model), strings.TrimSpace(route.Thinking), true); err != nil {
+		if err := factoryValidateRouteModel(modelConfig, field, role, strings.TrimSpace(route.Model), strings.TrimSpace(route.Thinking), true); err != nil {
 			return nil, err
 		}
 	}
 	return factoryClonePoolRoutes(routes), nil
 }
 
-// factoryFreezeProviderPool resolves the ordered routes an approval's
-// implementer pool selection freezes, or nil when the configuration selects no
-// pool. It reads the host's current pool and validates its routes through the
-// model catalog, so an approval freezes exactly the routes the catalog accepted
-// at that moment; a later host edit cannot reach them.
-func (a *factoryAPI) factoryFreezeProviderPool(ctx context.Context, c FactoryConfig) ([]FactoryProviderPoolRoute, error) {
-	name := strings.TrimSpace(c.ImplementerPool)
-	if name == "" {
-		return nil, nil
+// factoryFreezeProviderPools resolves both of a configuration's pools for an
+// approval. Either answer is nil when that role selects no pool.
+func (a *factoryAPI) factoryFreezeProviderPools(ctx context.Context, c FactoryConfig) (implementer, reviewer []FactoryProviderPoolRoute, err error) {
+	implementerName := strings.TrimSpace(c.ImplementerPool)
+	reviewerName := strings.TrimSpace(c.ReviewerPool)
+	if implementerName == "" && reviewerName == "" {
+		return nil, nil, nil
 	}
 	modelConfig, err := a.factoryModelConfigFor(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return a.factoryResolvePoolRoutes(modelConfig, name)
+	if implementerName != "" {
+		implementer, err = a.factoryResolvePoolRoutes(modelConfig, implementerName, "config.implementerPool", "implementer")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if reviewerName != "" {
+		reviewer, err = a.factoryResolvePoolRoutes(modelConfig, reviewerName, "config.reviewerPool", "reviewer")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return implementer, reviewer, nil
 }
 
 // ValidateRoutes runs the route rules over a configuration's routes. It is the
@@ -783,6 +803,11 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 	}
 	last := i.Approvals[len(i.Approvals)-1]
 	candidate := factoryRouteApplied(last.Config, sel)
+	if sel.hasReviewer || sel.hasFollowUpReviewer {
+		// A reviewer route change moves the reviewer off its pool: the new
+		// revision has no reviewer pool and no frozen reviewer routes.
+		candidate.ReviewerPool = ""
+	}
 	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) &&
 		bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) &&
 		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) {
@@ -833,6 +858,9 @@ func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly 
 	approval.ReviewerSubagents = previous.ReviewerSubagents
 	approval.PrePublish = factoryClonePrePublish(previous.PrePublish)
 	approval.ImplementerPoolRoutes = factoryClonePoolRoutes(previous.ImplementerPoolRoutes)
+	if sel, selErr := factoryRouteSelectionOf(c); selErr == nil && !sel.hasReviewer && !sel.hasFollowUpReviewer {
+		approval.ReviewerPoolRoutes = factoryClonePoolRoutes(previous.ReviewerPoolRoutes)
+	}
 	// The approved criteria and their digest describe the work, not the route:
 	// a route-only revision carries them verbatim, so moving a route can never
 	// lower or change what was approved.
@@ -924,6 +952,8 @@ func factoryApprovalRouteOnlyStep(prev, next FactoryApproval) bool {
 	a, b := prev.Config, next.Config
 	a.ImplementerRouting, a.ReviewerRouting, a.FollowUpReviewerRouting = nil, nil, nil
 	b.ImplementerRouting, b.ReviewerRouting, b.FollowUpReviewerRouting = nil, nil, nil
+	a.ImplementerPool, a.ReviewerPool = "", ""
+	b.ImplementerPool, b.ReviewerPool = "", ""
 	return reflect.DeepEqual(a, b)
 }
 

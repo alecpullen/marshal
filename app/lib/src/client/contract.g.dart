@@ -10653,6 +10653,7 @@ class FactoryConfig {
     this.prePublishProfile,
     this.ocr,
     this.implementerPool,
+    this.reviewerPool,
     this.earlyStart,
     this.touches,
     this.escalation,
@@ -10714,6 +10715,10 @@ class FactoryConfig {
   /// pinned implementer routing is refused as ambiguous. It is omitted when
   /// empty, so a configuration written before pools existed keeps its bytes.
   final String? implementerPool;
+  /// ReviewerPool names the host provider pool each review turn draws its model
+  /// from. ReviewerRouting is still what the reviewer's session starts on. A pool
+  /// beside an external agent is refused. It is omitted when empty.
+  final String? reviewerPool;
   /// EarlyStart allows a queued item to start on a need once that need has
   /// published Round 1 cleanly onto an open pull request, before it merges
   /// (stacked early start D1, D3). Nil means enabled; an explicit false opts
@@ -10772,6 +10777,7 @@ class FactoryConfig {
         FactoryOCRConfig.fromJson,
       ),
       implementerPool: json['implementerPool'] as String?,
+      reviewerPool: json['reviewerPool'] as String?,
       earlyStart: json['earlyStart'] as bool?,
       touches: _listOrNull(
         json['touches'],
@@ -10826,6 +10832,9 @@ class FactoryConfig {
     }
     if (implementerPool != null) {
       json['implementerPool'] = implementerPool;
+    }
+    if (reviewerPool != null) {
+      json['reviewerPool'] = reviewerPool;
     }
     if (earlyStart != null) {
       json['earlyStart'] = earlyStart;
@@ -11162,6 +11171,7 @@ class FactoryApproval {
     this.routeOnly,
     this.prePublish,
     this.implementerPoolRoutes,
+    this.reviewerPoolRoutes,
     this.acceptanceCriteria,
     this.acceptanceCriteriaDigest,
   });
@@ -11212,6 +11222,9 @@ class FactoryApproval {
   /// selected no pool, so a record journalled before pools existed keeps its
   /// bytes.
   final List<FactoryProviderPoolRoute>? implementerPoolRoutes;
+  /// ReviewerPoolRoutes is the ordered route list the approval's reviewer pool
+  /// resolved to, frozen as ImplementerPoolRoutes is.
+  final List<FactoryProviderPoolRoute>? reviewerPoolRoutes;
   /// AcceptanceCriteria are the resolved criteria this revision froze, each
   /// naming the profile descriptor digest the host computed. AcceptanceCriteriaDigest
   /// binds them. Both are optional: an approval of a prose-only plan — and
@@ -11260,6 +11273,10 @@ class FactoryApproval {
         json['implementerPoolRoutes'],
         (value) => _object(value, FactoryProviderPoolRoute.fromJson),
       ),
+      reviewerPoolRoutes: _listOrNull(
+        json['reviewerPoolRoutes'],
+        (value) => _object(value, FactoryProviderPoolRoute.fromJson),
+      ),
       acceptanceCriteria: _listOrNull(
         json['acceptanceCriteria'],
         (value) => _object(value, FactoryResolvedAcceptanceCriterion.fromJson),
@@ -11300,6 +11317,11 @@ class FactoryApproval {
     if (implementerPoolRoutes != null) {
       json['implementerPoolRoutes'] = [
         for (final value in implementerPoolRoutes!) value.toJson(),
+      ];
+    }
+    if (reviewerPoolRoutes != null) {
+      json['reviewerPoolRoutes'] = [
+        for (final value in reviewerPoolRoutes!) value.toJson(),
       ];
     }
     if (acceptanceCriteria != null) {
@@ -29237,6 +29259,7 @@ class FactoryDefaults {
     this.autoSettle,
     this.escalation,
     this.implementerPool,
+    this.reviewerPool,
   });
 
   final String? targetBranch;
@@ -29284,6 +29307,9 @@ class FactoryDefaults {
   /// ImplementerPool names the host provider pool an implementer draws from when
   /// the handoff states neither a pool nor a route (priority routing R12).
   final String? implementerPool;
+  /// ReviewerPool names the host provider pool reviews draw from when the handoff
+  /// states neither a reviewer pool nor a reviewer route.
+  final String? reviewerPool;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -29323,6 +29349,7 @@ class FactoryDefaults {
         FactoryEscalation.fromJson,
       ),
       implementerPool: json['implementerPool'] as String?,
+      reviewerPool: json['reviewerPool'] as String?,
     );
   }
 
@@ -29392,6 +29419,9 @@ class FactoryDefaults {
     }
     if (implementerPool != null) {
       json['implementerPool'] = implementerPool;
+    }
+    if (reviewerPool != null) {
+      json['reviewerPool'] = reviewerPool;
     }
     return json;
   }

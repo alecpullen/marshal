@@ -10384,6 +10384,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 		a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
 		a.ImplementerPoolRoutes = factoryClonePoolRoutes(c.ImplementerPoolFreeze)
+		a.ReviewerPoolRoutes = factoryClonePoolRoutes(c.ReviewerPoolFreeze)
 		i.Approvals = append(i.Approvals, a)
 		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: "initial approval", AdditionalRounds: a.Config.MaxRounds, At: now})
 		i.State = "queued"
@@ -10604,6 +10605,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			}
 			a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
 			a.ImplementerPoolRoutes = factoryClonePoolRoutes(c.ImplementerPoolFreeze)
+			a.ReviewerPoolRoutes = factoryClonePoolRoutes(c.ReviewerPoolFreeze)
 			i.Approvals = append(i.Approvals, a)
 		} else {
 			// A route-only retry: the plan and the specification are carried

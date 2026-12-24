@@ -69,6 +69,9 @@ type FactoryDefaults struct {
 	// ImplementerPool names the host provider pool an implementer draws from when
 	// the handoff states neither a pool nor a route (priority routing R12).
 	ImplementerPool string `json:"implementerPool,omitempty"`
+	// ReviewerPool names the host provider pool reviews draw from when the handoff
+	// states neither a reviewer pool nor a reviewer route.
+	ReviewerPool string `json:"reviewerPool,omitempty"`
 }
 
 // FactoryOCRProfile is one safe OCR profile choice a project's settings read

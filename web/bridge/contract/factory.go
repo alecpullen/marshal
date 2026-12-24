@@ -336,6 +336,10 @@ type FactoryConfig struct {
 	// pinned implementer routing is refused as ambiguous. It is omitted when
 	// empty, so a configuration written before pools existed keeps its bytes.
 	ImplementerPool string `json:"implementerPool,omitempty"`
+	// ReviewerPool names the host provider pool each review turn draws its model
+	// from. ReviewerRouting is still what the reviewer's session starts on. A pool
+	// beside an external agent is refused. It is omitted when empty.
+	ReviewerPool string `json:"reviewerPool,omitempty"`
 	// EarlyStart allows a queued item to start on a need once that need has
 	// published Round 1 cleanly onto an open pull request, before it merges
 	// (stacked early start D1, D3). Nil means enabled; an explicit false opts
@@ -497,6 +501,9 @@ type FactoryApproval struct {
 	// selected no pool, so a record journalled before pools existed keeps its
 	// bytes.
 	ImplementerPoolRoutes []FactoryProviderPoolRoute `json:"implementerPoolRoutes,omitempty"`
+	// ReviewerPoolRoutes is the ordered route list the approval's reviewer pool
+	// resolved to, frozen as ImplementerPoolRoutes is.
+	ReviewerPoolRoutes []FactoryProviderPoolRoute `json:"reviewerPoolRoutes,omitempty"`
 	// AcceptanceCriteria are the resolved criteria this revision froze, each
 	// naming the profile descriptor digest the host computed. AcceptanceCriteriaDigest
 	// binds them. Both are optional: an approval of a prose-only plan — and
@@ -533,7 +540,7 @@ type legacyFactoryApproval struct {
 func (a FactoryApproval) MarshalJSON() ([]byte, error) {
 	if a.ImplementerSubagents == (FactorySubagentSettings{}) && a.ReviewerSubagents == (FactorySubagentSettings{}) &&
 		a.PlanFrom == nil && a.SpecFrom == nil && a.PrePublish == nil &&
-		len(a.ImplementerPoolRoutes) == 0 &&
+		len(a.ImplementerPoolRoutes) == 0 && len(a.ReviewerPoolRoutes) == 0 &&
 		len(a.AcceptanceCriteria) == 0 && a.AcceptanceCriteriaDigest == "" {
 		return json.Marshal(legacyFactoryApproval{
 			Revision:     a.Revision,
@@ -2006,6 +2013,9 @@ type FactoryCommand struct {
 	// serialised: it rides the same append as the approval it belongs to,
 	// exactly as the other freezes do. Nil means the revision selected no pool.
 	ImplementerPoolFreeze []FactoryProviderPoolRoute `json:"-"`
+	// ReviewerPoolFreeze carries the routes an approval's reviewer pool resolved
+	// to. It is server-owned and never read from a request.
+	ReviewerPoolFreeze []FactoryProviderPoolRoute `json:"-"`
 	// AcceptanceCriteriaFreeze carries the resolved acceptance criteria an
 	// approval, a revision proposal or a replacement freezes, computed outside
 	// the journal's lock and never serialised. Nil means the candidate states

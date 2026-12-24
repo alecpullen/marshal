@@ -1026,11 +1026,12 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		// The ordered routes a pool selection resolves to are frozen on the
 		// approval, so a later host edit cannot change an approved item's route
 		// order or add a provider to it.
-		poolRoutes, err := a.factoryFreezeProviderPool(ctx, item.Draft.Config)
+		implementerPool, reviewerPool, err := a.factoryFreezeProviderPools(ctx, item.Draft.Config)
 		if err != nil {
 			return FactoryItem{}, err
 		}
-		cmd.ImplementerPoolFreeze = poolRoutes
+		cmd.ImplementerPoolFreeze = implementerPool
+		cmd.ReviewerPoolFreeze = reviewerPool
 		frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, item.Draft.Config.ProjectRoot, item.Draft.AcceptanceCriteria)
 		if err != nil {
 			return FactoryItem{}, err
@@ -1092,11 +1093,12 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 				return FactoryItem{}, err
 			}
 			cmd.PrePublishFreeze = profile
-			poolRoutes, err := a.factoryFreezeProviderPool(ctx, cmd.Replacement.Config)
+			implementerPool, reviewerPool, err := a.factoryFreezeProviderPools(ctx, cmd.Replacement.Config)
 			if err != nil {
 				return FactoryItem{}, err
 			}
-			cmd.ImplementerPoolFreeze = poolRoutes
+			cmd.ImplementerPoolFreeze = implementerPool
+			cmd.ReviewerPoolFreeze = reviewerPool
 			frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, cmd.Replacement.Config.ProjectRoot, cmd.Replacement.AcceptanceCriteria)
 			if err != nil {
 				return FactoryItem{}, err

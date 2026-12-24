@@ -8565,7 +8565,7 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 		c.noteStepWant(i, i, factoryWaitSlot, e.Kind, e.WorkerRole)
 		return nil
 	}
-	// An implementer turn of an approved implementer pool takes the first
+	// An implementer or reviewer turn of an approved pool takes the first
 	// route whose profile has a reservation free and is not temporarily
 	// unavailable (factory provider pools design). The selection and the
 	// journal write are both under c.mu, and the reservations are derived
@@ -8575,8 +8575,8 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 	// chooses again.
 	var poolRoute *FactoryProviderPoolRoute
 	var poolReason string
-	if e.Kind == "implement" && e.PoolRoute == nil {
-		if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
+	if factoryPooledTurn(e.Kind) && e.PoolRoute == nil {
+		if routes := factoryApprovedPoolRoutes(i, e.Kind); len(routes) > 0 {
 			settings, _, serr := c.store.HostSettings()
 			if serr != nil {
 				settings = FactoryHostSettings{}

@@ -31,25 +31,38 @@ import (
 // again (on overflow when the turn did nothing), and it is kept apart from the
 // timed provider pause an unlisted or missing code still gets.
 
-// factoryApprovedPoolRoutes is the ordered implementer routes the item's
-// latest approval froze from the host pool, or nil when the approval selected
-// no pool or was approved before pools existed. An approval that pinned its
-// implementer route instead keeps it and freezes nothing here.
-func factoryApprovedPoolRoutes(i FactoryItem) []FactoryProviderPoolRoute {
+// factoryApprovedPoolRoutes is the ordered routes the item's latest approval
+// froze for a step of kind: the reviewer's for "review", the implementer's for
+// "implement", and nil for any other kind or when no pool was selected. An
+// approval that pinned its route instead keeps it and freezes nothing here.
+func factoryApprovedPoolRoutes(i FactoryItem, kind string) []FactoryProviderPoolRoute {
 	if len(i.Approvals) == 0 {
 		return nil
 	}
-	return i.Approvals[len(i.Approvals)-1].ImplementerPoolRoutes
+	last := i.Approvals[len(i.Approvals)-1]
+	switch kind {
+	case "review":
+		return last.ReviewerPoolRoutes
+	case "implement":
+		return last.ImplementerPoolRoutes
+	}
+	return nil
 }
 
-// factoryItemPoolRoute is the route the item's implementer turn runs on: the
-// newest implement effect's selected route, or nil when the item has none
-// (factory provider pools design). It is what the item's status reports so a
-// Studio screen says which model the turn runs on instead of inferring it.
+// factoryPooledTurn reports whether a step of kind may draw from a pool: an
+// implementer's turn or a reviewer's.
+func factoryPooledTurn(kind string) bool {
+	return kind == "implement" || kind == "review"
+}
+
+// factoryItemPoolRoute is the route the item's newest pooled turn runs on: the
+// newest implement or review effect's selected route, or nil when the item has
+// none (factory provider pools design). It is what the item's status reports so
+// a Studio screen says which model the turn runs on instead of inferring it.
 func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if e.Kind != "implement" || e.PoolRoute == nil {
+		if !factoryPooledTurn(e.Kind) || e.PoolRoute == nil {
 			continue
 		}
 		route := *e.PoolRoute
@@ -63,7 +76,7 @@ func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 func factoryItemPoolReason(item FactoryItem) string {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if e.Kind != "implement" || e.PoolRoute == nil {
+		if !factoryPooledTurn(e.Kind) || e.PoolRoute == nil {
 			continue
 		}
 		return e.PoolReason
@@ -168,13 +181,13 @@ func factoryPoolRouteProfile(route FactoryProviderPoolRoute) string {
 	return provider
 }
 
-// factoryPoolReserves reports whether effect e holds an implementer turn's
-// route reservation: an implement turn with a selected route that is live or
-// unresolved. Its delegated children and continuation are turns of the same
+// factoryPoolReserves reports whether effect e holds a pooled turn's route
+// reservation: an implement or review turn with a selected route that is live
+// or unresolved. Its delegated children and continuation are turns of the same
 // effect, so they hold the reservation until it settles; the reservation is
 // released only at confirmed settlement.
 func factoryPoolReserves(e FactoryEffect) bool {
-	if e.Kind != "implement" || e.PoolRoute == nil {
+	if !factoryPooledTurn(e.Kind) || e.PoolRoute == nil {
 		return false
 	}
 	switch e.Status {
@@ -189,8 +202,9 @@ func factoryPoolReserves(e FactoryEffect) bool {
 	return false
 }
 
-// factoryPoolReservedTurns counts, per provider profile, the implementer turns
-// that currently hold a route reservation across every item of the journal.
+// factoryPoolReservedTurns counts, per provider profile, the pooled turns —
+// implementer and reviewer — that currently hold a route reservation across
+// every item of the journal.
 func factoryPoolReservedTurns(items []FactoryItem) map[string]int {
 	out := map[string]int{}
 	for _, i := range items {

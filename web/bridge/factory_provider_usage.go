@@ -142,6 +142,30 @@ type factoryProviderHold struct {
 	used float64
 }
 
+// factoryProviderStepKind is the pooled turn kind a step of kind is a turn of:
+// a review is the reviewer's, an implement is the implementer's, and a spawn or
+// resume is its worker's first turn, read from the prepared step's role and
+// falling back to factoryStepRole.
+func factoryProviderStepKind(i FactoryItem, kind string) string {
+	switch kind {
+	case "review", "implement":
+		return kind
+	case "spawn", "resume":
+		role := ""
+		if e := factoryLastEffect(i); e != nil {
+			role = e.WorkerRole
+		}
+		if role == "" {
+			role = factoryStepRole(kind)
+		}
+		if role == "reviewer" {
+			return "review"
+		}
+		return "implement"
+	}
+	return ""
+}
+
 // providerHeld reports whether the item's step of kind is held because the
 // provider it would run on reports a plan window at or above the host's
 // threshold (decisions 2, 3 and 5). It answers false for every step that spends
@@ -168,10 +192,8 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind string) (factoryPro
 	if role == "" {
 		return factoryProviderHold{}, false
 	}
-	if role == "implementer" {
-		if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
-			return c.poolProviderHeld(i, routes, kind, seam, float64(percent)/100)
-		}
+	if routes := factoryApprovedPoolRoutes(i, factoryProviderStepKind(i, kind)); len(routes) > 0 {
+		return c.poolProviderHeld(i, routes, kind, seam, float64(percent)/100)
 	}
 	provider := factoryRouteProvider(i, role)
 	if provider == "" {

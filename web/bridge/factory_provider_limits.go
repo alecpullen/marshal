@@ -367,7 +367,7 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 		return "", time.Time{}, false
 	}
 	now := c.now()
-	if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
+	if routes := factoryApprovedPoolRoutes(i, factoryItemPoolTurnKind(i)); len(routes) > 0 {
 		return c.poolProviderWait(routes, now)
 	}
 	c.obsMu.Lock()
@@ -386,6 +386,19 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 		}
 	}
 	return "", time.Time{}, false
+}
+
+// factoryItemPoolTurnKind is the pooled turn kind an item's next provider wait
+// is for: "review" when the item is reviewing, or its last effect is a review
+// turn or belongs to a reviewer, and "implement" otherwise.
+func factoryItemPoolTurnKind(i FactoryItem) string {
+	if i.State == "reviewing" {
+		return "review"
+	}
+	if e := factoryLastEffect(i); e != nil && (e.Kind == "review" || e.WorkerRole == "reviewer") {
+		return "review"
+	}
+	return "implement"
 }
 
 // poolProviderWait reports whether every route of the item's approved pool is

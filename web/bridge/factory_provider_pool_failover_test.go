@@ -101,7 +101,7 @@ func TestProviderHeldAllowsPoolOverflow(t *testing.T) {
 			ImplementerPoolRoutes: schedulePoolRoutes(),
 		}},
 	}
-	if got := len(factoryApprovedPoolRoutes(item)); got != 2 {
+	if got := len(factoryApprovedPoolRoutes(item, "implement")); got != 2 {
 		t.Fatalf("the item's approved pool has %d routes, want 2", got)
 	}
 	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))

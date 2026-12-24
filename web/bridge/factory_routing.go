@@ -852,9 +852,14 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 	// factoryRouteApplied clears the moved role's pool, so the new revision
 	// never carries a pool beside the route that replaced it.
 	candidate := factoryRouteApplied(last.Config, sel)
+	// The pools are part of what a route change decides: naming a role's
+	// route clears its pool, so a command that names the route already in
+	// force still appends the revision that takes the item off its pool.
 	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) &&
 		bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) &&
-		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) {
+		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) &&
+		candidate.ImplementerPool == last.Config.ImplementerPool &&
+		candidate.ReviewerPool == last.Config.ReviewerPool {
 		return FactoryApproval{}, false, nil
 	}
 	approval := FactoryApproval{

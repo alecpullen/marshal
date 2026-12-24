@@ -303,10 +303,18 @@ func (c *FactoryController) factoryNextWorkerTurn(i FactoryItem) (string, string
 		kind, role = e.Kind, e.WorkerRole
 		if !factoryProviderTurnSteps[kind] && e.Kind == "park" && factoryProviderTurnSteps[e.ResumeTo] {
 			// A prepared park spends no provider itself; the turn it hands the
-			// item to does. Its role is re-derived from that destination step,
-			// never the parked worker's: a reviewer park hands off to the
-			// implementer's repair, not to a reviewer turn.
+			// item to does. Its role is the destination step's, never the
+			// parked worker's: a reviewer park hands off to the implementer's
+			// repair, not to a reviewer turn, and an implementer park after a
+			// publish hands off to the reviewer's spawn.
 			kind, role = e.ResumeTo, ""
+			if kind == "spawn" || kind == "resume" {
+				// A spawn or a resume names no role of its own, and a park is
+				// prepared with the ResumeTo its derivation gave on the journal
+				// before it: derive that step again from the same journal to
+				// read the role, as the destination's step would.
+				role = c.factoryParkResumeRole(i, kind)
+			}
 		}
 	case !factoryLaneStarted(i):
 		// An item that has not started asks for a spawn first, whatever
@@ -326,6 +334,23 @@ func (c *FactoryController) factoryNextWorkerTurn(i FactoryItem) (string, string
 		role = factoryStepRole(kind)
 	}
 	return kind, role
+}
+
+// factoryParkResumeRole is the worker role of the step a prepared park hands
+// the item to, for a destination of kind that names no role of its own (a
+// spawn, a resume). The park recorded its ResumeTo from the derivation on the
+// journal before it was prepared, so the role is read from that same
+// derivation: without it an implementer park after a publish, which hands off
+// to the reviewer's spawn, would be read as the implementer's turn.
+func (c *FactoryController) factoryParkResumeRole(i FactoryItem, kind string) string {
+	if len(i.Effects) > 0 {
+		prior := factoryCopy(i)
+		prior.Effects = prior.Effects[:len(prior.Effects)-1]
+		if next := factoryResumeEffect(prior, c.now()); next != nil && next.Kind == kind {
+			return next.WorkerRole
+		}
+	}
+	return factoryStepRole(kind)
 }
 
 // providerLimitWait reports whether the item's next worker turn waits on a

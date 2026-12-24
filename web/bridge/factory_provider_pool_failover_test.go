@@ -200,6 +200,71 @@ func TestAPreparedParkHandsToTheDestinationRolesPinnedRoute(t *testing.T) {
 	}
 }
 
+// TestAPreparedParkHandsToTheReviewerSpawn pins that a park handing the item to
+// a spawn reads the destination's role from the derivation the park recorded
+// its ResumeTo from: a spawn carries no role of its own, and the parked worker's
+// is not the destination's. The reviewer spawn after a failed review on a moved
+// reviewer route is held on the reviewer's pool, never the implementer's.
+func TestAPreparedParkHandsToTheReviewerSpawn(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)}
+	usage := newPlanUsageStub()
+	c := NewFactoryController(nil, nil, clock.now)
+	c.SetPlanUsage(usage.seam())
+	route := func(model string) json.RawMessage {
+		return json.RawMessage(`{"model":"` + model + `"}`)
+	}
+	prior := FactoryItem{
+		ID:    "park-reviewer-spawn",
+		State: "reviewing",
+		Approvals: []FactoryApproval{
+			{Revision: 1, Config: FactoryConfig{ImplementerRouting: route("beta/model"), ReviewerRouting: route("alpha/model")}},
+			{Revision: 2, Config: FactoryConfig{ImplementerRouting: route("beta/model"), ReviewerRouting: route("gamma/model")}},
+		},
+		Effects: []FactoryEffect{{
+			ID: "review-1", Kind: "review", Status: "completed", WorkerRole: "reviewer",
+			ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "review-1", Error: "review failed"},
+		}},
+	}
+	next := factoryResumeEffect(prior, clock.now())
+	if next == nil || next.Kind != "spawn" || next.WorkerRole != "reviewer" {
+		t.Fatalf("the journal before the park derives %+v, want the reviewer's spawn", next)
+	}
+	item := prior
+	item.Effects = append(append([]FactoryEffect(nil), prior.Effects...), FactoryEffect{
+		ID: "park-1", Kind: "park", Status: "prepared", WorkerRole: "implementer", ResumeTo: "spawn",
+	})
+	if kind, role := c.factoryNextWorkerTurn(item); kind != "spawn" || role != "reviewer" {
+		t.Fatalf("a prepared park hands the turn to %q/%q, want spawn/reviewer", kind, role)
+	}
+
+	pooled := prior
+	pooled.Effects = append(append([]FactoryEffect(nil), prior.Effects...), FactoryEffect{
+		ID: "park-1", Kind: "park", Status: "prepared", WorkerRole: "implementer", ResumeTo: "spawn",
+	})
+	pooled.Approvals = []FactoryApproval{
+		{Revision: 1, Config: FactoryConfig{ImplementerRouting: route("beta/model"), ReviewerRouting: route("alpha/model")}},
+		{
+			Revision: 2,
+			Config: FactoryConfig{
+				ImplementerPool: "pilot",
+				ReviewerRouting: route("alpha/model"),
+			},
+			ImplementerPoolRoutes: []FactoryProviderPoolRoute{{Model: "beta/model"}},
+		},
+	}
+	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
+	usage.set(reading("beta", "week", 0.10, 40*time.Minute, clock.at))
+	// The implementer's pool has beta free, while the reviewer's own provider
+	// alpha is at its threshold: the reviewer spawn is held on alpha, never on
+	// the implementer's beta.
+	if hold, held := c.providerHeld(pooled, "spawn", "implementer"); held {
+		t.Fatalf("the implementer spawn was held while its pool's route beta is free: %+v", hold)
+	}
+	if hold, held := c.providerHeld(pooled, "spawn", "reviewer"); !held || hold.provider != "alpha" {
+		t.Fatalf("the reviewer spawn was not held on its own pinned provider: %+v held=%v", hold, held)
+	}
+}
+
 // poolFailoverEffects is an effects double whose first implement turn is refused
 // by alpha's usage limit and whose later turns succeed on the route the pool
 // admitted them on.

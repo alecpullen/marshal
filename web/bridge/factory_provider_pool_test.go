@@ -723,6 +723,57 @@ func TestMovingTheReviewerRouteLeavesThePool(t *testing.T) {
 	}
 }
 
+// TestNamingTheCurrentRouteTakesTheItemOffItsPool pins that a route change that
+// names the route already in force still appends a revision and clears that
+// role's pool: naming the route is the only way to take an item off its pool,
+// and the revision must be journalled even though the route bytes are equal.
+func TestNamingTheCurrentRouteTakesTheItemOffItsPool(t *testing.T) {
+	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	p := &factoryPrincipal{ClientID: "studio", Action: "set_route"}
+
+	for _, tc := range []struct {
+		name  string
+		apply func(FactoryItem, *FactoryCommand)
+		pool  func(FactoryApproval) string
+	}{
+		{
+			name: "reviewer",
+			apply: func(i FactoryItem, cmd *FactoryCommand) {
+				cmd.ReviewerRouting = i.Approvals[0].Config.ReviewerRouting
+			},
+			pool: func(a FactoryApproval) string { return a.Config.ReviewerPool },
+		},
+		{
+			name: "implementer",
+			apply: func(i FactoryItem, cmd *FactoryCommand) {
+				cmd.ImplementerRouting = i.Approvals[0].Config.ImplementerRouting
+			},
+			pool: func(a FactoryApproval) string { return a.Config.ImplementerPool },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := loopItem()
+			i.Approvals[0].Config.ImplementerRouting = json.RawMessage(`{"model":"test/implementer"}`)
+			i.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"model":"test/reviewer"}`)
+			i.Approvals[0].Config.ReviewerPool = "pilot"
+			i.Approvals[0].ReviewerPoolRoutes = schedulePoolRoutes()
+			i.Approvals[0].Config.ImplementerPool = "pilot"
+			i.Approvals[0].ImplementerPoolRoutes = schedulePoolRoutes()
+			cmd := FactoryCommand{Kind: "set_route"}
+			tc.apply(i, &cmd)
+			if err := factoryApplySetRoute(&i, cmd, p, now); err != nil {
+				t.Fatalf("set_route naming the current %s route: %v", tc.name, err)
+			}
+			if len(i.Approvals) != 2 {
+				t.Fatalf("approvals = %d, want 2: naming the current route appends the revision that clears its pool", len(i.Approvals))
+			}
+			if got := tc.pool(i.Approvals[1]); got != "" {
+				t.Fatalf("%s pool = %q, want cleared", tc.name, got)
+			}
+		})
+	}
+}
+
 // TestMovingTheImplementerRouteOnAPooledItemIsAccepted pins that the candidate
 // set_route and route-only retry validate has the implementer pool cleared
 // when the implementer route moves, so a pooled item can be moved off its pool

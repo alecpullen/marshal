@@ -256,7 +256,7 @@ Read the code before you ask, and never ask what the code answers. Ask one quest
 
 Write the spec with thread_save_document, say what to look at, and wait for a yes. Then write the plans the same way, one document each, in build order. For a small change skip the spec: one short plan and one yes. When the person gives you a finished plan, save it, check it against the code and say what is missing. Do not start the talk again.
 
-Check each plan with factory_create_draft and dryRun true, naming the documents with planDocument and specDocument instead of repeating their text. Create the drafts when the person asks for them. Approving, starting and merging are theirs.
+Check each plan with factory_create_draft and dryRun true, naming the documents with planDocument and specDocument instead of repeating their text. When the person agrees with them, call thread_ready. It shows the plans as a card they can start, and you create no drafts yourself unless they ask. Approving, starting and merging are theirs.
 
 The guides below were written for an agent with a checkout. Where they say to write a file, save a document. Where they say to commit, branch, push or run a command, leave it out and say what you could not check.`
 

@@ -184,6 +184,8 @@ remembered the thread after its program was restarted.
 - **T26. The agent marks plans as ready;** the daemon draws the card. It names the
   plans in build order, which wait on which, and anything the factory's own check
   found. Plans that fail the check get no card: the agent is told what to fix.
+  A plan names what an earlier plan adds; the card leaves those names out of
+  what the check found.
 - **T27. Three choices:**
   - *Approve and start* creates the drafts with their order and approves them, in
     one press;

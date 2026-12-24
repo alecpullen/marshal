@@ -6,6 +6,7 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +43,7 @@ var threadTools = map[string]bool{
 	threadToolReadDocument:   true,
 	threadToolSaveDocument:   true,
 	threadToolRemoveDocument: true,
+	threadToolReady:          true,
 }
 
 var (
@@ -189,6 +191,13 @@ func (s *Server) threadToolArgs(rec threadRecord, name string, args json.RawMess
 // into plan and spec text, refuses both forms for one field, and refuses an
 // update of a draft this thread did not make.
 func (s *Server) threadDraftArgs(rec threadRecord, name string, args json.RawMessage) (json.RawMessage, error) {
+	if name == factoryToolCreateDraft {
+		// A create names the plan document (if any) for this call alone: a
+		// plain plan must not inherit an earlier call's document.
+		if svc, serr := s.threadAvailable(); serr == nil && svc != nil {
+			svc.clearPendingDoc(rec.ID)
+		}
+	}
 	fields := map[string]json.RawMessage{}
 	trimmed := bytes.TrimSpace(args)
 	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
@@ -232,6 +241,11 @@ func (s *Server) threadDraftArgs(rec threadRecord, name string, args json.RawMes
 		}
 		fields[textKey] = encoded
 		delete(fields, docKey)
+		if kind == contract.ThreadPlan && name == factoryToolCreateDraft {
+			// Remember which plan document the draft is being made from so the
+			// item it becomes is recorded on that document (T26).
+			svc.setPendingDoc(rec.ID, docID)
+		}
 		return nil
 	}
 	if err := resolve("planDocument", "plan", "planSource", contract.ThreadPlan); err != nil {
@@ -277,7 +291,7 @@ func threadItemOwnedBy(item FactoryItem, threadID string) bool {
 // whether the name was one.
 func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec threadRecord, name string, args json.RawMessage) bool {
 	switch name {
-	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument:
+	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument, threadToolReady:
 	default:
 		return false
 	}
@@ -305,7 +319,12 @@ func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec t
 		if docs == nil {
 			docs = []contract.ThreadDocument{}
 		}
-		writeFactoryToolResult(w, id, contract.ThreadDocuments{Documents: docs})
+		out := contract.ThreadDocuments{Documents: docs}
+		if card := s.threadReadyView(rec); card != nil {
+			state := card.State
+			out.Ready = &state
+		}
+		writeFactoryToolResult(w, id, out)
 	case threadToolReadDocument:
 		var a struct {
 			Document string `json:"document"`
@@ -355,6 +374,30 @@ func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec t
 		}
 		s.threadUpdated()
 		writeFactoryToolResult(w, id, map[string]any{"removed": a.Document})
+	case threadToolReady:
+		var a struct {
+			Title string                `json:"title"`
+			Plans []threadReadyPlanArgs `json:"plans"`
+		}
+		if err := decodeFactoryToolArgs(rawArgs, &a); err != nil {
+			writeFactoryToolFailure(w, id, threadToolFailure(errThreadDocument))
+			return true
+		}
+		card, err := s.threadReadyMake(context.Background(), rec, a.Title, a.Plans)
+		if err != nil {
+			var refusal threadReadyRefusal
+			if errors.As(err, &refusal) {
+				writeFactoryToolFailure(w, id, refusal.failure)
+			} else {
+				writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			}
+			return true
+		}
+		writeFactoryToolResult(w, id, map[string]any{
+			"card":    card,
+			"plans":   card.Plans,
+			"message": "The card is shown. Say in one line what it holds, and stop.",
+		})
 	}
 	return true
 }
@@ -386,6 +429,7 @@ func threadMCPToolDefinitions() []map[string]any {
 		out = append(out, def)
 	}
 	out = append(out, threadDocumentToolDefinitions()...)
+	out = append(out, threadReadyToolDefinitions()...)
 	return out
 }
 
@@ -457,6 +501,11 @@ func (s *Server) noteThreadDraft(c MCPClient, item FactoryItem) {
 	svc, err := s.threadAvailable()
 	if err != nil {
 		return
+	}
+	if docID, pending := svc.takePendingDoc(binding.ThreadID); pending {
+		if derr := svc.store.SetDocumentItem(binding.ThreadID, docID, item.ID); derr != nil {
+			slog.Default().Warn("webbridge: thread document item could not be recorded", "thread", binding.ThreadID, "document", docID, "item", item.ID, "err", derr)
+		}
 	}
 	if _, err := svc.store.Update(binding.ThreadID, func(r *threadRecord) bool {
 		for _, id := range r.ItemIDs {

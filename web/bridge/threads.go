@@ -74,6 +74,42 @@ type threadService struct {
 	// its own thread while its stored session id is still empty.
 	openingMu sync.Mutex
 	opening   map[string]bool
+
+	// pendingDoc remembers, per thread, the plan document a factory_create_draft
+	// call is being made from, so the item it makes is recorded on that
+	// document.
+	pendingDocMu sync.Mutex
+	pendingDoc   map[string]string
+}
+
+// setPendingDoc records the plan document a create call is being made from.
+func (svc *threadService) setPendingDoc(threadID, docID string) {
+	svc.pendingDocMu.Lock()
+	if svc.pendingDoc == nil {
+		svc.pendingDoc = map[string]string{}
+	}
+	svc.pendingDoc[threadID] = docID
+	svc.pendingDocMu.Unlock()
+}
+
+// takePendingDoc answers and clears the plan document a create call was made
+// from.
+func (svc *threadService) takePendingDoc(threadID string) (string, bool) {
+	svc.pendingDocMu.Lock()
+	defer svc.pendingDocMu.Unlock()
+	docID, ok := svc.pendingDoc[threadID]
+	if ok {
+		delete(svc.pendingDoc, threadID)
+	}
+	return docID, ok
+}
+
+// clearPendingDoc drops the plan document a create call was made from, so a
+// failed call or a dry run leaves nothing behind for the next create.
+func (svc *threadService) clearPendingDoc(threadID string) {
+	svc.pendingDocMu.Lock()
+	delete(svc.pendingDoc, threadID)
+	svc.pendingDocMu.Unlock()
 }
 
 func newThreadService(fleet *Fleet, stateDir string, now func() time.Time) *threadService {
@@ -744,6 +780,7 @@ func (s *Server) threadView(rec threadRecord) contract.Thread {
 			view.Documents = len(docs)
 		}
 	}
+	view.Ready = s.threadReadyView(rec)
 	view.State, view.Line = s.threadState(rec)
 	return view
 }
@@ -781,6 +818,37 @@ func (s *Server) threadState(rec threadRecord) (contract.ThreadState, string) {
 			if info, tracked := reg.lookup(rec.SessionID); tracked && info.Busy {
 				return contract.ThreadWorking, "Working"
 			}
+		}
+	}
+	if card := s.threadReadyView(rec); card != nil {
+		switch card.State {
+		case contract.ThreadReadyOpen:
+			line := fmt.Sprintf("%d plans ready for you", len(card.Plans))
+			if len(card.Plans) == 1 {
+				line = "1 plan ready for you"
+			}
+			return contract.ThreadPlansReady, line
+		case contract.ThreadReadyChanged:
+			return contract.ThreadPlansReady, "The plans changed since they were shown"
+		case contract.ThreadReadyPartial:
+			submitted := 0
+			for _, plan := range card.Plans {
+				if plan.ItemID != "" {
+					submitted++
+				}
+			}
+			return contract.ThreadPlansReady, fmt.Sprintf("%d of %d plans submitted", submitted, len(card.Plans))
+		case contract.ThreadReadyDone:
+			started := 0
+			for _, plan := range card.Plans {
+				if plan.Started || plan.Problem == threadReadyEditedDraft {
+					started++
+				}
+			}
+			if card.Press == contract.ThreadPressStart {
+				return contract.ThreadIdle, fmt.Sprintf("Started %d items", started)
+			}
+			return contract.ThreadIdle, fmt.Sprintf("Created %d drafts", len(card.Plans))
 		}
 	}
 	return contract.ThreadIdle, "Waiting for your reply"
@@ -832,6 +900,8 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("POST /api/threads/{id}/open", s.threadOpen)
 	s.mux.HandleFunc("POST /api/threads/{id}/close", s.threadClose)
 	s.mux.HandleFunc("DELETE /api/threads/{id}", s.threadDelete)
+	s.mux.HandleFunc("POST /api/threads/{id}/ready/{card}/press", s.threadReadyPressRoute)
+	s.mux.HandleFunc("POST /api/threads/{id}/ready/{card}/close", s.threadReadyCloseRoute)
 }
 
 // threadRunnerRefusal refuses a thread's runner with the reason in words.
@@ -897,6 +967,12 @@ func writeThreadError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "stale"
 	case errors.Is(err, errThreadSubmitted):
 		status, code = http.StatusConflict, "submitted"
+	case errors.Is(err, errThreadReadyUnknown):
+		status, code = http.StatusNotFound, "not_found"
+	case errors.Is(err, errThreadReadyChanged):
+		status, code = http.StatusConflict, "changed"
+	case errors.Is(err, errThreadReadyPressed):
+		status, code = http.StatusConflict, "pressed"
 	case errors.Is(err, errThreadDocument):
 		status, code = http.StatusBadRequest, "invalid_document"
 	case errors.Is(err, ErrCoordinatorUnavailable):
@@ -1115,6 +1191,12 @@ func (s *Server) threadClose(w http.ResponseWriter, r *http.Request) {
 		s.threadUpdated()
 		s.threadCancelAndClose(rec)
 	}
+	if stored, ok, rerr := svc.store.Ready(id); rerr == nil && ok && !stored.Closed && stored.Card.Press == "" {
+		stored.Closed = true
+		if perr := svc.store.PutReady(id, stored); perr == nil {
+			s.threadUpdated()
+		}
+	}
 	s.revokeThreadAccess(id)
 	writeJSON(w, http.StatusOK, s.threadView(rec))
 }
@@ -1153,6 +1235,10 @@ func (s *Server) threadDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(rec.ItemIDs) > 0 {
+		writeThreadError(w, errThreadSubmitted)
+		return
+	}
+	if stored, ok, rerr := svc.store.Ready(id); rerr == nil && ok && stored.Card.Press != "" {
 		writeThreadError(w, errThreadSubmitted)
 		return
 	}

@@ -35176,6 +35176,7 @@ class TerminalResize {
 /// model writes it.
 enum ThreadState {
   threadAsking('asking'),
+  threadPlansReady('ready'),
   threadWorking('working'),
   threadIdle('idle'),
   threadFailed('failed'),
@@ -35217,6 +35218,7 @@ class Thread {
     required this.activeAt,
     this.documents,
     this.itemIDs,
+    this.ready,
     this.rawEnums = const {},
   });
 
@@ -35245,6 +35247,8 @@ class Thread {
   final int? documents;
   /// ItemIDs are the drafts this thread made, for display.
   final List<String>? itemIDs;
+  /// Ready is the thread's card of plans, absent for a closed card.
+  final ThreadReady? ready;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -35282,6 +35286,10 @@ class Thread {
         json['itemIds'],
         (value) => value as String,
       ),
+      ready: _objectOrNull(
+        json['ready'],
+        ThreadReady.fromJson,
+      ),
       rawEnums: rawEnums,
     );
   }
@@ -35316,6 +35324,9 @@ class Thread {
     }
     if (itemIDs != null) {
       json['itemIds'] = itemIDs!;
+    }
+    if (ready != null) {
+      json['ready'] = ready!.toJson();
     }
     return json;
   }
@@ -35355,6 +35366,7 @@ class ThreadDocument {
     required this.bytes,
     required this.sha256,
     required this.savedAt,
+    this.itemID,
     this.rawEnums = const {},
   });
 
@@ -35368,6 +35380,8 @@ class ThreadDocument {
   /// of the text
   final String sha256;
   final String savedAt;
+  /// ItemID is the item made from this document, when one was.
+  final String? itemID;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -35389,6 +35403,7 @@ class ThreadDocument {
       bytes: (json['bytes'] as num).toInt(),
       sha256: json['sha256'] as String,
       savedAt: json['savedAt'] as String,
+      itemID: json['itemId'] as String?,
       rawEnums: rawEnums,
     );
   }
@@ -35403,6 +35418,9 @@ class ThreadDocument {
     json['bytes'] = bytes;
     json['sha256'] = sha256;
     json['savedAt'] = savedAt;
+    if (itemID != null) {
+      json['itemId'] = itemID;
+    }
     return json;
   }
 }
@@ -35411,16 +35429,31 @@ class ThreadDocument {
 class ThreadDocuments {
   const ThreadDocuments({
     required this.documents,
+    this.ready,
+    this.rawEnums = const {},
   });
 
   final List<ThreadDocument> documents;
+  final ThreadReadyState? ready;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
 
   factory ThreadDocuments.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final readyWire = json['ready'] as String?;
+    final ready = _enumOrNull(readyWire, ThreadReadyState.fromWire);
+    if (ready == ThreadReadyState.unknown) {
+      rawEnums['ready'] = readyWire!;
+    }
     return ThreadDocuments(
       documents: _list(
         json['documents'],
         (value) => _object(value, ThreadDocument.fromJson),
       ),
+      ready: ready,
+      rawEnums: rawEnums,
     );
   }
 
@@ -35429,6 +35462,9 @@ class ThreadDocuments {
     json['documents'] = [
       for (final value in documents) value.toJson(),
     ];
+    if (ready != null) {
+      json['ready'] = rawEnums['ready'] ?? ready!.wire;
+    }
     return json;
   }
 }
@@ -35592,6 +35628,306 @@ class ThreadsDelta {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['kind'] = rawEnums['kind'] ?? kind.wire;
+    return json;
+  }
+}
+
+/// ThreadReadyState is where a card stands.
+enum ThreadReadyState {
+  threadReadyOpen('open'),
+  threadReadyChanged('changed'),
+  threadReadyPartial('partial'),
+  threadReadyDone('done'),
+  threadReadyClosed('closed'),
+  unknown('unknown');
+
+  const ThreadReadyState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static ThreadReadyState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// ThreadReadyPress is what the person chose.
+enum ThreadReadyPress {
+  threadPressStart('start'),
+  threadPressDrafts('drafts'),
+  unknown('unknown');
+
+  const ThreadReadyPress(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static ThreadReadyPress fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// ThreadReadyPlan is one plan on the card, in build order.
+class ThreadReadyPlan {
+  const ThreadReadyPlan({
+    required this.key,
+    required this.documentID,
+    required this.version,
+    required this.sha256,
+    required this.title,
+    required this.projectID,
+    required this.config,
+    this.needs,
+    this.notAlongside,
+    this.missing,
+    this.unchecked,
+    this.itemID,
+    this.started,
+    this.problem,
+  });
+
+  /// names it in Needs of a later plan
+  final String key;
+  final String documentID;
+  final int version;
+  final String sha256;
+  final String title;
+  final String projectID;
+  /// as it was resolved for the card
+  final FactoryConfig config;
+  /// Needs are the earlier plans ("key:&lt;key&gt;") and items it waits for.
+  final List<String>? needs;
+  final List<String>? notAlongside;
+  /// Missing are the names the plan uses that its target branch does not have, without the
+  /// ones a plan it waits for mentions.
+  final List<FactoryPlanCheckName>? missing;
+  /// Unchecked says the names could not be looked up.
+  final bool? unchecked;
+  final String? itemID;
+  /// Started is true once the item is approved.
+  final bool? started;
+  /// Problem is why the press left this plan, "" when it did not.
+  final String? problem;
+
+  factory ThreadReadyPlan.fromJson(Map<String, dynamic> json) {
+    return ThreadReadyPlan(
+      key: json['key'] as String,
+      documentID: json['documentId'] as String,
+      version: (json['version'] as num).toInt(),
+      sha256: json['sha256'] as String,
+      title: json['title'] as String,
+      projectID: json['projectId'] as String,
+      config: _object(
+        json['config'],
+        FactoryConfig.fromJson,
+      ),
+      needs: _listOrNull(
+        json['needs'],
+        (value) => value as String,
+      ),
+      notAlongside: _listOrNull(
+        json['notAlongside'],
+        (value) => value as String,
+      ),
+      missing: _listOrNull(
+        json['missing'],
+        (value) => _object(value, FactoryPlanCheckName.fromJson),
+      ),
+      unchecked: json['unchecked'] as bool?,
+      itemID: json['itemId'] as String?,
+      started: json['started'] as bool?,
+      problem: json['problem'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['key'] = key;
+    json['documentId'] = documentID;
+    json['version'] = version;
+    json['sha256'] = sha256;
+    json['title'] = title;
+    json['projectId'] = projectID;
+    json['config'] = config.toJson();
+    if (needs != null) {
+      json['needs'] = needs!;
+    }
+    if (notAlongside != null) {
+      json['notAlongside'] = notAlongside!;
+    }
+    if (missing != null) {
+      json['missing'] = [
+        for (final value in missing!) value.toJson(),
+      ];
+    }
+    if (unchecked != null) {
+      json['unchecked'] = unchecked;
+    }
+    if (itemID != null) {
+      json['itemId'] = itemID;
+    }
+    if (started != null) {
+      json['started'] = started;
+    }
+    if (problem != null) {
+      json['problem'] = problem;
+    }
+    return json;
+  }
+}
+
+/// ThreadReady is a thread's one card.
+class ThreadReady {
+  const ThreadReady({
+    required this.id,
+    required this.state,
+    required this.title,
+    this.spec,
+    required this.plans,
+    this.changed,
+    required this.fingerprint,
+    this.press,
+    this.pressedBy,
+    this.pressedAt,
+    required this.createdAt,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  final ThreadReadyState state;
+  final String title;
+  /// Spec is the spec document every plan carries, nil when the thread has none.
+  final ThreadDocument? spec;
+  final List<ThreadReadyPlan> plans;
+  /// Changed names the documents that moved since the card was made, and "settings".
+  final List<String>? changed;
+  /// Fingerprint covers everything a press acts on. A press sends it back.
+  final String fingerprint;
+  final ThreadReadyPress? press;
+  final Actor? pressedBy;
+  final String? pressedAt;
+  final String createdAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory ThreadReady.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = ThreadReadyState.fromWire(stateWire);
+    if (state == ThreadReadyState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    final pressWire = json['press'] as String?;
+    final press = _enumOrNull(pressWire, ThreadReadyPress.fromWire);
+    if (press == ThreadReadyPress.unknown) {
+      rawEnums['press'] = pressWire!;
+    }
+    return ThreadReady(
+      id: json['id'] as String,
+      state: state,
+      title: json['title'] as String,
+      spec: _objectOrNull(
+        json['spec'],
+        ThreadDocument.fromJson,
+      ),
+      plans: _list(
+        json['plans'],
+        (value) => _object(value, ThreadReadyPlan.fromJson),
+      ),
+      changed: _listOrNull(
+        json['changed'],
+        (value) => value as String,
+      ),
+      fingerprint: json['fingerprint'] as String,
+      press: press,
+      pressedBy: _objectOrNull(
+        json['pressedBy'],
+        Actor.fromJson,
+      ),
+      pressedAt: json['pressedAt'] as String?,
+      createdAt: json['createdAt'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['state'] = rawEnums['state'] ?? state.wire;
+    json['title'] = title;
+    if (spec != null) {
+      json['spec'] = spec!.toJson();
+    }
+    json['plans'] = [
+      for (final value in plans) value.toJson(),
+    ];
+    if (changed != null) {
+      json['changed'] = changed!;
+    }
+    json['fingerprint'] = fingerprint;
+    if (press != null) {
+      json['press'] = rawEnums['press'] ?? press!.wire;
+    }
+    if (pressedBy != null) {
+      json['pressedBy'] = pressedBy!.toJson();
+    }
+    if (pressedAt != null) {
+      json['pressedAt'] = pressedAt;
+    }
+    json['createdAt'] = createdAt;
+    return json;
+  }
+}
+
+/// ThreadPressRequest is POST /api/threads/{id}/ready/{card}/press.
+class ThreadPressRequest {
+  const ThreadPressRequest({
+    required this.press,
+    required this.fingerprint,
+    this.rawEnums = const {},
+  });
+
+  final ThreadReadyPress press;
+  final String fingerprint;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory ThreadPressRequest.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final pressWire = json['press'] as String;
+    final press = ThreadReadyPress.fromWire(pressWire);
+    if (press == ThreadReadyPress.unknown) {
+      rawEnums['press'] = pressWire;
+    }
+    return ThreadPressRequest(
+      press: press,
+      fingerprint: json['fingerprint'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['press'] = rawEnums['press'] ?? press.wire;
+    json['fingerprint'] = fingerprint;
     return json;
   }
 }

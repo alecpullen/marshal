@@ -1,12 +1,13 @@
-import 'dart:async';
-
 import '../../model/factory_store.dart';
 import '../../model/parked_transcript_store.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_view_state.dart';
+import '../../model/worker_follow.dart';
+import '../floor/followed_worker.dart';
 import '../floor/parked_transcript_body.dart';
+import '../floor/worker_page.dart' show storedStateWord;
 import '../kit/kit.dart';
-import '../thread/transcript.dart' show Transcript;
+import '../thread/transcript.dart' show Transcript, saidNothing;
 
 /// One selected worker beside Marshal (supervisor design D4, plan 07-blocker
 /// task 2): a read-only view of its route, owner, availability and recorded
@@ -70,7 +71,6 @@ class WorkerDetail extends StatefulWidget {
 
 class _WorkerDetailState extends State<WorkerDetail> {
   StackStore? _live;
-  ParkedTranscriptStore? _parked;
   ThreadViewState? _view;
 
   /// The one Factory item held open, and the store it was opened on.
@@ -129,27 +129,26 @@ class _WorkerDetailState extends State<WorkerDetail> {
     _built = true;
     _disposeStores();
     _syncHold();
-    final worker = widget.worker;
-    if (worker.availability == MarshalWorkerAvailability.live) {
-      final build = widget.liveStoreFor;
-      if (build != null) {
-        _view = ThreadViewState()..density = widget.density;
-        _live = build(worker)..start();
-      }
-      // A live worker can still fall back to the stored transcript when the
-      // bridge finds it parked after all.
-      final parked = widget.parkedStoreFor;
-      if (parked != null) {
-        _parked = parked(worker);
-        unawaited(_parked!.load());
-      }
-      return;
+    // With a transcript route to ask, what is drawn follows its answer; a
+    // host without one reads what the item's evidence says is live.
+    if (widget.parkedStoreFor == null &&
+        widget.worker.availability == MarshalWorkerAvailability.live) {
+      _startLive();
     }
-    final parked = widget.parkedStoreFor;
-    if (parked != null) {
-      _parked = parked(worker);
-      unawaited(_parked!.load());
-    }
+  }
+
+  void _startLive() {
+    final build = widget.liveStoreFor;
+    if (_live != null || build == null) return;
+    _view ??= ThreadViewState()..density = widget.density;
+    _live = build(widget.worker)..start();
+  }
+
+  void _stopLive() {
+    _live
+      ?..stop()
+      ..dispose();
+    _live = null;
   }
 
   /// Holds only the selected worker's Factory item, releasing the previous
@@ -177,38 +176,16 @@ class _WorkerDetailState extends State<WorkerDetail> {
   }
 
   void _disposeStores() {
-    _live
-      ?..stop()
-      ..dispose();
-    _live = null;
-    _parked?.dispose();
-    _parked = null;
+    _stopLive();
     _view?.dispose();
     _view = null;
   }
 
-  /// Whether a store exists that this detail can read again. A worker with no
-  /// live and no parked store has nothing to re-read, so no control is drawn.
-  bool get _canReread =>
-      _parked != null ||
-      _live != null ||
-      widget.liveStoreFor != null ||
-      widget.parkedStoreFor != null;
+  /// Whether this detail has something it can read again.
+  bool get _canReread => _live != null || widget.liveStoreFor != null;
 
   /// Reads the selected worker's transcript again after a failed read.
   void _reread() {
-    final parked = _parked;
-    if (parked != null) {
-      unawaited(parked.load());
-      return;
-    }
-    if (_live != null) {
-      _sync();
-      return;
-    }
-    // No store is held yet: rebuild from the builders when there is one, so
-    // the read again is never inert.
-    if (widget.liveStoreFor == null && widget.parkedStoreFor == null) return;
     setState(() {
       _built = false;
       _shownFor = null;
@@ -351,36 +328,58 @@ class _WorkerDetailState extends State<WorkerDetail> {
   /// draft.
   Widget _transcript(BuildContext context) {
     final worker = widget.worker;
-    final live = _live;
-    if (worker.availability == MarshalWorkerAvailability.live &&
-        live != null &&
-        _view != null) {
-      return Transcript(
-        key: ValueKey('worker-live:${worker.key}:$_buildKey'),
-        store: live,
-        view: _view!,
-        now: widget.now,
-        running: true,
-        home: (host: worker.host, project: worker.projectRoot),
-      );
-    }
-    final parked = _parked;
-    if (parked != null) {
-      return ParkedTranscriptBody(
+    final parkedFor = widget.parkedStoreFor;
+    if (parkedFor != null) {
+      return FollowedWorker(
         key: ValueKey('worker-parked:${worker.key}:$_buildKey'),
-        store: parked,
-        density: widget.density,
-        now: widget.now ?? DateTime.now(),
-        host: worker.host,
-        what: 'The worker’s transcript',
-        home: (host: worker.host, project: worker.projectRoot),
-        factory: widget.factory,
-        unreachableHost: worker.unreachableHost.isEmpty
-            ? null
-            : worker.unreachableHost,
-        live: () => _liveBody(context),
+        create: () => WorkerFollower(
+          host: worker.host,
+          id: worker.agentId,
+          factory: widget.factory,
+          density: widget.density,
+          store: parkedFor(worker),
+        ),
+        builder: (context, follower) {
+          final store = follower.store;
+          final record = follower.record;
+          final view = follower.view;
+          final status = store.status;
+          if (status != ParkedTranscriptStatus.live &&
+              status != ParkedTranscriptStatus.loading) {
+            _stopLive();
+          }
+          // The item's evidence already says it runs: draw that while the
+          // route has not answered.
+          if (status == ParkedTranscriptStatus.loading &&
+              worker.availability == MarshalWorkerAvailability.live) {
+            return _liveBody(record);
+          }
+          return ParkedTranscriptBody(
+            store: store,
+            view: view,
+            density: widget.density,
+            now: widget.now ?? DateTime.now(),
+            host: worker.host,
+            what: 'The worker’s transcript',
+            stateWord: record != null
+                ? storedStateWord(record)
+                : switch (worker.availability) {
+                    MarshalWorkerAvailability.finished => 'Finished',
+                    MarshalWorkerAvailability.failed => 'Failed',
+                    _ => 'Parked',
+                  },
+            home: (host: worker.host, project: worker.projectRoot),
+            factory: widget.factory,
+            unreachableHost: worker.unreachableHost.isEmpty
+                ? null
+                : worker.unreachableHost,
+            live: () => _liveBody(record),
+          );
+        },
       );
     }
+    final live = _live;
+    if (live != null) return _liveBody(null);
     if (worker.unreachableHost.isNotEmpty) {
       return Center(
         child: SingleChildScrollView(
@@ -408,30 +407,44 @@ class _WorkerDetailState extends State<WorkerDetail> {
     );
   }
 
-  /// What a store that answers `live` after all is drawn as: its session's
-  /// transcript when the host built a live store, otherwise the reason this
-  /// detail cannot read it. It has no composer: this detail is read-only.
-  Widget _liveBody(BuildContext context) {
+  /// A running worker's own session, read only: it has no composer. It says
+  /// what it is waiting for before the worker has said anything.
+  Widget _liveBody(FactoryWorkerRecord? record) {
+    _startLive();
     final live = _live;
     final view = _view;
-    if (live != null && view != null) {
-      return Transcript(
-        key: ValueKey('worker-live:${widget.worker.key}:$_buildKey'),
-        store: live,
-        view: view,
-        now: widget.now,
-        running: true,
-        home: (host: widget.worker.host, project: widget.worker.projectRoot),
+    if (live == null || view == null) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(Space.s16),
+          child: StateMessage.unreadable(
+            what: 'The worker’s transcript',
+            reason:
+                'This Studio has no live transcript to read for this worker.',
+          ),
+        ),
       );
     }
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(Space.s16),
-        child: StateMessage.unreadable(
-          what: 'The worker’s transcript',
-          reason: 'This Studio has no live transcript to read for this worker.',
-        ),
-      ),
+    return ListenableBuilder(
+      listenable: live,
+      builder: (context, _) => record != null && saidNothing(live, view)
+          ? Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(Space.s16),
+                child: StateMessage.empty(message: workerWaitingWords(record)),
+              ),
+            )
+          : Transcript(
+              key: ValueKey('worker-live:${widget.worker.key}:$_buildKey'),
+              store: live,
+              view: view,
+              now: widget.now,
+              running: true,
+              home: (
+                host: widget.worker.host,
+                project: widget.worker.projectRoot,
+              ),
+            ),
     );
   }
 }

@@ -845,6 +845,9 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
 			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
 		}
+		if effect.Kind == "implement" {
+			result.StepCommits = w.factoryStepCommits(ctx, item, worker)
+		}
 	}
 	result.Confirmed = true
 	if worker.Role == "reviewer" {
@@ -2326,6 +2329,9 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	if worker.Role == "implementer" {
 		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
 			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		}
+		if effect.Kind == "implement" {
+			result.StepCommits = w.factoryStepCommits(ctx, item, worker)
 		}
 	}
 	result.Confirmed = true

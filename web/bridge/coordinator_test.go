@@ -38,7 +38,7 @@ type coordinatorFixture struct {
 
 // newCoordinatorFixture builds a daemon holding two projects, with the clock
 // pinned so evidence age is exact rather than timing-dependent.
-func newCoordinatorFixture(t *testing.T) *coordinatorFixture {
+func newCoordinatorFixture(t *testing.T, opts ...any) *coordinatorFixture {
 	t.Helper()
 	fx := &coordinatorFixture{t: t, now: time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)}
 	fx.ws = NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
@@ -64,7 +64,7 @@ func newCoordinatorFixture(t *testing.T) *coordinatorFixture {
 	fx.f.clock = func() time.Time { return fx.now }
 	t.Cleanup(fx.f.Close)
 
-	fx.srv = NewServer(fx.f)
+	fx.srv = NewServer(fx.f, opts...)
 	// A daemon identity is what makes a task host-local and what the access
 	// policy is resolved against. It is the only thing this fixture asserts
 	// about the host; no other route depends on it here.

@@ -415,10 +415,11 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 
 	var sendHeld []marshalNotable
 	firstPass := false
+	kept := false
 	if _, err := store.WatcherApply(func(w *marshalWatcherEdit) (wrote, visible bool) {
 		firstPass = !w.Watcher.FirstPassDone
-		sendHeld, wrote, visible = s.coordinatorWatchAdvance(store, changes, health, handBacks, now, w)
-		return wrote, visible
+		sendHeld, kept, visible = s.coordinatorWatchAdvance(store, changes, health, handBacks, now, w)
+		return kept, visible
 	}); err != nil {
 		// The state the pass advanced was not kept: whatever it decided to
 		// hold stands as it was, and a send on it would tell a state the
@@ -426,9 +427,11 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 		slog.Default().Warn("webbridge: the watcher's state was not kept", "err", err)
 		return
 	}
-	if !firstPass {
+	if !firstPass && kept {
 		// A pass whose state was not kept has told nobody, so the hand-back is
-		// recorded only once the state it was added to is durable.
+		// recorded only once the state it was added to is durable. WatcherApply
+		// answers wrote, not visible: a pass that computed the same state again
+		// wrote nothing, and the document on disk still lacks the hand-back.
 		s.threadMarkHandedBack(handBacks)
 	}
 	if len(sendHeld) == 0 {

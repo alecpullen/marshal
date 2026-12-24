@@ -245,6 +245,9 @@ func TestWatchHandsBackOnlyWhatWasKept(t *testing.T) {
 	if len(follow.HandedBack) != 0 {
 		t.Fatalf("a pass whose state was not kept marked %+v handed back", follow.HandedBack)
 	}
+	if state, _ := fx.state(); len(state.Held) != 0 {
+		t.Fatalf("a pass whose state was not kept left held = %+v", state.Held)
+	}
 
 	watchSvc.watch.path = goodPath
 	fx.pass()

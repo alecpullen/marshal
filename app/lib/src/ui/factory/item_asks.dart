@@ -623,7 +623,7 @@ class ItemAskController extends ChangeNotifier {
   AskAction built(BuildContext context, model.Ask ask, model.AskAction action) {
     final pending = _draft.isPending(ask.id);
     final merging =
-        ask.kind == model.AskKind.completion && _w.item.activeMerge != null;
+        ask.kind == model.AskKind.completion && _w.item.mergePhase != null;
     return _action(context, ask, action, !pending && !merging);
   }
 
@@ -709,7 +709,7 @@ class ItemAskController extends ChangeNotifier {
     for (final ask in _w.item.asks) {
       final pending = _draft.isPending(ask.id);
       final merging =
-          ask.kind == model.AskKind.completion && _w.item.activeMerge != null;
+          ask.kind == model.AskKind.completion && _w.item.mergePhase != null;
       final enabled = !pending && !merging;
       for (final action in _actions(ask)) {
         final card = _action(context, ask, action, enabled);
@@ -874,7 +874,7 @@ class ItemAskController extends ChangeNotifier {
   Widget _card(BuildContext context, model.Ask ask) {
     final pending = _draft.isPending(ask.id);
     final merging =
-        ask.kind == model.AskKind.completion && _w.item.activeMerge != null;
+        ask.kind == model.AskKind.completion && _w.item.mergePhase != null;
     final enabled = !pending && !merging;
     final waiting = relativeAgeWords(_w.now, ask.since);
     final body = ask.body.trim();
@@ -1028,14 +1028,8 @@ class ItemAskController extends ChangeNotifier {
           ),
           gap: Space.s8,
         ),
-      if (pending || merging)
-        (
-          widget: Text(
-            pending ? 'Sending…' : 'Merging…',
-            style: e.small.tint(e.muted),
-          ),
-          gap: Space.s4,
-        ),
+      if (pending && !merging)
+        (widget: Text('Sending…', style: e.small.tint(e.muted)), gap: Space.s4),
     ];
     // The retry's fields belong to the one ask that retries; a failure that
     // only reconciles has no command that carries them (factory decision 7).
@@ -1470,8 +1464,6 @@ class ItemAskController extends ChangeNotifier {
     bool enabled,
   ) {
     final heldNote = _heldNote(action);
-    final merging =
-        ask.kind == model.AskKind.completion && _w.item.activeMerge != null;
     final blocked =
         ask.kind == model.AskKind.completion &&
         action.label == _mergeLabel &&
@@ -1503,11 +1495,7 @@ class ItemAskController extends ChangeNotifier {
         ? _convergenceOf(ask)?.acceptBlocker
         : null;
     final blocked0 =
-        heldNote != null ||
-        merging ||
-        blocked ||
-        orderNote != null ||
-        unaccepted != null;
+        heldNote != null || blocked || orderNote != null || unaccepted != null;
     return AskAction(
       action.label,
       primary: action.primary && !_w.quietPrimary,
@@ -1517,9 +1505,7 @@ class ItemAskController extends ChangeNotifier {
           : null,
       note:
           heldNote ??
-          (merging
-              ? mergeActiveNote
-              : !enabled
+          (!enabled
               ? 'Sending…'
               : orderNote ??
                     (blocked

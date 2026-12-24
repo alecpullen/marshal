@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../../model/floor_list_model.dart';
+import '../../model/merge_phase.dart';
 import '../../model/now_model.dart' show stageWordOf;
 import '../../model/floor_model.dart' show FloorUnreadableRow, hostLossWords;
 import '../../model/floor_seen_model.dart' show MovedMark;
@@ -590,36 +591,47 @@ class _FloorListView extends StatelessWidget {
   }) {
     final isFolded = folded.contains(group.key);
     final programme = group.key.startsWith(programmeKeyPrefix);
-    return Padding(
-      padding: EdgeInsets.only(bottom: phone ? 0 : Space.s12),
-      child: Column(
-        key: ValueKey(group.key),
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _heading(context, group, folded: isFolded),
-          if (programme && !isFolded) _programmeLines(context, group),
-          if (phone && !isFolded) const Hairline(),
-          if (!isFolded)
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final row in group.rows)
-                  KeyedSubtree(
-                    key:
-                        rowKey?.call(row) ??
-                        ValueKey((row.order.host, row.order.item.id)),
-                    child: KeyedSubtree(
-                      key: scrollKey?.call(row),
-                      child: _row(context, row, narrow: narrow),
+    // A group whose last rows are leaving goes with them.
+    final leaving =
+        group.unreadable.isEmpty &&
+        group.rows.isNotEmpty &&
+        group.rows.every((row) => row.merge == MergePhase.leaving);
+    return RowMotion(
+      move: leaving ? RowMove.leaving : RowMove.rest,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: phone ? 0 : Space.s12),
+        child: Column(
+          key: ValueKey(group.key),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _heading(context, group, folded: isFolded),
+            if (programme && !isFolded) _programmeLines(context, group),
+            if (phone && !isFolded) const Hairline(),
+            if (!isFolded)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final row in group.rows)
+                    KeyedSubtree(
+                      key:
+                          rowKey?.call(row) ??
+                          ValueKey((row.order.host, row.order.item.id)),
+                      child: RowMotion(
+                        move: rowMoveOf(row.merge),
+                        child: KeyedSubtree(
+                          key: scrollKey?.call(row),
+                          child: _row(context, row, narrow: narrow),
+                        ),
+                      ),
                     ),
-                  ),
-                for (final row in group.unreadable)
-                  _unreadableRow(context, row),
-              ],
-            ),
-        ],
+                  for (final row in group.unreadable)
+                    _unreadableRow(context, row),
+                ],
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -729,6 +741,11 @@ class _FloorListView extends StatelessWidget {
     );
   }
 
+  /// What the row's dot says: the merge's own words while one holds it.
+  static String _statusTip(FloorListRow row) => row.merge?.holds == true
+      ? row.merge!.words
+      : waitWord(row.group, stopped: row.stopped);
+
   /// The row's status as the kit draws it: who has the move, and — as Now does
   /// — *failed* when the bridge gave the item a cause for stopping.
   static Status _statusOf(FloorListRow row) =>
@@ -764,6 +781,7 @@ class _FloorListView extends StatelessWidget {
     // labels, so the sentence's first word does.
     final sentence = [
       if (!longTurn &&
+          row.merge?.holds != true &&
           grouping != FloorGrouping.waitingOn &&
           !row.nowLine.toLowerCase().startsWith(
             waitWord(row.group).toLowerCase(),
@@ -829,7 +847,7 @@ class _FloorListView extends StatelessWidget {
               ? null
               : (context) => allActionsFor!(context, row),
           onOpen: selecting ? () => onPick?.call(row) : () => onOpen(row),
-          statusTip: waitWord(row.group, stopped: row.stopped),
+          statusTip: _statusTip(row),
           tail: tail,
           warning: warning,
         ),
@@ -865,7 +883,7 @@ class _FloorListView extends StatelessWidget {
           selected: selecting ? isPicked : isSelected,
           onTap: selecting ? () => onPick?.call(row) : () => onOpen(row),
           form: form,
-          statusTip: waitWord(row.group, stopped: row.stopped),
+          statusTip: _statusTip(row),
           tail: tail,
           warning: warning,
         ),

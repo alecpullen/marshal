@@ -407,6 +407,7 @@ class WorkPlace extends StatelessWidget {
         // knew it so: the rack says why the host's items wait (multi-host
         // factory design H7, H9).
         hostUnreachable: services.factory.factory?.hostUnreachable ?? const {},
+        merges: services.factory.factory?.mergePhases ?? const {},
         itemSignals: {
           for (final entry in items)
             (

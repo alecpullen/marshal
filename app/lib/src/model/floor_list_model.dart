@@ -15,6 +15,7 @@ import 'factory_hold.dart';
 import 'floor_model.dart'
     show FloorOrderSummary, FloorUnreadableRow, workerAskReason;
 import 'merge_order.dart' show shortItemID;
+import 'merge_phase.dart';
 import 'thread_ref.dart';
 import 'work_item_model.dart'
     show
@@ -26,6 +27,7 @@ import 'work_item_model.dart'
         isNeedDecision,
         isStoppedByCause,
         lastActiveOfItem,
+        stoppedMergeOf,
         waitsForChecksItself;
 
 /// How the Floor's attention list is grouped (D4).
@@ -66,6 +68,7 @@ class FloorListRow {
     this.priority = const PriorityInfo.normal(),
     this.blockedQueuedCount = 0,
     this.stopped = false,
+    this.merge,
   });
 
   final FloorOrderSummary order;
@@ -74,6 +77,9 @@ class FloorListRow {
   /// stopped (failed), the way Now does, rather than as one more wait on you.
   final bool stopped;
   final FloorWaitGroup group;
+
+  /// How far the item's merge has got, or null when none is to be said.
+  final MergePhase? merge;
 
   /// How many distinct queued items transitively need this item, from the
   /// bridge's status (blast radius design D1, D2).
@@ -440,7 +446,16 @@ List<FloorListRow> _rows(
     // An item the bridge has nothing to say about, that is not merged today,
     // is left out: the list says who has the next move, and it does not know.
     if (group == null) continue;
-    final since = group == FloorWaitGroup.merged
+    final merge = floorRowMergeOf(order);
+    // A ready row keeps the time it has waited, and so its place, while its
+    // status has moved on to the merge.
+    final keepsPlace =
+        group == FloorWaitGroup.ready &&
+        (status?.waitingOn ?? '').trim() != 'person' &&
+        (merge != null || _waitsOnAMerge(status?.waitingOn));
+    final since = keepsPlace
+        ? readySinceOf(order.item)
+        : group == FloorWaitGroup.merged
         ? mergedAt
         : group == FloorWaitGroup.held
         ? holdTime(order.item.hold?.since)
@@ -456,13 +471,14 @@ List<FloorListRow> _rows(
         programmeLine: _programmeLine(order),
         action: switch (group) {
           FloorWaitGroup.you => _actionOf(order),
-          FloorWaitGroup.ready => completeLabel,
+          FloorWaitGroup.ready when merge == null => completeLabel,
           _ => null,
         },
         since: since,
         priority: rowPriorityOf(order, status, titles),
         blockedQueuedCount: status?.blockedQueuedCount ?? 0,
-        stopped: isStoppedByCause(order.item, status),
+        stopped: merge?.holds != true && isStoppedByCause(order.item, status),
+        merge: merge,
       ),
     );
   }
@@ -488,6 +504,27 @@ PriorityInfo rowPriorityOf(
 String _titleOf(FloorOrderSummary order) {
   final title = order.item.title.trim();
   return title.isEmpty ? order.item.id : title;
+}
+
+/// The merge that holds [order] where it is, or null: [mergePhaseOf] with what
+/// the store knows. A worker's request or a plan change is the person's to
+/// answer and comes first.
+MergePhase? floorMergeOf(FloorOrderSummary order) {
+  if (order.workerAsk != null || order.planChange != null) return null;
+  return mergePhaseOf(order.item, known: order.merge);
+}
+
+/// What a row about [order] says of its merge: the phase that holds it, or
+/// that it has just arrived under Merged today.
+MergePhase? floorRowMergeOf(FloorOrderSummary order) =>
+    floorMergeOf(order) ??
+    (order.merge == MergePhase.arrived ? MergePhase.arrived : null);
+
+/// Whether [waitingOn] is what the bridge says of a ready item whose merge it
+/// has begun or finished, when the item itself has not yet said so.
+bool _waitsOnAMerge(String? waitingOn) {
+  final word = (waitingOn ?? '').trim();
+  return word == 'worker' || word == 'none';
 }
 
 /// Who has [order]'s next move, as a [FloorWaitGroup] (D2, D3): the grouping
@@ -560,6 +597,12 @@ FloorWaitGroup? _waitGroupOf(
   // A paused item is its own group, whatever the status says: it is not
   // running, does not need the person and holds no lane.
   if (order.item.state == 'stopped') return FloorWaitGroup.paused;
+  // A merge asked for leaves the item where it was until it has settled.
+  if (floorMergeOf(order) != null) return FloorWaitGroup.ready;
+  if (mergeLanded(order.item)) {
+    return finishedRow() ? FloorWaitGroup.merged : null;
+  }
+  if (mergeFailed(order.item)) return FloorWaitGroup.you;
   // A pause holds the item's next step until a person resumes the factory, so
   // the move is the person's. It lists under Needs you, where a folded
   // queue would hide the pause. An item with a decision or a worker's request
@@ -589,6 +632,13 @@ FloorWaitGroup? _waitGroupOf(
   if (waiting == 'none') {
     // Merged, closed or draft: the list shows today's merges and nothing else.
     return merged && finishedRow() ? FloorWaitGroup.merged : null;
+  }
+  if (!merged &&
+      _waitsOnAMerge(waiting) &&
+      order.workerAsk == null &&
+      order.planChange == null &&
+      _readyToMerge(order.item)) {
+    return FloorWaitGroup.ready;
   }
   return switch (waiting) {
     // A ready item the bridge says waits on the person has no decision to
@@ -625,12 +675,12 @@ FloorWaitGroup? _waitGroupOf(
 }
 
 /// Whether [item] is ready and nothing but the person's merge is left: no
-/// decision to answer and no merge already running. A merge in flight is the
-/// bridge's to finish, so it is drawn as the work it is.
+/// decision to answer, no merge already running and none that failed.
 bool _readyToMerge(FactoryItem item) =>
     item.state == 'ready' &&
     item.decision == null &&
-    activeMergeOf(item) == null;
+    activeMergeOf(item) == null &&
+    !mergeFailed(item);
 
 /// When [status] says the item began waiting on its party, or null when it
 /// said nothing: the bridge's zero time and an unreadable one are both "not
@@ -646,11 +696,7 @@ DateTime? _sinceOf(FactoryItemStatus? status) {
 
 /// Whether [item] is merged: its merge batch completed, its pull request
 /// merged, or its receipt says so.
-bool _isMerged(FactoryItem item) {
-  final receipt = completionReceiptOf(item);
-  if (receipt != null) return receipt.merged;
-  return item.pRs.any((pr) => pr.state == 'merged');
-}
+bool _isMerged(FactoryItem item) => itemIsMerged(item);
 
 /// When [item] merged, as far as its record says: the completion's own time,
 /// else when the item last changed.
@@ -722,6 +768,8 @@ String _nowLine(
     case FloorWaitGroup.paused:
       return pausedWordsOf(item);
     case FloorWaitGroup.ready:
+      final merge = floorMergeOf(order);
+      if (merge != null) return merge.words;
       final need = _unmergedNeedOf(item);
       if (need == null) return 'Ready to merge';
       // The need is named by its short id, so the row is the same name the
@@ -737,6 +785,7 @@ String _nowLine(
       // decides what the work is, so it comes before any merge the item also
       // waits for (plan change review plan, task 2).
       if (order.planChange != null) return planChangeWaitingLabel;
+      if (mergeFailed(item)) return stoppedMergeOf(item)!.words;
       final decision = item.decision;
       final question = _firstLine(decision?.question ?? '');
       if (question.isNotEmpty) return question;
@@ -1172,8 +1221,9 @@ List<FloorListRow> _afterNeeds(List<FloorListRow> rows) {
     if (!seen.add(row)) return;
     for (final need
         in row.order.item.stack?.needs ?? const <FactoryStackNeed>[]) {
-      if (need.merged == true) continue;
       final before = byKey[(row.order.host, need.itemID)];
+      // A need whose merge the list is still showing is still ahead.
+      if (need.merged == true && before?.merge?.holds != true) continue;
       if (before != null) place(before);
     }
     placed.add(row);

@@ -228,6 +228,7 @@ class NowAskDesk {
       hold: status?.held,
       status: status,
       now: _now,
+      merge: order.merge,
     );
   }
 
@@ -472,7 +473,9 @@ class NowAskDesk {
   List<AskAction> rowActions(BuildContext context, NowEntry entry) {
     // A held item is its holder's: a row offers nothing on it (factory hold
     // D8), and its page says who has it.
-    if (entry.kind == NowGroupKind.held) return const [];
+    if (entry.kind == NowGroupKind.held || entry.merge != null) {
+      return const [];
+    }
     final controller = controllerFor(entry);
     if (controller != null) {
       final first = controller.item.asks.first;
@@ -548,7 +551,7 @@ class NowAskDesk {
     if (entry.kind == NowGroupKind.held) return const [];
     final hold = _holdTap(context, entry);
     return [
-      ..._askActions(context, entry),
+      if (entry.merge == null) ..._askActions(context, entry),
       if (hold != null) AskAction(holdLabel, onTap: hold),
     ];
   }

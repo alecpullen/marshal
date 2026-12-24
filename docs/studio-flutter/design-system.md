@@ -531,6 +531,7 @@ expand output in place. A local layout override belongs to the thread view,
 so switching keeps the draft, open details and reading position. Flat uses
 `TranscriptSpeaker` for the speaker and recorded time above prose, and no
 vertical rail. Historical task cards and pinned requests retain their actions.
+The worker transcript sheet also uses a quiet dot and a status label.
 Transcript status changes can fade with the kit motion. Disclosures open
 immediately and scrolling follows only while the reader is at the live end.
 

@@ -1106,8 +1106,8 @@ list's own controls stay at the head of the list. A page's content header (a
 work item's title, chip, stage line and buttons) stays in the page.
 
 Room is measured in the text's own units, and the bar's parts give way in this
-order: facts, the name beside the mark, today's spend and the gauge button's words (below
-`Layout.medium`), the word *New* (below `Layout.barNewLabel`), the search field
+order: facts, the name beside the mark, today's spend beside a provider warning
+(below `Layout.barWarningAndSpend`), the warning's words (below `Layout.page`), today's spend (below `Layout.medium`), the word *New* (below `Layout.barNewLabel`), the search field
 (an icon below `Layout.barSearchIcon`), and the title's last part, shortened
 with its full text as a tooltip. Actions that do not fit, and any past the
 first two below `Layout.medium`, move into a `⋯`. The bar is one navigation

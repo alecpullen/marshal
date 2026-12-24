@@ -1,0 +1,125 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
+
+import '../support/kit.dart';
+
+void main() {
+  testWidgets('a quiet gauge button says nothing', (tester) async {
+    await pumpKit(tester, GaugeButton(tooltip: 'Inference', onTap: () {}));
+    expect(find.byType(Text), findsNothing);
+  });
+
+  testWidgets('a warning is warn, a fault err, and iconOnly has no words', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      GaugeButton(tooltip: 'x', warning: 'Ollama 82%', onTap: () {}),
+    );
+    expect(styleOf(tester, 'Ollama 82%').color, tokens().warn);
+    await pumpKit(
+      tester,
+      GaugeButton(tooltip: 'x', warning: 'Back', fault: true, onTap: () {}),
+    );
+    expect(styleOf(tester, 'Back').color, tokens().err);
+    await pumpKit(
+      tester,
+      GaugeButton(tooltip: 'x', warning: 'Back', iconOnly: true, onTap: () {}),
+    );
+    expect(find.byType(Text), findsNothing);
+  });
+
+  testWidgets('the panel links out and names what is not in use', (
+    tester,
+  ) async {
+    var all = 0;
+    await pumpKit(
+      tester,
+      InferencePanel(
+        providers: const [ProviderReading(name: 'Openscale', lanes: 2)],
+        unused: const [('OpenCode Go', '82% of the month')],
+        onAllUsage: () => all++,
+      ),
+    );
+    expect(find.text('Not in use'), findsOneWidget);
+    expect(find.text('0/2'), findsOneWidget);
+    await tester.tap(find.text('All usage'));
+    expect(all, 1);
+  });
+
+  testWidgets('a switch and a segmented choice answer a press', (tester) async {
+    bool? on;
+    int? chosen;
+    await pumpKit(
+      tester,
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Toggle(value: false, tooltip: 'Wait', onChanged: (v) => on = v),
+          Segmented(
+            labels: const ['7 days', '30 days'],
+            index: 0,
+            onChanged: (i) => chosen = i,
+          ),
+        ],
+      ),
+    );
+    await tester.tap(find.byType(Toggle));
+    await tester.tap(find.text('30 days'));
+    expect((on, chosen), (true, 1));
+  });
+
+  testWidgets('an ordered list moves and removes from its menu', (
+    tester,
+  ) async {
+    (int, int)? moved;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 360,
+        child: OrderList(
+          name: 'High',
+          items: const [
+            OrderItem(id: 'a', title: 'Ollama'),
+            OrderItem(id: 'b', title: 'Openscale'),
+          ],
+          onMove: (from, to) => moved = (from, to),
+          onRemove: (_) {},
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('Move or remove Openscale in High'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move up'));
+    expect(moved, (1, 0));
+  });
+
+  testWidgets('a share, a day and an attention line are read out', (
+    tester,
+  ) async {
+    var seen = 0;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 600,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ShareList([Share(name: 'm', value: '5 bn', fraction: 1)]),
+            const DayChart(
+              days: [
+                DayBar(label: 'Today', value: 1, words: '1m', tip: 'Today: 1m'),
+              ],
+            ),
+            AttentionLine('Paused', action: 'See', onAction: () => seen++),
+          ],
+        ),
+      ),
+    );
+    expect(find.text('5 bn'), findsOneWidget);
+    expect(find.byTooltip('Today: 1m'), findsOneWidget);
+    await tester.tap(find.text('See'));
+    expect(seen, 1);
+  });
+}

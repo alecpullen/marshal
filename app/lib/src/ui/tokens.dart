@@ -628,6 +628,9 @@ abstract final class Layout {
   /// The window below which the bar's *New* is its plus alone.
   static const double barNewLabel = 960;
 
+  /// The bar's room for a provider warning and today's spend at once.
+  static const double barWarningAndSpend = 1360;
+
   /// Fixed width and height of one DAG node card: the height carries its
   /// status word as well as its title (design-system.md §4, §10).
   static const double dagNodeWidth = 200;

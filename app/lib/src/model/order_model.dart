@@ -137,7 +137,7 @@ class OrderModel extends ChangeNotifier {
   OrderModel({
     required BridgeClient client,
     required this.host,
-    List<String> projects = const [],
+    List<String> Function()? projects,
     this.onStored,
   }) : // Dart has no private named parameter.
        // ignore: prefer_initializing_formals
@@ -156,7 +156,7 @@ class OrderModel extends ChangeNotifier {
     this.refusal,
     this.stale = false,
   }) : _client = null,
-       _projects = const [],
+       _projects = null,
        // Dart has no private named parameter.
        // ignore: prefer_initializing_formals
        _routing = routing,
@@ -165,7 +165,9 @@ class OrderModel extends ChangeNotifier {
 
   final BridgeClient? _client;
   final String host;
-  final List<String> _projects;
+
+  /// The host's projects now, whose defaults name the pools.
+  final List<String> Function()? _projects;
   final void Function(InferenceRouting routing)? onStored;
   final bool fixed;
 
@@ -210,7 +212,10 @@ class OrderModel extends ChangeNotifier {
     if (client == null) return;
     loading = _routing == null;
     _notify();
-    final read = await readInferenceRouting(client, _projects);
+    final read = await readInferenceRouting(
+      client,
+      _projects?.call() ?? const [],
+    );
     if (_disposed) return;
     loading = false;
     if (read.settings == null) {

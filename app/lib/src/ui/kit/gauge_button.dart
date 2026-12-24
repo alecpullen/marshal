@@ -21,8 +21,8 @@ class GaugeButton extends StatelessWidget {
     this.iconOnly = false,
   });
 
-  /// Where the bar has no room for words: the gauge takes the warning's colour
-  /// and the tooltip says it.
+  /// Where the bar has no room for the warning's words: the gauge takes its
+  /// colour and the tooltip says it.
   final bool iconOnly;
 
   final String tooltip;
@@ -39,7 +39,7 @@ class GaugeButton extends StatelessWidget {
     final e = Ember.of(context);
     final tone = this.warning == null ? null : (fault ? e.err : e.warn);
     final warning = iconOnly ? null : this.warning;
-    final spend = iconOnly ? null : this.spend;
+    final spend = this.spend;
     final height = large ? Sizes.touch : Sizes.control;
     // A warning with a long name is cut rather than taking the title's room.
     final most = MediaQuery.sizeOf(context).width < Layout.narrow

@@ -42,6 +42,7 @@ class InferenceButton extends StatefulWidget {
     this.spendTooltip,
     this.large = false,
     this.iconOnly = false,
+    this.both = true,
     this.onAllUsage,
     this.onOrder,
   });
@@ -57,6 +58,10 @@ class InferenceButton extends StatefulWidget {
 
   /// No room for the warning's words or the spend.
   final bool iconOnly;
+
+  /// Whether there is room for a warning and the spend at once; the warning
+  /// wins, and the tooltip still says the spend.
+  final bool both;
   final VoidCallback? onAllUsage;
   final VoidCallback? onOrder;
 
@@ -197,7 +202,9 @@ class _InferenceButtonState extends State<InferenceButton> {
           tooltip: _tooltip(warning),
           warning: warning?.text,
           fault: warning?.fault ?? false,
-          spend: widget.spend,
+          spend: warning != null && !widget.iconOnly && !widget.both
+              ? null
+              : widget.spend,
           large: widget.large,
           iconOnly: widget.iconOnly,
           onTap: () => _open(context),

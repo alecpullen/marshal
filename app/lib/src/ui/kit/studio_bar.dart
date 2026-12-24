@@ -144,6 +144,14 @@ class StudioBar extends StatelessWidget {
   static bool showsSpend(BuildContext context) =>
       _room(context) >= Layout.medium;
 
+  /// Whether there is room for the gauge button to say its warning.
+  static bool showsWarning(BuildContext context) =>
+      _room(context) >= Layout.page;
+
+  /// Whether there is room for that warning and today's spend together.
+  static bool showsWarningAndSpend(BuildContext context) =>
+      _room(context) >= Layout.barWarningAndSpend;
+
   /// Whether there is room to write *New* beside its plus.
   static bool showsNewLabel(BuildContext context) =>
       _room(context) >= Layout.barNewLabel;

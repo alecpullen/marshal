@@ -2957,6 +2957,22 @@ void main() {
       ['claude (opus)', 'local/qwen3'],
     );
   });
+
+  test('who builds and who reviews, each with its provider and reason', () {
+    final item = factoryItem(
+      effects: [
+        factoryEffect(
+          'implement',
+          poolModel: 'openscale.so/deepseek-v4.1-flash',
+          poolReason: 'normal priority',
+        ),
+      ],
+    );
+    final turns = workItemTurnsOf(item, item.draft.config);
+    expect(turns.first.label, 'Building');
+    expect(turns.first.value, 'deepseek-v4.1-flash \u00B7 Openscale');
+    expect(turns.first.reason, 'Normal priority');
+  });
 }
 
 /// The completion a merged work item reaches: the merge batch the bridge

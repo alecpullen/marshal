@@ -558,7 +558,11 @@ FactoryEffect factoryEffect(
   String? id,
   String workerRole = 'implementer',
   FactoryWorker? worker,
+  String? poolModel,
+  String? poolReason,
 }) => FactoryEffect.fromJson({
+  if (poolModel != null) 'poolRoute': {'model': poolModel},
+  'poolReason': ?poolReason,
   'id': id ?? 'effect-$kind',
   'kind': kind,
   'status': status,

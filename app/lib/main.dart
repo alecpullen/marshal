@@ -2061,7 +2061,7 @@ class _Settings {
        order = OrderModel(
          client: client,
          host: host,
-         projects: [
+         projects: () => [
            for (final project in store.projects(host: host)) project.root,
          ],
          onStored: (routing) => inference.adopt(host, routing),

@@ -20,7 +20,11 @@ class BarFixedGroup extends StatelessWidget {
     this.onAllUsage,
     this.onOrder,
     this.words = true,
+    this.both = true,
   });
+
+  /// Whether it has room for the warning and the spend at once.
+  final bool both;
 
   /// Whether the gauge button has room to say its warning.
   final bool words;
@@ -55,6 +59,7 @@ class BarFixedGroup extends StatelessWidget {
             model: inference,
             spend: spend,
             iconOnly: !words,
+            both: both,
             spendTooltip: spendTooltip,
             onAllUsage: onAllUsage,
             onOrder: onOrder,

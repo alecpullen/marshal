@@ -358,6 +358,10 @@ type usageOptions struct {
 	// It is always measured fresh even when reuseWorkspaceUsage is set: it is
 	// the one store the caller is changing.
 	activeWorkspace string
+	// shared carries the measurements this pass loaded from the shared file
+	// and whether it walked any store other than the active one. It is set only
+	// when reuseWorkspaceUsage is set.
+	shared *sharedUsagePass
 }
 
 // UsageContextForActive is UsageContext for a caller about to write into
@@ -398,6 +402,9 @@ func (m *Manager) usageWith(ctx context.Context, o usageOptions) (*StoreUsage, e
 	}
 	if o.allocationUnit <= 0 {
 		o.allocationUnit = m.limits.Normalize().AllocationUnitBytes
+	}
+	if o.reuseWorkspaceUsage && o.shared == nil {
+		o.shared = &sharedUsagePass{entries: m.loadSharedUsage()}
 	}
 	info, err := os.Lstat(m.root)
 	if err != nil {
@@ -518,6 +525,13 @@ func (m *Manager) usageWith(ctx context.Context, o usageOptions) (*StoreUsage, e
 	out.GlobalLogical = totalLogical
 	out.FilesAllocated = filesAllocated
 	out.FilesLogical = filesLogical
+	// A reusing pass that walked a store other than the active one has something
+	// new to share: what it loaded, plus what this process knows. A pass that
+	// measured only the active store writes nothing, so an ordinary capture does
+	// not rewrite the file on every admission.
+	if o.reuseWorkspaceUsage && o.shared != nil && o.shared.measuredOther {
+		m.saveSharedUsage(m.sharedUsageEntriesForPass(o.shared))
+	}
 	return out, nil
 }
 

@@ -728,6 +728,85 @@ func TestExcludedGenerationIsNeverReclaimed(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// Reclaiming without re-measuring unchanged stores
+// ---------------------------------------------------------------------------
+
+// admissionReclaimEnv builds the shared shape of the two admission-reclaim
+// measurement tests: a target workspace with two sealed generations and an
+// active one, four other stores on the same machine, every store measured once,
+// and the oldest generation named.
+func admissionReclaimEnv(t *testing.T) (*retentionEnv, *workspaceStore, string) {
+	t.Helper()
+	env := newRetentionEnv(t, testLimits())
+	a := env.addWorkspace(t, "a")
+
+	env.capture(t, a, "first\n")
+	oldest := env.generationIDs(t, a)[0]
+	env.seal(t, a, oldest)
+	env.advance(time.Hour)
+
+	env.capture(t, a, "second\n")
+	ids := env.generationIDs(t, a)
+	env.seal(t, a, ids[len(ids)-1])
+	env.advance(time.Hour)
+
+	env.capture(t, a, "third\n")
+	for _, name := range []string{"b", "c", "d", "e"} {
+		other := env.addWorkspace(t, name)
+		env.capture(t, other, name+"\n")
+	}
+	// One plain pass measures every store, which is what leaves the four
+	// unchanged ones available for reuse.
+	if _, err := env.manager.UsageContext(context.Background()); err != nil {
+		t.Fatalf("UsageContext: %v", err)
+	}
+	return env, a, oldest
+}
+
+// TestReclaimForAdmissionMeasuresOnlyChangedStores proves making room counts
+// only the store it is reclaiming: the four unchanged stores on the same
+// machine are reused from their earlier measurements.
+func TestReclaimForAdmissionMeasuresOnlyChangedStores(t *testing.T) {
+	requireGit(t)
+	t.Cleanup(forgetWorkspaceUsage)
+	env, a, _ := admissionReclaimEnv(t)
+	need := env.justOverWorkspaceCeiling(t, a)
+
+	before := workspaceUsageMeasureCount()
+	if _, err := env.manager.ReclaimForAdmission(context.Background(), a.catalog, need, ""); err != nil {
+		t.Fatalf("ReclaimForAdmission: %v", err)
+	}
+	// Three walks, not fifteen: the workspace phase runs twice — measure,
+	// remove one generation, measure again to see the space it freed — and the
+	// global phase runs once to find the global ceiling satisfied. Each pass
+	// walks only the store it is reclaiming: the removal changed that store's
+	// manifest so it is measured again, and the four unchanged stores are
+	// reused. Measuring every store on every pass would have cost five walks
+	// per pass, fifteen in all.
+	if got := workspaceUsageMeasureCount() - before; got != 3 {
+		t.Fatalf("reclamation measured %d workspace stores, want 3 (one per pass, of the changed store only)", got)
+	}
+}
+
+// TestReclaimForAdmissionSeesFreedSpace proves the loop re-measures the store
+// it just removed a generation from: one deletion relieves the pressure, so
+// the second, sealed generation is left alone.
+func TestReclaimForAdmissionSeesFreedSpace(t *testing.T) {
+	requireGit(t)
+	t.Cleanup(forgetWorkspaceUsage)
+	env, a, oldest := admissionReclaimEnv(t)
+	need := env.justOverWorkspaceCeiling(t, a)
+
+	reclaimed, err := env.manager.ReclaimForAdmission(context.Background(), a.catalog, need, "")
+	if err != nil {
+		t.Fatalf("ReclaimForAdmission: %v", err)
+	}
+	if len(reclaimed) != 1 || reclaimed[0] != oldest {
+		t.Fatalf("reclaimed = %v, want exactly the oldest generation %s", reclaimed, oldest)
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Workspace vs global pressure
 // ---------------------------------------------------------------------------
 

@@ -51,6 +51,10 @@ type Service struct {
 	// assert exactly which Git commands a lifecycle path runs. Production leaves
 	// it empty (the manager default is "git").
 	gitBinary string
+	// managerOpts are the manager options this service captures with. Rooted
+	// passes the options its maintenance sweep uses, so a capture and a sweep
+	// enforce the same limits.
+	managerOpts []ManagerOption
 
 	// sem serialises this service's operations. It is a channel rather than a
 	// sync.Mutex so a caller can give up when its context ends instead of
@@ -82,6 +86,19 @@ func WithServiceGitBinary(path string) ServiceOption {
 	return func(s *Service) {
 		if path != "" {
 			s.gitBinary = path
+		}
+	}
+}
+
+// WithServiceManagerOptions sets the options of the manager this service
+// captures with. Rooted passes the options its maintenance sweep uses, so a
+// capture and a sweep enforce the same limits.
+func WithServiceManagerOptions(opts ...ManagerOption) ServiceOption {
+	return func(s *Service) {
+		for _, opt := range opts {
+			if opt != nil {
+				s.managerOpts = append(s.managerOpts, opt)
+			}
 		}
 	}
 }
@@ -119,13 +136,15 @@ func New(dataDir, projectRoot string, maxFileBytes int64, ignore []string, logge
 }
 
 // managerOptions is the manager configuration every per-workspace operation
-// uses, so a capture and a maintenance sweep can never disagree about the Git
-// executable in force.
+// uses, so a capture and a maintenance sweep can never disagree about the
+// limits or the Git executable in force. It returns a new slice each time.
 func (s *Service) managerOptions() []ManagerOption {
-	if s.gitBinary == "" {
-		return nil
+	opts := make([]ManagerOption, 0, len(s.managerOpts)+1)
+	opts = append(opts, s.managerOpts...)
+	if s.gitBinary != "" {
+		opts = append(opts, WithGitBinary(s.gitBinary))
 	}
-	return []ManagerOption{WithGitBinary(s.gitBinary)}
+	return opts
 }
 
 // Enabled reports whether capture is possible at all.

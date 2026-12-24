@@ -238,7 +238,17 @@ func (m *Manager) reclaimUntil(ctx context.Context, scope reclaimScope, state *r
 		if err := ctx.Err(); err != nil {
 			return reclaimed, interruptedCapture(err)
 		}
-		usage, err := m.UsageContext(ctx)
+		// Making room measures the store this scope is reclaiming and reuses
+		// every other store's earlier measurement while it provably has not
+		// changed, so a pass does not count the whole machine for each
+		// generation removed. A generation this loop removed or sealed changed
+		// its store's manifest, so that store is measured again and the loop
+		// sees the space it freed.
+		active := scope.workspace
+		if active == "" {
+			active = scope.currentWorkspace
+		}
+		usage, err := m.UsageContextForActive(ctx, active)
 		if err != nil {
 			return reclaimed, err
 		}

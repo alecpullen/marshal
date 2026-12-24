@@ -43,11 +43,15 @@ import (
 // for the recovery commands that change stores outside the ordinary path.
 //
 // This is the versioned-store counterpart of measureLegacyStore, which has
-// reused legacy measurements under the same reasoning for longer.
+// reused legacy measurements under the same reasoning for longer. The memory
+// cache is per process; the file in usage_shared.go shares the same
+// measurements with other processes.
 
 // workspaceUsageTTL bounds how long one workspace store's measured usage is
-// reused without being measured again.
-const workspaceUsageTTL = 5 * time.Minute
+// reused without being measured again. The fingerprint already detects every
+// change the store makes, so the TTL only bounds how long an entry survives a
+// change the fingerprint cannot see.
+const workspaceUsageTTL = time.Hour
 
 // workspaceUsageFingerprint is the set of file identities a versioned
 // workspace store's size can change through. A nil identity means the entry
@@ -222,6 +226,36 @@ func storeWorkspaceUsage(path string, fp workspaceUsageFingerprint, unit int64, 
 	}
 }
 
+// storeWorkspaceUsageAt records a measurement that was taken at measuredAt —
+// the entry another process wrote to the shared file — without extending its
+// life: the entry keeps the time it was actually measured.
+func storeWorkspaceUsageAt(path string, fp workspaceUsageFingerprint, unit int64, usage *Usage, gens *WorkspaceGenerations, measuredAt time.Time) {
+	if usage == nil {
+		return
+	}
+	workspaceUsageCache.mu.Lock()
+	defer workspaceUsageCache.mu.Unlock()
+	if workspaceUsageCache.entries == nil {
+		workspaceUsageCache.entries = make(map[string]workspaceUsageEntry)
+	}
+	workspaceUsageCache.entries[path] = workspaceUsageEntry{
+		unit:        unit,
+		fingerprint: fp,
+		usage:       *usage,
+		gens:        copyWorkspaceGenerations(gens),
+		measuredAt:  measuredAt,
+	}
+}
+
+// sharedUsagePass is the state one reusing usage pass carries while it walks
+// the store: the measurements it loaded from the shared file, and whether it
+// measured a store other than the active one (the only case in which the file
+// is written back).
+type sharedUsagePass struct {
+	entries       map[string]sharedUsageEntry
+	measuredOther bool
+}
+
 // forgetWorkspaceUsage drops every cached versioned-store measurement, so the
 // next usage pass measures each workspace store again.
 func forgetWorkspaceUsage() {
@@ -231,25 +265,54 @@ func forgetWorkspaceUsage() {
 }
 
 // forgetWorkspaceUsage is the manager-side spelling used alongside
-// forgetLegacyUsage by the recovery commands.
-func (m *Manager) forgetWorkspaceUsage() { forgetWorkspaceUsage() }
+// forgetLegacyUsage by the recovery commands. It also removes the shared
+// measurement file; a missing file is not an error.
+func (m *Manager) forgetWorkspaceUsage() {
+	forgetWorkspaceUsage()
+	if m == nil || m.dataDir == "" {
+		return
+	}
+	if err := os.Remove(m.sharedUsagePath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if m.logger != nil {
+			m.logger.Debug("shared snapshot usage could not be removed", "error", err)
+		}
+	}
+}
 
 // measureWorkspaceUsageForPass measures one versioned workspace store for a
 // whole-root usage pass. When reuse is set and the store provably has not
 // changed since it was measured, that store's earlier measurement is returned
 // instead of walking it again (see the file comment).
 //
+// The earlier measurement is looked for in memory first, and then — when the
+// pass carries one — in the shared file another process may have written. A
+// match from the file is copied into memory with its original MeasuredAt, so
+// passing between processes never extends its life.
+//
 // The returned Usage is the store directory's own measured aggregate — the
 // same figure the whole-store walk used to contribute for it — and the returned
 // WorkspaceGenerations is its per-generation breakdown.
-func (m *Manager) measureWorkspaceUsageForPass(ctx context.Context, workspace, path string, info os.FileInfo, unit int64, reuse bool) (*Usage, *WorkspaceGenerations, error) {
+func (m *Manager) measureWorkspaceUsageForPass(ctx context.Context, workspace, path string, info os.FileInfo, unit int64, reuse bool, shared *sharedUsagePass) (*Usage, *WorkspaceGenerations, error) {
 	fp, fpOK := workspaceFingerprintFor(path)
+	now := m.now()
 	if reuse && fpOK {
-		if usage, gens, hit := lookupWorkspaceUsage(path, fp, unit, m.now()); hit {
+		if usage, gens, hit := lookupWorkspaceUsage(path, fp, unit, now); hit {
 			return &usage, gens, nil
+		}
+		if shared != nil {
+			if e, ok := shared.entries[path]; ok && e.matches(fp, unit, now) {
+				usage := e.Usage
+				storeWorkspaceUsageAt(path, fp, unit, &usage, e.Gens, e.MeasuredAt)
+				return &usage, copyWorkspaceGenerations(e.Gens), nil
+			}
 		}
 	}
 	countWorkspaceUsageMeasure()
+	if reuse && shared != nil {
+		// Walking a store other than the active one is what the shared file is
+		// for: this pass has something new to write back.
+		shared.measuredOther = true
+	}
 
 	inv, u, err := m.inventoryTree(ctx, path, info, StoreKindWorkspace, workspace, unit)
 	if err != nil {
@@ -268,6 +331,37 @@ func (m *Manager) measureWorkspaceUsageForPass(ctx context.Context, workspace, p
 		}
 	}
 	return u, gens, nil
+}
+
+// sharedUsageEntriesForPass merges what a pass loaded from the shared file with
+// what this process knows, dropping expired entries and stores that are gone.
+func (m *Manager) sharedUsageEntriesForPass(shared *sharedUsagePass) map[string]sharedUsageEntry {
+	now := m.now()
+	out := make(map[string]sharedUsageEntry, len(shared.entries))
+	expired := func(at time.Time) bool {
+		return now.Before(at) || now.Sub(at) >= workspaceUsageTTL
+	}
+	for path, e := range shared.entries {
+		if expired(e.MeasuredAt) {
+			continue
+		}
+		out[path] = e
+	}
+	workspaceUsageCache.mu.Lock()
+	for path, e := range workspaceUsageCache.entries {
+		if expired(e.measuredAt) {
+			continue
+		}
+		out[path] = sharedUsageEntryFor(e.fingerprint, e.unit, e.usage, e.gens, e.measuredAt)
+	}
+	workspaceUsageCache.mu.Unlock()
+	for path := range out {
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() {
+			delete(out, path)
+		}
+	}
+	return out
 }
 
 // measureV2Store measures the versioned store root entry by entry: the root's
@@ -309,7 +403,7 @@ func (m *Manager) measureV2Store(ctx context.Context, root string, rootInfo os.F
 			// so it is always measured fresh; only stores that are not being
 			// written are eligible for reuse.
 			reuse := o.reuseWorkspaceUsage && name != o.activeWorkspace
-			sub, gens, err = m.measureWorkspaceUsageForPass(ctx, name, path, info, unit, reuse)
+			sub, gens, err = m.measureWorkspaceUsageForPass(ctx, name, path, info, unit, reuse, o.shared)
 			if err != nil {
 				return nil, err
 			}

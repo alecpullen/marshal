@@ -1460,4 +1460,194 @@ void main() {
     store.dispose();
     view.dispose();
   });
+
+  testWidgets('a failed open retried ends at the live end', (tester) async {
+    tester.view.physicalSize = const Size(400, 400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var broken = true;
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (_, _) async {
+        if (broken) {
+          throw BridgeFailure(
+            403,
+            '{"error":"This session belongs to someone else."}',
+          );
+        }
+        return _tallSnapshot();
+      },
+    );
+    await store.refresh();
+    expect(store.status, StackStatus.error);
+    final view = ThreadViewState();
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Transcript(
+          store: store,
+          view: view,
+          running: false,
+          empty: StateMessage.error(
+            message: 'This session belongs to someone else.',
+            retry: StateAction('Try again', onTap: () {}),
+          ),
+          tail: const SizedBox(height: 700, child: Text('A tall tail')),
+          restAtTail: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(view.following, isFalse);
+
+    // Try again opens the session: the recovered transcript arrives whole and
+    // is followed to its live end, not left at its oldest turn.
+    broken = false;
+    await store.refresh();
+    await tester.pumpAndSettle();
+    expect(view.following, isTrue);
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    expect(position.pixels, position.maxScrollExtent);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a working thread’s failed first open shows its reason', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (_, _) async => throw BridgeFailure(
+        403,
+        '{"error":"This session belongs to someone else."}',
+      ),
+    );
+    await store.refresh();
+    expect(store.status, StackStatus.error);
+    final view = ThreadViewState();
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Transcript(
+          store: store,
+          view: view,
+          running: true,
+          empty: StateMessage.error(
+            message: 'This session belongs to someone else.',
+            retry: StateAction('Try again', onTap: () {}),
+          ),
+          tail: const SizedBox(height: 700, child: Text('A tall tail')),
+          restAtTail: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // The reason is read at the top even though the thread still reads as
+    // working.
+    final reason = tester.getTopLeft(
+      find.text('This session belongs to someone else.'),
+    );
+    expect(reason.dy, greaterThanOrEqualTo(0));
+    expect(reason.dy, lessThan(400));
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a reason on a short list stays in view when it grows', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (_, _) async => throw BridgeFailure(
+        403,
+        '{"error":"This session belongs to someone else."}',
+      ),
+    );
+    await store.refresh();
+    final view = ThreadViewState();
+    Widget screen(double tail) => EmberApp(
+      brightness: Brightness.light,
+      home: Transcript(
+        store: store,
+        view: view,
+        running: false,
+        empty: StateMessage.error(
+          message: 'This session belongs to someone else.',
+          retry: StateAction('Try again', onTap: () {}),
+        ),
+        tail: SizedBox(height: tail, child: const Text('A tail')),
+        restAtTail: false,
+      ),
+    );
+
+    // The reason arrives on a list too short to scroll: it still rests at the
+    // top, so a later growth does not follow the tail past it.
+    await tester.pumpWidget(screen(20));
+    await tester.pumpAndSettle();
+    expect(view.following, isFalse);
+
+    await tester.pumpWidget(screen(700));
+    view.density = Density.full;
+    await tester.pumpAndSettle();
+    final reason = tester.getTopLeft(
+      find.text('This session belongs to someone else.'),
+    );
+    expect(reason.dy, greaterThanOrEqualTo(0));
+    expect(reason.dy, lessThan(400));
+
+    store.dispose();
+    view.dispose();
+  });
+}
+
+/// Several turns, taller than a phone-sized window, so a list at its live end
+/// is scrolled rather than at the top.
+StackSnapshot _tallSnapshot() {
+  final nodes = <WireNode>[];
+  final roots = <String>[];
+  for (var i = 1; i <= 8; i++) {
+    roots.add('turn:$i');
+    nodes.add(
+      WireNode(id: 'turn:$i', kind: 'turn', children: ['msg:$i', 'step:$i']),
+    );
+    nodes.add(
+      WireNode(
+        id: 'msg:$i',
+        kind: 'message',
+        parent: 'turn:$i',
+        message: WireMessage(role: 'user', content: 'Turn $i question'),
+      ),
+    );
+    nodes.add(
+      WireNode(
+        id: 'step:$i',
+        kind: 'step',
+        parent: 'turn:$i',
+        step: WireStep(
+          headline: 'Working on turn $i',
+          label: '1 read',
+          rest: 'What turn $i found.',
+          startedAt: 1000 + i,
+        ),
+      ),
+    );
+  }
+  return StackSnapshot(sessionID: 's-1', rev: 1, roots: roots, nodes: nodes);
 }

@@ -868,7 +868,11 @@ class _TranscriptState extends State<Transcript> {
         _recompute();
       }
     }
-    if (widget.running == false &&
+    if (widget.empty != null) {
+      // A reason standing in place of the rows is read at the top, whatever
+      // the thread is doing: it must not be scrolled out above a tall tail.
+      _restSoon();
+    } else if (widget.running == false &&
         widget.view.following &&
         widget.view.scrollOffset == null &&
         widget.view.anchor == null &&
@@ -961,9 +965,14 @@ class _TranscriptState extends State<Transcript> {
     _recompute();
     _readJob();
     final grew = _rows.length != before || _entries.length != drawn;
-    // A new turn is the person's own next message: it is followed again.
-    if (_rested && !replay && widget.store.roots.length > roots && roots > 0) {
+    // A new turn is the person's own next message: it is followed again. So
+    // is the first tree to arrive after an empty state (a failed open that
+    // was retried): its list rested at the top awaiting it.
+    if (_rested &&
+        (!replay || roots == 0) &&
+        widget.store.roots.length > roots) {
       _rested = false;
+      _restedAt = null;
       widget.view.following = true;
     }
     setState(() {});
@@ -1142,7 +1151,17 @@ class _TranscriptState extends State<Transcript> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_controller.hasClients) return;
       final position = _controller.position;
-      if (position.maxScrollExtent <= 0) return;
+      if (position.maxScrollExtent <= 0) {
+        // A reason over a list too short to scroll still rests at the top, so
+        // it stays in view when what follows it grows.
+        if (widget.empty != null) {
+          widget.view.following = false;
+          _rested = true;
+          _restedAt = 0;
+          setState(() {});
+        }
+        return;
+      }
       if (widget.store.roots.length <= 1) {
         _controller.jumpTo(0);
         widget.view.following = false;

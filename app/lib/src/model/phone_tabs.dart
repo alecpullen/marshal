@@ -116,6 +116,8 @@ class PhoneTabs {
   /// The place Back returns to, or null on a tab's own page.
   Place? get back {
     final stack = _stacks[_current]!;
+    // An open worker is closed first: its item is the same page without it.
+    if (stack.last.worker != null) return stack.last.withWorker(null);
     return stack.length > 1 ? stack[stack.length - 2] : null;
   }
 

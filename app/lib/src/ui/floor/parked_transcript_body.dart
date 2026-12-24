@@ -1,10 +1,14 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import '../../model/age.dart';
 import '../../model/factory_store.dart';
 import '../../model/parked_transcript_store.dart';
+import '../../model/session_overview.dart';
 import '../../model/thread_view_state.dart';
+import '../inspector/session_overview.dart';
 import '../kit/kit.dart';
 import '../thread/transcript.dart' show Transcript;
-import 'transcript_modal.dart' show TranscriptBody;
 
 /// The body of the transcript modal for a factory worker with no running
 /// agent: the transcript the bridge stored, under a marker that says the
@@ -14,7 +18,8 @@ import 'transcript_modal.dart' show TranscriptBody;
 /// worker behind its work item. A worker the bridge finds running after all is
 /// drawn by [live], the way any live session is.
 ///
-/// It draws the same overview, plan and transcript components a live worker,
+/// The transcript comes first, and *Details* opens what surrounds it. It
+/// draws the same overview, plan and transcript components a live worker,
 /// a selected child and a session use, projected from the retained stack in
 /// historical mode (design D5): the recorded plan and the children with their
 /// retained reports and timings, and nothing that claims work runs now. There
@@ -34,7 +39,17 @@ class ParkedTranscriptBody extends StatefulWidget {
     this.factory,
     this.onOpenChanges,
     this.home,
+    this.view,
+    this.stateWord = 'Parked',
   });
+
+  /// The reading position this body shares with the live conversation, so a
+  /// worker that starts or parks keeps the person's place. Null gives the
+  /// body its own.
+  final ThreadViewState? view;
+
+  /// What the item records about the worker: Parked, Finished, Failed.
+  final String stateWord;
 
   /// Where the worker's references are read, as [Transcript.home].
   final ({String host, String? project})? home;
@@ -69,8 +84,8 @@ class ParkedTranscriptBody extends StatefulWidget {
 }
 
 class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
-  late final ThreadViewState _view = ThreadViewState()
-    ..density = widget.density;
+  late final ThreadViewState _view =
+      widget.view ?? (ThreadViewState()..density = widget.density);
 
   @override
   void initState() {
@@ -83,7 +98,7 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
 
   @override
   void dispose() {
-    _view.dispose();
+    if (widget.view == null) _view.dispose();
     super.dispose();
   }
 
@@ -111,7 +126,9 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
             padded,
             StateMessage.unreadable(
               what: widget.what,
-              reason: '${store.reason} The worker is parked, not live.',
+              reason: widget.stateWord == 'Parked'
+                  ? '${store.reason} The worker is parked, not live.'
+                  : '${store.reason} The worker is not running.',
               action: StateAction('Try again', onTap: store.load),
             ),
           ),
@@ -122,9 +139,11 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
           ParkedTranscriptStatus.empty => _message(
             padded,
             StateMessage.empty(
-              message:
-                  'This worker was parked before it said anything, so there '
-                  'is no transcript to show.',
+              message: widget.stateWord == 'Parked'
+                  ? 'This worker was parked before it said anything, so '
+                        'there is no transcript to show.'
+                  : 'This worker saved nothing it said, so there is no '
+                        'transcript to show.',
               action: StateAction('Read again', onTap: store.load),
             ),
           ),
@@ -155,8 +174,8 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
           child: Row(
             children: [
               if (unreachable == null)
-                const Pill(
-                  'Parked · not live',
+                Pill(
+                  '${widget.stateWord} · not live',
                   tooltip:
                       'This worker is not running. This is the transcript '
                       'it last saved.',
@@ -177,6 +196,14 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
                   style: e.small.tint(e.muted),
                 ),
               ),
+              if (store.overview case final overview?) ...[
+                const SizedBox(width: Space.s8),
+                IconBtn(
+                  Glyphs.info_circle,
+                  tooltip: 'Details',
+                  onTap: () => _showDetails(overview),
+                ),
+              ],
             ],
           ),
         ),
@@ -206,42 +233,53 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
           ),
         const Hairline(),
         Expanded(
-          // A held snapshot always answers an overview: the shared panel
-          // draws the recorded plan and children in historical mode, and the
-          // transcript keeps its own rows. Nothing here is live.
-          child: Builder(
-            builder: (context) {
-              final overview = store.overview;
-              if (overview == null) {
-                return Transcript(
-                  store: store.stack!,
-                  view: _view,
-                  now: widget.now,
-                  running: false,
-                  factory: widget.factory,
-                  onOpenChanges: widget.onOpenChanges,
-                  home: widget.home,
-                );
-              }
-              return TranscriptBody(
-                overview: overview,
-                session: (store.stack!.sessionId, store.stack!.subagentId),
-                now: widget.now,
-                onOpenTask: _openTask,
-                transcript: Transcript(
-                  store: store.stack!,
-                  view: _view,
-                  now: widget.now,
-                  running: false,
-                  factory: widget.factory,
-                  onOpenChanges: widget.onOpenChanges,
-                  home: widget.home,
-                ),
-              );
-            },
+          child: Transcript(
+            store: store.stack!,
+            view: _view,
+            now: widget.now,
+            running: false,
+            factory: widget.factory,
+            onOpenChanges: widget.onOpenChanges,
+            home: widget.home,
           ),
         ),
       ],
+    );
+  }
+
+  /// The recorded plan, subagents and session facts, in a sheet: the
+  /// transcript has the page, and these are one press away.
+  void _showDetails(SessionOverview overview) {
+    final store = widget.store;
+    unawaited(
+      Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'This run',
+          scrollable: false,
+          child: Builder(
+            builder: (sheet) => SizedBox(
+              height: math.min(
+                Layout.inspector,
+                MediaQuery.sizeOf(sheet).height * 0.6,
+              ),
+              // A held snapshot always answers an overview: the shared panel
+              // draws the recorded plan and children in historical mode.
+              // Nothing here is live.
+              child: SessionOverviewPanel(
+                overview: overview,
+                session: (store.stack!.sessionId, store.stack!.subagentId),
+                now: widget.now,
+                onOpenTask: (ref) {
+                  Navigator.of(sheet).maybePop();
+                  _openTask(ref);
+                },
+                compact: true,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 

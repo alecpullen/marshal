@@ -483,12 +483,21 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 		}
 		ref = item.Rounds[len(item.Rounds)-1].HeadSHA
 	}
+	// An implementer whose approved route names an external agent runs on that
+	// agent: the same check a person's own start makes runs again here, since
+	// a permission can be withdrawn between approval and start (D4). Marshal's
+	// subagent settings bind Marshal's own children and never reach an external
+	// agent (D7), so no snapshot is bound for it.
+	workerAgent, onAgent, err := factoryWorkerAgent(ctx, f, conf, role)
+	if err != nil {
+		return FactoryWorker{}, err
+	}
 	// An approval that froze settings states what the worker must run under; a
 	// runtime that cannot bind them is refused before any worker starts. A
 	// legacy approval carries the zero value and sends nothing, which is the
 	// behaviour it always had.
 	var snapshot *FactorySubagentSettings
-	if subagents != (FactorySubagentSettings{}) {
+	if !onAgent && subagents != (FactorySubagentSettings{}) {
 		if !f.factorySubagentSettingsSupported(ctx) {
 			return FactoryWorker{}, fmt.Errorf("%w: the runtime cannot bind the approved %s subagent settings", ErrFactoryUnsupported, role)
 		}
@@ -502,6 +511,12 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 		return FactoryWorker{}, err
 	}
 	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, Verify: verify, RepoID: conf.RepoID, Ref: ref, Routing: factoryWorkerRoute(routing, role), Subagents: snapshot, Workspace: conf.Workspace, NoSlotWait: true}
+	if workerAgent != nil {
+		opts.Agent = workerAgent.Agent
+		opts.AgentTitle = workerAgent.Title
+		opts.AgentOptions = workerAgent.Options
+		opts.AgentProject = workerAgent.Project
+	}
 	if role == "reviewer" && conf.OCR != nil && factoryOCRModeActive(conf.OCR.Mode) {
 		opts.OCRWorker = &factoryOCRWorkerBinding{
 			Project: conf.ProjectRoot,
@@ -829,6 +844,9 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 	if worker.Role == "implementer" {
 		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
 			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		}
+		if effect.Kind == "implement" {
+			result.StepCommits = w.factoryStepCommits(ctx, item, worker)
 		}
 	}
 	result.Confirmed = true
@@ -2006,7 +2024,9 @@ func factoryDelegatedChildList(d FactoryDelegatedTurn, projection FactoryChildSe
 // wrote too early. The continuation is a second turn of the same effect: it
 // names the iteration and the children that settled since, and it asks for a
 // fresh report for the original operation and candidate, so the earlier final
-// message can never be read as this turn's result.
+// message can never be read as this turn's result. The implementer branch
+// carries factoryImplementerVisualPrompt too: a continuation is a second turn
+// of the same effect, and it can still edit a Studio screen (L1).
 func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, delegated FactoryDelegatedTurn, children []FactoryChild) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe") {
 		return "", fmt.Errorf("factory: unsupported continuation effect")
@@ -2037,6 +2057,7 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 		b.WriteString("Make no commits and change no files; describe the whole change only.\n")
 	} else {
 		b.WriteString("Stay inside the approved scope; do not push or merge.\n")
+		b.WriteString(factoryImplementerVisualPrompt)
 	}
 	fmt.Fprintf(&b, "Write a fresh plain-markdown report for the original operation %s and the same candidate, incorporating what the children established; no JSON block is required. The report written before the children settled is not this result.\n", effect.ID)
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
@@ -2311,6 +2332,9 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	if worker.Role == "implementer" {
 		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
 			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		}
+		if effect.Kind == "implement" {
+			result.StepCommits = w.factoryStepCommits(ctx, item, worker)
 		}
 	}
 	result.Confirmed = true

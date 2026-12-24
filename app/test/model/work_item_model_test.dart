@@ -2804,6 +2804,28 @@ void main() {
       );
     });
   });
+
+  test('an implementer on an agent is named by it', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    config['implementerRouting'] = {
+      'agent': 'claude',
+      'options': {'model': 'haiku', 'effort': 'low'},
+    };
+    final item = FactoryItem.fromJson(raw);
+    expect(
+      workerModelOf('implementer', item.draft.config, null),
+      'claude (haiku, low)',
+    );
+
+    // A model route is named by its model, as it always was.
+    config['implementerRouting'] = {'model': 'local/qwen3'};
+    final modelItem = FactoryItem.fromJson(raw);
+    expect(
+      workerModelOf('implementer', modelItem.draft.config, null),
+      'local/qwen3',
+    );
+  });
 }
 
 /// The completion a merged work item reaches: the merge batch the bridge

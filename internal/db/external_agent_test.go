@@ -65,6 +65,36 @@ func TestExternalAgentSessionRoundTrips(t *testing.T) {
 	}
 }
 
+func TestExternalAgentProjectRoundTrips(t *testing.T) {
+	db := newTestDB(t)
+	defer db.Close()
+	sessionID := createTestSession(t, db)
+
+	// A session with no project answers "".
+	if got, err := db.LoadExternalAgentProject(sessionID); err != nil || got != "" {
+		t.Fatalf("LoadExternalAgentProject (none) = %q, %v; want \"\", nil", got, err)
+	}
+	const root = "/home/person/projects/parser"
+	if err := db.SaveExternalAgentProject(sessionID, root); err != nil {
+		t.Fatalf("SaveExternalAgentProject: %v", err)
+	}
+	got, err := db.LoadExternalAgentProject(sessionID)
+	if err != nil {
+		t.Fatalf("LoadExternalAgentProject: %v", err)
+	}
+	if got != root {
+		t.Fatalf("got %q, want %q", got, root)
+	}
+	// Saving again updates in place.
+	const moved = "/home/person/projects/other"
+	if err := db.SaveExternalAgentProject(sessionID, moved); err != nil {
+		t.Fatalf("SaveExternalAgentProject (update): %v", err)
+	}
+	if got, err := db.LoadExternalAgentProject(sessionID); err != nil || got != moved {
+		t.Fatalf("LoadExternalAgentProject (update) = %q, %v; want %q", got, err, moved)
+	}
+}
+
 func TestASessionWithoutOneHasNone(t *testing.T) {
 	db := newTestDB(t)
 	defer db.Close()

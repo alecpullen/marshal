@@ -239,7 +239,7 @@ class _RouteChangeSheetState extends State<RouteChangeSheet> {
   Widget _role(BuildContext context, RouteRole role) {
     final e = Ember.of(context);
     final current = widget.current[role];
-    final inForce = current == null || current.model.isEmpty
+    final inForce = current == null || current.isEmpty
         ? 'No route: it inherits one'
         : current.label;
     return Column(

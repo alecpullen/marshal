@@ -51,7 +51,12 @@ class ModelChoice {
 /// `implementerRouting` hold, and what a pass inherits.
 @immutable
 class RouteSpec {
-  const RouteSpec({this.model = '', this.thinking = ''});
+  const RouteSpec({
+    this.model = '',
+    this.thinking = '',
+    this.agent = '',
+    this.options = const {},
+  });
 
   /// The canonical `"<provider>/<model>"`, or empty to inherit.
   final String model;
@@ -59,18 +64,39 @@ class RouteSpec {
   /// The thinking level, or empty for the model's own default.
   final String thinking;
 
-  bool get isEmpty => model.isEmpty && thinking.isEmpty;
+  /// The external agent the route names, empty for a model route. A route
+  /// names an agent and its options or a model, never both.
+  final String agent;
+
+  /// The external agent's own first options, option id to value.
+  final Map<String, String> options;
+
+  bool get isEmpty =>
+      model.isEmpty && thinking.isEmpty && agent.isEmpty && options.isEmpty;
 
   /// The spec a stored routing value holds. A routing value is a JSON object
-  /// (`{"model": …, "thinking": …}`); a bare string is the model alone, which
-  /// is how an older draft may have written it.
+  /// (`{"model": …, "thinking": …}` or `{"agent": …, "options": {…}}`); a bare
+  /// string is the model alone, which is how an older draft may have written
+  /// it. Option values that are not strings are ignored.
   factory RouteSpec.of(Object? raw) {
     if (raw is Map) {
       final model = raw['model'];
       final thinking = raw['thinking'];
+      final agent = raw['agent'];
+      final options = <String, String>{};
+      final rawOptions = raw['options'];
+      if (rawOptions is Map) {
+        for (final entry in rawOptions.entries) {
+          final key = entry.key;
+          final value = entry.value;
+          if (key is String && value is String) options[key] = value;
+        }
+      }
       return RouteSpec(
         model: model is String ? model : '',
         thinking: thinking is String ? thinking : '',
+        agent: agent is String ? agent : '',
+        options: options.isEmpty ? const {} : Map.unmodifiable(options),
       );
     }
     if (raw is String) return RouteSpec(model: raw);
@@ -82,18 +108,48 @@ class RouteSpec {
   Map<String, Object?> toJson() => {
     if (model.isNotEmpty) 'model': model,
     if (thinking.isNotEmpty) 'thinking': thinking,
+    if (agent.isNotEmpty) 'agent': agent,
+    if (options.isNotEmpty) 'options': options,
   };
 
-  /// The spec with [model] or [thinking] replaced, for an edit that changes
-  /// one of them.
-  RouteSpec copyWith({String? model, String? thinking}) => RouteSpec(
-    model: model ?? this.model,
-    thinking: thinking ?? this.thinking,
-  );
+  /// The spec with [model], [thinking], [agent] or [options] replaced, for an
+  /// edit that changes one of them. Choosing a model or a thinking level
+  /// answers a spec with no agent: a route names one or the other.
+  RouteSpec copyWith({
+    String? model,
+    String? thinking,
+    String? agent,
+    Map<String, String>? options,
+  }) {
+    final replacesAgent = model != null || thinking != null;
+    return RouteSpec(
+      model: model ?? this.model,
+      thinking: thinking ?? this.thinking,
+      agent: replacesAgent ? '' : (agent ?? this.agent),
+      options: replacesAgent ? const {} : (options ?? this.options),
+    );
+  }
 
-  /// What to show a person, as `provider/model (high)` or `provider/model`;
-  /// empty when the spec inherits.
+  /// What to show a person, as `provider/model (high)`, `provider/model` or,
+  /// for an agent route, `claude (haiku, low)` — option values, model first,
+  /// then effort, then the rest by id, as the daemon labels it. Empty when the
+  /// spec inherits.
   String get label {
+    if (agent.isNotEmpty) {
+      if (options.isEmpty) return agent;
+      final ordered = <String>[];
+      final optionModel = options['model'];
+      if (optionModel != null) ordered.add(optionModel);
+      final effort = options['effort'];
+      if (effort != null) ordered.add(effort);
+      final rest =
+          options.keys.where((id) => id != 'model' && id != 'effort').toList()
+            ..sort();
+      for (final id in rest) {
+        ordered.add(options[id]!);
+      }
+      return '$agent (${ordered.join(', ')})';
+    }
     if (model.isEmpty) return '';
     if (thinking.isEmpty) return model;
     return '$model ($thinking)';
@@ -101,10 +157,21 @@ class RouteSpec {
 
   @override
   bool operator ==(Object other) =>
-      other is RouteSpec && other.model == model && other.thinking == thinking;
+      other is RouteSpec &&
+      other.model == model &&
+      other.thinking == thinking &&
+      other.agent == agent &&
+      mapEquals(other.options, options);
 
   @override
-  int get hashCode => Object.hash(model, thinking);
+  int get hashCode => Object.hash(
+    model,
+    thinking,
+    agent,
+    Object.hashAllUnordered(
+      options.entries.map((entry) => Object.hash(entry.key, entry.value)),
+    ),
+  );
 
   @override
   String toString() => 'RouteSpec($label)';

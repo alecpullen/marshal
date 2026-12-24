@@ -207,10 +207,14 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
       sections.add(const SizedBox(height: Space.s16));
     }
 
-    sections.add(_subagents(context));
-    sections.add(const SizedBox(height: Space.s16));
-    sections.add(const Hairline());
-    sections.add(const SizedBox(height: Space.s16));
+    // A saved transcript that had no subagents has none to come, so it draws
+    // no empty block.
+    if (!overview.historical || overview.children.isNotEmpty) {
+      sections.add(_subagents(context));
+      sections.add(const SizedBox(height: Space.s16));
+      sections.add(const Hairline());
+      sections.add(const SizedBox(height: Space.s16));
+    }
     sections.add(_session(context));
 
     return ListView(

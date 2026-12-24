@@ -9,6 +9,7 @@ import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/factory_usage_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/inbox_model.dart';
+import '../../model/item_overview_store.dart';
 import '../../model/model_choices.dart';
 import '../../model/parked_transcript_store.dart';
 import '../../model/pulls_model.dart';
@@ -22,10 +23,12 @@ import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../factory/revision_sheet.dart';
 import '../factory/work_item_screen.dart';
+import '../floor/worker_page.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../now/now_asks.dart' show NowAskDesk;
 import '../pulls/fix_control.dart' show pullCardActions;
+import 'work_place.dart' show TranscriptModalBody;
 
 /// One work item's place: the item as the factory store holds it, with the
 /// asks it waits on and the pull requests it reached.
@@ -58,7 +61,18 @@ class WorkItemPlace extends StatefulWidget {
     this.parkedTranscriptFor,
     this.askDraft,
     this.desk,
+    this.worker,
+    this.onWorker,
   });
+
+  /// The worker whose transcript is open, as the place names it. It is read
+  /// only with [onWorker].
+  final String? worker;
+
+  /// Opens a worker's transcript, or closes it with null, by moving to the
+  /// place that says so: Back then returns to the item. Null keeps the choice
+  /// in the page, for a host with no places.
+  final void Function(String? agentID)? onWorker;
 
   final model.ThreadRef thread;
 
@@ -141,10 +155,10 @@ class WorkItemPlace extends StatefulWidget {
   /// Builds the worker's conversation with its own stores; the shell holds
   /// that move-only place in R1 (architecture.md §6).
   final Widget Function(
-    WorkItemWorker worker,
     model.ThreadRef thread,
     StackStore Function(model.ThreadRef) build,
     ThreadViewState view,
+    String emptyMessage,
   )?
   threadPlaceFor;
 
@@ -180,7 +194,27 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
 
   /// The worker whose conversation is open in the centre, or null while the
   /// item's activity is.
-  WorkItemWorker? _worker;
+  String? _localWorker;
+
+  String? get _worker => widget.onWorker == null ? _localWorker : widget.worker;
+
+  void _showWorker(String? agentID) {
+    final move = widget.onWorker;
+    if (move != null) return move(agentID);
+    setState(() => _localWorker = agentID);
+  }
+
+  /// The daemon's account of the item, read while this page is up.
+  late ItemOverviewStore _overview;
+
+  ItemOverviewStore _readOverview() =>
+      ItemOverviewStore(
+          host: widget.thread.host,
+          id: widget.thread.id,
+          factory: widget.factory,
+        )
+        ..addListener(_changed)
+        ..start();
 
   /// Each worker's own screen state, by session id: the worker is a thread
   /// this page draws in its centre, so its transcript keeps the position,
@@ -228,6 +262,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     // journal, so it holds the item open: the store fetches the whole record
     // and keeps it current while this page is up.
     widget.factory.open(widget.thread.host, widget.thread.id);
+    _overview = _readOverview();
     _syncTrackedItem();
     widget.factory.addListener(_factoryChanged);
     widget.pulls?.addListener(_changed);
@@ -259,12 +294,15 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
         !identical(oldWidget.factory, widget.factory)) {
       oldWidget.factory.close(oldWidget.thread.host, oldWidget.thread.id);
       widget.factory.open(widget.thread.host, widget.thread.id);
+      _overview.dispose();
+      _overview = _readOverview();
       _syncTrackedItem();
     }
   }
 
   @override
   void dispose() {
+    _overview.dispose();
     widget.factory.close(widget.thread.host, widget.thread.id);
     widget.factory.removeListener(_factoryChanged);
     widget.pulls?.removeListener(_changed);
@@ -333,7 +371,9 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     if (item.hold != null && store.callerStateOf(host) == CallerState.loading) {
       unawaited(store.readCaller(host));
     }
-    final worker = _worker;
+    final worker = view.workers
+        .where((each) => each.agentID == _worker)
+        .firstOrNull;
     final build = widget.threadStore;
     final usageData = store.usageOf(host, item.id);
     final usageReadAt = store.usageReadAt(host, item.id);
@@ -356,25 +396,45 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       warnings: signalSentences(widget.factory.signalsOf(host, item.id)),
       askDraft: widget.askDraft,
       desk: widget.desk,
-      center: worker == null || build == null
+      factory: store,
+      center: worker == null
           ? null
-          : widget.threadPlaceFor?.call(
-              worker,
-              model.ThreadRef(
-                host: host,
-                id: worker.sessionID,
-                project: item.projectRoot,
-                title: worker.words,
-                kind: model.ThreadKind.agent,
-                status: model.ThreadStatus.running,
-                headline: '',
-                lastActive: widget.now ?? DateTime.now(),
-              ),
-              build,
-              _workerViewFor(worker.sessionID),
+          : WorkerPage(
+              key: ValueKey('worker-page:${worker.agentID}'),
+              host: host,
+              id: worker.agentID,
+              view: _workerViewFor(worker.sessionID),
+              density: widget.density,
+              now: widget.now ?? DateTime.now(),
+              factory: store,
+              parkedTranscriptFor: widget.parkedTranscriptFor,
+              barless: true,
+              onBack: () => _showWorker(null),
+              live: build == null
+                  ? null
+                  : (thread, view, emptyMessage) =>
+                        widget.threadPlaceFor?.call(
+                          thread,
+                          build,
+                          view,
+                          emptyMessage,
+                        ) ??
+                        const SizedBox.shrink(),
             ),
-      onBack: () => setState(() => _worker = null),
-      onOpenWorker: (opened) => setState(() => _worker = opened),
+      liveTranscriptFor: build == null
+          ? null
+          : (thread, emptyMessage) => TranscriptModalBody(
+              key: ValueKey('tab-live:${thread.id}'),
+              factory: store,
+              thread: thread,
+              now: widget.now ?? DateTime.now(),
+              density: widget.density,
+              threadStore: build,
+              composerFor: widget.composerFor,
+              emptyMessage: emptyMessage,
+            ),
+      overview: _overview.view,
+      onOpenWorker: (opened) => _showWorker(opened.agentID),
       onSetEdges: widget.onSetEdges,
       onOpenAudit: widget.onOpenAudit,
       onAskMarshal: widget.onAskMarshal,

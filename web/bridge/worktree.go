@@ -204,5 +204,8 @@ func (g *gitRunner) excludeMarshalDir(dir string) error {
 // RemoveTree deletes one agent's working tree. The shared mirror is left
 // alone — other agents depend on it.
 func (g *gitRunner) RemoveTree(stateDir, agentID string) error {
+	// The project record beside the tree describes a checkout that is going
+	// away; a stale pairing must not outlive it.
+	forgetAgentProject(stateDir, agentID)
 	return os.RemoveAll(workspaceDirFor(stateDir, agentID))
 }

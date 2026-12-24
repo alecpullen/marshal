@@ -1854,17 +1854,23 @@ type SpawnOptions struct {
 	CoordinatorAssignmentID string
 	// Agent and AgentTitle name the external agent this start runs on, and
 	// the title it had when the start was checked (docs/external-agents).
-	// Only a person's own start sets them: POST /api/agents, after it has
-	// resolved the request's choice over the project's default and refused
-	// what cannot run. Every other spawn — a recipe, an intake submission, a
-	// run, a factory worker, a coordinated assignment — leaves both empty and
-	// runs on Marshal's own agent, whatever the project's default says,
-	// because an automation is not a person choosing where its work happens.
+	// A person's own start sets them: POST /api/agents, after it has resolved
+	// the request's choice over the project's default and refused what cannot
+	// run. A factory implementer whose approved route names an agent sets them
+	// too, after the same check; no project default ever does. Every other
+	// spawn — a recipe, an intake submission, a run, a reviewer, a coordinated
+	// assignment — leaves both empty and runs on Marshal's own agent, whatever
+	// the project's default says, because an automation is not a person
+	// choosing where its work happens.
 	Agent      string
 	AgentTitle string
 	// AgentOptions is the first choice of the external agent's options (option
 	// id to value). Read only when Agent names one.
 	AgentOptions map[string]string
+	// AgentProject is the project root an external agent's session works for
+	// when its working directory is a checkout of it: the session may run the
+	// agent when that project may. Read only when Agent names one.
+	AgentProject string
 	// NoSlotWait claims the concurrency slot without waiting for one, and
 	// refuses with ErrFactoryNoSlot when every slot is taken. Only the
 	// factory sets it: a scheduling pass has nobody to wait for, because the
@@ -2440,6 +2446,9 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		params["externalAgent"] = opts.Agent
 		if len(opts.AgentOptions) > 0 {
 			params["externalAgentOptions"] = opts.AgentOptions
+		}
+		if opts.AgentProject != "" {
+			params["externalAgentProject"] = opts.AgentProject
 		}
 	}
 	// The resolved child-settings snapshot, when the caller has one, binds to

@@ -113,6 +113,53 @@ func factoryAgentRouteShape(route json.RawMessage) error {
 	return nil
 }
 
+// factoryImplementerAgent is what an implementer worker on an external agent
+// needs to start: the agent, its title, its own options and the project root
+// its session works for.
+type factoryImplementerAgent struct {
+	Agent   string
+	Title   string
+	Options map[string]string
+	Project string
+}
+
+// factoryWorkerAgent resolves the external agent a worker's approved route
+// names, for a role that may run on one. ok is false for a route that names no
+// agent, and for a role that may not use one (the route rules refused it
+// before approval). The check is the same one a person's own start makes (D4):
+// a configured agent that may not run now is an ErrFactoryUnsupported refusal
+// carrying the agent's own words, and any other failure is returned as it is.
+func factoryWorkerAgent(ctx context.Context, fleet *Fleet, conf FactoryConfig, role string) (*factoryImplementerAgent, bool, error) {
+	if role != "implementer" {
+		return nil, false, nil
+	}
+	route, ok := factoryAgentRouteOf(conf.ImplementerRouting)
+	if !ok {
+		return nil, false, nil
+	}
+	if fleet == nil {
+		return nil, true, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnsupported)
+	}
+	entry, err := fleet.checkExternalAgent(ctx, conf.ProjectRoot, route.Agent, conf.Workspace)
+	if err != nil {
+		var refused ErrSpawnAgent
+		if errors.As(err, &refused) {
+			return nil, true, fmt.Errorf("%w: %s", ErrFactoryUnsupported, refused.Message)
+		}
+		return nil, true, err
+	}
+	title := entry.Title
+	if title == "" {
+		title = route.Agent
+	}
+	return &factoryImplementerAgent{
+		Agent:   route.Agent,
+		Title:   title,
+		Options: route.Options,
+		Project: conf.ProjectRoot,
+	}, true, nil
+}
+
 // factoryValidateAgentRoute applies D2 to D4 to one route that names an agent.
 func (a *factoryAPI) factoryValidateAgentRoute(ctx context.Context, role, field string, route json.RawMessage, conf FactoryConfig) error {
 	if role != "implementer" {

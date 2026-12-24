@@ -641,3 +641,93 @@ func TestItemSignalSlowTurnIsReallyLong(t *testing.T) {
 		})
 	}
 }
+
+// A review effect is journalled with round 0, as real items have it, so its
+// round is found from the records.
+func TestAReviewBelongsToTheRoundThatNamesIt(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	item := signalTestItem("names-round", 10)
+	item.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, StartedAt: t0, Review: &FactoryReport{Outcome: "complete", OperationID: "rev-1"}},
+		{Number: 2, ApprovalRevision: 1, StartedAt: t0.Add(time.Hour), Review: &FactoryReport{Outcome: "complete", OperationID: "rev-2"}},
+	}
+	first := FactoryEffect{ID: "rev-1", Kind: "review", Round: 0, ApprovalRevision: 1, CreatedAt: t0.Add(10 * time.Minute)}
+	second := FactoryEffect{ID: "rev-2", Kind: "review", Round: 0, ApprovalRevision: 1, CreatedAt: t0.Add(70 * time.Minute)}
+	if r, ok := factoryRoundForEffect(item, first); !ok || r.Number != 1 {
+		t.Fatalf("first review round = %d, %v; want 1", r.Number, ok)
+	}
+	if r, ok := factoryRoundForEffect(item, second); !ok || r.Number != 2 {
+		t.Fatalf("second review round = %d, %v; want 2", r.Number, ok)
+	}
+}
+
+func TestARunningReviewBelongsToTheNewestStartedRound(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	item := signalTestItem("running-review", 10)
+	item.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, StartedAt: t0, Review: &FactoryReport{Outcome: "complete", OperationID: "rev-1"}},
+		{Number: 2, ApprovalRevision: 1, StartedAt: t0.Add(time.Hour)},
+	}
+	during := FactoryEffect{ID: "rev-2", Kind: "review", ApprovalRevision: 1, CreatedAt: t0.Add(90 * time.Minute)}
+	if r, ok := factoryRoundForEffect(item, during); !ok || r.Number != 2 {
+		t.Fatalf("running review round = %d, %v; want 2", r.Number, ok)
+	}
+	before := FactoryEffect{ID: "rev-x", Kind: "review", ApprovalRevision: 1, CreatedAt: t0.Add(30 * time.Minute)}
+	if r, ok := factoryRoundForEffect(item, before); !ok || r.Number != 1 {
+		t.Fatalf("earlier review round = %d, %v; want 1", r.Number, ok)
+	}
+}
+
+func TestAnEffectWithNoRoundFindsNone(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	item := signalTestItem("no-round", 10)
+	item.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, StartedAt: t0.Add(time.Hour)}}
+	early := FactoryEffect{ID: "rev-early", Kind: "review", ApprovalRevision: 1, CreatedAt: t0}
+	if r, ok := factoryRoundForEffect(item, early); ok {
+		t.Fatalf("effect before any round found round %d", r.Number)
+	}
+	unstarted := FactoryEffect{ID: "rev-zero", Kind: "review", ApprovalRevision: 1}
+	if r, ok := factoryRoundForEffect(item, unstarted); ok {
+		t.Fatalf("effect with no creation time found round %d", r.Number)
+	}
+}
+
+// Two reviews by different models, each of a round of its own, are each
+// credited with that round's findings, not the first review's.
+func TestReviewSignalsCountEachRoundOnce(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	item := signalTestItem("each-round", 10)
+	item.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, StartedAt: t0, Review: &FactoryReport{
+			Outcome: "complete", InputsAccessible: true, OperationID: "rev-a",
+			Findings: []ReviewFinding{{Severity: "blocking", Title: "Bad"}},
+		}},
+		{Number: 2, ApprovalRevision: 1, StartedAt: t0.Add(time.Hour), Review: &FactoryReport{
+			Outcome: "complete", InputsAccessible: true, OperationID: "rev-b",
+		}},
+	}
+	a := signalReviewEffect("rev-a", 0, "vendor/a", t0.Add(10*time.Minute), t0.Add(11*time.Minute))
+	b := signalReviewEffect("rev-b", 0, "vendor/b", t0.Add(70*time.Minute), t0.Add(71*time.Minute))
+	item.Effects = []FactoryEffect{a, b}
+	got := factoryReviewStatsOf([]FactoryItem{item}, t0.Add(-time.Hour))
+	if len(got) != 2 {
+		t.Fatalf("stats = %+v, want two models", got)
+	}
+	for _, s := range got {
+		if s.Reviews != 1 {
+			t.Fatalf("%s reviews = %d, want 1", s.Model, s.Reviews)
+		}
+		switch s.Model {
+		case "vendor/a":
+			if s.SendBackPerReview != 1 {
+				t.Fatalf("vendor/a send-backs per review = %v, want 1", s.SendBackPerReview)
+			}
+		case "vendor/b":
+			if s.SendBackPerReview != 0 {
+				t.Fatalf("vendor/b send-backs per review = %v, want 0", s.SendBackPerReview)
+			}
+		default:
+			t.Fatalf("unexpected model %q", s.Model)
+		}
+	}
+}

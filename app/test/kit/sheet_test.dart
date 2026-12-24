@@ -33,7 +33,7 @@ void main() {
       height: 800,
     );
     await tester.tap(find.text('Open'));
-    await tester.pump();
+    await tester.pumpAndSettle();
   }
 
   testWidgets('dims what is behind it with the scrim', (tester) async {
@@ -186,7 +186,7 @@ void main() {
         height: height,
       );
       await tester.tap(find.text('Open'));
-      await tester.pump();
+      await tester.pumpAndSettle();
     }
 
     testWidgets('a full-height sheet fills a phone', (tester) async {
@@ -283,7 +283,7 @@ void main() {
         height: 800,
       );
       await tester.tap(find.text('Open'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       return state;
     }
 

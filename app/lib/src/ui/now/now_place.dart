@@ -226,6 +226,11 @@ class _NowPlaceState extends State<NowPlace> {
     ];
   }
 
+  /// What the desktop list is narrowed to, and which hosts are down: a
+  /// change of it moves no row.
+  Object get _motionScope =>
+      (widget.projectFilter, widget.downHosts.join(','), widget.state);
+
   void _changed() {
     if (mounted) setState(() {});
   }
@@ -326,6 +331,7 @@ class _NowPlaceState extends State<NowPlace> {
       projectFilter: widget.projectFilter,
       onClearProject: widget.onClearProject,
       moved: widget.moved,
+      motionScope: _motionScope,
     );
     final selected = _selected(groups);
     if (selected == null) return list;
@@ -366,6 +372,7 @@ class _NowPlaceState extends State<NowPlace> {
             projectFilter: widget.projectFilter,
             onClearProject: widget.onClearProject,
             moved: widget.moved,
+            motionScope: _motionScope,
             beside: AnimatedSwitcher(
               duration: Motion.of(context, Motion.fast),
               child: detail,

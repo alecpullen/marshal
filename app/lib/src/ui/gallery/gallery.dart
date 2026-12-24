@@ -93,6 +93,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Dot', _dots(e)),
         ..._section('RunningBar', _runningBars()),
         ..._section('RowMotion, Announcer', _rowMotions()),
+        ..._section('MotionColumn, Disclose, Appear, FadeOnChange', _motion(e)),
         ..._section('Label', _labels()),
         ..._section('Tabs', _tabs()),
         ..._section('Segments', _segments()),
@@ -447,6 +448,29 @@ class _GalleryState extends State<Gallery> {
     ),
   ];
 
+  List<Widget> _motion(Ember e) => [
+    const MotionColumn(
+      items: [
+        MotionGroup(
+          'ready',
+          heading: Label('Ready to merge', count: 1),
+          items: [
+            MotionRow('one', Text('A list whose rows open and close up')),
+          ],
+        ),
+      ],
+    ),
+    Disclose(
+      open: true,
+      child: Text('What a disclosure holds', style: e.small.tint(e.muted)),
+    ),
+    const Appear(child: Text('A menu fades in as it opens')),
+    const FadeOnChange(
+      on: Status.ready,
+      child: Text('What has changed fades in'),
+    ),
+  ];
+
   List<Widget> _labels() => [
     const Label('Projects'),
     const Label('Needs you', count: 6),
@@ -587,6 +611,13 @@ class _GalleryState extends State<Gallery> {
   /// Marshal's mark and the sidebar's search.
   List<Widget> _brand() => [
     const Align(alignment: Alignment.centerLeft, child: BrandMark()),
+    _row([
+      for (final size in [Sizes.iconNav, Sizes.iconTab])
+        Builder(
+          builder: (context) =>
+              MarshalIcon(size: size, color: Ember.of(context).muted),
+        ),
+    ]),
     _narrow(
       Layout.sidebarLabelled,
       SearchButton(
@@ -1678,7 +1709,7 @@ class _GalleryState extends State<Gallery> {
           TalkRow(
             title: 'Factory watch',
             line: 'Watching 3 items',
-            icon: Glyphs.hexagon,
+            draw: MarshalIcon.draw,
             card: true,
             onTap: _noop,
           ),
@@ -1709,7 +1740,7 @@ class _GalleryState extends State<Gallery> {
         tabs: const [
           BottomTab('Now', Glyphs.clock, badge: 3),
           BottomTab('Work', Glyphs.line_horizontal_3),
-          BottomTab('Marshal', Glyphs.hexagon),
+          BottomTab.drawn('Marshal', MarshalIcon.draw),
           BottomTab('Agents', Glyphs.text_bubble),
           BottomTab('More', Glyphs.ellipsis),
         ],

@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'brand_mark.dart';
 import 'dot.dart';
 import 'hover_menu.dart';
 import 'menu.dart';
@@ -9,7 +10,8 @@ import 'vocabulary.dart';
 
 /// A talk with Marshal in a list (design-system.md §5): a mark, its title, how
 /// old its last activity is, and one line saying where it stands. The mark is
-/// the status dot, or an [icon] for the entry that is not a thread. A [card]
+/// the status dot, or an [icon] (or [draw]n one) for the entry that is not a
+/// thread. A [card]
 /// row is bordered and stands apart from the rows under it.
 class TalkRow extends StatelessWidget {
   const TalkRow({
@@ -19,6 +21,7 @@ class TalkRow extends StatelessWidget {
     this.status = Status.idle,
     this.statusWord,
     this.icon,
+    this.draw,
     this.age,
     this.selected = false,
     this.card = false,
@@ -33,6 +36,9 @@ class TalkRow extends StatelessWidget {
   /// The dot's tooltip, where the status word is not enough.
   final String? statusWord;
   final IconData? icon;
+
+  /// The mark the kit paints in place of [icon].
+  final IconDraw? draw;
   final String? age;
   final bool selected;
   final bool card;
@@ -79,14 +85,16 @@ class TalkRow extends StatelessWidget {
                 width: Sizes.iconNav,
                 height: Space.s20,
                 child: Center(
-                  child: switch (icon) {
-                    final icon? => Icon(
-                      icon,
-                      size: Sizes.iconNav,
-                      color: e.accent,
-                    ),
-                    null => Dot(status, tooltip: statusWord),
-                  },
+                  child:
+                      draw?.call(Sizes.iconNav, e.accent) ??
+                      switch (icon) {
+                        final icon? => Icon(
+                          icon,
+                          size: Sizes.iconNav,
+                          color: e.accent,
+                        ),
+                        null => Dot(status, tooltip: statusWord),
+                      },
                 ),
               ),
               const SizedBox(width: Space.s12),

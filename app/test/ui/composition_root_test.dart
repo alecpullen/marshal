@@ -378,7 +378,8 @@ void main() {
         .evaluate()
         .isEmpty) {
       await tester.tap(find.widgetWithText(NavRow, 'Earlier'));
-      await tester.pump();
+      // The group opens over `Motion.base`.
+      await tester.pumpAndSettle();
     }
     await tester.tap(find.widgetWithText(ThreadRow, 'Fix the login bug'));
     await settle(tester);

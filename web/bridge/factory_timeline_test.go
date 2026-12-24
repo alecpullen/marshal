@@ -448,3 +448,49 @@ func TestTimelineStepWithNoRecordedEndHasNoSpan(t *testing.T) {
 	requireTimelineSpans(t, got, "working 09:00-09:05 e-implement")
 	requireTimelineTotals(t, got, map[string]int64{"working": 300})
 }
+
+// TestTimelinePermissionWaitIsAPersons proves a worker's wait for a permission
+// is cut out of the step it was dispatched for: a 30-minute review with a
+// 10-minute wait is 20 minutes reviewing and 10 minutes the person's.
+func TestTimelinePermissionWaitIsAPersons(t *testing.T) {
+	i := FactoryItem{
+		ID: "item-permission",
+		Effects: []FactoryEffect{
+			{ID: "e-review", Kind: "review", Status: "dispatched", CreatedAt: timelineAt(0)},
+		},
+		History: []FactoryEvent{
+			{At: timelineAt(10), Kind: factoryEventWorkerPermission, EffectID: "e-review", Message: "Run go test?"},
+			{At: timelineAt(20), Kind: factoryEventWorkerPermissionSettled, EffectID: "e-review"},
+			{At: timelineAt(30), Kind: "effect_completed", EffectID: "e-review"},
+		},
+	}
+	got := factoryTimeline(i, timelineAt(0), timelineAt(30))
+	requireTimelineSpans(t, got,
+		"reviewing 09:00-09:10 e-review",
+		"person 09:10-09:20 e-review",
+		"reviewing 09:20-09:30 e-review",
+	)
+	requireTimelineTotals(t, got, map[string]int64{"reviewing": 1200, "person": 600})
+}
+
+// TestTimelineAnOpenPermissionWaitEndsWithItsStep proves a permission wait the
+// journal never saw settle still ends where the step it belonged to ended,
+// rather than running on into the item's later life.
+func TestTimelineAnOpenPermissionWaitEndsWithItsStep(t *testing.T) {
+	i := FactoryItem{
+		ID: "item-permission-open",
+		Effects: []FactoryEffect{
+			{ID: "e-review", Kind: "review", Status: "completed", CreatedAt: timelineAt(0)},
+		},
+		History: []FactoryEvent{
+			{At: timelineAt(10), Kind: factoryEventWorkerPermission, EffectID: "e-review", Message: "Run go test?"},
+			{At: timelineAt(30), Kind: "effect_completed", EffectID: "e-review"},
+		},
+	}
+	got := factoryTimeline(i, timelineAt(0), timelineAt(45))
+	requireTimelineSpans(t, got,
+		"reviewing 09:00-09:10 e-review",
+		"person 09:10-09:30 e-review",
+	)
+	requireTimelineTotals(t, got, map[string]int64{"reviewing": 600, "person": 1200})
+}

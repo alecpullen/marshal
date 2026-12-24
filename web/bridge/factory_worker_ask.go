@@ -1,11 +1,20 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
 	"marshal/web/bridge/contract"
+)
+
+// The history kinds a worker's wait for a permission is journalled under. Both
+// carry the step's effect id.
+const (
+	factoryEventWorkerPermission        = "worker_permission"
+	factoryEventWorkerPermissionSettled = "worker_permission_settled"
 )
 
 // A factory worker's agent can park on a request only a person answers: the
@@ -213,4 +222,85 @@ func factoryWorkerAskLine(req contract.PendingRequest) string {
 		text = text[:factoryWorkerAskText] + "…"
 	}
 	return text
+}
+
+// recordWorkerPermissions journals, for every item the factory owns, a
+// permission its worker started or stopped waiting for since the last pass.
+//
+// The wait is read live from the fleet, so the journal only records when the
+// pass saw it start and stop: the timeline cuts that stretch out of the step
+// the worker was dispatched for and counts it as the person's time, rather
+// than as work.
+func (c *FactoryController) recordWorkerPermissions(ctx context.Context) error {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	for _, item := range c.store.List() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !factoryOwnsState(item.State) {
+			continue
+		}
+		if err := c.recordWorkerPermission(item); err != nil {
+			if errors.Is(err, ErrFactoryConflict) {
+				// The item moved under this pass. It is read again next pass, and
+				// the items beside it are still visited.
+				continue
+			}
+			c.logItemError(item.ID, err)
+		}
+	}
+	return nil
+}
+
+// recordWorkerPermission journals at most one entry on one item: the start of
+// a wait a worker's approval parked it on, or the end of the wait the journal
+// already holds. The next pass records anything that remains.
+func (c *FactoryController) recordWorkerPermission(item FactoryItem) error {
+	approvalAsk := func() *FactoryWorkerAsk {
+		for _, ask := range c.factoryWorkersAsking(item) {
+			if ask.Kind == contract.PendingApproval {
+				return ask
+			}
+		}
+		return nil
+	}
+	var last *FactoryEffect
+	if len(item.Effects) > 0 {
+		last = &item.Effects[len(item.Effects)-1]
+	}
+	// Open when the newest entry of either kind is a start.
+	open := false
+	var openEffectID string
+	for n := len(item.History) - 1; n >= 0; n-- {
+		ev := item.History[n]
+		if ev.Kind != factoryEventWorkerPermission && ev.Kind != factoryEventWorkerPermissionSettled {
+			continue
+		}
+		open = ev.Kind == factoryEventWorkerPermission
+		openEffectID = ev.EffectID
+		break
+	}
+	if !open {
+		ask := approvalAsk()
+		if ask == nil || last == nil || last.Status != "dispatched" || last.Worker == nil || last.Worker.AgentID != ask.AgentID {
+			return nil
+		}
+		_, err := c.internalUpdate(item, factoryEventWorkerPermission, func(dst *FactoryItem) error {
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryEventWorkerPermission, EffectID: last.ID, Message: ask.Text})
+			return nil
+		})
+		return err
+	}
+	// Open: it settles when no worker holds an approval any more, or when the
+	// effect the entry names is no longer the item's last.
+	if approvalAsk() != nil && last != nil && last.ID == openEffectID {
+		return nil
+	}
+	_, err := c.internalUpdate(item, factoryEventWorkerPermissionSettled, func(dst *FactoryItem) error {
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryEventWorkerPermissionSettled, EffectID: openEffectID})
+		return nil
+	})
+	return err
 }

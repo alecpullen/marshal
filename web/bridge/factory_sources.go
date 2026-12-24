@@ -42,6 +42,11 @@ func factoryCloneSource(s *FactorySource) *FactorySource {
 func factoryStoredDraft(c FactoryCreate) FactoryCreate {
 	c.PlanSource, c.SpecSource = nil, nil
 	c.RefreshSources = false
+	// A draft's picture uploads are a request option only: the bytes live in the
+	// picture store and the draft keeps the descriptions in Pictures, so the
+	// journal never carries a picture's bytes (pictures P1).
+	c.PictureUploads = nil
+	c.Pictures = factoryClonePictures(c.Pictures)
 	// The submission a draft joins is kept as the item's own ref, which is what
 	// every reader uses; the request's field is not journalled beside it, so a
 	// stale id can never contradict the ref (spec 4 D5).

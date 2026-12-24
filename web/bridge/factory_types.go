@@ -93,6 +93,17 @@ type (
 	// FactorySourceRefresh is contract.FactorySourceRefresh: one field a
 	// refreshSources update re-read.
 	FactorySourceRefresh = contract.FactorySourceRefresh
+	// FactoryPicture is contract.FactoryPicture: one picture an approved plan
+	// is built from.
+	FactoryPicture = contract.FactoryPicture
+	// FactoryPictureUpload is contract.FactoryPictureUpload: a picture as a
+	// client sends it with a draft.
+	FactoryPictureUpload = contract.FactoryPictureUpload
+	// FactoryShot is contract.FactoryShot: one rendered screen a round left
+	// behind.
+	FactoryShot = contract.FactoryShot
+	// FactoryPictures is contract.FactoryPictures: the pictures an item shows.
+	FactoryPictures = contract.FactoryPictures
 	// FactoryGrant is contract.FactoryGrant.
 	FactoryGrant = contract.FactoryGrant
 	// FactoryWorker is contract.FactoryWorker.

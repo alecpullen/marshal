@@ -5229,6 +5229,13 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 		}
 	}
 	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, pendingSlots: map[string]struct{}{}, tickWait: factoryTickWaitsDispatched, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	// The seed reads an approved picture's bytes from the store, so the effects'
+	// local host reaches the pictures this store holds (pictures P2).
+	if store != nil {
+		if fx, ok := effects.(*factoryEffects); ok && fx != nil {
+			fx.setPictureStore(&store.pictures)
+		}
+	}
 	if store != nil {
 		c.stuckDir = filepath.Join(store.dir, "..", "stuck-pass")
 	}
@@ -10360,7 +10367,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 		criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
 		criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
-		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot, criteriaDigest), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
+		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHashFor(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot, criteriaDigest, i.Draft.Pictures), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, Pictures: factoryClonePictures(i.Draft.Pictures), ApprovedAt: now}
 		if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 			// The resolved pair this revision freezes rides the same append as
 			// the approval, so a later default change cannot reach it.
@@ -10582,7 +10589,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			}
 			criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
 			criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
-			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(r.Plan, r.Spec, r.EditSnapshot, criteriaDigest), Config: factoryCloneConfig(r.Config), EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
+			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHashFor(r.Plan, r.Spec, r.EditSnapshot, criteriaDigest, r.Pictures), Config: factoryCloneConfig(r.Config), EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, Pictures: factoryClonePictures(r.Pictures), ApprovedAt: now}
 			if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 				a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 			}

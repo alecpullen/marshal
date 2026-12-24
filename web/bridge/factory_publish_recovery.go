@@ -341,7 +341,7 @@ func (g *factoryGit) verifyPublishSeed(ctx context.Context, item FactoryItem, co
 		if approval.Revision != seed.ApprovalRevision {
 			continue
 		}
-		edits, err := factorySeedInputs(co.dir, item.ID, approval)
+		edits, err := factorySeedInputs(co.dir, item.ID, approval, g.pictures)
 		if err != nil {
 			break
 		}

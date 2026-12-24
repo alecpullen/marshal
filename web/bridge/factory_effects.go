@@ -109,6 +109,24 @@ func (f *factoryEffects) localHost() factoryHost {
 	return h
 }
 
+// setPictureStore hands the store of picture bytes to every git the effects'
+// local host reads through, so the seed can commit an approved picture beside
+// the plan (pictures P2) and a completed turn can collect its rendered screens
+// (pictures P3, P4).
+func (f *factoryEffects) setPictureStore(p *factoryPictureStore) {
+	if f == nil || p == nil {
+		return
+	}
+	if f.git != nil {
+		f.git.pictures = p
+	}
+	for _, h := range f.hosts {
+		if local, ok := h.(*factoryLocalHost); ok && local.git != nil {
+			local.git.pictures = p
+		}
+	}
+}
+
 // CheckpointWorkerWorktree commits a stalled worker's uncommitted worktree
 // changes to its effect's WIP ref, leaving the worker's branch untouched. It is
 // the seam the controller calls from the stream-stalled settlement path before

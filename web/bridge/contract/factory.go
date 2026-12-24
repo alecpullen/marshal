@@ -399,6 +399,46 @@ type FactorySourceRefresh struct {
 	NewCommit string `json:"newCommit"`
 }
 
+// FactoryPicture is one picture an approved plan is built from (pictures P1).
+type FactoryPicture struct {
+	// Name is its file name: letters, digits, dots and dashes, ending in
+	// .png, .jpg or .jpeg, and unique within the draft.
+	Name string `json:"name"`
+	// About is one line saying what it shows.
+	About  string `json:"about,omitempty"`
+	SHA256 string `json:"sha256"`
+	Bytes  int    `json:"bytes"`
+}
+
+// FactoryPictureUpload is a picture as a client sends it with a draft.
+type FactoryPictureUpload struct {
+	Name  string `json:"name"`
+	About string `json:"about,omitempty"`
+	// Data is the file, in base64.
+	Data []byte `json:"data"`
+}
+
+// FactoryShot is one rendered screen a round left behind (P3, P4).
+type FactoryShot struct {
+	// Screen, Case, Width and Theme say what was rendered: "work item",
+	// "ready", 390, "dark".
+	Screen string `json:"screen"`
+	Case   string `json:"case"`
+	Width  int    `json:"width"`
+	Theme  string `json:"theme"`
+	// Before and After are the pictures' digests, "" where there is none.
+	Before string `json:"before,omitempty"`
+	After  string `json:"after,omitempty"`
+}
+
+// FactoryPictures is GET /api/factory/items/{id}/pictures.
+type FactoryPictures struct {
+	Approved []FactoryPicture `json:"approved"`
+	Shots    []FactoryShot    `json:"shots"`
+	// Round is the round Shots came from, 0 when there are none.
+	Round int `json:"round,omitempty"`
+}
+
 type FactoryCreate struct {
 	RequestID string        `json:"requestId"`
 	Title     string        `json:"title"`
@@ -448,6 +488,17 @@ type FactoryCreate struct {
 	// D4). It is optional, so a prose-only plan — and every draft written
 	// before criteria existed — stores exactly the bytes it always did.
 	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	// PictureUploads are the pictures a client sends with a draft (pictures
+	// P1). They are a request option only: the bridge stores each picture's
+	// bytes by digest and journals its description in Pictures, so a journal
+	// never carries a picture's bytes. Leaving the field out of an update
+	// keeps the draft's pictures; an empty list removes them.
+	PictureUploads []FactoryPictureUpload `json:"pictureUploads,omitempty"`
+	// Pictures are the pictures stored with the draft: name, description and
+	// digest. They are part of what is approved, so a changed picture is a
+	// changed draft. Optional, so every draft before pictures existed keeps
+	// its bytes.
+	Pictures []FactoryPicture `json:"pictures,omitempty"`
 }
 
 type FactoryApproval struct {
@@ -504,6 +555,10 @@ type FactoryApproval struct {
 	// keeps its bytes.
 	AcceptanceCriteria       []FactoryResolvedAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 	AcceptanceCriteriaDigest string                               `json:"acceptanceCriteriaDigest,omitempty"`
+	// Pictures are the draft's approved pictures, copied when the draft is
+	// approved. They ride into the approval hash only when there are any, so
+	// every approval without pictures keeps the digest it had.
+	Pictures []FactoryPicture `json:"pictures,omitempty"`
 }
 
 // legacyFactoryApproval is the approval object a journal written before
@@ -534,7 +589,8 @@ func (a FactoryApproval) MarshalJSON() ([]byte, error) {
 	if a.ImplementerSubagents == (FactorySubagentSettings{}) && a.ReviewerSubagents == (FactorySubagentSettings{}) &&
 		a.PlanFrom == nil && a.SpecFrom == nil && a.PrePublish == nil &&
 		len(a.ImplementerPoolRoutes) == 0 &&
-		len(a.AcceptanceCriteria) == 0 && a.AcceptanceCriteriaDigest == "" {
+		len(a.AcceptanceCriteria) == 0 && a.AcceptanceCriteriaDigest == "" &&
+		len(a.Pictures) == 0 {
 		return json.Marshal(legacyFactoryApproval{
 			Revision:     a.Revision,
 			Plan:         a.Plan,

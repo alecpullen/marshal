@@ -341,6 +341,11 @@ func (a *factoryAPI) createFrom(p *factoryPrincipal, req FactoryCreate) (Factory
 	if err = a.factoryValidateAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false); err != nil {
 		return FactoryItem{}, err
 	}
+	// The pictures the request sent are stored by digest here, so the journal
+	// keeps only their descriptions (pictures P1).
+	if err = a.factoryStorePictures(&resolved); err != nil {
+		return FactoryItem{}, err
+	}
 	return a.store.CreateResolvedFrom(req, resolved, p, time.Now().UTC())
 }
 
@@ -652,6 +657,11 @@ func (a *factoryAPI) CreateDraftAuthorized(req, resolved FactoryCreate, p factor
 	scoped := p.scoped(req.RequestID)
 	req.RequestID = scoped
 	resolved.RequestID = scoped
+	// The pictures the draft carries are stored by digest before the append, so
+	// the journal keeps only their descriptions (pictures P1).
+	if err := a.factoryStorePictures(&resolved); err != nil {
+		return FactoryItem{}, err
+	}
 	replay := a.priorRequest(scoped)
 	item, err := a.store.CreateAuthorized(req, resolved, p, time.Now().UTC())
 	if err != nil {
@@ -739,6 +749,11 @@ func (a *factoryAPI) ReplaceDraftAuthorized(id string, req, resolved FactoryCrea
 	request := p.scoped(req.RequestID)
 	req.RequestID = request
 	resolved.RequestID = request
+	// A replacement that sends pictures stores their bytes by digest; leaving the
+	// field out keeps the draft's existing pictures (pictures P1).
+	if err := a.factoryStorePictures(&resolved); err != nil {
+		return FactoryItem{}, err
+	}
 	return a.store.ReplaceDraft(id, request, expectedVersion, req, resolved, submission, p, time.Now().UTC())
 }
 
@@ -1505,7 +1520,9 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 	})
 	s.mux.HandleFunc("POST /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
 		var body FactoryCreate
-		if !factoryDecode(w, r, &body) {
+		// This is the one HTTP route that creates a draft, and a draft may
+		// carry pictures beside its text (pictures P1).
+		if !factoryDecodeLimit(w, r, &body, factoryCreateBodyLimit) {
 			return
 		}
 		// A dry run answers what this call would store and writes nothing
@@ -2056,9 +2073,16 @@ func (s *Server) factoryRequireRegisteredProject(w http.ResponseWriter, root str
 }
 
 func factoryDecode(w http.ResponseWriter, r *http.Request, dst any) bool {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, factoryRequestLimit+1))
-	if len(raw) > factoryRequestLimit {
-		factoryWriteError(w, fmt.Errorf("%w: body exceeds 2 MiB", errFactoryTooLarge), "", 0)
+	return factoryDecodeLimit(w, r, dst, factoryRequestLimit)
+}
+
+// factoryDecodeLimit decodes a factory request body under limit. The routes
+// that create or update a draft pass factoryCreateBodyLimit, so the pictures a
+// draft may carry beside its text fit; every other route keeps the request limit.
+func factoryDecodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int) bool {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
+	if len(raw) > limit {
+		factoryWriteError(w, fmt.Errorf("%w: body exceeds %d MiB", errFactoryTooLarge, limit>>20), "", 0)
 		return false
 	}
 	if err != nil {

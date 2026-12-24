@@ -751,6 +751,9 @@ func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly 
 	// lower or change what was approved.
 	approval.AcceptanceCriteria = factoryCloneResolvedCriteria(previous.AcceptanceCriteria)
 	approval.AcceptanceCriteriaDigest = previous.AcceptanceCriteriaDigest
+	// A route change moves the route, not the pictures the work was approved
+	// with: they ride along verbatim, like the plan and its hash.
+	approval.Pictures = factoryClonePictures(previous.Pictures)
 	approval.RouteOnly = routeOnly
 	i.Approvals = append(i.Approvals, approval)
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "route_changed", Message: factoryRouteChangeMessage(previous.Config, approval.Config)})

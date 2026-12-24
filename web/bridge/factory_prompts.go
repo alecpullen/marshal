@@ -713,6 +713,32 @@ func factorySourcePrompt(itemID string, revision uint64, role string, from *Fact
 	return sentence + "\n"
 }
 
+// factoryPicturesPrompt lists the approved pictures both roles are given: the
+// path the seed wrote in the checkout beside the plan and the one-line
+// description (pictures P2). The wording is fixed; only the list varies. An
+// approval with no pictures renders nothing at all.
+func factoryPicturesPrompt(itemID string, pictures []FactoryPicture, kind string) string {
+	if len(pictures) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Approved pictures:\n")
+	for _, p := range pictures {
+		path := factorySeedFilePath(itemID, "pictures/"+p.Name)
+		if about := strings.TrimSpace(p.About); about != "" {
+			fmt.Fprintf(&b, "- %s — %s\n", path, about)
+		} else {
+			fmt.Fprintf(&b, "- %s\n", path)
+		}
+	}
+	if kind == "review" {
+		b.WriteString("Open each picture with image.view and compare the rendered screen with it.\n")
+	} else {
+		b.WriteString("Build what these pictures show.\n")
+	}
+	return b.String()
+}
+
 // factoryBuiltOnSection renders what a stacked item's reviewer is told it builds
 // on: one paragraph per need, then the bound of the review. An empty list
 // renders nothing at all, so an item with no needs has the prompt it always had.
@@ -1369,6 +1395,12 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 	// reviewer on the pushed head while those checks are still running.
 	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
 	b.WriteString(factorySourcePrompt(item.ID, a.Revision, "Spec", a.SpecFrom))
+	if effect.Kind == "implement" || effect.Kind == "review" {
+		// Both workers are given the approved pictures the seed committed beside
+		// the plan (pictures P2). An item with none renders nothing, so every
+		// prompt that had no pictures keeps the bytes it had.
+		b.WriteString(factoryPicturesPrompt(item.ID, a.Pictures, effect.Kind))
+	}
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		b.WriteString(factoryReviewerVerifyPrompt)

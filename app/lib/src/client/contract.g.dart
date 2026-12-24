@@ -10978,6 +10978,169 @@ class FactorySourceRefresh {
   }
 }
 
+/// FactoryPicture is one picture an approved plan is built from (pictures P1).
+class FactoryPicture {
+  const FactoryPicture({
+    required this.name,
+    this.about,
+    required this.sha256,
+    required this.bytes,
+  });
+
+  /// Name is its file name: letters, digits, dots and dashes, ending in
+  /// .png, .jpg or .jpeg, and unique within the draft.
+  final String name;
+  /// About is one line saying what it shows.
+  final String? about;
+  final String sha256;
+  final int bytes;
+
+  factory FactoryPicture.fromJson(Map<String, dynamic> json) {
+    return FactoryPicture(
+      name: json['name'] as String,
+      about: json['about'] as String?,
+      sha256: json['sha256'] as String,
+      bytes: (json['bytes'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    if (about != null) {
+      json['about'] = about;
+    }
+    json['sha256'] = sha256;
+    json['bytes'] = bytes;
+    return json;
+  }
+}
+
+/// FactoryPictureUpload is a picture as a client sends it with a draft.
+class FactoryPictureUpload {
+  const FactoryPictureUpload({
+    required this.name,
+    this.about,
+    required this.data,
+  });
+
+  final String name;
+  final String? about;
+  /// Data is the file, in base64.
+  final List<int> data;
+
+  factory FactoryPictureUpload.fromJson(Map<String, dynamic> json) {
+    return FactoryPictureUpload(
+      name: json['name'] as String,
+      about: json['about'] as String?,
+      data: _list(
+        json['data'],
+        (value) => (value as num).toInt(),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    if (about != null) {
+      json['about'] = about;
+    }
+    json['data'] = data;
+    return json;
+  }
+}
+
+/// FactoryShot is one rendered screen a round left behind (P3, P4).
+class FactoryShot {
+  const FactoryShot({
+    required this.screen,
+    required this.case_,
+    required this.width,
+    required this.theme,
+    this.before,
+    this.after,
+  });
+
+  /// Screen, Case, Width and Theme say what was rendered: "work item",
+  /// "ready", 390, "dark".
+  final String screen;
+  final String case_;
+  final int width;
+  final String theme;
+  /// Before and After are the pictures' digests, "" where there is none.
+  final String? before;
+  final String? after;
+
+  factory FactoryShot.fromJson(Map<String, dynamic> json) {
+    return FactoryShot(
+      screen: json['screen'] as String,
+      case_: json['case'] as String,
+      width: (json['width'] as num).toInt(),
+      theme: json['theme'] as String,
+      before: json['before'] as String?,
+      after: json['after'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['screen'] = screen;
+    json['case'] = case_;
+    json['width'] = width;
+    json['theme'] = theme;
+    if (before != null) {
+      json['before'] = before;
+    }
+    if (after != null) {
+      json['after'] = after;
+    }
+    return json;
+  }
+}
+
+/// FactoryPictures is GET /api/factory/items/{id}/pictures.
+class FactoryPictures {
+  const FactoryPictures({
+    required this.approved,
+    required this.shots,
+    this.round,
+  });
+
+  final List<FactoryPicture> approved;
+  final List<FactoryShot> shots;
+  /// Round is the round Shots came from, 0 when there are none.
+  final int? round;
+
+  factory FactoryPictures.fromJson(Map<String, dynamic> json) {
+    return FactoryPictures(
+      approved: _list(
+        json['approved'],
+        (value) => _object(value, FactoryPicture.fromJson),
+      ),
+      shots: _list(
+        json['shots'],
+        (value) => _object(value, FactoryShot.fromJson),
+      ),
+      round: (json['round'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['approved'] = [
+      for (final value in approved) value.toJson(),
+    ];
+    json['shots'] = [
+      for (final value in shots) value.toJson(),
+    ];
+    if (round != null) {
+      json['round'] = round;
+    }
+    return json;
+  }
+}
+
 class FactoryCreate {
   const FactoryCreate({
     required this.requestID,
@@ -10997,6 +11160,8 @@ class FactoryCreate {
     this.submissionID,
     this.priority,
     this.acceptanceCriteria,
+    this.pictureUploads,
+    this.pictures,
   });
 
   final String requestID;
@@ -11047,6 +11212,17 @@ class FactoryCreate {
   /// D4). It is optional, so a prose-only plan — and every draft written
   /// before criteria existed — stores exactly the bytes it always did.
   final List<FactoryAcceptanceCriterion>? acceptanceCriteria;
+  /// PictureUploads are the pictures a client sends with a draft (pictures
+  /// P1). They are a request option only: the bridge stores each picture's
+  /// bytes by digest and journals its description in Pictures, so a journal
+  /// never carries a picture's bytes. Leaving the field out of an update
+  /// keeps the draft's pictures; an empty list removes them.
+  final List<FactoryPictureUpload>? pictureUploads;
+  /// Pictures are the pictures stored with the draft: name, description and
+  /// digest. They are part of what is approved, so a changed picture is a
+  /// changed draft. Optional, so every draft before pictures existed keeps
+  /// its bytes.
+  final List<FactoryPicture>? pictures;
 
   factory FactoryCreate.fromJson(Map<String, dynamic> json) {
     return FactoryCreate(
@@ -11093,6 +11269,14 @@ class FactoryCreate {
       acceptanceCriteria: _listOrNull(
         json['acceptanceCriteria'],
         (value) => _object(value, FactoryAcceptanceCriterion.fromJson),
+      ),
+      pictureUploads: _listOrNull(
+        json['pictureUploads'],
+        (value) => _object(value, FactoryPictureUpload.fromJson),
+      ),
+      pictures: _listOrNull(
+        json['pictures'],
+        (value) => _object(value, FactoryPicture.fromJson),
       ),
     );
   }
@@ -11142,6 +11326,16 @@ class FactoryCreate {
         for (final value in acceptanceCriteria!) value.toJson(),
       ];
     }
+    if (pictureUploads != null) {
+      json['pictureUploads'] = [
+        for (final value in pictureUploads!) value.toJson(),
+      ];
+    }
+    if (pictures != null) {
+      json['pictures'] = [
+        for (final value in pictures!) value.toJson(),
+      ];
+    }
     return json;
   }
 }
@@ -11164,6 +11358,7 @@ class FactoryApproval {
     this.implementerPoolRoutes,
     this.acceptanceCriteria,
     this.acceptanceCriteriaDigest,
+    this.pictures,
   });
 
   final int revision;
@@ -11219,6 +11414,10 @@ class FactoryApproval {
   /// keeps its bytes.
   final List<FactoryResolvedAcceptanceCriterion>? acceptanceCriteria;
   final String? acceptanceCriteriaDigest;
+  /// Pictures are the draft's approved pictures, copied when the draft is
+  /// approved. They ride into the approval hash only when there are any, so
+  /// every approval without pictures keeps the digest it had.
+  final List<FactoryPicture>? pictures;
 
   factory FactoryApproval.fromJson(Map<String, dynamic> json) {
     return FactoryApproval(
@@ -11265,6 +11464,10 @@ class FactoryApproval {
         (value) => _object(value, FactoryResolvedAcceptanceCriterion.fromJson),
       ),
       acceptanceCriteriaDigest: json['acceptanceCriteriaDigest'] as String?,
+      pictures: _listOrNull(
+        json['pictures'],
+        (value) => _object(value, FactoryPicture.fromJson),
+      ),
     );
   }
 
@@ -11309,6 +11512,11 @@ class FactoryApproval {
     }
     if (acceptanceCriteriaDigest != null) {
       json['acceptanceCriteriaDigest'] = acceptanceCriteriaDigest;
+    }
+    if (pictures != null) {
+      json['pictures'] = [
+        for (final value in pictures!) value.toJson(),
+      ];
     }
     return json;
   }

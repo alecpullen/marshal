@@ -3,7 +3,9 @@ import 'dart:async';
 import '../../model/agent_options_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/inbox_model.dart' as inbox;
+import '../../model/marshal_watch_model.dart' show MarshalWatchModel;
 import '../../model/nav_model.dart' show projectName;
+import '../../model/now_model.dart' show NowEntry;
 import '../../model/place.dart';
 import '../../model/session_access_model.dart';
 import '../../model/stack_store.dart';
@@ -11,16 +13,19 @@ import '../../model/talk_desk.dart';
 import '../../model/talk_start_model.dart';
 import '../../model/thread_paper.dart';
 import '../../model/thread_press.dart';
+import '../../model/thread_progress.dart';
 import '../../model/thread_saves.dart';
 import '../../model/thread_view_state.dart';
 import '../../model/transcript_reading.dart' show spanWords;
 import '../../model/threads_model.dart';
 import '../inbox/answerable_ask.dart' show AnswerAsk;
 import '../kit/kit.dart';
+import '../shared/item_link.dart';
 import '../shared/start_frame.dart';
 import '../thread/thread_composer.dart';
 import '../thread/transcript.dart';
 import 'talk_documents.dart';
+import 'talk_items.dart';
 import 'talk_list.dart';
 import 'talk_plans.dart';
 
@@ -252,7 +257,12 @@ class TalkPage extends StatefulWidget {
     this.storeFor,
     this.state,
     this.documents = false,
+    this.work,
   });
+
+  /// What the Studio holds about the thread's work items; null where there is
+  /// no factory to hold any.
+  final TalkWork? work;
 
   /// Whether this is the page of the thread's documents, for a window with no
   /// room for them beside the talk.
@@ -287,6 +297,13 @@ class _TalkPageState extends State<TalkPage> {
   bool _running = false;
   ThreadPaper? _paper;
   ThreadPress? _press;
+  ThreadProgressModel? _progress;
+
+  /// Moves on when the items a sheet may be showing are drawn again.
+  final _drawn = ValueNotifier<int>(0);
+
+  /// Whether every ask of the thread's items is drawn, not only the first.
+  bool _allAsks = false;
 
   /// Moves on when the keyboard is asked into the message box.
   final _typing = ValueNotifier<int>(0);
@@ -305,7 +322,17 @@ class _TalkPageState extends State<TalkPage> {
     _threads.removeListener(_changed);
     _release();
     _typing.dispose();
+    _drawn.dispose();
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(TalkPage old) {
+    super.didUpdateWidget(old);
+    // After the frame: an open sheet is not rebuilt while this one is.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _drawn.value++;
+    });
   }
 
   void _changed() {
@@ -333,6 +360,8 @@ class _TalkPageState extends State<TalkPage> {
     final (host: host, thread: thread) = entry;
     _paper ??= widget.desk.paperFor(host, thread.id);
     _press ??= widget.desk.pressFor(host, thread.id);
+    final progress = _progress ??= widget.desk.progressFor(host, thread.id);
+    progress.follow(thread);
     final session = thread.sessionID ?? '';
     final running = thread.state == ThreadState.threadWorking;
     if (session.isNotEmpty && session != _session) {
@@ -368,7 +397,12 @@ class _TalkPageState extends State<TalkPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([widget.desk.store, ?_paper, ?_press]),
+    listenable: Listenable.merge([
+      widget.desk.store,
+      ?_paper,
+      ?_press,
+      ?_progress,
+    ]),
     builder: (context, _) => LayoutBuilder(
       builder: (context, box) => _page(
         context,
@@ -403,7 +437,14 @@ class _TalkPageState extends State<TalkPage> {
             entry,
             onDeleted: () => widget.onOpen(const Place.talk()),
           );
+    final items = entry?.thread.items ?? const <ThreadItem>[];
     final actions = [
+      if (beside && items.isNotEmpty)
+        Btn(
+          talkItemCount(items),
+          icon: Glyphs.list_bullet,
+          onTap: () => _showItems(entry!.host),
+        ),
       if (beside && written && paper.closed)
         Btn(
           paper.summary,
@@ -462,7 +503,27 @@ class _TalkPageState extends State<TalkPage> {
                 Space.s12,
                 0,
               ),
-              child: _documentsRow(context, paper),
+              child: _opener(
+                context,
+                Glyphs.doc_text,
+                paper.summary,
+                _openDocuments,
+              ),
+            ),
+          if (items.isNotEmpty && !beside)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.s12,
+                Space.s8,
+                Space.s12,
+                0,
+              ),
+              child: _opener(
+                context,
+                Glyphs.list_bullet,
+                talkItemsWords(widget.work, entry!.host, items),
+                () => _showItems(entry.host),
+              ),
             ),
           Expanded(child: _body(context, entry, beside)),
         ],
@@ -480,24 +541,58 @@ class _TalkPageState extends State<TalkPage> {
     );
   }
 
-  /// The row at the top of a narrow thread that opens its documents.
-  Widget _documentsRow(BuildContext context, ThreadPaper paper) {
+  /// A row at the top of a narrow thread: to its documents, or to its items.
+  Widget _opener(
+    BuildContext context,
+    IconData icon,
+    String words,
+    VoidCallback open,
+  ) {
     final e = Ember.of(context);
     return Box.flush(
-      onTap: _openDocuments,
+      onTap: open,
       child: Padding(
         padding: const EdgeInsets.all(Space.s12),
         child: Row(
           children: [
-            Icon(Glyphs.doc_text, size: Sizes.iconRow, color: e.muted),
+            Icon(icon, size: Sizes.iconRow, color: e.muted),
             const SizedBox(width: Space.s8),
-            Expanded(child: Text(paper.summary, style: e.bodyStrong)),
+            Expanded(child: Text(words, style: e.bodyStrong)),
             Icon(Glyphs.chevron_right, size: Sizes.iconInline, color: e.faint),
           ],
         ),
       ),
     );
   }
+
+  /// The thread's work items, over the talk, each a link to its page.
+  Future<void> _showItems(String host) => Sheet.showLive<void>(
+    context,
+    listenable: Listenable.merge([_threads, _drawn]),
+    build: (sheet) {
+      final thread = _threads.entry(host, widget.id)?.thread;
+      final items = thread?.items ?? const <ThreadItem>[];
+      return Sheet(
+        title: 'Work items',
+        child: items.isEmpty
+            ? const StateMessage.empty(
+                message: 'This thread has no work items.',
+              )
+            : TalkItemList(
+                host: host,
+                items: items,
+                work: widget.work,
+                onOpen: (id) {
+                  Navigator.of(sheet, rootNavigator: true).pop();
+                  _openItem(host, id);
+                },
+              ),
+      );
+    },
+  );
+
+  void _openItem(String host, String id) =>
+      widget.onOpen(itemLink(context, host, id));
 
   void _openDocuments() => widget.onOpen(
     Place.talk(host: widget.host, id: widget.id, documents: true),
@@ -548,6 +643,87 @@ class _TalkPageState extends State<TalkPage> {
 
   static String _capital(String words) =>
       words.isEmpty ? words : words[0].toUpperCase() + words.substring(1);
+
+  /// One block of progress lines, folded where it is long.
+  Widget _lines(
+    ThreadViewState view,
+    String turn,
+    List<ProgressEntry> lines,
+    bool named,
+  ) {
+    final key = 'updates:$turn';
+    return ListenableBuilder(
+      listenable: view,
+      builder: (context, _) {
+        final open = view.openChoice(key) ?? false;
+        final now = widget.now ?? widget.desk.store.now;
+        return ProgressLines(
+          open: open,
+          onToggle: () {
+            // Opening is reading: nothing moves under the person.
+            view.following = false;
+            view.setOpen(key, !open);
+          },
+          lines: [
+            for (final line in lines)
+              ProgressLine(
+                time: MarshalWatchModel.clock(line.at, now),
+                name: named ? line.title : null,
+                text: line.text,
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// The lines that follow each turn, placed by their time.
+  Widget? Function(BuildContext, String) _updates(
+    StackStore store,
+    ThreadViewState view,
+    List<ProgressEntry> lines,
+    bool named,
+  ) {
+    Map<String, List<ProgressEntry>>? placed;
+    var at = -1;
+    return (context, turn) {
+      if (at != store.rev) {
+        at = store.rev;
+        placed = progressByTurn(store, lines);
+      }
+      final here = placed![turn];
+      return here == null ? null : _lines(view, turn, here, named);
+    };
+  }
+
+  /// What follows the last turn: lines no turn took, the plans' card and the
+  /// asks of the thread's items.
+  Widget? _tail(
+    StackStore store,
+    ThreadViewState view,
+    List<ProgressEntry> lines, {
+    required bool named,
+    required Widget? card,
+    required List<NowEntry> waiting,
+  }) {
+    final unplaced = progressByTurn(store, lines)[''];
+    if (unplaced == null && waiting.isEmpty) return card;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (unplaced != null) _lines(view, '', unplaced, named),
+        ?card,
+        if (waiting.isNotEmpty)
+          TalkItemAsks(
+            work: widget.work!,
+            entries: waiting,
+            all: _allAsks,
+            onShowAll: () => setState(() => _allAsks = true),
+            onOpen: _openItem,
+          ),
+      ],
+    );
+  }
 
   Widget _body(BuildContext context, TalkEntry? entry, bool beside) {
     final e = Ember.of(context);
@@ -616,7 +792,17 @@ class _TalkPageState extends State<TalkPage> {
             onKeepTalking: () => _typing.value++,
           );
 
+    final items = thread.items ?? const <ThreadItem>[];
+    final work = widget.work;
+    final waiting = closed || work == null || items.isEmpty
+        ? const <NowEntry>[]
+        : work.waiting(host, items);
+    if (waiting.isNotEmpty) work!.configure(context);
+    final progress = _progress;
+    final lines = progress?.lines ?? const <ProgressEntry>[];
+
     final note = [
+      if (thread.done ?? false) 'Every work item has merged or closed.',
       if (thread.restartedAt != null)
         'This thread was started again, and its earlier turns are gone.',
       if (thread.state == ThreadState.threadFailed) thread.line,
@@ -633,8 +819,18 @@ class _TalkPageState extends State<TalkPage> {
                       : card ?? StateMessage.empty(message: thread.line),
                 )
               : Transcript(
-                  tail: card,
-                  restAtTail: card != null,
+                  turnFooter: lines.isEmpty
+                      ? null
+                      : _updates(store, view, lines, items.length > 1),
+                  tail: _tail(
+                    store,
+                    view,
+                    lines,
+                    named: items.length > 1,
+                    card: card,
+                    waiting: waiting,
+                  ),
+                  restAtTail: card != null || waiting.isNotEmpty,
                   workHeading: (ids, duration) => _saved(ids, duration, beside),
                   store: store,
                   view: view,
@@ -668,6 +864,32 @@ class _TalkPageState extends State<TalkPage> {
                   ],
                   for (final line in note) ...[
                     Text(line, style: e.small.tint(e.muted)),
+                    const SizedBox(height: Space.s8),
+                  ],
+                  if (progress?.loading ?? false) ...[
+                    Text(
+                      'Reading the updates on its work items…',
+                      style: e.small.tint(e.muted),
+                    ),
+                    const SizedBox(height: Space.s8),
+                  ],
+                  if (progress?.failure != null) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'The updates on its work items could not be '
+                            'read.',
+                            style: e.small.tint(e.muted),
+                          ),
+                        ),
+                        const SizedBox(width: Space.s8),
+                        Btn(
+                          'Try again',
+                          onTap: () => unawaited(progress!.retry()),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: Space.s8),
                   ],
                   if (closed)

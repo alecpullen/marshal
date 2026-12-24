@@ -265,6 +265,10 @@ bool revealNode(StackStore store, ThreadViewState view, String nodeId) {
 /// It follows the live end while the user is at the end. Scrolling up stops
 /// following and shows one "Jump to live" control carrying the live headline;
 /// returning to the end, or taking that control, resumes (decision 6).
+/// Whether [store] has read its session and it holds nothing to draw.
+bool saidNothing(StackStore store, ThreadViewState view) =>
+    store.status == StackStatus.ready && flattenRows(store, view).isEmpty;
+
 class Transcript extends StatefulWidget {
   const Transcript({
     super.key,
@@ -1434,6 +1438,10 @@ class _TranscriptState extends State<Transcript> {
         tool.running?.output,
       ]);
     }
+    if (widget.store.wakeUp(id) case final wake?) {
+      final open = widget.view.openChoice(promptKey(id)) ?? false;
+      return open ? wake.text : wake.words;
+    }
     if (item?.kind == ReadingKind.prompt) {
       final content = node.message?.content ?? '';
       final job = _jobFor(item!);
@@ -2057,6 +2065,13 @@ class _Row extends StatelessWidget {
           if ((message.contentType ?? '').trim().toLowerCase() == 'steering') {
             return _SteeringRow(text: message.content);
           }
+          if (store.wakeUp(node.id) case final wake?) {
+            return _WakeUp(
+              wake: wake,
+              open: view.openChoice(promptKey(node.id)) ?? false,
+              onTap: (open) => onDisclose?.call(promptKey(node.id), open),
+            );
+          }
           final header = turnHeader?.call(context, node);
           if (header != null) return header;
           // A report that arrived as a message is not the person's words.
@@ -2473,6 +2488,41 @@ class _SubagentLink extends StatelessWidget {
 
 /// A user's mid-turn steering, signed and drawn apart from a turn prompt and
 /// neutrally apart from a failure.
+/// A turn the daemon started because work items asked something
+/// (marshal-threads T31): one line in place of a prompt, which opens to what
+/// was asked. It is never drawn as the person's words.
+class _WakeUp extends StatelessWidget {
+  const _WakeUp({required this.wake, required this.open, required this.onTap});
+
+  final ThreadWake wake;
+  final bool open;
+  final ValueChanged<bool> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        WorkLine(words: wake.words, open: open, onTap: () => onTap(!open)),
+        if (open)
+          for (final each in wake.asked)
+            Padding(
+              padding: const EdgeInsets.only(bottom: Space.s8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(each.title, style: e.small.tint(e.fg)),
+                  if (each.words.isNotEmpty)
+                    Text(each.words, style: e.small.tint(e.muted)),
+                ],
+              ),
+            ),
+      ],
+    );
+  }
+}
+
 class _SteeringRow extends StatelessWidget {
   const _SteeringRow({required this.text});
 

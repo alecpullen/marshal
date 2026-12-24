@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import '../../model/age.dart';
 import '../../model/factory_priority.dart';
+import '../../model/factory_store.dart';
 import '../../model/factory_usage_model.dart';
 import '../../model/inbox_model.dart' as model;
 import '../../model/model_choices.dart';
@@ -12,7 +14,10 @@ import '../../model/pulls_model.dart';
 import '../../model/thread_ref.dart';
 import '../../model/thread_view_state.dart' show Density;
 import '../../model/work_item_model.dart';
+import '../../model/worker_follow.dart';
+import '../floor/followed_worker.dart';
 import '../floor/parked_transcript_body.dart';
+import '../floor/worker_page.dart' show storedStateWord;
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../shared/phone_back.dart';
@@ -206,6 +211,8 @@ class WorkItemScreen extends StatefulWidget {
     this.onWithdrawPlanChange,
     this.onReproposePlanChange,
     this.parkedTranscriptFor,
+    this.factory,
+    this.liveTranscriptFor,
     this.density = Density.reading,
     this.askDraft,
     this.holds,
@@ -233,6 +240,15 @@ class WorkItemScreen extends StatefulWidget {
   /// Studio cannot read one rather than drawing an empty one.
   final ParkedTranscriptStore Function(String host, String agentId)?
   parkedTranscriptFor;
+
+  /// The store the item came from, so the Transcript tab follows its worker
+  /// as it starts and parks.
+  final FactoryStore? factory;
+
+  /// Draws a running worker's live conversation in the Transcript tab. Null
+  /// leaves the tab a way into the worker's own page.
+  final Widget Function(ThreadRef thread, String emptyMessage)?
+  liveTranscriptFor;
 
   /// The density the transcript opens at.
   final Density density;
@@ -1678,21 +1694,56 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         reason: 'This Studio cannot read a parked worker’s transcript.',
       );
     }
-    return _WorkerTranscript(
-      key: ValueKey('worker-transcript:${worker.agentID}:${worker.sessionID}'),
-      build: () => build(widget.item.host, worker.agentID),
-      onOpenChanges: (_, _) => setState(() => _tab = 2),
-      density: widget.density,
-      now: _now,
-      host: widget.item.host,
-      live: () => StateMessage.empty(
-        message: 'The worker is running live.',
-        action: widget.onOpenWorker == null
-            ? null
-            : StateAction(
-                'Open worker',
-                onTap: () => widget.onOpenWorker!(worker),
-              ),
+    final factory = widget.factory;
+    // A transcript scrolls itself, so inside the page it needs a height.
+    return SizedBox(
+      height: math.max(
+        Layout.inspector,
+        MediaQuery.sizeOf(context).height * 2 / 3,
+      ),
+      child: FollowedWorker(
+        key: ValueKey('worker-transcript:${worker.agentID}'),
+        create: () => WorkerFollower(
+          host: widget.item.host,
+          id: worker.agentID,
+          factory: factory,
+          density: widget.density,
+          store: build(widget.item.host, worker.agentID),
+        ),
+        builder: (context, follower) {
+          final store = follower.store;
+          final record = follower.record;
+          final view = follower.view;
+          final live = widget.liveTranscriptFor;
+          final placed = (record?.item.placement?.name ?? '').trim();
+          return ParkedTranscriptBody(
+            store: store,
+            view: view,
+            density: widget.density,
+            now: _now,
+            host: placed.isEmpty ? widget.item.host : placed,
+            what: 'The worker’s transcript',
+            stateWord: storedStateWord(record),
+            factory: factory,
+            onOpenChanges: (_, _) => setState(() => _tab = 2),
+            live: () => live != null && record != null
+                ? live(
+                    workerThreadOf(widget.item.host, record, _now),
+                    workerWaitingWords(record),
+                  )
+                : Center(
+                    child: StateMessage.empty(
+                      message: 'The worker is running live.',
+                      action: widget.onOpenWorker == null
+                          ? null
+                          : StateAction(
+                              'Open worker',
+                              onTap: () => widget.onOpenWorker!(worker),
+                            ),
+                    ),
+                  ),
+          );
+        },
       ),
     );
   }
@@ -1827,50 +1878,4 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       ),
     };
   }
-}
-
-/// Owns the read of one worker's stored transcript for the life of the tab
-/// (D11): the Floor's parked-worker widget, with its store disposed when the
-/// worker changes.
-class _WorkerTranscript extends StatefulWidget {
-  const _WorkerTranscript({
-    super.key,
-    required this.build,
-    required this.density,
-    required this.now,
-    required this.host,
-    required this.live,
-    this.onOpenChanges,
-  });
-
-  final void Function(String host, String itemID)? onOpenChanges;
-  final ParkedTranscriptStore Function() build;
-  final Density density;
-  final DateTime now;
-  final String host;
-  final Widget Function() live;
-
-  @override
-  State<_WorkerTranscript> createState() => _WorkerTranscriptState();
-}
-
-class _WorkerTranscriptState extends State<_WorkerTranscript> {
-  late final ParkedTranscriptStore _store = widget.build();
-
-  @override
-  void dispose() {
-    _store.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => ParkedTranscriptBody(
-    store: _store,
-    density: widget.density,
-    now: widget.now,
-    host: widget.host,
-    what: 'The worker’s transcript',
-    live: widget.live,
-    onOpenChanges: widget.onOpenChanges,
-  );
 }

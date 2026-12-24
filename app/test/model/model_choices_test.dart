@@ -124,15 +124,17 @@ void main() {
       expect(spec.toJson(), raw);
       expect(spec.isEmpty, isFalse);
       // Option values that are not strings are ignored.
-      expect(RouteSpec.of({'agent': 'claude', 'options': {'model': 7}}).options,
-          isEmpty);
+      expect(
+        RouteSpec.of({
+          'agent': 'claude',
+          'options': {'model': 7},
+        }).options,
+        isEmpty,
+      );
     });
 
     test('names an external agent', () {
-      expect(
-        const RouteSpec(agent: 'claude').label,
-        'claude',
-      );
+      expect(const RouteSpec(agent: 'claude').label, 'claude');
       expect(
         const RouteSpec(agent: 'claude', options: {'model': 'haiku'}).label,
         'claude (haiku)',
@@ -147,21 +149,14 @@ void main() {
       expect(
         const RouteSpec(
           agent: 'claude',
-          options: {
-            'model': 'haiku',
-            'effort': 'low',
-            'sandbox': 'read-only',
-          },
+          options: {'model': 'haiku', 'effort': 'low', 'sandbox': 'read-only'},
         ).label,
         'claude (haiku, low, read-only)',
       );
     });
 
     test('choosing a model replaces the agent', () {
-      const spec = RouteSpec(
-        agent: 'claude',
-        options: {'model': 'haiku'},
-      );
+      const spec = RouteSpec(agent: 'claude', options: {'model': 'haiku'});
       final next = spec.copyWith(model: 'local/qwen3');
       expect(next.agent, '');
       expect(next.options, isEmpty);

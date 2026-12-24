@@ -800,6 +800,24 @@ type FactoryReport struct {
 	// report did not mention the id. It is omitted when empty and appended
 	// last, so a report journalled before it existed keeps its bytes.
 	FindingResponses []FindingResponse `json:"findingResponses,omitempty"`
+	// PlainSummary is what changed and what is left, in two plain sentences.
+	PlainSummary string `json:"plainSummary,omitempty"`
+	// Steps is what the report says of each plan step, by number, each once.
+	Steps []FactoryStepReport `json:"steps,omitempty"`
+}
+
+// FactoryStepReport is what an implementer's report says of one plan step.
+type FactoryStepReport struct {
+	// Number is the N of the plan's `## Task N` heading.
+	Number int `json:"number"`
+	// State is "done" or "left".
+	State string `json:"state"`
+}
+
+// FactoryStepCommit is the first commit that named a plan step, and when it was made.
+type FactoryStepCommit struct {
+	Number int       `json:"number"`
+	At     time.Time `json:"at"`
 }
 
 // FactoryNarration is the engineer's account of the change: the issue and the
@@ -986,6 +1004,9 @@ type FactoryRound struct {
 	// D6, fresh-ci-run). It is omitted when no read was made, so a round
 	// journalled before it existed replays unchanged.
 	TargetHead string `json:"targetHead,omitempty"`
+	// StepCommits is the plan steps the branch's commits name at the end of the
+	// turn.
+	StepCommits []FactoryStepCommit `json:"stepCommits,omitempty"`
 }
 
 // FactoryOCRCoverage is the bounded coverage of one OCR run: counts and
@@ -1331,6 +1352,8 @@ type FactoryOutcome struct {
 	// the item, appended last and omitted otherwise, so every other outcome
 	// keeps the bytes it always wrote.
 	Verification []FactoryCriterionEvidence `json:"verification,omitempty"`
+	// StepCommits is the plan steps the branch's commits name at the end of the turn.
+	StepCommits []FactoryStepCommit `json:"stepCommits,omitempty"`
 	// FailureCode is the machine-readable reason a worker effect's result was
 	// refused (factory stop recovery R3, D3). A bridge-internal carrier, never
 	// on the wire: CompleteFactoryEffect copies it onto the effect's own
@@ -2306,10 +2329,11 @@ type FactoryVerificationProfileView struct {
 	Reason              string   `json:"reason,omitempty"`
 }
 
-// FactoryEffectiveRoute is one route in the canonical {model, thinking} shape,
-// resolved from whatever shape it was stored in. ResolvedFrom is "profile" when
-// the stored route was the preset era's profile and the model came from the
-// project's configuration rather than from the route itself.
+// FactoryEffectiveRoute is one route in the canonical shape, resolved from
+// whatever shape it was stored in: {model, thinking} for a Marshal model, or
+// {agent, options} for an external agent (Model is "" then). ResolvedFrom is
+// "profile" when the stored route was the preset era's profile and the model
+// came from the project's configuration rather than from the route itself.
 type FactoryEffectiveRoute struct {
 	Model        string `json:"model"`
 	Thinking     string `json:"thinking,omitempty"`

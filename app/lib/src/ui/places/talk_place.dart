@@ -1,6 +1,7 @@
 import '../../model/place.dart';
 import '../../model/talk_desk.dart';
 import '../kit/kit.dart';
+import '../marshal/talk_items.dart';
 import '../marshal/talk_list.dart';
 import '../marshal/talk_page.dart';
 import '../scope/studio_scope.dart';
@@ -19,7 +20,11 @@ class TalkPlaceHost extends StatelessWidget {
     required this.desk,
     required this.navigation,
     required this.watch,
+    this.work,
   });
+
+  /// The work items the open thread shows as its own.
+  final TalkWork? work;
 
   final Place place;
   final TalkDesk desk;
@@ -77,6 +82,7 @@ class TalkPlaceHost extends StatelessWidget {
             host: shown.host,
             id: id,
             documents: shown.documents,
+            work: work,
             onOpen: navigation.go,
             asks: services.attention.inbox.asks,
             onAnswer: services.attention.inbox.answer,

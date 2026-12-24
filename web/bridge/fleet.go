@@ -2448,6 +2448,13 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 			params["externalAgentOptions"] = opts.AgentOptions
 		}
 		if opts.AgentProject != "" {
+			// Record which project this checkout was cut for before the session
+			// asks to run on its permission: internal/app honors the claim only
+			// for the pairing written here.
+			if err := recordAgentProject(f.stateDir, a.ID, workDir, opts.AgentProject); err != nil {
+				f.stopAgent(a.ID)
+				return "", err
+			}
 			params["externalAgentProject"] = opts.AgentProject
 		}
 	}

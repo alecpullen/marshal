@@ -173,31 +173,46 @@ class _DocumentPanelState extends State<DocumentPanel> {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     _goToChange();
+    final close = widget.onClose == null
+        ? null
+        : IconBtn(
+            Glyphs.xmark,
+            tooltip: 'Close the documents',
+            onTap: widget.onClose,
+          );
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s8, 0),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Tabs(
-                  tabs: widget.tabs,
-                  index: widget.index,
-                  onChanged: widget.onTab,
+        // With no documents to name there is no row of tabs, only the way
+        // out.
+        if (widget.tabs.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s16,
+              Space.s8,
+              Space.s8,
+              0,
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Tabs(
+                    tabs: widget.tabs,
+                    index: widget.index,
+                    onChanged: widget.onTab,
+                  ),
                 ),
-              ),
-              if (widget.onClose != null)
-                IconBtn(
-                  Glyphs.xmark,
-                  tooltip: 'Close the documents',
-                  onTap: widget.onClose,
-                ),
-            ],
+                ?close,
+              ],
+            ),
           ),
-        ),
-        const Hairline(),
+          const Hairline(),
+        ] else if (close != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(0, Space.s8, Space.s8, 0),
+            child: Align(alignment: Alignment.centerRight, child: close),
+          ),
         Expanded(
           child: SingleChildScrollView(
             key: PageStorageKey('document/${widget.documentKey}'),

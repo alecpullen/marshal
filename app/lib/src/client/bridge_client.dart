@@ -163,6 +163,13 @@ class BridgeClient {
   Future<Thread> thread(String id) =>
       _objectOf('/api/threads/${Uri.encodeComponent(id)}', Thread.fromJson);
 
+  /// GET /api/threads/{id}/progress: the lines the daemon wrote about each of
+  /// the thread's work items.
+  Future<ThreadProgress> threadProgress(String id) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}/progress',
+    ThreadProgress.fromJson,
+  );
+
   /// GET /api/threads/{id}/documents: the spec and the plans, in build order.
   Future<ThreadDocuments> threadDocuments(String id) => _objectOf(
     '/api/threads/${Uri.encodeComponent(id)}/documents',

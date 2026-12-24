@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:marshal_app/src/ui/factory/hold_sheets.dart';
+import 'package:marshal_app/src/ui/floor/worker_page.dart';
 import 'package:marshal_app/src/model/factory_hold.dart';
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
 import 'package:marshal_app/src/client/contract.g.dart'
@@ -264,6 +265,7 @@ import 'marshal_screens.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
 import 'reading_fixtures.dart';
+import 'talk_items.dart';
 import 'talk_screens.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
@@ -4320,6 +4322,30 @@ final screens = <ScreenCase>[
         kind: () => talkPlansScreen(state: kind),
     },
   ),
+  ScreenCase(
+    name: 'threads · items',
+    ready: () => talkItemsScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkItemsScreen(state: kind),
+    },
+  ),
+  // What else a thread's items can look like, each in every state too.
+  for (final (name, screen) in <(String, Widget Function({StateKind? state}))>[
+    ('one item', ({state}) => talkItemsScreen(state: state, count: 1)),
+    ('many items', ({state}) => talkItemsScreen(state: state, count: 12)),
+    ('items done', ({state}) => talkItemsScreen(state: state, done: true)),
+    ('items closed', ({state}) => talkItemsScreen(state: state, closed: true)),
+    ('items unread', ({state}) => talkItemsScreen(state: state, progress: 500)),
+    ('older daemon', ({state}) => talkItemsScreen(state: state, progress: 404)),
+  ])
+    ScreenCase(
+      name: 'threads · $name',
+      ready: screen,
+      states: {
+        for (final kind in requiredStates) kind: () => screen(state: kind),
+      },
+    ),
   // The card's other states: each has a way out, not just the open card.
   ScreenCase(
     name: 'threads · documents · changed card',
@@ -5232,6 +5258,22 @@ final screens = <ScreenCase>[
           _parkedTranscript(ParkedTranscriptStatus.unavailable),
       StateKind.unauthorized: () =>
           _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
+  // A factory worker opened as a page: its saved transcript, and each state
+  // the read of it can be in.
+  ScreenCase(
+    name: 'factory worker page',
+    ready: () => _workerPage(ParkedTranscriptStatus.ready),
+    states: {
+      StateKind.loading: () => _workerPage(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _workerPage(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _workerPage(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _workerPage(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _workerPage(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _workerPage(ParkedTranscriptStatus.unauthorized),
     },
   ),
   ScreenCase(
@@ -14051,6 +14093,29 @@ Widget _parkedTranscript(
       host: 'studio-box',
       unreachableHost: unreachableHost,
       live: () => const SizedBox.shrink(),
+    ),
+  );
+}
+
+/// [WorkerPage] with its transcript route in [status].
+Widget _workerPage(ParkedTranscriptStatus status) {
+  final held =
+      status == ParkedTranscriptStatus.ready ||
+      status == ParkedTranscriptStatus.stale;
+  return SizedBox(
+    height: 520,
+    child: WorkerPage(
+      host: 'studio-box',
+      id: 'ag-impl',
+      view: ThreadViewState(),
+      density: Density.reading,
+      now: DateTime.utc(2026, 12, 10, 9, 30),
+      parkedTranscriptFor: (_, _) => ParkedTranscriptStore.preset(
+        status: status,
+        snapshot: held ? _threadSnapshot() : null,
+        reason: 'The bridge could not be read.',
+        readAt: held ? DateTime.utc(2026, 12, 10, 9, 26) : null,
+      ),
     ),
   );
 }

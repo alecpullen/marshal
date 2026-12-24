@@ -4807,6 +4807,9 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 				report.HeadSHA = outcome.HeadSHA
 			}
 			r.Implementation = &report
+			if len(outcome.StepCommits) > 0 {
+				r.StepCommits = outcome.StepCommits
+			}
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "handed_back", EffectID: e.ID, Message: factoryRemainingMessage(report.Remaining)})
@@ -4840,6 +4843,9 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 		r := &i.Rounds[len(i.Rounds)-1]
 		if e.Kind == "implement" {
 			r.Implementation = outcome.Report
+			if len(outcome.StepCommits) > 0 {
+				r.StepCommits = outcome.StepCommits
+			}
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
 		} else if e.Kind == "describe" {

@@ -26,6 +26,7 @@ const Map<String, String> clientCalls = {
   'thread': 'live/threads_test.dart',
   'threadDocument': 'live/threads_test.dart',
   'threadDocuments': 'live/threads_test.dart',
+  'threadProgress': 'live/threads_test.dart',
   'renameThread': 'live/threads_test.dart',
   'sendThreadMessage': 'live/threads_test.dart',
   'threads': 'live/threads_test.dart',

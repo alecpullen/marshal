@@ -206,9 +206,10 @@ type sessionParams struct {
 	// a session on Marshal's own agent has no agent options.
 	ExternalAgentOptions map[string]string `json:"externalAgentOptions,omitempty"`
 	// ExternalAgentProject is the absolute root of the project the session
-	// works for, when Cwd is a checkout of it. External agents may run in the
-	// session when they may run in that project. Honored by session/new only,
-	// and only when ExternalAgent names one: the session keeps it.
+	// works for, when Cwd is the factory checkout the bridge recorded for that
+	// project. External agents may run in the session when they may run in that
+	// project. Honored by session/new only, and only when ExternalAgent names
+	// one: the session keeps it.
 	ExternalAgentProject string `json:"externalAgentProject,omitempty"`
 	// Policy, when present, sets the new session's approval mode and
 	// pre-approved commands. Honored by session/new only.

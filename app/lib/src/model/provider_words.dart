@@ -5,9 +5,15 @@ library;
 import 'dart:convert';
 
 /// A provider's name as a person reads it: the configuration's `ollama-cloud`
-/// is "Ollama Cloud".
+/// is "Ollama Cloud". A name that is a web address loses its ending:
+/// `openscale.so` is "Openscale".
 String providerDisplayName(String provider) {
-  final words = provider
+  final host = RegExp(r'^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$')
+      .hasMatch(provider);
+  final name0 = host
+      ? provider.substring(0, provider.lastIndexOf('.'))
+      : provider;
+  final words = name0
       .split(RegExp(r'[-_\s]+'))
       .where((word) => word.isNotEmpty)
       .map((word) => '${word[0].toUpperCase()}${word.substring(1)}');

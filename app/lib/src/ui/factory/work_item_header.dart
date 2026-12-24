@@ -63,7 +63,7 @@ class WorkItemHeader extends StatelessWidget {
   final String title;
   final Status status;
 
-  /// "Stopped", "Needs you", "Running", "Ready".
+  /// "Stopped", "Needs you", "Running", "Ready to merge".
   final String chip;
   final AskAction? primary;
   final AskAction? secondary;

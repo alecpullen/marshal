@@ -168,7 +168,7 @@ class _WatchPanelState extends State<WatchPanel> {
               MarshalWatchTone.waiting => Status.idle,
             },
             statusTip: switch (c.tone) {
-              MarshalWatchTone.needsYou => 'Waiting on you',
+              MarshalWatchTone.needsYou => 'Needs you',
               MarshalWatchTone.moving => 'Work is running',
               MarshalWatchTone.waiting => 'Waiting',
             },

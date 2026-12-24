@@ -731,11 +731,10 @@ class _FloorListView extends StatelessWidget {
     final sentence = [
       if (!longTurn &&
           grouping != FloorGrouping.waitingOn &&
-          !row.stopped &&
           !row.nowLine.toLowerCase().startsWith(
             waitWord(row.group).toLowerCase(),
           ))
-        waitWord(row.group),
+        waitWord(row.group, stopped: row.stopped),
       if (!longTurn) row.nowLine,
       if (row.blockingQueuedLabel.isNotEmpty) row.blockingQueuedLabel,
       // The narrow row has no where column, and two daemons can hold work that
@@ -789,7 +788,7 @@ class _FloorListView extends StatelessWidget {
             ? null
             : (context) => allActionsFor!(context, row),
         onOpen: () => onOpen(row),
-        statusTip: row.stopped ? null : waitWord(row.group),
+        statusTip: waitWord(row.group, stopped: row.stopped),
         tail: tail,
         warning: warning,
       );
@@ -819,7 +818,7 @@ class _FloorListView extends StatelessWidget {
         selected: isSelected,
         onTap: () => onOpen(row),
         form: form,
-        statusTip: row.stopped ? null : waitWord(row.group),
+        statusTip: waitWord(row.group, stopped: row.stopped),
         tail: tail,
         warning: warning,
       ),

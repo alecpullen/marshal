@@ -922,7 +922,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final word = item.stoppedByCause
         ? 'Stopped'
         : item.listedReady
-        ? 'Ready'
+        ? 'Ready to merge'
         : _chip(item, status, discarded: discarded);
     final where = [
       projectName(item.projectRoot),
@@ -1416,7 +1416,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               Status.failed => 'Stopped',
               Status.needsYou => 'Needs you',
               Status.running => 'Running',
-              Status.ready => 'Ready',
+              Status.ready => 'Ready to merge',
               Status.idle => 'Queued',
             };
 

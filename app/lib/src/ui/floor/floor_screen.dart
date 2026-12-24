@@ -886,11 +886,17 @@ class _FloorScreenState extends State<FloorScreen> {
           final phone = MediaQuery.sizeOf(context).width < Layout.narrow;
           _keepOffset(phone);
           final column = !phone && _columnOn;
+          // The phone's list speaks the same groups as the wide column (W1):
+          // Needs you, Stopped, Running, Ready to merge, Queued, then the
+          // folded ones. The keys are the same, so folding choices hold.
+          final drawnGroups = widget.grouping == FloorGrouping.waitingOn
+              ? floorColumnGroups(groups)
+              : groups;
           final list = _floorList(
             model,
             isWide: isWide,
             isNarrow: isNarrow,
-            groups: groups,
+            groups: phone ? drawnGroups : groups,
             folded: folded,
             phone: phone,
           );

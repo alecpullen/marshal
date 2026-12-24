@@ -330,25 +330,30 @@ Its hands-on run has not been made either, and is rows 14 to 25 of
 ### Plan 4 — Factory workers
 
 Superseded in part by [the external-agent implementer
-spec](../external-agent-implementer/feature-spec.md) (D1, D7). The implementer is
-built; the reviewer is not.
+spec](../external-agent-implementer/feature-spec.md) (D1, D7) and [the
+external-agent reviewer spec](../external-agent-reviewer/feature-spec.md)
+(V1–V8). Both the implementer and the reviewer are built.
 
-- The agent is an implementer route, not a field of its own (D1):
+- The agent is a route, not a field of its own (D1):
   `{"agent": "claude", "options": {"model": "haiku"}}` in `implementerRouting`,
-  set on a work item its draft, a retry or `set_route`, and carried, compared and
-  journalled as any route is. The item names an entry of the user's own config, as
-  a conversation does; nothing freezes the agent's command into the approval. The
-  reviewer and follow-up reviewer routes, project defaults, an escalation fallback
-  and the bulk change refuse an agent (D2, D3).
+  `reviewerRouting` or `followUpReviewerRouting`, set on a work item its draft, a
+  retry or `set_route`, and carried, compared and journalled as any route is. The
+  item names an entry of the user's own config, as a conversation does; nothing
+  freezes the agent's command into the approval. Project defaults, an escalation
+  fallback and the bulk change refuse an agent (D2, D3).
 - `SpawnFactoryWorker` passes the agent and its options, and the project root its
-  checkout works for. Report parsing, revision checks and the dirty-reviewer
-  refusal are unchanged, because they read the session. The check a start makes
-  runs again at the worker's start (D4), and changing the route starts a new
-  worker (D9).
+  checkout works for, for either role. A reviewer on an agent needs a mode for
+  asking first and runs in Ask with the build-and-test grant; report parsing,
+  revision checks and the dirty-reviewer refusal are unchanged, because they read
+  the session. The check a start makes runs again at the worker's start (D4), and
+  changing the route starts a new worker (D9); a parked reviewer is reused only on
+  the agent the next review's route names (V8).
 - Marshal's subagent settings do not reach an external agent's worker: none are
   sent to it and its prompt has no delegation section (D7), and preflight does not
-  ask for the snapshot a Marshal worker binds. The reviewer is not built; it stays
-  on a Marshal model, and so does report structuring (D8).
+  ask for the snapshot a Marshal worker binds. Report structuring still runs on a
+  Marshal model (V7, D8): the first of the implementer's, reviewer's and
+  follow-up reviewer's routes that names one, else the host's implementer slot and
+  then its default model.
 
 ### Plan 5 — Plan first is a thread
 

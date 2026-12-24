@@ -1073,10 +1073,29 @@ void main() {
       },
     );
 
-    // A capped or pooled provider profile: reservations against the turns
-    // cap, the requests in flight read from the shared slot lease state, and
-    // when a temporary capacity wait lifts (factory provider pools design).
-    test('a full provider profile says its turns and requests', () {
+    // A provider with work adds nothing: work simply goes elsewhere, and an
+    // item that has to wait says so in its own row (Q1).
+    test('a provider with work adds no row', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPools: [
+            const FactoryProviderPoolStatus(
+              provider: 'openscale',
+              turns: 6,
+              reserved: 1,
+              requests: 6,
+              inFlight: 1,
+              inFlightKnown: true,
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, isEmpty);
+    });
+
+    test('a provider with every place taken adds no row', () {
       final rows = factoryHealthRows(
         'local',
         health(
@@ -1093,71 +1112,12 @@ void main() {
         ),
         now,
       );
-      expect(rows, hasLength(1));
-      expect(rows.single.name, 'Openscale');
-      expect(
-        rows.single.description,
-        '8 of 8 turns reserved · 3 of 8 requests in flight',
-      );
-      expect(rows.single.value, 'full');
+      expect(rows, isEmpty);
     });
 
-    // The live count is read from the slot lease state: when that state
-    // cannot be read the row says so rather than reporting zero in flight.
-    test('an unreadable request count is named, never zero', () {
-      final rows = factoryHealthRows(
-        'local',
-        health(
-          providerPools: [
-            const FactoryProviderPoolStatus(
-              provider: 'ollama-cloud',
-              turns: 4,
-              reserved: 1,
-              requests: 4,
-              inFlight: 0,
-              inFlightKnown: false,
-            ),
-          ],
-        ),
-        now,
-      );
-      expect(rows, hasLength(1));
-      expect(rows.single.name, 'Ollama Cloud');
-      expect(
-        rows.single.description,
-        '1 of 4 turns reserved · requests in flight unreadable',
-      );
-      expect(rows.single.value, isNull);
-    });
-
-    test('fewer active requests than the cap is not full', () {
-      final rows = factoryHealthRows(
-        'local',
-        health(
-          providerPools: [
-            const FactoryProviderPoolStatus(
-              provider: 'openscale',
-              turns: 8,
-              reserved: 2,
-              requests: 8,
-              inFlight: 1,
-              inFlightKnown: true,
-            ),
-          ],
-        ),
-        now,
-      );
-      expect(rows, hasLength(1));
-      expect(
-        rows.single.description,
-        '2 of 8 turns reserved · 1 of 8 requests in flight',
-      );
-      expect(rows.single.value, isNull);
-    });
-
-    // Both providers waiting on their own capacity: each says when its route
-    // is available again, and a wait that has lifted says nothing.
-    test('a capacity wait names when it lifts and fades when it passes', () {
+    // A provider whose turns wait until a known time says so; a wait that has
+    // passed says nothing (Q2).
+    test('a wait names when it lifts and fades when it passes', () {
       final retry = now.add(const Duration(minutes: 12));
       final rows = factoryHealthRows(
         'local',
@@ -1186,17 +1146,19 @@ void main() {
         ),
         now,
       );
-      expect(rows, hasLength(2));
-      expect(rows[0].name, 'Openscale');
-      expect(rows[0].description, endsWith('Turns wait until ${hhmm(retry)}'));
-      expect(rows[0].value, 'waiting');
-      expect(rows[1].name, 'Ollama Cloud');
-      expect(rows[1].description, isNot(contains('wait until')));
-      expect(rows[1].value, 'full');
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Openscale');
+      expect(
+        rows.single.description,
+        'Waiting until ${hhmm(retry)} before it takes more work',
+      );
+      expect(rows.single.value, 'waiting');
     });
 
-    test('a pausing provider and a pool row are both drawn', () {
+    // A pause and a wait for the same provider are one row: the pause's (Q2).
+    test('a paused provider that also waits has one row', () {
       final until = now.add(const Duration(minutes: 70));
+      final retry = now.add(const Duration(minutes: 12));
       final rows = factoryHealthRows(
         'local',
         health(
@@ -1208,21 +1170,50 @@ void main() {
             ),
           ],
           providerPools: [
-            const FactoryProviderPoolStatus(
-              provider: 'openscale',
+            FactoryProviderPoolStatus(
+              provider: 'acme',
               turns: 8,
               reserved: 8,
-              requests: 8,
-              inFlight: 8,
+              inFlight: 0,
               inFlightKnown: true,
+              retryAt: retry.toIso8601String(),
             ),
           ],
         ),
         now,
       );
-      expect(rows.map((row) => row.name), ['Acme', 'Openscale']);
-      expect(rows[0].value, 'paused');
-      expect(rows[1].value, 'full');
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Acme');
+      expect(rows.single.value, 'paused');
+      expect(rows.single.description, startsWith('Paused until'));
+    });
+
+    test('an unreadable request count adds no row', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          providerPools: [
+            const FactoryProviderPoolStatus(
+              provider: 'ollama-cloud',
+              turns: 4,
+              reserved: 1,
+              requests: 4,
+              inFlight: 0,
+              inFlightKnown: false,
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, isEmpty);
+    });
+
+    // A provider configured as a web address is named without its ending, and
+    // a name with a version in it keeps it (Q5).
+    test('a web address loses its ending, and a version does not', () {
+      expect(providerDisplayName('openscale.so'), 'Openscale');
+      expect(providerDisplayName('ollama-cloud'), 'Ollama Cloud');
+      expect(providerDisplayName('qwen3.5'), 'Qwen3.5');
     });
 
     test('a pending restart names the command and what it waits for', () {

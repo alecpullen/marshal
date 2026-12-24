@@ -2009,7 +2009,9 @@ func factoryDelegatedChildList(d FactoryDelegatedTurn, projection FactoryChildSe
 // wrote too early. The continuation is a second turn of the same effect: it
 // names the iteration and the children that settled since, and it asks for a
 // fresh report for the original operation and candidate, so the earlier final
-// message can never be read as this turn's result.
+// message can never be read as this turn's result. The implementer branch
+// carries factoryImplementerVisualPrompt too: a continuation is a second turn
+// of the same effect, and it can still edit a Studio screen (L1).
 func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, delegated FactoryDelegatedTurn, children []FactoryChild) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe") {
 		return "", fmt.Errorf("factory: unsupported continuation effect")
@@ -2040,6 +2042,7 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 		b.WriteString("Make no commits and change no files; describe the whole change only.\n")
 	} else {
 		b.WriteString("Stay inside the approved scope; do not push or merge.\n")
+		b.WriteString(factoryImplementerVisualPrompt)
 	}
 	fmt.Fprintf(&b, "Write a fresh plain-markdown report for the original operation %s and the same candidate, incorporating what the children established; no JSON block is required. The report written before the children settled is not this result.\n", effect.ID)
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))

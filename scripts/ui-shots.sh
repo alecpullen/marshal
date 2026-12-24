@@ -20,22 +20,24 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 review=0
-if [ "${1:-}" = "--review" ]; then
-  review=1
-  shift
-fi
+filter=""
+for arg in "$@"; do
+  if [ "$arg" = "--review" ]; then
+    review=1
+    continue
+  fi
+  filter="${filter:+$filter,}$arg"
+done
 
-count=$#
-if [ "$review" -eq 1 ] && [ "$count" -eq 0 ]; then
+# Validate the assembled filter, not the argument count: `--review ""` (or a
+# name list built from an empty shell variable) would otherwise render every
+# screen in every state, the exact outcome the refusal exists to prevent.
+if [ "$review" -eq 1 ] && [ -z "${filter//[[:space:],]/}" ]; then
   echo "usage: scripts/ui-shots.sh --review NAME..." >&2
   echo "--review renders every state, both widths and both brightnesses for the named screens; name at least one." >&2
   exit 2
 fi
 
-filter=""
-for arg in "$@"; do
-  filter="${filter:+$filter,}$arg"
-done
 export UI_SHOTS_FILTER="${UI_SHOTS_FILTER:-$filter}"
 export UI_SHOTS_DIR="${UI_SHOTS_DIR:-$root/.marshal/ui-shots/$(date +%Y%m%d-%H%M%S)}"
 

@@ -1101,8 +1101,9 @@ func TestImplementerPromptInvitesAHandBack(t *testing.T) {
 }
 
 // TestImplementerIsToldToLook pins L1 and L2: every implementer turn — the
-// first round, a repair and a conflict repair — tells the worker to render and
-// look at any visible change, and says what to do with no image tool.
+// first round, a repair, a conflict repair and a continuation — tells the
+// worker to render and look at any visible change, and says what to do with no
+// image tool.
 func TestImplementerIsToldToLook(t *testing.T) {
 	rounds := map[string]struct {
 		item  FactoryItem
@@ -1155,6 +1156,18 @@ func TestImplementerIsToldToLook(t *testing.T) {
 		report := strings.Index(prompt, "Write a clear plain-markdown engineering report")
 		if steps < 0 || visual < steps || (report >= 0 && visual > report) {
 			t.Fatalf("%s: the visual rule is not directly after the factory-steps rule: %s", name, prompt)
+		}
+	}
+
+	// A continuation is a second implementer turn that still carries full tool
+	// access, so it looks too.
+	continuation, err := BuildFactoryContinuationPrompt(first, FactoryEffect{ID: "op-1", Kind: "implement"}, FactoryDelegatedTurn{EffectID: "op-1", ContinuationID: "c-1"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range want {
+		if !strings.Contains(continuation, w) {
+			t.Fatalf("implementer continuation prompt does not say %q:\n%s", w, continuation)
 		}
 	}
 }

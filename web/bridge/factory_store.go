@@ -2272,12 +2272,12 @@ func factoryBoundCheckLogs(i *FactoryItem) {
 	}
 }
 
-// externalizeLogs moves every check log tail longer than factoryLogExcerpt out
-// of the item and into the blob store: LogTail becomes the last
-// factoryLogExcerpt bytes, and LogRef names the blob holding the whole tail.
-// A blob write that fails leaves the check unchanged, which the old limit
-// still accepts, and is logged once, so the factory keeps working and a
-// worker only gets less context (design D3).
+// externalizeLogs moves every check log longer than factoryLogExcerpt out of
+// the item and into the blob store: LogTail becomes factoryCheckLogExcerpt's
+// choice of at most factoryLogExcerpt bytes, naming what failed, and LogRef
+// names the blob holding the whole log. A blob write that fails leaves the
+// check unchanged, which the old limit still accepts, and is logged once, so
+// the factory keeps working and a worker only gets less context (design D3).
 func (s *FactoryStore) externalizeLogs(i *FactoryItem) {
 	if s.blobs.dir == "" {
 		return
@@ -2302,7 +2302,7 @@ func (s *FactoryStore) externalizeLogs(i *FactoryItem) {
 				continue
 			}
 			c.LogRef = ref
-			c.LogTail = tailString(c.LogTail, factoryLogExcerpt)
+			c.LogTail = factoryCheckLogExcerpt(c.LogTail, factoryLogExcerpt)
 		}
 	}
 }

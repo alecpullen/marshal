@@ -720,10 +720,12 @@ type FactoryCheck struct {
 	Status     string          `json:"status"`
 	Conclusion string          `json:"conclusion"`
 	URL        string          `json:"url"`
-	LogTail    string          `json:"logTail"`
-	// LogRef names the blob holding the check's full log tail when LogTail is
-	// only the last factoryLogExcerpt bytes: "sha256:<hex>". It is omitted
-	// when empty, so a record journalled before it existed replays unchanged.
+	// LogTail is the check's log, or the part of it chosen to show what
+	// failed when the whole log is longer than factoryLogExcerpt.
+	LogTail string `json:"logTail"`
+	// LogRef names the blob holding the check's full log when LogTail is only
+	// an excerpt of it: "sha256:<hex>". It is omitted when empty, so a record
+	// journalled before it existed replays unchanged.
 	LogRef     string    `json:"logRef,omitempty"`
 	ObservedAt time.Time `json:"observedAt"`
 	// CompletedAt is when the forge says the check finished, when it reports

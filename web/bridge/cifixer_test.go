@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -136,6 +137,37 @@ func TestCIFixerRunsFixCIForTheFirstFailedCheck(t *testing.T) {
 	}
 	if req.Limits == nil || req.Limits.MaxMinutes != 20 || req.Limits.MaxUSD != 3.5 {
 		t.Errorf("limits = %+v", req.Limits)
+	}
+}
+
+func TestCIFixerLogNamesTheFailure(t *testing.T) {
+	a := ciFixerOn()
+	e := newAutoEnv(t, a)
+	e.forge.checkRuns["c1"] = twoFailures
+	e.tips["main"] = "c1"
+	var log strings.Builder
+	log.WriteString("--- FAIL: TestFixerSeesIt (0.00s)\n")
+	log.WriteString("    fixer_test.go:11: got 1, want 2\n")
+	for i := 0; i < 4000; i++ {
+		fmt.Fprintf(&log, "ok  \texample.com/passing%04d\t0.002s\n", i)
+	}
+	if len(log.String()) < 64<<10 {
+		t.Fatalf("fixture is %d bytes, want over 64 KB", len(log.String()))
+	}
+	e.forge.checkLog = log.String()
+	spy := e.spyRecipes()
+
+	e.f.onCheckEvent(t.Context(), checkEvent{repoID: "r1", ref: "main", sha: "c1"})
+
+	if spy.count() != 1 {
+		t.Fatalf("recipe runs = %d, want 1", spy.count())
+	}
+	_, req := spy.last()
+	if !strings.Contains(req.Inputs["log"], "--- FAIL: TestFixerSeesIt") {
+		t.Fatalf("the fix-ci prompt's log lacks the failure:\n%s", req.Inputs["log"])
+	}
+	if got := len(req.Inputs["log"]); got > ciLogTailBytes+200 {
+		t.Fatalf("the fix-ci log input is %d bytes, want about %d", got, ciLogTailBytes)
 	}
 }
 

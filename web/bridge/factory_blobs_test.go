@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -202,6 +203,50 @@ func TestAppendExternalizesLongLogs(t *testing.T) {
 	}
 }
 
+func TestStoredCheckNamesItsFailure(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	a, err := s.Create(factoryReq(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	log.WriteString("2026-12-25T00:00:00Z --- FAIL: TestNamesTheFailure (0.00s)\n")
+	log.WriteString("2026-12-25T00:00:00Z     x_test.go:8: got 1, want 2\n")
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&log, "2026-12-25T00:00:00Z ok  \texample.com/pkg%04d\t0.002s\n", i)
+	}
+	full := log.String()
+	if len(full) < 20<<10 {
+		t.Fatalf("fixture is %d bytes, want over 20 KB", len(full))
+	}
+	b, err := s.Update(a.ID, "ci", a.Version, json.RawMessage(`{"kind":"ci"}`), func(i *FactoryItem) error {
+		i.Rounds = failedCheckRound(full)
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := b.Rounds[0].CI.Checks[0]
+	if !strings.Contains(check.LogTail, "--- FAIL: TestNamesTheFailure") {
+		t.Fatalf("stored excerpt lacks the failure:\n%s", check.LogTail)
+	}
+	if len(check.LogTail) > factoryLogExcerpt {
+		t.Fatalf("stored excerpt is %d bytes, want at most %d", len(check.LogTail), factoryLogExcerpt)
+	}
+	if check.LogRef == "" {
+		t.Fatal("the long log was stored inline with no ref")
+	}
+	if got := s.CheckLog(check); got != full {
+		t.Fatalf("CheckLog = %d bytes, want the whole %d byte log", len(got), len(full))
+	}
+}
+
 func TestShortLogStaysInline(t *testing.T) {
 	dir := t.TempDir()
 	s, err := OpenFactoryStore(dir)
@@ -382,11 +427,11 @@ func TestPRBodyNotesExcerpt(t *testing.T) {
 	if !strings.Contains(body, "the excerpt") {
 		t.Fatalf("the body lacks the excerpt:\n%s", body)
 	}
-	if !strings.Contains(body, "(last 4 KB of the log; the full log is at the check's link)") {
-		t.Fatalf("the body does not say the excerpt is the last 4 KB:\n%s", body)
+	if !strings.Contains(body, "(the failing part of the log; the full log is at the check's link)") {
+		t.Fatalf("the body does not say the excerpt is the failing part:\n%s", body)
 	}
 	round.CI.Checks[0].LogRef = ""
-	if body := factoryCIBody(round); strings.Contains(body, "last 4 KB of the log") {
+	if body := factoryCIBody(round); strings.Contains(body, "the failing part of the log") {
 		t.Fatalf("the body noted an excerpt with no ref:\n%s", body)
 	}
 }

@@ -3176,6 +3176,66 @@ class BridgeClient {
     ]);
   }
 
+  /// GET /api/factory/backlog?kind=written: what a person or an agent wrote.
+  /// A daemon older than the parameter answers every entry, so a caller still
+  /// looks at each entry's source.
+  Future<List<BacklogEntry>> writtenBacklog(String projectRoot) async => [
+    for (final entry in await _listIn(
+      '/api/factory/backlog',
+      'entries',
+      BacklogEntry.fromJson,
+      query: {'project': projectRoot, 'kind': 'written'},
+    ))
+      if (entry.source.kind != 'factory') entry,
+  ];
+
+  /// GET /api/factory/backlog/{id}: one entry as stored now.
+  Future<BacklogEntry> backlogEntry(String id) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog/${Uri.encodeComponent(id)}',
+      (json) => json,
+    );
+    return BacklogEntry.fromJson(body['entry'] as Map<String, dynamic>);
+  }
+
+  /// GET /api/factory/backlog/notes: one page of a project's review notes,
+  /// with every area's count. Notes that say the same about a file are one
+  /// row. [byFile] keeps each file's rows together and counts them.
+  Future<BacklogNotes> backlogNotes(
+    String projectRoot, {
+    String? area,
+    String? path,
+    String? severity,
+    String? text,
+    String? after,
+    int? limit,
+    bool byFile = false,
+  }) => _objectOf(
+    '/api/factory/backlog/notes',
+    BacklogNotes.fromJson,
+    query: {
+      'project': projectRoot,
+      'collapse': '1',
+      'area': ?area,
+      'path': ?path,
+      'severity': ?severity,
+      'q': ?text,
+      'after': ?after,
+      if (limit != null) 'limit': '$limit',
+      if (byFile) 'group': 'file',
+    },
+  );
+
+  /// POST /api/factory/backlog/notes/close: drops up to 500 review notes for
+  /// one reason, and answers which it left alone.
+  Future<BacklogNotesClosed> closeBacklogNotes(BacklogNotesClose close) =>
+      _objectOf(
+        '/api/factory/backlog/notes/close',
+        BacklogNotesClosed.fromJson,
+        method: 'POST',
+        body: close,
+      );
+
   /// POST /api/factory/backlog: adds one entry, and answers it as stored.
   Future<BacklogEntry> createBacklogEntry(BacklogEntryCreate c) async {
     final body = await _objectOf<Map<String, dynamic>>(

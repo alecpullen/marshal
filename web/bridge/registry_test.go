@@ -1072,6 +1072,11 @@ type captureTransport struct {
 	rawErrs   map[string]json.RawMessage
 	onRequest func(string) error
 	signalErr error
+	// progressValues emits one $/progress value for a method before its
+	// result; afterProgress runs after the frame is written, before the
+	// result is written.
+	progressValues map[string]json.RawMessage
+	afterProgress  func(string)
 }
 
 type capturedFrame struct {
@@ -1121,6 +1126,19 @@ func (t *captureTransport) serve(r io.Reader, w io.WriteCloser) {
 			continue
 		}
 		if raw, ok := t.results[req.Method]; ok {
+			t.mu.Lock()
+			value, progress := t.progressValues[req.Method]
+			after := t.afterProgress
+			t.mu.Unlock()
+			if progress {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "method": "$/progress",
+					"params": map[string]any{"id": req.ID, "value": value},
+				})
+				if after != nil {
+					after(req.Method)
+				}
+			}
 			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": raw})
 			continue
 		}

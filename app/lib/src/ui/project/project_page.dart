@@ -402,6 +402,7 @@ class _ProjectPageState extends State<ProjectPage> {
                 model: recall,
                 hostLabel: widget.hostLabel,
                 projectLabel: widget.model.name,
+                now: widget.now,
               );
             },
           ),

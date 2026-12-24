@@ -1296,6 +1296,28 @@ func factoryOCREvidenceSection(item FactoryItem, effect FactoryEffect) string {
 		if cov.Failed > 0 || cov.Waived > 0 {
 			fmt.Fprintf(&b, "OCR coverage records %d failed and %d waived item(s); they were not reviewed.\n", cov.Failed, cov.Waived)
 		}
+		if run.State == factoryOCRStatePartial {
+			if paths := factoryOCRFailedBudgetPaths(cov.FailedItems); len(paths) > 0 {
+				b.WriteString("Not read by the automated review; look at these first:\n")
+				const maxUnreadListed = 40
+				shown := len(paths)
+				if shown > maxUnreadListed {
+					shown = maxUnreadListed
+				}
+				for _, path := range paths[:shown] {
+					fmt.Fprintf(&b, "- %q\n", path)
+				}
+				total := len(paths)
+				if cov.Failed > total {
+					total = cov.Failed
+				}
+				if total > shown {
+					fmt.Fprintf(&b, "(%d unread file(s) in all; %d listed above.)\n", total, shown)
+				} else {
+					fmt.Fprintf(&b, "(%d unread file(s) in all.)\n", total)
+				}
+			}
+		}
 		if cov.Excluded > 0 || len(cov.ExcludedPaths) > 0 {
 			fmt.Fprintf(&b, "OCR excluded %d path(s) from its run; review them without OCR.\n", cov.Excluded)
 		}

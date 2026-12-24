@@ -303,9 +303,9 @@ func floorWaitWords(group floorWaitGroup) string {
 	case floorWaitReady:
 		return "Ready to merge"
 	case floorWaitYou:
-		return "Waiting on you"
+		return "Needs you"
 	case floorWaitWorking:
-		return "Agent working"
+		return "Running"
 	case floorWaitChecks:
 		return "Waiting on checks"
 	case floorWaitQueued:

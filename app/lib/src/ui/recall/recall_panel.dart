@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/recall_model.dart';
 import '../kit/kit.dart';
+import 'recall_meta.dart';
 
 /// The Recall panel (ML-05): searches the active project's live transcripts
 /// and archived generations for one literal phrase, inspects a match with one
@@ -21,6 +22,8 @@ class RecallPanel extends StatefulWidget {
     this.initialQuery = '',
     this.state,
     this.fixture,
+    this.openSessionID,
+    this.now,
   });
 
   /// The three recall routes bound to the shown session.
@@ -40,6 +43,13 @@ class RecallPanel extends StatefulWidget {
 
   /// What a fixture seeds the panel with instead of calling the bridge.
   final RecallFixture? fixture;
+
+  /// The open conversation's session id: a result of it is named "This
+  /// conversation" rather than by its title.
+  final String? openSessionID;
+
+  /// The moment ages are measured against; null reads the clock.
+  final DateTime? now;
 
   @override
   State<RecallPanel> createState() => _RecallPanelState();
@@ -61,6 +71,8 @@ class _RecallPanelState extends State<RecallPanel> {
   bool _searched = false;
   final _selected = <RecallRef>[];
   int _gen = 0;
+
+  DateTime get _now => widget.now ?? DateTime.now();
 
   @override
   void dispose() {
@@ -289,7 +301,7 @@ class _RecallPanelState extends State<RecallPanel> {
       ),
       StateKind.unauthorized => const StateMessage.unauthorized(),
       StateKind.planned => const StateMessage.planned(
-        name: 'Recall',
+        name: 'Search history',
         note: 'Not built yet',
       ),
     };
@@ -316,7 +328,12 @@ class _RecallPanelState extends State<RecallPanel> {
               children: [
                 _snippet(context, hit.snippet),
                 const SizedBox(height: Space.s4),
-                Text(_meta(hit.ref), style: e.caption.tint(e.muted)),
+                recallMeta(
+                  context,
+                  hit.ref,
+                  now: _now,
+                  openSessionID: widget.openSessionID,
+                ),
                 const SizedBox(height: Space.s8),
                 Row(
                   children: [
@@ -379,14 +396,26 @@ class _RecallPanelState extends State<RecallPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  '${i == matched
-                      ? 'Match'
-                      : i < matched
-                      ? 'Before'
-                      : 'After'}'
-                  ' · ${turns[i].ref.role} · ${_meta(turns[i].ref)}',
-                  style: e.caption.tint(e.muted),
+                Row(
+                  children: [
+                    Text(
+                      i == matched
+                          ? 'Match'
+                          : i < matched
+                          ? 'Before'
+                          : 'After',
+                      style: e.caption.tint(e.muted),
+                    ),
+                    const SizedBox(width: Space.s4),
+                    Expanded(
+                      child: recallMeta(
+                        context,
+                        turns[i].ref,
+                        now: _now,
+                        openSessionID: widget.openSessionID,
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: Space.s4),
                 Text(turns[i].content, style: e.reading),
@@ -444,30 +473,28 @@ class _RecallPanelState extends State<RecallPanel> {
       ),
     );
   }
-
-  /// The source: role, session, date, and its generation and turn — or its
-  /// live turn.
-  String _meta(RecallRef ref) {
-    final date = ref.createdAt.split('T').first;
-    final where = ref.live == true
-        ? 'live turn ${ref.messageID ?? 0}'
-        : 'generation ${ref.generationSeq ?? 0} · turn ${ref.turnSeq}';
-    return '${ref.role} · transcript ${ref.sessionID} · $date · $where';
-  }
 }
 
-/// Shows the Recall panel as a sheet over the thread. It stays open on its
-/// own state while the thread reconnects to the same session; the caller
+/// Shows the Search history panel as a sheet over the thread. It stays open on
+/// its own state while the thread reconnects to the same session; the caller
 /// closes it with the thread.
 Future<void> showRecallSheet(
   BuildContext context, {
   required RecallSource source,
   required String Function() draft,
   required void Function(String text) onQuote,
+  String? openSessionID,
+  DateTime? now,
 }) => Sheet.show<void>(
   context,
   Sheet(
-    title: 'Recall',
-    child: RecallPanel(source: source, draft: draft, onQuote: onQuote),
+    title: 'Search history',
+    child: RecallPanel(
+      source: source,
+      draft: draft,
+      onQuote: onQuote,
+      openSessionID: openSessionID,
+      now: now,
+    ),
   ),
 );

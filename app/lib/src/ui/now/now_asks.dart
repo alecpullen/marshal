@@ -560,7 +560,7 @@ class NowAskDesk {
     if (commands == null) return null;
     final at = _now;
     return () => unawaited(
-      showHoldSheet(context, HoldAsk.take, commands, now: () => at),
+      showHoldSheet(context, HoldAsk.take, [commands], now: () => at),
     );
   }
 

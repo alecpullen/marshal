@@ -84,7 +84,7 @@
   "groups": [
     {
       "key": "you",
-      "title": "Waiting on you",
+      "title": "Needs you",
       "rows": [
         { "item": "item-long", "for": "8h 23m", "now": "Ship the long one?" },
         { "item": "item-short", "for": "45m", "now": "Ship the short one?" }

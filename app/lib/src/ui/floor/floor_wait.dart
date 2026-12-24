@@ -19,18 +19,21 @@ Status waitStatus(FloorWaitGroup group) => switch (group) {
 
 /// The party an item waits on, in words (D2's closed vocabulary).
 ///
-/// It is the row's own word and its item's header word: "Waiting on you", never
-/// the generic "Needs you" a thread's status would give.
-String waitWord(FloorWaitGroup group) => switch (group) {
-  FloorWaitGroup.ready => 'Ready to merge',
-  FloorWaitGroup.you => 'Waiting on you',
-  FloorWaitGroup.working => 'Agent working',
-  FloorWaitGroup.checks => 'Waiting on checks',
-  FloorWaitGroup.queued => 'Queued',
-  FloorWaitGroup.paused => 'Paused',
-  FloorWaitGroup.held => heldGroupTitle,
-  FloorWaitGroup.merged => 'Merged',
-};
+/// The same words the list's groups use (W1): "Needs you" and "Running", not
+/// the old "Waiting on you" and "Agent working". A caller that knows the row
+/// is stopped says "Stopped" through [stopped].
+String waitWord(FloorWaitGroup group, {bool stopped = false}) => stopped
+    ? 'Stopped'
+    : switch (group) {
+        FloorWaitGroup.ready => 'Ready to merge',
+        FloorWaitGroup.you => 'Needs you',
+        FloorWaitGroup.working => 'Running',
+        FloorWaitGroup.checks => 'Waiting on checks',
+        FloorWaitGroup.queued => 'Queued',
+        FloorWaitGroup.paused => 'Paused',
+        FloorWaitGroup.held => heldGroupTitle,
+        FloorWaitGroup.merged => 'Merged',
+      };
 
 /// The colour of [waitWord]: the one [waitStatus]'s dot takes, so the word
 /// beside a dot never disagrees with it.
@@ -42,14 +45,26 @@ const floorStageLabels = ['Plan', 'Implement', 'Checks', 'Review', 'Ready'];
 /// A work item's party in the attention list or the inspector. A group header
 /// can supply the visible text, leaving a labelled dot on each row.
 class FloorWaitLabel extends StatelessWidget {
-  const FloorWaitLabel(this.group, {super.key, this.showWord = true});
+  const FloorWaitLabel(
+    this.group, {
+    super.key,
+    this.showWord = true,
+    this.stopped = false,
+  });
 
   final FloorWaitGroup group;
   final bool showWord;
 
+  /// Whether the caller knows the row is stopped (W1): the label says
+  /// "Stopped" rather than the group's word.
+  final bool stopped;
+
   @override
   Widget build(BuildContext context) {
-    final dot = Dot(waitStatus(group), tooltip: waitWord(group));
+    final dot = Dot(
+      waitStatus(group),
+      tooltip: waitWord(group, stopped: stopped),
+    );
     if (!showWord) return dot;
     final e = Ember.of(context);
     return Row(
@@ -58,7 +73,7 @@ class FloorWaitLabel extends StatelessWidget {
         const SizedBox(width: Space.s6),
         Expanded(
           child: Text(
-            waitWord(group),
+            waitWord(group, stopped: stopped),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: e.small.tint(waitColour(e, group)),

@@ -121,6 +121,13 @@ rather than drawing tofu. It is from notofonts/symbols
 other two. A role's `fontFamilyFallback` names it; nothing sets it as a
 `fontFamily`.
 
+The mono roles fall back next to **Noto Sans Mono** (`Ember.boxDrawing`), cut
+down from `NotoSansMono` 2.014 to the box-drawing range U+2500–U+259F and
+instantiated at weight 400, every glyph advancing 600/1000 — Geist Mono's cell
+width. A table, tree or block in a terminal or code block reads as it did. It
+is under the OFL, shipped with its licence beside it, and only the mono roles
+name it; no sans role and no role's `fontFamily` does.
+
 Text is set with a named role from `tokens.dart`. No widget sets a size, a
 weight or a family directly.
 

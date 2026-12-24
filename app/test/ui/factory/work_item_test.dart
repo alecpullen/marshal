@@ -219,6 +219,20 @@ void main() {
     expect(find.text('Paused'), findsOneWidget);
   });
 
+  testWidgets("an item's header says what its group says", (tester) async {
+    await pump(tester, item(state: 'ready'));
+    expect(
+      tester.widget<WorkItemHeader>(find.byType(WorkItemHeader)).chip,
+      'Ready to merge',
+    );
+
+    await pump(tester, item(state: 'needs_input', pending: decision()));
+    expect(
+      tester.widget<WorkItemHeader>(find.byType(WorkItemHeader)).chip,
+      'Needs you',
+    );
+  });
+
   testWidgets('the full history names who acted', (tester) async {
     await pump(tester, item());
     // The property column's activity says what happened; who acted is one tap

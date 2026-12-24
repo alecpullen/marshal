@@ -30951,6 +30951,7 @@ class RecallRef {
     required this.role,
     required this.createdAt,
     this.live,
+    this.title,
     this.scope,
   });
 
@@ -30962,6 +30963,9 @@ class RecallRef {
   final String role;
   final String createdAt;
   final bool? live;
+  /// Title is the session's title when the answer was made, "" when it has
+  /// none. It is for display: a ref sent back is matched without it.
+  final String? title;
   /// Scope names the receiving host and canonical project of a project Recall
   /// HTTP answer (ML-08). It is not a permission grant: the serving child
   /// still checks membership, and the old session endpoints ignore it.
@@ -30977,6 +30981,7 @@ class RecallRef {
       role: json['role'] as String,
       createdAt: json['createdAt'] as String,
       live: json['live'] as bool?,
+      title: json['title'] as String?,
       scope: json['scope'] as String?,
     );
   }
@@ -30998,6 +31003,9 @@ class RecallRef {
     json['createdAt'] = createdAt;
     if (live != null) {
       json['live'] = live;
+    }
+    if (title != null) {
+      json['title'] = title;
     }
     if (scope != null) {
       json['scope'] = scope;

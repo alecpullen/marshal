@@ -366,7 +366,7 @@ const (
 	factoryOCRMaxFindings        = 40
 	factoryOCRMaxEvidenceBytes   = 64 << 10
 	factoryOCRMaxBackgroundBytes = 8000
-	factoryOCRMaxCoverageSamples = 20
+	factoryOCRMaxCoverageSamples = 40
 	factoryOCRMaxReasonBytes     = 256
 	factoryOCRMaxPathBytes       = 512
 	factoryOCRMaxWireBytes       = 8 << 20
@@ -1464,11 +1464,15 @@ func (c *FactoryController) factoryOCRRunMutate(itemID, effectID, tag string, mu
 	return FactoryItem{}, lastErr
 }
 
-// factoryOCRRunStart journals the transient running state before launch. A
-// repeated start for the exact same key answers ErrFactoryOCRAlreadyRecorded so
-// the caller never launches a duplicate paid RPC.
+// factoryOCRRunStart journals the transient running state before launch. The
+// run starts out saying it is waiting for the host slot (C1); the agent's
+// progress value that it began clears the reason in the journal write that
+// follows. A repeated start for the exact same key answers
+// ErrFactoryOCRAlreadyRecorded so the caller never launches a duplicate paid
+// RPC.
 func (c *FactoryController) factoryOCRRunStart(itemID, effectID string, run FactoryOCRRun) (FactoryItem, error) {
 	run.State = factoryOCRStateRunning
+	run.ReasonCode = factoryOCRWaitingReason
 	run.Coverage = nil
 	run.Findings = nil
 	run.Usage = nil
@@ -1499,6 +1503,40 @@ func (c *FactoryController) factoryOCRRunFinish(itemID, effectID string, run Fac
 // errFactoryOCRAdoptNoChange is the sentinel a journal mutation returns when
 // the round's run is not adoptable, so the update writes nothing.
 var errFactoryOCRAdoptNoChange = errors.New("factory: ocr run not adopted")
+
+// factoryOCRWaitingReason is the run's existing reason code while it waits for
+// another automated review to release the host slot (C1).
+const factoryOCRWaitingReason = "waiting"
+
+// errFactoryOCRNoChange is the sentinel a no-op journal mutation returns.
+var errFactoryOCRNoChange = errors.New("factory: ocr run already began")
+
+// factoryOCRRunBegan journals that the waiting run acquired the host slot and
+// began, clearing its waiting reason while it is still running. A second began
+// for the same run changes nothing.
+func (c *FactoryController) factoryOCRRunBegan(itemID, effectID string, want FactoryOCRRun) error {
+	_, err := c.factoryOCRRunMutate(itemID, effectID, "began", func(dst *FactoryItem) error {
+		_, ri, err := factoryOCRPendingReviewRound(dst, effectID)
+		if err != nil {
+			return err
+		}
+		r := &dst.Rounds[ri]
+		if r.OCRRun == nil || r.OCRRun.State != factoryOCRStateRunning || !factoryOCRRunSameKey(*r.OCRRun, want) {
+			return fmt.Errorf("%w: no matching running ocr run to mark begun", ErrFactoryConflict)
+		}
+		if r.OCRRun.ReasonCode == "" {
+			return errFactoryOCRNoChange
+		}
+		copied := *r.OCRRun
+		copied.ReasonCode = ""
+		r.OCRRun = &copied
+		return nil
+	})
+	if errors.Is(err, errFactoryOCRNoChange) {
+		return nil
+	}
+	return err
+}
 
 // factoryOCRRunAdopt moves the round's settled run to a later review effect of
 // the same round, so a continued review reads the evidence already there. It
@@ -1674,15 +1712,56 @@ func (f *Fleet) factoryOCRWorkerBindingForAgent(a Agent) *factoryOCRWorkerBindin
 }
 
 // factoryOCRShadowDeadline bounds one bridge-side shadow pass. It is the
-// longest profile timeout, internal/ocr.MaxTimeout (30 minutes), plus a minute,
-// so the agent's answer wins when it can, while a wedged agent still cannot
-// hold the review forever. web/ cannot import internal/ocr, so the value is
-// repeated here. It is a var so a test can shorten it.
-var factoryOCRShadowDeadline = 31 * time.Minute
+// longest wait for the host slot, internal/ocr.MaxLeaseWait (20 minutes), plus
+// the longest profile timeout, internal/ocr.MaxTimeout (60 minutes), plus a
+// minute, so the agent's answer wins when it can, while a wedged agent still
+// cannot hold the review forever. web/ cannot import internal/ocr, so the
+// values are repeated here. It is a var so a test can shorten it.
+var factoryOCRShadowDeadline = 81 * time.Minute
 
 // factoryOCRReviewMethod is the driver-only ACP call on the live reviewer
 // session (factory OCR D2).
 const factoryOCRReviewMethod = "session/ocr_review"
+
+// factoryOCRUnread names the files the item's latest automated review under
+// this approval selected and did not finish for want of budget.
+func factoryOCRUnread(item FactoryItem, effect FactoryEffect) []string {
+	revision := effect.ApprovalRevision
+	if revision == 0 && len(item.Approvals) > 0 {
+		revision = item.Approvals[len(item.Approvals)-1].Revision
+	}
+	for n := len(item.Rounds) - 1; n >= 0; n-- {
+		r := item.Rounds[n]
+		if r.OCRRun == nil || !factoryRevisionsAlike(item, r.ApprovalRevision, revision) {
+			continue
+		}
+		run := r.OCRRun
+		if run.Coverage == nil {
+			// An unavailable run (interrupted, cancelled, deadline) records no
+			// coverage: the unread files of the last run that did are still
+			// owed to the next review (C4).
+			continue
+		}
+		return factoryOCRFailedBudgetPaths(run.Coverage.FailedItems)
+	}
+	return nil
+}
+
+// factoryOCRFailedBudgetPaths names the files a coverage sample records as
+// failed for want of budget, in order and once each.
+func factoryOCRFailedBudgetPaths(items []FactoryOCRFailedItem) []string {
+	var paths []string
+	seen := map[string]bool{}
+	for _, fi := range items {
+		path := strings.TrimSpace(fi.Path)
+		if path == "" || seen[path] || !strings.EqualFold(strings.TrimSpace(fi.Classification), "budget") {
+			continue
+		}
+		seen[path] = true
+		paths = append(paths, path)
+	}
+	return paths
+}
 
 // factoryOCRApprovalForEffect answers the approval revision a review effect
 // ran under.
@@ -1916,6 +1995,28 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 	own := w.factoryReviewOwnBase(ctx, project, item, base, head)
 	ocrBase, ocrHead := own, head
 	repair := factoryPreviousReviewHead(item, effect)
+	// C2: a lost starting point is not the end. When the previous review head
+	// is not an ancestor of the head, read the item's whole own change instead.
+	lostStart := false
+	if repair != "" && repair != head {
+		if ok, _ := w.factoryOCRAncestor(ctx, project, repair, head); !ok {
+			if ctx.Err() != nil {
+				// A shutdown or stop during the ancestry check is not
+				// permanent evidence of a missing base: leave the run to
+				// recovery rather than journaling it forever.
+				return ctx.Err()
+			}
+			repair = ""
+			lostStart = true
+		}
+	}
+	// C4: files left unread for want of budget widen the next review to the
+	// whole own change, so they are not lost; this applies also when the
+	// previous review head equals the head.
+	unread := len(factoryOCRUnread(item, effect)) > 0
+	if unread {
+		repair = ""
+	}
 	if repair != "" && (repair == head || !w.factoryMergedSince(ctx, project, own, repair)) {
 		ocrBase = repair
 	}
@@ -1933,6 +2034,20 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		// the approved one. A range ending at the approved head would name no
 		// repair and is left unrecorded.
 		want.OCRBaseSHA, want.OCRHeadSHA = ocrBase, ocrHead
+	}
+	if (lostStart || unread) && ocrBase == own {
+		// The fallback is the item's own change: it must be readable as an
+		// ancestor of the head before any paid work. Only a failure to read
+		// own itself records the run as unavailable.
+		if ok, reason := w.factoryOCRAncestor(ctx, project, own, head); !ok {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := controller.factoryOCRSetAside(item.ID, effect.ID, want, factoryOCRStateUnavailable, reason); err != nil {
+				return fmt.Errorf("factory: ocr set-aside: %w", err)
+			}
+			return nil
+		}
 	}
 	// Reuse matching evidence already recorded on the round for this approved
 	// range: a continuation or recovery never repeats the paid run.
@@ -1960,20 +2075,6 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		}
 		return nil
 	}
-	if repair != "" {
-		if ok, reason := w.factoryOCRAncestor(ctx, project, repair, head); !ok {
-			if ctx.Err() != nil {
-				// A shutdown or stop during the ancestry check is not
-				// permanent evidence of a missing base: leave the run to
-				// recovery rather than journaling base_unavailable forever.
-				return ctx.Err()
-			}
-			if err := controller.factoryOCRSetAside(item.ID, effect.ID, want, factoryOCRStateUnavailable, reason); err != nil {
-				return fmt.Errorf("factory: ocr set-aside: %w", err)
-			}
-			return nil
-		}
-	}
 	if _, err := controller.factoryOCRRunStart(item.ID, effect.ID, want); err != nil {
 		if errors.Is(err, ErrFactoryOCRAlreadyRecorded) {
 			// The exact run is already recorded: never launch a duplicate paid
@@ -1998,7 +2099,12 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		"itemId":           item.ID,
 		"approvalRevision": approval.Revision,
 	}
-	raw, callErr := rt.reg.call(runCtx, worker.SessionID, factoryOCRReviewMethod, "ocr_review", params)
+	raw, callErr := rt.reg.callWithProgress(runCtx, worker.SessionID, factoryOCRReviewMethod, "ocr_review", params, func(json.RawMessage) {
+		// The agent reports that the host slot is held and the run began, so
+		// the item stops saying it is waiting. A refusal here is not the
+		// review's outcome: the finish guard decides what lands.
+		_ = controller.factoryOCRRunBegan(item.ID, effect.ID, want)
+	})
 	finish := func(run FactoryOCRRun) error {
 		if _, err := controller.factoryOCRRunFinish(item.ID, effect.ID, run); err != nil {
 			// A rejected finish must not leave the round's run running: try

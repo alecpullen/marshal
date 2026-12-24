@@ -3300,8 +3300,70 @@ class WorkItemOcr {
   }
 
   /// Why the run is not complete, in plain words, or "" when it carried no
-  /// reason code.
-  String get reasonWords => _ocrReasonWords(reason);
+  /// reason code. The sentence names the counts for a budget stop, so the
+  /// person sees how much of the change was read.
+  String get reasonWords {
+    final code = reason.trim();
+    if (code.isEmpty) return '';
+    switch (code.toLowerCase()) {
+      case 'budget':
+        return _ocrBudgetWords();
+      case 'incomplete_coverage':
+        // The bridge records this for any partial coverage without a wire
+        // reason: a budget stop only when the run itself said it exceeded its
+        // budget, otherwise a neutral wording (waived files, other failures).
+        return budgetExceeded
+            ? _ocrBudgetWords()
+            : 'not every eligible file was reviewed';
+      case 'waiting':
+        return 'Waiting for another automated review';
+      case 'deadline':
+        return 'Took longer than its time limit';
+      case 'not_ancestor':
+        return "The branch's history changed";
+      case 'base_unavailable':
+        return 'Its starting point could not be read';
+      case 'exit_failure':
+      case 'invalid_output':
+      case 'invalid_result':
+      case 'payload_too_large':
+        return 'The review tool failed';
+      case 'cancelled':
+        return 'the work was cancelled';
+      case 'busy':
+        return 'another run was already going on this host';
+      case 'checkout_drift':
+        return 'the checkout moved while it ran';
+      case 'profile_changed':
+        return 'the profile changed since it was approved';
+      case 'profile_mismatch':
+        return 'the run answered for a different profile';
+      case 'profile_denied':
+        return 'the host would not run that profile';
+      case 'unsupported':
+        return 'this host cannot run it';
+      case 'unavailable':
+        return 'the host could not run it';
+      case 'interrupted':
+        return 'the bridge stopped before it finished';
+      case 'truncated':
+        return 'the evidence was truncated';
+      case 'missing_coverage':
+        return 'the run reported no coverage';
+      case 'invalid_coverage':
+      case 'invalid_state':
+        return 'the result could not be read';
+      default:
+        return code;
+    }
+  }
+
+  /// The token-budget stop in words: how much of the change was read.
+  String _ocrBudgetWords() {
+    final read = reviewed + reused;
+    final noun = eligible == 1 ? 'file' : 'files';
+    return 'Read $read of $eligible $noun before its token budget ran out';
+  }
 
   /// Whether the run may read as a clean result: only a complete, current,
   /// untruncated run with coverage of every eligible file and no comments
@@ -3334,7 +3396,8 @@ class WorkItemOcr {
     final many = comments == 1 ? 'comment' : 'comments';
     final why = reasonWords;
     return switch (state) {
-      OcrRunState.running => 'Still running: no evidence yet.',
+      OcrRunState.running =>
+        why.isEmpty ? 'Still running: no evidence yet.' : '$why.',
       OcrRunState.complete =>
         comments > 0
             ? '$comments $many beside the verdict.'
@@ -3356,49 +3419,6 @@ class WorkItemOcr {
   /// covers the range on screen (so the line numbers are the ones the diff
   /// shows) and the finding names a real place.
   bool navigable(WorkItemOcrFinding finding) => !stale && finding.hasLocation;
-}
-
-/// The reason code the bridge recorded, in plain words. A code this build
-/// does not know is stated as it is rather than dropped.
-String _ocrReasonWords(String code) {
-  final trimmed = code.trim();
-  if (trimmed.isEmpty) return '';
-  switch (trimmed) {
-    case 'cancelled':
-      return 'the work was cancelled';
-    case 'deadline':
-      return 'it reached its wall deadline';
-    case 'busy':
-      return 'another run was already going on this host';
-    case 'checkout_drift':
-      return 'the checkout moved while it ran';
-    case 'profile_changed':
-      return 'the profile changed since it was approved';
-    case 'profile_mismatch':
-      return 'the run answered for a different profile';
-    case 'profile_denied':
-      return 'the host would not run that profile';
-    case 'unsupported':
-      return 'this host cannot run it';
-    case 'unavailable':
-      return 'the host could not run it';
-    case 'interrupted':
-      return 'the bridge stopped before it finished';
-    case 'truncated':
-      return 'the evidence was truncated';
-    case 'incomplete_coverage':
-      return 'not every eligible file was reviewed';
-    case 'missing_coverage':
-      return 'the run reported no coverage';
-    case 'invalid_coverage':
-    case 'invalid_state':
-    case 'invalid_result':
-      return 'the result could not be read';
-    case 'payload_too_large':
-      return 'the result was too large to keep';
-    default:
-      return trimmed;
-  }
 }
 
 /// [round]'s shadow OCR evidence, projected for the screen, or null when the

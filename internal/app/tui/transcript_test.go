@@ -426,7 +426,7 @@ func TestRenderQuestionPanelEmpty(t *testing.T) {
 func TestWelcomeBannerIsPlainLines(t *testing.T) {
 	out := renderWelcomeBanner(60)
 	plain := stripANSI(out)
-	if !strings.Contains(plain, "marshal") || !strings.Contains(plain, "●") {
+	if !strings.HasPrefix(plain, "  ▂▄▆ marshal") {
 		t.Fatalf("welcome banner missing brand:\n%s", plain)
 	}
 	for _, glyph := range []string{"╭", "╰", "│"} {

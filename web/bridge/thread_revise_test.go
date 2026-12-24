@@ -339,6 +339,53 @@ func TestReviseRefusals(t *testing.T) {
 	})
 }
 
+func TestAThreadProposesAgainAfterItsChangeWasDeclined(t *testing.T) {
+	fx, _, token, _, planID, itemID := startedThreadPlan(t)
+	savePlanVersion(t, fx, token, planID, "do the better thing", 1)
+	first, isErr, msg := reviseThreadPlan(t, fx, token, planID, "The first plan missed the cache.")
+	if isErr || first == "" {
+		t.Fatalf("first revise = (id %q, error %v, %q)", first, isErr, msg)
+	}
+	item, err := fx.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal := item.Proposals[0]
+	if _, err := fx.api.Command(context.Background(), itemID, FactoryCommand{
+		RequestID: "decline-change", Kind: "revision_reject", ExpectedVersion: item.Version,
+		Revision: &FactoryRevisionCommand{
+			ProposalID: proposal.ID, ProposalVersion: proposal.Version,
+		},
+	}); err != nil {
+		t.Fatalf("decline proposal: %v", err)
+	}
+
+	second, isErr, msg := reviseThreadPlan(t, fx, token, planID, "The first plan missed the cache.")
+	if isErr || second == "" {
+		t.Fatalf("revise after decline = (id %q, error %v, %q), want a proposal", second, isErr, msg)
+	}
+	if second == first {
+		t.Fatalf("revise after decline reused the declined proposal's id %q", second)
+	}
+	again, isErr, msg := reviseThreadPlan(t, fx, token, planID, "The first plan missed the cache.")
+	if isErr || again != second {
+		t.Fatalf("repeat after decline = (id %q, error %v, %q), want %q", again, isErr, msg, second)
+	}
+	after, err := fx.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Proposals) != 2 {
+		t.Fatalf("proposals = %d, want 2", len(after.Proposals))
+	}
+	if after.Proposals[0].ID != first || after.Proposals[0].Status != "rejected" {
+		t.Fatalf("first proposal = %+v, want rejected", after.Proposals[0])
+	}
+	if after.Proposals[1].ID != second || after.Proposals[1].Status != "proposed" {
+		t.Fatalf("second proposal = %+v, want proposed", after.Proposals[1])
+	}
+}
+
 func TestBothRunnersHaveTheReviseTool(t *testing.T) {
 	for _, p := range []mcpPrincipal{
 		{Builtin: true, Binding: MarshalSessionBinding{ThreadID: "thr-1"}},

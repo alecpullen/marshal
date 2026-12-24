@@ -76,18 +76,21 @@ func (s *Server) threadRevise(ctx context.Context, rec threadRecord, args thread
 
 	specText := ""
 	specVersion := 0
-	if docs, derr := svc.store.Documents(rec.ID); derr == nil {
-		for _, d := range docs {
-			if d.Kind != contract.ThreadSpec {
-				continue
-			}
-			specDoc, text, terr := svc.store.Document(rec.ID, d.ID, 0)
-			if terr == nil {
-				specText = text
-				specVersion = specDoc.Version
-			}
-			break
+	docs, derr := svc.store.Documents(rec.ID)
+	if derr != nil {
+		return "", derr
+	}
+	for _, d := range docs {
+		if d.Kind != contract.ThreadSpec {
+			continue
 		}
+		specDoc, text, terr := svc.store.Document(rec.ID, d.ID, 0)
+		if terr != nil {
+			return "", terr
+		}
+		specText = text
+		specVersion = specDoc.Version
+		break
 	}
 	if plan == active.Plan && specText == active.Spec {
 		return "", threadReviseRefusal(factoryCodeConflict,
@@ -105,26 +108,23 @@ func (s *Server) threadRevise(ctx context.Context, rec threadRecord, args thread
 		ThreadID:  rec.ID,
 	}
 
-	// The request identity covers the thread, the document's version, the
-	// spec's version and the active revision, so a repeated call names the
-	// same proposal and one item ends up with one.
-	requestID := fmt.Sprintf("thread-revise:%s:%s:%d:%d:%d",
-		rec.ID, doc.ID, doc.Version, specVersion, active.Revision)
-	proposalID := factoryRevisionProposalID(item.ID,
-		factoryScopedRequestID(principal.ClientID, requestID))
-
+	reason := factoryRevisionReason(args.Reason)
+	self := "thread:" + rec.ID
 	withdrawn := false
 	for n := range item.Proposals {
 		existing := item.Proposals[n]
 		if !factoryRevisionUnresolved(existing.Status) {
 			continue
 		}
-		if existing.ID == proposalID {
-			return existing.ID, nil
-		}
-		if existing.CreatedBy != "thread:"+rec.ID {
+		if existing.CreatedBy != self {
 			return "", threadReviseRefusal(factoryCodeConflict,
 				"Another change to this work item is waiting for an answer.")
+		}
+		// The same thread asking for the same change again is a repeat, not a
+		// new proposal: the one already waiting answers it.
+		if existing.BaseRevision == active.Revision && existing.BaseHash == active.PlanHash &&
+			existing.Plan == plan && existing.Spec == specText && existing.Reason == reason {
+			return existing.ID, nil
 		}
 		supersede := FactoryCommand{
 			RequestID:       fmt.Sprintf("%s:%s:supersede:%d", rec.ID, existing.ID, existing.Version),
@@ -144,6 +144,17 @@ func (s *Server) threadRevise(ctx context.Context, rec threadRecord, args thread
 		withdrawn = true
 		break
 	}
+
+	// The request identity names the thread, the document's version, the
+	// spec's version, the active revision and how many proposals on the item
+	// are already settled. A repeat while a change still waits answers that
+	// proposal above; a proposal made again after one was declined, superseded
+	// or activated is a new request rather than a replay of a settled one.
+	requestID := fmt.Sprintf("thread-revise:%s:%s:%d:%d:%d:%d",
+		rec.ID, doc.ID, doc.Version, specVersion, active.Revision,
+		factoryRevisionSettled(item.Proposals))
+	proposalID := factoryRevisionProposalID(item.ID,
+		factoryScopedRequestID(principal.ClientID, requestID))
 
 	propose := FactoryCommand{
 		RequestID:       requestID,
@@ -172,6 +183,19 @@ func (s *Server) threadRevise(ctx context.Context, rec threadRecord, args thread
 		return saved.Proposals[n].ID, nil
 	}
 	return proposalID, nil
+}
+
+// factoryRevisionSettled counts the proposals on an item that no longer wait
+// for a decision, so a proposal made after a decision gets a request identity
+// of its own instead of replaying the settled one.
+func factoryRevisionSettled(proposals []FactoryRevisionProposal) int {
+	n := 0
+	for _, proposal := range proposals {
+		if !factoryRevisionUnresolved(proposal.Status) {
+			n++
+		}
+	}
+	return n
 }
 
 // threadReviseFailureText is a command failure in the words a thread can pass

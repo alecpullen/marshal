@@ -61,6 +61,7 @@ export 'large_title.dart';
 export 'lanes.dart';
 export 'live_row.dart';
 export 'menu.dart';
+export 'new_button.dart';
 export 'meter.dart';
 export 'narration.dart';
 export 'nav_panel.dart';

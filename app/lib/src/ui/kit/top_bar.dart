@@ -9,9 +9,9 @@ import 'dot.dart';
 import 'hairline.dart';
 import 'icon_btn.dart';
 import 'menu.dart';
+import 'new_button.dart';
 import 'meter.dart';
 import 'press.dart';
-import 'split_btn.dart';
 import 'surface.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -254,9 +254,8 @@ class TopBar extends StatelessWidget {
   /// enlarged text that is too narrow in text units (`giveWay`) the second row
   /// keeps only the actions.
   Widget _compact(Ember e, TelemetryUsage? usage, {bool giveWay = false}) {
-    // New always sits beside the title, as the phone's header draws it; at
-    // enlarged text the title keeps that room instead.
-    final beside = [if (!giveWay) ...actions.whereType<SplitBtn>()];
+    // New always sits beside the title, at its far end.
+    final beside = actions.whereType<NewButton>().toList();
     final rest = [
       for (final action in actions)
         if (!beside.contains(action)) action,
@@ -269,10 +268,7 @@ class TopBar extends StatelessWidget {
         facts.isEmpty &&
         usage == null &&
         rest.every(
-          (action) =>
-              action is IconBtn ||
-              action is SplitBtn ||
-              (action is Menu && action.icon),
+          (action) => action is IconBtn || (action is Menu && action.icon),
         );
     final second = inline
         ? false

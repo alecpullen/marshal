@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'hairline.dart';
+import 'new_button.dart';
 import 'press.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -74,7 +75,8 @@ class LargeTitleScaffold extends StatefulWidget {
   /// 28/600 at rest, 17/600 in the collapsed bar.
   final String title;
 
-  /// [TitleButton]s, the primary last.
+  /// [TitleButton]s, the primary last. Under a [NewScope] the row ends with
+  /// its [NewButton].
   final List<Widget> actions;
 
   final List<Widget> slivers;
@@ -107,10 +109,10 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
     });
   }
 
-  Widget _buttons() => Row(
+  Widget _buttons(List<Widget> actions) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      for (final (index, action) in widget.actions.indexed) ...[
+      for (final (index, action) in actions.indexed) ...[
         if (index > 0) const SizedBox(width: Space.s12),
         action,
       ],
@@ -120,6 +122,11 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final actions = [
+      ...widget.actions,
+      if (NewScope.maybeOf(context) case final choices?)
+        NewButton(choices, large: true),
+    ];
     final header = Padding(
       padding: const EdgeInsets.fromLTRB(
         Space.s16,
@@ -141,7 +148,7 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
             ),
           ),
           const SizedBox(width: Space.s12),
-          _buttons(),
+          _buttons(actions),
         ],
       ),
     );
@@ -158,7 +165,10 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
                 alignment: Alignment.center,
                 children: [
                   Text(widget.title, style: e.barTitle),
-                  Align(alignment: Alignment.centerRight, child: _buttons()),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: _buttons(actions),
+                  ),
                 ],
               ),
             ),

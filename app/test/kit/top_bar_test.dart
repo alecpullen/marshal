@@ -424,20 +424,13 @@ void main() {
             title: 'Marshal',
             subtitle: 'Watching',
             compact: true,
-            actions: [
-              SplitBtn(
-                label: 'New',
-                menuTooltip: 'What to start',
-                onTap: noop,
-                choices: const [],
-              ),
-            ],
+            actions: [NewButton(const [])],
           ),
         ),
       );
 
       expect(
-        tester.getCenter(find.byType(SplitBtn)).dy,
+        tester.getCenter(find.byType(NewButton)).dy,
         tester.getCenter(find.text('Marshal')).dy,
       );
     },

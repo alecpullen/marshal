@@ -975,7 +975,9 @@ void main() {
       expect(find.text('1 need you · 2 running'), findsOneWidget);
       expect(find.text('All hosts · All projects ▾'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('New work item'));
+      await tester.tap(find.byTooltip('New'));
+      await tester.pump();
+      await tester.tap(find.text('New work item'));
       await tester.pump();
       expect(newWorkOrders, 1);
 
@@ -1057,7 +1059,7 @@ void main() {
       expect(find.text('Work'), findsOneWidget);
       expect(find.text('Nothing on the floor'), findsOneWidget);
       expect(find.byType(StateMessage), findsOneWidget);
-      expect(find.byTooltip('New work item'), findsOneWidget);
+      expect(find.byTooltip('New'), findsOneWidget);
       expect(find.text('Workers'), findsOneWidget);
     },
   );
@@ -1334,7 +1336,7 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
-      expect(find.byTooltip('New work item'), findsOneWidget);
+      expect(find.byTooltip('New'), findsOneWidget);
 
       await tester.tap(find.byTooltip('More floor actions'));
       await tester.pump();

@@ -149,17 +149,11 @@ class _NowPhoneListState extends State<NowPhoneList> {
       title: 'Now',
       scrollKey: const PageStorageKey<String>('now-list'),
       actions: [
-        // The window's New control takes the header's place for one: *New
-        // work item* is then Work's own.
-        if (NewControlScope.maybeOf(context) case final control?)
-          control
-        else if (widget.onNewWork != null)
-          TitleButton(
-            Glyphs.plus,
-            tooltip: 'New work item',
-            primary: true,
-            onTap: widget.onNewWork,
-          ),
+        // The shell's scope ends the row with New; alone, the page offers
+        // what it was given.
+        if (NewScope.maybeOf(context) == null)
+          if (widget.onNewWork case final newWork?)
+            NewButton([newWorkItemChoice(newWork)], large: true),
       ],
       slivers: [
         SliverToBoxAdapter(

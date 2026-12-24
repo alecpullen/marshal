@@ -329,6 +329,45 @@ void main() {
     expect(model.draft!.rounds, '7');
   });
 
+  testWidgets("a phone's bar holds the lookups behind one button", (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: TopBarScope(
+          bar: ({
+            required title,
+            parentLabel,
+            onParent,
+            views,
+            subtitle,
+            extras = const [],
+            facts = const [],
+            actions = const [],
+            usage,
+          }) => TopBar(title: title, actions: actions, compact: true),
+          child: ProjectPage(
+            model: _model(),
+            recallFor: (host, root) => throw UnimplementedError(),
+            hostLabel: 'local',
+            onNewWork: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Search past work'), findsNothing);
+    expect(find.text('New'), findsNothing);
+    await tester.tap(find.byTooltip('Project actions'));
+    await tester.pump();
+    expect(find.text('Search past work'), findsOneWidget);
+  });
+
   testWidgets('the project place opens from the shell', (tester) async {
     // The fixture bridge is real HTTP, so it is started and read outside the
     // test's fake-async zone (test/ui/f2_flow_test.dart does the same).

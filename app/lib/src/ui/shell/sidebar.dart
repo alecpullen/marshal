@@ -145,12 +145,17 @@ class _SidebarState extends State<Sidebar> {
               tooltip: 'Add a project',
               onTap: widget.onAddProject,
             ),
-          if (widget.onNew != null || widget.onNewThread != null)
-            newSplit(
-              agentFirst: true,
-              onThread: widget.onNewThread,
-              onAgent: widget.onNew,
-              short: true,
+          // The shell's scope ends the row with New; alone, the page offers
+          // what it was given.
+          if (NewScope.maybeOf(context) == null &&
+              (widget.onNew != null || widget.onNewThread != null))
+            NewButton(
+              phoneNewChoices(
+                agentFirst: true,
+                onThread: widget.onNewThread,
+                onAgent: widget.onNew,
+              ),
+              large: true,
             ),
         ],
         children: [

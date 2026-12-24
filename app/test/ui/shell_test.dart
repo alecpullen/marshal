@@ -1429,13 +1429,13 @@ void main() {
     );
 
     // The compact bar draws the shell's chrome: the search icon and the page's
-    // New in its second row. The Now tab stands for the needs-you tray.
+    // New beside its title. The Now tab stands for the needs-you tray.
     expect(find.byType(TopBar), findsOneWidget);
     expect(tester.widget<TopBar>(find.byType(TopBar)).compact, isTrue);
     expect(find.byTooltip('Projects and agents'), findsNothing);
     expect(find.byTooltip('Search'), findsOneWidget);
     expect(find.byTooltip('Needs you'), findsNothing);
-    expect(find.byType(SplitBtn), findsOneWidget);
+    expect(find.byType(NewButton), findsOneWidget);
     // Icons alone share the title's row: no second row for one `+`.
     expect(find.byType(Wrap), findsNothing);
   });
@@ -1904,7 +1904,9 @@ void main() {
     }
     await tester.pump();
 
-    await tester.tap(find.byTooltip('New agent'));
+    await tester.tap(find.byTooltip('New'));
+    await tester.pump();
+    await tester.tap(find.text('New agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 

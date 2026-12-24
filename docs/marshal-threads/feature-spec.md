@@ -42,8 +42,9 @@ not a block folded inside the one conversation. Section 10 lists what it replace
 - **T4. New is a split button** in the top bar's fixed group. Its main part names
   what it starts: *New agent* on the Agents page and a project's page, *New
   thread* everywhere else. The arrow opens a menu with both, each with one line of
-  explanation. On the phone the main part reads *New*, with the full name in its
-  tooltip and semantics.
+  explanation. On the phone there is no split: New is one button with a plus,
+  like the buttons beside it, whose menu lists the page's own default first, the
+  other, and *New work item*.
 - **T5. The page's own default is also the shortcut's.** The existing New shortcut
   does what the main part would. The palette lists both by name.
 - **T6. Either one opens a blank transcript** with the cursor in the message box.

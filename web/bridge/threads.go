@@ -531,12 +531,21 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	if err != nil || !ok {
 		return
 	}
+	update := threadIsUpdateID(msg.RequestID)
 	reg, current, err := s.threadEnsure(ctx, rec)
 	if err != nil {
 		// A cancelled start or a draining daemon is not a failed attempt; the
 		// message waits for the next pass without a backoff.
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrIntakeDraining) {
 			svc.failed(id, now)
+			if update {
+				// The thread cannot take its update: drop it so it does not
+				// keep trying in place of Factory watch.
+				if derr := svc.store.DropPending(id, msg.RequestID); derr != nil {
+					slog.Default().Warn("webbridge: a thread update could not be dropped", "thread", id, "err", derr)
+				}
+				svc.reset(id)
+			}
 		}
 		s.threadUpdated()
 		return
@@ -607,6 +616,18 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	if err != nil {
 		switch {
 		case errors.Is(err, errSendRequestConflict):
+			if update {
+				// The same questions were already sent under this ID: the
+				// receipt proves it, so drop the waiting message and record no
+				// failure.
+				s.threadMarkTold(id, msg.RequestID)
+				if derr := svc.store.DropPending(id, msg.RequestID); derr != nil {
+					slog.Default().Warn("webbridge: a thread update could not be dropped", "thread", id, "err", derr)
+				}
+				svc.reset(id)
+				s.threadUpdated()
+				return
+			}
 			// A receipt already holds this request ID for different content, so
 			// nothing proves this message was sent. Record why, then drop the
 			// pending message without adding its text to the recent list.
@@ -642,6 +663,15 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 				slog.Default().Warn("webbridge: thread failure could not be recorded", "thread", id, "err", uerr)
 			}
 			svc.failed(id, now)
+			if update {
+				// The update cannot be delivered: drop it after the failure is
+				// recorded, so the thread does not keep trying in place of
+				// Factory watch.
+				if derr := svc.store.DropPending(id, msg.RequestID); derr != nil {
+					slog.Default().Warn("webbridge: a thread update could not be dropped", "thread", id, "err", derr)
+				}
+				svc.reset(id)
+			}
 			s.threadUpdated()
 			return
 		}
@@ -667,6 +697,12 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 		return changed
 	}); uerr != nil {
 		slog.Default().Warn("webbridge: thread activity could not be recorded", "thread", id, "err", uerr)
+	}
+	if update {
+		// Record that the update was handed to the thread before the pending
+		// message is cleared: a crash between the two sends the same ID again,
+		// and its receipt answers it.
+		s.threadMarkTold(id, msg.RequestID)
 	}
 	if admission.replay {
 		// A replay of a message already in a receipt must not add its text to

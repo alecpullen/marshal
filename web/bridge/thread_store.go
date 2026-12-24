@@ -369,7 +369,12 @@ func (s *threadStore) PutPending(id string, msg contract.PromptRequest) error {
 			}
 			return nil
 		}
-		return errThreadBusy
+		// A person's message replaces one of the daemon's own updates: a person
+		// is never told the thread is busy because of an update. The question
+		// is not in Told, so a later pass wakes the thread again.
+		if !threadIsUpdateID(current.RequestID) || threadIsUpdateID(requestID) {
+			return errThreadBusy
+		}
 	}
 	data, err := json.Marshal(msg)
 	if err != nil {
@@ -425,6 +430,10 @@ func (s *threadStore) ClearPending(id, requestID string) error {
 	recent, err := s.readRecentLocked(id)
 	if err != nil {
 		return err
+	}
+	if threadIsUpdateID(msg.RequestID) {
+		// An update is not the person's: the recent messages are theirs alone.
+		return nil
 	}
 	recent = append(recent, truncateThreadText(msg.Text, threadRecentLimit))
 	if len(recent) > threadRecentCount {
@@ -488,6 +497,14 @@ func (s *threadStore) ResolveDeliveredPending(id, requestID string) error {
 	recent, err := s.readRecentLocked(id)
 	if err != nil {
 		return err
+	}
+	if threadIsUpdateID(msg.RequestID) {
+		// An update is not the person's: the recent messages are theirs alone.
+		path := filepath.Join(s.dir, id, threadPendingName)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: remove pending message: %v", ErrCoordinatorUnavailable, err)
+		}
+		return nil
 	}
 	found := false
 	for _, prior := range recent {

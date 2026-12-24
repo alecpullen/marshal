@@ -139,6 +139,11 @@ type ThreadRenameRequest struct {
 // DeltaThreads is the fleet delta that says a thread changed.
 const DeltaThreads DeltaKind = "threads"
 
+// ThreadUpdatePrefix opens the first line of a prompt the daemon sent a thread about its
+// items: "[marshal-thread-update <id>]". A client draws that turn as an update, not as the
+// person's message.
+const ThreadUpdatePrefix = "[marshal-thread-update "
+
 // ThreadsDelta says the threads changed and should be read again.
 type ThreadsDelta struct {
 	Kind DeltaKind `json:"kind"`

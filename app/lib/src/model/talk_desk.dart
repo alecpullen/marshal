@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -9,6 +8,7 @@ import 'agent_options_model.dart';
 import 'composer_model.dart';
 import 'fleet_store.dart' show FleetStore;
 import 'nav_model.dart' show projectName;
+import 'request_id.dart';
 import 'session_access_model.dart';
 import 'stack_store.dart';
 import 'talk_start_model.dart';
@@ -268,8 +268,8 @@ class TalkDesk extends ChangeNotifier {
     Future<void> post(PromptRequest message) async {
       final content = message.toJson().toString();
       if (pending != content) {
+        requestID = mintRequestId('talk');
         pending = content;
-        requestID = _mint();
       }
       try {
         await send(
@@ -301,12 +301,6 @@ class TalkDesk extends ChangeNotifier {
       pick: _pick,
     );
   }
-
-  static final _random = Random();
-
-  static String _mint() =>
-      'talk-${DateTime.now().microsecondsSinceEpoch}-'
-      '${_random.nextInt(1 << 32).toRadixString(16)}';
 
   /// The transcript of a thread. Its agent is started first, since an idle
   /// one is closed.

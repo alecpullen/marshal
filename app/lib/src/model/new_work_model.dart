@@ -4,7 +4,6 @@
 // ignore_for_file: prefer_initializing_formals
 
 import 'dart:async';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -14,6 +13,7 @@ import '../client/transport.dart';
 import 'agent_options_model.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'model_choices.dart';
+import 'request_id.dart';
 import 'setup_model.dart';
 
 /// What a new work item may start (spec decision 11). Only an agent is built
@@ -1712,7 +1712,7 @@ class NewWorkModel extends ChangeNotifier {
     ].join('\u0000');
     if (_requestId == null || _requestIdContent != content) {
       _requestIdContent = content;
-      _requestId = _newRequestId();
+      _requestId = mintRequestId('studio');
     }
     return _requestId!;
   }
@@ -1735,27 +1735,6 @@ class NewWorkModel extends ChangeNotifier {
   /// or the bridge failed after the request reached it.
   static bool _definiteRejection(Object error) =>
       error is BridgeFailure && error.status >= 400 && error.status < 500;
-
-  /// The exclusive upper bound of the ID's random salt: the largest range
-  /// `Random.nextInt` accepts.
-  ///
-  /// A literal, never `1 << 32`: a browser's arithmetic is 32-bit, so that
-  /// shift is 0 there and `nextInt` refuses a range of 0. The request was
-  /// then never built, and Send in the Studio did nothing at all while every
-  /// VM test passed.
-  static const _saltMax = 0x100000000;
-
-  /// Mints one client-generated request ID: opaque, unique, and made without
-  /// any clock or randomness the bridge could have supplied.
-  static String _newRequestId() {
-    _requestSeq++;
-    final salt = _random.nextInt(_saltMax).toRadixString(16).padLeft(8, '0');
-    return 'studio-${DateTime.now().microsecondsSinceEpoch}-'
-        '${_requestSeq.toString()}-$salt';
-  }
-
-  static int _requestSeq = 0;
-  static final _random = Random();
 
   /// The bridge's words for a failed start, with its code left out of the
   /// prose: `describeFailure` already prefers the body's `error`.

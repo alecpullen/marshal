@@ -32,10 +32,11 @@ type Rooted struct {
 	ignore      []string
 	logger      *slog.Logger
 
-	// limits and globalLimits are the storage ceilings a maintenance sweep
-	// enforces. They are options rather than constructor arguments so every
-	// existing NewRooted call keeps working; an unset limits value falls back
-	// to the production defaults through the manager's own normalization.
+	// limits and globalLimits are the storage ceilings captures, maintenance
+	// sweeps and status enforce. They are options rather than constructor
+	// arguments so every existing NewRooted call keeps working; an unset limits
+	// value falls back to the production defaults through the manager's own
+	// normalization.
 	limits       Limits
 	limitsSet    bool
 	globalLimits func() (Limits, error)
@@ -54,8 +55,9 @@ type Rooted struct {
 // keep working unchanged.
 type RootedOption func(*Rooted)
 
-// WithRootedLimits sets the ceilings maintenance enforces. A zero value means
-// "use the production defaults", exactly as Manager treats it.
+// WithRootedLimits sets the ceilings captures, maintenance sweeps and status
+// enforce. A zero value means "use the production defaults", exactly as Manager
+// treats it.
 func WithRootedLimits(l Limits) RootedOption {
 	return func(r *Rooted) {
 		r.limits = l
@@ -64,9 +66,9 @@ func WithRootedLimits(l Limits) RootedOption {
 }
 
 // WithRootedGlobalLimits installs the user-global ceiling reader. It is
-// consulted FRESH on every sweep (the manager calls it under the store lock on
-// every admission decision), so a limit the user lowered in another process
-// takes effect without restarting this one.
+// consulted FRESH on every capture and sweep (the manager calls it under the
+// store lock on every admission decision), so a limit the user lowered in
+// another process takes effect without restarting this one.
 func WithRootedGlobalLimits(fn func() (Limits, error)) RootedOption {
 	return func(r *Rooted) {
 		if fn != nil {
@@ -141,11 +143,15 @@ func (r *Rooted) Bound(root string) *Rooted {
 }
 
 // newService builds a per-root Service that shares this Rooted's manager
-// configuration, including the Git executable override. Sharing it is what makes
-// a recording wrapper observe CAPTURE as well as maintenance: a Service whose
-// manager was built with the default binary would silently run the real git.
+// configuration — its storage limits, its global-limit reader, its Git
+// executable override and its logger. Sharing them is what makes a capture and
+// a maintenance sweep enforce the same ceilings, and what makes a recording
+// wrapper observe CAPTURE as well as maintenance: a Service whose manager was
+// built with the default binary would silently run the real git.
 func (r *Rooted) newService(root string) *Service {
-	return New(r.dataDir, root, r.maxFile, r.ignore, r.logger, WithServiceGitBinary(r.gitBinary))
+	return New(r.dataDir, root, r.maxFile, r.ignore, r.logger,
+		WithServiceManagerOptions(r.managerOptions()...),
+		WithServiceGitBinary(r.gitBinary))
 }
 
 func (r *Rooted) svc() *Service {

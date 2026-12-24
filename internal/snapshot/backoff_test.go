@@ -1,6 +1,8 @@
 package snapshot
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -101,6 +103,75 @@ func TestRecordsCaptureSuppression(t *testing.T) {
 		if recordsCaptureSuppression(reason) {
 			t.Errorf("recordsCaptureSuppression(%q) = true, want false", reason)
 		}
+	}
+}
+
+// TestLockWaitBacksOffBriefly proves a capture that only waited too long for
+// the store lock suppresses the workspace at once and is free again after
+// lockWaitBackoff, not after the five-minute pause of a genuine failure.
+func TestLockWaitBacksOffBriefly(t *testing.T) {
+	m := newTestManager(t)
+	root := t.TempDir()
+	start := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	m.mu.Lock()
+	m.now = func() time.Time { return now }
+	m.mu.Unlock()
+
+	m.noteCaptureFailure(root, ReasonLockTimeout)
+	if reason, ok := m.suppressedCapture(root); !ok || reason != ReasonLockTimeout {
+		t.Fatalf("suppressedCapture after a lock wait = (%q, %v), want (%q, true)",
+			reason, ok, ReasonLockTimeout)
+	}
+
+	now = start.Add(lockWaitBackoff)
+	if reason, ok := m.suppressedCapture(root); ok {
+		t.Fatalf("suppressedCapture after %s = (%q, true), want (\"\", false)", lockWaitBackoff, reason)
+	}
+}
+
+// TestLockWaitKeepsALongerPause proves a lock wait recorded while a longer
+// pause is running does not shorten it: the five minutes after a command
+// timeout stay in place.
+func TestLockWaitKeepsALongerPause(t *testing.T) {
+	m := newTestManager(t)
+	root := t.TempDir()
+	start := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	m.mu.Lock()
+	m.now = func() time.Time { return now }
+	m.mu.Unlock()
+
+	m.noteCaptureFailure(root, ReasonCommandTimeout)
+	now = start.Add(time.Minute)
+	m.noteCaptureFailure(root, ReasonLockTimeout)
+
+	now = start.Add(captureBackoff - time.Second)
+	if reason, ok := m.suppressedCapture(root); !ok {
+		t.Fatal("a lock wait shortened the five-minute pause already running")
+	} else if reason != ReasonCommandTimeout {
+		t.Fatalf("suppressedCapture reason = %q, want the running entry's %q", reason, ReasonCommandTimeout)
+	}
+	now = start.Add(captureBackoff)
+	if _, ok := m.suppressedCapture(root); ok {
+		t.Fatal("suppressedCapture after the original pause = true, want false")
+	}
+}
+
+// TestSuppressionMessageNamesTheActualPause proves the message a suppressed
+// capture fails with names the pause that is actually in force: 15s after a
+// lock wait, not the five-minute backoff of a failed snapshot.
+func TestSuppressionMessageNamesTheActualPause(t *testing.T) {
+	m := newTestManager(t)
+	root := t.TempDir()
+	m.noteCaptureFailure(root, ReasonLockTimeout)
+
+	_, _, err := m.AdmitAndCaptureWithCleanup(context.Background(), nil, CaptureRequest{WorkspaceRoot: root})
+	if err == nil {
+		t.Fatal("a suppressed capture succeeded")
+	}
+	if !strings.Contains(err.Error(), lockWaitBackoff.String()) {
+		t.Fatalf("suppression message %q does not name the %s pause", err.Error(), lockWaitBackoff)
 	}
 }
 

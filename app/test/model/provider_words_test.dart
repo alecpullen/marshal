@@ -5,6 +5,7 @@ void main() {
   test('an external agent provider reads as its agent', () {
     expect(providerDisplayName('agent:claude'), 'Claude agent');
     expect(providerDisplayName('agent:claude-code'), 'Claude Code agent');
+    expect(providerDisplayName('agent:claude/opus'), 'Claude agent (opus)');
   });
 
   test('other provider names are unchanged', () {

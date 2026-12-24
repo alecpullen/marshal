@@ -123,24 +123,34 @@ type factoryImplementerAgent struct {
 	Project string
 }
 
+// factoryRouteAgentLabel is the label a route's agent is known by, or "" for a
+// route that names a model or nothing.
+func factoryRouteAgentLabel(route json.RawMessage) string {
+	agent, ok := factoryAgentRouteOf(route)
+	if !ok {
+		return ""
+	}
+	return agent.label()
+}
+
 // factoryWorkerAgent resolves the external agent a worker's approved route
-// names, for a role that may run on one. ok is false for a route that names no
-// agent, and for a role that may not use one (the route rules refused it
-// before approval). The check is the same one a person's own start makes (D4):
-// a configured agent that may not run now is an ErrFactoryUnsupported refusal
-// carrying the agent's own words, and any other failure is returned as it is.
-func factoryWorkerAgent(ctx context.Context, fleet *Fleet, conf FactoryConfig, role string) (*factoryImplementerAgent, bool, error) {
-	if role != "implementer" {
+// names, for either role. ok is false for a route that names no agent, and for
+// a role that may not use one (the route rules refused it before approval).
+// The check is the same one a person's own start makes (D4): a configured
+// agent that may not run now is an ErrFactoryUnsupported refusal carrying the
+// agent's own words, and any other failure is returned as it is.
+func factoryWorkerAgent(ctx context.Context, fleet *Fleet, conf FactoryConfig, role string, route json.RawMessage) (*factoryImplementerAgent, bool, error) {
+	if role != "implementer" && role != "reviewer" {
 		return nil, false, nil
 	}
-	route, ok := factoryAgentRouteOf(conf.ImplementerRouting)
+	agent, ok := factoryAgentRouteOf(route)
 	if !ok {
 		return nil, false, nil
 	}
 	if fleet == nil {
 		return nil, true, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnsupported)
 	}
-	entry, err := fleet.checkExternalAgent(ctx, conf.ProjectRoot, route.Agent, conf.Workspace)
+	entry, err := fleet.checkExternalAgent(ctx, conf.ProjectRoot, agent.Agent, conf.Workspace)
 	if err != nil {
 		var refused ErrSpawnAgent
 		if errors.As(err, &refused) {
@@ -150,12 +160,12 @@ func factoryWorkerAgent(ctx context.Context, fleet *Fleet, conf FactoryConfig, r
 	}
 	title := entry.Title
 	if title == "" {
-		title = route.Agent
+		title = agent.Agent
 	}
 	return &factoryImplementerAgent{
-		Agent:   route.Agent,
+		Agent:   agent.Agent,
 		Title:   title,
-		Options: route.Options,
+		Options: agent.Options,
 		Project: conf.ProjectRoot,
 	}, true, nil
 }

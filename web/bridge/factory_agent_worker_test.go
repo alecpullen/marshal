@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // newAgentWorkerFixture is the worker-spawn world with a control agent that
@@ -272,5 +275,247 @@ func TestChangingAnAgentsOptionsStartsANewWorker(t *testing.T) {
 	}
 	if e == nil || e.Kind != "spawn" || e.WorkerRole != "implementer" || e.ApprovalRevision != 2 {
 		t.Fatalf("effect = %+v, want a fresh implementer spawn on revision 2", e)
+	}
+}
+
+func TestAFactoryReviewerStartsOnItsAgent(t *testing.T) {
+	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntryWithAskMode()}))
+	approval := fx.approval(FactorySubagentSettings{}, FactorySubagentSettings{Enabled: true, Concurrency: 2})
+	approval.Config.ReviewerRouting = json.RawMessage(`{"agent":"claude","options":{"model":"haiku"}}`)
+	it := fx.item("item-1", approval)
+
+	worker, err := fx.f.SpawnFactoryWorker(context.Background(), it, "reviewer", "spawn-1")
+	if err != nil {
+		t.Fatalf("reviewer spawn on an agent route: %v", err)
+	}
+	params := sentSessionNewParams(t, fx.factorySubagentWorkerFixture, worker.AgentID)
+	if params["externalAgent"] != "claude" {
+		t.Fatalf("session/new externalAgent = %v, want claude", params["externalAgent"])
+	}
+	options, _ := params["externalAgentOptions"].(map[string]any)
+	if options["model"] != "haiku" {
+		t.Fatalf("session/new externalAgentOptions = %v, want model haiku", params["externalAgentOptions"])
+	}
+	if params["externalAgentProject"] != fx.root {
+		t.Fatalf("session/new externalAgentProject = %v, want %q", params["externalAgentProject"], fx.root)
+	}
+	policy, _ := params["policy"].(map[string]any)
+	if policy["mode"] != "ask" || policy["auto"] != false || policy["verify"] != true {
+		t.Fatalf("reviewer policy = %v, want ask without Auto and the verify grant", params["policy"])
+	}
+	for _, key := range []string{"routing", "subagentSettings"} {
+		if _, has := params[key]; has {
+			t.Fatalf("session/new carried %s for an external reviewer: %v", key, params[key])
+		}
+	}
+	if worker.Agent != "claude (haiku)" {
+		t.Fatalf("worker record agent = %q, want claude (haiku)", worker.Agent)
+	}
+	a, ok := fx.f.ws.Agent(worker.AgentID)
+	if !ok {
+		t.Fatalf("agent %s was not recorded", worker.AgentID)
+	}
+	if a.ExternalAgent != "claude" || a.ExternalAgentTitle != "Claude Code" {
+		t.Fatalf("agent record = %q/%q, want claude/Claude Code", a.ExternalAgent, a.ExternalAgentTitle)
+	}
+}
+
+func TestAnExternalReviewerKeepsItsAutomatedReviewBinding(t *testing.T) {
+	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntryWithAskMode()}))
+	approval := fx.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
+	approval.Config.ReviewerRouting = json.RawMessage(`{"agent":"claude"}`)
+	approval.Config.OCR = &FactoryOCRConfig{Mode: factoryOCRModeAssisted, Profile: "default"}
+	it := fx.item("item-1", approval)
+
+	worker, err := fx.f.SpawnFactoryWorker(context.Background(), it, "reviewer", "spawn-1")
+	if err != nil {
+		t.Fatalf("reviewer spawn: %v", err)
+	}
+	params := sentSessionNewParams(t, fx.factorySubagentWorkerFixture, worker.AgentID)
+	ocr, _ := params["ocrWorker"].(map[string]any)
+	if ocr["project"] != fx.root || ocr["worker"] != "reviewer:spawn-1" {
+		t.Fatalf("spawn ocrWorker = %v, want project %q and worker reviewer:spawn-1", params["ocrWorker"], fx.root)
+	}
+
+	project := fx.clone(t)
+	mustGit(t, project, "checkout", "--detach", "HEAD")
+	previous := fx.recoverableWorkerAt(t, it, "reviewer", project, FactoryWorker{})
+
+	resumed, err := fx.f.ResumeFactoryWorkerFresh(context.Background(), it, previous)
+	if err != nil {
+		t.Fatalf("fresh resume: %v", err)
+	}
+	params = sentSessionNewParams(t, fx.factorySubagentWorkerFixture, previous.AgentID)
+	ocr, _ = params["ocrWorker"].(map[string]any)
+	if ocr["project"] != fx.root || ocr["worker"] != "reviewer:spawn-1" {
+		t.Fatalf("fresh resume ocrWorker = %v, want project %q and worker reviewer:spawn-1", params["ocrWorker"], fx.root)
+	}
+	if resumed.Agent != "claude" {
+		t.Fatalf("resumed reviewer agent = %q, want claude", resumed.Agent)
+	}
+	if params["externalAgent"] != "claude" {
+		t.Fatalf("fresh resume externalAgent = %v, want claude", params["externalAgent"])
+	}
+}
+
+func TestAFollowUpReviewStartsOnItsOwnRoute(t *testing.T) {
+	t.Run("first on an agent, the next on a model", func(t *testing.T) {
+		fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntryWithAskMode()}))
+		approval := fx.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
+		approval.Config.ReviewerRouting = json.RawMessage(`{"agent":"claude","options":{"model":"haiku"}}`)
+		approval.Config.FollowUpReviewerRouting = json.RawMessage(`{"model":"test/cheap-review"}`)
+		it := fx.item("item-1", approval)
+		it.Rounds[0].Review = &FactoryReport{Outcome: "complete"}
+
+		worker, err := fx.f.SpawnFactoryWorker(context.Background(), it, "reviewer", "spawn-2")
+		if err != nil {
+			t.Fatalf("follow-up reviewer spawn: %v", err)
+		}
+		params := sentSessionNewParams(t, fx.factorySubagentWorkerFixture, worker.AgentID)
+		routing, _ := params["routing"].(map[string]any)
+		if routing["model"] != "test/cheap-review" || routing["role"] != "reviewer" {
+			t.Fatalf("follow-up reviewer routing = %v, want its model", params["routing"])
+		}
+		if _, has := params["externalAgent"]; has {
+			t.Fatalf("the model follow-up review carried an agent: %v", params["externalAgent"])
+		}
+		if worker.Agent != "" {
+			t.Fatalf("worker record agent = %q, want empty for a model route", worker.Agent)
+		}
+	})
+	t.Run("first on a model, the next on an agent", func(t *testing.T) {
+		fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntryWithAskMode()}))
+		approval := fx.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
+		approval.Config.ReviewerRouting = json.RawMessage(`{"model":"test/cheap-review"}`)
+		approval.Config.FollowUpReviewerRouting = json.RawMessage(`{"agent":"claude","options":{"model":"haiku"}}`)
+		it := fx.item("item-1", approval)
+		it.Rounds[0].Review = &FactoryReport{Outcome: "complete"}
+
+		worker, err := fx.f.SpawnFactoryWorker(context.Background(), it, "reviewer", "spawn-2")
+		if err != nil {
+			t.Fatalf("follow-up reviewer spawn: %v", err)
+		}
+		params := sentSessionNewParams(t, fx.factorySubagentWorkerFixture, worker.AgentID)
+		if params["externalAgent"] != "claude" {
+			t.Fatalf("follow-up reviewer externalAgent = %v, want claude", params["externalAgent"])
+		}
+		if _, has := params["routing"]; has {
+			t.Fatalf("the agent follow-up review carried routing: %v", params["routing"])
+		}
+		if worker.Agent != "claude (haiku)" {
+			t.Fatalf("worker record agent = %q, want claude (haiku)", worker.Agent)
+		}
+	})
+}
+
+// parkedReviewerItem is a reviewing item whose parked reviewer stands on
+// agent, with the approval's reviewer route naming the agent in haiku.
+func parkedReviewerItem(agent string) FactoryItem {
+	i := setRouteItem("reviewing")
+	i.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"agent":"claude","options":{"model":"haiku"}}`)
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head"}}
+	i.Workers = []FactoryWorker{{AgentID: "reviewer-1", Role: "reviewer", ApprovalRevision: 1, Parked: true, Agent: agent}}
+	i.Effects = []FactoryEffect{{ID: "park", Kind: "park", WorkerRole: "reviewer", ApprovalRevision: 1, ResumeTo: "review", Status: "completed"}}
+	return i
+}
+
+func TestAParkedReviewerOnAnotherAgentIsReplaced(t *testing.T) {
+	now := time.Now().UTC()
+	i := parkedReviewerItem("claude (sonnet)")
+	_, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "reviewer" {
+		t.Fatalf("effect = %+v, want a fresh reviewer spawn", e)
+	}
+}
+
+func TestAParkedReviewerOnTheSameAgentIsResumed(t *testing.T) {
+	now := time.Now().UTC()
+	i := parkedReviewerItem("claude (haiku)")
+	_, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "resume" || e.WorkerRole != "reviewer" {
+		t.Fatalf("effect = %+v, want the parked reviewer resumed", e)
+	}
+}
+
+func TestAWorkerRecordWithoutAnAgentKeepsItsBytes(t *testing.T) {
+	legacy := contract.FactoryWorker{AgentID: "a-1", SessionID: "s-1", Role: "reviewer", SpawnEffectID: "spawn-1", Parked: true}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"agentId":"a-1","sessionId":"s-1","role":"reviewer","spawnEffectId":"spawn-1","parked":true}`
+	if string(raw) != want {
+		t.Fatalf("a worker without an agent did not keep its bytes:\n got %s\nwant %s", raw, want)
+	}
+	withAgent := legacy
+	withAgent.Agent = "claude (opus)"
+	raw, err = json.Marshal(withAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"agent":"claude (opus)"`) {
+		t.Fatalf("a worker on an agent did not record it: %s", raw)
+	}
+}
+
+func TestAnExternalReviewersPrompt(t *testing.T) {
+	i := factoryReviewPromptItem()
+	i.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"agent":"claude","options":{"model":"opus"}}`)
+	i.Approvals[0].ReviewerSubagents = FactorySubagentSettings{Enabled: true, Concurrency: 3}
+	prompt, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, factoryExternalReviewerChecksPrompt) {
+		t.Fatalf("an external reviewer's prompt lacks the checks text:\n%s", prompt)
+	}
+	for _, unwanted := range []string{"image.view", "agent.run", "verify grant", "Delegation:"} {
+		if strings.Contains(prompt, unwanted) {
+			t.Fatalf("an external reviewer's prompt carries %q:\n%s", unwanted, prompt)
+		}
+	}
+}
+
+func TestAModelReviewersPromptIsUnchanged(t *testing.T) {
+	i := factoryReviewPromptItem()
+	i.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"model":"test/cheap-review"}`)
+	prompt, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompt != factoryReviewerPromptGolden {
+		t.Fatalf("a model reviewer's prompt changed:\n got %q\nwant %q", prompt, factoryReviewerPromptGolden)
+	}
+}
+
+func TestAnExternalReviewThatChangedFilesIsReset(t *testing.T) {
+	w, worker, head := reviewerCheckoutFixture(t)
+	worker.Agent = "claude (opus)"
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok {
+		t.Fatal("no agent")
+	}
+	edited := filepath.Join(a.Project, "edited.txt")
+	if err := os.WriteFile(edited, []byte("changed by the agent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := FactoryOutcome{Report: &FactoryReport{Summary: "looks fine"}}
+	if err := w.reviewerCheckoutAfterReview(context.Background(), worker, FactoryEffect{ExpectedHead: head}, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.ReviewerDirtyPaths) != 1 || result.ReviewerDirtyPaths[0] != "edited.txt" {
+		t.Fatalf("dirty paths = %v, want [edited.txt]", result.ReviewerDirtyPaths)
+	}
+	if !strings.Contains(result.Report.Summary, "edited.txt") {
+		t.Fatalf("the summary does not name the changed path: %q", result.Report.Summary)
+	}
+	if _, err := os.Stat(edited); !os.IsNotExist(err) {
+		t.Fatalf("the changed file was left in the checkout: %v", err)
 	}
 }

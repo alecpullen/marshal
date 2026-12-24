@@ -319,7 +319,7 @@ class _TalkListState extends State<TalkList> {
       children: [
         TalkRow(
           card: true,
-          icon: Glyphs.hexagon,
+          draw: MarshalIcon.draw,
           title: 'Factory watch',
           line: _watchLine,
           selected: watching,

@@ -587,6 +587,13 @@ class _GalleryState extends State<Gallery> {
   /// Marshal's mark and the sidebar's search.
   List<Widget> _brand() => [
     const Align(alignment: Alignment.centerLeft, child: BrandMark()),
+    _row([
+      for (final size in [Sizes.iconNav, Sizes.iconTab])
+        Builder(
+          builder: (context) =>
+              MarshalIcon(size: size, color: Ember.of(context).muted),
+        ),
+    ]),
     _narrow(
       Layout.sidebarLabelled,
       SearchButton(
@@ -1678,7 +1685,7 @@ class _GalleryState extends State<Gallery> {
           TalkRow(
             title: 'Factory watch',
             line: 'Watching 3 items',
-            icon: Glyphs.hexagon,
+            draw: MarshalIcon.draw,
             card: true,
             onTap: _noop,
           ),
@@ -1709,7 +1716,7 @@ class _GalleryState extends State<Gallery> {
         tabs: const [
           BottomTab('Now', Glyphs.clock, badge: 3),
           BottomTab('Work', Glyphs.line_horizontal_3),
-          BottomTab('Marshal', Glyphs.hexagon),
+          BottomTab.drawn('Marshal', MarshalIcon.draw),
           BottomTab('Agents', Glyphs.text_bubble),
           BottomTab('More', Glyphs.ellipsis),
         ],

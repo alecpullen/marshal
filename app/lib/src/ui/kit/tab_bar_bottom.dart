@@ -1,16 +1,22 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'brand_mark.dart';
 import 'hairline.dart';
 import 'press.dart';
 
 /// One bottom tab: its label, its icon and, optionally, a count.
 @immutable
 class BottomTab {
-  const BottomTab(this.label, this.icon, {this.badge});
+  const BottomTab(this.label, IconData this.icon, {this.badge}) : draw = null;
+
+  /// A tab whose mark the kit paints itself.
+  const BottomTab.drawn(this.label, IconDraw this.draw, {this.badge})
+    : icon = null;
 
   final String label;
-  final IconData icon;
+  final IconData? icon;
+  final IconDraw? draw;
 
   /// The count on the icon's top right.
   final int? badge;
@@ -68,11 +74,12 @@ class TabBarBottom extends StatelessWidget {
                               Stack(
                                 clipBehavior: Clip.none,
                                 children: [
-                                  Icon(
-                                    tab.icon,
-                                    size: Sizes.iconTab,
-                                    color: ink,
-                                  ),
+                                  tab.draw?.call(Sizes.iconTab, ink) ??
+                                      Icon(
+                                        tab.icon,
+                                        size: Sizes.iconTab,
+                                        color: ink,
+                                      ),
                                   if (tab.badge case final badge?)
                                     Positioned(
                                       top: -Space.s4,

@@ -798,7 +798,7 @@ class _ShellState extends State<Shell> {
                 badge: needs == null || needs == 0 ? null : needs,
               ),
               const BottomTab('Work', Glyphs.square_grid_2x2),
-              const BottomTab('Marshal', Glyphs.hexagon),
+              const BottomTab.drawn('Marshal', MarshalIcon.draw),
               const BottomTab('Agents', Glyphs.chat_bubble),
               const BottomTab('More', Glyphs.ellipsis),
             ],

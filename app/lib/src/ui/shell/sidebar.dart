@@ -513,7 +513,8 @@ class _SidebarState extends State<Sidebar> {
   /// A fixed place as the panel's item: one icon and one label in both states,
   /// and the count the Needs you and Pull requests places carry.
   NavPanelItem _item(NavPlace row) => NavPanelItem(
-    icon: _icon(row.kind),
+    icon: row.kind == PlaceKind.marshal ? null : _icon(row.kind),
+    draw: row.kind == PlaceKind.marshal ? MarshalIcon.draw : null,
     label: row.label,
     count: row.count,
     note: row.note,
@@ -535,7 +536,9 @@ class _SidebarState extends State<Sidebar> {
   static IconData _icon(PlaceKind kind) => switch (kind) {
     PlaceKind.floor => Glyphs.text_justifyleft,
     PlaceKind.now => Glyphs.clock,
-    PlaceKind.marshal => Glyphs.hexagon,
+    // The sidebar draws Marshal's own M (see [_item]); this is for a row
+    // that asks for an icon.
+    PlaceKind.marshal => Glyphs.chat_bubble_2,
     PlaceKind.overview => Glyphs.gauge,
     PlaceKind.inbox => Glyphs.tray,
     PlaceKind.pulls => Glyphs.arrow_merge,

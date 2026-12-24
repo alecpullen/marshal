@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'brand_mark.dart';
 import 'hover_menu.dart';
 import 'menu.dart';
 import 'press.dart';
@@ -21,6 +22,7 @@ class NavRow extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.icon,
+    this.draw,
     this.count,
     this.countTone,
     this.selected = false,
@@ -63,6 +65,9 @@ class NavRow extends StatelessWidget {
 
   /// The row's mark; a project's row has a chevron instead.
   final IconData? icon;
+
+  /// The mark the kit paints in place of [icon].
+  final IconDraw? draw;
 
   /// What the row counts, drawn at its right end in mono: the Inbox's queue.
   final int? count;
@@ -126,15 +131,22 @@ class NavRow extends StatelessWidget {
                 ),
                 const SizedBox(width: Space.s4),
               ],
-              if (icon != null) ...[
+              if (icon != null || draw != null) ...[
                 // The icon sits in a cell of a button's width, so a row's mark
                 // is in the same place as the collapsed navigation panel's.
                 SizedBox(
                   width: Sizes.control,
-                  child: Icon(
-                    icon,
-                    size: Sizes.iconNav,
-                    color: selected ? e.accent : e.muted,
+                  child: Center(
+                    child:
+                        draw?.call(
+                          Sizes.iconNav,
+                          selected ? e.accent : e.muted,
+                        ) ??
+                        Icon(
+                          icon,
+                          size: Sizes.iconNav,
+                          color: selected ? e.accent : e.muted,
+                        ),
                   ),
                 ),
                 const SizedBox(width: Space.s4),

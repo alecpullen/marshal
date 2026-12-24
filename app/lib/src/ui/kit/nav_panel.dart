@@ -18,20 +18,24 @@ import 'vocabulary.dart';
 @immutable
 class NavPanelItem {
   const NavPanelItem({
-    required this.icon,
+    this.icon,
+    this.draw,
     required this.label,
     required this.onTap,
     this.active = false,
     this.count,
     this.countTone = Status.needsYou,
     this.note,
-  });
+  }) : assert((icon == null) != (draw == null), 'an icon or a painted one');
 
   /// Words the expanded row says instead of its count, in the count's colour:
   /// "1 ready". The slim panel badges the count.
   final String? note;
 
-  final IconData icon;
+  final IconData? icon;
+
+  /// The mark the kit paints in place of [icon].
+  final IconDraw? draw;
 
   /// What the row says, and what the icon's tooltip says when collapsed.
   final String label;
@@ -249,6 +253,7 @@ class NavPanel extends StatelessWidget {
         ? NavRow(
             label: item.label,
             icon: item.icon,
+            draw: item.draw,
             count: item.count != null && item.count! > 0 ? item.count : null,
             countTone: item.countTone,
             note: item.note,
@@ -258,6 +263,7 @@ class NavPanel extends StatelessWidget {
           )
         : _IconItem(
             icon: item.icon,
+            draw: item.draw,
             tooltip: item.label,
             onTap: item.onTap,
             active: item.active,
@@ -298,6 +304,7 @@ class BrandToggle extends StatelessWidget {
 class _IconItem extends StatelessWidget {
   const _IconItem({
     required this.icon,
+    this.draw,
     required this.tooltip,
     required this.onTap,
     this.active = false,
@@ -306,7 +313,8 @@ class _IconItem extends StatelessWidget {
     this.mark = false,
   });
 
-  final IconData icon;
+  final IconData? icon;
+  final IconDraw? draw;
   final String tooltip;
   final VoidCallback onTap;
   final bool active;
@@ -315,6 +323,10 @@ class _IconItem extends StatelessWidget {
 
   /// Draws Marshal's mark, and [icon] only under the pointer.
   final bool mark;
+
+  Widget _icon(Color ink) =>
+      draw?.call(Sizes.iconNav, ink) ??
+      Icon(icon, size: Sizes.iconNav, color: ink);
 
   @override
   Widget build(BuildContext context) {
@@ -341,13 +353,7 @@ class _IconItem extends StatelessWidget {
               alignment: Alignment.center,
               child: mark && !state.hovered && !state.focused
                   ? const BrandMark()
-                  : Icon(
-                      icon,
-                      size: Sizes.iconNav,
-                      color: active
-                          ? e.accent
-                          : (state.hovered ? e.fg : e.muted),
-                    ),
+                  : _icon(active ? e.accent : (state.hovered ? e.fg : e.muted)),
             ),
             if (showBadge)
               Positioned(

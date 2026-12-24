@@ -668,7 +668,7 @@ func (m *Manager) AdmitAndCaptureWithCleanup(ctx context.Context, cat *Catalog, 
 	if reason, ok := m.suppressedCapture(req.WorkspaceRoot); ok {
 		return "", nil, storeErrorf(reason,
 			"snapshot capture for %s is suppressed for %s after an earlier failure",
-			req.WorkspaceRoot, captureBackoff)
+			req.WorkspaceRoot, backoffFor(reason))
 	}
 	defer func() { m.RecordCaptureOutcome(req.WorkspaceRoot, err) }()
 	admission, err = m.AdmitCapture(ctx, cat, req)

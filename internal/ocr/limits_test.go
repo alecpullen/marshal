@@ -41,8 +41,8 @@ func TestLimitsBounds(t *testing.T) {
 		{"timeout at maximum", func(l *Limits) { l.Timeout = MaxTimeout }, true},
 		{"timeout above maximum", func(l *Limits) { l.Timeout = MaxTimeout + time.Nanosecond }, false},
 	}
-	if MaxTimeout != 30*time.Minute {
-		t.Fatalf("MaxTimeout = %s, want 30m", MaxTimeout)
+	if MaxTimeout != 60*time.Minute {
+		t.Fatalf("MaxTimeout = %s, want 60m", MaxTimeout)
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -59,6 +59,34 @@ func TestLimitsBounds(t *testing.T) {
 				wantCode(t, err, CodeInvalidRequest)
 			}
 		})
+	}
+}
+
+// TestALimitAboveTheBoundIsRefused pins the widened C3 bounds and refuses one
+// step past each of them.
+func TestALimitAboveTheBoundIsRefused(t *testing.T) {
+	if MaxMaxTokens != 40_000_000 {
+		t.Fatalf("MaxMaxTokens = %d, want 40000000", MaxMaxTokens)
+	}
+	if MaxTimeout != 60*time.Minute {
+		t.Fatalf("MaxTimeout = %s, want 60m", MaxTimeout)
+	}
+	if MaxLeaseWait != 20*time.Minute {
+		t.Fatalf("MaxLeaseWait = %s, want 20m", MaxLeaseWait)
+	}
+	atBound := Limits{MaxTokens: MaxMaxTokens, Concurrency: 2, Timeout: MaxTimeout}
+	if err := atBound.validate(); err != nil {
+		t.Fatalf("validate(at bound) = %v, want nil", err)
+	}
+	overTokens := atBound
+	overTokens.MaxTokens = MaxMaxTokens + 1
+	if err := overTokens.validate(); CodeOf(err) != CodeInvalidRequest {
+		t.Fatalf("validate(max_tokens + 1) = %v, want %s", err, CodeInvalidRequest)
+	}
+	overTimeout := atBound
+	overTimeout.Timeout = MaxTimeout + time.Second
+	if err := overTimeout.validate(); CodeOf(err) != CodeInvalidRequest {
+		t.Fatalf("validate(timeout + 1s) = %v, want %s", err, CodeInvalidRequest)
 	}
 }
 

@@ -14,6 +14,20 @@ import (
 	"marshal/web/bridge/contract"
 )
 
+// TestTheBridgeOutwaitsTheAgent pins the bridge deadline above the longest
+// wait for the host slot and the longest profile run together, so a waiting
+// review is not cut off by the bridge (C1, C3).
+func TestTheBridgeOutwaitsTheAgent(t *testing.T) {
+	const maxLeaseWait = 20 * time.Minute
+	const maxTimeout = 60 * time.Minute
+	if factoryOCRShadowDeadline <= maxLeaseWait+maxTimeout {
+		t.Fatalf("factoryOCRShadowDeadline = %s, want more than %s", factoryOCRShadowDeadline, maxLeaseWait+maxTimeout)
+	}
+	if factoryOCRShadowDeadline != maxLeaseWait+maxTimeout+time.Minute {
+		t.Fatalf("factoryOCRShadowDeadline = %s, want %s", factoryOCRShadowDeadline, maxLeaseWait+maxTimeout+time.Minute)
+	}
+}
+
 // TestFactoryOCREvidenceBound covers the bridge's evidence hardening: finding
 // ids stay unique within 64 bytes after deduplication, findings on cache-reused
 // files are never dropped by a completed-path sample, and prompt evidence

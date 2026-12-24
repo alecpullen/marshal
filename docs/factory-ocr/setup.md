@@ -43,8 +43,8 @@ timeout_minutes  = 20                               # optional: wall limit of on
 - `max_tokens`, `concurrency` and `timeout_minutes` set how much one run may
   spend: the token budget, how many file groups OCR reads at once, and how many
   minutes it may take. Omitted (or `0`), they default to `150000`, `2` and `10`.
-  Their bounds are `max_tokens` 50000–10000000, `concurrency` 1–8 and
-  `timeout_minutes` 1–30; a value outside them is refused as an invalid
+  Their bounds are `max_tokens` 50000–40000000, `concurrency` 1–8 and
+  `timeout_minutes` 1–60; a value outside them is refused as an invalid
   profile. A budget too small for a change's largest group of files leaves that
   group unread, and the run reports itself partial with no findings from it, so
   raise `max_tokens` when a change has a large group.

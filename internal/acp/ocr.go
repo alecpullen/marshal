@@ -313,10 +313,12 @@ func (h *ocrHost) Review(ctx context.Context, params json.RawMessage) (any, erro
 	}
 
 	// One active OCR run per host across every ACP child of the user (D3).
-	// The OS-backed lease is nonblocking and released automatically if this
-	// process exits abruptly; it is held here through the runner's process
-	// cleanup, which finishes before h.run returns.
-	lease, lerr := ocr.AcquireLease(runCtx, h.leaseDir)
+	// A second review waits its turn up to MaxLeaseWait, under the request's
+	// own context so a pause or stop ends the wait promptly (C1). The lease is
+	// released automatically if this process exits abruptly; it is held here
+	// through the runner's process cleanup, which finishes before h.run
+	// returns.
+	lease, lerr := ocr.WaitLease(runCtx, h.leaseDir, ocr.MaxLeaseWait)
 	if lerr != nil {
 		code := ocr.CodeOf(lerr)
 		switch code {
@@ -332,6 +334,9 @@ func (h *ocrHost) Review(ctx context.Context, params json.RawMessage) (any, erro
 		}
 	}
 	defer func() { _ = lease.Release() }()
+	// The slot is held and the run is about to begin: tell the driver, so an
+	// item that was waiting says it is running now.
+	_ = reportProgress(runCtx, map[string]any{"ocr": "running"})
 
 	// The private history is scoped by the reviewer's actual worktree checkout,
 	// item, approval and frozen digest (factory OCR D6): the session artifact

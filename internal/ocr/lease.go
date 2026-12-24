@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // leaseFileName is the advisory lock file inside the private per-user state
@@ -70,6 +71,49 @@ func AcquireLease(ctx context.Context, dir string) (*Lease, error) {
 		}
 	}
 	return &Lease{file: f}, nil
+}
+
+// leaseRetryInterval is how often WaitLease tries the slot again.
+const leaseRetryInterval = 2 * time.Second
+
+// WaitLease is AcquireLease that waits while another run holds the slot, trying
+// again every two seconds until ctx is done or wait has passed. It answers
+// CodeBusy after wait, and CodeCancelled when ctx ends first.
+func WaitLease(ctx context.Context, dir string, wait time.Duration) (*Lease, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		if ctx.Err() != nil {
+			return nil, errorWith(CodeCancelled)
+		}
+		lease, err := AcquireLease(ctx, dir)
+		if err == nil {
+			return lease, nil
+		}
+		if CodeOf(err) != CodeBusy {
+			return nil, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			if ctx.Err() != nil {
+				return nil, errorWith(CodeCancelled)
+			}
+			return nil, errorWith(CodeBusy)
+		}
+		delay := leaseRetryInterval
+		if remaining < delay {
+			delay = remaining
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, errorWith(CodeCancelled)
+		case <-timer.C:
+		}
+	}
 }
 
 // Release lets the host slot go. It is safe to call on a nil lease.

@@ -362,11 +362,9 @@ void main() {
     test('names what waits on the person first', () {
       final items = [talkItem(0), talkItem(1), talkItem(2)];
       expect(
-        talkItemsWords(
-          talkWork(items),
-          'local',
-          [for (final item in items) talkThreadItem(item)],
-        ),
+        talkItemsWords(talkWork(items), 'local', [
+          for (final item in items) talkThreadItem(item),
+        ]),
         '3 work items · 1 waiting on you',
       );
     });
@@ -374,11 +372,9 @@ void main() {
     test('then what is ready', () {
       final items = [talkItem(0), talkItem(2)];
       expect(
-        talkItemsWords(
-          talkWork(items),
-          'local',
-          [for (final item in items) talkThreadItem(item)],
-        ),
+        talkItemsWords(talkWork(items), 'local', [
+          for (final item in items) talkThreadItem(item),
+        ]),
         '2 work items · 1 ready to merge',
       );
     });
@@ -386,7 +382,9 @@ void main() {
     test('then what runs', () {
       final items = [talkItem(2)];
       expect(
-        talkItemsWords(talkWork(items), 'local', [talkThreadItem(items.single)]),
+        talkItemsWords(talkWork(items), 'local', [
+          talkThreadItem(items.single),
+        ]),
         '1 work item · 1 running',
       );
     });
@@ -394,11 +392,9 @@ void main() {
     test('says all done', () {
       final items = [talkItem(3), talkItem(7)];
       expect(
-        talkItemsWords(
-          talkWork(items),
-          'local',
-          [for (final item in items) talkThreadItem(item)],
-        ),
+        talkItemsWords(talkWork(items), 'local', [
+          for (final item in items) talkThreadItem(item),
+        ]),
         '2 work items · all done',
       );
     });

@@ -312,9 +312,8 @@ void main() {
       tester,
       Builder(
         builder: (context) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
           child: SizedBox(width: width, child: child),
         ),
       ),
@@ -330,11 +329,7 @@ void main() {
       final controller = TextEditingController();
       addTearDown(controller.dispose);
 
-      await pumpTalk(
-        tester,
-        talkBox(controller, picks),
-        width: 900,
-      );
+      await pumpTalk(tester, talkBox(controller, picks), width: 900);
       final wide = {
         for (final label in [short, medium, long])
           label: tester.getSize(find.text(label)).width,
@@ -386,10 +381,7 @@ void main() {
         textScale: 2,
       );
       expect(
-        find.ancestor(
-          of: find.text('marshal'),
-          matching: find.byType(Wrap),
-        ),
+        find.ancestor(of: find.text('marshal'), matching: find.byType(Wrap)),
         findsWidgets,
       );
       expect(find.text('marshal'), findsOneWidget);
@@ -408,10 +400,7 @@ void main() {
 
       await pumpTalk(tester, talkBox(controller, picks), width: 900);
       expect(
-        find.ancestor(
-          of: find.text('marshal'),
-          matching: find.byType(Wrap),
-        ),
+        find.ancestor(of: find.text('marshal'), matching: find.byType(Wrap)),
         findsWidgets,
       );
       // A wide window keeps the wrap, and every label reads whole.

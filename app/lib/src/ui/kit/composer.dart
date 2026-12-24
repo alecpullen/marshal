@@ -266,41 +266,38 @@ class Composer extends StatelessWidget {
   /// A choosing chip of a [talk] box: the value, then the mark that it opens.
   /// [horizontal] is its side padding: a phone tightens it a step so a row of
   /// picks keeps a few letters of each label.
-  Widget _pick(
-    Ember e,
-    ComposerPick pick, {
-    double horizontal = Space.s12,
-  }) => Tip(
-    message: pick.tooltip,
-    child: Container(
-      constraints: const BoxConstraints(
-        minHeight: Sizes.control,
-        maxWidth: Layout.sidebar,
-      ),
-      padding: EdgeInsets.symmetric(horizontal: horizontal),
-      decoration: BoxDecoration(
-        border: Border.all(color: e.border, width: Sizes.border),
-        borderRadius: BorderRadius.circular(Radii.full),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(
-            child: Text(
-              pick.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: e.small,
-            ),
+  Widget _pick(Ember e, ComposerPick pick, {double horizontal = Space.s12}) =>
+      Tip(
+        message: pick.tooltip,
+        child: Container(
+          constraints: const BoxConstraints(
+            minHeight: Sizes.control,
+            maxWidth: Layout.sidebar,
           ),
-          if (pick.tail.isNotEmpty)
-            Text(pick.tail, maxLines: 1, softWrap: false, style: e.small),
-          const SizedBox(width: Space.s6),
-          Icon(Glyphs.chevron_down, size: Sizes.iconInline, color: e.muted),
-        ],
-      ),
-    ),
-  );
+          padding: EdgeInsets.symmetric(horizontal: horizontal),
+          decoration: BoxDecoration(
+            border: Border.all(color: e.border, width: Sizes.border),
+            borderRadius: BorderRadius.circular(Radii.full),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  pick.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.small,
+                ),
+              ),
+              if (pick.tail.isNotEmpty)
+                Text(pick.tail, maxLines: 1, softWrap: false, style: e.small),
+              const SizedBox(width: Space.s6),
+              Icon(Glyphs.chevron_down, size: Sizes.iconInline, color: e.muted),
+            ],
+          ),
+        ),
+      );
 
   Widget _quote(Ember e, ComposerQuote quote) => Padding(
     padding: const EdgeInsets.only(bottom: Space.s6),
@@ -540,8 +537,7 @@ class Composer extends StatelessWidget {
     final mode = this.mode;
     final model = this.model;
     final effort = this.effort;
-    final narrowTalk =
-        talk && MediaQuery.sizeOf(context).width < Layout.narrow;
+    final narrowTalk = talk && MediaQuery.sizeOf(context).width < Layout.narrow;
     final leading = _leading(
       context,
       e,
@@ -817,9 +813,7 @@ class _NarrowLeading extends StatelessWidget {
     if (fixed + floorTotal > room) return null;
     final natural = fixed + labels.fold<double>(0, (sum, w) => sum + w);
     if (natural <= room) {
-      return [
-        for (var i = 0; i < chips.length; i++) overheads[i] + labels[i],
-      ];
+      return [for (var i = 0; i < chips.length; i++) overheads[i] + labels[i]];
     }
     // Shrink the longest first until it meets the next, and go on: the cap
     // every label above it shares, found by bisection.

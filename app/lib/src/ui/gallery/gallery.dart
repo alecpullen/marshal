@@ -2771,9 +2771,8 @@ class _GalleryState extends State<Gallery> {
             Layout.phone,
             Builder(
               builder: (context) => MediaQuery(
-                data: MediaQuery.of(context).copyWith(
-                  size: const Size(Layout.phone, Layout.narrow),
-                ),
+                data: MediaQuery.of(context)
+                    .copyWith(size: const Size(Layout.phone, Layout.narrow)),
                 child: Composer(
                   controller: _composer,
                   hint: 'What do you want to build?',

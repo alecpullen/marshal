@@ -113,10 +113,7 @@ enum _Stand { done, waitingOnYou, ready, running, queued }
 
 /// The group's stand for the narrow row: checks run, a stopped item waits on
 /// the person, and everything not yet merged is one of the four.
-_Stand _standOf(
-  FloorWaitGroup group, {
-  required bool stopped,
-}) {
+_Stand _standOf(FloorWaitGroup group, {required bool stopped}) {
   if (stopped) return _Stand.waitingOnYou;
   return switch (group) {
     FloorWaitGroup.merged => _Stand.done,
@@ -130,13 +127,7 @@ _Stand _standOf(
 }
 
 /// Where one of a thread's items stands, in the Work page's words.
-({
-  Status status,
-  String word,
-  String line,
-  _Stand? stand,
-})
-_standing(
+({Status status, String word, String line, _Stand? stand}) _standing(
   TalkWork? work,
   String host,
   ThreadItem item,
@@ -166,10 +157,7 @@ _standing(
     status: waitStatus(group),
     word: waitWord(group),
     line: floorNowLine(order, status, work.now),
-    stand: _standOf(
-      group,
-      stopped: isStoppedByCause(order.item, status),
-    ),
+    stand: _standOf(group, stopped: isStoppedByCause(order.item, status)),
   );
 }
 

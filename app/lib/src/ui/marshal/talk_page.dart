@@ -138,12 +138,11 @@ class _NewTalkPageState extends State<NewTalkPage> {
   }
 
   /// The effort after a joined model pick's name, or empty when there is none.
-  static String _effortTail(TalkStartModel start) =>
-      switch (start.effortName) {
-        null => '',
-        _ when start.effort.isEmpty => ' · Default',
-        final effort => ' · $effort',
-      };
+  static String _effortTail(TalkStartModel start) => switch (start.effortName) {
+    null => '',
+    _ when start.effort.isEmpty => ' · Default',
+    final effort => ' · $effort',
+  };
 
   /// Puts [text] in the box, after what is there.
   void _fill(String text) {

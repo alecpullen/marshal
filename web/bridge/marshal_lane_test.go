@@ -52,7 +52,7 @@ func TestAMarshalTurnTakesOneLane(t *testing.T) {
 		t.Fatalf("beta's reserved turns with a Marshal turn = %d, want 2 (one factory, one Marshal)", got)
 	}
 	noSpill := func(string) bool { return false }
-	planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, contract.FactoryPriorityNormal, false, noSpill)
+	planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, contract.FactoryPriorityNormal, nil, false, noSpill)
 	route, extra, ok := factorySelectPoolRoute(planned, capacity, now)
 	if !ok || route.Model != "beta/model" || !extra {
 		t.Fatalf("selected %+v extra=%v ok=%v, want beta/model as extra work", route, extra, ok)
@@ -82,7 +82,7 @@ func TestAMarshalTurnOnAnotherProviderTakesNone(t *testing.T) {
 	if got := capacity["beta"].Reserved; got != 1 {
 		t.Fatalf("beta's reserved turns with a Marshal turn on alpha = %d, want 1", got)
 	}
-	planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, contract.FactoryPriorityNormal, false, nil)
+	planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, contract.FactoryPriorityNormal, nil, false, nil)
 	route, extra, ok := factorySelectPoolRoute(planned, capacity, now)
 	if !ok || route.Model != "beta/model" || extra {
 		t.Fatalf("selected %+v extra=%v ok=%v, want beta/model at full speed", route, extra, ok)
@@ -115,7 +115,7 @@ func TestTheMarshalLaneIsFreedWhenItsTurnEnds(t *testing.T) {
 	routes := settings.ProviderPools[0].Routes
 	items := []FactoryItem{marshalLaneItem()}
 	noSpill := func(string) bool { return false }
-	planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, contract.FactoryPriorityNormal, false, noSpill)
+	planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, contract.FactoryPriorityNormal, nil, false, noSpill)
 
 	c := NewFactoryController(nil, nil, func() time.Time { return now })
 	provider := "beta"

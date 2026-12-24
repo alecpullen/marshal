@@ -8743,7 +8743,13 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 			}
 			items, now := c.store.List(), c.now()
 			tier := factoryPoolTier(i, items)
-			planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, tier, settings.WaitForFullSpeed, c.factoryMaySpill(settings, now))
+			conf := factoryItemConfig(i)
+			poolName := conf.ImplementerPool
+			if e.Kind == "review" {
+				poolName = conf.ReviewerPool
+			}
+			order := factoryPoolOrderFor(settings, poolName, tier)
+			planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, tier, order, settings.WaitForFullSpeed, c.factoryMaySpill(settings, now))
 			capacity := c.factoryPoolCapacityFor(routes, items, settings, now)
 			route, extra, ok := factorySelectPoolRoute(planned, capacity, now)
 			if !ok {
@@ -8752,7 +8758,13 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 				return nil
 			}
 			poolRoute = &route
-			poolReason = factoryPoolChoiceReason(tier, extra)
+			missed := ""
+			if len(planned) > 0 {
+				if first := factoryPoolRouteProfile(planned[0].Route); first != "" && first != factoryPoolRouteProfile(route) {
+					missed = first
+				}
+			}
+			poolReason = factoryPoolChoiceReason(tier, missed, extra)
 		}
 	}
 	// Reserve before prepared → dispatched. A drain that is installing or draining

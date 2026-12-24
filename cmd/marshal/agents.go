@@ -151,6 +151,7 @@ func runAgentsAccount(args []string, stdout io.Writer) error {
 	}
 	var positional []string
 	var label, person string
+	var labelSet, personSet bool
 	rest := args[1:]
 	for i := 0; i < len(rest); i++ {
 		arg := rest[i]
@@ -161,14 +162,14 @@ func runAgentsAccount(args []string, stdout io.Writer) error {
 			}
 			i++
 			if arg == "--label" {
-				label = rest[i]
+				label, labelSet = rest[i], true
 			} else {
-				person = rest[i]
+				person, personSet = rest[i], true
 			}
 		case strings.HasPrefix(arg, "--label="):
-			label = strings.TrimPrefix(arg, "--label=")
+			label, labelSet = strings.TrimPrefix(arg, "--label="), true
 		case strings.HasPrefix(arg, "--person="):
-			person = strings.TrimPrefix(arg, "--person=")
+			person, personSet = strings.TrimPrefix(arg, "--person="), true
 		case strings.HasPrefix(arg, "-"):
 			return fmt.Errorf("marshal agents account %s: unexpected flag %q", verb, arg)
 		default:
@@ -228,7 +229,12 @@ func runAgentsAccount(args []string, stdout io.Writer) error {
 			return fmt.Errorf("marshal agents account add: make the account's folder private: %w", err)
 		}
 	}
-	account.Label, account.Person = label, person
+	if labelSet {
+		account.Label = label
+	}
+	if personSet {
+		account.Person = person
+	}
 	accounts[accountName] = account
 	held.Accounts = accounts
 	next[agentName] = held
@@ -276,7 +282,11 @@ func runAgentsLogin(ctx context.Context, args []string, stdin io.Reader, stdout,
 	if !ok || known.SignIn == "" {
 		return fmt.Errorf("marshal agents login: Marshal knows no sign-in program for %q", fullName)
 	}
-	cmd := exec.CommandContext(ctx, known.SignIn)
+	fields := strings.Fields(known.SignIn)
+	if len(fields) == 0 {
+		return fmt.Errorf("marshal agents login: Marshal knows no sign-in program for %q", fullName)
+	}
+	cmd := exec.CommandContext(ctx, fields[0], fields[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	env := os.Environ()
 	if dirVar := config.ExternalAgentAccountDir(resolved); dirVar != "" {

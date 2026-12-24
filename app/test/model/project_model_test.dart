@@ -342,7 +342,12 @@ void main() {
       addTearDown(model.dispose);
       await model.load();
 
-      expect(model.draft!.agent, 'claude@sam');
+      // The row shows and the picker starts on Sam's account, while the draft
+      // and the stored default stay claude: nobody has chosen here.
+      expect(model.draft!.agent, 'claude');
+      expect(model.shownAgent, 'claude@sam');
+      expect(model.sourceOf(ProjectField.agent), FieldSource.inherited);
+      expect(model.dirty, isFalse);
       expect(
         [for (final agent in model.configuredAgents) (agent.name, agent.title)],
         [
@@ -351,8 +356,38 @@ void main() {
           ('claude@sam', 'Claude Agent (Sam)'),
         ],
       );
+
+      // Saving something else writes the stored default back, never one
+      // person's account for everyone.
+      model.setRounds('5');
+      await model.save();
+      expect(fixture.writes.single.settings.toJson()['agent'], 'claude');
+      expect(model.draft!.agent, 'claude');
+
+      // Picking an account is a choice, saved as one.
+      model.setAgent('claude@sam');
+      expect(model.shownAgent, 'claude@sam');
+      expect(model.sourceOf(ProjectField.agent), FieldSource.overridden);
+      await model.save();
+      expect(fixture.writes.last.settings.toJson()['agent'], 'claude@sam');
+      expect(model.draft!.agent, 'claude@sam');
     },
   );
+
+  test('a choice of the agent itself is kept over the suggestion', () async {
+    final fixture = Scripted(settings: stored(agent: 'claude'));
+    final model = fixture.model(
+      readAgents: () async => claudeAccounts(),
+      person: () async => 'sam@example.com',
+    );
+    addTearDown(model.dispose);
+    await model.load();
+
+    expect(model.shownAgent, 'claude@sam');
+    model.setAgent('claude');
+    expect(model.shownAgent, 'claude');
+    expect(model.sourceOf(ProjectField.agent), FieldSource.inherited);
+  });
 
   test("a draft's own account is not replaced", () async {
     final fixture = Scripted(settings: stored(agent: 'claude@bob'));

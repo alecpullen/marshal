@@ -90,6 +90,37 @@ func TestAgentsLoginRunsInTheAccountsFolder(t *testing.T) {
 	}
 }
 
+// TestAgentsLoginSplitsTheSignInCommand: an agent whose catalog sign-in is a
+// command line ("opencode auth login") runs its program with those arguments,
+// not a file named for the whole line.
+func TestAgentsLoginSplitsTheSignInCommand(t *testing.T) {
+	home := isolateHome(t)
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "seen")
+	script := "#!/bin/sh\n" +
+		"echo \"$#|$*\" > " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write the fake program: %v", err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+		"opencode": {Label: "OpenCode", Command: "opencode"},
+	}); err != nil {
+		t.Fatalf("seed the config: %v", err)
+	}
+
+	if _, _, err := runAgentsCmd(t, "login", "opencode"); err != nil {
+		t.Fatalf("agents login opencode: %v", err)
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the sign-in program did not run: %v", err)
+	}
+	if got, want := strings.TrimSpace(string(data)), "2|auth login"; got != want {
+		t.Fatalf("the program saw %q, want %q", got, want)
+	}
+}
+
 func TestAgentsAllowResolvesTheRepositoryRoot(t *testing.T) {
 	home := isolateHome(t)
 	root, sub := newAgentRepo(t)

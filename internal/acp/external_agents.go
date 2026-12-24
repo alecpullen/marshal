@@ -1,11 +1,12 @@
 package acp
 
-// This file serves the five config/* methods of external agents (plan 2,
-// task 4): a client lists them, writes them, tests one, allows a project and
-// sets a key. A terminal uses `marshal agents`; the Studio reaches these
-// through its bridge. host.go registers every one of them for a marshal
-// client, and answers the lifecycle refusal on a viewer connection: a
-// browser's session screen is not where the machine's agents are configured.
+// This file serves the six config/* methods of external agents (plan 2,
+// task 4): a client lists them, writes them, sets an account, tests one,
+// allows a project and sets a key. A terminal uses `marshal agents`; the
+// Studio reaches these through its bridge. host.go registers every one of
+// them for a marshal client, and answers the lifecycle refusal on a viewer
+// connection: a browser's session screen is not where the machine's agents
+// are configured.
 
 import (
 	"context"
@@ -48,7 +49,7 @@ func (m *ConfigManager) externalAgentHandlers() []externalAgentHandler {
 	}
 }
 
-// registerExternalAgents registers the five methods on srv. A viewer
+// registerExternalAgents registers the six methods on srv. A viewer
 // connection answers the lifecycle refusal instead: a terminal uses
 // `marshal agents`, and a viewer is a browser's session screen, which is not
 // where the machine's agents are configured (task 4, step 8).
@@ -563,11 +564,11 @@ func (m *ConfigManager) SetExternalAgents(ctx context.Context, params json.RawMe
 // holds a person's sign-in and conversations.
 func (m *ConfigManager) SetExternalAgentAccount(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
-		Name    string `json:"name"`
-		Account string `json:"account"`
-		Label   string `json:"label"`
-		Person  string `json:"person"`
-		Remove  bool   `json:"remove"`
+		Name    string  `json:"name"`
+		Account string  `json:"account"`
+		Label   *string `json:"label"`
+		Person  *string `json:"person"`
+		Remove  bool    `json:"remove"`
 	}
 	if err := decodeParams(params, &p, "config/set_external_agent_account"); err != nil {
 		return nil, invalidParamsError("%v", err)
@@ -622,7 +623,12 @@ func (m *ConfigManager) SetExternalAgentAccount(ctx context.Context, params json
 			return nil, serverErrorf("make the account's folder private: %v", err)
 		}
 	}
-	account.Label, account.Person = p.Label, p.Person
+	if p.Label != nil {
+		account.Label = *p.Label
+	}
+	if p.Person != nil {
+		account.Person = *p.Person
+	}
 	accounts[p.Account] = account
 	held.Accounts = accounts
 	next[p.Name] = held

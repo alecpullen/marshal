@@ -43,6 +43,41 @@ func TestAccountRoutesReachTheAgent(t *testing.T) {
 	}
 }
 
+// TestAccountPutForwardsOnlyTheFieldsSent: a body that names only a label is
+// not padded with an empty person, which would wipe the stored one.
+func TestAccountPutForwardsOnlyTheFieldsSent(t *testing.T) {
+	s, _, agent := libraryServer(t)
+
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents/claude/accounts/sam",
+		map[string]any{"label": "Sam"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put label: %d %s", rec.Code, rec.Body.String())
+	}
+	sent := sentParams(t, agent, "config/set_external_agent_account")
+	if len(sent) != 1 {
+		t.Fatalf("set account calls = %v", sent)
+	}
+	if sent[0]["label"] != "Sam" {
+		t.Errorf("label = %v, want Sam", sent[0]["label"])
+	}
+	if _, ok := sent[0]["person"]; ok {
+		t.Errorf("a label-only put sent person = %v", sent[0]["person"])
+	}
+
+	rec = doReq(t, s, http.MethodPut, "/api/external-agents/claude/accounts/sam",
+		map[string]any{"person": "sam@example.com"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put person: %d %s", rec.Code, rec.Body.String())
+	}
+	sent = sentParams(t, agent, "config/set_external_agent_account")
+	if len(sent) != 2 || sent[1]["person"] != "sam@example.com" {
+		t.Fatalf("person put params = %v", sent)
+	}
+	if _, ok := sent[1]["label"]; ok {
+		t.Errorf("a person-only put sent label = %v", sent[1]["label"])
+	}
+}
+
 // TestFactoryItemRunsOnItsAccount: a work item whose route names claude@sam
 // starts its worker on that account.
 func TestFactoryItemRunsOnItsAccount(t *testing.T) {

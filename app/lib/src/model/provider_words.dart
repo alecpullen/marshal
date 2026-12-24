@@ -21,7 +21,7 @@ String providerDisplayName(String provider) {
     final agent = at < 0 ? fullAgent : fullAgent.substring(0, at);
     final account = at < 0 ? '' : fullAgent.substring(at + 1);
     final name = providerDisplayName(agent);
-    if (name.isEmpty && account.isEmpty) return provider;
+    if (name.isEmpty) return provider;
     final base = '$name agent';
     final detail = [
       if (account.isNotEmpty) account,

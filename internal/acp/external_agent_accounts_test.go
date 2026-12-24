@@ -41,6 +41,30 @@ func TestAccountAddMakesAPrivateFolder(t *testing.T) {
 	}
 }
 
+// TestAccountUpdateKeepsFieldsItWasNotGiven: an update sends only the fields
+// it changes, so a label rename keeps the account's person.
+func TestAccountUpdateKeepsFieldsItWasNotGiven(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{"claude": claudeAccountAgent()})
+	cfgCall(t, m.SetExternalAgentAccount,
+		`{"name":"claude","account":"sam","label":"Sam","person":"sam@example.com"}`)
+
+	cfgCall(t, m.SetExternalAgentAccount, `{"name":"claude","account":"sam","label":"Samuel"}`)
+	account := loadedAgents(t, m)["claude"].Accounts["sam"]
+	if account.Label != "Samuel" {
+		t.Errorf("label = %q, want Samuel", account.Label)
+	}
+	if account.Person != "sam@example.com" {
+		t.Errorf("person = %q, want sam@example.com kept", account.Person)
+	}
+
+	cfgCall(t, m.SetExternalAgentAccount, `{"name":"claude","account":"sam","person":"samuel@example.com"}`)
+	account = loadedAgents(t, m)["claude"].Accounts["sam"]
+	if account.Label != "Samuel" || account.Person != "samuel@example.com" {
+		t.Errorf("account after a person-only update = %+v", account)
+	}
+}
+
 func TestAccountRemoveKeepsTheFolder(t *testing.T) {
 	m, _ := newExternalAgentsManager(t)
 	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{"claude": claudeAccountAgent()})

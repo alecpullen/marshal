@@ -23,6 +23,7 @@ void main() {
       'Claude agent (anthropic/opus)',
     );
     expect(providerDisplayName('agent:'), 'agent:');
+    expect(providerDisplayName('agent:@sam'), 'agent:@sam');
   });
 
   test('other provider names are unchanged', () {

@@ -925,6 +925,12 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// fails: the row then offers Marshal alone.
   List<ProjectAgent> _agents = const [];
   Map<String, ExternalAgent> _agentEntries = const {};
+  String? _person;
+
+  /// Whether the person has chosen the project's agent on this page. A choice
+  /// keeps [shownAgent] on the draft's own value even when it names the same
+  /// agent the stored default already holds.
+  bool _agentChosen = false;
   List<ModelChoice> _models = const [];
 
   /// The Open Code Review profiles the host offered on the last settings read.
@@ -1172,6 +1178,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
           profile,
       ];
       _draft = ProjectDraft.of(version.settings, ocrProfiles: _ocrProfiles);
+      _agentChosen = false;
       _saveState = SaveState.clean;
       _saveError = null;
       _lastRead = _now();
@@ -1242,7 +1249,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       } catch (_) {
         person = null;
       }
-      _preferAccount(person);
+      _person = person;
     } catch (_) {
       _agents = const [];
       _agentEntries = const {};
@@ -1250,19 +1257,22 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     notifyListeners();
   }
 
-  /// When the draft holds the project's agent default untouched, and that
-  /// default names an agent rather than one of its accounts, starts the picker
-  /// on the account that belongs to the person asking. A draft's own account,
-  /// or a name the person edited, is kept as it is.
-  void _preferAccount(String? person) {
+  /// The agent the Defaults tab's Agent row shows and its picker starts on:
+  /// the draft's own value, except while the person has not chosen here and
+  /// the draft still holds the stored default untouched, where it is the
+  /// account that belongs to the person asking.
+  ///
+  /// It is a suggestion beside the draft, never written into it: saving an
+  /// unrelated field writes the stored default back, not one person's account.
+  String get shownAgent {
     final draft = _draft;
     final stored = _stored;
-    if (draft == null || stored == null) return;
+    if (draft == null || stored == null) return draft?.agent ?? '';
     final held = draft.agent.trim();
-    if (held.isEmpty || held != (stored.agent ?? '').trim()) return;
-    final next = preferredAccount(_agentEntries, held, person);
-    if (next == held) return;
-    _draft = draft.copyWith(agent: next);
+    if (_agentChosen || held.isEmpty || held != (stored.agent ?? '').trim()) {
+      return draft.agent;
+    }
+    return preferredAccount(_agentEntries, held, _person);
   }
 
   /// Reads the project's schedules and its agents' watches, each filtered to
@@ -1374,7 +1384,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
 
   /// Sets the external agent a new conversation starts on, by the name the
   /// settings store; "" is Marshal's own.
-  void setAgent(String agent) => _edit((draft) => draft.copyWith(agent: agent));
+  void setAgent(String agent) {
+    _agentChosen = true;
+    _edit((draft) => draft.copyWith(agent: agent));
+  }
 
   void setAuto(AutoChoice choice) =>
       _edit((draft) => draft.copyWith(auto: choice));
@@ -1548,6 +1561,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     final stored = _stored;
     if (stored == null) return;
     final base = ProjectDraft.of(stored, ocrProfiles: _ocrProfiles);
+    if (field == ProjectField.agent) _agentChosen = false;
     _edit(
       (draft) => switch (field) {
         ProjectField.agentModel => draft.copyWith(agentRoute: base.agentRoute),
@@ -1673,6 +1687,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     final stored = _stored;
     if (stored == null) return;
     _draft = ProjectDraft.of(stored, ocrProfiles: _ocrProfiles);
+    _agentChosen = false;
     _saveState = SaveState.clean;
     _saveError = null;
     notifyListeners();

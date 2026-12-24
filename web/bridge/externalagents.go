@@ -400,8 +400,13 @@ func (s *Server) setExternalAgentSecret(w http.ResponseWriter, r *http.Request, 
 var externalAgentNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}(@[a-z0-9][a-z0-9-]{0,31})?$`)
 
 // externalAgentAccountSet answers PUT /api/external-agents/{name}/accounts/{account}.
+// A field the body omits is left as it was stored: decoding into pointers is
+// what tells an omitted field from an empty one.
 func (s *Server) externalAgentAccountSet(w http.ResponseWriter, r *http.Request) {
-	var body contract.ExternalAgentAccountUpdate
+	var body struct {
+		Label  *string `json:"label"`
+		Person *string `json:"person"`
+	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -411,17 +416,22 @@ func (s *Server) externalAgentAccountSet(w http.ResponseWriter, r *http.Request)
 // externalAgentAccountDelete answers DELETE on the same path: it removes the
 // account from the config and keeps its folder.
 func (s *Server) externalAgentAccountDelete(w http.ResponseWriter, r *http.Request) {
-	s.setExternalAgentAccount(w, r, "", "", true)
+	s.setExternalAgentAccount(w, r, nil, nil, true)
 }
 
 // setExternalAgentAccount forwards one account write and records which account
-// it was.
-func (s *Server) setExternalAgentAccount(w http.ResponseWriter, r *http.Request, label, person string, remove bool) {
+// it was. Only the fields the caller sent are forwarded.
+func (s *Server) setExternalAgentAccount(w http.ResponseWriter, r *http.Request, label, person *string, remove bool) {
 	name, account := r.PathValue("name"), r.PathValue("account")
+	params := map[string]any{"name": name, "account": account, "remove": remove}
+	if label != nil {
+		params["label"] = *label
+	}
+	if person != nil {
+		params["person"] = *person
+	}
 	s.fleet.routingMu.Lock()
-	raw, err := s.fleet.controlCall(r.Context(), "config/set_external_agent_account", map[string]any{
-		"name": name, "account": account, "label": label, "person": person, "remove": remove,
-	}, false)
+	raw, err := s.fleet.controlCall(r.Context(), "config/set_external_agent_account", params, false)
 	s.fleet.routingMu.Unlock()
 	if err != nil {
 		writeErr(w, err)

@@ -557,7 +557,14 @@ class _TalkPageState extends State<TalkPage> {
           children: [
             Icon(icon, size: Sizes.iconRow, color: e.muted),
             const SizedBox(width: Space.s8),
-            Expanded(child: Text(words, style: e.bodyStrong)),
+            Expanded(
+              child: Text(
+                words,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.bodyStrong,
+              ),
+            ),
             Icon(Glyphs.chevron_right, size: Sizes.iconInline, color: e.faint),
           ],
         ),

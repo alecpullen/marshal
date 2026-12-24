@@ -13,7 +13,7 @@ import (
 // old/<model>, and renames the in-memory discovered entry. The caller is
 // responsible for renaming any on-disk model cache entry.
 //
-// Direct references rewritten: [models] default/fast/reviewer, the
+// Direct references rewritten: [models] default/fast/reviewer/marshal/thread, the
 // [models.overrides] keys, [indexing] embedding_model and every custom
 // agent's model. A rewrite that would collide with an existing override key,
 // preset key or provider name is rejected rather than silently overwriting.
@@ -42,6 +42,7 @@ func RenameProvider(cfg *Config, old, new string, discovered map[string][]schema
 	cfg.Models.Fast = renameModelRef(cfg.Models.Fast, old, new)
 	cfg.Models.Reviewer = renameModelRef(cfg.Models.Reviewer, old, new)
 	cfg.Models.Marshal = renameModelRef(cfg.Models.Marshal, old, new)
+	cfg.Models.Thread = renameModelRef(cfg.Models.Thread, old, new)
 	cfg.Indexing.EmbeddingModel = renameModelRef(cfg.Indexing.EmbeddingModel, old, new)
 	if len(cfg.Models.Overrides) > 0 {
 		renamed := make(map[string]routing.ModelOverride, len(cfg.Models.Overrides))

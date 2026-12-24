@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
 import 'model_choices.dart';
+import 'provider_usage_model.dart' show planResetAtWords;
+import 'provider_words.dart' show providerDisplayName;
 
 /// Marshal's own agent, as a thread's runner names it.
 const marshalRunner = '';
@@ -66,6 +68,7 @@ class TalkFill {
 class TalkRoutes {
   const TalkRoutes({
     this.models,
+    this.usage,
     this.externalAgents,
     this.recipes,
     this.issues,
@@ -73,12 +76,49 @@ class TalkRoutes {
   });
 
   final Future<ModelsConfig> Function()? models;
+
+  /// How much of each provider's plan is used. Null when the host does not
+  /// say.
+  final Future<ProviderUsageAnswer> Function()? usage;
   final Future<List<TalkFill>> Function()? recipes;
 
   /// A project's open issues and its backlog, by root.
   final Future<List<TalkFill>> Function(String root)? issues;
   final Future<List<TalkFill>> Function(String root)? backlog;
   final Future<ExternalAgents> Function()? externalAgents;
+}
+
+/// Whether [provider] is at its limit in [usage]: a window the provider
+/// marked limited, or one at least 98% used, that has not reset by [now].
+bool providerAtLimit(
+  ProviderUsageAnswer? usage,
+  String provider,
+  DateTime now,
+) {
+  if (usage == null || provider.isEmpty) return false;
+  for (final entry in usage.providers) {
+    if (entry.provider != provider) continue;
+    for (final window in entry.windows ?? const <UsageWindow>[]) {
+      if (windowAtLimit(window, now)) return true;
+    }
+  }
+  return false;
+}
+
+/// Whether one usage [window] is at its limit at [now].
+bool windowAtLimit(UsageWindow window, DateTime now) {
+  final full = (window.limited ?? false) || window.used >= 0.98;
+  if (!full) return false;
+  final reset = windowReset(window);
+  if (reset != null && !reset.isAfter(now)) return false;
+  return true;
+}
+
+/// When a window resets, or null when it names no parseable time.
+DateTime? windowReset(UsageWindow window) {
+  final text = window.resetAt;
+  if (text == null || text.isEmpty) return null;
+  return DateTime.tryParse(text)?.toUtc();
 }
 
 /// The chips of a thread that has not started: the project, who runs it, and
@@ -115,6 +155,8 @@ class TalkStartModel extends ChangeNotifier {
   String _effort = '';
   List<ModelChoice> _models = const [];
   String _defaultModel = '';
+  String _hostDefault = '';
+  ProviderUsageAnswer? _usage;
   Map<String, ExternalAgent> _agents = const {};
   List<TalkFill> _recipes = const [];
   List<TalkFill> _issues = const [];
@@ -230,21 +272,36 @@ class TalkStartModel extends ChangeNotifier {
     final seq = ++_seq;
     unawaited(_loadFills());
     final routes = _routes(host);
+    // Read the usage beside the models, not after them: the thread slot's
+    // chip needs both to say whether it can be used now.
+    Future<ProviderUsageAnswer?> readUsage() async {
+      try {
+        return await routes.usage?.call();
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final usageFuture = readUsage();
     try {
       final config = await routes.models?.call();
       if (seq != _seq || _disposed) return;
       if (config != null) {
         _models = modelChoicesOf(config);
-        // A thread runs the Marshal slot where one is set (T8). A daemon older
-        // than the field sends none.
-        final slot = config.models.marshal ?? '';
-        _defaultModel = slot.isNotEmpty ? slot : config.models.default_ ?? '';
+        _hostDefault = config.models.default_ ?? '';
+        // A thread runs the thread slot where one is set, then the Marshal
+        // slot, then the default. A daemon older than a field sends none.
+        _defaultModel = _callModelOf(config.models);
       }
     } catch (_) {
       if (seq != _seq || _disposed) return;
       _models = const [];
+      _hostDefault = '';
       _defaultModel = '';
     }
+    final usage = await usageFuture;
+    if (seq != _seq || _disposed) return;
+    _usage = usage;
     try {
       final agents = await routes.externalAgents?.call();
       if (seq != _seq || _disposed) return;
@@ -297,7 +354,93 @@ class TalkStartModel extends ChangeNotifier {
       ?.where((option) => option.category == category)
       .firstOrNull;
 
-  String get _effectiveModel => _model.isEmpty ? _defaultModel : _model;
+  /// The slot a new thread runs when the person has chosen no model: the
+  /// thread slot, then the marshal slot, then the default.
+  static String _callModelOf(ModelSlots slots) {
+    final thread = slots.thread ?? '';
+    if (thread.isNotEmpty) return thread;
+    final marshal = slots.marshal ?? '';
+    if (marshal.isNotEmpty) return marshal;
+    return slots.default_ ?? '';
+  }
+
+  String get _effectiveModel =>
+      _model.isNotEmpty ? _model : (_fallbackModel ?? _defaultModel);
+
+  /// The host's default model to start on instead, when the model the thread
+  /// would start on has a provider at its limit and the default's provider is
+  /// another one that is not at its limit too.
+  String? get _fallbackModel {
+    if (_runner != marshalRunner || _model.isNotEmpty) return null;
+    final first = _defaultModel;
+    final usage = _usage;
+    if (first.isEmpty || usage == null) return null;
+    final now = DateTime.now();
+    final (provider, _) = ModelChoice.split(first);
+    if (provider.isEmpty || !providerAtLimit(usage, provider, now)) return null;
+    final fallback = _hostDefault;
+    if (fallback.isEmpty || fallback == first) return null;
+    final (other, _) = ModelChoice.split(fallback);
+    if (other.isEmpty || other == provider) return null;
+    if (providerAtLimit(usage, other, now)) return null;
+    return fallback;
+  }
+
+  /// The model's own name as its chip shows it.
+  String? _nameOf(String ref) {
+    if (ref.isEmpty) return null;
+    for (final pick in modelPicks) {
+      if (pick.value == ref) return pick.name;
+    }
+    final (_, model) = ModelChoice.split(ref);
+    return model.isEmpty ? null : model;
+  }
+
+  /// Why the thread is not offered the model it would start on, in words, or
+  /// null when it is. Cleared once the person chooses a model.
+  String? get modelNote {
+    if (_runner != marshalRunner) return null;
+    final usage = _usage;
+    if (usage == null) return null;
+    final now = DateTime.now();
+    final unchosen = _model.isEmpty;
+    final ref = unchosen ? _defaultModel : _model;
+    if (ref.isEmpty) return null;
+    final (provider, _) = ModelChoice.split(ref);
+    if (provider.isEmpty || !providerAtLimit(usage, provider, now)) {
+      return null;
+    }
+    final fallback = unchosen ? _fallbackModel : null;
+    if (fallback != null) {
+      final name = _nameOf(fallback) ?? fallback;
+      return '${providerDisplayName(provider)} is at its limit, '
+          'so this thread starts on $name.';
+    }
+    final until = _resetWords(usage, provider, now);
+    final base = '${providerDisplayName(provider)} is at its limit';
+    return until == null ? '$base.' : '$base until $until.';
+  }
+
+  /// When a limiting window of [provider] lifts, as the design system writes
+  /// times; null when no reset time is known.
+  static String? _resetWords(
+    ProviderUsageAnswer usage,
+    String provider,
+    DateTime now,
+  ) {
+    DateTime? earliest;
+    for (final entry in usage.providers) {
+      if (entry.provider != provider) continue;
+      for (final window in entry.windows ?? const <UsageWindow>[]) {
+        if (!windowAtLimit(window, now)) continue;
+        final reset = windowReset(window);
+        if (reset == null || !reset.isAfter(now)) continue;
+        if (earliest == null || reset.isBefore(earliest)) earliest = reset;
+      }
+    }
+    if (earliest == null) return null;
+    return planResetAtWords(earliest.toIso8601String(), now);
+  }
 
   List<TalkPick> get modelPicks {
     if (_runner == marshalRunner) {
@@ -393,8 +536,13 @@ class TalkStartModel extends ChangeNotifier {
     final effortId = _runner == marshalRunner
         ? 'effort'
         : _option('thought_level')?.id;
+    // A model the person chose is sent, and so is one a full provider moved
+    // the thread to: the thread really starts on it. The ordinary slot model
+    // needs no option, the host resolves it.
+    final moved = _model.isEmpty && _fallbackModel != null;
+    final sendModel = moved ? _effectiveModel : _model;
     final out = <String, String>{
-      if (_model.isNotEmpty && modelId != null) modelId: _model,
+      if (sendModel.isNotEmpty && modelId != null) modelId: sendModel,
       if (_effort.isNotEmpty && effortId != null) effortId: _effort,
     };
     return out.isEmpty ? null : out;

@@ -456,6 +456,7 @@ func (m *SettingsManager) SaveModels(ctx context.Context, params json.RawMessage
 		Fast:     p.Fast,
 		Reviewer: p.Reviewer,
 		Marshal:  p.Marshal,
+		Thread:   p.Thread,
 	}
 	if len(p.Overrides) > 0 {
 		overrides := map[string]routing.ModelOverride{}

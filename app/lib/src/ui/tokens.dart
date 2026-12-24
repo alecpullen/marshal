@@ -346,6 +346,12 @@ final class Ember {
   /// back to it rather than drawing tofu. It is never a role's first family.
   static const symbols = 'Noto Sans Symbols 2';
 
+  /// The box-drawing fallback, bundled from `assets/fonts/` (pubspec.yaml):
+  /// Noto Sans Mono, cut down to U+2500–U+259F at Geist Mono's 600/1000 cell
+  /// width, under the OFL. Only the mono roles fall back to it, after
+  /// [symbols], so a table, tree or block reads as it did.
+  static const boxDrawing = 'Noto Sans Mono';
+
   TextStyle _sans(
     double size,
     FontWeight weight, {
@@ -369,7 +375,7 @@ final class Ember {
     inherit: false,
     color: fg,
     fontFamily: monoFamily,
-    fontFamilyFallback: const [symbols],
+    fontFamilyFallback: const [symbols, boxDrawing],
     fontSize: size,
     fontWeight: FontWeight.w400,
     height: height,

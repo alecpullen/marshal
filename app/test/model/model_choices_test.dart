@@ -112,6 +112,62 @@ void main() {
         const RouteSpec(model: 'local/other', thinking: 'high'),
       );
     });
+
+    test('keeps an external agent and its options', () {
+      const raw = {
+        'agent': 'claude',
+        'options': {'model': 'haiku', 'effort': 'low'},
+      };
+      final spec = RouteSpec.of(raw);
+      expect(spec.agent, 'claude');
+      expect(spec.options, {'model': 'haiku', 'effort': 'low'});
+      expect(spec.toJson(), raw);
+      expect(spec.isEmpty, isFalse);
+      // Option values that are not strings are ignored.
+      expect(RouteSpec.of({'agent': 'claude', 'options': {'model': 7}}).options,
+          isEmpty);
+    });
+
+    test('names an external agent', () {
+      expect(
+        const RouteSpec(agent: 'claude').label,
+        'claude',
+      );
+      expect(
+        const RouteSpec(agent: 'claude', options: {'model': 'haiku'}).label,
+        'claude (haiku)',
+      );
+      expect(
+        const RouteSpec(
+          agent: 'claude',
+          options: {'model': 'haiku', 'effort': 'low'},
+        ).label,
+        'claude (haiku, low)',
+      );
+      expect(
+        const RouteSpec(
+          agent: 'claude',
+          options: {
+            'model': 'haiku',
+            'effort': 'low',
+            'sandbox': 'read-only',
+          },
+        ).label,
+        'claude (haiku, low, read-only)',
+      );
+    });
+
+    test('choosing a model replaces the agent', () {
+      const spec = RouteSpec(
+        agent: 'claude',
+        options: {'model': 'haiku'},
+      );
+      final next = spec.copyWith(model: 'local/qwen3');
+      expect(next.agent, '');
+      expect(next.options, isEmpty);
+      expect(next.model, 'local/qwen3');
+      expect(spec.copyWith(thinking: 'high').agent, '');
+    });
   });
 
   group('modelChoicesOf', () {
